@@ -22,16 +22,16 @@ namespace loom::bind
         return resource.Name();
     }
 
-    std::string_view ViewRootOf(const lodestone::manifest::ResolvedResource& resource)
+    std::string_view SameAsRootOf(const lodestone::manifest::ResolvedResource& resource)
     {
-        constexpr std::string_view k_ViewTag{ "ViewOf:" };
+        constexpr std::string_view k_SameAsTag{ "SameAs:" };
 
         for (uint32_t tagIndex = 0u; tagIndex < resource.TagCount(); ++tagIndex)
         {
             const std::string_view tag = resource.Tag(tagIndex);
-            if (tag.starts_with(k_ViewTag))
+            if (tag.starts_with(k_SameAsTag))
             {
-                return tag.substr(k_ViewTag.size());
+                return tag.substr(k_SameAsTag.size());
             }
         }
 

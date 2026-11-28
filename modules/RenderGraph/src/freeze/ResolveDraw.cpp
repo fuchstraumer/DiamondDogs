@@ -134,7 +134,7 @@ namespace loom::freeze
         }
         else
         {
-            frozen.Image = ResolveResource(context, color.Target, KeyClass::Image, color.Where);
+            frozen.Image = ResolveWholeImage(context, color.Target, color.Where);
         }
 
         return frozen;
@@ -186,7 +186,7 @@ namespace loom::freeze
 
         return FrozenDepthTarget
         {
-            .Image = ResolveResource(context, depth.Target, KeyClass::Image, depth.Where),
+            .Image = ResolveWholeImage(context, depth.Target, depth.Where),
             .Load = depth.Load,
             .Store = depth.Store,
             .Compare = depth.Compare,
@@ -350,7 +350,7 @@ namespace loom::freeze
         }
         else
         {
-            frozen.Resource = ResolveResource(context, use.Resource, KeyClass::Image, use.Where);
+            frozen.Resource = ResolveWholeImage(context, use.Resource, use.Where);
         }
 
         return frozen;

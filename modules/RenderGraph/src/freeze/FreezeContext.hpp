@@ -64,6 +64,7 @@ namespace loom::freeze
     {
         KeyClass Class{ KeyClass::Invalid };
         int32_t Index{ -1 };
+        int32_t View{ -1 };     // a view key: its index in FrozenGraph::Views; Index is then the parent's row
         std::source_location Where;
     };
 

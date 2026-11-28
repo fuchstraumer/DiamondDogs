@@ -116,6 +116,12 @@ namespace
             }
         }
 
+        // views (ImageViewDeclaration): the backend makes no view objects yet
+        if (!data.Frozen.Views.empty())
+        {
+            return RealizeError::BindingNotYet;
+        }
+
         for (const BindingSlot& slot : data.Slots)
         {
             if (slot.Form != lodestone::PlacementKind::Bound)

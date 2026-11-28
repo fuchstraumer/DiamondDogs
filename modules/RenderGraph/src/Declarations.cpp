@@ -136,6 +136,21 @@ namespace loom
         return expectation;
     }
 
+    ImageViewDeclaration ImageViewDeclaration::OfPlane(ResourceKey<Image> key, ResourceKey<Image> of, int32_t plane) noexcept
+    {
+        return ImageViewDeclaration
+        {
+            .Key = key,
+            .Of = of,
+            .Plane = plane,
+            .FirstMip = 0,
+            .MipCount = k_AllMips,
+            .FirstLayer = 0,
+            .LayerCount = k_AllLayers,
+            .Format = k_NoTextureFormat,
+        };
+    }
+
     OutputFallback OutputFallback::Clear(float red, float green, float blue, float alpha) noexcept
     {
         OutputFallback fallback{};

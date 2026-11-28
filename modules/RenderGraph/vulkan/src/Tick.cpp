@@ -60,6 +60,11 @@ namespace
     ResourceReadiness ReadinessOf(const rhi::ResourceFuture<GraphicsResource>& future);
     // A history ring is as ready as its least ready copy: Failed, then Pending, then Created, then Complete.
     ResourceReadiness ReadinessOfRow(const GraphImpl& graph, int32_t row);
+    // Makes each view of `row` for its current epoch, and gives the row's readiness with them: Pending while a view is
+    // being made, Failed when one cannot be.
+    ResourceReadiness ReadinessWithViews(GraphImpl& graph, int32_t row, ResourceReadiness readiness);
+    // The plane shift (PlaneExtentShiftOf) of a view
+    int32_t PlaneShiftOfView(const CompiledData& data, int32_t view);
     void ReportRow(GraphImpl& graph, DiagnosticCode code, int32_t row);
     // LM705 for a pipeline the compile thread could not make, against the pass whose slots gave its layout
     void ReportPipeline(GraphImpl& graph, int32_t pipeline);
@@ -101,7 +106,8 @@ namespace
 
     // DispatchThreadsOver an image whose extent was unknown at Compile (an AnyExtent import): the threads cover its
     // width, height, and depth or layers, as Layout counts a known extent.
-    UInt3 GroupsOverImage(const GraphImpl& graph, int32_t row, const lodestone::WorkgroupSize& workgroup);
+    // `shift` is a plane's (PlaneExtentShiftOf) for DispatchThreadsOver a view, and 0 otherwise
+    UInt3 GroupsOverImage(const GraphImpl& graph, int32_t row, int32_t shift, const lodestone::WorkgroupSize& workgroup);
 
     // Zeroes each copy in plan.Clears: the whole buffer, or every mip and layer of an image (in General).
     void RecordClears(const GraphImpl& graph, rhi::CommandBuffer& command_buffer);
@@ -482,6 +488,12 @@ void PollRows(GraphImpl& graph)
             state.Readiness = ResourceReadiness::Failed;
         }
 
+        // the row's passes wait for the views of its current object, too
+        if (exists && !runtime.KindMismatch)
+        {
+            state.Readiness = ReadinessWithViews(graph, row, state.Readiness);
+        }
+
         if (state.Readiness == ResourceReadiness::Failed && runtime.Reported != state.Epoch)
         {
             ReportRow(graph, DiagnosticCode::LM702, row);
@@ -602,10 +614,12 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
             case lodestone::BindingKind::Texture:
                 [[fallthrough]];
             case lodestone::BindingKind::StorageTexture:
+                // a view's slot reads its own view of the parent (PollRows made it for this epoch)
                 write.pImageInfo = &graph.ImageInfoScratch.emplace_back(VkDescriptorImageInfo
                 {
                     VK_NULL_HANDLE,
-                    reinterpret_cast<VkImageView>(object.VkViewHandle),
+                    reinterpret_cast<VkImageView>(slot.View >= 0 ? graph.Views[slot.View].Future.Get().VkViewHandle :
+                                                                   object.VkViewHandle),
                     static_cast<VkImageLayout>(data.SlotLayouts[slotIndex])
                 });
 
@@ -722,6 +736,102 @@ namespace
         }
 
         return ResourceReadiness::Pending;
+    }
+
+    int32_t PlaneShiftOfView(const CompiledData& data, int32_t view)
+    {
+        const FrozenView& frozen = data.Frozen.Views[view];
+        const FrozenResource& parent = data.Frozen.Resources[frozen.Parent.Value];
+        return PlaneExtentShiftOf(ImageFormatOf(data.Frozen, parent), frozen.Plane);
+    }
+
+    // The usages of a view's slots: storage for a storage image, sampled for a sampled one. RhiResources needs the
+    // usages that the plane format supports, not the parent's: an NV12 image also has video usages.
+    ImageUsageBits ViewUsageOf(const CompiledData& data, int32_t view)
+    {
+        ImageUsageBits usage = ImageUsageBits::Invalid;
+
+        for (const BindingSlot& slot : data.Slots)
+        {
+            if (slot.View != view)
+            {
+                continue;
+            }
+
+            usage |= slot.Kind == lodestone::BindingKind::StorageTexture ? ImageUsageBits::ComputeShaderUAV :
+                                                                           ImageUsageBits::ComputeShaderSRV;
+        }
+
+        return usage;
+    }
+
+    // The view's object for the parent's current object. An old view goes to Retired, which destroys it after the
+    // last submit. The supplier may already have destroyed the old image, which retires its views; the destroy then
+    // reports StaleResource, which is fine.
+    void MakeView(GraphImpl& graph, int32_t view)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+        const FrozenView& frozen = data.Frozen.Views[view];
+        const int32_t row = frozen.Parent.Value;
+        ViewRuntime& runtime = graph.Views[view];
+
+        if (runtime.Future.State() != rhi::FutureState::Invalid)
+        {
+            graph.Retired.push_back(std::move(runtime.Future));
+        }
+
+        const ResourceDescription& parent = graph.Rows[row].Future.Description();
+        const lodestone::TextureFormat parentFormat = ImageFormatOf(data.Frozen, data.Frozen.Resources[row]);
+
+        ImageViewCreateInfo info{};
+        info.ViewType = ImageViewType::Type2D;
+        info.Range = ImageRange
+        {
+            .AspectMask = frozen.Plane == 0 ? ImageAspectFlags::Plane0 : ImageAspectFlags::Plane1,
+            .BaseMipLevel = 0u,
+            .LevelCount = std::max(static_cast<uint32_t>(parent.MipLevels), 1u),
+            .BaseArrayLayer = 0u,
+            .LayerCount = std::max(static_cast<uint32_t>(parent.ArrayLayers), 1u),
+        };
+        info.FormatOverride = ToImageFormat(PlaneFormatOf(parentFormat, frozen.Plane));
+        info.Usage = ViewUsageOf(data, view);
+
+        runtime.Future = graph.Resources.CreateImageView(graph.Rows[row].Future.Get(), info);
+        runtime.Epoch = graph.States[row].Epoch;
+    }
+
+    ResourceReadiness ReadinessWithViews(GraphImpl& graph, int32_t row, ResourceReadiness readiness)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+
+        for (int32_t view = 0; std::cmp_less(view, graph.Views.size()); ++view)
+        {
+            if (data.Frozen.Views[view].Parent.Value != row)
+            {
+                continue;
+            }
+
+            ViewRuntime& runtime = graph.Views[view];
+
+            if (runtime.Future.State() == rhi::FutureState::Invalid || runtime.Epoch != graph.States[row].Epoch)
+            {
+                MakeView(graph, view);
+            }
+
+            const rhi::FutureState made = runtime.Future.State();
+
+            if (made == rhi::FutureState::Failed)
+            {
+                return ResourceReadiness::Failed;
+            }
+
+            if (made != rhi::FutureState::Complete && made != rhi::FutureState::Created)
+            {
+                readiness = ResourceReadiness::Pending;
+            }
+        }
+
+        return readiness;
     }
 
     // A history ring is as ready as its least ready copy: Failed, then Pending, then Created, then Complete.
@@ -1002,7 +1112,7 @@ namespace
         command_buffer.Barrier(rhi::DependencyInfo{ std::span<const rhi::GlobalBarrier>{ &afterPoison, 1u }, {}, {} });
     }
 
-    UInt3 GroupsOverImage(const GraphImpl& graph, int32_t row, const lodestone::WorkgroupSize& workgroup)
+    UInt3 GroupsOverImage(const GraphImpl& graph, int32_t row, int32_t shift, const lodestone::WorkgroupSize& workgroup)
     {
         constexpr static UInt3 k_One{ 1u, 1u, 1u };
         const ResourceDescription& description = graph.Rows[row].Future.Description();
@@ -1010,10 +1120,12 @@ namespace
         const bool volume = description.Dimensions == ImageType::Type3D;
         const uint32_t threadZ = volume ? std::max(static_cast<uint32_t>(description.Depth), 1u) :
                                           std::max(static_cast<uint32_t>(description.ArrayLayers), 1u);
+        // a plane's side is rounded up, as Vulkan rounds it
+        const uint32_t planeRound = (1u << shift) - 1u;
         UInt3 threadsInt
         {
-            static_cast<uint32_t>(description.Width),
-            static_cast<uint32_t>(description.Height),
+            (static_cast<uint32_t>(description.Width) + planeRound) >> shift,
+            (static_cast<uint32_t>(description.Height) + planeRound) >> shift,
             threadZ
         };
         
@@ -1412,8 +1524,10 @@ namespace
 
         if (dispatch.Source == GroupCountSource::AtRealize)
         {
-            const int32_t image = data.Frozen.Passes[pass_index].Dispatch.Resource.Value;
-            const UInt3 groups = GroupsOverImage(graph, image, dispatch.Workgroup);
+            const FrozenDispatch& frozen = data.Frozen.Passes[pass_index].Dispatch;
+            const int32_t image = frozen.Resource.Value;
+            const int32_t shift = frozen.View >= 0 ? PlaneShiftOfView(data, frozen.View) : 0;
+            const UInt3 groups = GroupsOverImage(graph, image, shift, dispatch.Workgroup);
             command_buffer.Dispatch(groups.x, groups.y, groups.z);
             return true;
         }

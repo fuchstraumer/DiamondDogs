@@ -27,6 +27,9 @@ namespace loom::freeze
 
     void PublishImports(FreezeContext& context);
 
+    // After the images and the imports: a view names its parent's row (LM103, LM117, LM118, LM109 for the plane)
+    void PublishViews(FreezeContext& context);
+
     void PublishAnchors(FreezeContext& context);
 
     void PublishFrameTargets(FreezeContext& context);

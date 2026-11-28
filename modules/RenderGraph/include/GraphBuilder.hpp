@@ -42,6 +42,9 @@ namespace loom
                      std::source_location where = std::source_location::current());
         void Declare(const SamplerDeclaration& declaration,
                      std::source_location where = std::source_location::current());
+        // A view of part of an image that this graph declares or imports. Not in a path: a path declares no views yet.
+        void Declare(const ImageViewDeclaration& declaration,
+                     std::source_location where = std::source_location::current());
         void Import(const ImportDeclaration& declaration,
                     std::source_location where = std::source_location::current());
         void Import(const BufferImportDeclaration& declaration,

@@ -62,8 +62,8 @@ namespace loom
         ResourceKindNotYet = 5,         // a frame target or an image sized from one, a cube image, or a format that
                                         // RhiResources cannot create
         PlacementNotBound = 6,          // a Handle or Pointer form
-        BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target, or
-                                        // push constant delivery
+        BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target,
+                                        // push constant delivery, or a view
         BindGroupLayoutFailed = 8,
         PipelineLayoutFailed = 9,
         ShaderCreateFailed = 10,        // a pipeline with no compute stage

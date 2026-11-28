@@ -68,6 +68,7 @@ namespace
                 const FrozenBind& frozenBind = pass.Binds[bindIndex];
                 slot.Access = bind::NarrowedAccess(slot.Access, frozenBind.Narrowing);
                 slot.Resource = frozenBind.Resource;
+                slot.View = frozenBind.View;
                 slot.Previous = frozenBind.Previous;
                 slot.FrameStart = frozenBind.FrameStart;
                 accesses[bindIndex] = slot.Access;

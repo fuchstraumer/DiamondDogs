@@ -45,6 +45,7 @@ namespace loom::freeze
                 .Resource = ResolveResource(context, bind.Resource, ClassOf(bind.Kind), bind.Where),
                 .Kind = bind.Kind,
                 .Narrowing = bind.Narrowing,
+                .View = ViewOfKey(context, bind.Resource),
                 .Previous = bind.Previous,
                 .FrameStart = bind.FrameStart,
                 .Where = bind.Where
@@ -66,6 +67,7 @@ namespace loom::freeze
             {
                 .Form = record.Form,
                 .Resource = imageRsrc,
+                .View = ViewOfKey(context, record.Resource),
                 .Where = record.Where
             };
         }

@@ -38,6 +38,7 @@ std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sin
     freeze::PublishImages(context);
     freeze::PublishSamplers(context);
     freeze::PublishImports(context);
+    freeze::PublishViews(context);
     freeze::PublishFrameTargets(context);
 
     freeze::PublishAnchors(context);

@@ -9,6 +9,8 @@
 #include "GraphBuilder.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
+#include "ImageDataFormats.hpp"
+#include "LoomFormats.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "ShaderBundle.hpp"
@@ -25,8 +27,8 @@
 #include <gtest/gtest.h>
 #include <utility>
 
-// The Size stage, and Bind's view rule (LM307), against LoomSizeTest (tests/unit_tests/loom/shaders).
-// Counters is 64 uints and CountersIn is a view of it as 16 uint4s: 256 bytes either way. Fixed is 32 floats (128
+// The Size stage, and Bind's same-as rule (LM307), against LoomSizeTest (tests/unit_tests/loom/shaders).
+// Counters is 64 uints and CountersIn is the same buffer (SameAs) as 16 uint4s: 256 bytes either way. Fixed is 32 floats (128
 // bytes). Values states no size. Args is 3 uints of indirect dispatch arguments. Albedo states 64x32 and Small 16x16;
 // Ids samples uint, Volume is 3D, and Lit is an rgba32f storage image.
 
@@ -158,7 +160,7 @@ namespace
         return (usage & flag) == flag;
     }
 
-    // CountCS with both views of Counters bound to `counters` and `view`
+    // CountCS with both bindings of Counters bound to `counters` and `view`
     void CountWith(loom::DispatchBuilder& pass, loom::ResourceKey<loom::Buffer> counters,
                    loom::ResourceKey<loom::Buffer> view)
     {
@@ -225,9 +227,9 @@ namespace
 
 }
 
-// Two typed views of one buffer: 64 uints and 16 uint4s. Their strides differ, their bytes agree, so the derived
+// Two typed bindings of one buffer (SameAs): 64 uints and 16 uint4s. Their strides differ, their bytes agree, so the derived
 // size is 256 and no diagnostic is reported.
-TEST(Size, ViewsOfOneBufferAgreeInBytes)
+TEST(Size, SameAsBindingsOfOneBufferAgreeInBytes)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
     graph.Declare(DerivedBuffer(k_Counters));
@@ -393,9 +395,9 @@ TEST(Size, IndirectArgumentsNeedTheirBytes)
     }
 }
 
-// LM307: in one pass, CountersIn (a view of Counters) and Counters are bound to different keys. Where is the view's
+// LM307: in one pass, CountersIn (SameAs Counters) and Counters are bound to different keys. Where is the same-as
 // bind, OtherWhere the root's.
-TEST(BindViews, ViewAndRootOnDifferentKeysIsLM307)
+TEST(BindSameAs, SameAsAndRootOnDifferentKeysIsLM307)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
     graph.Declare(BufferOfBytes(k_Counters, 256));
@@ -430,10 +432,10 @@ TEST(BindViews, ViewAndRootOnDifferentKeysIsLM307)
     EXPECT_EQ(diagnostic.OtherWhere.line(), rootLine);
 }
 
-// LM307's limit: it compares keys inside one pass. A pass that reads only the view has no root to compare with, so
-// a view bound to another key than the root in another pass is not found. That check needs a graph-wide
+// LM307's limit: it compares keys inside one pass. A pass that reads only the same-as binding has no root to compare with, so
+// a same-as binding bound to another key than the root in another pass is not found. That check needs a graph-wide
 // name-to-key map, which Loom does not have.
-TEST(BindViews, ViewWithoutItsRootIsNotCompared)
+TEST(BindSameAs, SameAsWithoutItsRootIsNotCompared)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
     graph.Declare(BufferOfBytes(k_Counters, 256));
@@ -937,4 +939,201 @@ TEST(SizeImages, ImportsCheckOnlyAPromisedExtent)
         EXPECT_EQ(image.Extent.Width, loom::k_UnknownExtent);
         EXPECT_EQ(image.TextureUsage, lodestone::TextureUsageFlags::Sampled);
     }
+}
+
+// Views (ImageViewDeclaration), against LoomViewTest: ToNv12CS writes Luma (r8) and Chroma (rg8, stating 32x16)
+// through two views of one NV12 import. A view is not a row: both binds resolve to the parent, with View set.
+namespace
+{
+    constexpr std::string_view k_ViewModule = "LoomViewTest";
+
+    constexpr loom::ResourceKey<loom::Image> k_Rgb{ "Views.Rgb" };
+    constexpr loom::ResourceKey<loom::Image> k_Nv12{ "Views.Nv12" };
+    constexpr loom::ResourceKey<loom::Image> k_Luma{ "Views.Luma" };
+    constexpr loom::ResourceKey<loom::Image> k_Chroma{ "Views.Chroma" };
+    constexpr loom::ResourceKey<loom::Image> k_Extra{ "Views.Extra" };
+    constexpr loom::ResourceKey<loom::Buffer> k_NotAnImage{ "Views.NotAnImage" };
+
+    // The source image, an NV12 import of `width` x `height`, and its two plane views
+    void DeclareNv12(loom::GraphBuilder& graph, int32_t width, int32_t height)
+    {
+        graph.Declare(ImageOf(k_Rgb, lodestone::TextureFormat::RGBA8Unorm, loom::ExtentSource::Fixed(width, height, 1)));
+        const loom::ImageExpectation nv12 = loom::ImageExpectation::Exact(loom::k_Nv12Format, width, height, 1, 1, 1);
+        graph.Import(loom::ImportDeclaration{ .Key = k_Nv12, .Expectation = nv12 });
+        graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Luma, k_Nv12, 0));
+        graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Chroma, k_Nv12, 1));
+    }
+
+    void ConvertWith(loom::DispatchBuilder& pass, loom::ResourceKey<loom::Image> luma,
+                     loom::ResourceKey<loom::Image> chroma)
+    {
+        pass.Shader(k_ViewModule, "ToNv12CS");
+        pass.Bind("Rgb", k_Rgb);
+        pass.Bind("Luma", luma, loom::AccessModifier::WriteOnly);
+        pass.Bind("Chroma", chroma, loom::AccessModifier::WriteOnly);
+        pass.DispatchThreads(64, 32, 1);
+    }
+
+    void Convert(loom::DispatchBuilder& pass)
+    {
+        ConvertWith(pass, k_Luma, k_Chroma);
+    }
+
+    void ConvertSwapped(loom::DispatchBuilder& pass)
+    {
+        ConvertWith(pass, k_Chroma, k_Luma);
+    }
+
+    const loom::BindingSlot* SlotNamed(const SizeRun& run, std::string_view binding)
+    {
+        for (size_t index = 0u; index < run.Bound->Slots.size(); ++index)
+        {
+            const loom::SlotSource& source = run.Bound->Sources[index];
+
+            if (source.Bind >= 0 && run.Frozen->Passes[source.Pass].Binds[source.Bind].BindingName == binding)
+            {
+                return &run.Bound->Slots[index];
+            }
+        }
+
+        return nullptr;
+    }
+
+    // Freeze alone, for the declaration checks: the one code it reports
+    loom::DiagnosticCode FreezeCode(const loom::GraphBuilder& graph)
+    {
+        loom::CollectingSink sink;
+        [[maybe_unused]] const std::optional<loom::FrozenGraph> frozen = loom::Freeze(graph.Record(), sink);
+        return OnlyCode(sink);
+    }
+}
+
+TEST(Views, PlaneViewsBindAsTheirParentRow)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    DeclareNv12(graph, 64, 32);
+    graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, Convert);
+
+    SizeRun run;
+    RunSize(graph, run);
+    ASSERT_TRUE(run.Sized.has_value()) << run.Sink.Diagnostics().size() << " diagnostics";
+    EXPECT_EQ(run.Sink.ErrorCount(), 0);
+
+    // two views, no rows of their own: Rgb and the NV12 import are the only rows
+    ASSERT_EQ(run.Frozen->Views.size(), 2u);
+    EXPECT_EQ(run.Frozen->Resources.size(), 2u);
+
+    const loom::BindingSlot* luma = SlotNamed(run, "Luma");
+    const loom::BindingSlot* chroma = SlotNamed(run, "Chroma");
+    ASSERT_NE(luma, nullptr);
+    ASSERT_NE(chroma, nullptr);
+    EXPECT_EQ(luma->Resource, chroma->Resource);
+    EXPECT_EQ(run.Frozen->Resources[luma->Resource.Value].Key, k_Nv12.ToRef());
+    EXPECT_EQ(luma->View, 0);
+    EXPECT_EQ(chroma->View, 1);
+    EXPECT_EQ(run.Frozen->Views[1].Plane, 1);
+    EXPECT_EQ(SizedOf(run, k_Nv12.ToRef()).TextureUsage, lodestone::TextureUsageFlags::Storage);
+}
+
+// The chroma view states 32x16, which is the plane of a 64x32 parent. Under a 64x64 parent it is LM401.
+TEST(Views, APlaneExtentIsCheckedAgainstItsParent)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    DeclareNv12(graph, 64, 64);
+    graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, Convert);
+
+    SizeRun run;
+    RunSize(graph, run);
+    EXPECT_FALSE(run.Sized.has_value());
+    ASSERT_EQ(OnlyCode(run.Sink), loom::DiagnosticCode::LM401);
+    EXPECT_EQ(run.Sink.Diagnostics().front().Resource, k_Nv12.ToRef());
+}
+
+// A plane's format is the binding's: the chroma plane (rg8) under the r8 Luma binding is LM403, and so is the luma
+// plane under the rg8 Chroma binding.
+TEST(Views, APlaneFormatMustFitTheBinding)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    DeclareNv12(graph, 64, 32);
+    graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, ConvertSwapped);
+
+    SizeRun run;
+    RunSize(graph, run);
+    EXPECT_FALSE(run.Sized.has_value());
+
+    int32_t formatErrors = 0;
+
+    for (const loom::Diagnostic& diagnostic : run.Sink.Diagnostics())
+    {
+        formatErrors += diagnostic.Code == loom::DiagnosticCode::LM403 ? 1 : 0;
+    }
+
+    EXPECT_EQ(formatErrors, 2);
+}
+
+TEST(Views, AParentThatNoOneDeclaresIsLM103)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Luma, k_Nv12, 0));
+    EXPECT_EQ(FreezeCode(graph), loom::DiagnosticCode::LM103);
+}
+
+TEST(Views, AViewOfAViewOrOfABufferIsLM117)
+{
+    loom::GraphBuilder views{ "Test.Graph", "Test.Library" };
+    DeclareNv12(views, 64, 32);
+    views.Declare(loom::ImageViewDeclaration::OfPlane(k_Extra, k_Luma, 0));
+    EXPECT_EQ(FreezeCode(views), loom::DiagnosticCode::LM117);
+
+    // the image key names a buffer: a view needs an image parent
+    constexpr loom::ResourceKey<loom::Image> k_BufferAsImage{ "Views.NotAnImage" };
+    loom::GraphBuilder buffer{ "Test.Graph", "Test.Library" };
+    buffer.Declare(BufferOfBytes(k_NotAnImage, 256));
+    buffer.Declare(loom::ImageViewDeclaration::OfPlane(k_Extra, k_BufferAsImage, 0));
+    EXPECT_EQ(FreezeCode(buffer), loom::DiagnosticCode::LM117);
+}
+
+// The struct holds a mip range, a layer range and a format; Loom builds only a whole plane so far
+TEST(Views, ARangeOrAFormatIsLM118)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    DeclareNv12(graph, 64, 32);
+    loom::ImageViewDeclaration mips = loom::ImageViewDeclaration::OfPlane(k_Extra, k_Nv12, 0);
+    mips.MipCount = 1;
+    graph.Declare(mips);
+    EXPECT_EQ(FreezeCode(graph), loom::DiagnosticCode::LM118);
+}
+
+TEST(Views, APlaneTheParentLacksIsLM109)
+{
+    loom::GraphBuilder nv12{ "Test.Graph", "Test.Library" };
+    DeclareNv12(nv12, 64, 32);
+    nv12.Declare(loom::ImageViewDeclaration::OfPlane(k_Extra, k_Nv12, 2));
+    EXPECT_EQ(FreezeCode(nv12), loom::DiagnosticCode::LM109);
+
+    loom::GraphBuilder single{ "Test.Graph", "Test.Library" };
+    DeclareNv12(single, 64, 32);
+    single.Declare(loom::ImageViewDeclaration::OfPlane(k_Extra, k_Rgb, 1));
+    EXPECT_EQ(FreezeCode(single), loom::DiagnosticCode::LM109);
+}
+
+TEST(Views, TheNv12PlaneTable)
+{
+    EXPECT_EQ(loom::PlaneCountOf(loom::k_Nv12Format), 2);
+    EXPECT_EQ(loom::PlaneCountOf(lodestone::TextureFormat::RGBA8Unorm), 1);
+    EXPECT_EQ(loom::PlaneCountOf(loom::k_NoTextureFormat), 0);
+    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 0), lodestone::TextureFormat::R8Unorm);
+    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 1), lodestone::TextureFormat::RG8Unorm);
+    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 2), loom::k_NoTextureFormat);
+    EXPECT_EQ(loom::PlaneFormatOf(lodestone::TextureFormat::RGBA8Unorm, 0), lodestone::TextureFormat::RGBA8Unorm);
+    EXPECT_EQ(loom::PlaneExtentShiftOf(loom::k_Nv12Format, 0), 0);
+    EXPECT_EQ(loom::PlaneExtentShiftOf(loom::k_Nv12Format, 1), 1);
+
+    const ImageFormat nv12{ ImageComponentFormats::G8_B8R8_2Plane420, ImageDataType::UNorm };
+    EXPECT_EQ(loom::ToTextureFormat(nv12), loom::k_Nv12Format);
+
+    const std::optional<ImageFormat> back = loom::ToImageFormat(loom::k_Nv12Format);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_TRUE(IsMultiPlanarFormat(*back));
+    EXPECT_EQ(loom::TextureFormatName(loom::k_Nv12Format), "Nv12");
 }

@@ -1,3 +1,4 @@
+#include "LoomFormats.hpp"
 #include "LoomDeviceLimits.hpp"
 #include "LoomKeys.hpp"
 #include "layout/LayoutContext.hpp"
@@ -38,6 +39,23 @@ namespace
         return (threads + size - 1) / size;
     }
 
+    // A plane's side from the image's side: rounded up, as Vulkan rounds a plane's extent
+    int64_t ShiftedExtent(int64_t side, int32_t shift)
+    {
+        return (side + (int64_t{ 1 } << shift) - 1) >> shift;
+    }
+
+    int32_t PlaneShiftOfDispatch(const LayoutContext& context, const FrozenDispatch& dispatch)
+    {
+        if (dispatch.View < 0)
+        {
+            return 0;
+        }
+
+        const FrozenResource& parent = context.Frozen.Resources[dispatch.Resource.Value];
+        return PlaneExtentShiftOf(ImageFormatOf(context.Frozen, parent), context.Frozen.Views[dispatch.View].Plane);
+    }
+
     // The threads of a dispatch, when Compile knows them. DispatchThreadsOver an image with no extent yet (sized from
     // a frame target, or an import of any extent) has none.
     std::optional<ThreadCount> ThreadsOf(const LayoutContext& context, const FrozenDispatch& dispatch)
@@ -55,7 +73,9 @@ namespace
             return std::nullopt;
         }
 
-        return ThreadCount{ extent.Width, extent.Height, extent.Depth };
+        // over a view: the threads cover its plane
+        const int32_t shift = PlaneShiftOfDispatch(context, dispatch);
+        return ThreadCount{ ShiftedExtent(extent.Width, shift), ShiftedExtent(extent.Height, shift), extent.Depth };
     }
 
     // Reports each axis whose count exceeds its limit

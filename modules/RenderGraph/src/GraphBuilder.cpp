@@ -46,6 +46,11 @@ namespace loom
         record->Samplers.push_back(DeclarationRecord<SamplerDeclaration>{ .Value = declaration, .Where = where });
     }
 
+    void GraphBuilder::Declare(const ImageViewDeclaration& declaration, std::source_location where)
+    {
+        record->Views.push_back(DeclarationRecord<ImageViewDeclaration>{ .Value = declaration, .Where = where });
+    }
+
     void GraphBuilder::Import(const ImportDeclaration& declaration, std::source_location where)
     {
         record->Imports.push_back(DeclarationRecord<ImportDeclaration>{ .Value = declaration, .Where = where });

@@ -360,6 +360,7 @@ namespace loom
         std::vector<DeclarationRecord<SamplerDeclaration>> Samplers;
         std::vector<DeclarationRecord<ImportDeclaration>> Imports;
         std::vector<DeclarationRecord<BufferImportDeclaration>> BufferImports;
+        std::vector<DeclarationRecord<ImageViewDeclaration>> Views;
         std::vector<FrameTargetImportRecord> FrameTargets;
         std::vector<DeclarationRecord<OutputDeclaration>> Outputs;
 

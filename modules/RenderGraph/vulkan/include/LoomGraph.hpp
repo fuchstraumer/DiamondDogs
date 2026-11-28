@@ -85,8 +85,9 @@ namespace loom
         ResourceKindNotYet = 5,         // a cube image, a format that RhiResources cannot create, or more frame targets
                                         // than LoomFrame holds (k_LoomMaxFrameTargets)
         PlacementNotBound = 6,          // a Handle or Pointer form: the bindless and BDA binding model (T2)
-        BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target, or a
-                                        // bound vertex buffer (step 7 Q8: vertices are pulled)
+        BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target, a
+                                        // bound vertex buffer (step 7 Q8: vertices are pulled), or a view of a
+                                        // declared image or of a history ring
         DescriptorLayoutFailed = 8,
         PipelineLayoutFailed = 9,
         ShaderCreateFailed = 10,        // no longer used: shader objects are made on the compile thread (LM705)

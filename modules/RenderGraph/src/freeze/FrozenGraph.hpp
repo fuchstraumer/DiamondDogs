@@ -76,6 +76,15 @@ namespace loom
         std::source_location Where;
     };
 
+    // A view (ImageViewDeclaration). Not a resource row: a bind of the view key resolves to Parent, with View set.
+    struct FrozenView
+    {
+        KeyRef Key;
+        ResourceIndex Parent;
+        int32_t Plane{ -1 };
+        std::source_location Where;
+    };
+
     struct FrozenFrameTarget
     {
         KeyRef Key;
@@ -132,6 +141,7 @@ namespace loom
         ResourceIndex Resource;
         ResourceKind Kind;
         BindNarrowing Narrowing;
+        int32_t View{ -1 };                 // FrozenGraph::Views, when the bind names a view of Resource
         bool Previous{ false };
         bool FrameStart{ false };
         std::source_location Where;
@@ -141,6 +151,7 @@ namespace loom
     {
         DispatchForm Form;
         ResourceIndex Resource;             // ThreadsOver: the image. Indirect: the argument buffer. Threads: invalid.
+        int32_t View{ -1 };                 // ThreadsOver a view: FrozenGraph::Views; the threads cover the view
         int32_t X{ -1 };
         int32_t Y{ -1 };
         int32_t Z{ -1 };
@@ -283,6 +294,7 @@ namespace loom
         std::vector<SamplerDeclaration> Samplers;
         std::vector<ImportDeclaration> Imports;
         std::vector<BufferImportDeclaration> BufferImports;
+        std::vector<FrozenView> Views;
         std::vector<FrozenFrameTarget> FrameTargets;
         std::vector<FrozenOutput> Outputs;
 

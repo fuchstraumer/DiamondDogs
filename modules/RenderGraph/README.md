@@ -145,8 +145,9 @@ Bind reads the layout of the variant that Resolve selected:
      target's target, allocation and render extents. A shader declares it with `import LoomFrame;`
      (`shaders/LoomFrame.slang`; its cook adds `LOOM_SHADER_DIR` to `INCLUDE_DIRS`). So a pass keeps its one `Params`
      key and still reads the frame's facts. `loom_tests` checks the C++ mirror against the cooked Slang layout.
-   - A view and its root bound to different keys in one pass is LM307 (see "Views and aliases" below). The check
-     sees one pass only: a pass that binds the view without its root has nothing to compare with.
+   - A same-as binding and its root bound to different keys in one pass is LM307 (see "Views, same-as bindings and
+     aliases" below). The check sees one pass only: a pass that binds the same-as binding without its root has
+     nothing to compare with.
 3. `Params.cpp`: the `Params` statement against the entry point constants. LM305 is a size check, `sizeof(T)`
    against `Constants().ByteSize()`. The generated `Params<CookProfile>` already asserts each offset, so the size
    catches a type of the wrong profile. Constants that hold caller data and no `Params` statement are LM302.
@@ -788,15 +789,39 @@ lacks (16-bit unorm, signed integer, three-component), and each of those is a re
 declared opaque in the header, so it stays light; code that names an enumerator includes Lodestone's
 `ResourceFlags.hpp`. RhiResources' flags are in `RhiResourceFlags.hpp` (renamed 2026-11-19 to end a name clash).
 
-## Views and aliases
+## Views, same-as bindings and aliases
 
-Two words, two opposite ideas. Keep them apart in code, comments and diagnostics.
+Three words, three ideas. Keep them apart in code, comments and diagnostics. The line between the first two is where
+it is said: the graph declares a view, and the shader states a same-as binding.
 
-- **A view** is one resource seen through more than one binding, all valid at the same time. PlanetGen binds one
-  buffer as atomic `uint`s in some entry points and as plain `int4`s where it only reads. The shader marks the second
-  binding as a view of the first (`ViewOf:<root>` today, Lodestone request C27 later). Order treats every binding of
-  one key as one resource, so views need nothing from Order. Size compares them in bytes; Bind checks that a view and
-  its root name one key (LM307).
+- **A view** is a key of its own that the graph declares over part of a parent image:
+  `graph.Declare(ImageViewDeclaration::OfPlane(k_Luma, k_Nv12, 0))`. Only a whole plane of a multi-planar image
+  (NV12) is built; the struct already holds a mip range, a layer range and a format, and any of them is LM118. A view
+  is not a resource row. Freeze resolves a bind or a `DispatchThreadsOver` of the view key to the parent's row, with
+  `FrozenBind::View` (then `BindingSlot::View`) naming the view in `FrozenGraph::Views`. So readiness, epochs,
+  barriers (whole image), Order, aliasing and `Supply` all act on the parent, and nothing in them knows views exist.
+  Size checks a view's binding against the plane's format (`PlaneFormatOf`: NV12 is R8, then RG8), and scales the
+  extent that the binding states up to the parent's (`PlaneExtentShiftOf`: the chroma plane is half size); a
+  `DispatchThreadsOver` a view covers the plane. A color or depth target, or a recorder's image use, takes the whole
+  image: a view there is LM118. A view of a view, or of a key that is not an image, is LM117; a plane the parent's
+  format lacks is LM109.
+  - **Vulkan:** a view of an import with no history. `PollRows` makes each view with RhiResources'
+    `CreateImageView` for every epoch of its parent (the plane aspect, the plane format, and the usages of the
+    view's slots: storage, sampled, or both), and reports the parent row Pending until its views exist, so its passes
+    skip until then; an old view goes to `Retired`. A slot with `View >= 0` writes the view's handle, and
+    `GroupsOverImage` sizes a ThreadsOver a view to the plane (rounded up). The parent's barriers name the color
+    aspect, which covers both planes of a non-disjoint image. Realize refuses a view of a declared image or of a
+    history ring (`BindingNotYet`). WebGPU refuses every view: it has no multi-planar images.
+  - **The cost of whole-image views:** two passes that write two planes write one row, so Order needs them ordered
+    (LM502), and it makes data-flow edges only for a row with one writer, so their reader needs an order too.
+    `LoomViewTest` does both with anchors; one pass that writes both planes needs neither. Per-subresource state in
+    Order and the barriers (a slot per plane) would lift this with no API change. A byte range of a buffer is a view
+    too, later.
+- **A same-as binding** is one key seen through more than one binding in the shader, all valid at the same time.
+  PlanetGen binds one buffer as atomic `uint`s in some entry points and as plain `int4`s where it only reads. The
+  shader marks the second binding as the same as the first (`SameAs:<root>` today, Lodestone request C27 later). Order
+  treats every binding of one key as one resource, so same-as bindings need nothing from Order. Size compares them in
+  bytes; Bind checks that a same-as binding and its root name one key (LM307).
 - **An alias** is more than one resource sharing one memory, never valid at the same time. "Aliasing" below has the
   details.
 
@@ -852,7 +877,8 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 |---|---|---|
 | R3: a boolean capability axis that still varies after the device filter takes `true` | `PrefersCapableValue`, `src/resolve/Helpers.cpp` | `PreferCapable()`, once request C25 makes it ignore axes that a capability gates off |
 | A shim in an entry point parameter reflects as `data` in scope `entryPointParams_<name>` | `BindingNameOf`, `src/bind/Helpers.cpp` | Request C26 |
-| A view names its root in the tag `ViewOf:<root>` | `ViewRootOf`, `src/bind/Helpers.cpp` | Request C27 |
+| A same-as binding names its root in the tag `SameAs:<root>` | `SameAsRootOf`, `src/bind/Helpers.cpp` | Request C27 |
+| NV12 has no `TextureFormat`; Loom uses the value 0xF0 | `k_Nv12Format`, `include/LoomFormats.hpp` | Request C33 |
 
 ## Tests
 
@@ -865,7 +891,7 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 | `test_frozen_graph.cpp`, `test_freeze_resolve.cpp`, `test_freeze_draw.cpp` | Freeze. |
 | `test_resolve.cpp` (`LoomResolveTest.slang`, `LoomResolveOther.slang`) | Resolve, and the host header layout. |
 | `test_bind.cpp` (`LoomBindTest.slang`) | Bind, Freeze's bind rules, and Freeze to Order with Bind's access table. |
-| `test_size.cpp` (`LoomSizeTest.slang`) | Size for buffers and images, and LM307. |
+| `test_size.cpp` (`LoomSizeTest.slang`, `LoomViewTest.slang`) | Size for buffers and images, LM307, and views (`Views.*`: plane views resolve to their parent row, the plane format and extent checks, LM103, LM117, LM118 and LM109 for views, the NV12 plane table). |
 | `test_layout.cpp` (`LoomLayoutTest.slang`) | Layout: group counts, LM601-LM604, and pipeline sharing. |
 | `test_order.cpp`, `test_explain.cpp` | Order and `Explain`, from hand-made access tables. |
 | `test_diagnostics.cpp` | The catalog and the sinks. |
@@ -891,6 +917,12 @@ extent sizes the dispatch; a history buffer and a history image that count frame
 Then it supplies a new Lut with a `GpuWait` on a host timeline at 0: the frame that samples it must not finish until the
 test signals that timeline, and must finish after. Every value must match the CPU, with zero validation messages. See
 "What synchronization validation sees" for what it cannot prove.
+
+`tests/integration_tests/LoomViewTest` runs views on a real device, headless: an imported 64x64 NV12 image (an import
+of any extent, so the backend sizes the dispatches) and its two plane views. LumaCS and ChromaCS write the planes with
+DispatchThreadsOver each view, ordered by anchors, and ReadPlanesCS samples both views into buffers (RhiResources has
+no copy path for a multi-planar image). Every byte must match the CPU, with zero validation messages. The device needs
+`shaderStorageImageExtendedFormats` for the R8 and RG8 storage writes.
 
 `tests/integration_tests/LoomDrawTest` runs step 7 on a real device, headless, into a 64x64 RGBA8
 `OffscreenFrameTarget`. The graph (`LoomDrawGraph.cpp`, shared with LoomTriangleTest) is a compute cull that writes

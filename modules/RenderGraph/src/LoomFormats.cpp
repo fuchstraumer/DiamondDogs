@@ -113,6 +113,11 @@ namespace
 
 std::optional<lodestone::TextureFormat> ToTextureFormat(const ImageFormat& format) noexcept
 {
+    if (IsMultiPlanarFormat(format))
+    {
+        return k_Nv12Format;
+    }
+
     const std::optional<TextureFormat> depth = DepthFormatOf(format.ComponentFormat);
     if (depth.has_value())
     {
@@ -174,6 +179,7 @@ std::optional<ImageFormat> ToImageFormat(lodestone::TextureFormat format) noexce
         ImageFormat{ ImageComponentFormats::R32, ImageDataType::UInt },
         ImageFormat{ ImageComponentFormats::RG32, ImageDataType::UInt },
         ImageFormat{ ImageComponentFormats::RGBA32, ImageDataType::UInt },
+        ImageFormat{ ImageComponentFormats::G8_B8R8_2Plane420, ImageDataType::UNorm },
     };
 
     for (const ImageFormat& candidate : k_Candidates)
@@ -189,6 +195,11 @@ std::optional<ImageFormat> ToImageFormat(lodestone::TextureFormat format) noexce
 
 std::string_view TextureFormatName(lodestone::TextureFormat format) noexcept
 {
+    if (format == k_Nv12Format)
+    {
+        return "Nv12";
+    }
+
     switch (format)
     {
     case TextureFormat::R8Unorm:
@@ -322,6 +333,37 @@ int32_t ComponentCountOf(lodestone::TextureFormat format) noexcept
     }
 
     return 0;
+}
+
+
+int32_t PlaneCountOf(lodestone::TextureFormat format) noexcept
+{
+    if (format == k_NoTextureFormat)
+    {
+        return 0;
+    }
+
+    return format == k_Nv12Format ? 2 : 1;
+}
+
+lodestone::TextureFormat PlaneFormatOf(lodestone::TextureFormat format, int32_t plane) noexcept
+{
+    if (plane < 0 || plane >= PlaneCountOf(format))
+    {
+        return k_NoTextureFormat;
+    }
+
+    if (format != k_Nv12Format)
+    {
+        return format;
+    }
+
+    return plane == 0 ? TextureFormat::R8Unorm : TextureFormat::RG8Unorm;
+}
+
+int32_t PlaneExtentShiftOf(lodestone::TextureFormat format, int32_t plane) noexcept
+{
+    return format == k_Nv12Format && plane == 1 ? 1 : 0;
 }
 
 }

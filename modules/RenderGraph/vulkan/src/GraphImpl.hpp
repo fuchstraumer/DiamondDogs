@@ -48,6 +48,13 @@ namespace loom
         rhi::GpuWait SupplierWait;
     };
 
+    // One view (FrozenGraph::Views): its object for the parent row's current epoch. An empty future: none made yet.
+    struct ViewRuntime
+    {
+        rhi::ResourceFuture<GraphicsResource> Future;
+        uint32_t Epoch{ 0u };           // the parent epoch that Future was made for
+    };
+
     // The Vulkan objects of one pipeline. The set layouts are one per group, 0 to the highest group the slots use.
     struct PipelineRuntime
     {
@@ -139,6 +146,7 @@ namespace loom
         rhi::OperationFuture TimelineRegistration;
 
         std::vector<RowRuntime> Rows;                   // [resource row]; frame-target rows have none
+        std::vector<ViewRuntime> Views;                 // [view]: made by PollRows for each epoch of the parent
         // Aliasing: the packing, one heap per AliasLayout::Heaps entry, and the placed rows that wait for their heap.
         // A placed row's future is empty until Tick makes it (CreatePlacedRows).
         AliasLayout Aliases;

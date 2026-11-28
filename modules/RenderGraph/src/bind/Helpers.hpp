@@ -16,10 +16,11 @@ namespace loom::bind
     // parameter name from the scope.
     [[nodiscard]] std::string_view BindingNameOf(const lodestone::manifest::ResolvedResource& resource);
 
-    // The binding that `resource` is a view of, or empty when it is a root. A view is another typed binding of the
-    // same memory: an atomic buffer and a plain read-only binding of it, for example. Stub for Lodestone request C27:
-    // the shader states it as the tag "ViewOf:<root binding name>".
-    [[nodiscard]] std::string_view ViewRootOf(const lodestone::manifest::ResolvedResource& resource);
+    // The binding that `resource` is the same as, or empty when it is a root. A same-as binding is another typed
+    // binding of the same key: an atomic buffer and a plain read-only binding of it, for example. Not a view: a view is
+    // a key of its own that the graph declares. Stub for Lodestone request C27: the shader states it as the tag
+    // "SameAs:<root binding name>".
+    [[nodiscard]] std::string_view SameAsRootOf(const lodestone::manifest::ResolvedResource& resource);
 
     // Lodestone's reflected access as Order's access. A uniform buffer and a sampler reflect no access: both are
     // reads. Append, consume and rasterizer-ordered access read and write.

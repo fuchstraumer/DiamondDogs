@@ -139,6 +139,12 @@ namespace
             }
         };
 
+        // the views first: a view goes before the image it views (today views are of imports only)
+        for (const ViewRuntime& view : Views)
+        {
+            destroyMade(view.Future);
+        }
+
         for (const RowRuntime& row : Rows)
         {
             if (row.Owned)

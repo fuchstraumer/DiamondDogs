@@ -180,6 +180,29 @@ namespace loom
         OnNoHistory NoHistoryAction{ OnNoHistory::Invalid };
     };
 
+    // A view: a key of its own over part of a parent image (README "Views, same-as bindings and aliases"). It is not a
+    // resource row: a bind of the view is a bind of the parent, so the parent's readiness and barriers cover it. Size
+    // derives its format and extent from the parent. Only Plane is supported now: the other fields must say "the whole
+    // parent" (FirstMip 0, MipCount k_AllMips, FirstLayer 0, LayerCount k_AllLayers, Format k_NoTextureFormat), or
+    // Freeze reports LM118.
+    inline constexpr int32_t k_AllMips = -1;
+    inline constexpr int32_t k_AllLayers = -1;
+
+    struct ImageViewDeclaration
+    {
+        ResourceKey<Image> Key;
+        ResourceKey<Image> Of;
+        int32_t Plane{ -1 };        // the plane of a multi-planar parent (NV12: 0 luma, 1 chroma)
+        int32_t FirstMip{ 0 };
+        int32_t MipCount{ k_AllMips };
+        int32_t FirstLayer{ 0 };
+        int32_t LayerCount{ k_AllLayers };
+        lodestone::TextureFormat Format{ k_NoTextureFormat };  // derived from the parent
+
+        // The whole of one plane
+        static ImageViewDeclaration OfPlane(ResourceKey<Image> key, ResourceKey<Image> of, int32_t plane) noexcept;
+    };
+
     struct SamplerDeclaration
     {
         ResourceKey<Sampler> Key;

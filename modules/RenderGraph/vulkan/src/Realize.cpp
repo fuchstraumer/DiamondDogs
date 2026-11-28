@@ -761,6 +761,20 @@ namespace
             return RealizeError::SettleUnset;
         }
 
+        // views (ImageViewDeclaration): of an import with no history only, for now. A declared multi-planar image
+        // needs creation flags (mutable format, extended usage) that Realize does not set, and a history ring would
+        // need a view per copy.
+        for (const FrozenView& view : data.Frozen.Views)
+        {
+            const FrozenResource& parent = data.Frozen.Resources[view.Parent.Value];
+            const bool supported = parent.Origin == ResourceOrigin::Imported && data.CopyCounts[view.Parent.Value] == 1;
+
+            if (!supported)
+            {
+                return RealizeError::BindingNotYet;
+            }
+        }
+
         // vertices are pulled (step 7 Q8)
         for (const FrozenPass& pass : data.Frozen.Passes)
         {
@@ -1001,6 +1015,7 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const int32_t resourceCount = static_cast<int32_t>(data.Frozen.Resources.size());
         graph.Rows.resize(resourceCount);
+        graph.Views.resize(data.Frozen.Views.size());
         graph.States.assign(data.RowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
 
         if (aliasing == MemoryAliasing::On || aliasing == MemoryAliasing::OnPoisoned)

@@ -2,6 +2,7 @@
 #include "freeze/Reports.hpp"
 #include "freeze/FreezeContext.hpp"
 #include "Declarations.hpp"
+#include "LoomFormats.hpp"
 #include "FrozenGraph.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
@@ -190,6 +191,75 @@ namespace loom::freeze
 
             context.Graph.Resources.emplace_back(resource);
             context.Graph.BufferImports.emplace_back(decl.Value);
+        }
+    }
+
+    // Fork 3: the struct holds every range, and only a whole plane, with the derived format, is built
+    bool IsWholePlane(const ImageViewDeclaration& view)
+    {
+        return view.FirstMip == 0 && view.MipCount == k_AllMips && view.FirstLayer == 0 &&
+               view.LayerCount == k_AllLayers && view.Format == k_NoTextureFormat;
+    }
+
+    void PublishViews(FreezeContext& context)
+    {
+        for (const DeclarationRecord<ImageViewDeclaration>& decl : context.Record.Views)
+        {
+            const KeyRef key = decl.Value.Key.ToRef();
+            const KeyRef parentKey = decl.Value.Of.ToRef();
+            const auto found = context.Keys.find(parentKey.Hash);
+
+            if (found == context.Keys.end())
+            {
+                Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM103, decl.Where);
+                diag.Resource = parentKey;
+                context.Sink.Report(diag);
+                continue;
+            }
+
+            // copied: Publish below can rehash the table
+            const KeyEntry parent = found->second;
+
+            if (parent.Class != KeyClass::Image || parent.View >= 0)
+            {
+                Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM117, decl.Where);
+                diag.OtherWhere = parent.Where;
+                diag.Resource = parentKey;
+                context.Sink.Report(diag);
+                continue;
+            }
+
+            if (!IsWholePlane(decl.Value))
+            {
+                Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM118, decl.Where);
+                diag.Resource = key;
+                context.Sink.Report(diag);
+                continue;
+            }
+
+            const lodestone::TextureFormat parentFormat = ImageFormatOf(context.Graph, context.Graph.Resources[parent.Index]);
+
+            if (PlaneFormatOf(parentFormat, decl.Value.Plane) == k_NoTextureFormat)
+            {
+                ReportOutOfRange(context, "Plane", decl.Value.Plane, decl.Where);
+                continue;
+            }
+
+            const int32_t viewIndex = static_cast<int32_t>(context.Graph.Views.size());
+
+            if (!Publish(context, key, KeyClass::Image, parent.Index, decl.Where))
+            {
+                continue;
+            }
+
+            context.Keys[key.Hash].View = viewIndex;
+            context.Graph.Views.push_back(FrozenView
+            {
+                .Key = key,
+                .Parent = ResourceIndex{ parent.Index },
+                .Plane = decl.Value.Plane,
+                .Where = decl.Where,
+            });
         }
     }
 

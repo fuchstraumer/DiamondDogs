@@ -372,11 +372,16 @@ namespace
             const FrozenPass& pass = frozen.Passes[source.Pass];
             const FrozenBind& bind = pass.Binds[source.Bind];
             const FrozenResource& row = frozen.Resources[resource.Value];
+
+            // a view's binding sees its plane: the plane's format, and an extent that is the parent's shifted down
+            const int32_t plane = bind.View >= 0 ? frozen.Views[bind.View].Plane : 0;
+            const lodestone::TextureFormat parentFormat = ImageFormatOf(frozen, row);
+            const int32_t shift = PlaneExtentShiftOf(parentFormat, plane);
             const ImageBinding binding
             {
                 .Reflection = source.Reflection,
                 .Row = row,
-                .Format = ImageFormatOf(frozen, row),
+                .Format = PlaneFormatOf(parentFormat, plane),
                 .Pass = pass.Key,
                 .Name = bind.BindingName,
                 .Where = bind.Where,
@@ -387,9 +392,12 @@ namespace
             CheckBindingFormat(sink, binding);
             CheckBindingDimension(sink, binding, image);
 
-            const std::optional<ImageExtent> stated = StatedExtentOf(source.Reflection);
+            std::optional<ImageExtent> stated = StatedExtentOf(source.Reflection);
             if (stated.has_value())
             {
+                // the parent's facts hold the parent's extent
+                stated->Width <<= shift;
+                stated->Height <<= shift;
                 image.Extents.push_back(StatedExtent{ .Extent = *stated,
                                                       .Pass = pass.Key,
                                                       .Binding = bind.BindingName,
