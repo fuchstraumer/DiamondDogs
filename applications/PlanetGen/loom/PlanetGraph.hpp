@@ -106,6 +106,13 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> k_SuturePoints{ "Planet.SuturePoints" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_SutureDistance{ "Planet.SutureDistance" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_GapSource{ "Planet.GapSource" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardParent{ "Planet.ShardParent" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardSize{ "Planet.ShardSize" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardContCount{ "Planet.ShardContCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardPlateTotals{ "Planet.ShardPlateTotals" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardBorderVotes{ "Planet.ShardBorderVotes" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardJob{ "Planet.ShardJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardDispatch{ "Planet.ShardDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_LiveGroupCounts{ "Planet.LiveGroupCounts" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_PlateLiveOffset{ "Planet.PlateLiveOffset" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_LiveDispatch{ "Planet.LiveDispatch" };

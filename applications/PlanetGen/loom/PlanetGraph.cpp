@@ -88,6 +88,15 @@ namespace planet_loom
         inline constexpr loom::PassKey k_EscapePrefixSumPass{ "Planet.Pass.EscapePrefixSum" };
         inline constexpr loom::PassKey k_ApplyEscapeAndSurgePass{ "Planet.Pass.ApplyEscapeAndSurge" };
         inline constexpr loom::PassKey k_RefreshOwnersAfterCollisionPass{ "Planet.Pass.RefreshOwnersAfterCollision" };
+        inline constexpr loom::PassKey k_ShardTileUnionPass{ "Planet.Pass.ShardTileUnion" };
+        inline constexpr loom::PassKey k_ShardStitchSeamsPass{ "Planet.Pass.ShardStitchSeams" };
+        inline constexpr loom::PassKey k_ShardFlattenAndCountPass{ "Planet.Pass.ShardFlattenAndCount" };
+        inline constexpr loom::PassKey k_ShardPickCandidatePass{ "Planet.Pass.ShardPickCandidate" };
+        inline constexpr loom::PassKey k_ShardCountHostBorderPass{ "Planet.Pass.ShardCountHostBorder" };
+        inline constexpr loom::PassKey k_ShardFinalizeJobPass{ "Planet.Pass.ShardFinalizeJob" };
+        inline constexpr loom::PassKey k_TransferAbsorbedShardPass{ "Planet.Pass.TransferAbsorbedShard" };
+        inline constexpr loom::PassKey k_ClearAbsorbedShardPass{ "Planet.Pass.ClearAbsorbedShard" };
+        inline constexpr loom::PassKey k_RefreshOwnersAfterAbsorbPass{ "Planet.Pass.RefreshOwnersAfterAbsorb" };
         inline constexpr loom::PassKey k_CountLiveCellsPass{ "Planet.Pass.CountLiveCells" };
         inline constexpr loom::PassKey k_OffsetLiveCellsPass{ "Planet.Pass.OffsetLiveCells" };
         inline constexpr loom::PassKey k_ScatterLiveCellsPass{ "Planet.Pass.ScatterLiveCells" };
@@ -120,7 +129,7 @@ namespace planet_loom
             k_TelemetryPostRiftPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 42> k_SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 51> k_SimulationPassKeys
         {
             k_OwnersPass,
             k_CountVotesPass,
@@ -147,6 +156,15 @@ namespace planet_loom
             k_EscapePrefixSumPass,
             k_ApplyEscapeAndSurgePass,
             k_RefreshOwnersAfterCollisionPass,
+            k_ShardTileUnionPass,
+            k_ShardStitchSeamsPass,
+            k_ShardFlattenAndCountPass,
+            k_ShardPickCandidatePass,
+            k_ShardCountHostBorderPass,
+            k_ShardFinalizeJobPass,
+            k_TransferAbsorbedShardPass,
+            k_ClearAbsorbedShardPass,
+            k_RefreshOwnersAfterAbsorbPass,
             k_CountLiveCellsPass,
             k_OffsetLiveCellsPass,
             k_ScatterLiveCellsPass,
@@ -166,7 +184,7 @@ namespace planet_loom
             k_MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 59> k_AllPassKeys
+        inline constexpr std::array<loom::PassKey, 68> k_AllPassKeys
         {
             k_InitZeroCountersPass,
             k_OwnersPass,
@@ -194,6 +212,15 @@ namespace planet_loom
             k_EscapePrefixSumPass,
             k_ApplyEscapeAndSurgePass,
             k_RefreshOwnersAfterCollisionPass,
+            k_ShardTileUnionPass,
+            k_ShardStitchSeamsPass,
+            k_ShardFlattenAndCountPass,
+            k_ShardPickCandidatePass,
+            k_ShardCountHostBorderPass,
+            k_ShardFinalizeJobPass,
+            k_TransferAbsorbedShardPass,
+            k_ClearAbsorbedShardPass,
+            k_RefreshOwnersAfterAbsorbPass,
             k_CountLiveCellsPass,
             k_OffsetLiveCellsPass,
             k_ScatterLiveCellsPass,
@@ -570,6 +597,13 @@ namespace planet_loom
         if (!config.FrozenReferenceCrust)
         {
             DeclareBuffer(graph, k_GapSource, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, k_ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, k_ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, k_ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, k_ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::EscapeHistogram, size);
+            DeclareBuffer(graph, k_ShardBorderVotes, loom::ResourceLifetime::Frame, planet::BufferExtent::Plates, size);
+            DeclareBuffer(graph, k_ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size);
+            DeclareBuffer(graph, k_ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
         }
         DeclareBuffer(graph, k_LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
         DeclareBuffer(graph, k_PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size);
@@ -868,6 +902,7 @@ namespace planet_loom
                     pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
                     pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::PoleRatesIn, k_PoleRates);
                     pass.Bind(ep::Rotations, k_Rotations);
                     pass.Bind(ep::PlateCapCenters, k_PlateCapCenters, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateCapSpreadIn, k_PlateCapSpread);
@@ -1106,6 +1141,137 @@ namespace planet_loom
             });
 
             addStageDump(k_DumpAfterCollisionPass);
+
+            // 21a. Disconnected shard absorption and tiny-plate retirement (ShardAbsorb.slang).
+            // Welds at most one eligible small shard or tiny plate per step into its longest-shared-border host.
+            if (!config.FrozenReferenceCrust)
+            {
+                seq.AddDispatch(k_ShardTileUnionPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardTileUnionCS;
+                    pass.Shader(k_Module, "ShardTileUnionCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::ShardBorderVotes, k_ShardBorderVotes, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardContCount, k_ShardContCount, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardJob, k_ShardJob, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardParent, k_ShardParent, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardPlateTotals, k_ShardPlateTotals, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardSize, k_ShardSize, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(k_ShardStitchSeamsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardStitchSeamsCS;
+                    pass.Shader(k_Module, "ShardStitchSeamsCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::ShardParent, k_ShardParent);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(k_ShardFlattenAndCountPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardFlattenAndCountCS;
+                    pass.Shader(k_Module, "ShardFlattenAndCountCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::ShardContCount, k_ShardContCount);
+                    pass.Bind(ep::ShardParent, k_ShardParent);
+                    pass.Bind(ep::ShardPlateTotals, k_ShardPlateTotals);
+                    pass.Bind(ep::ShardSize, k_ShardSize);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(k_ShardPickCandidatePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardPickCandidateCS;
+                    pass.Shader(k_Module, "ShardPickCandidateCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::ShardContCountIn, k_ShardContCount);
+                    pass.Bind(ep::ShardJob, k_ShardJob);
+                    pass.Bind(ep::ShardParentIn, k_ShardParent);
+                    pass.Bind(ep::ShardPlateTotalsIn, k_ShardPlateTotals);
+                    pass.Bind(ep::ShardSizeIn, k_ShardSize);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(k_ShardCountHostBorderPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardCountHostBorderCS;
+                    pass.Shader(k_Module, "ShardCountHostBorderCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::ShardBorderVotes, k_ShardBorderVotes);
+                    pass.Bind(ep::ShardJobIn, k_ShardJob);
+                    pass.Bind(ep::ShardParentIn, k_ShardParent);
+                    pass.Bind(ep::ShardSizeIn, k_ShardSize);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(k_ShardFinalizeJobPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardFinalizeJobCS;
+                    pass.Shader(k_Module, "ShardFinalizeJobCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::PlateCapCenters, k_PlateCapCenters);
+                    pass.Bind(ep::ShardBorderVotesIn, k_ShardBorderVotes);
+                    pass.Bind(ep::ShardDispatch, k_ShardDispatch, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardJob, k_ShardJob);
+                    pass.Bind(ep::ShardPlateTotalsIn, k_ShardPlateTotals);
+                    pass.Bind(ep::ShardSizeIn, k_ShardSize);
+                    pass.DispatchThreads(1, 1, 1);
+                });
+
+                seq.AddDispatch(k_TransferAbsorbedShardPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TransferAbsorbedShardCS;
+                    pass.Shader(k_Module, "TransferAbsorbedShardCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
+                    pass.Bind(ep::CrustState, k_CrustState);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::Rotations, k_Rotations);
+                    pass.Bind(ep::ShardJobIn, k_ShardJob);
+                    pass.Bind(ep::ShardParentIn, k_ShardParent);
+                    pass.DispatchIndirect(k_ShardDispatch, 0);
+                });
+
+                seq.AddDispatch(k_ClearAbsorbedShardPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ClearAbsorbedShardCS;
+                    pass.Shader(k_Module, "ClearAbsorbedShardCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
+                    pass.Bind(ep::OwnersIn, k_Owners);
+                    pass.Bind(ep::Rotations, k_Rotations);
+                    pass.Bind(ep::ShardJobIn, k_ShardJob);
+                    pass.Bind(ep::ShardParentIn, k_ShardParent);
+                    pass.DispatchIndirect(k_ShardDispatch, 0);
+                });
+
+                seq.AddDispatch(k_RefreshOwnersAfterAbsorbPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::RefreshOwnersAfterAbsorbCS;
+                    pass.Shader(k_Module, "RefreshOwnersAfterAbsorbCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                    pass.Bind(ep::Owners, k_Owners);
+                    pass.Bind(ep::PreviousPlate, k_PreviousPlate);
+                    pass.Bind(ep::Rotations, k_Rotations);
+                    pass.Bind(ep::ShardJobIn, k_ShardJob);
+                    pass.Bind(ep::ShardParentIn, k_ShardParent);
+                    pass.DispatchIndirect(k_ShardDispatch, 0);
+                });
+            }
 
             // 22. CountLiveCellsCS
             seq.AddDispatch(k_CountLiveCellsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)

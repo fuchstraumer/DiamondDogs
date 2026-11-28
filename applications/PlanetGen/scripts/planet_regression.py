@@ -112,10 +112,13 @@ def _print_summary_table(checkpoints: list[dict[str, Any]], preset: str, order: 
     print(f"\n=== PlanetGen Regression Summary (preset={preset}, order={order}, elapsed={elapsed_s:.1f}s) ===")
     header = (
         f"{'Age':>6} {'Verdict':>7} {'Land%':>6} {'W1km':>6} {'p99':>5} {'N_eff':>5} {'MaxP%':>6} "
-        f"{'Conf':>5} {'Hole':>5} {'Slope':>6} {'AgeM':>5} {'Yng%':>5} {'VolcF':>5} {'Col':>4} {'Rift':>4} {'RBlk':>4}"
+        f"{'Frags':>6} {'Conf':>5} {'Hole':>5} {'AgeM':>5} {'Yng%':>5} "
+        f"{'Cliff':>6} {'Smr%':>5} {'Crv%':>5} {'Cmb%':>5} {'Wake':>5} {'Born/s':>6} {'Col':>4} {'Rift':>4} {'RBlk':>4}"
     )
     print(header)
     print("-" * len(header))
+    prev_step = 0
+    prev_born = 0
     for cp in checkpoints:
         hp = cp["healpix"]
         tm = cp["telemetry"]
@@ -123,14 +126,20 @@ def _print_summary_table(checkpoints: list[dict[str, Any]], preset: str, order: 
         tp = hp["topology"]
         hy = hp["hypsometry"]
         sf = hp["seafloor_and_orogeny"]
-        sp = hp["spectrum"]
-        volc_bad = int(tm.get("UpliftVolcanicToContFlips", 0)) + int(tm.get("UpliftVolcanicOverwritten", 0))
+        dstep = max(cp["step"] - prev_step, 1)
+        born_total = int(tm.get("OceanCellsBorn", 0))
+        born_per_step = (born_total - prev_born) / dstep if cp["step"] > 0 else 0.0
+        prev_step = cp["step"]
+        prev_born = born_total
+        wake_str = f"{sf['island_wake_count']}/{sf['small_island_count']}"
         print(
             f"{cp['age_my']:6.0f} {cp['verdict']:>7} {hy['land_frac']*100:6.2f} {hy['wasserstein_earth_km']:6.3f} "
             f"{hy['relief_p99_km']:5.2f} {pe['n_eff']:5.2f} {pe['largest_plate_share']*100:6.1f} "
-            f"{tp['continental_components_le4_cells']:5d} {tp['ocean_pinholes_1cell']:5d} {sp['slope_l6_32']:6.2f} "
+            f"{pe['plate_fragments_total']:6d} {tp['continental_components_le4_cells']:5d} {tp['ocean_pinholes_1cell']:5d} "
             f"{sf['ocean_age_mean_my']:5.1f} {sf['young_ridge_frac_under_5my']*100:5.1f} "
-            f"{volc_bad:5d} {int(tm.get('CollisionsTriggered', 0)):4d} "
+            f"{sf['interior_age_cliff_norm']:6.2f} {sf['copy_smear_area_frac']*100:5.2f} "
+            f"{sf['age_curvature_gt3_frac']*100:5.1f} {sf['comb_tooth_frac']*100:5.2f} {wake_str:>5} "
+            f"{born_per_step:6.0f} {int(tm.get('CollisionsTriggered', 0)):4d} "
             f"{int(tm.get('RiftsCompleted', 0)):4d} {int(tm.get('RiftsBlockedNoFreeSlot', 0)):4d}"
         )
 

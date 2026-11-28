@@ -469,7 +469,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
 
-        flagByte = flags.Bits & 0xffu;
+        flagByte = flags.Bits & 0x3u;
         orogenyByte = uint(clamp(state.GetOrogenyType(), 0, 255)) & 0xffu;
         reliefKm = state.GetRelief();
         crustAgeMy = max(RenderMapConstants.Time - state.GetBirth(), 0.0f);

@@ -304,7 +304,7 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
     is_ocean = ~is_cont
     is_volcanic = orogeny == 4
 
-    # 1. Plate ecology
+    # 1. Plate ecology & plate fragmentation
     valid_owner = owner < plate_count
     plate_counts = np.bincount(owner[valid_owner], minlength=plate_count)
     plate_cont_counts = np.bincount(owner[valid_owner & is_cont], minlength=plate_count)
@@ -316,6 +316,42 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
     active_plates = int(np.count_nonzero(plate_counts > 0))
     free_rift_slots = int(np.count_nonzero((plate_counts == 0) & (plate_cont_counts == 0)))
     tiny_plates = int(np.count_nonzero((shares > 0.0) & (shares < 0.01)))
+
+    src_all = np.repeat(np.arange(n_pix), 4)
+    dst_all = neighbors4.ravel()
+    upper_edges = dst_all > src_all
+    s_u = src_all[upper_edges]
+    d_u = dst_all[upper_edges]
+
+    same_owner_u = (owner[s_u] == owner[d_u]) & valid_owner[s_u]
+    plate_boundary_edges = int(np.count_nonzero((owner[s_u] != owner[d_u]) & valid_owner[s_u] & valid_owner[d_u]))
+    if np.any(same_owner_u):
+        g_plate = csr_matrix(
+            (np.ones(int(np.count_nonzero(same_owner_u)), dtype=np.int8), (s_u[same_owner_u], d_u[same_owner_u])),
+            shape=(n_pix, n_pix),
+        )
+        _, plate_comp_labels = connected_components(g_plate, directed=False, return_labels=True)
+        valid_labels = plate_comp_labels[valid_owner]
+        plate_comp_sizes = np.bincount(valid_labels)
+        plate_comp_sizes = plate_comp_sizes[plate_comp_sizes > 0]
+        plate_fragments_total = int(plate_comp_sizes.size)
+        shard_thresh = max(int(round(0.0005 * n_pix)), 16)
+        plate_shards_small = int(np.count_nonzero(plate_comp_sizes < shard_thresh))
+    else:
+        plate_fragments_total = 0
+        plate_shards_small = 0
+    plate_fragment_ratio = float(plate_fragments_total) / max(float(active_plates), 1.0)
+
+    # Per-plate compactness (4 * pi * A / P^2 in cell units) across active plates >= 16 cells
+    plate_pb_per_cell = np.sum(owner[neighbors4] != owner[:, None], axis=1)
+    plate_perims = np.bincount(owner[valid_owner], weights=plate_pb_per_cell[valid_owner], minlength=plate_count)
+    valid_p_comp = plate_counts >= 16
+    if np.any(valid_p_comp):
+        p_areas = plate_counts[valid_p_comp].astype(np.float64)
+        p_perims = np.maximum(plate_perims[valid_p_comp].astype(np.float64), 1.0)
+        plate_median_compactness = float(np.median((4.0 * math.pi * p_areas) / (p_perims * p_perims)))
+    else:
+        plate_median_compactness = 1.0
 
     # 2. Native HEALPix 4-neighbor graph topology & confetti detection
     cont_idx = np.nonzero(is_cont)[0]
@@ -416,16 +452,117 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
     ocean_age_p95_my = float(np.quantile(ocean_age, 0.95)) if ocean_age.size else 0.0
     young_ridge_frac_under_5my = float(np.mean(ocean_age < 5.0)) if ocean_age.size else 0.0
 
-    # Seafloor age must change smoothly inside one plate (it grows away from the ridge). A jump of more than
-    # 20 My between two ocean neighbours on the same plate shows interleaved old and new crust: the striations
-    # in the 2026-11-27 earth run (bands of ~140 My crust between ~40 My crust on one plate).
-    src_all = np.repeat(np.arange(n_pix), 4)
-    dst_all = neighbors4.ravel()
-    pair_ok = (dst_all > src_all) & is_ocean[src_all] & is_ocean[dst_all] & (owner[src_all] == owner[dst_all])
-    pair_jump = pair_ok & (np.abs(crust_age[src_all] - crust_age[dst_all]) > 20.0)
-    ocean_pairs = int(np.count_nonzero(pair_ok))
+    # Seafloor age forensics:
+    # 1. Legacy age_jump_pair_frac + resolution-independent interior_age_cliff_norm (dist_pb >= 3 hops)
+    same_plate_ocean_u = is_ocean[s_u] & is_ocean[d_u] & (owner[s_u] == owner[d_u])
+    dage_u = np.abs(crust_age[s_u] - crust_age[d_u])
+    pair_jump = same_plate_ocean_u & (dage_u > 20.0)
+    ocean_pairs = int(np.count_nonzero(same_plate_ocean_u))
     age_jump_pairs = int(np.count_nonzero(pair_jump))
     age_jump_pair_frac = age_jump_pairs / max(ocean_pairs, 1)
+
+    pb_mask = np.any(owner[neighbors4] != owner[:, None], axis=1)
+    dist_pb = np.full(n_pix, 4, dtype=np.int8)
+    frontier = np.nonzero(pb_mask)[0]
+    dist_pb[frontier] = 0
+    for hop in range(1, 4):
+        if frontier.size == 0:
+            break
+        nb_flat = neighbors4[frontier].ravel()
+        nxt = np.unique(nb_flat[dist_pb[nb_flat] > hop])
+        dist_pb[nxt] = hop
+        frontier = nxt
+
+    deep_edge_mask = np.minimum(dist_pb[s_u], dist_pb[d_u]) >= 3
+    interior_age_cliff_edges = int(np.count_nonzero(pair_jump & deep_edge_mask))
+    ocean_count = max(int(ocean_idx.size), 1)
+    cell_spacing_km = math.sqrt(4.0 * math.pi / float(n_pix)) * 6370.0
+    interior_age_cliff_norm = float(interior_age_cliff_edges) / math.sqrt(float(ocean_count))
+    interior_age_cliff_km = float(interior_age_cliff_edges) * cell_spacing_km
+
+    # 2. CopyCrust recursive multi-step extrusion detector: dynamic exact-same-age components with width >= 3
+    #    (at least one interior cell whose 4 cardinal neighbors all share the exact same plate and age).
+    time_my = header["time_my"]
+    dyn_ocean = is_ocean & (crust_age < time_my - 0.1) if time_my > 0.5 else np.zeros(n_pix, dtype=bool)
+    same_nb_eq = np.zeros(n_pix, dtype=np.int8)
+    for k in range(4):
+        nk = neighbors4[:, k]
+        same_nb_eq += (dyn_ocean & dyn_ocean[nk] & (owner == owner[nk]) & (np.abs(crust_age - crust_age[nk]) < 1.0e-3)).astype(np.int8)
+
+    eq_dyn_u = same_plate_ocean_u & dyn_ocean[s_u] & dyn_ocean[d_u] & (dage_u < 1.0e-3)
+    if np.any(eq_dyn_u) and np.any(same_nb_eq == 4):
+        g_eq = csr_matrix(
+            (np.ones(int(np.count_nonzero(eq_dyn_u)), dtype=np.int8), (s_u[eq_dyn_u], d_u[eq_dyn_u])),
+            shape=(n_pix, n_pix),
+        )
+        n_eq_comp, eq_labels = connected_components(g_eq, directed=False, return_labels=True)
+        r2_labels = np.unique(eq_labels[dyn_ocean & (same_nb_eq == 4)])
+        eq_sizes = np.bincount(eq_labels[dyn_ocean], minlength=n_eq_comp)
+        smear_sizes = eq_sizes[r2_labels]
+        copy_smear_area_frac = float(smear_sizes.sum()) / float(ocean_count)
+        copy_smear_max_cells = int(smear_sizes.max()) if smear_sizes.size else 0
+    else:
+        copy_smear_area_frac = 0.0
+        copy_smear_max_cells = 0
+
+    # 3. Interior ocean age 2nd-difference curvature & 1-cell comb teeth (excluding active ridge < 5 My)
+    n0, n1, n2, n3 = neighbors4[:, 0], neighbors4[:, 1], neighbors4[:, 2], neighbors4[:, 3]
+    same02 = is_ocean & is_ocean[n0] & is_ocean[n2] & (owner == owner[n0]) & (owner == owner[n2])
+    same13 = is_ocean & is_ocean[n1] & is_ocean[n3] & (owner == owner[n1]) & (owner == owner[n3])
+    interior_curv_mask = (same02 | same13) & (crust_age >= 5.0)
+    if np.any(interior_curv_mask):
+        curv02 = np.where(same02, np.abs(crust_age[n0] - 2.0 * crust_age + crust_age[n2]), 0.0)
+        curv13 = np.where(same13, np.abs(crust_age[n1] - 2.0 * crust_age + crust_age[n3]), 0.0)
+        curv_vals = np.maximum(curv02, curv13)[interior_curv_mask]
+        age_curvature_p90_my = float(np.percentile(curv_vals, 90.0))
+        age_curvature_gt3_frac = float(np.mean(curv_vals > 3.0))
+    else:
+        age_curvature_p90_my = 0.0
+        age_curvature_gt3_frac = 0.0
+
+    comb_tooth = (
+        (same02 & (((crust_age - crust_age[n0] > 5.0) & (crust_age - crust_age[n2] > 5.0)) |
+                   ((crust_age[n0] - crust_age > 5.0) & (crust_age[n2] - crust_age > 5.0))))
+        | (same13 & (((crust_age - crust_age[n1] > 5.0) & (crust_age - crust_age[n3] > 5.0)) |
+                     ((crust_age[n1] - crust_age > 5.0) & (crust_age[n3] - crust_age > 5.0))))
+    ) & (crust_age > 5.0)
+    comb_tooth_frac = float(np.count_nonzero(comb_tooth)) / float(ocean_count)
+
+    # 4. One-sided ocean-ocean active ridge fraction & island snowplow wake detector
+    oo_pb_u = is_ocean[s_u] & is_ocean[d_u] & (owner[s_u] != owner[d_u])
+    s_yng = crust_age[s_u] < 5.0
+    d_yng = crust_age[d_u] < 5.0
+    active_oo_ridge_u = oo_pb_u & (s_yng | d_yng)
+    one_sided_ridge_u = oo_pb_u & (s_yng ^ d_yng)
+    one_sided_ridge_frac = (
+        float(np.count_nonzero(one_sided_ridge_u)) / float(np.count_nonzero(active_oo_ridge_u))
+        if np.any(active_oo_ridge_u)
+        else 0.0
+    )
+
+    island_wake_count = 0
+    small_island_count = 0
+    if cont_idx.size > 0 and time_my >= 30.0:
+        min_island = max(4, int(round(0.00001 * n_pix)))
+        max_island = max(min_island + 1, int(round(0.005 * n_pix)))
+        small_comp_ids = np.nonzero((raw_sizes >= min_island) & (raw_sizes <= max_island))[0]
+        small_island_count = int(small_comp_ids.size)
+        if small_island_count > 0:
+            is_small_cont = np.zeros(n_pix, dtype=bool)
+            is_small_cont[cont_idx] = (raw_sizes[cont_labels] >= min_island) & (raw_sizes[cont_labels] <= max_island)
+            sc_idx = np.nonzero(is_small_cont)[0]
+            sc_lbl = labels_all[sc_idx]
+            sc_own = owner[sc_idx]
+            sc_nbs = neighbors4[sc_idx]
+            nb_oc = is_ocean[sc_nbs]
+            nb_foreign = owner[sc_nbs] != sc_own[:, None]
+            nb_age = crust_age[sc_nbs]
+            has_yng = np.any(nb_oc & (nb_age < 5.0), axis=1)
+            has_old_foreign = np.any(nb_oc & nb_foreign & (nb_age > 30.0), axis=1)
+            yng_per_lbl = np.bincount(sc_lbl, weights=has_yng.astype(np.int32), minlength=raw_sizes.size)
+            old_per_lbl = np.bincount(sc_lbl, weights=has_old_foreign.astype(np.int32), minlength=raw_sizes.size)
+            island_wake_count = int(np.count_nonzero((yng_per_lbl[small_comp_ids] > 0) & (old_per_lbl[small_comp_ids] > 0)))
+    island_wake_frac = float(island_wake_count) / float(small_island_count) if small_island_count > 0 else 0.0
 
     # Island-arc relief belongs within a few hundred km of a trench; a large share of the ocean floor with it
     # means the arc uplift reaches too far or its relief never decays
@@ -473,6 +610,22 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
         has_warn = True
         flags_out.append(f"WARN:seafloor_age_jump_pair_frac={age_jump_pair_frac:.3f}>0.02")
 
+    if interior_age_cliff_norm > 8.0:
+        has_warn = True
+        flags_out.append(f"WARN:interior_age_cliff_norm={interior_age_cliff_norm:.2f}>8.0")
+
+    if copy_smear_area_frac > 0.015:
+        has_warn = True
+        flags_out.append(f"WARN:copy_smear_area_frac={copy_smear_area_frac:.3f}>0.015")
+
+    if comb_tooth_frac > 0.005:
+        has_warn = True
+        flags_out.append(f"WARN:comb_tooth_frac={comb_tooth_frac:.4f}>0.005")
+
+    if plate_fragment_ratio > 3.0:
+        has_warn = True
+        flags_out.append(f"WARN:plate_fragment_ratio={plate_fragment_ratio:.2f}>3.0")
+
     if ocean_arc_relief_frac > 0.10:
         has_warn = True
         flags_out.append(f"WARN:ocean_arc_relief_frac={ocean_arc_relief_frac:.3f}>0.10")
@@ -492,6 +645,11 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
             "active_plates": active_plates,
             "free_rift_slots": free_rift_slots,
             "tiny_plates_under_1pct": tiny_plates,
+            "plate_fragments_total": plate_fragments_total,
+            "plate_fragment_ratio": round(plate_fragment_ratio, 2),
+            "plate_shards_small": plate_shards_small,
+            "plate_boundary_edges": plate_boundary_edges,
+            "plate_median_compactness": round(plate_median_compactness, 4),
             "largest_plate_share": round(largest_plate_share, 4),
             "hhi": round(hhi, 4),
             "n_eff": round(n_eff, 2),
@@ -529,6 +687,18 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
             "young_ridge_frac_under_5my": round(young_ridge_frac_under_5my, 4),
             "age_jump_pairs_over_20my": age_jump_pairs,
             "age_jump_pair_frac": round(age_jump_pair_frac, 4),
+            "interior_age_cliff_edges": interior_age_cliff_edges,
+            "interior_age_cliff_norm": round(interior_age_cliff_norm, 3),
+            "interior_age_cliff_km": round(interior_age_cliff_km, 1),
+            "copy_smear_area_frac": round(copy_smear_area_frac, 4),
+            "copy_smear_max_cells": copy_smear_max_cells,
+            "age_curvature_p90_my": round(age_curvature_p90_my, 2),
+            "age_curvature_gt3_frac": round(age_curvature_gt3_frac, 4),
+            "comb_tooth_frac": round(comb_tooth_frac, 5),
+            "one_sided_ridge_frac": round(one_sided_ridge_frac, 4),
+            "small_island_count": small_island_count,
+            "island_wake_count": island_wake_count,
+            "island_wake_frac": round(island_wake_frac, 4),
             "ocean_arc_relief_frac": round(ocean_arc_relief_frac, 4),
             "volcanic_ocean_cells": volcanic_ocean_cells,
             "volcanic_cont_cells": volcanic_cont_cells,
@@ -549,7 +719,8 @@ def print_pghp_report(report: dict[str, Any]) -> None:
     print(f"=== HEALPix order={h['order']} step={h['step']} t={h['time_my']:.1f} My [{report['verdict']}] ===")
     print(
         f"  plates   : active={pe['active_plates']} free={pe['free_rift_slots']} tiny(<1%)={pe['tiny_plates_under_1pct']} "
-        f"largest={pe['largest_plate_share']*100:.1f}% HHI={pe['hhi']:.3f} N_eff={pe['n_eff']:.2f}"
+        f"frags={pe['plate_fragments_total']} ({pe['plate_fragment_ratio']:.1f}x, small={pe['plate_shards_small']}) "
+        f"compact_med={pe['plate_median_compactness']:.3f} largest={pe['largest_plate_share']*100:.1f}% N_eff={pe['n_eff']:.2f}"
     )
     print(
         f"  topology : comps={tp['continental_components_total']} (cont>=1%={tp['continents_ge_1pct']}, "
@@ -564,7 +735,14 @@ def print_pghp_report(report: dict[str, Any]) -> None:
     print(
         f"  seafloor : age_mean={sf['ocean_age_mean_my']:.1f}My (p95={sf['ocean_age_p95_my']:.1f}My) "
         f"young(<5My)={sf['young_ridge_frac_under_5my']*100:.2f}% "
-        f"age_jumps={sf['age_jump_pair_frac']*100:.2f}% arc_relief={sf['ocean_arc_relief_frac']*100:.1f}% "
+        f"age_jumps={sf['age_jump_pair_frac']*100:.2f}% cliff_norm={sf['interior_age_cliff_norm']:.2f} "
+        f"copy_smear={sf['copy_smear_area_frac']*100:.2f}% (max={sf['copy_smear_max_cells']}) "
+        f"curv_p90={sf['age_curvature_p90_my']:.1f}My (>3My={sf['age_curvature_gt3_frac']*100:.1f}%) "
+        f"comb={sf['comb_tooth_frac']*100:.2f}% 1side_ridge={sf['one_sided_ridge_frac']*100:.1f}% "
+        f"wakes={sf['island_wake_count']}/{sf['small_island_count']}"
+    )
+    print(
+        f"  orogeny  : arc_relief={sf['ocean_arc_relief_frac']*100:.1f}% "
         f"volc(ocean/cont)={sf['volcanic_ocean_cells']}/{sf['volcanic_cont_cells']} "
         f"fronts(sub/col)={sf['subduction_front_cells']}/{sf['collision_front_cells']}"
     )

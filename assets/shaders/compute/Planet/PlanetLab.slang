@@ -14,6 +14,7 @@ __include MapProbe;
 __include Front;
 __include Crust;
 __include Collide;
+__include ShardAbsorb;
 __include Uplift;
 __include FrontPoints;
 __include TorqueSums;

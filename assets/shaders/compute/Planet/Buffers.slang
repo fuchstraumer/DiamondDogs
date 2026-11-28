@@ -164,6 +164,27 @@ Points SuturePoints;
 Floats SutureDistance;
 Counters EscapeHistogram;
 
+// Disconnected shard absorption and tiny-plate retirement (ShardAbsorb.slang).
+Counters ShardParent;
+[ls_resource_tags("Aliased:ShardParent")]
+WordsIn ShardParentIn;
+Counters ShardSize;
+[ls_resource_tags("Aliased:ShardSize")]
+WordsIn ShardSizeIn;
+Counters ShardContCount;
+[ls_resource_tags("Aliased:ShardContCount")]
+WordsIn ShardContCountIn;
+Counters ShardPlateTotals;
+[ls_resource_tags("Aliased:ShardPlateTotals")]
+WordsIn ShardPlateTotalsIn;
+Counters ShardBorderVotes;
+[ls_resource_tags("Aliased:ShardBorderVotes")]
+WordsIn ShardBorderVotesIn;
+Counters ShardJob;
+[ls_resource_tags("Aliased:ShardJob")]
+WordsIn ShardJobIn;
+Words ShardDispatch;
+
 // Strip-able GPU telemetry and native 1D HEALPix state dump (Telemetry.slang).
 // Bound only when PlanetGraphConfig::EnableTelemetry (or EnableStateDump for the dump) is true.
 Counters TelemetryCounters;
@@ -175,6 +196,9 @@ internal static const float PlateCapValid = 1.0f;
 internal static const float PlateCapEmpty = 2.0f;
 internal static const uint CrustFlagAlive = 1u << 0u;
 internal static const uint CrustFlagContinental = 1u << 1u;
+// Set on oceanic cells created by a non-spreading boundary CopyCrust so consecutive boundary gaps cannot
+// recursively extrude one frozen birth timestamp into a multi-cell constant-age slab.
+internal static const uint CrustFlagCopied = 1u << 2u;
 internal static const int OrogenyVolcanic = 4;
 
 internal struct CrustFlagBits
@@ -187,6 +211,10 @@ internal struct CrustFlagBits
     bool IsContinental()
     {
         return (Bits & CrustFlagContinental) != 0u;
+    }
+    bool IsCopied()
+    {
+        return (Bits & CrustFlagCopied) != 0u;
     }
 }
 

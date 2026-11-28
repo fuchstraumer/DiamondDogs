@@ -21,6 +21,9 @@ static const float ConvergentBoundarySpeedThreshold = 5.0f;
 static const float DivergentBoundarySpeedThreshold = 5.0f;
 static const int GapNewCrust = -1;
 static const int GapKeepExisting = -2;
+// Bit set in GapSource when a cell fills an interior lattice hole (6+ live neighbors), which does not set
+// CrustFlagCopied; non-spreading boundary copies leave this bit clear so they cannot chain across steps.
+static const int GapHoleCopyBit = 0x40000000;
 // a gap cell with this many live neighbours of its own plate (of 8) is a hole in the lattice, not a plate edge
 static const uint HoleLiveNeighbors = 6u;
 static const uint k_MaxBoundaryOtherPlates = 3u;
@@ -72,7 +75,7 @@ void FillGapsCS(uint3 threadId : SV_DispatchThreadID)
 
 uint GapTargetCell(uint point, uint plate);
 int ClassifyGap(uint plate, uint cell);
-void CopyCrust(uint sourceFlat, uint targetFlat);
+void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied);
 
 // The first half of the spreading rule: for each gap point, decide new crust or a copy, before any gap is filled.
 // The decision is a function of the target lattice cell and of the state before the fill, so two gap points that
@@ -124,7 +127,9 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
         }
         else if (source >= 0)
         {
-            CopyCrust(uint(source), targetFlat);
+            const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
+            const uint sourceFlat = uint(source & ~GapHoleCopyBit);
+            CopyCrust(sourceFlat, targetFlat, !isHoleCopy);
         }
 
         StoreOwners(point, int2(plate, int(cell)), owners.Data.zw);
@@ -141,16 +146,16 @@ uint GapTargetCell(uint point, uint plate)
     return HealpixVecToPix(localPoint, StepParams.HealpixOrder);
 }
 
-// GapNewCrust, GapKeepExisting, or the flat index of the cell to copy. If the target cell is already alive (e.g.
-// from a 1-ULP rounding difference between OwnersCS and GapTargetCell or a stale cap), keep it untouched so no live
-// cell is overwritten or concurrently read by CopyCrust. Next, the lattice: a cell with live cells of its own plate on
-// most sides is a hole that the plate never filled, and it copies a neighbour of the crust type that most of them
-// have. Then the world: the gap gets new crust if any distinct other plate in the 8 neighbours of the cell's world
-// point moves away faster than DivergentBoundarySpeedThreshold along its estimated boundary normal (sum of unit
-// directions to that plate's neighbours, so diagonals do not outweigh cardinals and a sliding side at a triple
-// junction does not mask a spreading side). A boundary gap copies only ocean crust, so that a gap at a margin never
-// makes continent. A gap with no other plate in its 8 neighbours (a wide ridge gap), or with no live ocean neighbour,
-// keeps the reference rule: new crust.
+// GapNewCrust, GapKeepExisting, or the flat index of the cell to copy (with GapHoleCopyBit for interior lattice
+// holes). If the target cell is already alive (e.g. from a 1-ULP rounding difference between OwnersCS and
+// GapTargetCell or a stale cap), keep it untouched so no live cell is overwritten or concurrently read by CopyCrust.
+// Next, the lattice: a cell with live cells of its own plate on most sides is a hole that the plate never filled,
+// and it copies a neighbour of the crust type that most of them have. Then the world: the gap gets new crust if any
+// distinct other plate in the 8 neighbours of the cell's world point moves away faster than
+// DivergentBoundarySpeedThreshold along its estimated boundary normal. A boundary gap copies only uncopied ocean
+// crust (`!IsCopied()`), so a gap at a margin never makes continent and slow/oblique gaps cannot chain copies across
+// consecutive steps into 2D constant-age slabs. A gap with no other plate in its 8 neighbours (a wide ridge gap), or
+// with no live uncopied ocean neighbour, keeps the reference rule: new crust.
 int ClassifyGap(uint plate, uint cell)
 {
     if (LoadCrustFlagsIn(plate * StepParams.PointCount + cell).IsAlive())
@@ -166,8 +171,10 @@ int ClassifyGap(uint plate, uint cell)
     uint liveNeighbors = 0u;
     uint continentalNeighbors = 0u;
     int oceanSource = GapNewCrust;
+    int uncopiedOceanSource = GapNewCrust;
     int continentalSource = GapNewCrust;
     bool oceanSourceIsCardinal = false;
+    bool uncopiedOceanIsCardinal = false;
     bool continentalSourceIsCardinal = false;
 
     for (uint direction = 0u; direction < 8u; ++direction)
@@ -200,19 +207,34 @@ int ClassifyGap(uint plate, uint cell)
                 continentalSourceIsCardinal = cardinal;
             }
         }
-        else if (oceanSource == GapNewCrust || (cardinal && !oceanSourceIsCardinal))
+        else
         {
-            oceanSource = int(neighborFlat);
-            oceanSourceIsCardinal = cardinal;
+            if (oceanSource == GapNewCrust || (cardinal && !oceanSourceIsCardinal))
+            {
+                oceanSource = int(neighborFlat);
+                oceanSourceIsCardinal = cardinal;
+            }
+
+            if (!neighborFlags.IsCopied() &&
+                (uncopiedOceanSource == GapNewCrust || (cardinal && !uncopiedOceanIsCardinal)))
+            {
+                uncopiedOceanSource = int(neighborFlat);
+                uncopiedOceanIsCardinal = cardinal;
+            }
         }
     }
 
     if (liveNeighbors >= HoleLiveNeighbors)
     {
-        return (2u * continentalNeighbors > liveNeighbors) ? continentalSource : oceanSource;
+        const int holeSource = (2u * continentalNeighbors > liveNeighbors)
+            ? continentalSource
+            : ((uncopiedOceanSource != GapNewCrust) ? uncopiedOceanSource : oceanSource);
+        return (holeSource >= 0) ? (holeSource | GapHoleCopyBit) : GapNewCrust;
     }
 
-    if (oceanSource == GapNewCrust)
+    // Refuse to chain boundary copies from already-copied cells: if an ultraslow or oblique boundary opens
+    // beyond a 1-cell lattice buffer, birth fresh oceanic crust instead of extruding a frozen timestamp.
+    if (uncopiedOceanSource == GapNewCrust)
     {
         return GapNewCrust;
     }
@@ -306,13 +328,14 @@ int ClassifyGap(uint plate, uint cell)
         }
     }
 
-    return oceanSource;
+    return uncopiedOceanSource;
 }
 
-void CopyCrust(uint sourceFlat, uint targetFlat)
+void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied)
 {
     const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
-    StoreCrustFlags(targetFlat, PackCrustFlags(true, sourceFlags.IsContinental()));
+    const uint copiedBit = (markCopied && !sourceFlags.IsContinental()) ? CrustFlagCopied : 0u;
+    StoreCrustFlags(targetFlat, PackCrustFlags(true, sourceFlags.IsContinental()) | copiedBit);
     StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
 }
 
@@ -379,6 +402,68 @@ bool IsTopCellAtNeighbor(uint worldPoint, int plate, int cell)
 }
 
 void KillIfSubducted(uint plate, uint cell);
+bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed);
+
+// True when topPlate and underPlate are closing faster than minClosingSpeed along the estimated boundary
+// normal at worldPoint (from topPlate toward exposed neighbors of underPlate). When underPlate has no
+// exposed neighbor in the 8-ring of worldPoint (buried >= 2 cells deep inside topPlate) or the tangent
+// normal cancels, return true so buried ocean crust is still subducted and never accumulates under the
+// overriding plate.
+bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed)
+{
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
+
+    float3 towardUnder = float3(0.0f, 0.0f, 0.0f);
+    uint underNeighbors = 0u;
+
+    for (uint direction = 0u; direction < 8u; ++direction)
+    {
+        const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
+                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+        if (neighbor < 0)
+        {
+            continue;
+        }
+
+        const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+        if (neighborPlate != int(underPlate))
+        {
+            continue;
+        }
+
+        const float3 offset = HealpixPixToVec(uint(neighbor), StepParams.HealpixOrder) - worldPos;
+        const float offsetLength = length(offset);
+
+        if (offsetLength > 1.0e-6f)
+        {
+            towardUnder += offset / offsetLength;
+            underNeighbors += 1u;
+        }
+    }
+
+    if (underNeighbors == 0u)
+    {
+        return true;
+    }
+
+    const float3 tangent = towardUnder - dot(towardUnder, worldPos) * worldPos;
+    const float tangentLength = length(tangent);
+
+    if (tangentLength < 1.0e-6f)
+    {
+        return true;
+    }
+
+    const float4 poleTop = LoadPoleRates(topPlate);
+    const float4 poleUnder = LoadPoleRates(underPlate);
+    const float3 velocityTop = cross(poleTop.xyz * poleTop.w, worldPos) * PlanetRadiusKm;
+    const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, worldPos) * PlanetRadiusKm;
+    const float closingSpeed = dot(velocityTop - velocityUnder, tangent / tangentLength);
+    return closingSpeed > minClosingSpeed;
+}
 
 // Removes subducted ocean crust by gather over the lattice cells of every plate, in the live-group layout of
 // CountLiveCellsCS: a group holds one 32 x 32 tile of one plate, and skips the tile when it is outside the plate's
@@ -434,7 +519,15 @@ void KillIfSubducted(uint plate, uint cell)
         return;
     }
 
-    if (!IsTopCellAtNeighbor(worldPoint, int(plate), int(cell)))
+    // Kill covered ocean crust only where plates converge faster than ConvergentBoundarySpeedThreshold (or where
+    // the cell is buried >= 2 cells deep with no exposed underPlate neighbor in the 8-ring). Sparing non-convergent
+    // overlaps stops ridge-axis churn and prevents transform rounding jitter from feeding CopyCrust.
+    if (!IsTopCellAtNeighbor(worldPoint, int(plate), int(cell)) &&
+        IsOverlapClosingFasterThan(HealpixPixToVec(worldPoint, StepParams.HealpixOrder),
+                                   worldPoint,
+                                   uint(topPlate),
+                                   plate,
+                                   ConvergentBoundarySpeedThreshold))
     {
         StoreCrustFlags(flat, PackCrustFlags(false, false));
     }
@@ -443,33 +536,46 @@ void KillIfSubducted(uint plate, uint cell)
 void RunSubductionFronts(uint point, bool killUnderCell)
 {
     FrontState frontState = ZeroFrontState();
+    bool wroteFront = false;
 
     const OwnersData owners = LoadOwnersIn(point);
     const int topPlate = owners.GetBestPlate();
     const int underPlate = owners.GetSecondPlate();
     if (underPlate >= 0)
     {
-        const uint topFlat = uint(topPlate) * StepParams.PointCount + uint(owners.GetBestCell());
-        const uint underFlat = uint(underPlate) * StepParams.PointCount + uint(owners.GetSecondCell());
-        const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
-        const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
-        const bool collision = crustFlagsTop.IsContinental() && crustFlagsUnder.IsContinental();
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
-        const uint frontType = collision ? FrontTypeCollision : FrontTypeSubductionOverlap;
-        frontState = ComputeFrontValues(crustFlagsUnder,
-                                        point,
-                                        worldPoint,
-                                        topPlate,
-                                        underPlate,
-                                        underFlat,
-                                        frontType);
+        const bool convergent = killUnderCell ||
+            IsOverlapClosingFasterThan(worldPoint,
+                                       point,
+                                       uint(topPlate),
+                                       uint(underPlate),
+                                       ConvergentBoundarySpeedThreshold);
 
-        if (killUnderCell && !collision)
+        if (convergent)
         {
-            StoreCrustFlags(underFlat, PackCrustFlags(false, crustFlagsUnder.IsContinental()));
+            const uint topFlat = uint(topPlate) * StepParams.PointCount + uint(owners.GetBestCell());
+            const uint underFlat = uint(underPlate) * StepParams.PointCount + uint(owners.GetSecondCell());
+            const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
+            const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
+            const bool collision = crustFlagsTop.IsContinental() && crustFlagsUnder.IsContinental();
+            const uint frontType = collision ? FrontTypeCollision : FrontTypeSubductionOverlap;
+            frontState = ComputeFrontValues(crustFlagsUnder,
+                                            point,
+                                            worldPoint,
+                                            topPlate,
+                                            underPlate,
+                                            underFlat,
+                                            frontType);
+            wroteFront = true;
+
+            if (killUnderCell && !collision)
+            {
+                StoreCrustFlags(underFlat, PackCrustFlags(false, crustFlagsUnder.IsContinental()));
+            }
         }
     }
-    else if (topPlate >= 0)
+
+    if (!wroteFront && topPlate >= 0)
     {
         // Continuous convergent-boundary detection via edge-sharing HEALPix neighbors so sub-cell
         // timesteps (v * dt < cellSpacing) maintain unbroken subduction trenches and colliding faults.
