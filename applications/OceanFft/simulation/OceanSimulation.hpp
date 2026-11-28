@@ -91,7 +91,8 @@ namespace ocean
         std::array<float, 2> Pad0{};
     };
     static_assert(sizeof(CascadeParameters) == 112u);
-    static_assert(sizeof(SpectrumParameters) == 76u);
+    // 19 fields of 4 bytes, and Pad0 to the 16-byte std140 block size (OceanGraph bit_casts it to the cooked type)
+    static_assert(sizeof(SpectrumParameters) == 80u);
 
     constexpr uint32_t k_CascadeCount = 5u;
     static_assert(k_CascadeCount <= 8u);

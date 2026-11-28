@@ -57,6 +57,22 @@ Requirements:
 - For the agent sidecar and `check_engine.py`: the MCP SDK, numpy and Pillow in `C:\Python315`
   (`python -m pip install --user "mcp>=2,<3"`). `scripts/agent_sidecar/README.md` has the setup.
 
+**Two third-party checkouts are dirty on purpose.** `git status` shows them as modified. Do not revert, stash or
+"fix" them:
+
+- `third_party/mimalloc`: `CMakeLists.txt` uses `CMAKE_CURRENT_SOURCE_DIR` in its git-describe block (2026-11-28).
+  Upstream uses `CMAKE_SOURCE_DIR`, which made our `.git/index` a configure dependency: every `git add` re-ran CMake,
+  and every commit relinked every executable. Keep the patch when you update mimalloc.
+- `third_party/basis_universal`: changes from the Megascans work, outside this build tree. They stay until the
+  content compiler uses basis.
+
+**Builds share one `.ninja_deps` per tree.** The presets set `CMAKE_CROSS_CONFIGS=all`, so each
+`build-<Config>.ninja` knows every configuration. Without it, ninja's log compaction under one configuration dropped
+the header dependencies of the others, and the next build of those rebuilt everything. Do not run
+`ninja -t recompact`. Never stop a build in progress: a build that a tool timeout kills cuts the log, and ninja then
+rebuilds what it lost. Run long builds in the background, or with a timeout of 10 minutes. Run only one build in a
+tree at a time.
+
 For agents on Windows: run builds and tests through PowerShell. The Bash tool runs in a sandbox, and its writes
 outside the repositories are not real.
 

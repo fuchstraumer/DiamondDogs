@@ -531,9 +531,11 @@ namespace
         }
 
         rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, bytes, 0u);
-        rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
         [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
-        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+
+        // The destroy frees on a later Tick, after the consumer timeline passes; waiting here would block
+        // until the timeout, because no Tick runs during this call. Dropping the future is safe.
+        [[maybe_unused]] const rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
         return result;
     }
 

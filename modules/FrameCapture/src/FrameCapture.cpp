@@ -30,8 +30,7 @@
 #include <utility>
 #include <vector>
 
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
+#include "fpng.h"
 
 namespace capture
 {
@@ -77,8 +76,8 @@ namespace capture
             std::cerr << "FrameCapture: could not create " << this->directory.string() << ": " << error.message() << "\n";
         }
 
-        // Level 1 keeps lossless PNG encoding ~3-4x faster than stb's default level 8 with minimal size overhead.
-        stbi_write_png_compression_level = 1;
+        // fpng_init detects SSE 4.1 and PCLMUL; a second call writes the same flags again, so each FrameCapture calls it.
+        fpng::fpng_init();
 
         const uint32_t workerCount = std::max(writer_count, 1u);
         writers.reserve(workerCount);
@@ -517,10 +516,13 @@ namespace capture
             rgb = conversion::DownsampleToSrgb8(job.Pixels, job.Width, job.Height, job.Downsample, job.Format, job.Encoding, job.LinearScale, width, height);
         }
 
-        const int result = stbi_write_png(job.Path.string().c_str(), static_cast<int>(width), static_cast<int>(height), 3,
-            rgb.data(), static_cast<int>(width * 3u));
+        // flags 0: fpng's fast single-pass mode (FPNG_ENCODE_SLOWER trades speed for size)
+        constexpr uint32_t k_FpngFlags = 0u;
+        constexpr uint32_t k_RgbChannels = 3u;
+        const bool encoded = fpng::fpng_encode_image_to_file(job.Path.string().c_str(), rgb.data(), width, height,
+                                                             k_RgbChannels, k_FpngFlags);
 
-        if (result == 0)
+        if (!encoded)
         {
             std::cerr << "FrameCapture: writing " << job.Path.string() << " failed\n";
             failed.fetch_add(1u);

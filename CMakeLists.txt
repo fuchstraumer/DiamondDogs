@@ -131,6 +131,16 @@ if(NOT EMSCRIPTEN)
     set_target_properties(glfw PROPERTIES FOLDER "third_party")
 endif()
 
+# fpng (Rich Geldreich, public domain under the Unlicense): FrameCapture's PNG writer. We keep only fpng.cpp, fpng.h
+# and the README from the upstream repository. The SSE 4.1 and PCLMUL path is chosen at run time, but clang-cl needs
+# the target flags to compile those intrinsics. cl.exe compiles them without flags.
+add_library(fpng STATIC third_party/fpng/src/fpng.cpp)
+target_include_directories(fpng INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fpng/src")
+if(MSVC AND NOT DIAMOND_DOGS_COMPILER_IS_CL)
+    target_compile_options(fpng PRIVATE -msse4.1 -mpclmul)
+endif()
+set_target_properties(fpng PROPERTIES FOLDER "third_party")
+
 # Foundation is core functionality that wouldn't make sense to put into modules:
 # Threading primitives, utilities, exception helpers, containers, etc
 # Also our building block reactor objects, used to build higher-level systems
