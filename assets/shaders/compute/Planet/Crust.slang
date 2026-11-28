@@ -19,17 +19,18 @@ static const float TrenchElevation = -10.0f;
 static const float PeakElevation = 10.0f;
 static const float ConvergentBoundarySpeedThreshold = 5.0f;
 static const float DivergentBoundarySpeedThreshold = 5.0f;
-static const int GapNewCrust = -1;
-static const int GapKeepExisting = -2;
+// ClassifyGap's marker for "no copy source found". It is never written to GapSource
+static const int k_NoCopySource = -1;
 // Bit set in GapSource when a cell fills an interior lattice hole (6+ live neighbors), which does not set
 // CrustFlagCopied; non-spreading boundary copies leave this bit clear so they cannot chain across steps.
 static const int GapHoleCopyBit = 0x40000000;
 // Encoded spreading-gap new crust in GapSource: bit 31 set, bit 30 clear.
-// Low 5 bits store chosenPlate (0..31); bits 5..20 store quantized (Time - Birth) in units of 1/512 My.
-static const uint GapEncodedNewCrustMask = 0xC0000000u;
+// The low 5 bits store chosenPlate (0..31). The new crust is born at Time.
+static const uint GapEncodedTagMask = 0xC0000000u;
 static const uint GapEncodedNewCrustTag = 0x80000000u;
-static const float GapBirthQuantScale = 512.0f;
-static const float GapBirthQuantInv = 1.0f / 512.0f;
+// Encoded keep-existing in GapSource: bits 31 and 30 set, and chosenPlate in the low 5 bits. The target cell is
+// already alive, so the fill only points Owners at it.
+static const uint GapEncodedKeepTag = 0xC0000000u;
 // a gap cell with this many live neighbours of its own plate (of 8) is a hole in the lattice, not a plate edge
 static const uint HoleLiveNeighbors = 6u;
 static const uint k_MaxBoundaryOtherPlates = 3u;
@@ -43,7 +44,6 @@ static const uint k_CardinalNeighborIndices[4] = { 0u, 2u, 4u, 6u };
 
 float4 LoadPoleRates(uint plate);
 void WriteNewOceanCrust(uint flat);
-void WriteNewOceanCrustAtBirth(uint flat, float birthTime);
 FrontState ComputeFrontValues(in CrustFlagBits crustFlagsUnder,
                               in uint point,
                               in float3 worldPoint,
@@ -52,16 +52,36 @@ FrontState ComputeFrontValues(in CrustFlagBits crustFlagsUnder,
                               in uint underFlat,
                               in uint subduction);
 
-int EncodeNewOceanGap(uint plate, float birthTime)
+int EncodeNewOceanGap(uint plate)
 {
-    const float ageOffsetMy = max(Pass3Constants.Time - birthTime, 0.0f);
-    const uint quantizedOffset = min(uint(round(ageOffsetMy * GapBirthQuantScale)), 0xFFFFu);
-    return int(GapEncodedNewCrustTag | (quantizedOffset << 5u) | (plate & 31u));
+    return int(GapEncodedNewCrustTag | (plate & 31u));
 }
 
 bool IsEncodedNewOceanGap(int source)
 {
-    return (uint(source) & GapEncodedNewCrustMask) == GapEncodedNewCrustTag;
+    return (uint(source) & GapEncodedTagMask) == GapEncodedNewCrustTag;
+}
+
+int EncodeKeepExistingGap(uint plate)
+{
+    return int(GapEncodedKeepTag | (plate & 31u));
+}
+
+bool IsEncodedKeepExistingGap(int source)
+{
+    return (uint(source) & GapEncodedTagMask) == GapEncodedKeepTag;
+}
+
+// The plate that ClassifyGapsCS chose for a gap: the encoded plate, or the plate of the copy source, which is a cell
+// of the chosen plate's lattice
+uint GapSourcePlate(int source)
+{
+    if (IsEncodedNewOceanGap(source) || IsEncodedKeepExistingGap(source))
+    {
+        return uint(source) & 31u;
+    }
+
+    return uint(source & ~GapHoleCopyBit) / StepParams.PointCount;
 }
 
 [shader("compute")]
@@ -94,12 +114,13 @@ void FillGapsCS(uint3 threadId : SV_DispatchThreadID)
 
 uint GapTargetCell(uint point, uint plate);
 uint PickSymmetricRidgePlate(uint point, uint prevPlate);
-int ClassifyGap(uint plate, uint cell, bool forceNewCrust);
+int ClassifyGap(uint plate, uint cell);
 void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied);
 
 // The first half of the spreading rule: for each gap point, decide new crust (with symmetric ridge plate
-// ownership and continuous sub-cell Birth) or a copy, before any gap is filled. Birth is computed purely
-// from (chosenPlate, targetCell) and pre-fill state so two gap points mapping to the same cell agree.
+// ownership, born at Time) or a copy, before any gap is filled. The decision reads only (chosenPlate, targetCell)
+// and pre-fill state, so two gap points that map to one cell agree. (fixed: the decision
+// once also read whether this gap point switched plates, so two such points could write different crust to one cell)
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
@@ -117,8 +138,7 @@ void ClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint prevPlate = uint(PreviousPlateIn.Load(point));
     const uint chosenPlate = PickSymmetricRidgePlate(point, prevPlate);
-    const bool switchedPlate = chosenPlate != prevPlate;
-    GapSource.Store(point, ClassifyGap(chosenPlate, GapTargetCell(point, chosenPlate), switchedPlate));
+    GapSource.Store(point, ClassifyGap(chosenPlate, GapTargetCell(point, chosenPlate)));
 }
 
 // FillGapsCS with the spreading rule: a gap gets new crust only where ClassifyGapsCS found spreading. Elsewhere (a
@@ -138,38 +158,25 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
 
     if (plate == -1)
     {
-        plate = PreviousPlate.Load(point);
+        // every outcome fills the cell of the plate that ClassifyGapsCS chose. (fixed: copies and keeps used
+        // PreviousPlate, so a gap that switched plates wrote another plate's crust into a cell of its previous plate)
         const int source = GapSourceIn.Load(point);
+        plate = int(GapSourcePlate(source));
+        const uint cell = GapTargetCell(point, uint(plate));
+        const uint targetFlat = uint(plate) * StepParams.PointCount + cell;
 
         if (IsEncodedNewOceanGap(source))
         {
-            const uint encoded = uint(source);
-            plate = int(encoded & 31u);
-            const float ageOffsetMy = float((encoded >> 5u) & 0xFFFFu) * GapBirthQuantInv;
-            const float birthTime = max(Pass3Constants.Time - ageOffsetMy, 0.0f);
-            const uint cell = GapTargetCell(point, uint(plate));
-            const uint targetFlat = uint(plate) * StepParams.PointCount + cell;
-            WriteNewOceanCrustAtBirth(targetFlat, birthTime);
-            StoreOwners(point, int2(plate, int(cell)), owners.Data.zw);
+            WriteNewOceanCrust(targetFlat);
         }
-        else
+        else if (!IsEncodedKeepExistingGap(source))
         {
-            const uint cell = GapTargetCell(point, uint(plate));
-            const uint targetFlat = uint(plate) * StepParams.PointCount + cell;
-
-            if (source == GapNewCrust)
-            {
-                WriteNewOceanCrust(targetFlat);
-            }
-            else if (source >= 0)
-            {
-                const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
-                const uint sourceFlat = uint(source & ~GapHoleCopyBit);
-                CopyCrust(sourceFlat, targetFlat, !isHoleCopy);
-            }
-
-            StoreOwners(point, int2(plate, int(cell)), owners.Data.zw);
+            const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
+            const uint sourceFlat = uint(source & ~GapHoleCopyBit);
+            CopyCrust(sourceFlat, targetFlat, !isHoleCopy);
         }
+
+        StoreOwners(point, int2(plate, int(cell)), owners.Data.zw);
     }
 
     PreviousPlate.Store(point, plate);
@@ -322,27 +329,35 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
     return bestPlate;
 }
 
-// Estimates a continuous sub-cell Birth timestamp for a newly opened ocean cell on `plate` from the youngest
-// active-ridge oceanic lattice neighbor and the local half-spreading speed. Depends only on (plate, cell,
-// openingSpeed) and pre-fill state so duplicate world-point mappings agree bit-for-bit.
-float EstimateSpreadingBirthTime(uint plate, uint cell, float openingSpeed)
+// Encoded new crust or encoded keep-existing (both with chosenPlate), or the flat index of the
+// cell to copy (with GapHoleCopyBit for interior lattice holes). If the target cell is already alive, keep it
+// untouched so no live cell is overwritten or concurrently read by CopyCrust.
+int ClassifyGap(uint plate, uint cell)
 {
-    const uint order = StepParams.HealpixOrder;
-    const float3x4 plateRot = LoadRotation(plate);
-    const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, order), plateRot);
+    if (LoadCrustFlagsIn(plate * StepParams.PointCount + cell).IsAlive())
+    {
+        return EncodeKeepExistingGap(plate);
+    }
+
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(cell, order, baseFace, faceX, faceY);
+    int uncopiedOceanSource = k_NoCopySource;
 
-    bool hasYoungOceanNb = false;
-    float bestBirth = -1.0f;
-    float3 bestNbWorld = cellWorld;
+    HealpixDecode(cell, StepParams.HealpixOrder, baseFace, faceX, faceY);
+
+    uint liveNeighbors = 0u;
+    uint continentalNeighbors = 0u;
+    int oceanSource = k_NoCopySource;
+    int continentalSource = k_NoCopySource;
+    bool oceanSourceIsCardinal = false;
+    bool uncopiedOceanIsCardinal = false;
+    bool continentalSourceIsCardinal = false;
 
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], order);
+                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
         if (neighbor < 0)
         {
             continue;
@@ -350,123 +365,48 @@ float EstimateSpreadingBirthTime(uint plate, uint cell, float openingSpeed)
 
         const uint neighborFlat = plate * StepParams.PointCount + uint(neighbor);
         const CrustFlagBits neighborFlags = LoadCrustFlagsIn(neighborFlat);
-
-        if (!neighborFlags.IsAlive() || neighborFlags.IsContinental())
+        if (!neighborFlags.IsAlive())
         {
             continue;
         }
 
-        const float neighborBirth = LoadCrustStateIn(neighborFlat).GetBirth();
+        // of each crust type, the first live cardinal neighbour, else the first live diagonal one
+        const bool cardinal = (direction & 1u) == 0u;
+        liveNeighbors += 1u;
 
-        if (!hasYoungOceanNb || neighborBirth > bestBirth)
+        if (neighborFlags.IsContinental())
         {
-            hasYoungOceanNb = true;
-            bestBirth = neighborBirth;
-            bestNbWorld = PlateToWorld(HealpixPixToVec(uint(neighbor), order), plateRot);
+            continentalNeighbors += 1u;
+
+            if (continentalSource == k_NoCopySource || (cardinal && !continentalSourceIsCardinal))
+            {
+                continentalSource = int(neighborFlat);
+                continentalSourceIsCardinal = cardinal;
+            }
+        }
+        else
+        {
+            if (oceanSource == k_NoCopySource || (cardinal && !oceanSourceIsCardinal))
+            {
+                oceanSource = int(neighborFlat);
+                oceanSourceIsCardinal = cardinal;
+            }
+
+            if (!neighborFlags.IsCopied() &&
+                (uncopiedOceanSource == k_NoCopySource || (cardinal && !uncopiedOceanIsCardinal)))
+            {
+                uncopiedOceanSource = int(neighborFlat);
+                uncopiedOceanIsCardinal = cardinal;
+            }
         }
     }
 
-    if (!hasYoungOceanNb)
+    if (liveNeighbors >= HoleLiveNeighbors)
     {
-        return Pass3Constants.Time;
-    }
-
-    const float vHalf = max(0.5f * openingSpeed, 0.5f * DivergentBoundarySpeedThreshold);
-    const float cellSpacingKm = sqrt(4.0f * 3.14159265f / float(StepParams.PointCount)) * PlanetRadiusKm;
-    const float maxActiveAgeMy = max((2.5f * cellSpacingKm) / vHalf + StepParams.TimeStepMy, 10.0f);
-
-    if (Pass3Constants.Time - bestBirth > maxActiveAgeMy)
-    {
-        return Pass3Constants.Time;
-    }
-
-    const float distKm = length(cellWorld - bestNbWorld) * PlanetRadiusKm;
-    const float predictedBirth = bestBirth + (distKm / vHalf);
-    const float minAllowedBirth = max(bestBirth, Pass3Constants.Time - (1.5f * cellSpacingKm) / vHalf);
-    return clamp(predictedBirth, minAllowedBirth, Pass3Constants.Time);
-}
-
-// Encoded new crust (with chosenPlate and continuous sub-cell Birth), GapKeepExisting, or the flat index of the
-// cell to copy (with GapHoleCopyBit for interior lattice holes). If the target cell is already alive, keep it
-// untouched so no live cell is overwritten or concurrently read by CopyCrust.
-int ClassifyGap(uint plate, uint cell, bool forceNewCrust)
-{
-    if (LoadCrustFlagsIn(plate * StepParams.PointCount + cell).IsAlive())
-    {
-        return GapKeepExisting;
-    }
-
-    uint baseFace;
-    int faceX;
-    int faceY;
-    int uncopiedOceanSource = GapNewCrust;
-
-    if (!forceNewCrust)
-    {
-        HealpixDecode(cell, StepParams.HealpixOrder, baseFace, faceX, faceY);
-
-        uint liveNeighbors = 0u;
-        uint continentalNeighbors = 0u;
-        int oceanSource = GapNewCrust;
-        int continentalSource = GapNewCrust;
-        bool oceanSourceIsCardinal = false;
-        bool uncopiedOceanIsCardinal = false;
-        bool continentalSourceIsCardinal = false;
-
-        for (uint direction = 0u; direction < 8u; ++direction)
-        {
-            const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                                 k_NeighborDeltaY[direction], StepParams.HealpixOrder);
-            if (neighbor < 0)
-            {
-                continue;
-            }
-
-            const uint neighborFlat = plate * StepParams.PointCount + uint(neighbor);
-            const CrustFlagBits neighborFlags = LoadCrustFlagsIn(neighborFlat);
-            if (!neighborFlags.IsAlive())
-            {
-                continue;
-            }
-
-            // of each crust type, the first live cardinal neighbour, else the first live diagonal one
-            const bool cardinal = (direction & 1u) == 0u;
-            liveNeighbors += 1u;
-
-            if (neighborFlags.IsContinental())
-            {
-                continentalNeighbors += 1u;
-
-                if (continentalSource == GapNewCrust || (cardinal && !continentalSourceIsCardinal))
-                {
-                    continentalSource = int(neighborFlat);
-                    continentalSourceIsCardinal = cardinal;
-                }
-            }
-            else
-            {
-                if (oceanSource == GapNewCrust || (cardinal && !oceanSourceIsCardinal))
-                {
-                    oceanSource = int(neighborFlat);
-                    oceanSourceIsCardinal = cardinal;
-                }
-
-                if (!neighborFlags.IsCopied() &&
-                    (uncopiedOceanSource == GapNewCrust || (cardinal && !uncopiedOceanIsCardinal)))
-                {
-                    uncopiedOceanSource = int(neighborFlat);
-                    uncopiedOceanIsCardinal = cardinal;
-                }
-            }
-        }
-
-        if (liveNeighbors >= HoleLiveNeighbors)
-        {
-            const int holeSource = (2u * continentalNeighbors > liveNeighbors)
-                ? continentalSource
-                : ((uncopiedOceanSource != GapNewCrust) ? uncopiedOceanSource : oceanSource);
-            return (holeSource >= 0) ? (holeSource | GapHoleCopyBit) : EncodeNewOceanGap(plate, Pass3Constants.Time);
-        }
+        const int holeSource = (2u * continentalNeighbors > liveNeighbors)
+            ? continentalSource
+            : ((uncopiedOceanSource != k_NoCopySource) ? uncopiedOceanSource : oceanSource);
+        return (holeSource >= 0) ? (holeSource | GapHoleCopyBit) : EncodeNewOceanGap(plate);
     }
 
     const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, StepParams.HealpixOrder), LoadRotation(plate));
@@ -530,8 +470,7 @@ int ClassifyGap(uint plate, uint cell, bool forceNewCrust)
         }
     }
 
-    float bestOpeningSpeed = 0.0f;
-    bool isSpreading = forceNewCrust || (otherPlateCount == 0u);
+    bool isSpreading = otherPlateCount == 0u;
 
     if (otherPlateCount > 0u)
     {
@@ -552,7 +491,6 @@ int ClassifyGap(uint plate, uint cell, bool forceNewCrust)
             const float4 poleOther = LoadPoleRates(uint(otherPlates[k]));
             const float3 velocityOther = cross(poleOther.xyz * poleOther.w, position) * PlanetRadiusKm;
             const float openingSpeed = dot(velocityOther - velocityPlate, tangent / tangentLength);
-            bestOpeningSpeed = max(bestOpeningSpeed, openingSpeed);
 
             if (openingSpeed > DivergentBoundarySpeedThreshold)
             {
@@ -563,10 +501,9 @@ int ClassifyGap(uint plate, uint cell, bool forceNewCrust)
 
     // Refuse to chain boundary copies from already-copied cells: if an ultraslow or oblique boundary opens
     // beyond a 1-cell lattice buffer, birth fresh oceanic crust instead of extruding a frozen timestamp.
-    if (isSpreading || uncopiedOceanSource == GapNewCrust)
+    if (isSpreading || uncopiedOceanSource == k_NoCopySource)
     {
-        const float birthTime = EstimateSpreadingBirthTime(plate, cell, bestOpeningSpeed);
-        return EncodeNewOceanGap(plate, birthTime);
+        return EncodeNewOceanGap(plate);
     }
 
     return uncopiedOceanSource;
@@ -790,7 +727,7 @@ void KillIfSubducted(uint plate, uint cell)
     }
 
     // Kill covered ocean crust where plates converge faster than the age-dependent threshold (+5 km/My for young
-    // ocean, relaxing to -5 km/My above SubductionInitAgeMy so old dense lithosphere initiates subduction at sliding
+    // ocean, relaxing to 0 km/My above SubductionInitAgeMy so old dense lithosphere initiates subduction at sliding
     // boundaries), or where the cell is buried >= 2 cells deep with no exposed underPlate neighbor in the 8-ring.
     const float cellAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(flat).GetBirth(), 0.0f);
     const float minClosingSpeed = ConvergenceThresholdForAge(cellAgeMy, ShapingConstants.SubductionInitAgeMy);
@@ -973,16 +910,11 @@ float4 LoadPoleRates(uint plate)
     return PoleRatesIn.Load(plate);
 }
 
-void WriteNewOceanCrustAtBirth(uint flat, float birthTime)
+void WriteNewOceanCrust(uint flat)
 {
     const uint newFlagBits = PackCrustFlags(true, false);
     StoreCrustFlags(flat, newFlagBits);
-    StoreCrustState(flat, 0.0f, birthTime, birthTime, 0);
-}
-
-void WriteNewOceanCrust(uint flat)
-{
-    WriteNewOceanCrustAtBirth(flat, Pass3Constants.Time);
+    StoreCrustState(flat, 0.0f, Pass3Constants.Time, Pass3Constants.Time, 0);
 }
 
 FrontState ComputeFrontValues(in CrustFlagBits crustFlagsUnder,

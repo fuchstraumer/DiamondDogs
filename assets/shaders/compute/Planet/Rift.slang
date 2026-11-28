@@ -55,6 +55,9 @@ static const float PassiveCollapsePushOffsetMy = 20.0f;
 
 // incubation time of each plate, in My of warm mantle
 Floats PlateIncubation;
+// the mode of the split that last filled each plate slot (RiftModeContinental or RiftModePassiveCollapse). At most one
+// collapse plate is alive at a time, so that collapse plates do not take every free slot from the continental rifts
+Words PlateRiftMode;
 [ls_resource_tags("Aliased:PlateRiftIn")]
 Points PlateRiftRW;
 Words RiftJob;
@@ -272,6 +275,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     uint continentalCount = 0u;
     float4 rift = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float incubation = 0.0f;
+    uint riftMode = RiftModeContinental;
 
     if (isPlate)
     {
@@ -279,6 +283,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         continentalCount = PlateContinentalCount.Load(plate);
         rift = PlateRiftRW.Load(plate);
         incubation = PlateIncubation.Load(plate);
+        riftMode = PlateRiftMode.Load(plate);
     }
 
     // the mantle warms under continental crust: fast under a supercontinent, slowly under a small continent
@@ -296,6 +301,11 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     const bool warmAndLarge = enabled && hasContinent && warm && large;
     const bool eligible = warmAndLarge && trial;
     const bool isFree = isPlate && cellCount == 0 && continentalCount == 0u;
+    // a collapse plate blocks the next collapse only while MovePlates still pushes it and it holds no continent, so a
+    // stalled or welded collapse plate does not block collapses for the rest of the run
+    const bool collapsePushActive = (timeMy - rift.w) * MantleVigor < RiftPushTime;
+    const bool anyLiveCollapse = WaveActiveAnyTrue(isPlate && !isFree && riftMode == RiftModePassiveCollapse &&
+                                                   continentalCount == 0u && collapsePushActive);
 
     const bool anyWarmAndLarge = WaveActiveAnyTrue(warmAndLarge);
     const bool anyColdLarge = WaveActiveAnyTrue(enabled && hasContinent && large && !warm);
@@ -378,8 +388,8 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint freeSlotCount = WaveActiveCountBits(isFree);
 
-    if (!splits && enabled && targetPlate != NoPlate && freeSlotCount >= PassiveCollapseMinFreeSlots &&
-        ShapingConstants.SubductionInitAgeMy > 0.0f)
+    if (!splits && enabled && !anyLiveCollapse && targetPlate != NoPlate &&
+        freeSlotCount >= PassiveCollapseMinFreeSlots && ShapingConstants.SubductionInitAgeMy > 0.0f)
     {
         uint passiveKey = 0u;
 
@@ -502,6 +512,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         const float3 targetPole = (collapseRate > 1.0e-12f) ? (collapseSpin / collapseRate) : collapseAxis;
         PoleRatesRW.Store(targetPlate, float4(targetPole, min(collapseRate, maxRate)));
         PlateRiftRW.Store(targetPlate, float4(collapseAxis, timeMy - PassiveCollapsePushOffsetMy));
+        PlateRiftMode.Store(targetPlate, RiftModePassiveCollapse);
 
         RotationsRW.Store(targetPlate * 3u + 0u, RotationsRW.Load(collapseSource * 3u + 0u));
         RotationsRW.Store(targetPlate * 3u + 1u, RotationsRW.Load(collapseSource * 3u + 1u));
@@ -530,6 +541,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     PoleRatesRW.Store(sourcePlate, float4(-axis, slowRate));
     PlateRiftRW.Store(targetPlate, float4(axis, timeMy));
     PlateRiftRW.Store(sourcePlate, float4(-axis, timeMy));
+    PlateRiftMode.Store(targetPlate, RiftModeContinental);
 
     // the new half starts in the frame of the old plate, so each moved cell keeps its index
     RotationsRW.Store(targetPlate * 3u + 0u, RotationsRW.Load(sourcePlate * 3u + 0u));
@@ -586,11 +598,12 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
             return;
         }
 
+        // only the half-space on the basin's side. (fixed: old ocean on the far side of the continent also moved,
+        // which opened a ridge at the far margin and left a disconnected plate)
         const float3 contDir = LoadRiftVector(RiftJobFirst);
         const float3 oceanDir = LoadRiftVector(RiftJobSecond);
         const float3 tangent = normalize(oceanDir - dot(oceanDir, contDir) * contDir);
-        const float ageMy = MovePlatesConstants.Time - LoadCrustState(sourceFlat).GetBirth();
-        moves = (dot(direction, tangent) > 0.0f) || (ageMy >= 0.85f * ShapingConstants.SubductionInitAgeMy);
+        moves = dot(direction, tangent) > 0.0f;
     }
     else
     {

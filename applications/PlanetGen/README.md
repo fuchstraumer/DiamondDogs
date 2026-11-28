@@ -429,7 +429,7 @@ The Loom graph now runs two passes in place of `FillGapsCS`:
     Else it copies a live ocean neighbour.
   - A gap with no other plate near it (a wide ridge gap), or with no live ocean neighbour, gets new crust, as before.
   - If the target cell is already alive before the fill (e.g. from a 1-ULP rounding edge between `OwnersCS` and
-    `GapTargetCell`), `ClassifyGapsCS` emits `GapKeepExisting` and `FillSpreadingGapsCS` attaches `Owners` without
+    `GapTargetCell`), `ClassifyGapsCS` emits an encoded keep-existing and `FillSpreadingGapsCS` attaches `Owners` without
     writing `CrustFlags` or `CrustState`.
 - `FillSpreadingGapsCS` fills each gap from `GapSource`. Copies keep the source's birth, relief and orogeny.
 

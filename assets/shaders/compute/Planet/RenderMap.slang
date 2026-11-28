@@ -1007,6 +1007,36 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
             {
                 rgb = lerp(rgb, 1.0f.xxx, 0.65f);
             }
+            else
+            {
+                // Draw a crisp 1-pixel dark seam wherever an adjacent screen pixel belongs to a different plate,
+                // so Fibonacci-adjacent plate hues (e.g. P7 vs P20) never camouflage a real plate boundary.
+                bool onPlateSeam = false;
+                const float invW = 1.0f / float(RenderMapConstants.Width);
+                const float invH = 1.0f / float(RenderMapConstants.Height);
+                const float2 neighborOffsets[2] = { float2(invW, 0.0f), float2(0.0f, invH) };
+                for (uint nIdx = 0u; nIdx < 2u; ++nIdx)
+                {
+                    const float nu = lerp(minU, maxU, rawU + neighborOffsets[nIdx].x);
+                    const float nv = lerp(minV, maxV, rawV + neighborOffsets[nIdx].y);
+                    float3 nWorld;
+                    float nLat;
+                    float nLon;
+                    if (ProjectUvToSphere(nu, nv, nWorld, nLat, nLon))
+                    {
+                        const int nPt = int(HealpixVecToPix(nWorld, StepParams.HealpixOrder));
+                        const int nPlate = LoadOwnersIn(uint(nPt)).GetBestPlate();
+                        if (nPlate >= 0 && nPlate != plate)
+                        {
+                            onPlateSeam = true;
+                        }
+                    }
+                }
+                if (onPlateSeam)
+                {
+                    rgb = lerp(rgb, float3(0.02f, 0.03f, 0.05f), 0.82f);
+                }
+            }
         }
         else if (mode == RenderModeOceanAge)
         {

@@ -48,7 +48,7 @@ namespace planet_loom
         using MovePlatesParamsHost = shaders::MovePlatesParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
         using RenderMapParamsHost = shaders::RenderMapParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
 
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 12> k_PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 13> k_PersistentCounters
         {
             k_PairVotes,
             k_LowVotes,
@@ -62,6 +62,7 @@ namespace planet_loom
             k_PlateCounters,
             k_PlatePull,
             k_PlateIncubation,
+            k_PlateRiftMode,
         };
 
         inline constexpr loom::PassKey k_CountVotesPass{ "Planet.Pass.CountVotes" };
@@ -576,6 +577,7 @@ namespace planet_loom
         DeclareBuffer(graph, k_PlateCounters, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, k_PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
         DeclareBuffer(graph, k_PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
+        DeclareBuffer(graph, k_PlateRiftMode, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, k_PassiveMarginStats, loom::ResourceLifetime::Frame, planet::BufferExtent::PassiveMarginStats, size);
 
         const bool interactive = config.LiveMode || config.InteractiveControl;
@@ -836,10 +838,8 @@ namespace planet_loom
                     namespace ep = pl::ClassifyGapsCS;
                     pass.Shader(k_Module, "ClassifyGapsCS");
                     pass.Bind(ep::StepParams, k_StepParams);
-                    pass.Bind(ep::Pass3Constants, k_Pass3Constants);
                     pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
-                    pass.Bind(ep::CrustStateIn, k_CrustState);
                     pass.Bind(ep::OwnersIn, k_Owners);
                     pass.Bind(ep::PreviousPlateIn, k_PreviousPlate);
                     pass.Bind(ep::Rotations, k_Rotations);
@@ -1600,6 +1600,7 @@ namespace planet_loom
                 pass.Bind(ep::PlateContinentalCount, k_PlateContinentalCount);
                 pass.Bind(ep::PlateCountersIn, k_PlateCounters);
                 pass.Bind(ep::PlateIncubation, k_PlateIncubation);
+                pass.Bind(ep::PlateRiftMode, k_PlateRiftMode);
                 pass.Bind(ep::PlateRiftRW, k_PlateRift);
                 pass.Bind(ep::PoleRatesRW, k_PoleRates);
                 pass.Bind(ep::RiftDispatch, k_RiftDispatch, loom::AccessModifier::WriteOnly);
@@ -1614,8 +1615,6 @@ namespace planet_loom
                 namespace ep = pl::SplitPlateCS;
                 pass.Shader(k_Module, "SplitPlateCS");
                 pass.Bind(ep::StepParams, k_StepParams);
-                pass.Bind(ep::MovePlatesConstants, k_MovePlatesConstants);
-                pass.Bind(ep::ShapingConstants, k_ShapingConstants);
                 pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
                 pass.Bind(ep::CrustState, k_CrustState);

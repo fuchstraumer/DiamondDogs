@@ -91,6 +91,7 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> k_PlateCounters{ "Planet.PlateCounters" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_PlatePull{ "Planet.PlatePull" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_PlateIncubation{ "Planet.PlateIncubation" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateRiftMode{ "Planet.PlateRiftMode" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_PassiveMarginStats{ "Planet.PassiveMarginStats" };
 
     // Declared scratch (headless) / persistent-in-live-mode buffers
