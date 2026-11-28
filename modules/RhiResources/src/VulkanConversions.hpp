@@ -23,6 +23,12 @@
  *  (FragmentDensityMapRead). */
 [[nodiscard]] bool ImageUsageIsSupported(ImageUsageBits usage) noexcept;
 
+/** @brief Returns true when the usage has a video bit. Vulkan then needs a VkVideoProfileListInfoKHR in the pNext chain of
+ *  the create info. */
+[[nodiscard]] bool BufferUsageNeedsVideoProfile(BufferUsageBits usage) noexcept;
+/** @brief As BufferUsageNeedsVideoProfile, for an image. */
+[[nodiscard]] bool ImageUsageNeedsVideoProfile(ImageUsageBits usage) noexcept;
+
 /** @brief Returns the Vulkan usage flags for the usage bits. Transfer usage comes only from TransferSource and
  *  TransferDestination: the flags have a cost on some hardware, so they are not added to every buffer. */
 [[nodiscard]] VkBufferUsageFlags ToVkBufferUsage(BufferUsageBits usage, bool has_texel_view) noexcept;
@@ -34,8 +40,9 @@
  *  this, so that a query answers for the buffer that the create makes. The result points into `queue_family_indices`,
  *  which must outlive it. */
 [[nodiscard]] VkBufferCreateInfo ToVkBufferCreateInfo(const BufferCreateInfo& create_info, std::span<const uint32_t> queue_family_indices) noexcept;
-/** @brief As ToVkBufferCreateInfo, for an image. Adds the cube-compatible flag for a cube view, concurrent sharing
- *  across the queue families, optimal tiling and the sample count. */
+/** @brief As ToVkBufferCreateInfo, for an image. Adds the cube-compatible flag for a cube view, the mutable-format and
+ *  extended-usage flags for a multi-planar format, concurrent sharing across the queue families, optimal tiling and the
+ *  sample count. The pNext chain is empty: a video create sets it after the call. */
 [[nodiscard]] VkImageCreateInfo ToVkImageCreateInfo(const ImageCreateInfo& create_info, std::span<const uint32_t> queue_family_indices) noexcept;
 
 [[nodiscard]] VkImageType ToVkImageType(ImageType type) noexcept;

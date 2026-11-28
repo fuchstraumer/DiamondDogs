@@ -36,6 +36,17 @@ namespace
         Access Accesses;
     };
 
+    // the RHI enums leave out the video values, and they hold the Vulkan values, so these are casts of the values of
+    // VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+    // VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR and _DPB_KHR, and VK_IMAGE_ASPECT_PLANE_0_BIT and _1_BIT
+    constexpr PipelineStage k_VideoEncodeStage = static_cast<PipelineStage>(0x08000000ull);
+    constexpr Access k_VideoEncodeRead = static_cast<Access>(0x2000000000ull);
+    constexpr Access k_VideoEncodeWrite = static_cast<Access>(0x4000000000ull);
+    constexpr ImageLayout k_VideoEncodeSourceLayout = static_cast<ImageLayout>(1000299001u);
+    constexpr ImageLayout k_VideoEncodeDpbLayout = static_cast<ImageLayout>(1000299002u);
+    constexpr rhi::ImageAspect k_Plane0Aspect = static_cast<rhi::ImageAspect>(0x10u);
+    constexpr rhi::ImageAspect k_Plane1Aspect = static_cast<rhi::ImageAspect>(0x20u);
+
     // a read makes nothing available, so a source access mask keeps only these
     constexpr Access k_WriteAccesses =
         Access::ShaderWrite |
@@ -50,7 +61,8 @@ namespace
         Access::TransformFeedbackCounterWrite |
         Access::ShaderStorageWrite |
         Access::MicromapWrite |
-        Access::MemoryDecompressionWrite;
+        Access::MemoryDecompressionWrite |
+        k_VideoEncodeWrite;
 
     constexpr Access k_ShaderSampledAndStorageRead = Access::ShaderSampledRead | Access::ShaderStorageRead;
     constexpr Access k_ShaderStorageReadWrite = Access::ShaderStorageRead | Access::ShaderStorageWrite;
@@ -147,6 +159,7 @@ namespace
             Access::MicromapRead | Access::MicromapWrite
         },
         { BufferUsageBits::MicromapBuildInput, PipelineStage::MicromapBuild, Access::ShaderRead },
+        { BufferUsageBits::VideoEncodeDestination, k_VideoEncodeStage, k_VideoEncodeWrite },
     };
 
     constexpr ImageUsageRow k_ImageUsageRows[] =
@@ -187,6 +200,9 @@ namespace
         { ImageUsageBits::TransferDestination, PipelineStage::AllTransfer, Access::TransferWrite },
         // presentation waits for the work before it, and makes no access of its own
         { ImageUsageBits::PresentSource, PipelineStage::BottomOfPipe, Access::None },
+        { ImageUsageBits::VideoEncodeSource, k_VideoEncodeStage, k_VideoEncodeRead },
+        // the encoder writes the reconstructed picture into a DPB slot, and reads the reference pictures from the others
+        { ImageUsageBits::VideoEncodeDpb, k_VideoEncodeStage, k_VideoEncodeRead | k_VideoEncodeWrite },
     };
 
     /** @brief What one change contributes to a barrier: the work that must finish, and the work that must wait. */
@@ -280,6 +296,17 @@ ImageLayout ImageLayoutOfUsage(ImageUsageBits usage) noexcept
     if (HasAny(usage, ImageUsageBits::PresentSource))
     {
         return ImageLayout::PresentSource;
+    }
+
+    // a usage with a video bit says that the image is in the layout of that video use at that moment
+    if (HasAny(usage, ImageUsageBits::VideoEncodeDpb))
+    {
+        return k_VideoEncodeDpbLayout;
+    }
+
+    if (HasAny(usage, ImageUsageBits::VideoEncodeSource))
+    {
+        return k_VideoEncodeSourceLayout;
     }
 
     // with synchronization2 one read-only layout serves every read-only attachment use, and the driver tells depth from color
@@ -434,6 +461,16 @@ namespace
         if ((aspect & ImageAspectFlags::Stencil) != ImageAspectFlags::None)
         {
             result |= rhi::ImageAspect::Stencil;
+        }
+
+        if ((aspect & ImageAspectFlags::Plane0) != ImageAspectFlags::None)
+        {
+            result |= k_Plane0Aspect;
+        }
+
+        if ((aspect & ImageAspectFlags::Plane1) != ImageAspectFlags::None)
+        {
+            result |= k_Plane1Aspect;
         }
 
         return result;

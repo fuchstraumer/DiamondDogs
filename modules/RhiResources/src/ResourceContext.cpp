@@ -157,6 +157,41 @@ rhi::ResourceFuture<GraphicsResource> ResourceContext::CreateSampler(const Sampl
     return future;
 }
 
+rhi::ResourceFuture<GraphicsResource> ResourceContext::ReferenceResource(GraphicsResource resource)
+{
+    rhi::ResourceFuture<GraphicsResource> future = impl->Futures().AllocateResource();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    ReferenceResourceMessage message;
+    message.Resource = resource;
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::ResourceFuture<GraphicsResource> ResourceContext::CreateImageView(GraphicsResource image, const ImageViewCreateInfo& view_info)
+{
+    rhi::ResourceFuture<GraphicsResource> future = impl->Futures().AllocateResource();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    CreateImageViewMessage message;
+    message.Image = image;
+    message.ViewInfo = view_info;
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
 rhi::OperationFuture ResourceContext::SetBufferData(
     GraphicsResource buffer,
     std::span<const RhiBufferResourceData> data,

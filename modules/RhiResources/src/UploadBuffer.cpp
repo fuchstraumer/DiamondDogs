@@ -299,6 +299,9 @@ namespace
             return 16u;
         case ImageComponentFormats::BC7:
             return 16u;
+        case ImageComponentFormats::G8_B8R8_2Plane420:
+            // no upload reaches a multi-planar image, so this row only keeps the switch complete
+            return 1u;
         case ImageComponentFormats::Invalid:
         case ImageComponentFormats::Count:
             break;

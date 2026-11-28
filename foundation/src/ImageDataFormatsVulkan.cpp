@@ -506,6 +506,16 @@ VkFormat ToVkFormat(const ImageFormat& format) noexcept
                 return VK_FORMAT_UNDEFINED; // BC7 is only defined for UNorm and sRGB
             }
 
+        case ImageComponentFormats::G8_B8R8_2Plane420:
+            if (dataType == ImageDataType::UNorm)
+            {
+                return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+            }
+            else
+            {
+                return VK_FORMAT_UNDEFINED; // NV12 is only defined for UNorm
+            }
+
         case ImageComponentFormats::Invalid:
             [[fallthrough]];
         default:
@@ -759,6 +769,9 @@ ImageFormat FromVkFormat(VkFormat format) noexcept
             return ImageFormat{ ImageComponentFormats::BC7, ImageDataType::UNorm };
         case VK_FORMAT_BC7_SRGB_BLOCK:
             return ImageFormat{ ImageComponentFormats::BC7, ImageDataType::sRGB };
+
+        case VK_FORMAT_G8_B8R8_2PLANE_420_UNORM:
+            return ImageFormat{ ImageComponentFormats::G8_B8R8_2Plane420, ImageDataType::UNorm };
 
         // BGRA formats (commonly used for swapchains)
         case VK_FORMAT_B8G8R8A8_UNORM:

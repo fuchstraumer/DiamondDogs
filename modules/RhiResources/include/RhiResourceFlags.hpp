@@ -182,6 +182,9 @@ enum class BufferUsageBits : uint64_t
     MicromapBuildInput = 1ull << 44,
     /** @brief Buffer address used for bindless resource access via device addresses */
     DeviceAddress = 1ull << 45,
+    /** @brief Buffer written by video encode as the destination of the bitstream. Vulkan only: it needs a video
+     *  create (`rhi::video::CreateVideoBuffer`), and WebGPU refuses it */
+    VideoEncodeDestination = 1ull << 46,
 
     // Groups
     AllVertexStage = VertexShaderUBO | VertexShaderSRV | VertexShaderUAV,
@@ -284,6 +287,13 @@ enum class ImageUsageBits : uint64_t
      *  and the transition starts from UNDEFINED. */
     Discard = 1ull << 33,
 
+    /** @brief Image read by video encode as the source frame. Vulkan only: it needs a video create
+     *  (`rhi::video::CreateVideoImage`), and WebGPU refuses it */
+    VideoEncodeSource = 1ull << 34,
+    /** @brief Image that video encode uses as a decoded picture buffer slot: it writes the reconstructed picture and
+     *  reads the reference pictures. Vulkan only, with a video create, as VideoEncodeSource */
+    VideoEncodeDpb = 1ull << 35,
+
     // Groups
     AllVertexStage = VertexShaderSRV | VertexShaderUAV,
     AllTessellationControlStage = TessellationControlShaderSRV | TessellationControlShaderUAV,
@@ -331,7 +341,11 @@ enum class ImageAspectFlags : uint8_t
     Color = 1 << 0,
     Depth = 1 << 1,
     Stencil = 1 << 2,
-    DepthStencil = Depth | Stencil
+    DepthStencil = Depth | Stencil,
+    /** @brief The first plane of a multi-planar image (the luma of NV12). Vulkan only */
+    Plane0 = 1 << 3,
+    /** @brief The second plane of a multi-planar image (the interleaved chroma of NV12). Vulkan only */
+    Plane1 = 1 << 4
 };
 
 enum class ComponentSwizzle : uint8_t

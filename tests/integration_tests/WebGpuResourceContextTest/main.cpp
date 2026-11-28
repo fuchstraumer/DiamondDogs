@@ -37,7 +37,7 @@ constexpr uint64_t k_ChunkTestBudgetBytes = 2u * 1024u * 1024u;
 constexpr uint64_t k_ChunkTestUploadBytes = 768u * 1024u;
 constexpr uint64_t k_ExpectedChunkBytes = 256u * 1024u;
 constexpr int32_t k_MaxTicksPerStage = 600;
-constexpr int32_t k_TotalTests = 10;
+constexpr int32_t k_TotalTests = 15;
 
 enum class RunnerPhase : uint8_t
 {
@@ -127,6 +127,11 @@ void StepCase7(AppState& state);
 void StepCase8(AppState& state);
 void StepCase9(AppState& state);
 void StepCase10(AppState& state);
+void StepCase11(AppState& state);
+void StepCase12(AppState& state);
+void StepCase13(AppState& state);
+void StepCase14(AppState& state);
+void StepCase15(AppState& state);
 
 void StepBooting(AppState& state);
 void StepStartCase(AppState& state);
@@ -218,6 +223,16 @@ std::string_view CaseName(int32_t case_index) noexcept
         return "9. OldTickOverload";
     case 10:
         return "10. DestroyContextInFlight";
+    case 11:
+        return "11. ReferenceCompletesWithDescription";
+    case 12:
+        return "12. ReferenceAfterDestroyIsStale";
+    case 13:
+        return "13. QueuedDestroyRefusesLaterCalls";
+    case 14:
+        return "14. MipAndLayerViewsComplete";
+    case 15:
+        return "15. ViewAfterQueuedDestroyIsRefused";
     default:
         return "Unknown";
     }
@@ -1388,6 +1403,398 @@ void StepCase10(AppState& state)
     CompleteCase(state, true, "destroyed context with OnSubmittedWorkDone in flight and pumped 8 ticks cleanly");
 }
 
+void StepCase11(AppState& state)
+{
+    if (!InitContextWithBudget(state, k_TestBudgetBytes))
+    {
+        CompleteCase(state, false, "Initialize failed");
+        return;
+    }
+
+    BufferCreateInfo bufferInfo{};
+    bufferInfo.Domain = ResourceDomain::GPUOnly;
+    bufferInfo.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
+    bufferInfo.Size = 256u;
+    bufferInfo.Name = "Case11.Buffer";
+
+    ImageCreateInfo imageInfo{};
+    imageInfo.Domain = ResourceDomain::GPUOnly;
+    imageInfo.Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferDestination;
+    imageInfo.Type = ImageType::Type2D;
+    imageInfo.Format = ImageFormat{ ImageComponentFormats::RGBA8, ImageDataType::UNorm };
+    imageInfo.Width = 8u;
+    imageInfo.Height = 8u;
+    imageInfo.Depth = 1u;
+    imageInfo.Name = "Case11.Image";
+
+    rhi::ResourceFuture<GraphicsResource> bufferFuture = state.Context->CreateBuffer(bufferInfo, {});
+    rhi::ResourceFuture<GraphicsResource> imageFuture = state.Context->CreateImage(imageInfo);
+    rhi::ResourceFuture<GraphicsResource> samplerFuture = state.Context->CreateSampler(SamplerCreateInfo{});
+
+    const bool createsComplete = bufferFuture.State() == rhi::FutureState::Complete &&
+                                 imageFuture.State() == rhi::FutureState::Complete &&
+                                 samplerFuture.State() == rhi::FutureState::Complete;
+    if (!createsComplete)
+    {
+        CompleteCase(state, false, "the creates did not complete at once");
+        return;
+    }
+
+    rhi::ResourceFuture<GraphicsResource> bufferReference = state.Context->ReferenceResource(bufferFuture.Get());
+    rhi::ResourceFuture<GraphicsResource> imageReference = state.Context->ReferenceResource(imageFuture.Get());
+    rhi::ResourceFuture<GraphicsResource> samplerReference = state.Context->ReferenceResource(samplerFuture.Get());
+
+    const bool referencesComplete = bufferReference.State() == rhi::FutureState::Complete &&
+                                    imageReference.State() == rhi::FutureState::Complete &&
+                                    samplerReference.State() == rhi::FutureState::Complete;
+    if (!referencesComplete)
+    {
+        CompleteCase(state, false, "a reference did not complete at once");
+        return;
+    }
+
+    const bool resourcesMatch = bufferReference.Get() == bufferFuture.Get() &&
+                                imageReference.Get() == imageFuture.Get() &&
+                                samplerReference.Get() == samplerFuture.Get();
+    if (!resourcesMatch)
+    {
+        CompleteCase(state, false, "Get() of a reference differs from the resource");
+        return;
+    }
+
+    const ResourceDescription& imageDescription = imageReference.Description();
+    const bool descriptionMatches = imageDescription.Type == ResourceType::Image &&
+                                    imageDescription.ImageUsage == imageFuture.Description().ImageUsage &&
+                                    imageDescription.Width == 8 && imageDescription.Height == 8 &&
+                                    imageDescription.InitialUsage == ImageUsageBits::Invalid &&
+                                    bufferReference.Description().ByteSize == 256u &&
+                                    samplerReference.Description().Type == ResourceType::Sampler;
+    if (!descriptionMatches)
+    {
+        CompleteCase(state, false, "a reference description differs from the create facts");
+        return;
+    }
+
+    if (imageReference.Completion().Value != 0u)
+    {
+        CompleteCase(state, false, "a reference has a serial");
+        return;
+    }
+
+    CompleteCase(state, true, "buffer, image and sampler references completed with the create facts");
+}
+
+void StepCase12(AppState& state)
+{
+    if (!InitContextWithBudget(state, k_TestBudgetBytes))
+    {
+        CompleteCase(state, false, "Initialize failed");
+        return;
+    }
+
+    BufferCreateInfo info{};
+    info.Domain = ResourceDomain::GPUOnly;
+    info.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
+    info.Size = 256u;
+    info.Name = "Case12.Buffer";
+
+    state.CreateFutureA = state.Context->CreateBuffer(info, {});
+    state.ResourceA = state.CreateFutureA.Get();
+    state.OpFutureA = state.Context->DestroyResource(state.ResourceA);
+
+    if (state.OpFutureA.State() != rhi::FutureState::Complete)
+    {
+        CompleteCase(state, false, "the destroy of an idle buffer did not complete at once");
+        return;
+    }
+
+    rhi::ResourceFuture<GraphicsResource> reference = state.Context->ReferenceResource(state.ResourceA);
+    const bool isStale = reference.State() == rhi::FutureState::Failed &&
+                         reference.Error() == rhi::ResourceError::StaleResource;
+    CompleteCase(state,
+                 isStale,
+                 isStale ? "a reference to a destroyed buffer failed with StaleResource"
+                         : "the reference did not fail with StaleResource");
+}
+
+void StepCase13(AppState& state)
+{
+    if (state.SubStep == 0)
+    {
+        if (!InitContextWithBudget(state, k_TestBudgetBytes))
+        {
+            CompleteCase(state, false, "Initialize failed");
+            return;
+        }
+
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
+        info.Size = k_ThreeTimesBudgetBytes;
+        info.Name = "Case13.Buffer";
+
+        state.CreateFutureA = state.Context->CreateBuffer(info, {});
+        state.ResourceA = state.CreateFutureA.Get();
+        state.ExpectedWordsA = MakePatternWords(0x13131313u, k_ThreeTimesBudgetBytes);
+
+        const RhiBufferResourceData piece
+        {
+            .Data = std::as_bytes(std::span<const uint32_t>{ state.ExpectedWordsA }),
+            .DestinationOffset = 0u,
+        };
+
+        // the upload is over the budget, so it waits in the deferred queue, and the destroy waits behind it
+        state.OpFutureA = state.Context->SetBufferData(state.ResourceA,
+                                                       std::span<const RhiBufferResourceData>{ &piece, 1u },
+                                                       {});
+        state.OpFutureB = state.Context->DestroyResource(state.ResourceA);
+
+        if (state.OpFutureB.State() != rhi::FutureState::Pending)
+        {
+            CompleteCase(state, false, "the destroy did not queue behind the deferred upload");
+            return;
+        }
+
+        rhi::ResourceFuture<GraphicsResource> reference = state.Context->ReferenceResource(state.ResourceA);
+        const bool referenceRefused = reference.State() == rhi::FutureState::Failed &&
+                                      reference.Error() == rhi::ResourceError::ResourceRetiring;
+        if (!referenceRefused)
+        {
+            CompleteCase(state, false, "a reference after the queued destroy did not fail with ResourceRetiring");
+            return;
+        }
+
+        rhi::OperationFuture lateWrite = state.Context->SetBufferData(state.ResourceA,
+                                                                      std::span<const RhiBufferResourceData>{ &piece, 1u },
+                                                                      {});
+        const bool writeRefused = lateWrite.State() == rhi::FutureState::Failed &&
+                                  lateWrite.Error() == rhi::ResourceError::ResourceRetiring;
+        if (!writeRefused)
+        {
+            CompleteCase(state, false, "SetBufferData after the queued destroy did not fail with ResourceRetiring");
+            return;
+        }
+
+        rhi::OperationFuture secondDestroy = state.Context->DestroyResource(state.ResourceA);
+        const bool destroyRefused = secondDestroy.State() == rhi::FutureState::Failed &&
+                                    secondDestroy.Error() == rhi::ResourceError::ResourceRetiring;
+        if (!destroyRefused)
+        {
+            CompleteCase(state, false, "a second destroy did not fail with ResourceRetiring");
+            return;
+        }
+
+        state.SubStep = 1;
+        return;
+    }
+
+    state.Context->Tick({});
+
+    if (!state.OpFutureA.IsDone() || !state.OpFutureB.IsDone())
+    {
+        return;
+    }
+
+    const bool bothComplete = state.OpFutureA.State() == rhi::FutureState::Complete &&
+                              state.OpFutureB.State() == rhi::FutureState::Complete;
+    const int64_t retired = state.Context->Counters().ResourcesRetired;
+    if (!bothComplete || retired != 1)
+    {
+        CompleteCase(state, false, std::format("upload and destroy did not finish in order, retired={}", retired));
+        return;
+    }
+
+    rhi::ResourceFuture<GraphicsResource> afterwards = state.Context->ReferenceResource(state.ResourceA);
+    const bool isStale = afterwards.State() == rhi::FutureState::Failed &&
+                         afterwards.Error() == rhi::ResourceError::StaleResource;
+    CompleteCase(state,
+                 isStale,
+                 isStale ? "a queued destroy refused a reference, a write and a second destroy, then freed the buffer"
+                         : "after the destroy ran, the reference did not fail with StaleResource");
+}
+
+ImageCreateInfo ViewTestImageInfo(std::string_view name)
+{
+    ImageCreateInfo info{};
+    info.Domain = ResourceDomain::GPUOnly;
+    info.Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferDestination;
+    info.Type = ImageType::Type2D;
+    info.Format = ImageFormat{ ImageComponentFormats::RGBA8, ImageDataType::UNorm };
+    info.Width = 16u;
+    info.Height = 16u;
+    info.Depth = 1u;
+    info.MipLevels = 4u;
+    info.ArrayLayers = 2u;
+    info.Name = name;
+    return info;
+}
+
+ImageViewCreateInfo ViewTestViewInfo(uint32_t base_mip, uint32_t mip_count, uint32_t base_layer)
+{
+    ImageViewCreateInfo info{};
+    info.ViewType = ImageViewType::Type2D;
+    info.Range = ImageRange{ ImageAspectFlags::Color, base_mip, mip_count, base_layer, 1u };
+    info.Usage = ImageUsageBits::SampledImage;
+    return info;
+}
+
+void StepCase14(AppState& state)
+{
+    if (!InitContextWithBudget(state, k_TestBudgetBytes))
+    {
+        CompleteCase(state, false, "Initialize failed");
+        return;
+    }
+
+    state.CreateFutureA = state.Context->CreateImage(ViewTestImageInfo("Case14.Image"));
+    state.ResourceA = state.CreateFutureA.Get();
+
+    rhi::ResourceFuture<GraphicsResource> mipView = state.Context->CreateImageView(state.ResourceA, ViewTestViewInfo(1u, 2u, 0u));
+    rhi::ResourceFuture<GraphicsResource> layerView = state.Context->CreateImageView(state.ResourceA, ViewTestViewInfo(0u, 1u, 1u));
+
+    const bool viewsComplete = mipView.State() == rhi::FutureState::Complete && layerView.State() == rhi::FutureState::Complete;
+    if (!viewsComplete)
+    {
+        CompleteCase(state, false, "the mip view or the layer view did not complete at once");
+        return;
+    }
+
+    const bool viewsAreViews = mipView.Get().Type == ResourceType::ImageView &&
+                               layerView.Get().Type == ResourceType::ImageView &&
+                               mipView.Get().VkHandle == state.ResourceA.VkHandle &&
+                               mipView.Get().VkViewHandle != 0u &&
+                               mipView.Get().VkViewHandle != layerView.Get().VkViewHandle &&
+                               mipView.Description().Type == ResourceType::ImageView;
+    if (!viewsAreViews)
+    {
+        CompleteCase(state, false, "a view did not carry the type, the image handle and its own view handle");
+        return;
+    }
+
+    // a range outside the image is refused with the same checks as the Vulkan backend
+    rhi::ResourceFuture<GraphicsResource> outside = state.Context->CreateImageView(state.ResourceA, ViewTestViewInfo(3u, 2u, 0u));
+    const bool outsideRefused = outside.State() == rhi::FutureState::Failed && outside.Error() == rhi::ResourceError::InvalidCreateInfo;
+
+    // a view of a view is refused
+    rhi::ResourceFuture<GraphicsResource> viewOfView = state.Context->CreateImageView(mipView.Get(), ViewTestViewInfo(0u, 1u, 0u));
+    const bool viewOfViewRefused = viewOfView.State() == rhi::FutureState::Failed && viewOfView.Error() == rhi::ResourceError::WrongResourceKind;
+    if (!outsideRefused || !viewOfViewRefused)
+    {
+        CompleteCase(state, false, "a bad range or a view of a view was not refused");
+        return;
+    }
+
+    rhi::ResourceFuture<GraphicsResource> reference = state.Context->ReferenceResource(layerView.Get());
+    if (reference.State() != rhi::FutureState::Complete || reference.Get() != layerView.Get())
+    {
+        CompleteCase(state, false, "a reference to a view did not return the view");
+        return;
+    }
+
+    // a view alone: the image and the other view stay alive
+    state.OpFutureA = state.Context->DestroyResource(mipView.Get());
+    rhi::ResourceFuture<GraphicsResource> staleView = state.Context->ReferenceResource(mipView.Get());
+    rhi::ResourceFuture<GraphicsResource> liveView = state.Context->ReferenceResource(layerView.Get());
+    const bool aloneDestroyed = state.OpFutureA.State() == rhi::FutureState::Complete &&
+                                staleView.State() == rhi::FutureState::Failed &&
+                                staleView.Error() == rhi::ResourceError::StaleResource &&
+                                liveView.State() == rhi::FutureState::Complete;
+    if (!aloneDestroyed)
+    {
+        CompleteCase(state, false, "destroying one view did not leave the image and the other view alive");
+        return;
+    }
+
+    // the image takes its last view with it
+    const int64_t retiredBefore = state.Context->Counters().ResourcesRetired;
+    state.OpFutureB = state.Context->DestroyResource(state.ResourceA);
+    const int64_t retired = state.Context->Counters().ResourcesRetired - retiredBefore;
+    rhi::ResourceFuture<GraphicsResource> goneView = state.Context->ReferenceResource(layerView.Get());
+    const bool imageTookView = state.OpFutureB.State() == rhi::FutureState::Complete &&
+                               retired == 2 &&
+                               goneView.State() == rhi::FutureState::Failed &&
+                               goneView.Error() == rhi::ResourceError::StaleResource;
+    CompleteCase(state,
+                 imageTookView,
+                 imageTookView ? "mip and layer views completed, a view destroyed alone, the image took the other with it"
+                               : std::format("destroying the image did not free its view, retired={}", retired));
+}
+
+void StepCase15(AppState& state)
+{
+    if (state.SubStep == 0)
+    {
+        if (!InitContextWithBudget(state, k_TestBudgetBytes))
+        {
+            CompleteCase(state, false, "Initialize failed");
+            return;
+        }
+
+        state.CreateFutureA = state.Context->CreateImage(ViewTestImageInfo("Case15.Image"));
+        state.ResourceA = state.CreateFutureA.Get();
+        state.CreateFutureB = state.Context->CreateImageView(state.ResourceA, ViewTestViewInfo(0u, 1u, 0u));
+        state.ResourceB = state.CreateFutureB.Get();
+
+        BufferCreateInfo bufferInfo{};
+        bufferInfo.Domain = ResourceDomain::GPUOnly;
+        bufferInfo.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
+        bufferInfo.Size = k_ThreeTimesBudgetBytes;
+        bufferInfo.Name = "Case15.Buffer";
+        rhi::ResourceFuture<GraphicsResource> bufferFuture = state.Context->CreateBuffer(bufferInfo, {});
+        state.ExpectedWordsA = MakePatternWords(0x15151515u, k_ThreeTimesBudgetBytes);
+
+        const RhiBufferResourceData piece
+        {
+            .Data = std::as_bytes(std::span<const uint32_t>{ state.ExpectedWordsA }),
+            .DestinationOffset = 0u,
+        };
+
+        // the upload is over the budget, so it waits in the deferred queue, and the destroy waits behind it
+        state.OpFutureA = state.Context->SetBufferData(bufferFuture.Get(), std::span<const RhiBufferResourceData>{ &piece, 1u }, {});
+        state.OpFutureB = state.Context->DestroyResource(state.ResourceA);
+
+        if (state.OpFutureB.State() != rhi::FutureState::Pending)
+        {
+            CompleteCase(state, false, "the destroy of the image did not queue behind the deferred upload");
+            return;
+        }
+
+        rhi::ResourceFuture<GraphicsResource> lateView = state.Context->CreateImageView(state.ResourceA, ViewTestViewInfo(0u, 1u, 1u));
+        const bool lateViewRefused = lateView.State() == rhi::FutureState::Failed && lateView.Error() == rhi::ResourceError::ResourceRetiring;
+        rhi::ResourceFuture<GraphicsResource> viewReference = state.Context->ReferenceResource(state.ResourceB);
+        const bool viewReferenceRefused = viewReference.State() == rhi::FutureState::Failed && viewReference.Error() == rhi::ResourceError::ResourceRetiring;
+        rhi::OperationFuture viewDestroy = state.Context->DestroyResource(state.ResourceB);
+        const bool viewDestroyRefused = viewDestroy.State() == rhi::FutureState::Failed && viewDestroy.Error() == rhi::ResourceError::ResourceRetiring;
+        if (!lateViewRefused || !viewReferenceRefused || !viewDestroyRefused)
+        {
+            CompleteCase(state, false, "a call that names the image or its view after the queued destroy did not fail with ResourceRetiring");
+            return;
+        }
+
+        state.SubStep = 1;
+        return;
+    }
+
+    state.Context->Tick({});
+
+    if (!state.OpFutureA.IsDone() || !state.OpFutureB.IsDone())
+    {
+        return;
+    }
+
+    const int64_t retired = state.Context->Counters().ResourcesRetired;
+    rhi::ResourceFuture<GraphicsResource> goneView = state.Context->ReferenceResource(state.ResourceB);
+    const bool finished = state.OpFutureA.State() == rhi::FutureState::Complete &&
+                          state.OpFutureB.State() == rhi::FutureState::Complete &&
+                          retired == 2 &&
+                          goneView.State() == rhi::FutureState::Failed &&
+                          goneView.Error() == rhi::ResourceError::StaleResource;
+    CompleteCase(state,
+                 finished,
+                 finished ? "a queued destroy of an image refused a new view and its old view, then freed both"
+                          : std::format("the queued destroy did not free the image and its view, retired={}", retired));
+}
+
 void StepBooting(AppState& state)
 {
     state.DeviceStage.Step();
@@ -1470,6 +1877,21 @@ void StepActiveCase(AppState& state)
         break;
     case 10:
         StepCase10(state);
+        break;
+    case 11:
+        StepCase11(state);
+        break;
+    case 12:
+        StepCase12(state);
+        break;
+    case 13:
+        StepCase13(state);
+        break;
+    case 14:
+        StepCase14(state);
+        break;
+    case 15:
+        StepCase15(state);
         break;
     default:
         CompleteCase(state, false, "invalid test case index");

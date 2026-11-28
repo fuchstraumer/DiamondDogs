@@ -15,6 +15,9 @@
 #include <variant>
 #include <vector>
 
+// declared in the Vulkan headers. the video create messages carry a pointer to it, and no header here needs its fields
+struct VkVideoProfileListInfoKHR;
+
 /** @brief A debug name, copied on the calling thread when the message is built. The create infos carry a
  *  `std::string_view`, and the caller's string may be gone by the time the worker reads the message, so we copy it
  *  into this fixed buffer instead of keeping the view. Longer names are truncated. The text is always
@@ -233,6 +236,37 @@ struct CreatePlacedImageMessage
     uint64_t Offset{ 0u };
 };
 
+/** @brief A buffer that is made with a video profile list in its pNext chain, and shared with the video encode queue
+ *  family. The caller owns the profile list and keeps it alive until the future is final. Vulkan only: the WebGPU
+ *  backend fails it with UnsupportedUsage. */
+struct CreateVideoBufferMessage
+{
+    CreateBufferMessage Create;
+    const VkVideoProfileListInfoKHR* Profiles{ nullptr };
+};
+
+struct CreateVideoImageMessage
+{
+    CreateImageMessage Create;
+    const VkVideoProfileListInfoKHR* Profiles{ nullptr };
+};
+
+/** @brief Names a live resource with a new future. The worker checks the resource and describes it. */
+struct ReferenceResourceMessage
+{
+    GraphicsResource Resource{ GraphicsResource::Null() };
+    int32_t Future{ -1 };
+};
+
+/** @brief Asks for a view of a live image. The worker checks the image and the range, the aspect, the format and the
+ *  usage of the view. */
+struct CreateImageViewMessage
+{
+    GraphicsResource Image{ GraphicsResource::Null() };
+    ImageViewCreateInfo ViewInfo;
+    int32_t Future{ -1 };
+};
+
 struct SetBufferDataMessage
 {
     SetBufferDataMessage() noexcept = default;
@@ -404,6 +438,10 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 CreateMemoryHeapMessage,
                                                 CreatePlacedBufferMessage,
                                                 CreatePlacedImageMessage,
+                                                CreateVideoBufferMessage,
+                                                CreateVideoImageMessage,
+                                                ReferenceResourceMessage,
+                                                CreateImageViewMessage,
                                                 SetBufferDataMessage,
                                                 SetImageDataMessage,
                                                 FillResourceMessage,

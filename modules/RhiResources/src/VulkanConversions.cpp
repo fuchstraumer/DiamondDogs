@@ -44,6 +44,16 @@ bool ImageUsageIsSupported(ImageUsageBits usage) noexcept
     return !HasAny(usage, k_FeatureGatedImageUsages);
 }
 
+bool BufferUsageNeedsVideoProfile(BufferUsageBits usage) noexcept
+{
+    return HasAny(usage, BufferUsageBits::VideoEncodeDestination);
+}
+
+bool ImageUsageNeedsVideoProfile(ImageUsageBits usage) noexcept
+{
+    return HasAny(usage, ImageUsageBits::VideoEncodeSource | ImageUsageBits::VideoEncodeDpb);
+}
+
 VkBufferUsageFlags ToVkBufferUsage(BufferUsageBits usage, bool has_texel_view) noexcept
 {
     VkBufferUsageFlags result = 0u;
@@ -145,6 +155,11 @@ VkBufferUsageFlags ToVkBufferUsage(BufferUsageBits usage, bool has_texel_view) n
         result |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     }
 
+    if (HasAny(usage, BufferUsageBits::VideoEncodeDestination))
+    {
+        result |= VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR;
+    }
+
     return result;
 }
 
@@ -196,6 +211,16 @@ VkImageUsageFlags ToVkImageUsage(ImageUsageBits usage) noexcept
         result |= VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
     }
 
+    if (HasAny(usage, ImageUsageBits::VideoEncodeSource))
+    {
+        result |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
+    }
+
+    if (HasAny(usage, ImageUsageBits::VideoEncodeDpb))
+    {
+        result |= VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR;
+    }
+
     return result;
 }
 
@@ -218,11 +243,19 @@ VkImageCreateInfo ToVkImageCreateInfo(const ImageCreateInfo& create_info, std::s
 {
     const bool isCube = create_info.ViewInfo.has_value() && create_info.ViewInfo->ViewType == ImageViewType::Cube;
 
+    // a multi-planar image is viewed one plane at a time, in the format of that plane, and a plane can have usage
+    // (storage) that the multi-planar format has not. so it always has both flags
+    VkImageCreateFlags flags = isCube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u;
+    if (IsMultiPlanarFormat(create_info.Format))
+    {
+        flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    }
+
     return VkImageCreateInfo
     {
         VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         nullptr,
-        isCube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u,
+        flags,
         ToVkImageType(create_info.Type),
         ToVkFormat(create_info.Format),
         VkExtent3D{ create_info.Width, std::max(create_info.Height, 1u), std::max(create_info.Depth, 1u) },
@@ -301,6 +334,14 @@ VkImageAspectFlags ToVkImageAspect(ImageAspectFlags aspect) noexcept
     if ((aspect & ImageAspectFlags::Stencil) != ImageAspectFlags::None)
     {
         result |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+    if ((aspect & ImageAspectFlags::Plane0) != ImageAspectFlags::None)
+    {
+        result |= VK_IMAGE_ASPECT_PLANE_0_BIT;
+    }
+    if ((aspect & ImageAspectFlags::Plane1) != ImageAspectFlags::None)
+    {
+        result |= VK_IMAGE_ASPECT_PLANE_1_BIT;
     }
     return result;
 }

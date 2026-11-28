@@ -39,6 +39,7 @@ enum class ResourceContextError : uint8_t;
 namespace rhi
 {
     class Device;
+    struct ImageViewPlan;
 }
 
 class ResourceContextImpl
@@ -103,6 +104,19 @@ private:
         uint64_t Value{ 0u };
     };
 
+    // a view of an image, as its own entity. the image owns the memory, the view owns only its VkImageView
+    struct ViewOf
+    {
+        entt::entity Image{ entt::null };
+    };
+
+    // on an image: the views of it that are not freed yet. goes up when a view is made, and down when a view's objects
+    // are freed, because the GPU can use the view until then
+    struct ViewCount
+    {
+        int32_t Count{ 0 };
+    };
+
     // a destroyed entity that waits for the GPU. the resolve functions refuse it, so no new work can name it
     struct Retiring
     {
@@ -143,6 +157,10 @@ private:
     void processMessage(CreateMemoryHeapMessage&& message);
     void processMessage(CreatePlacedBufferMessage&& message);
     void processMessage(CreatePlacedImageMessage&& message);
+    void processMessage(CreateVideoBufferMessage&& message);
+    void processMessage(CreateVideoImageMessage&& message);
+    void processMessage(ReferenceResourceMessage&& message);
+    void processMessage(CreateImageViewMessage&& message);
     void processMessage(SetBufferDataMessage&& message);
     void processMessage(SetImageDataMessage&& message);
     void processMessage(FillResourceMessage&& message);
@@ -218,7 +236,14 @@ private:
     /** @brief Reads the counter of the timeline semaphore. Returns true when it is at least `value`. A failed read
      *  returns false. */
     [[nodiscard]] bool timelineReached(uint64_t semaphore, uint64_t value) const noexcept;
+    /** @brief Frees the entry's entity and completes its future. An image frees the VkImageView of each of its views first.
+     *  An entity that is freed already (a view that went with its image) only completes the future. */
     void retire(RetiringResource& entry);
+    /** @brief Returns the view entities of the image. Empty when the image has no view. */
+    [[nodiscard]] std::vector<entt::entity> viewsOf(entt::entity image) const;
+    /** @brief Returns true when a view of the image has its own retirement entry that waits for a timeline value that the
+     *  GPU has not reached. The image's entry waits for it too, because it frees that view. */
+    [[nodiscard]] bool viewsStillWaitOnTimelines(entt::entity image) const noexcept;
 
     /** @brief Returns the entity that `resource` refers to, when that entity is alive, is a buffer, and its buffer
      *  handle matches the one in `resource`. Every message that takes a buffer from a caller resolves it here. */
@@ -226,25 +251,41 @@ private:
     /** @brief Returns the entity that `resource` refers to, when that entity is alive, is an image, and its image
      *  handle matches the one in `resource`. */
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveImage(const GraphicsResource& resource) const;
-    /** @brief Returns the entity that `resource` refers to, when it is a buffer, an image or a sampler, and its handle
-     *  matches. Used by the messages that accept any kind of resource. */
+    /** @brief Returns the entity that `resource` refers to, when it is a buffer, an image, an image view, a heap or a
+     *  sampler, and its handle matches. Used by the messages that accept any kind of resource. */
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveResource(const GraphicsResource& resource) const;
+    /** @brief Returns the entity that `resource` refers to, when that entity is alive, is an image view, and its view
+     *  handle matches the one in `resource`. */
+    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveView(const GraphicsResource& resource) const;
 
     /** @brief Returns the entity of the heap that `resource` refers to, when that entity is alive and is a heap, and
      *  its memory handle matches. */
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveHeap(const GraphicsResource& resource) const;
 
+    // what a create adds to the Vulkan create info: the pNext chain (the video profile list, or nothing), and the queue
+    // families that the resource is shared across. A plain resource has no chain and the normal families. A video resource
+    // has the profile list and the normal families plus the video encode family
+    struct CreateChain
+    {
+        const void* PNext{ nullptr };
+        std::span<const uint32_t> Families;
+    };
+
+    /** @brief Returns the chain of a plain create: no pNext, and the families that every resource is shared across. */
+    [[nodiscard]] CreateChain plainChain() const noexcept;
+
     /** @brief Creates the entity and every API object that the create info asks for. Leaves the future alone, so that
-     *  a copy can follow creation before the future completes. */
-    [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> createBufferEntity(const BufferCreateInfo& info, const DebugName& name);
-    [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> createImageEntity(const ImageCreateInfo& info, const DebugName& name);
+     *  a copy can follow creation before the future completes. A video usage with no pNext in the chain fails with
+     *  InvalidCreateInfo, because Vulkan needs the profile list for it. */
+    [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> createBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain);
+    [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> createImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain);
 
     // an entity is made in three steps, so that a normal and a placed resource share the first and the last. begin
     // validates the info and adds the registry components. the middle step makes the buffer or image and its memory.
     // finish makes the views and the sampler, and returns the GraphicsResource. a failed finish destroys the entity
-    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> beginBufferEntity(const BufferCreateInfo& info, const DebugName& name);
+    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> beginBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain);
     [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> finishBufferEntity(entt::entity entity);
-    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> beginImageEntity(const ImageCreateInfo& info, const DebugName& name);
+    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> beginImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain);
     [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> finishImageEntity(entt::entity entity);
 
     /** @brief Makes the buffer or image, binds it into the heap at the offset and adds PlacedIn. Returns
@@ -255,11 +296,16 @@ private:
     void registerPlacement(entt::entity new_entity, entt::entity heap_entity);
 
     // each of these names its object after the entity's DebugName component, when the entity has one
-    VkBuffer createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info);
+    VkBuffer createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info, const CreateChain& chain);
     VkBufferView createBufferView(entt::entity new_entity, const BufferCreateInfo& buffer_info);
-    VkImage createImage(entt::entity new_entity, const ImageCreateInfo& image_info);
+    VkImage createImage(entt::entity new_entity, const ImageCreateInfo& image_info, const CreateChain& chain);
     VkImageView createImageView(entt::entity new_entity, const ImageCreateInfo& image_info);
     VkSampler createSampler(entt::entity new_entity, const SamplerCreateInfo& sampler_info, std::string_view suffix);
+
+    /** @brief Returns Success for a view that is not a plane view. For a plane view, returns UnsupportedUsage when the
+     *  plane format lacks a feature that a usage of the view needs (storage on the plane format, for one), or the usage
+     *  is one that a plane format never has. */
+    [[nodiscard]] rhi::ResourceError checkPlaneViewUsage(const rhi::ImageViewPlan& plan) const;
 
     /** @brief Returns true when the allocation landed in host-visible memory, so data can be written without the transfer system. */
     [[nodiscard]] bool allocationIsHostVisible(entt::entity entity) const;
@@ -314,6 +360,9 @@ private:
     const rhi::Device* device = nullptr;
     // ResourceContext assumes VK_SHARING_MODE_CONCURRENT across these, so that the transfer queue needs no ownership transfers
     std::vector<uint32_t> queueFamilyIndices;
+    // the families of a video resource: queueFamilyIndices and the video encode family. Fixed by Construct. Empty when the
+    // device made no video encode queue, and a video create fails with UnsupportedUsage then
+    std::vector<uint32_t> videoQueueFamilyIndices;
     bool validationEnabled{ false };
     bool deviceAddressesEnabled{ false };
 };

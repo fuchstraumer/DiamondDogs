@@ -15,6 +15,7 @@
 #include <expected>
 #include <memory>
 #include <variant>
+#include <vector>
 
 #include <entt/entity/registry.hpp>
 #include <webgpu/webgpu_cpp.h>
@@ -100,6 +101,23 @@ private:
 
     using DeferredOp = std::variant<BufferUploadOp, ImageUploadOp, BufferCopyOp, DestroyOp>;
 
+    // a view of an image, as its own entity. the texture is the image's, and the view owns only its wgpu::TextureView
+    struct ViewOf
+    {
+        entt::entity Image{ entt::null };
+    };
+
+    // on an image: the views of it that are not freed yet
+    struct ViewCount
+    {
+        int32_t Count{ 0 };
+    };
+
+    // a destroyed entity whose destroy waits in deferredOps. the resolve functions refuse it, so no new work can name it
+    struct Retiring
+    {
+    };
+
     struct ResourceFlags
     {
         ResourceType Type;
@@ -113,6 +131,10 @@ private:
     void processMessage(CreateMemoryHeapMessage&& message);
     void processMessage(CreatePlacedBufferMessage&& message);
     void processMessage(CreatePlacedImageMessage&& message);
+    void processMessage(CreateVideoBufferMessage&& message);
+    void processMessage(CreateVideoImageMessage&& message);
+    void processMessage(ReferenceResourceMessage&& message);
+    void processMessage(CreateImageViewMessage&& message);
     void processMessage(SetBufferDataMessage&& message);
     void processMessage(SetImageDataMessage&& message);
     void processMessage(FillResourceMessage&& message);
@@ -134,6 +156,7 @@ private:
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveBuffer(const GraphicsResource& resource) const;
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveImage(const GraphicsResource& resource) const;
     [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveResource(const GraphicsResource& resource) const;
+    [[nodiscard]] std::expected<entt::entity, rhi::ResourceError> resolveView(const GraphicsResource& resource) const;
 
     [[nodiscard]] std::expected<GraphicsResource, rhi::ResourceError> createBufferEntity(const BufferCreateInfo& info,
                                                                                            const DebugName& name);
@@ -161,6 +184,10 @@ private:
     void failAllPendingWork(rhi::ResourceError error);
 
     void destroyEntityResources(entt::entity entity);
+    /** @brief Returns the view entities of the image. Empty when the image has no view. */
+    [[nodiscard]] std::vector<entt::entity> viewsOf(entt::entity image) const;
+    /** @brief Frees the views of the image, and then the image. Returns the number of entities freed. A view frees alone. */
+    [[nodiscard]] int64_t destroyWithViews(entt::entity entity);
 
     wgpu::Instance instance;
     wgpu::Device device;

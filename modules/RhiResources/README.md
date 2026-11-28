@@ -19,7 +19,7 @@ Each call returns one of three move-only types, declared in `ResourceFuture.hpp`
 
 | Type | Returned by | `Get()` |
 |---|---|---|
-| `rhi::ResourceFuture<GraphicsResource>` | `CreateBuffer`, `CreateImage`, `CreateSampler`, `CopyBuffer`, `CopyImage`, and the placement calls `CreateMemoryHeap`, `CreatePlacedBuffer`, `CreatePlacedImage` | The resource |
+| `rhi::ResourceFuture<GraphicsResource>` | `CreateBuffer`, `CreateImage`, `CreateSampler`, `CopyBuffer`, `CopyImage`, `ReferenceResource`, and the placement calls `CreateMemoryHeap`, `CreatePlacedBuffer`, `CreatePlacedImage` | The resource |
 | `rhi::ResourceFuture<void*>` | `MapBuffer` | The mapped pointer |
 | `rhi::OperationFuture` | Every other call | None |
 
@@ -57,6 +57,29 @@ The context tracks no usage after the creating call. Whoever hands the resource 
 `rhi_resource_types` is a CMake interface target for these plain types. It links `foundation` and no RHI, and
 `bootstrap_assert_no_rhi` accepts it. `rhi_resources` links it publicly.
 
+### Referencing a live resource
+
+`ReferenceResource(resource)` returns a new future that names a resource that already exists. Why it exists: Loom's
+`Graph::Supply` takes a `ResourceFuture<GraphicsResource>&&`, so after Loom takes the future of a create, the owner has no
+future left to supply the same image again (to an old graph after an undo, or to a new graph after an edit). One future
+per cached artifact is not an answer either, because the table holds 4096 slots. A reference gives a fresh future for
+each supply.
+
+- **Ownership does not move.** The creator still destroys the resource. Releasing a reference future does nothing to the
+  resource. A reference is a name, not a share, so the creator must not destroy the resource while a graph still uses it.
+- **No transfer.** The future completes at once, with no ticket, so `Completion()` returns a null wait. `Get()` is the
+  resource that the context stored, with the same handles as the one you passed. The worker builds it from its registry
+  and not from your copy, so a field that you changed (a wrong `DeviceAddress`, for one) does not come back.
+- **One slot for each live future.** Each reference holds one slot of the future table until its future is released. A
+  caller that keeps many references keeps that many slots.
+- **The usage rule.** `Description()` holds the facts of the create call: the type, the domain, the usage that the context
+  created the resource with, the size, the format and the extent. `InitialUsage` is always `Invalid`, even for an image
+  that a create call uploaded. The context tracks no usage, so the supplier states the usage of the resource at the time
+  that it supplies it.
+- **Failures.** `StaleResource` for a destroyed or stale handle. `ResourceRetiring` when a destroy is queued or waits for
+  the GPU. `WrongResourceKind` for a memory heap. This holds on both backends. A view works too (see "Image views"): its
+  description is the facts of its image, with the format of the view and the type `ImageView`.
+
 ### The future table
 
 A future holds no heap object. It is a pointer to its context's `FutureTable` and a slot index. The table is one
@@ -91,9 +114,11 @@ the ticket, the `GraphicsResource`, and the mapped pointer.
 `StaleResource`, `WrongResourceKind` or `ResourceRetiring`. The create checks return `InvalidCreateInfo` or
 `UnsupportedUsage`. The transfer checks return `MissingTransferUsage`, `InvalidFillRange`, `CopySizeMismatch`,
 `CopyShapeMismatch`, `UnsupportedCopy`, `InvalidUsageTransition`, `TooManyWaits`, `InvalidWait`, `WaitOnHostWrite` or
-`InvalidRegion`. A transfer set adds `InvalidTransferSet` and, in debug builds, `RangeHazard`.
+`InvalidRegion`. A transfer set adds `InvalidTransferSet` and, in debug builds, `RangeHazard`. `CreateImageView` returns
+`InvalidCreateInfo`, `UnsupportedUsage` or `ViewCreationFailed` (see "Image views").
 The placed creates return `InvalidPlacement`, and a destroy of a heap that still has
-placed resources returns `HeapInUse`. The transfer thread returns `StagingFailed`, `RecordingFailed` or
+placed resources returns `HeapInUse`. A video create returns `UnsupportedUsage` for a device with no video encode queue, and
+a plain create with a video usage returns `InvalidCreateInfo`. The transfer thread returns `StagingFailed`, `RecordingFailed` or
 `SubmitFailed`. The timeline calls return `InvalidTimeline`, `TimelineAlreadyRegistered`, `NoFreeTimelineSlot` or
 `TimelineNotRegistered`.
 
@@ -461,7 +486,8 @@ and they are the words of a barrier. The names follow one rule, for both enums: 
 (`ComputeShaderUAV`), a fixed-function bit is `<what uses it><role>` (`DispatchIndirect`, `RenderTargetWrite`), and a
 group is `All<...>` (`AllShaderStorage`). The stages come in one order: `Vertex`, `TessellationControl`,
 `TessellationEvaluation`, `Geometry`, `Task`, `Mesh`, `Fragment`, `Compute`, `RayTracing`. The kinds are `UBO`, `SRV` and
-`UAV`. Transfer bits are `TransferSource` and `TransferDestination` for buffers and images both.
+`UAV`. Transfer bits are `TransferSource` and `TransferDestination` for buffers and images both. The video bits
+(`VideoEncodeSource`, `VideoEncodeDpb`, `VideoEncodeDestination`) are in the section "Video encode resources".
 
 `ResourceBarriers.hpp` translates a change of usage into the RHI's barrier types. It is a static library,
 `rhi_resource_barriers`, that links only `rhi_types` and `rhi_resource_types`, so code with no RHI (Loom's core) can call
@@ -550,6 +576,124 @@ only the Vulkan object when the allocation is null. At shutdown the context free
 The context does not check which placements overlap. Overlap is the purpose of aliasing. The caller owns the lifetimes:
 the GPU must be done with one aliasing resource before the next one is used, and the next one must start with a
 `Discard` write.
+
+## Video encode resources
+
+The video module encodes frames with the video encode queue. It needs three kinds of resource: an NV12 image that the
+encoder reads (the source frame), NV12 images that the encoder writes and reads back (the decoded picture buffer, DPB),
+and a host-visible buffer that the encoder writes the bitstream to. The calls are free functions in
+`ResourceContextVideo.hpp`, namespace `rhi::video`, and `ResourceContext` befriends them as it does for the placement
+calls. They are for the Vulkan backend only. The WebGPU backend fails them, and every video usage bit, with
+`UnsupportedUsage`.
+
+- `CreateVideoImage(context, create_info, profiles)` and `CreateVideoBuffer(context, create_info, profiles)` take the same
+  create infos as `CreateImage` and `CreateBuffer`, and no initial data. `profiles` is a `VkVideoProfileListInfoKHR`. The
+  header forward-declares it, so it includes no Vulkan header.
+- **The caller owns the profile list.** The message carries a pointer, and the worker puts it in the pNext chain of
+  `VkImageCreateInfo` or `VkBufferCreateInfo`. The context does not copy the chain. The list must stay alive until the
+  future is final.
+- **A plain create refuses a video usage.** Vulkan needs the profile list for a resource with
+  `ImageUsageBits::VideoEncodeSource`, `ImageUsageBits::VideoEncodeDpb` or `BufferUsageBits::VideoEncodeDestination`.
+  `CreateImage`, `CreateBuffer`, the copy calls and the placed creates fail with `InvalidCreateInfo` for those usages.
+- **The sharing list.** Every resource is shared across the graphics, compute and transfer families. A video create adds the
+  video encode family to that list for that resource only, with no duplicate. No other resource has it. The family comes
+  from `Device::GetQueueFamilyIndices().VideoEncode`, and the context stores it when `GetVideoEncodeQueueCount()` is above 0.
+  A video create on a device with no encode queue (the three video extensions are `Wanted`, so a device can lack them)
+  fails with `UnsupportedUsage` and makes nothing.
+
+### Video usage bits
+
+| Bit | Vulkan usage | Barrier stage | Barrier access | Layout |
+|---|---|---|---|---|
+| `ImageUsageBits::VideoEncodeSource` | `VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR` | `VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR` | video encode read | `VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR` |
+| `ImageUsageBits::VideoEncodeDpb` | `VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR` | the same stage | video encode read and write | `VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR` |
+| `BufferUsageBits::VideoEncodeDestination` | `VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR` | the same stage | video encode write | none |
+
+The RHI enums (`rhi::PipelineStage`, `rhi::Access`, `rhi::ImageLayout`) have no video names, and they hold the Vulkan
+values. `ResourceBarriers.cpp` therefore casts the Vulkan values, and the barrier tests check them against the Vulkan
+constants. `ImageLayoutOfUsage` checks the video bits before the attachment and shader bits, so a usage word with a video
+bit names the video layout. A barrier with the video encode stage is valid only in a command buffer for a queue that
+supports video encode, so the video module records those barriers on its own queue. The video write access is in the
+write mask, so a source access mask keeps it.
+
+### NV12
+
+`ImageComponentFormats::G8_B8R8_2Plane420` with `ImageDataType::UNorm` is `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM` (NV12): a
+full size 8-bit luma plane, and a half size plane of interleaved 8-bit chroma pairs. Only the Vulkan format table has a
+row for it. A WebGPU image of this format fails with `InvalidCreateInfo`, because the table has no row.
+
+- **Flags.** An image with a multi-planar format always gets `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` and
+  `VK_IMAGE_CREATE_EXTENDED_USAGE_BIT`, so that a view of one plane has the usage of its plane format (storage on `R8` or
+  `R8G8`) and not the usage of NV12. There is no flag for it in `ImageCreateInfo`.
+- **Aspects.** `ImageAspectFlags::Plane0` and `Plane1` map to `VK_IMAGE_ASPECT_PLANE_0_BIT` and `_1_BIT`, for the range of a
+  barrier and for the callers that make a plane view. A barrier on a non-disjoint multi-planar image names the color aspect.
+- **No default view.** `ImageCreateInfo::ViewInfo` on a multi-planar image fails with `InvalidCreateInfo`. The plane views
+  come from `CreateImageView`, one for each plane aspect (see "Image views"). Destroying the image retires them too.
+- **No uploads, fills or copies.** The upload and copy paths do not know plane aspects. `CreateImage` with initial data on
+  a multi-planar format fails with `InvalidCreateInfo`. `SetImageData`, `CopyImage` with contents, the copy calls with an
+  image side, and the image ops of a transfer set fail with `UnsupportedCopy`. A caller that needs the bytes of a plane
+  records its own `vkCmdCopyImageToBuffer` with the plane aspect (the test `VideoPlaneTest` shows it).
+- **`ReferenceResource`** works for video resources as for any other.
+
+## Image views
+
+`CreateImageView(image, view_info)` makes a view of a live image. The view is its own resource, as a heap or a sampler is:
+`Get()` has type `ImageView`, the view in `VkViewHandle` and the image in `VkHandle`. It has its own entity and its own
+`VkImageView`, and it owns no memory. Why it exists: Loom's NV12 pass needs an R8 view of plane 0 and an R8G8 view of plane
+1 of one image, with storage usage, and later mip-range and layer-range views. Loom makes one view for each epoch of the
+parent image, so a view is cheap and many views of one image are normal use.
+
+`ImageViewCreateInfo` names the view type (empty means the dimension of the image, as an array when the view has more than
+one layer), the component mapping, the `Range` (aspect, mips, layers), a `FormatOverride` and a `Usage`. `ImageHandle` is
+not read: the image comes from the call. `Usage` is the usage of the view, a subset of the usage of the image, and it goes
+into `VkImageViewUsageCreateInfo`. Empty means the usage of the image.
+
+**The checks.** The worker makes them before it makes anything (`ImageViewChecks.hpp`, the same code on both backends):
+
+- `image` must be a live image that is not retiring. A view, a buffer or a sampler fails with `WrongResourceKind`. A view
+  of a view is refused for this reason.
+- The range must be inside the image, and a count of 0 is invalid. A 3D image has one layer for a view.
+- The aspect. A multi-planar image takes `Plane0` or `Plane1`, one plane for each view, and nothing else (`Color` on NV12
+  fails). A single-plane image takes `Color`, or the depth and stencil aspects that its format has, and no plane.
+- The format. A plane view needs the format of its plane: R8 for plane 0 and RG8 for plane 1 of NV12. The table is in
+  `ImageViewChecks.cpp`, and a later multi-planar format adds one row. A plane view that names no format fails too: say
+  the plane format. **A single-plane image takes no format override.** An override of a different format needs the
+  mutable-format flag on the image, and no public create path sets that flag for a single-plane image (only a
+  multi-planar format gets it), so a differing override fails with `InvalidCreateInfo`.
+- The usage must be non-empty and a subset of the usage of the image. A plane view must also have the features that its
+  usages need on the plane format (`vkGetPhysicalDeviceFormatProperties2`, optimal tiling), and a usage that a plane format
+  never has (video encode) fails: `UnsupportedUsage`.
+- The view type must fit the image (1D, 2D and 3D views for images of that dimension, a layer count of 1 for a type that
+  is not an array, cube views only on an image that has a cube view of its own, with 6 layers). A cube array view fails with
+  `UnsupportedUsage`, because it needs the `imageCubeArray` feature, which the context does not check.
+- Vulkan can still refuse the view: `ViewCreationFailed`.
+
+**The hierarchy.** It is one level, in the worker's registry, and it uses the pattern of `PlacedIn` and
+`MemoryHeap::PlacementCount`. The view entity has `ViewOf { Image }`, and the image has `ViewCount`. The count goes up when
+a view is made, and down when the objects of a view are freed, because the GPU can use a view until then. There is no usage
+state: the link is ownership, not tracking.
+
+**Destroy.**
+
+- **A view alone.** `DestroyResource(view)` retires the view with the normal rule: the consumer timelines, the `after`
+  wait, and the last transfer ticket of its image (a transfer to the image can still be in flight). The image keeps
+  working, and a second view can be made.
+- **The image and its views.** `DestroyResource(image)` tags the image and every view of it `Retiring` at once (one scan of
+  the `ViewOf` entities, skipped when `ViewCount` is 0), so every later call that names one of them fails with
+  `ResourceRetiring`, and after the retirement with `StaleResource`. The image gets one retirement entry. When it retires,
+  it frees the `VkImageView` of every view first, and then the image. `ResourcesRetired` counts every entity that was freed.
+- **A view destroyed before its image.** The view keeps its own entry. When the image retires first, it frees the view, and
+  the entry of the view finds that its entity is gone, and only completes its future. Nothing is destroyed twice. The image
+  entry is made later than the entry of the view, so it waits for at least the same timeline values. It also waits while
+  the entry of one of its views waits for an `after` wait that the GPU has not reached, because an entry holds one `after`
+  wait only.
+- **Shutdown** frees the views before the images.
+- A copy, an upload, a transfer set and `CreateImageView` itself refuse a view with `WrongResourceKind`.
+
+**WebGPU.** `CreateImageView` makes the view with `Texture::CreateView`, with the same checks, so mip and layer views work.
+A multi-planar image cannot exist there, so there is no plane view. The view `Usage` is checked but not passed to the
+browser. The components are the same. A destroy of the image that waits in the operation queue tags its views `Retiring`
+too, and when the destroy runs, its views go with it.
 
 ## Destroy and retirement
 
@@ -664,12 +808,16 @@ backend, with no worker thread and no transfer thread:
 - **`Wait` does not block.** On WebGPU, `ResourceContext::Wait` never blocks: it returns the future's current state at
   once, whatever timeout was passed. On the web, blocking the main thread prevents the browser event loop from
   delivering GPU callbacks. On WebGPU, poll the future after `Tick`. `Wait` does not block.
+- **Image views.** `CreateImageView` works (mip and layer views, see "Image views"). A destroy of an image also destroys
+  its views, and a view destroyed alone is queued behind the earlier operations like any destroy.
 - **Destroy rule.** WebGPU keeps buffers and textures alive until submitted queue work that uses them finishes, so a
   destroy needs only queue order. When the deferred queue is empty, `DestroyResource` destroys the WebGPU object and
-  completes at once; otherwise it is queued behind earlier operations. `DestroyResource(resource, after)` still
+  completes at once; otherwise it is queued behind earlier operations, and the entity gets a `Retiring` tag at that moment. The resolve functions refuse a tagged entity with `ResourceRetiring`, as the Vulkan backend does, so a later write, copy or second destroy of the resource fails at once. `DestroyResource(resource, after)` still
   validates `after` (failing with `InvalidWait` if the semaphore is null or the value is 0), and then behaves the same
   as the plain destroy because WebGPU has one ordered queue.
 - **Unsupported calls today.** Heaps and placed resources (`CreateMemoryHeap`, `CreatePlacedBuffer`,
   `CreatePlacedImage`), `FillBuffer`, `MapBuffer`, `UnmapBuffer`, `CopyBuffer`, `CopyImage`, `SubmitTransferSet`, and
   image copy operations (`CopyImageToBuffer`, `CopyBufferToImage`, `CopyImageContents`, and their region variants) fail
-  at once with `UnsupportedUsage` (or `UnsupportedCopy` for non-buffer `CopyResourceContentsMessage`).
+  at once with `UnsupportedUsage` (or `UnsupportedCopy` for non-buffer `CopyResourceContentsMessage`). The video creates
+  (`rhi::video::CreateVideoImage` and `CreateVideoBuffer`) and the three video usage bits fail with `UnsupportedUsage`
+  too. `ReferenceResource` works on WebGPU.

@@ -152,13 +152,19 @@ constexpr static inline ImageComponentMapping IdentityImageSwizzle{};
 
 struct ImageViewCreateInfo
 {
-    /** @brief Handle to the image resource this view is created from. Can be null when attached to an ImageCreateInfo struct, at which point it's considered the view for that image. */
+    /** @brief Handle to the image resource this view is created from. Can be null when attached to an ImageCreateInfo struct, at which point it's considered the view for that image.
+     *  `ResourceContext::CreateImageView` does not read it: the image comes from the call's argument. */
     uint64_t ImageHandle{ 0u };
     ImageViewType ViewType{ ImageViewType::Invalid };
     ImageComponentMapping ComponentMapping{ IdentityImageSwizzle };
     ImageRange Range{};
     /** @brief If provided, will reinterpret the format of the base image to the given image for this view */
     std::optional<ImageFormat> FormatOverride{ std::nullopt };
+    /** @brief The usage of the view, a subset of the usage of the image. `CreateImageView` writes it into
+     *  `VkImageViewUsageCreateInfo`. A plane view of a multi-planar image needs it, because the image has usage (video
+     *  encode) that a plane format does not support. `std::nullopt` means the usage of the image. An image's own
+     *  `ViewInfo` does not read it. */
+    std::optional<ImageUsageBits> Usage{ std::nullopt };
 };
 
 // the device feature that SamplerCreateInfo::AnisotropyEnabled needs. A caller asks for it as a need, and checks

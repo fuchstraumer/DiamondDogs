@@ -1,6 +1,7 @@
 #include "ResourceContextImpl.hpp"
 #include "ImageDataFormats.hpp"
 #include "ImageDataFormatsVulkan.hpp"
+#include "ImageViewChecks.hpp"
 #include "ResourceContext.hpp"
 #include "RhiContextVulkan.hpp"
 #include "Device.hpp"
@@ -223,6 +224,19 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
         }
     }
 
+    // a video resource is also shared with the video encode family, when the device made that queue. every other resource
+    // keeps the normal families, because a family in the list costs memory and bandwidth on some hardware
+    videoQueueFamilyIndices.clear();
+    const bool hasVideoEncodeQueue = rhiView.DevicePtr->GetVideoEncodeQueueCount() > 0u && families.VideoEncode != ~0u;
+    if (hasVideoEncodeQueue)
+    {
+        videoQueueFamilyIndices = queueFamilyIndices;
+        if (std::ranges::find(videoQueueFamilyIndices, families.VideoEncode) == videoQueueFamilyIndices.end())
+        {
+            videoQueueFamilyIndices.push_back(families.VideoEncode);
+        }
+    }
+
     const VkInstance instance = rhiView.InstancePtr->Handle().As<VkInstance>();
     VmaAllocatorCreateInfo createInfo{};
     // only the worker thread allocates, so the library does not need to sync for us
@@ -304,13 +318,26 @@ void ResourceContextImpl::Destroy()
     retirementsPending.store(0, std::memory_order_relaxed);
 
     // now traverse the registry for live entities and destroy their resources
+    // views go first: a view must be freed before its image
     // heaps go last: a heap must outlive the placed resources that are bound into it
+    std::vector<entt::entity> liveViews;
     std::vector<entt::entity> liveEntities;
     std::vector<entt::entity> liveHeaps;
     for (const entt::entity entity : resourceRegistry.view<ResourceFlags>())
     {
+        if (resourceRegistry.all_of<ViewOf>(entity))
+        {
+            liveViews.push_back(entity);
+            continue;
+        }
+
         std::vector<entt::entity>& destination = resourceRegistry.all_of<MemoryHeap>(entity) ? liveHeaps : liveEntities;
         destination.push_back(entity);
+    }
+
+    for (const entt::entity entity : liveViews)
+    {
+        destroyEntityResources(entity);
     }
 
     for (const entt::entity entity : liveEntities)
@@ -441,7 +468,7 @@ void ResourceContextImpl::processMessage(CreateBufferMessage&& message)
         message.BufferInfo.Usage |= BufferUsageBits::TransferDestination;
     }
 
-    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createBufferEntity(message.BufferInfo, message.Name);
+    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createBufferEntity(message.BufferInfo, message.Name, plainChain());
     if (!createdResource.has_value())
     {
         futures.Fail(message.Future, createdResource.error());
@@ -491,6 +518,13 @@ void ResourceContextImpl::processMessage(CreateImageMessage&& message)
         return;
     }
 
+    // the upload paths do not know plane aspects, so a multi-planar image takes no initial data
+    if (message.InitialData.has_value() && IsMultiPlanarFormat(message.ImageInfo.Format))
+    {
+        futures.Fail(message.Future, rhi::ResourceError::InvalidCreateInfo);
+        return;
+    }
+
     // before the image exists, so that a bad usage leaves nothing to clean up
     if (message.InitialData.has_value() && !UsageIsValidForImage(message.ImageInfo.Usage, message.UsageAfterUpload))
     {
@@ -498,7 +532,7 @@ void ResourceContextImpl::processMessage(CreateImageMessage&& message)
         return;
     }
 
-    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createImageEntity(message.ImageInfo, message.Name);
+    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createImageEntity(message.ImageInfo, message.Name, plainChain());
     if (!createdResource.has_value())
     {
         futures.Fail(message.Future, createdResource.error());
@@ -529,16 +563,21 @@ void ResourceContextImpl::processMessage(CreateImageMessage&& message)
     futures.CompleteWithResource(message.Future, *createdResource, description);
 }
 
-std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createBufferEntity(const BufferCreateInfo& info, const DebugName& name)
+ResourceContextImpl::CreateChain ResourceContextImpl::plainChain() const noexcept
 {
-    const std::expected<entt::entity, rhi::ResourceError> begun = beginBufferEntity(info, name);
+    return CreateChain{ nullptr, queueFamilyIndices };
+}
+
+std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain)
+{
+    const std::expected<entt::entity, rhi::ResourceError> begun = beginBufferEntity(info, name, chain);
     if (!begun.has_value())
     {
         return std::unexpected(begun.error());
     }
 
     const BufferCreateInfo& storedInfo = resourceRegistry.get<BufferCreateInfo>(*begun);
-    VkBuffer bufferHandle = createBuffer(*begun, storedInfo);
+    VkBuffer bufferHandle = createBuffer(*begun, storedInfo, chain);
     if (bufferHandle == VK_NULL_HANDLE)
     {
         destroyEntityResources(*begun);
@@ -548,7 +587,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createB
     return finishBufferEntity(*begun);
 }
 
-std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBufferEntity(const BufferCreateInfo& info, const DebugName& name)
+std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
     if (info.Domain == ResourceDomain::Invalid || info.Size == 0u)
     {
@@ -558,6 +597,12 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBuffer
     if (!BufferUsageIsSupported(info.Usage, deviceAddressesEnabled))
     {
         return std::unexpected(rhi::ResourceError::UnsupportedUsage);
+    }
+
+    // Vulkan needs the profile list in the pNext chain for a video usage, so a plain create cannot make one
+    if (BufferUsageNeedsVideoProfile(info.Usage) && chain.PNext == nullptr)
+    {
+        return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
 
     const entt::entity newEntity = resourceRegistry.create();
@@ -611,16 +656,16 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::finishB
     };
 }
 
-std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createImageEntity(const ImageCreateInfo& info, const DebugName& name)
+std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
-    const std::expected<entt::entity, rhi::ResourceError> begun = beginImageEntity(info, name);
+    const std::expected<entt::entity, rhi::ResourceError> begun = beginImageEntity(info, name, chain);
     if (!begun.has_value())
     {
         return std::unexpected(begun.error());
     }
 
     const ImageCreateInfo& storedInfo = resourceRegistry.get<ImageCreateInfo>(*begun);
-    VkImage imageHandle = createImage(*begun, storedInfo);
+    VkImage imageHandle = createImage(*begun, storedInfo, chain);
     if (imageHandle == VK_NULL_HANDLE)
     {
         destroyEntityResources(*begun);
@@ -630,7 +675,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createI
     return finishImageEntity(*begun);
 }
 
-std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginImageEntity(const ImageCreateInfo& info, const DebugName& name)
+std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
     if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || !info.Format.IsValid())
     {
@@ -640,6 +685,18 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginImageE
     if (!ImageUsageIsSupported(info.Usage))
     {
         return std::unexpected(rhi::ResourceError::UnsupportedUsage);
+    }
+
+    // Vulkan needs the profile list in the pNext chain for a video usage, so a plain create cannot make one
+    if (ImageUsageNeedsVideoProfile(info.Usage) && chain.PNext == nullptr)
+    {
+        return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
+    }
+
+    // a multi-planar image has no default view: plane views come from CreateImageView, one for each plane
+    if (IsMultiPlanarFormat(info.Format) && info.ViewInfo.has_value())
+    {
+        return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
 
     const ResourceType resourceType = info.SamplerInfo.has_value() ? ResourceType::CombinedImageSampler : ResourceType::Image;
@@ -799,7 +856,7 @@ void ResourceContextImpl::processMessage(CreatePlacedBufferMessage&& message)
         return;
     }
 
-    const std::expected<entt::entity, rhi::ResourceError> begun = beginBufferEntity(info, message.Create.Name);
+    const std::expected<entt::entity, rhi::ResourceError> begun = beginBufferEntity(info, message.Create.Name, plainChain());
     if (!begun.has_value())
     {
         futures.Fail(message.Create.Future, begun.error());
@@ -841,7 +898,7 @@ void ResourceContextImpl::processMessage(CreatePlacedImageMessage&& message)
         return;
     }
 
-    const std::expected<entt::entity, rhi::ResourceError> begun = beginImageEntity(info, message.Create.Name);
+    const std::expected<entt::entity, rhi::ResourceError> begun = beginImageEntity(info, message.Create.Name, plainChain());
     if (!begun.has_value())
     {
         futures.Fail(message.Create.Future, begun.error());
@@ -864,6 +921,215 @@ void ResourceContextImpl::processMessage(CreatePlacedImageMessage&& message)
     }
 
     futures.CompleteWithResource(message.Create.Future, *created, DescribeImage(info, created->Type, ImageUsageBits::Invalid));
+}
+
+void ResourceContextImpl::processMessage(CreateVideoBufferMessage&& message)
+{
+    // without a video encode queue the device cannot use the buffer, and nothing is made
+    if (videoQueueFamilyIndices.empty())
+    {
+        futures.Fail(message.Create.Future, rhi::ResourceError::UnsupportedUsage);
+        return;
+    }
+
+    const CreateChain chain{ message.Profiles, videoQueueFamilyIndices };
+    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createBufferEntity(message.Create.BufferInfo, message.Create.Name, chain);
+    if (!createdResource.has_value())
+    {
+        futures.Fail(message.Create.Future, createdResource.error());
+        return;
+    }
+
+    futures.CompleteWithResource(message.Create.Future, *createdResource, DescribeBuffer(message.Create.BufferInfo));
+}
+
+void ResourceContextImpl::processMessage(CreateVideoImageMessage&& message)
+{
+    if (videoQueueFamilyIndices.empty())
+    {
+        futures.Fail(message.Create.Future, rhi::ResourceError::UnsupportedUsage);
+        return;
+    }
+
+    // a video image has no initial data: the video module and the encoder write it
+    const CreateChain chain{ message.Profiles, videoQueueFamilyIndices };
+    const std::expected<GraphicsResource, rhi::ResourceError> createdResource = createImageEntity(message.Create.ImageInfo, message.Create.Name, chain);
+    if (!createdResource.has_value())
+    {
+        futures.Fail(message.Create.Future, createdResource.error());
+        return;
+    }
+
+    futures.CompleteWithResource(message.Create.Future, *createdResource, DescribeImage(message.Create.ImageInfo, createdResource->Type, ImageUsageBits::Invalid));
+}
+
+void ResourceContextImpl::processMessage(ReferenceResourceMessage&& message)
+{
+    // the resolve functions refuse a stale handle and a retiring resource
+    const std::expected<entt::entity, rhi::ResourceError> entity = resolveResource(message.Resource);
+    if (!entity.has_value())
+    {
+        futures.Fail(message.Future, entity.error());
+        return;
+    }
+
+    const BufferCreateInfo* bufferInfo = resourceRegistry.try_get<BufferCreateInfo>(*entity);
+    const ImageCreateInfo* imageInfo = resourceRegistry.try_get<ImageCreateInfo>(*entity);
+    const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(*entity);
+    const ResourceFlags& flags = resourceRegistry.get<ResourceFlags>(*entity);
+
+    // the caller's copy only names the resource. the returned one is built from the handles that the context stored
+    GraphicsResource stored{};
+    stored.Domain = flags.Domain;
+    stored.Type = flags.Type;
+    stored.EntityHandle = static_cast<uint32_t>(*entity);
+
+    ResourceDescription description{};
+    if (bufferInfo != nullptr)
+    {
+        const VkBuffer bufferHandle = resourceRegistry.get<VkBuffer>(*entity);
+        stored.VkHandle = reinterpret_cast<uint64_t>(bufferHandle);
+
+        if (const VkBufferView* bufferView = resourceRegistry.try_get<VkBufferView>(*entity))
+        {
+            stored.VkViewHandle = reinterpret_cast<uint64_t>(*bufferView);
+        }
+
+        if ((bufferInfo->Usage & BufferUsageBits::DeviceAddress) != BufferUsageBits::Invalid)
+        {
+            const VkBufferDeviceAddressInfo addressInfo{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, bufferHandle };
+            stored.DeviceAddress = vkGetBufferDeviceAddress(device->Handle().As<VkDevice>(), &addressInfo);
+        }
+
+        description = DescribeBuffer(*bufferInfo);
+    }
+    else if (imageInfo != nullptr)
+    {
+        stored.VkHandle = reinterpret_cast<uint64_t>(resourceRegistry.get<VkImage>(*entity));
+
+        if (const VkImageView* imageView = resourceRegistry.try_get<VkImageView>(*entity))
+        {
+            stored.VkViewHandle = reinterpret_cast<uint64_t>(*imageView);
+        }
+
+        if (const VkSampler* sampler = resourceRegistry.try_get<VkSampler>(*entity))
+        {
+            stored.VkSamplerHandle = reinterpret_cast<uint64_t>(*sampler);
+        }
+
+        // the usage after an upload belongs to the supplier now, so it stays Invalid
+        description = DescribeImage(*imageInfo, flags.Type, ImageUsageBits::Invalid);
+    }
+    else if (viewOf != nullptr)
+    {
+        // the facts of the image, with the format of the view
+        const ImageCreateInfo& parentInfo = resourceRegistry.get<ImageCreateInfo>(viewOf->Image);
+        const ImageViewCreateInfo& viewInfo = resourceRegistry.get<ImageViewCreateInfo>(*entity);
+        stored.VkHandle = reinterpret_cast<uint64_t>(resourceRegistry.get<VkImage>(viewOf->Image));
+        stored.VkViewHandle = reinterpret_cast<uint64_t>(resourceRegistry.get<VkImageView>(*entity));
+
+        description = DescribeImage(parentInfo, ResourceType::ImageView, ImageUsageBits::Invalid);
+        description.Format = viewInfo.FormatOverride.value_or(parentInfo.Format);
+    }
+    else if (flags.Type == ResourceType::Sampler)
+    {
+        stored.VkSamplerHandle = reinterpret_cast<uint64_t>(resourceRegistry.get<VkSampler>(*entity));
+        description = DescribeSampler();
+    }
+    else
+    {
+        futures.Fail(message.Future, rhi::ResourceError::WrongResourceKind);
+        return;
+    }
+
+    futures.CompleteWithResource(message.Future, stored, description);
+}
+
+void ResourceContextImpl::processMessage(CreateImageViewMessage&& message)
+{
+    // a view, a buffer or a sampler is not an image: the resolve fails with WrongResourceKind
+    const std::expected<entt::entity, rhi::ResourceError> image = resolveImage(message.Image);
+    if (!image.has_value())
+    {
+        futures.Fail(message.Future, image.error());
+        return;
+    }
+
+    const ImageCreateInfo& imageInfo = resourceRegistry.get<ImageCreateInfo>(*image);
+    const std::expected<rhi::ImageViewPlan, rhi::ResourceError> plan = rhi::PlanImageView(imageInfo, message.ViewInfo);
+    if (!plan.has_value())
+    {
+        futures.Fail(message.Future, plan.error());
+        return;
+    }
+
+    const rhi::ResourceError planeError = checkPlaneViewUsage(*plan);
+    if (planeError != rhi::ResourceError::Success)
+    {
+        futures.Fail(message.Future, planeError);
+        return;
+    }
+
+    // a view that names a usage carries it in the chain. a view with none has the usage of the image
+    const VkImageViewUsageCreateInfo usageInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, nullptr, ToVkImageUsage(plan->Usage) };
+    const ImageRange& range = message.ViewInfo.Range;
+    const VkImageViewCreateInfo vkViewInfo
+    {
+        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        message.ViewInfo.Usage.has_value() ? &usageInfo : nullptr,
+        0u,
+        resourceRegistry.get<VkImage>(*image),
+        ToVkImageViewType(plan->ViewType),
+        ToVkFormat(plan->Format),
+        ToVkComponentMapping(message.ViewInfo.ComponentMapping),
+        VkImageSubresourceRange{ ToVkImageAspect(plan->Aspect), range.BaseMipLevel, range.LevelCount, range.BaseArrayLayer, range.LayerCount }
+    };
+
+    VkImageView vkView = VK_NULL_HANDLE;
+    const VkResult created = vkCreateImageView(device->Handle().As<VkDevice>(), &vkViewInfo, nullptr, &vkView);
+    if (created != VK_SUCCESS)
+    {
+        futures.Fail(message.Future, rhi::ResourceError::ViewCreationFailed);
+        return;
+    }
+
+    // nothing fails from here on, so the image never counts a view that has no entity
+    const ResourceDomain domain = resourceRegistry.get<ResourceFlags>(*image).Domain;
+    const entt::entity viewEntity = resourceRegistry.create();
+    resourceRegistry.emplace<ResourceFlags>(viewEntity, ResourceType::ImageView, ResourceCreationFlags::None, domain);
+    resourceRegistry.emplace<ViewOf>(viewEntity, *image);
+    resourceRegistry.emplace<VkImageView>(viewEntity, vkView);
+
+    // the stored info is the resolved one: its format, view type and usage are never empty
+    ImageViewCreateInfo storedInfo = message.ViewInfo;
+    storedInfo.ImageHandle = message.Image.VkHandle;
+    storedInfo.ViewType = plan->ViewType;
+    storedInfo.FormatOverride = plan->Format;
+    storedInfo.Usage = plan->Usage;
+    resourceRegistry.emplace<ImageViewCreateInfo>(viewEntity, storedInfo);
+    resourceRegistry.get_or_emplace<ViewCount>(*image).Count += 1;
+
+    if (const DebugName* imageName = resourceRegistry.try_get<DebugName>(*image))
+    {
+        const DebugName viewName = imageName->WithSuffix("_view");
+        resourceRegistry.emplace<DebugName>(viewEntity, viewName);
+        setObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, reinterpret_cast<uint64_t>(vkView), viewName);
+    }
+
+    const GraphicsResource viewResource
+    {
+        domain,
+        ResourceType::ImageView,
+        static_cast<uint32_t>(viewEntity),
+        message.Image.VkHandle,
+        reinterpret_cast<uint64_t>(vkView),
+        0u,
+        0u
+    };
+
+    ResourceDescription description = DescribeImage(imageInfo, ResourceType::ImageView, ImageUsageBits::Invalid);
+    description.Format = plan->Format;
+    futures.CompleteWithResource(message.Future, viewResource, description);
 }
 
 void ResourceContextImpl::processMessage(SetBufferDataMessage&& message)
@@ -930,6 +1196,13 @@ void ResourceContextImpl::processMessage(SetImageDataMessage&& message)
     if (!WaitsAreValid(message.Waits))
     {
         futures.Fail(message.Future, rhi::ResourceError::InvalidWait);
+        return;
+    }
+
+    // the upload paths do not know plane aspects
+    if (IsMultiPlanarFormat(resourceRegistry.get<ImageCreateInfo>(*entity).Format))
+    {
+        futures.Fail(message.Future, rhi::ResourceError::UnsupportedCopy);
         return;
     }
 
@@ -1096,6 +1369,13 @@ void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
         return;
     }
 
+    // a view names no memory of its own, so no copy takes one
+    if (resourceRegistry.all_of<ViewOf>(*resolvedSource))
+    {
+        futures.Fail(message.Future, rhi::ResourceError::WrongResourceKind);
+        return;
+    }
+
     const entt::entity srcEntity = *resolvedSource;
     const BufferCreateInfo* bufferInfo = resourceRegistry.try_get<BufferCreateInfo>(srcEntity);
     const ImageCreateInfo* imageInfo = resourceRegistry.try_get<ImageCreateInfo>(srcEntity);
@@ -1111,6 +1391,13 @@ void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
     if (message.CopyContents && !WaitsAreValid(message.Waits))
     {
         futures.Fail(message.Future, rhi::ResourceError::InvalidWait);
+        return;
+    }
+
+    // the copy paths do not know plane aspects. a copy with no contents only repeats the create info, and is allowed
+    if (imageInfo != nullptr && message.CopyContents && IsMultiPlanarFormat(imageInfo->Format))
+    {
+        futures.Fail(message.Future, rhi::ResourceError::UnsupportedCopy);
         return;
     }
 
@@ -1141,7 +1428,7 @@ void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
             copyInfo.Usage |= BufferUsageBits::TransferDestination;
         }
 
-        created = createBufferEntity(copyInfo, copyName);
+        created = createBufferEntity(copyInfo, copyName, plainChain());
         description = DescribeBuffer(copyInfo);
     }
     else if (imageInfo != nullptr)
@@ -1153,7 +1440,7 @@ void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
             copyInfo.Usage |= ImageUsageBits::TransferDestination;
         }
 
-        created = createImageEntity(copyInfo, copyName);
+        created = createImageEntity(copyInfo, copyName, plainChain());
         const ImageUsageBits initialUsage = message.CopyContents ? message.CopyUsageAfter : ImageUsageBits::Invalid;
         description = DescribeImage(copyInfo, created.has_value() ? created->Type : ResourceType::Image, initialUsage);
     }
@@ -1206,6 +1493,12 @@ void ResourceContextImpl::processMessage(CopyResourceContentsMessage&& message)
         return;
     }
 
+    if (resourceRegistry.all_of<ViewOf>(*resolvedSource) || resourceRegistry.all_of<ViewOf>(*resolvedDestination))
+    {
+        futures.Fail(message.Future, rhi::ResourceError::WrongResourceKind);
+        return;
+    }
+
     const entt::entity srcEntity = *resolvedSource;
     const entt::entity dstEntity = *resolvedDestination;
 
@@ -1222,6 +1515,15 @@ void ResourceContextImpl::processMessage(CopyResourceContentsMessage&& message)
     if (!CopyKindMatches(message.Kind, srcIsBuffer, dstIsBuffer))
     {
         futures.Fail(message.Future, rhi::ResourceError::WrongResourceKind);
+        return;
+    }
+
+    // the copy paths do not know plane aspects
+    const bool srcIsPlanar = srcIsImage && IsMultiPlanarFormat(resourceRegistry.get<ImageCreateInfo>(srcEntity).Format);
+    const bool dstIsPlanar = dstIsImage && IsMultiPlanarFormat(resourceRegistry.get<ImageCreateInfo>(dstEntity).Format);
+    if (srcIsPlanar || dstIsPlanar)
+    {
+        futures.Fail(message.Future, rhi::ResourceError::UnsupportedCopy);
         return;
     }
 
@@ -1532,6 +1834,13 @@ std::expected<ResourceContextImpl::SetImageSide, rhi::ResourceError> ResourceCon
     }
 
     const ImageCreateInfo& info = resourceRegistry.get<ImageCreateInfo>(*entity);
+
+    // the transfer paths do not know plane aspects
+    if (IsMultiPlanarFormat(info.Format))
+    {
+        return std::unexpected(rhi::ResourceError::UnsupportedCopy);
+    }
+
     const bool usageIsValid = is_destination ? DestinationTransitionIsValidForImage(info.Usage, usage) : TransitionIsValidForImage(info.Usage, usage);
     if (!usageIsValid)
     {
@@ -1809,7 +2118,10 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
         }
     }
 
-    const LastTransferTicket* lastTicket = resourceRegistry.try_get<LastTransferTicket>(*entity);
+    // a transfer to the image can still be in flight when a view of it is destroyed, so a view waits for the ticket of its image
+    const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(*entity);
+    const entt::entity ticketEntity = (viewOf != nullptr) ? viewOf->Image : *entity;
+    const LastTransferTicket* lastTicket = resourceRegistry.try_get<LastTransferTicket>(ticketEntity);
     if (lastTicket != nullptr && lastTicket->Value > transferSystem.CompletedTicket())
     {
         entry.TransferTicket = lastTicket->Value;
@@ -1823,6 +2135,12 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
         mustWait = true;
     }
 
+    // the image frees its views, so it also waits for the views that a destroy of their own holds back
+    if (viewsStillWaitOnTimelines(*entity))
+    {
+        mustWait = true;
+    }
+
     entry.Future = message.Future;
     if (!mustWait)
     {
@@ -1831,6 +2149,14 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
     }
 
     resourceRegistry.emplace<Retiring>(*entity);
+
+    // the views go with the image, so from now on every call that names one fails too. a view that was destroyed on its
+    // own has the tag already, and keeps its own entry
+    for (const entt::entity view : viewsOf(*entity))
+    {
+        resourceRegistry.emplace_or_replace<Retiring>(view);
+    }
+
     retiring.push_back(entry);
     retirementsPending.store(static_cast<int64_t>(retiring.size()), std::memory_order_relaxed);
 }
@@ -1983,27 +2309,41 @@ void ResourceContextImpl::retireReady()
     }
 
     const uint64_t completedTicket = transferSystem.CompletedTicket();
-    size_t index = 0u;
-    while (index < retiring.size())
-    {
-        if (!isReadyToRetire(retiring[index], completedTicket))
-        {
-            ++index;
-            continue;
-        }
 
-        // the count drops before the future completes, so a caller that sees the future also sees the count
-        RetiringResource entry = std::move(retiring[index]);
-        retiring[index] = std::move(retiring.back());
-        retiring.pop_back();
-        retirementsPending.store(static_cast<int64_t>(retiring.size()), std::memory_order_relaxed);
-        retire(entry);
+    // an image waits for the entries of its views, and the pass can free such a view after it checked the image. so it
+    // passes again until it frees nothing
+    bool retiredAny = true;
+    while (retiredAny)
+    {
+        retiredAny = false;
+        size_t index = 0u;
+        while (index < retiring.size())
+        {
+            if (!isReadyToRetire(retiring[index], completedTicket))
+            {
+                ++index;
+                continue;
+            }
+
+            // the count drops before the future completes, so a caller that sees the future also sees the count
+            RetiringResource entry = std::move(retiring[index]);
+            retiring[index] = std::move(retiring.back());
+            retiring.pop_back();
+            retirementsPending.store(static_cast<int64_t>(retiring.size()), std::memory_order_relaxed);
+            retire(entry);
+            retiredAny = true;
+        }
     }
 }
 
 bool ResourceContextImpl::isReadyToRetire(const RetiringResource& entry, uint64_t completed_ticket) const noexcept
 {
     if (entry.TransferTicket > completed_ticket)
+    {
+        return false;
+    }
+
+    if (resourceRegistry.valid(entry.Entity) && viewsStillWaitOnTimelines(entry.Entity))
     {
         return false;
     }
@@ -2032,10 +2372,71 @@ bool ResourceContextImpl::timelineReached(uint64_t semaphore, uint64_t value) co
     return result == VK_SUCCESS && counter >= value;
 }
 
+std::vector<entt::entity> ResourceContextImpl::viewsOf(entt::entity image) const
+{
+    std::vector<entt::entity> views;
+    const ViewCount* viewCount = resourceRegistry.try_get<ViewCount>(image);
+    if (viewCount == nullptr || viewCount->Count == 0)
+    {
+        return views;
+    }
+
+    for (const entt::entity candidate : resourceRegistry.view<ViewOf>())
+    {
+        if (resourceRegistry.get<ViewOf>(candidate).Image == image)
+        {
+            views.push_back(candidate);
+        }
+    }
+
+    return views;
+}
+
+bool ResourceContextImpl::viewsStillWaitOnTimelines(entt::entity image) const noexcept
+{
+    const ViewCount* viewCount = resourceRegistry.try_get<ViewCount>(image);
+    if (viewCount == nullptr || viewCount->Count == 0)
+    {
+        return false;
+    }
+
+    for (const RetiringResource& other : retiring)
+    {
+        if (other.AfterValue == 0u || !resourceRegistry.valid(other.Entity))
+        {
+            continue;
+        }
+
+        const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(other.Entity);
+        if (viewOf != nullptr && viewOf->Image == image && !timelineReached(other.AfterSemaphore, other.AfterValue))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void ResourceContextImpl::retire(RetiringResource& entry)
 {
+    // a view that went with its image has no entity left, and only its future is open
+    if (!resourceRegistry.valid(entry.Entity))
+    {
+        futures.Complete(entry.Future);
+        entry.Future = -1;
+        return;
+    }
+
+    // the views of an image go first, each with its VkImageView
+    int64_t freedCount = 1;
+    for (const entt::entity view : viewsOf(entry.Entity))
+    {
+        destroyEntityResources(view);
+        ++freedCount;
+    }
+
     destroyEntityResources(entry.Entity);
-    resourcesRetired.fetch_add(1, std::memory_order_relaxed);
+    resourcesRetired.fetch_add(freedCount, std::memory_order_relaxed);
     // last: the owner may free the slot as soon as it sees Complete
     futures.Complete(entry.Future);
     entry.Future = -1;
@@ -2084,6 +2485,34 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveImag
     }
 
     if (reinterpret_cast<uint64_t>(*image) != resource.VkHandle)
+    {
+        return std::unexpected(rhi::ResourceError::StaleResource);
+    }
+
+    if (resourceRegistry.all_of<Retiring>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::ResourceRetiring);
+    }
+
+    return entity;
+}
+
+std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveView(const GraphicsResource& resource) const
+{
+    const entt::entity entity = entt::entity(resource.EntityHandle);
+    if (!resourceRegistry.valid(entity))
+    {
+        return std::unexpected(rhi::ResourceError::StaleResource);
+    }
+
+    const VkImageView* view = resourceRegistry.try_get<VkImageView>(entity);
+    if (view == nullptr || !resourceRegistry.all_of<ViewOf>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::WrongResourceKind);
+    }
+
+    // a view has no main handle of its own: the view handle is the one we compare
+    if (reinterpret_cast<uint64_t>(*view) != resource.VkViewHandle)
     {
         return std::unexpected(rhi::ResourceError::StaleResource);
     }
@@ -2146,6 +2575,11 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
         return resolveHeap(resource);
     }
 
+    if (resourceRegistry.all_of<ViewOf>(entity))
+    {
+        return resolveView(resource);
+    }
+
     // a sampler has no main handle, so its sampler handle is the one we compare
     const VkSampler* sampler = resourceRegistry.try_get<VkSampler>(entity);
     if (sampler == nullptr || reinterpret_cast<uint64_t>(*sampler) != resource.VkSamplerHandle)
@@ -2161,9 +2595,10 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
     return entity;
 }
 
-VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info)
+VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info, const CreateChain& chain)
 {
-    const VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, queueFamilyIndices);
+    VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, chain.Families);
+    vkBufferInfo.pNext = chain.PNext;
 
     const VmaAllocationCreateInfo allocCreateInfo
     {
@@ -2347,9 +2782,10 @@ void ResourceContextImpl::setBufferDataHostOnly(entt::entity entity, InternalRes
     dataVector.clear();
 }
 
-VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCreateInfo& image_info)
+VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCreateInfo& image_info, const CreateChain& chain)
 {
-    const VkImageCreateInfo vkImageInfo = ToVkImageCreateInfo(image_info, queueFamilyIndices);
+    VkImageCreateInfo vkImageInfo = ToVkImageCreateInfo(image_info, chain.Families);
+    vkImageInfo.pNext = chain.PNext;
 
     const VmaAllocationCreateInfo allocCreateInfo
     {
@@ -2425,6 +2861,53 @@ VkImageView ResourceContextImpl::createImageView(entt::entity new_entity, const 
     }
 
     return imageView;
+}
+
+rhi::ResourceError ResourceContextImpl::checkPlaneViewUsage(const rhi::ImageViewPlan& plan) const
+{
+    const bool isPlane = (plan.Aspect & (ImageAspectFlags::Plane0 | ImageAspectFlags::Plane1)) != ImageAspectFlags::None;
+    if (!isPlane)
+    {
+        return rhi::ResourceError::Success;
+    }
+
+    // a plane format has fewer features than the multi-planar format, and each usage needs its own feature
+    struct UsageFeature
+    {
+        VkImageUsageFlags Usage;
+        VkFormatFeatureFlags Feature;
+    };
+
+    constexpr std::array<UsageFeature, 5> k_UsageFeatures
+    {
+        UsageFeature{ VK_IMAGE_USAGE_STORAGE_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT },
+        UsageFeature{ VK_IMAGE_USAGE_SAMPLED_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT },
+        UsageFeature{ VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT },
+        UsageFeature{ VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT },
+        UsageFeature{ VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT },
+    };
+
+    VkFormatProperties2 formatProperties{ VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, nullptr, {} };
+    vkGetPhysicalDeviceFormatProperties2(device->GetPhysicalDevice().As<VkPhysicalDevice>(), ToVkFormat(plan.Format), &formatProperties);
+
+    VkImageUsageFlags remaining = ToVkImageUsage(plan.Usage);
+    for (const UsageFeature& row : k_UsageFeatures)
+    {
+        if ((remaining & row.Usage) == 0u)
+        {
+            continue;
+        }
+
+        if ((formatProperties.formatProperties.optimalTilingFeatures & row.Feature) == 0u)
+        {
+            return rhi::ResourceError::UnsupportedUsage;
+        }
+
+        remaining &= ~row.Usage;
+    }
+
+    // a usage with no row here (video encode, for one) is not a usage of a plane format
+    return remaining == 0u ? rhi::ResourceError::Success : rhi::ResourceError::UnsupportedUsage;
 }
 
 VkSampler ResourceContextImpl::createSampler(
@@ -2573,6 +3056,15 @@ void ResourceContextImpl::destroyEntityResources(entt::entity entity)
     if (resourceRegistry.all_of<MemoryHeap>(entity))
     {
         vmaFreeMemory(allocatorHandle, allocationHandle);
+    }
+
+    // the objects of a view are freed from here on, so the image counts one view fewer. the image can be gone already
+    if (const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(entity))
+    {
+        if (resourceRegistry.valid(viewOf->Image))
+        {
+            resourceRegistry.get<ViewCount>(viewOf->Image).Count -= 1;
+        }
     }
 
     // the memory is not in use by this resource from here on, so the heap may be destroyed

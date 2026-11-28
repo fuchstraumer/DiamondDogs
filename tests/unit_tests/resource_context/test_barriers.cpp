@@ -31,15 +31,22 @@ namespace
     using rhi::PipelineStage;
 
     // the last bit of each enum, so that the sweeps cover every bit without a count that someone must keep in step
-    constexpr int32_t k_BufferBitCount = std::countr_zero(ToUnderlying(BufferUsageBits::DeviceAddress)) + 1;
-    constexpr int32_t k_ImageBitCount = std::countr_zero(ToUnderlying(ImageUsageBits::Discard)) + 1;
+    constexpr int32_t k_BufferBitCount = std::countr_zero(ToUnderlying(BufferUsageBits::VideoEncodeDestination)) + 1;
+    constexpr int32_t k_ImageBitCount = std::countr_zero(ToUnderlying(ImageUsageBits::VideoEncodeDpb)) + 1;
+
+    // the RHI enums have no video names. their values are the Vulkan values, so the test casts the Vulkan constants
+    constexpr PipelineStage k_VideoEncodeStage = static_cast<PipelineStage>(VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR);
+    constexpr Access k_VideoEncodeRead = static_cast<Access>(VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR);
+    constexpr Access k_VideoEncodeWrite = static_cast<Access>(VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR);
+    constexpr ImageLayout k_VideoEncodeSourceLayout = static_cast<ImageLayout>(VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR);
+    constexpr ImageLayout k_VideoEncodeDpbLayout = static_cast<ImageLayout>(VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR);
 
     // every access that writes, written out here. A source access may hold nothing else
     constexpr Access k_Writes =
         Access::ShaderWrite | Access::ColorAttachmentWrite | Access::DepthStencilAttachmentWrite | Access::TransferWrite |
         Access::HostWrite | Access::MemoryWrite | Access::CommandPreprocessWrite | Access::AccelerationStructureWrite |
         Access::TransformFeedbackWrite | Access::TransformFeedbackCounterWrite | Access::ShaderStorageWrite |
-        Access::MicromapWrite | Access::MemoryDecompressionWrite;
+        Access::MicromapWrite | Access::MemoryDecompressionWrite | k_VideoEncodeWrite;
 
     struct ShaderStageRow
     {
@@ -117,6 +124,7 @@ namespace
         },
         { BufferUsageBits::MicromapBuildInput, PipelineStage::MicromapBuild, Access::ShaderRead },
         { BufferUsageBits::DeviceAddress, PipelineStage::None, Access::None },
+        { BufferUsageBits::VideoEncodeDestination, k_VideoEncodeStage, k_VideoEncodeWrite },
     };
 
     struct ImageRow
@@ -144,6 +152,8 @@ namespace
         { ImageUsageBits::TransferDestination, PipelineStage::AllTransfer, Access::TransferWrite },
         { ImageUsageBits::PresentSource, PipelineStage::BottomOfPipe, Access::None },
         { ImageUsageBits::Discard, PipelineStage::None, Access::None },
+        { ImageUsageBits::VideoEncodeSource, k_VideoEncodeStage, k_VideoEncodeRead },
+        { ImageUsageBits::VideoEncodeDpb, k_VideoEncodeStage, k_VideoEncodeRead | k_VideoEncodeWrite },
     };
 
     struct LayoutRow
@@ -182,6 +192,10 @@ namespace
         { ImageUsageBits::TransferDestination, ImageLayout::TransferDestination },
         { ImageUsageBits::TransferSource, ImageLayout::TransferSource },
         { ImageUsageBits::TransferSource | ImageUsageBits::TransferDestination, ImageLayout::TransferDestination },
+        { ImageUsageBits::VideoEncodeSource, k_VideoEncodeSourceLayout },
+        { ImageUsageBits::VideoEncodeDpb, k_VideoEncodeDpbLayout },
+        { ImageUsageBits::VideoEncodeDpb | ImageUsageBits::VideoEncodeSource, k_VideoEncodeDpbLayout },
+        { ImageUsageBits::VideoEncodeSource | ImageUsageBits::ComputeShaderUAV, k_VideoEncodeSourceLayout },
     };
 
     [[nodiscard]] BufferUsageBits BufferBit(int32_t index) noexcept

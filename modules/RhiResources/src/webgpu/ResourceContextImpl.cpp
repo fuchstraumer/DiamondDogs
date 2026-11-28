@@ -2,6 +2,7 @@
 #include "ResourceContextImpl.hpp"
 #include "FutureTable.hpp"
 #include "ImageDataFormats.hpp"
+#include "ImageViewChecks.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceMessageTypesInternal.hpp"
@@ -29,6 +30,7 @@
 #include <span>
 #include <utility>
 #include <variant>
+#include <vector>
 #include <webgpu/webgpu_cpp.h>
 
 namespace
@@ -405,6 +407,166 @@ void ResourceContextImpl::processMessage(CreatePlacedImageMessage&& message)
     failUnsupported(message.Create.Future);
 }
 
+void ResourceContextImpl::processMessage(CreateVideoBufferMessage&& message)
+{
+    failUnsupported(message.Create.Future);
+}
+
+void ResourceContextImpl::processMessage(CreateVideoImageMessage&& message)
+{
+    failUnsupported(message.Create.Future);
+}
+
+void ResourceContextImpl::processMessage(ReferenceResourceMessage&& message)
+{
+    // the resolve functions refuse a stale handle and a resource with a queued destroy
+    const std::expected<entt::entity, rhi::ResourceError> entity = resolveResource(message.Resource);
+
+    if (!entity.has_value())
+    {
+        futures.Fail(message.Future, entity.error());
+        return;
+    }
+
+    const BufferCreateInfo* bufferInfo = resourceRegistry.try_get<BufferCreateInfo>(*entity);
+    const ImageCreateInfo* imageInfo = resourceRegistry.try_get<ImageCreateInfo>(*entity);
+    const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(*entity);
+    const ResourceFlags& flags = resourceRegistry.get<ResourceFlags>(*entity);
+
+    // the caller's copy only names the resource. the returned one is built from the handles that the context stored
+    GraphicsResource stored{};
+    stored.Domain = flags.Domain;
+    stored.Type = flags.Type;
+    stored.EntityHandle = static_cast<uint32_t>(*entity);
+
+    ResourceDescription description{};
+
+    if (bufferInfo != nullptr)
+    {
+        stored.VkHandle = PackHandle(resourceRegistry.get<wgpu::Buffer>(*entity).Get());
+        description = DescribeBuffer(*bufferInfo);
+    }
+    else if (imageInfo != nullptr)
+    {
+        stored.VkHandle = PackHandle(resourceRegistry.get<wgpu::Texture>(*entity).Get());
+
+        if (const wgpu::TextureView* view = resourceRegistry.try_get<wgpu::TextureView>(*entity))
+        {
+            stored.VkViewHandle = PackHandle(view->Get());
+        }
+
+        if (const wgpu::Sampler* sampler = resourceRegistry.try_get<wgpu::Sampler>(*entity))
+        {
+            stored.VkSamplerHandle = PackHandle(sampler->Get());
+        }
+
+        // the usage after an upload belongs to the supplier now, so it stays Invalid
+        description = DescribeImage(*imageInfo, flags.Type, ImageUsageBits::Invalid);
+    }
+    else if (viewOf != nullptr)
+    {
+        // the facts of the image, with the format of the view
+        const ImageCreateInfo& parentInfo = resourceRegistry.get<ImageCreateInfo>(viewOf->Image);
+        const ImageViewCreateInfo& viewInfo = resourceRegistry.get<ImageViewCreateInfo>(*entity);
+        stored.VkHandle = PackHandle(resourceRegistry.get<wgpu::Texture>(viewOf->Image).Get());
+        stored.VkViewHandle = PackHandle(resourceRegistry.get<wgpu::TextureView>(*entity).Get());
+
+        description = DescribeImage(parentInfo, ResourceType::ImageView, ImageUsageBits::Invalid);
+        description.Format = viewInfo.FormatOverride.value_or(parentInfo.Format);
+    }
+    else
+    {
+        stored.VkSamplerHandle = PackHandle(resourceRegistry.get<wgpu::Sampler>(*entity).Get());
+        description.Type = ResourceType::Sampler;
+        description.Domain = ResourceDomain::GPUOnly;
+    }
+
+    futures.CompleteWithResource(message.Future, stored, description);
+}
+
+void ResourceContextImpl::processMessage(CreateImageViewMessage&& message)
+{
+    // a view, a buffer or a sampler is not an image: the resolve fails with WrongResourceKind
+    const std::expected<entt::entity, rhi::ResourceError> image = resolveImage(message.Image);
+
+    if (!image.has_value())
+    {
+        futures.Fail(message.Future, image.error());
+        return;
+    }
+
+    const ImageCreateInfo& imageInfo = resourceRegistry.get<ImageCreateInfo>(*image);
+    const std::expected<rhi::ImageViewPlan, rhi::ResourceError> plan = rhi::PlanImageView(imageInfo, message.ViewInfo);
+
+    if (!plan.has_value())
+    {
+        futures.Fail(message.Future, plan.error());
+        return;
+    }
+
+    const FormatRow* row = FindFormatRow(plan->Format);
+    const std::optional<wgpu::TextureViewDimension> dimension = ToWgpuViewDimension(plan->ViewType);
+
+    if (row == nullptr || !dimension.has_value())
+    {
+        futures.Fail(message.Future, rhi::ResourceError::ViewCreationFailed);
+        return;
+    }
+
+    const ImageRange& range = message.ViewInfo.Range;
+    wgpu::TextureViewDescriptor descriptor{};
+    descriptor.format = row->Format;
+    descriptor.dimension = *dimension;
+    descriptor.baseMipLevel = range.BaseMipLevel;
+    descriptor.mipLevelCount = range.LevelCount;
+    descriptor.baseArrayLayer = range.BaseArrayLayer;
+    descriptor.arrayLayerCount = range.LayerCount;
+
+    if (plan->Aspect == ImageAspectFlags::Depth)
+    {
+        descriptor.aspect = wgpu::TextureAspect::DepthOnly;
+    }
+    else if (plan->Aspect == ImageAspectFlags::Stencil)
+    {
+        descriptor.aspect = wgpu::TextureAspect::StencilOnly;
+    }
+
+    const wgpu::Texture& texture = resourceRegistry.get<wgpu::Texture>(*image);
+    wgpu::TextureView view = texture.CreateView(&descriptor);
+
+    if (!view)
+    {
+        futures.Fail(message.Future, rhi::ResourceError::ViewCreationFailed);
+        return;
+    }
+
+    const ResourceDomain domain = resourceRegistry.get<ResourceFlags>(*image).Domain;
+    const entt::entity viewEntity = resourceRegistry.create();
+    resourceRegistry.emplace<ResourceFlags>(viewEntity, ResourceType::ImageView, ResourceCreationFlags::None, domain);
+    resourceRegistry.emplace<ViewOf>(viewEntity, *image);
+    resourceRegistry.emplace<wgpu::TextureView>(viewEntity, view);
+
+    // the stored info is the resolved one: its format, view type and usage are never empty
+    ImageViewCreateInfo storedInfo = message.ViewInfo;
+    storedInfo.ImageHandle = message.Image.VkHandle;
+    storedInfo.ViewType = plan->ViewType;
+    storedInfo.FormatOverride = plan->Format;
+    storedInfo.Usage = plan->Usage;
+    resourceRegistry.emplace<ImageViewCreateInfo>(viewEntity, storedInfo);
+    resourceRegistry.get_or_emplace<ViewCount>(*image).Count += 1;
+
+    GraphicsResource resource{};
+    resource.Domain = domain;
+    resource.Type = ResourceType::ImageView;
+    resource.EntityHandle = static_cast<uint32_t>(viewEntity);
+    resource.VkHandle = message.Image.VkHandle;
+    resource.VkViewHandle = PackHandle(view.Get());
+
+    ResourceDescription description = DescribeImage(imageInfo, ResourceType::ImageView, ImageUsageBits::Invalid);
+    description.Format = plan->Format;
+    futures.CompleteWithResource(message.Future, resource, description);
+}
+
 void ResourceContextImpl::processMessage(SetBufferDataMessage&& message)
 {
     const std::expected<entt::entity, rhi::ResourceError> entity = resolveBuffer(message.DestBuffer);
@@ -642,10 +804,19 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
 
     if (deferredOps.empty())
     {
-        destroyEntityResources(*entity);
-        resourcesRetired.fetch_add(1, std::memory_order_relaxed);
+        const int64_t freedCount = destroyWithViews(*entity);
+        resourcesRetired.fetch_add(freedCount, std::memory_order_relaxed);
         futures.Complete(message.Future);
         return;
+    }
+
+    // from now on every call that names the resource fails, as in the Vulkan backend. the views of an image go with it,
+    // so they fail too. a view that was destroyed on its own has the tag already, and keeps its own op
+    resourceRegistry.emplace<Retiring>(*entity);
+
+    for (const entt::entity view : viewsOf(*entity))
+    {
+        resourceRegistry.emplace_or_replace<Retiring>(view);
     }
 
     deferredOps.emplace_back(DestroyOp{ .Entity = *entity, .FutureSlot = message.Future });
@@ -726,6 +897,11 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveBuff
         return std::unexpected(rhi::ResourceError::StaleResource);
     }
 
+    if (resourceRegistry.all_of<Retiring>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::ResourceRetiring);
+    }
+
     return entity;
 }
 
@@ -750,6 +926,41 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveImag
         return std::unexpected(rhi::ResourceError::StaleResource);
     }
 
+    if (resourceRegistry.all_of<Retiring>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::ResourceRetiring);
+    }
+
+    return entity;
+}
+
+std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveView(const GraphicsResource& resource) const
+{
+    const entt::entity entity = entt::entity(resource.EntityHandle);
+
+    if (!resourceRegistry.valid(entity))
+    {
+        return std::unexpected(rhi::ResourceError::StaleResource);
+    }
+
+    const wgpu::TextureView* view = resourceRegistry.try_get<wgpu::TextureView>(entity);
+
+    if (view == nullptr || !resourceRegistry.all_of<ViewOf>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::WrongResourceKind);
+    }
+
+    // a view has no main handle of its own: the view handle is the one we compare
+    if (PackHandle(view->Get()) != resource.VkViewHandle)
+    {
+        return std::unexpected(rhi::ResourceError::StaleResource);
+    }
+
+    if (resourceRegistry.all_of<Retiring>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::ResourceRetiring);
+    }
+
     return entity;
 }
 
@@ -763,6 +974,11 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
     if (resource.Type == ResourceType::Image || resource.Type == ResourceType::CombinedImageSampler)
     {
         return resolveImage(resource);
+    }
+
+    if (resource.Type == ResourceType::ImageView)
+    {
+        return resolveView(resource);
     }
 
     if (resource.Type != ResourceType::Sampler)
@@ -782,6 +998,11 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
     if (sampler == nullptr || PackHandle(sampler->Get()) != resource.VkSamplerHandle)
     {
         return std::unexpected(rhi::ResourceError::StaleResource);
+    }
+
+    if (resourceRegistry.all_of<Retiring>(entity))
+    {
+        return std::unexpected(rhi::ResourceError::ResourceRetiring);
     }
 
     return entity;
@@ -1175,12 +1396,13 @@ void ResourceContextImpl::drainDeferredOps(std::chrono::nanoseconds upload_time_
 
         if (DestroyOp* destroyOp = std::get_if<DestroyOp>(&frontOp))
         {
+            // a view that went with its image has no entity left, and only its future is open
             if (resourceRegistry.valid(destroyOp->Entity))
             {
-                destroyEntityResources(destroyOp->Entity);
+                const int64_t freedCount = destroyWithViews(destroyOp->Entity);
+                resourcesRetired.fetch_add(freedCount, std::memory_order_relaxed);
             }
 
-            resourcesRetired.fetch_add(1, std::memory_order_relaxed);
             futures.Complete(destroyOp->FutureSlot);
             deferredOps.pop_front();
             continue;
@@ -1461,8 +1683,51 @@ void ResourceContextImpl::failAllPendingWork(rhi::ResourceError error)
     }
 }
 
+std::vector<entt::entity> ResourceContextImpl::viewsOf(entt::entity image) const
+{
+    std::vector<entt::entity> views;
+    const ViewCount* viewCount = resourceRegistry.try_get<ViewCount>(image);
+
+    if (viewCount == nullptr || viewCount->Count == 0)
+    {
+        return views;
+    }
+
+    for (const entt::entity candidate : resourceRegistry.view<ViewOf>())
+    {
+        if (resourceRegistry.get<ViewOf>(candidate).Image == image)
+        {
+            views.push_back(candidate);
+        }
+    }
+
+    return views;
+}
+
+int64_t ResourceContextImpl::destroyWithViews(entt::entity entity)
+{
+    int64_t freedCount = 1;
+
+    for (const entt::entity view : viewsOf(entity))
+    {
+        destroyEntityResources(view);
+        ++freedCount;
+    }
+
+    destroyEntityResources(entity);
+    return freedCount;
+}
+
 void ResourceContextImpl::destroyEntityResources(entt::entity entity)
 {
+    if (const ViewOf* viewOf = resourceRegistry.try_get<ViewOf>(entity))
+    {
+        if (resourceRegistry.valid(viewOf->Image))
+        {
+            resourceRegistry.get<ViewCount>(viewOf->Image).Count -= 1;
+        }
+    }
+
     if (wgpu::Buffer* buffer = resourceRegistry.try_get<wgpu::Buffer>(entity))
     {
         buffer->Destroy();
@@ -1551,7 +1816,8 @@ bool BufferUsageIsSupported(BufferUsageBits usage) noexcept
     const BufferUsageBits unsupported = BufferUsageBits::AllRayTracingUsage | BufferUsageBits::AllMicromap |
                                         BufferUsageBits::TransformFeedback | BufferUsageBits::TransformFeedbackCounter |
                                         BufferUsageBits::GeneratedCommandsInput | BufferUsageBits::GeneratedCommandsPreprocess |
-                                        BufferUsageBits::ConditionalRendering | BufferUsageBits::DeviceAddress;
+                                        BufferUsageBits::ConditionalRendering | BufferUsageBits::DeviceAddress |
+                                        BufferUsageBits::VideoEncodeDestination;
     return !HasAnyBufferBits(usage, unsupported);
 }
 
@@ -1694,7 +1960,8 @@ bool BufferCopyRegionsAreValid(std::span<const BufferCopyRegion> regions,
 bool ImageUsageIsSupported(ImageUsageBits usage) noexcept
 {
     const ImageUsageBits unsupported = ImageUsageBits::AllRayTracingStage | ImageUsageBits::ShadingRateRead |
-                                       ImageUsageBits::FragmentDensityMapRead;
+                                       ImageUsageBits::FragmentDensityMapRead | ImageUsageBits::VideoEncodeSource |
+                                       ImageUsageBits::VideoEncodeDpb;
     return !HasAnyImageBits(usage, unsupported);
 }
 

@@ -144,6 +144,7 @@ struct MemoryBudgetSnapshot
 
 class ResourceContextImpl;
 class ResourceContext;
+struct VkVideoProfileListInfoKHR;
 
 namespace rhi::placement
 {
@@ -157,6 +158,13 @@ namespace rhi::placement
     ResourceFuture<GraphicsResource> CreateMemoryHeap(ResourceContext& context, const MemoryHeapCreateInfo& create_info);
     ResourceFuture<GraphicsResource> CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, Placement placement);
     ResourceFuture<GraphicsResource> CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, Placement placement);
+}
+
+namespace rhi::video
+{
+    // declared in ResourceContextVideo.hpp. They are declared here only so that ResourceContext can befriend them
+    ResourceFuture<GraphicsResource> CreateVideoImage(ResourceContext& context, const ImageCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
+    ResourceFuture<GraphicsResource> CreateVideoBuffer(ResourceContext& context, const BufferCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
 }
 
 /**
@@ -247,6 +255,22 @@ public:
      * @note Sampler creation is typically fast as it doesn't involve memory allocation
      */
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateSampler(const SamplerCreateInfo& create_info);
+
+    /** @brief Returns a new future that names a live resource: a buffer, an image or a sampler. The future completes with
+     *  no transfer and no ticket. Get() is the resource, and Description() holds the facts of its create call, with no
+     *  usage after an upload (the supplier states the usage now). Ownership does not move: the creator still destroys the
+     *  resource, and releasing this future does nothing to it. Fails with StaleResource for a destroyed or stale handle,
+     *  and with ResourceRetiring when a destroy of the resource is queued or waiting for the GPU. A memory heap fails with
+     *  WrongResourceKind. */
+    [[nodiscard]] rhi::ResourceFuture<GraphicsResource> ReferenceResource(GraphicsResource resource);
+
+    /** @brief Makes a view of a live image. The view is its own resource: Get() has the view in VkViewHandle, the image in
+     *  VkHandle, and type ImageView. Destroy it with DestroyResource. Destroying the image also retires every view of it.
+     *  Fails with InvalidCreateInfo for a range outside the image, an incompatible format or a usage that is not a subset of
+     *  the image's, UnsupportedUsage for a plane view whose usage the plane format does not support, WrongResourceKind when
+     *  `image` is not an image (a view of a view is refused), StaleResource and ResourceRetiring as other calls, and
+     *  ViewCreationFailed when Vulkan refuses the view. `view_info.ImageHandle` is not read. */
+    [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateImageView(GraphicsResource image, const ImageViewCreateInfo& view_info);
 
     /**
      * @brief Upload data to an existing buffer.
@@ -689,6 +713,9 @@ private:
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreateMemoryHeap(ResourceContext& context, const rhi::placement::MemoryHeapCreateInfo& create_info);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, rhi::placement::Placement placement);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, rhi::placement::Placement placement);
+    // the Vulkan-only video creates reach the impl the same way. see ResourceContextVideo.hpp
+    friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoImage(ResourceContext& context, const ImageCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
+    friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoBuffer(ResourceContext& context, const BufferCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
 
     std::unique_ptr<ResourceContextImpl> impl;
 };

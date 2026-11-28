@@ -20,6 +20,9 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     test_memory_budget.cpp
     test_description.cpp
     test_barriers.cpp
+    test_reference_resource.cpp
+    test_image_views.cpp
+    test_video_resources.cpp
     ../fixtures/StartTestRhi.hpp
     ../fixtures/StartTestRhi.cpp
 )
