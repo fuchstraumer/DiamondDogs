@@ -40,6 +40,13 @@ namespace cc
         UnknownNodeName,
         // the params of a node do not decode as the params type of its kind
         InvalidParams,
+        // GPU programs (content_compiler_gpu)
+        // Loom refused the program, or a node that is not a GPU kind feeds a GPU node
+        GpuProgramRefused,
+        // an ingest bound to a program whose graph has other nodes or edges
+        GpuGraphShapeChanged,
+        // a GPU node's pass skipped for good after its run recorded (a failed create or pipeline)
+        GpuPassFailed,
     };
 
     struct Diagnostic

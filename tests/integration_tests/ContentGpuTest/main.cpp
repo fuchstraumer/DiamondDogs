@@ -1,0 +1,844 @@
+#include "Compile.hpp"
+#include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
+#include "Device.hpp"
+#include "DeviceConfig.hpp"
+#include "DeviceStage.hpp"
+#include "Executor.hpp"
+#include "ExecutorTypes.hpp"
+#include "FieldKinds.hpp"
+#include "GpuBatch.hpp"
+#include "GpuFieldKinds.hpp"
+#include "GpuKindTypes.hpp"
+#include "GraphJson.hpp"
+#include "HeadlessBoot.hpp"
+#include "Ingest.hpp"
+#include "KindRegistry.hpp"
+#include "LoadedBundle.hpp"
+#include "LoomDiagnostic.hpp"
+#include "LoomError.hpp"
+#include "LoomGraph.hpp"
+#include "RecipeTable.hpp"
+#include "ResourceContext.hpp"
+#include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiFlags.hpp"
+#include "RhiResourceFlags.hpp"
+#include "RhiSystem.hpp"
+#include "ShaderBundle.hpp"
+#include "SpineNeeds.hpp"
+#include "async/Scheduler.hpp"
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+// The content compiler's GPU kinds on a real device, headless (the ContentCompiler README, section "GPU kinds"). A
+// graph file runs through the executor and records into one Loom graph per program. Every sample is read back and
+// must equal the CPU field kinds' result on the same file, bit for bit. The scenarios:
+//  1. The first run: three nodes, three runs, one submit.
+//  2. An edit (Scale 2 to 3): ground keeps its recipe, two nodes run again.
+//  3. An undo (Scale 3 to 2): every recipe is cached, nothing runs, and the root shows the first result again.
+//  4. Two edits in one frame: the second run of raised finds its node busy, yields, and records on the next Tick.
+//  5. A structure change: Bind refuses it (GpuGraphShapeChanged), and a new program runs it; a size mismatch in Add
+//     fails the run and names both sizes.
+//  6. A re-supply: a cached producer whose row holds a newer image. The batch supplies the cached image to the row
+//     again (ResourceContext::ReferenceResource), only the consumer runs, and it matches the CPU.
+// Synchronization validation is on, so a missing barrier prints a message, and the run fails.
+
+namespace
+{
+    constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
+    constexpr int32_t k_MaxSchedulerTicks = 100;
+    constexpr std::chrono::duration<double> k_DeltaTime{ 1.0 / 60.0 };
+
+    constexpr bootstrap::BundleRequest k_Bundles[]
+    {
+        bootstrap::BundleRequest
+        {
+            .FileName = "ShaderLibrary.ldmanifest",
+            .BuildTreePath = CONTENT_GPU_TEST_MANIFEST,
+            .Profile = rhi::k_SpirvProfileName,
+        },
+    };
+
+    // The README example at 13 x 7 (not a multiple of the 8 x 8 groups). @K@ is the kind prefix (gpufield. or
+    // field.), @SCALE@ the Scale of raised.
+    constexpr std::string_view k_ChainFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "ground", "kind": "@K@Const", "params": { "Width": 13, "Height": 7, "Value": 1.0 } },
+      { "name": "raised", "kind": "@K@ScaleBias", "params": { "Scale": @SCALE@, "Bias": 0.5 } },
+      { "name": "total", "kind": "@K@Add" }
+    ],
+    "edges": [
+      { "from": "ground", "output": "Field", "to": "raised", "slot": "Source" },
+      { "from": "ground", "output": "Field", "to": "total", "slot": "Left" },
+      { "from": "raised", "output": "Field", "to": "total", "slot": "Right" }
+    ]
+  }
+}
+)json";
+
+    // Add of a 4 x 4 and a 2 x 2 field: the run must fail before it records.
+    constexpr std::string_view k_MismatchFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "large", "kind": "gpufield.Const", "params": { "Width": 4, "Height": 4, "Value": 1.0 } },
+      { "name": "small", "kind": "gpufield.Const", "params": { "Width": 2, "Height": 2, "Value": 1.0 } },
+      { "name": "sum", "kind": "gpufield.Add" }
+    ],
+    "edges": [
+      { "from": "large", "output": "Field", "to": "sum", "slot": "Left" },
+      { "from": "small", "output": "Field", "to": "sum", "slot": "Right" }
+    ]
+  }
+}
+)json";
+
+    // ground, then raised (Scale @S@), then final (Scale @T@) on raised. Scenario 6 runs S 2 T 1, then S 3 T 1, then
+    // S 2 T 5: raised with Scale 2 is cached, but its row holds the Scale 3 image.
+    constexpr std::string_view k_TwoStepFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "ground", "kind": "@K@Const", "params": { "Width": 8, "Height": 8, "Value": 1.0 } },
+      { "name": "raised", "kind": "@K@ScaleBias", "params": { "Scale": @S@, "Bias": 0.5 } },
+      { "name": "final", "kind": "@K@ScaleBias", "params": { "Scale": @T@, "Bias": 0.0 } }
+    ],
+    "edges": [
+      { "from": "ground", "output": "Field", "to": "raised", "slot": "Source" },
+      { "from": "raised", "output": "Field", "to": "final", "slot": "Source" }
+    ]
+  }
+}
+)json";
+
+    // The chain file's node indices
+    constexpr uint32_t k_Ground = 0;
+    constexpr uint32_t k_Raised = 1;
+    constexpr uint32_t k_Total = 2;
+
+    std::string ReplaceAll(std::string text, std::string_view from, std::string_view to)
+    {
+        for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+        {
+            text.replace(at, from.size(), to);
+        }
+
+        return text;
+    }
+
+    std::string ChainFile(std::string_view prefix, std::string_view scale)
+    {
+        return ReplaceAll(ReplaceAll(std::string{ k_ChainFile }, "@K@", prefix), "@SCALE@", scale);
+    }
+
+    std::string TwoStepFile(std::string_view prefix, std::string_view first_scale, std::string_view second_scale)
+    {
+        const std::string kinds = ReplaceAll(std::string{ k_TwoStepFile }, "@K@", prefix);
+
+        return ReplaceAll(ReplaceAll(kinds, "@S@", first_scale), "@T@", second_scale);
+    }
+
+    void PrintDiagnostics(std::string_view what, std::span<const cc::Diagnostic> diagnostics)
+    {
+        for (const cc::Diagnostic& diagnostic : diagnostics)
+        {
+            std::cerr << std::format("{}: code {}: {}\n", what, static_cast<int32_t>(diagnostic.Code), diagnostic.Message);
+        }
+    }
+
+    void PrintLoomDiagnostics(const loom::CollectingSink& sink)
+    {
+        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
+        {
+            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
+                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
+                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
+        }
+    }
+
+    // Everything one test run needs: the batch, the executor on one scheduler, and the context to tick.
+    class ContentLoop
+    {
+    public:
+        ContentLoop(ResourceContext& _resources, cc::GpuBatch& _batch, cc::KindRegistry& _registry)
+            : resources{ &_resources }, batch{ &_batch }, registry{ &_registry },
+              executor{ scheduler, _registry, recipes, cc::GpuSeam{ .Batch = &_batch, .Owner = &_batch } }
+        {
+        }
+
+        ~ContentLoop()
+        {
+            executor.Shutdown();
+
+            for (int32_t tick = 0; tick < k_MaxSchedulerTicks && !executor.Idle(); ++tick)
+            {
+                Tick();
+            }
+
+            // one more, so that the scheduler destroys the roots of the runs that finished
+            scheduler.Tick();
+        }
+
+        ContentLoop(const ContentLoop&) = delete;
+        ContentLoop& operator=(const ContentLoop&) = delete;
+
+        // A refusal prints its diagnostics, and the file is empty.
+        std::optional<cc::GraphFile> Read(std::string_view text)
+        {
+            std::expected<cc::GraphFile, std::vector<cc::Diagnostic>> file = cc::ReadGraphJson(text, *registry);
+
+            if (!file.has_value())
+            {
+                PrintDiagnostics("ReadGraphJson", file.error());
+
+                return std::nullopt;
+            }
+
+            return std::move(*file);
+        }
+
+        std::optional<cc::IngestResult> Ingest(const cc::AuthoredGraph& graph)
+        {
+            std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
+                cc::Ingest(graph, cc::Quality::Preview, *registry, recipes);
+
+            if (!ingest.has_value())
+            {
+                PrintDiagnostics("Ingest", ingest.error());
+
+                return std::nullopt;
+            }
+
+            return std::move(*ingest);
+        }
+
+        // One frame: the runs record, the batch submits, the context hears the pending values.
+        void Tick()
+        {
+            scheduler.Tick();
+            batch->Tick(k_DeltaTime);
+
+            std::vector<ConsumerTimelineValue> pending;
+            batch->AppendPendingValues(pending);
+            resources->Tick(pending);
+        }
+
+        void TickSchedulerOnly()
+        {
+            scheduler.Tick();
+        }
+
+        // Ticks until the root shows its target and every output is Ready on the GPU, or the target failed.
+        bool TickUntilShown(const cc::Root& root, cc::RecipeId target)
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                Tick();
+
+                const cc::RootView view = root.View();
+
+                if (view.Error.Code != cc::ContentErrorCode::Invalid)
+                {
+                    return false;
+                }
+
+                if (view.Shown == target && !view.Stale && allReady(view))
+                {
+                    return true;
+                }
+
+                std::this_thread::yield();
+            }
+
+            std::cerr << "timed out before the root showed its target\n";
+
+            return false;
+        }
+
+        // The samples of the first output of the root's view, read back from the GPU. Empty when a step failed.
+        std::vector<float> ReadShown(const cc::Root& root)
+        {
+            const cc::RootView view = root.View();
+
+            if (view.Outputs.empty())
+            {
+                return {};
+            }
+
+            const cc::Artifact& artifact = executor.Artifacts().Get(view.Outputs[0]);
+
+            return readImage(batch->FactsOf(artifact.Gpu));
+        }
+
+        cc::Executor& GetExecutor() noexcept
+        {
+            return executor;
+        }
+
+        cc::RecipeTable& Recipes() noexcept
+        {
+            return recipes;
+        }
+
+        foundation::Scheduler& GetScheduler() noexcept
+        {
+            return scheduler;
+        }
+
+    private:
+        bool allReady(const cc::RootView& view) const
+        {
+            for (const cc::ArtifactRef output : view.Outputs)
+            {
+                const cc::Artifact& artifact = executor.Artifacts().Get(output);
+
+                if (batch->FactsOf(artifact.Gpu).State != cc::GpuArtifactState::Ready)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        std::vector<float> readImage(const cc::GpuArtifactFacts& facts)
+        {
+            const size_t bytes = size_t{ facts.Shape.Width } * facts.Shape.Height * sizeof(float);
+
+            BufferCreateInfo readbackInfo{};
+            readbackInfo.Domain = ResourceDomain::GPUToCPU;
+            readbackInfo.Usage = BufferUsageBits::TransferDestination;
+            readbackInfo.Size = bytes;
+            rhi::ResourceFuture<GraphicsResource> readbackReply = resources->CreateBuffer(readbackInfo, {});
+
+            if (resources->Wait(readbackReply, k_TimeoutNs) != rhi::FutureState::Complete)
+            {
+                return {};
+            }
+
+            const GraphicsResource readback = readbackReply.Get();
+            const rhi::TransferWait afterGraph{ facts.Ready.Semaphore, facts.Ready.Value };
+            // every field image stays in GENERAL, the layout of storage use
+            const rhi::ImageUsageTransition usage{ .Before = ImageUsageBits::ComputeShaderUAV,
+                                                   .After = ImageUsageBits::ComputeShaderUAV };
+            rhi::OperationFuture copyReply = resources->CopyImageToBuffer(facts.Image, usage, readback,
+                                                                         std::span{ &afterGraph, 1u });
+            rhi::ResourceFuture<void*> mapReply = resources->MapBuffer(readback, bytes, 0u);
+            std::vector<float> samples;
+
+            const bool copied = resources->Wait(copyReply, k_TimeoutNs) == rhi::FutureState::Complete &&
+                                resources->Wait(mapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+
+            if (copied)
+            {
+                samples.resize(bytes / sizeof(float));
+                std::memcpy(samples.data(), mapReply.Get(), bytes);
+            }
+
+            rhi::OperationFuture unmapReply = resources->UnmapBuffer(readback, bytes, 0u);
+            rhi::OperationFuture destroyReply = resources->DestroyResource(readback);
+            [[maybe_unused]] const rhi::FutureState unmapped = resources->Wait(unmapReply, k_TimeoutNs);
+            [[maybe_unused]] const rhi::FutureState destroyed = resources->Wait(destroyReply, k_TimeoutNs);
+
+            return samples;
+        }
+
+        ResourceContext* resources{ nullptr };
+        cc::GpuBatch* batch{ nullptr };
+        cc::KindRegistry* registry{ nullptr };
+        cc::RecipeTable recipes;
+        foundation::Scheduler scheduler;
+        cc::Executor executor;
+    };
+
+    // The CPU field kinds on the same file: the reference. Empty when a step failed.
+    std::vector<float> CpuReference(const cc::KindRegistry& registry, std::string_view text, uint32_t node)
+    {
+        cc::RecipeTable recipes;
+        foundation::Scheduler scheduler;
+        std::vector<float> samples;
+
+        std::expected<cc::GraphFile, std::vector<cc::Diagnostic>> file = cc::ReadGraphJson(text, registry);
+
+        if (!file.has_value())
+        {
+            PrintDiagnostics("CPU ReadGraphJson", file.error());
+
+            return samples;
+        }
+
+        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
+            cc::Ingest(file->Graph, cc::Quality::Preview, registry, recipes);
+
+        if (!ingest.has_value())
+        {
+            PrintDiagnostics("CPU Ingest", ingest.error());
+
+            return samples;
+        }
+
+        cc::Executor executor{ scheduler, registry, recipes };
+
+        {
+            cc::Root root{ executor };
+            root.Retarget(ingest->NodeRecipes[node], cc::Transience::Committed);
+
+            for (int32_t tick = 0; tick < k_MaxSchedulerTicks && !executor.Idle(); ++tick)
+            {
+                scheduler.Tick();
+            }
+
+            const cc::RootView view = root.View();
+
+            if (view.Shown == ingest->NodeRecipes[node] && !view.Outputs.empty())
+            {
+                const std::expected<cc::field::FieldSamples, std::string> field =
+                    cc::field::ReadFieldArtifact(executor.Artifacts().Get(view.Outputs[0]));
+
+                if (field.has_value())
+                {
+                    samples = field->Samples;
+                }
+            }
+        }
+
+        executor.Shutdown();
+
+        for (int32_t tick = 0; tick < k_MaxSchedulerTicks && !executor.Idle(); ++tick)
+        {
+            scheduler.Tick();
+        }
+
+        scheduler.Tick();
+
+        return samples;
+    }
+
+    // Counts the samples that differ from the reference, bit for bit. Prints the first few.
+    int32_t CheckSamples(std::string_view name, std::span<const float> gpu, std::span<const float> cpu, float expected)
+    {
+        if (gpu.empty() || gpu.size() != cpu.size())
+        {
+            std::cerr << std::format("{}: the GPU gave {} samples and the CPU {}\n", name, gpu.size(), cpu.size());
+
+            return 1;
+        }
+
+        int32_t mismatches = 0;
+
+        for (size_t index = 0; index < gpu.size(); ++index)
+        {
+            uint32_t gpuBits = 0;
+            uint32_t cpuBits = 0;
+            std::memcpy(&gpuBits, &gpu[index], sizeof(uint32_t));
+            std::memcpy(&cpuBits, &cpu[index], sizeof(uint32_t));
+
+            if (gpuBits == cpuBits && cpu[index] == expected)
+            {
+                continue;
+            }
+
+            if (mismatches < 8)
+            {
+                std::cerr << std::format("{} sample {}: GPU {}, CPU {}, expected {}\n", name, index, gpu[index],
+                                         cpu[index], expected);
+            }
+
+            ++mismatches;
+        }
+
+        if (mismatches != 0)
+        {
+            std::cerr << std::format("{}: {} of {} samples differ\n", name, mismatches, gpu.size());
+
+            return 1;
+        }
+
+        std::cout << std::format("{}: {} samples of {} match the CPU\n", name, gpu.size(), expected);
+
+        return 0;
+    }
+
+    int32_t Fail(std::string_view message)
+    {
+        std::cerr << message << "\n";
+
+        return 1;
+    }
+
+    // Scenarios 1 to 4 on the chain file.
+    int32_t CheckChain(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        const std::optional<cc::GraphFile> first = loop.Read(ChainFile("gpufield.", "2.0"));
+        const std::optional<cc::IngestResult> firstIngest = first.has_value() ? loop.Ingest(first->Graph) : std::nullopt;
+
+        if (!firstIngest.has_value())
+        {
+            return Fail("chain: the first file did not ingest");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(first->Graph, registry);
+
+        if (!program.has_value())
+        {
+            PrintDiagnostics("AddProgram", program.error());
+
+            return Fail("chain: AddProgram refused the chain");
+        }
+
+        const std::vector<cc::Diagnostic> bound = batch.Bind(*program, first->Graph, *firstIngest);
+
+        if (!bound.empty())
+        {
+            PrintDiagnostics("Bind", bound);
+
+            return Fail("chain: Bind refused the first ingest");
+        }
+
+        int32_t failures = 0;
+        cc::Root root{ loop.GetExecutor() };
+
+        // 1. the first run
+        root.Retarget(firstIngest->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, firstIngest->NodeRecipes[k_Total]))
+        {
+            return Fail("chain 1: the first run did not show");
+        }
+
+        const std::vector<float> cpuFirst = CpuReference(registry, ChainFile("field.", "2.0"), k_Total);
+        failures += CheckSamples("chain 1 (Scale 2)", loop.ReadShown(root), cpuFirst, 3.5f);
+
+        if (loop.GetExecutor().RunsStarted() != 3)
+        {
+            failures += Fail(std::format("chain 1: {} runs started, not 3", loop.GetExecutor().RunsStarted()));
+        }
+
+        // 2. an edit: ground keeps its recipe, raised and total run again
+        const std::optional<cc::GraphFile> second = loop.Read(ChainFile("gpufield.", "3.0"));
+        const std::optional<cc::IngestResult> secondIngest = second.has_value() ? loop.Ingest(second->Graph) : std::nullopt;
+
+        if (!secondIngest.has_value() || !batch.Bind(*program, second->Graph, *secondIngest).empty())
+        {
+            return failures + Fail("chain 2: the edit did not ingest or bind");
+        }
+
+        if (secondIngest->NodeRecipes[k_Ground] != firstIngest->NodeRecipes[k_Ground])
+        {
+            failures += Fail("chain 2: ground has a new recipe");
+        }
+
+        if (secondIngest->NodeRecipes[k_Raised] == firstIngest->NodeRecipes[k_Raised])
+        {
+            failures += Fail("chain 2: raised kept its old recipe after the edit");
+        }
+
+        root.Retarget(secondIngest->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, secondIngest->NodeRecipes[k_Total]))
+        {
+            return failures + Fail("chain 2: the edit did not show");
+        }
+
+        failures += CheckSamples("chain 2 (Scale 3)", loop.ReadShown(root),
+                                 CpuReference(registry, ChainFile("field.", "3.0"), k_Total), 4.5f);
+
+        if (loop.GetExecutor().RunsStarted() != 5)
+        {
+            failures += Fail(std::format("chain 2: {} runs started, not 5", loop.GetExecutor().RunsStarted()));
+        }
+
+        // 3. an undo: the first recipes again, all cached; nothing runs, and the first images are read again
+        root.Retarget(firstIngest->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, firstIngest->NodeRecipes[k_Total]))
+        {
+            return failures + Fail("chain 3: the undo did not show");
+        }
+
+        failures += CheckSamples("chain 3 (undo to Scale 2)", loop.ReadShown(root), cpuFirst, 3.5f);
+
+        if (loop.GetExecutor().RunsStarted() != 5)
+        {
+            failures += Fail(std::format("chain 3: {} runs started, not 5", loop.GetExecutor().RunsStarted()));
+        }
+
+        // 4. two edits in one frame: Scale 4 records, then Scale 5 finds raised busy, yields, and records next Tick
+        const std::optional<cc::GraphFile> fourth = loop.Read(ChainFile("gpufield.", "4.0"));
+        const std::optional<cc::IngestResult> fourthIngest = fourth.has_value() ? loop.Ingest(fourth->Graph) : std::nullopt;
+        const std::optional<cc::GraphFile> fifth = loop.Read(ChainFile("gpufield.", "5.0"));
+        const std::optional<cc::IngestResult> fifthIngest = fifth.has_value() ? loop.Ingest(fifth->Graph) : std::nullopt;
+
+        if (!fourthIngest.has_value() || !fifthIngest.has_value() ||
+            !batch.Bind(*program, fourth->Graph, *fourthIngest).empty() ||
+            !batch.Bind(*program, fifth->Graph, *fifthIngest).empty())
+        {
+            return failures + Fail("chain 4: the edits did not ingest or bind");
+        }
+
+        root.Retarget(fourthIngest->NodeRecipes[k_Total], cc::Transience::Transient);
+        loop.TickSchedulerOnly();
+        root.Retarget(fifthIngest->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, fifthIngest->NodeRecipes[k_Total]))
+        {
+            return failures + Fail("chain 4: the second edit did not show");
+        }
+
+        failures += CheckSamples("chain 4 (Scale 4, then 5 in one frame)", loop.ReadShown(root),
+                                 CpuReference(registry, ChainFile("field.", "5.0"), k_Total), 6.5f);
+
+        return failures;
+    }
+
+    // Scenario 5: a structure change, and an Add of two sizes.
+    int32_t CheckStructure(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        const std::optional<cc::GraphFile> chain = loop.Read(ChainFile("gpufield.", "2.0"));
+        const std::optional<cc::GraphFile> mismatch = loop.Read(k_MismatchFile);
+        const std::optional<cc::IngestResult> mismatchIngest = mismatch.has_value() ? loop.Ingest(mismatch->Graph)
+                                                                                    : std::nullopt;
+
+        if (!chain.has_value() || !mismatchIngest.has_value())
+        {
+            return Fail("structure: a file did not read or ingest");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> chainProgram = batch.AddProgram(chain->Graph,
+                                                                                                     registry);
+
+        if (!chainProgram.has_value())
+        {
+            return Fail("structure: AddProgram refused the chain");
+        }
+
+        int32_t failures = 0;
+        const std::vector<cc::Diagnostic> refused = batch.Bind(*chainProgram, mismatch->Graph, *mismatchIngest);
+
+        if (refused.size() != 1 || refused[0].Code != cc::DiagnosticCode::GpuGraphShapeChanged)
+        {
+            failures += Fail("structure: Bind took a graph of another shape");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(mismatch->Graph,
+                                                                                                registry);
+
+        if (!program.has_value() || !batch.Bind(*program, mismatch->Graph, *mismatchIngest).empty())
+        {
+            return failures + Fail("structure: the new program was refused");
+        }
+
+        cc::Root root{ loop.GetExecutor() };
+        const cc::RecipeId sum = mismatchIngest->NodeRecipes[2];
+        root.Retarget(sum, cc::Transience::Transient);
+        [[maybe_unused]] const bool shown = loop.TickUntilShown(root, sum);
+
+        const cc::RootView view = root.View();
+
+        if (view.Error.Code != cc::ContentErrorCode::KindFailed || view.Error.Origin != sum)
+        {
+            return failures + Fail("structure: the Add of two sizes did not fail");
+        }
+
+        const std::span<const cc::Diagnostic> diagnostics = loop.GetExecutor().FailureDiagnostics(view.Error.Failure);
+        const bool named = diagnostics.size() == 1 &&
+                           diagnostics[0].Message.find("Left is 4 x 4 and Right is 2 x 2") != std::string::npos;
+
+        if (!named)
+        {
+            PrintDiagnostics("structure", diagnostics);
+            failures += Fail("structure: the failure does not name both sizes");
+        }
+
+        if (failures == 0)
+        {
+            std::cout << "structure: Bind refused the other shape, and Add of 4 x 4 and 2 x 2 failed with both sizes\n";
+        }
+
+        return failures;
+    }
+
+    // Scenario 6: a cached producer whose row holds a newer image. Its image goes back to the row as a reference.
+    int32_t CheckResupply(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        const std::optional<cc::GraphFile> a = loop.Read(TwoStepFile("gpufield.", "2.0", "1.0"));
+        const std::optional<cc::GraphFile> b = loop.Read(TwoStepFile("gpufield.", "3.0", "1.0"));
+        const std::optional<cc::GraphFile> c = loop.Read(TwoStepFile("gpufield.", "2.0", "5.0"));
+
+        if (!a.has_value() || !b.has_value() || !c.has_value())
+        {
+            return Fail("re-supply: a file did not read");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(a->Graph, registry);
+
+        if (!program.has_value())
+        {
+            return Fail("re-supply: AddProgram refused the file");
+        }
+
+        cc::Root root{ loop.GetExecutor() };
+        constexpr uint32_t k_Final = 2;
+
+        for (const cc::GraphFile* file : { &*a, &*b })
+        {
+            const std::optional<cc::IngestResult> ingest = loop.Ingest(file->Graph);
+
+            if (!ingest.has_value() || !batch.Bind(*program, file->Graph, *ingest).empty())
+            {
+                return Fail("re-supply: a step did not ingest or bind");
+            }
+
+            root.Retarget(ingest->NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(root, ingest->NodeRecipes[k_Final]))
+            {
+                return Fail("re-supply: a step did not show");
+            }
+        }
+
+        const std::optional<cc::IngestResult> ingest = loop.Ingest(c->Graph);
+
+        if (!ingest.has_value() || !batch.Bind(*program, c->Graph, *ingest).empty())
+        {
+            return Fail("re-supply: the last step did not ingest or bind");
+        }
+
+        // raised has the recipe of step A again, so only final runs, and it reads A's cached image
+        const int64_t runsBefore = static_cast<int64_t>(loop.GetExecutor().RunsStarted());
+        const cc::RecipeId finalRecipe = ingest->NodeRecipes[k_Final];
+        root.Retarget(finalRecipe, cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, finalRecipe))
+        {
+            const cc::RootView view = root.View();
+
+            if (view.Error.Code == cc::ContentErrorCode::KindFailed)
+            {
+                PrintDiagnostics("re-supply", loop.GetExecutor().FailureDiagnostics(view.Error.Failure));
+            }
+
+            return Fail("re-supply: the step back to A's raised did not show");
+        }
+
+        int32_t failures = 0;
+        const int64_t runs = static_cast<int64_t>(loop.GetExecutor().RunsStarted()) - runsBefore;
+
+        if (runs != 1)
+        {
+            failures += Fail(std::format("re-supply: {} runs started, not 1 (final only)", runs));
+        }
+
+        failures += CheckSamples("re-supply (A's raised, then Scale 5)", loop.ReadShown(root),
+                                 CpuReference(registry, TwoStepFile("field.", "2.0", "5.0"), k_Final), 12.5f);
+
+        return failures;
+    }
+
+    int32_t RunTest(HeadlessBoot& boot)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        loom::CollectingSink loomSink;
+        int32_t failures = 0;
+
+        const loom::CompileInputs compileInputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        {
+            cc::GpuBatch batch{ resources, device, compileInputs, loomSink };
+            cc::KindRegistry registry;
+
+            const std::vector<cc::Diagnostic> gpuKinds = cc::gpufield::RegisterGpuFieldKinds(batch, registry);
+            const std::vector<cc::Diagnostic> cpuKinds = cc::field::RegisterFieldKinds(registry);
+
+            if (!gpuKinds.empty() || !cpuKinds.empty())
+            {
+                return Fail("the field kinds did not register");
+            }
+
+            registry.Freeze();
+
+            {
+                ContentLoop loop{ resources, batch, registry };
+                failures += CheckChain(loop, batch, registry);
+                failures += CheckStructure(loop, batch, registry);
+                failures += CheckResupply(loop, batch, registry);
+            }
+
+            if (!batch.LateFailures().empty())
+            {
+                PrintDiagnostics("late GPU failure", batch.LateFailures());
+                ++failures;
+            }
+        }
+
+        if (loomSink.ErrorCount() != 0)
+        {
+            PrintLoomDiagnostics(loomSink);
+            ++failures;
+        }
+
+        return failures;
+    }
+}
+
+int main(int argc, char* argv[])
+{
+    const bootstrap::DeviceConfig config
+    {
+        .ApiVersion = rhi::ApiVersion::Latest,
+        .Validation = rhi::ValidationLayers::Full,
+        .ApplicationName = "ContentGpuTest",
+    };
+
+    HeadlessBoot boot;
+
+    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, bootstrap::ShaderObjectNeeds(),
+                           config))
+    {
+        return 1;
+    }
+
+    const int32_t failures = RunTest(boot);
+
+    if (failures != 0)
+    {
+        std::cerr << std::format("ContentGpuTest: {} failure(s)\n", failures);
+
+        return 1;
+    }
+
+    std::cout << "ContentGpuTest: the GPU field kinds match the CPU field kinds\n";
+
+    return 0;
+}

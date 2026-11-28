@@ -5,7 +5,8 @@ into recipes, and runs them. A recipe is a node with a key. The key is a hash of
 result.
 
 The module depends on `foundation` only. It has no Vulkan, no `rhi` and no Loom. The key and descriptor code is in
-`foundation/include/content` (see its README).
+`foundation/include/content` (see its README). The GPU half is a separate target, `content_compiler_gpu` (see "GPU
+kinds").
 
 ## The idea
 
@@ -32,6 +33,10 @@ The module depends on `foundation` only. It has no Vulkan, no `rhi` and no Loom.
 | `GraphJson.hpp` | `ReadGraphJson`, `GraphFile`: an authored graph from a JSON file. See "Graph files". |
 | `FieldKinds.hpp` | `field.Const`, `field.ScaleBias`, `field.Add`, and the field artifact. See "Field kinds". |
 | `src/IngestValidation.*` | Phase 1 of `Ingest`: every refusal, and the topological sort. |
+| `gpu/include/GpuKindTypes.hpp` | The types between a GPU kind and the batch: `GpuImageShape`, `GpuKindOps`, `GpuProgramId`, `GpuArtifactFacts`, `GpuRecordRequest`, `GpuRecordResult`. |
+| `gpu/include/GpuBatch.hpp` | `GpuBatch`: the Loom programs, the GPU artifact table, the claims, `Record` and `Tick`. See "GPU kinds". |
+| `gpu/include/GpuKind.hpp` | The `GpuKind` concept, `RegisterGpuKind<K>`, and `GpuRun<K>`, the body of each GPU kind's `Run`. |
+| `gpu/include/GpuFieldKinds.hpp` | `gpufield.Const`, `gpufield.ScaleBias`, `gpufield.Add`, and `RegisterGpuFieldKinds`. |
 
 ## What a kind author writes
 
@@ -256,6 +261,10 @@ A GPU kind records a compute dispatch into a Loom graph. The `cc` core stays fou
 target, `content_compiler_gpu` (`gpu/`), which links `content_compiler`, `loom_vulkan` and `rhi_resources`, the way
 Loom splits `loom` and `loom_vulkan`.
 
+**State (2026-11-28):** the core seam, the `gpu/` target, the shaders
+(`assets/shaders/compute/ContentCompiler/ContentFields.slang`) and `ContentGpuTest` are built and tested, on clang-cl
+Debug. A re-supply of a cached image works through `ResourceContext::ReferenceResource`.
+
 ### One Loom graph per authored graph shape
 
 The author chose this granularity on 2026-11-27. A `GpuProgram` is one Loom graph made from the GPU nodes of one
@@ -307,7 +316,7 @@ image from `ImageOf` and the wait `{timeline, value, Submitted}`. A pass that sk
 for good (`Failed`, `PipelineFailed`) makes its entries `Failed`, with a diagnostic in the batch.
 
 That last case is the cost of recording without a wait: the `cc` run succeeded, and the GPU failed later. The row
-stays `Succeeded`; a viewer reads the entry's state through `GpuBatch::StateOf` and shows the failure. It is rare (an
+stays `Succeeded`; a viewer reads the entry's state through `GpuBatch::FactsOf` and shows the failure. It is rare (an
 allocation that fails, a shader that does not compile) and it is a known gap of v0.
 
 ### Claims: one artifact per import row per Tick
@@ -320,11 +329,21 @@ again next Tick. A pass that is still triggered is busy: a second recipe at the 
 
 ### Supplying a cached artifact again
 
-When an input row holds another artifact than the one the run reads (an undo brings back an older result, or the input
-came from another program), the run must supply the cached image to the row again. `Supply` takes a future, and the
-create future went to the graph long ago. RhiResources plans `ReferenceResource(GraphicsResource)`, a new future for a
-live resource (request CC-RR1, waiting for the author's approval of its name and shape). Until it exists, that run
-fails with a diagnostic that names the request. The test of v0 needs no re-supply.
+An input row can hold another artifact than the one the run reads. For example, an edit makes a new result of the
+producer, and an undo then brings back the old result from the cache. The run must then supply the cached image to
+the row again. `Supply` takes a future, and the create future went to the graph long ago.
+`ResourceContext::ReferenceResource(GraphicsResource)` gives a new future for a live resource, so `GpuBatch::Record`
+does this in its commit step, for each input row that holds another artifact and has no claims:
+
+- Supply the reference, in the usage `ComputeShaderUAV` (the image is in `General`; see "The v0 conventions").
+- Pass the artifact's `Ready` wait (the submit of the pass that wrote it), so that every submit that reads it waits
+  for that submit.
+- Set the row's holding to the artifact.
+
+Ownership does not move. The batch still destroys the image when the artifact table releases the artifact. A claimed
+row is never supplied, so no pass that is still triggered reads a replaced image. The reference future is pending
+until the worker resolves it, so the pass can skip `NotCreated` for a Tick; its trigger stays, and it runs on a later
+Tick. Every check in `Record` comes before the commit, so a `Blocked` or `Failed` record changes no row.
 
 ### The v0 conventions
 
@@ -362,6 +381,22 @@ chain:
 
 The test kinds `fieldtest.Ramp` (sample `i` is `i`) and `fieldtest.Bytes` (bytes that are not a field) live in
 `test_field_kinds.cpp`.
+
+`test_gpu_seam.cpp` (5 tests) covers the GPU seam of the core with no GPU: a recording `GpuArtifactOwner` and a
+stand-in batch address. The last release of a GPU artifact reaches the owner once, a CPU artifact never does, a run
+sees its recipe and the batch, and a run that fails or leaves an output unset gives its GPU outputs back at once.
+Each test was seen to fail with a planted fault.
+
+`ContentGpuTest` (integration, headless, synchronization validation on) runs the `gpufield.` kinds through the
+executor and a `GpuBatch`, and compares every sample with the `field.` kinds on the same file:
+
+1. The first run: a chain of three nodes, three runs.
+2. An edit of `Scale`: the node upstream keeps its recipe, the edited node gets a new one, two nodes run again.
+3. An undo: every recipe is cached, nothing runs, and the root shows the first result again.
+4. Two edits in one frame: the second run finds its node busy, yields, and records on the next Tick.
+5. A structure change: `Bind` refuses it, a new program runs it, and an `Add` of 4 x 4 and 2 x 2 fails with both sizes.
+6. A re-supply: a cached producer whose row holds a newer image. Only the consumer runs, and it reads the cached
+   image (12.5 in every sample).
 
 ## Executor (T4)
 

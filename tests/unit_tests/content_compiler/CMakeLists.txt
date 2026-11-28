@@ -14,6 +14,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_executor.cpp
     test_graph_json.cpp
     test_field_kinds.cpp
+    test_gpu_seam.cpp
 )
 
 add_unit_test_target(content_compiler_tests

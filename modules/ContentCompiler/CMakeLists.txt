@@ -43,3 +43,8 @@ target_include_directories(content_compiler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 
 # the graph file reader parses JSON with nlohmann; no public header includes it
 target_include_directories(content_compiler PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
+
+# the GPU half, on Loom's Vulkan backend
+if(NOT EMSCRIPTEN)
+    add_subdirectory(gpu)
+endif()
