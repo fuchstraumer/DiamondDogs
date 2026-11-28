@@ -185,6 +185,11 @@ Counters ShardJob;
 WordsIn ShardJobIn;
 Words ShardDispatch;
 
+// Per-plate passive-margin collapse accumulators (32 plates x 8 ints: contSum.xyz, contCount, oldOceanSum.xyz, oldOceanCount).
+SignedCounters PassiveMarginStats;
+[ls_resource_tags("Aliased:PassiveMarginStats")]
+IntsIn PassiveMarginStatsIn;
+
 // Strip-able GPU telemetry and native 1D HEALPix state dump (Telemetry.slang).
 // Bound only when PlanetGraphConfig::EnableTelemetry (or EnableStateDump for the dump) is true.
 Counters TelemetryCounters;

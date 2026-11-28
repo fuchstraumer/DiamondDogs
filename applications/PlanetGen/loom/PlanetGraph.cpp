@@ -110,6 +110,8 @@ namespace planet_loom
         inline constexpr loom::PassKey k_ApplyMantlePlumesPass{ "Planet.Pass.ApplyMantlePlumes" };
         inline constexpr loom::PassKey k_ErodeReliefPass{ "Planet.Pass.ErodeRelief" };
         inline constexpr loom::PassKey k_ApplyErosionPass{ "Planet.Pass.ApplyErosion" };
+        inline constexpr loom::PassKey k_ClearPassiveMarginsPass{ "Planet.Pass.ClearPassiveMargins" };
+        inline constexpr loom::PassKey k_ScanPassiveMarginsPass{ "Planet.Pass.ScanPassiveMargins" };
         inline constexpr loom::PassKey k_DecideRiftPass{ "Planet.Pass.DecideRift" };
         inline constexpr loom::PassKey k_SplitPlatePass{ "Planet.Pass.SplitPlate" };
         inline constexpr loom::PassKey k_RefreshOwnersAfterRiftPass{ "Planet.Pass.RefreshOwnersAfterRift" };
@@ -129,7 +131,7 @@ namespace planet_loom
             k_TelemetryPostRiftPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 51> k_SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 53> k_SimulationPassKeys
         {
             k_OwnersPass,
             k_CountVotesPass,
@@ -178,13 +180,15 @@ namespace planet_loom
             k_ApplyMantlePlumesPass,
             k_ErodeReliefPass,
             k_ApplyErosionPass,
+            k_ClearPassiveMarginsPass,
+            k_ScanPassiveMarginsPass,
             k_DecideRiftPass,
             k_SplitPlatePass,
             k_RefreshOwnersAfterRiftPass,
             k_MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 68> k_AllPassKeys
+        inline constexpr std::array<loom::PassKey, 70> k_AllPassKeys
         {
             k_InitZeroCountersPass,
             k_OwnersPass,
@@ -238,6 +242,8 @@ namespace planet_loom
             k_ErodeReliefPass,
             k_ApplyErosionPass,
             k_TelemetryPostErosionPass,
+            k_ClearPassiveMarginsPass,
+            k_ScanPassiveMarginsPass,
             k_DecideRiftPass,
             k_SplitPlatePass,
             k_RefreshOwnersAfterRiftPass,
@@ -570,6 +576,7 @@ namespace planet_loom
         DeclareBuffer(graph, k_PlateCounters, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, k_PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
         DeclareBuffer(graph, k_PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
+        DeclareBuffer(graph, k_PassiveMarginStats, loom::ResourceLifetime::Frame, planet::BufferExtent::PassiveMarginStats, size);
 
         const bool interactive = config.LiveMode || config.InteractiveControl;
         const bool persistDisplayBuffers = interactive || config.EnableStateDump;
@@ -829,8 +836,10 @@ namespace planet_loom
                     namespace ep = pl::ClassifyGapsCS;
                     pass.Shader(k_Module, "ClassifyGapsCS");
                     pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::Pass3Constants, k_Pass3Constants);
                     pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                    pass.Bind(ep::CrustStateIn, k_CrustState);
                     pass.Bind(ep::OwnersIn, k_Owners);
                     pass.Bind(ep::PreviousPlateIn, k_PreviousPlate);
                     pass.Bind(ep::Rotations, k_Rotations);
@@ -885,6 +894,7 @@ namespace planet_loom
                     pass.Shader(k_Module, "SubductionFrontsCS");
                     pass.Bind(ep::StepParams, k_StepParams);
                     pass.Bind(ep::Pass3Constants, k_Pass3Constants);
+                    pass.Bind(ep::ShapingConstants, k_ShapingConstants);
                     pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::CrustStateIn, k_CrustState);
@@ -899,8 +909,11 @@ namespace planet_loom
                     namespace ep = pl::KillSubductedCS;
                     pass.Shader(k_Module, "KillSubductedCS");
                     pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::Pass3Constants, k_Pass3Constants);
+                    pass.Bind(ep::ShapingConstants, k_ShapingConstants);
                     pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
+                    pass.Bind(ep::CrustStateIn, k_CrustState);
                     pass.Bind(ep::OwnersIn, k_Owners);
                     pass.Bind(ep::PoleRatesIn, k_PoleRates);
                     pass.Bind(ep::Rotations, k_Rotations);
@@ -1546,15 +1559,43 @@ namespace planet_loom
 
             addStageDump(k_DumpAfterErosionPass);
 
-            // 35. DecideRiftCS: one wave picks at most one plate to split, and a free slot for its new half
+            // 34a. ClearPassiveMarginsCS: zeroes the 256-word per-plate scratch buffer
+            seq.AddDispatch(k_ClearPassiveMarginsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ClearPassiveMarginsCS;
+                pass.Shader(k_Module, "ClearPassiveMarginsCS");
+                pass.Bind(ep::PassiveMarginStats, k_PassiveMarginStats, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(64, 1, 1);
+            });
+
+            // 34b. ScanPassiveMarginsCS: accumulates per-plate continental and old-ocean centroids for T9 collapse
+            seq.AddDispatch(k_ScanPassiveMarginsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ScanPassiveMarginsCS;
+                pass.Shader(k_Module, "ScanPassiveMarginsCS");
+                pass.Bind(ep::StepParams, k_StepParams);
+                pass.Bind(ep::MovePlatesConstants, k_MovePlatesConstants);
+                pass.Bind(ep::ShapingConstants, k_ShapingConstants);
+                pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                pass.Bind(ep::CrustStateIn, k_CrustState);
+                pass.Bind(ep::LiveCell, k_LiveCell, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::PlateLiveOffset, k_PlateLiveOffset, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::PassiveMarginStats, k_PassiveMarginStats);
+                pass.DispatchIndirect(k_LiveDispatch, 0);
+            });
+
+            // 35. DecideRiftCS: one wave picks at most one plate to split (or passive-margin collapse), and a free slot
             seq.AddDispatch(k_DecideRiftPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
                 namespace ep = pl::DecideRiftCS;
                 pass.Shader(k_Module, "DecideRiftCS");
                 pass.Bind(ep::StepParams, k_StepParams);
                 pass.Bind(ep::MovePlatesConstants, k_MovePlatesConstants);
+                pass.Bind(ep::ShapingConstants, k_ShapingConstants);
                 pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                pass.Bind(ep::PassiveMarginStatsIn, k_PassiveMarginStats);
                 pass.Bind(ep::PlateCapCenters, k_PlateCapCenters);
                 pass.Bind(ep::PlateContinentalCount, k_PlateContinentalCount);
                 pass.Bind(ep::PlateCountersIn, k_PlateCounters);
@@ -1573,6 +1614,8 @@ namespace planet_loom
                 namespace ep = pl::SplitPlateCS;
                 pass.Shader(k_Module, "SplitPlateCS");
                 pass.Bind(ep::StepParams, k_StepParams);
+                pass.Bind(ep::MovePlatesConstants, k_MovePlatesConstants);
+                pass.Bind(ep::ShapingConstants, k_ShapingConstants);
                 pass.Bind(ep::SomeVariants::CrustFlags, k_CrustFlags);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, k_CrustFlags);
                 pass.Bind(ep::CrustState, k_CrustState);

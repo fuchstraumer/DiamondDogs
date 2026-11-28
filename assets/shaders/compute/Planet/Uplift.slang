@@ -61,7 +61,9 @@ struct ShapingParams
     float OceanSedimentMaxKm;
 
     float OceanSedimentTimeMy;
-    float OceanDepthPad0;
+    // Age (My) above which dense oceanic lithosphere initiates subduction at sliding boundaries and
+    // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
+    float SubductionInitAgeMy;
     float OceanDepthPad1;
     float OceanDepthPad2;
 

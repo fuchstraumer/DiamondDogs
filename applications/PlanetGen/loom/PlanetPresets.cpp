@@ -120,6 +120,7 @@ namespace planet_loom
         state.OceanPlateRelaxPerMy = 0.0278f;
         state.OceanSedimentMaxKm = 0.8f;
         state.OceanSedimentTimeMy = 40.0f;
+        state.SubductionInitAgeMy = 150.0f;
         state.ContinentalReachKm = 800.0f;
         state.CollisionReachKm = 500.0f;
         state.SlabDipAgeWeight = 0.85f;
@@ -158,6 +159,7 @@ namespace planet_loom
         state.NoiseFrequency = 10.0f;
         state.NoiseSeed = seed;
         state.AtollLandBias = -0.36f;
+        state.SubductionInitAgeMy = 150.0f;
         return state;
     }
 
@@ -214,7 +216,7 @@ namespace planet_loom
         packed.OceanPlateRelaxPerMy = state.OceanPlateRelaxPerMy;
         packed.OceanSedimentMaxKm = state.OceanSedimentMaxKm;
         packed.OceanSedimentTimeMy = state.OceanSedimentTimeMy;
-        packed.OceanDepthPad0 = 0.0f;
+        packed.SubductionInitAgeMy = state.SubductionInitAgeMy;
         packed.OceanDepthPad1 = 0.0f;
         packed.OceanDepthPad2 = 0.0f;
 

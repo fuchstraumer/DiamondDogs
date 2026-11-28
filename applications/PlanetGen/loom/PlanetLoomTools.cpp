@@ -542,6 +542,7 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "OceanPlateRelaxPerMy", &State::OceanPlateRelaxPerMy, { .Unit = "1/My", .Range = FieldRange{ 0.0, 1.0 } } },
         Field<State, float>{ "OceanSedimentMaxKm", &State::OceanSedimentMaxKm, { .Unit = "km", .Range = FieldRange{ 0.0, 5.0 } } },
         Field<State, float>{ "OceanSedimentTimeMy", &State::OceanSedimentTimeMy, { .Unit = "My", .Range = FieldRange{ 0.001, 1000.0 } } },
+        Field<State, float>{ "SubductionInitAgeMy", &State::SubductionInitAgeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 500.0 } } },
     };
 };
 

@@ -14,6 +14,7 @@
 #include "ShaderManifestIndex.hpp"
 #include "ShaderProgram.hpp"
 #include "TransferFunctions.hpp"
+#include "YCbCr.hpp"
 #include "BootResult.hpp"
 #include "DeviceConfig.hpp"
 #include "HeadlessBoot.hpp"
@@ -85,6 +86,8 @@ namespace
         ScRgbEncode,
         ScRgbDecode,
         Kelvin,
+        Bt709YCbCr,
+        LimitedRange8,
     };
 
     // A matrix mixes components, and cancellation makes the relative error of one component meaningless, so a matrix
@@ -125,7 +128,7 @@ namespace
 
     constexpr color::ChromaticAdaptation k_GamutAdaptation = color::ChromaticAdaptation::Bradford;
 
-    const std::array<FunctionCase, 16> k_Cases
+    const std::array<FunctionCase, 18> k_Cases
     {
         FunctionCase{ "Rec709ToAp1", "Rec709ToAp1Out", ReferenceKind::GamutMatrix, ErrorMetric::NormRelative, k_MatrixTolerance, &color::Rec709, &color::AP1 },
         FunctionCase{ "Ap1ToRec709", "Ap1ToRec709Out", ReferenceKind::GamutMatrix, ErrorMetric::NormRelative, k_MatrixTolerance, &color::AP1, &color::Rec709 },
@@ -143,6 +146,8 @@ namespace
         FunctionCase{ "ScRgbEncode", "ScRgbEncodeOut", ReferenceKind::ScRgbEncode, ErrorMetric::ComponentRelative, k_TransferTolerance, nullptr, nullptr },
         FunctionCase{ "ScRgbDecode", "ScRgbDecodeOut", ReferenceKind::ScRgbDecode, ErrorMetric::ComponentRelative, k_TransferTolerance, nullptr, nullptr },
         FunctionCase{ "KelvinToAp1", "KelvinOut", ReferenceKind::Kelvin, ErrorMetric::NormRelative, k_KelvinTolerance, &color::AP1, nullptr },
+        FunctionCase{ "Bt709RgbToYCbCr", "Bt709YCbCrOut", ReferenceKind::Bt709YCbCr, ErrorMetric::NormRelative, k_MatrixTolerance, nullptr, nullptr },
+        FunctionCase{ "YCbCrToLimitedRange8", "LimitedRange8Out", ReferenceKind::LimitedRange8, ErrorMetric::NormRelative, k_MatrixTolerance, nullptr, nullptr },
     };
 
     [[nodiscard]] std::vector<float> BuildSamples();
@@ -286,6 +291,10 @@ namespace
             const double kelvin = color::KelvinMinimum + (color::KelvinMaximum - color::KelvinMinimum) * SignalOf(input).X;
             return color::KelvinToRgb(*test_case.Source, kelvin);
         }
+        case ReferenceKind::Bt709YCbCr:
+            return color::RgbToYCbCr(color::Bt709Weights, SignalOf(input));
+        case ReferenceKind::LimitedRange8:
+            return color::YCbCrToLimitedRange8(color::RgbToYCbCr(color::Bt709Weights, SignalOf(input)));
         default:
             return color::Vec3d{ std::nan(""), std::nan(""), std::nan("") };
         }

@@ -82,6 +82,9 @@ namespace planet_loom
         float OceanPlateRelaxPerMy{ 0.0f };
         float OceanSedimentMaxKm{ 0.0f };
         float OceanSedimentTimeMy{ 1.0f };
+        // Ocean age (My) above which dense oceanic lithosphere initiates subduction at sliding boundaries and
+        // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
+        float SubductionInitAgeMy{ 0.0f };
         std::array<float, 16> ProfileLut{};
     };
 

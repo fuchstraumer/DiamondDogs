@@ -1,8 +1,10 @@
 ADD_MODULE(color_math
     "include/ColorSpaces.hpp"
     "include/TransferFunctions.hpp"
+    "include/YCbCr.hpp"
     "src/ColorSpaces.cpp"
-    "src/TransferFunctions.cpp")
+    "src/TransferFunctions.cpp"
+    "src/YCbCr.cpp")
 
 target_include_directories(color_math PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 

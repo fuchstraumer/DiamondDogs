@@ -105,6 +105,7 @@ namespace planet
         EscapeHistogram,
         ShardPlateTotals,
         ShardJob,
+        PassiveMarginStats,
     };
 
     struct StepBufferSpec
