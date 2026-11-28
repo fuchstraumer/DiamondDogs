@@ -103,6 +103,8 @@ namespace planet
         CollideCounters,
         SignedVec3,
         EscapeHistogram,
+        ShardPlateTotals,
+        ShardJob,
     };
 
     struct StepBufferSpec

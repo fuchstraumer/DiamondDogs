@@ -480,23 +480,38 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
     interior_age_cliff_norm = float(interior_age_cliff_edges) / math.sqrt(float(ocean_count))
     interior_age_cliff_km = float(interior_age_cliff_edges) * cell_spacing_km
 
-    # 2. CopyCrust recursive multi-step extrusion detector: dynamic exact-same-age components with width >= 3
-    #    (at least one interior cell whose 4 cardinal neighbors all share the exact same plate and age).
+    # 2. CopyCrust recursive multi-step extrusion detector: dynamic exact-same-age components wider than
+    #    a single fast-ridge birth band: ceil(v_max * dt / spacing) + 2 cells (v_max = 100 km/My).
     time_my = header["time_my"]
+    step_count = header["step"]
+    dt_my = (time_my / float(step_count)) if (step_count > 0 and time_my > 0.0) else 0.5
+    birth_band_cells = max(1, int(math.ceil(100.0 * dt_my / cell_spacing_km)))
+    smear_min_width = birth_band_cells + 2
     dyn_ocean = is_ocean & (crust_age < time_my - 0.1) if time_my > 0.5 else np.zeros(n_pix, dtype=bool)
     same_nb_eq = np.zeros(n_pix, dtype=np.int8)
     for k in range(4):
         nk = neighbors4[:, k]
         same_nb_eq += (dyn_ocean & dyn_ocean[nk] & (owner == owner[nk]) & (np.abs(crust_age - crust_age[nk]) < 1.0e-3)).astype(np.int8)
 
+    # Erode by r = (smear_min_width - 1) // 2 hops; even widths require a 2-cell-thick core (>= 3 core neighbors).
+    erode_steps = (smear_min_width - 1) // 2
+    core_mask = dyn_ocean & (same_nb_eq == 4)
+    for _ in range(1, erode_steps):
+        if not np.any(core_mask):
+            break
+        core_mask = core_mask & np.all(core_mask[neighbors4], axis=1)
+    if (smear_min_width % 2) == 0 and np.any(core_mask):
+        core_nb_count = np.sum(core_mask[neighbors4], axis=1)
+        core_mask = core_mask & (core_nb_count >= 3)
+
     eq_dyn_u = same_plate_ocean_u & dyn_ocean[s_u] & dyn_ocean[d_u] & (dage_u < 1.0e-3)
-    if np.any(eq_dyn_u) and np.any(same_nb_eq == 4):
+    if np.any(eq_dyn_u) and np.any(core_mask):
         g_eq = csr_matrix(
             (np.ones(int(np.count_nonzero(eq_dyn_u)), dtype=np.int8), (s_u[eq_dyn_u], d_u[eq_dyn_u])),
             shape=(n_pix, n_pix),
         )
         n_eq_comp, eq_labels = connected_components(g_eq, directed=False, return_labels=True)
-        r2_labels = np.unique(eq_labels[dyn_ocean & (same_nb_eq == 4)])
+        r2_labels = np.unique(eq_labels[core_mask])
         eq_sizes = np.bincount(eq_labels[dyn_ocean], minlength=n_eq_comp)
         smear_sizes = eq_sizes[r2_labels]
         copy_smear_area_frac = float(smear_sizes.sum()) / float(ocean_count)
@@ -692,6 +707,7 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
             "interior_age_cliff_km": round(interior_age_cliff_km, 1),
             "copy_smear_area_frac": round(copy_smear_area_frac, 4),
             "copy_smear_max_cells": copy_smear_max_cells,
+            "copy_smear_min_width_cells": smear_min_width,
             "age_curvature_p90_my": round(age_curvature_p90_my, 2),
             "age_curvature_gt3_frac": round(age_curvature_gt3_frac, 4),
             "comb_tooth_frac": round(comb_tooth_frac, 5),

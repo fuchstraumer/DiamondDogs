@@ -600,9 +600,9 @@ namespace planet_loom
             DeclareBuffer(graph, k_ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, k_ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, k_ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, k_ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::EscapeHistogram, size);
+            DeclareBuffer(graph, k_ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardPlateTotals, size);
             DeclareBuffer(graph, k_ShardBorderVotes, loom::ResourceLifetime::Frame, planet::BufferExtent::Plates, size);
-            DeclareBuffer(graph, k_ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size);
+            DeclareBuffer(graph, k_ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardJob, size);
             DeclareBuffer(graph, k_ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
         }
         DeclareBuffer(graph, k_LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);

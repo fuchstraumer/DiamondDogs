@@ -164,33 +164,31 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     const uint localX = CompactBits16(localMorton);
     const uint localY = CompactBits16(localMorton >> 1u);
     const uint pixel = (groupId.x << 8u) | localMorton;
-
-    if (pixel >= StepParams.PointCount)
-    {
-        return;
-    }
-
-    const int plate = LoadOwnersIn(pixel).GetBestPlate();
+    const bool inBounds = pixel < StepParams.PointCount;
+    const int plate = inBounds ? LoadOwnersIn(pixel).GetBestPlate() : -1;
     SharedShardPlate[localMorton] = plate;
     SharedShardParent[localMorton] = (plate >= 0) ? localMorton : NoShardRoot;
 
-    // Clear per-step scratch buffers in place so no separate transfer fill pass is needed.
-    ShardSize.Store(pixel, 0u);
-    ShardContCount.Store(pixel, 0u);
-
-    if (pixel < 64u)
+    if (inBounds)
     {
-        ShardPlateTotals.Store(pixel, 0u);
-    }
+        // Clear per-step scratch buffers in place so no separate transfer fill pass is needed.
+        ShardSize.Store(pixel, 0u);
+        ShardContCount.Store(pixel, 0u);
 
-    if (pixel < StepParams.PlateCount)
-    {
-        ShardBorderVotes.Store(pixel, 0u);
-    }
+        if (pixel < 64u)
+        {
+            ShardPlateTotals.Store(pixel, 0u);
+        }
 
-    if (pixel < 16u)
-    {
-        ShardJob.Store(pixel, (pixel == ShardJobWinningKey) ? NoShardKey : 0u);
+        if (pixel < StepParams.PlateCount)
+        {
+            ShardBorderVotes.Store(pixel, 0u);
+        }
+
+        if (pixel < 16u)
+        {
+            ShardJob.Store(pixel, (pixel == ShardJobWinningKey) ? NoShardKey : 0u);
+        }
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -220,14 +218,17 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (plate >= 0)
+    if (inBounds)
     {
-        const uint localRoot = FindShardRootShared(localMorton);
-        ShardParent.Store(pixel, (groupId.x << 8u) | localRoot);
-    }
-    else
-    {
-        ShardParent.Store(pixel, NoShardRoot);
+        if (plate >= 0)
+        {
+            const uint localRoot = FindShardRootShared(localMorton);
+            ShardParent.Store(pixel, (groupId.x << 8u) | localRoot);
+        }
+        else
+        {
+            ShardParent.Store(pixel, NoShardRoot);
+        }
     }
 }
 

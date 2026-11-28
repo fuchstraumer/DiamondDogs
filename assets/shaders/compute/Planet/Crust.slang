@@ -402,22 +402,21 @@ bool IsTopCellAtNeighbor(uint worldPoint, int plate, int cell)
 }
 
 void KillIfSubducted(uint plate, uint cell);
+bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint targetPlate, out float3 outNormal);
 bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed);
 
-// True when topPlate and underPlate are closing faster than minClosingSpeed along the estimated boundary
-// normal at worldPoint (from topPlate toward exposed neighbors of underPlate). When underPlate has no
-// exposed neighbor in the 8-ring of worldPoint (buried >= 2 cells deep inside topPlate) or the tangent
-// normal cancels, return true so buried ocean crust is still subducted and never accumulates under the
-// overriding plate.
-bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed)
+// Estimates the tangent unit normal at worldPos pointing from worldPoint toward exposed 8-ring
+// neighbors owned by targetPlate. Returns false when targetPlate has no exposed neighbor in the
+// 8-ring or the summed directions cancel.
+bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint targetPlate, out float3 outNormal)
 {
     uint baseFace;
     int faceX;
     int faceY;
     HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
 
-    float3 towardUnder = float3(0.0f, 0.0f, 0.0f);
-    uint underNeighbors = 0u;
+    float3 towardTarget = float3(0.0f, 0.0f, 0.0f);
+    uint targetNeighbors = 0u;
 
     for (uint direction = 0u; direction < 8u; ++direction)
     {
@@ -429,7 +428,7 @@ bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPla
         }
 
         const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
-        if (neighborPlate != int(underPlate))
+        if (neighborPlate != int(targetPlate))
         {
             continue;
         }
@@ -439,20 +438,40 @@ bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPla
 
         if (offsetLength > 1.0e-6f)
         {
-            towardUnder += offset / offsetLength;
-            underNeighbors += 1u;
+            towardTarget += offset / offsetLength;
+            targetNeighbors += 1u;
         }
     }
 
-    if (underNeighbors == 0u)
+    if (targetNeighbors == 0u)
     {
-        return true;
+        outNormal = float3(0.0f, 0.0f, 0.0f);
+        return false;
     }
 
-    const float3 tangent = towardUnder - dot(towardUnder, worldPos) * worldPos;
+    const float3 tangent = towardTarget - dot(towardTarget, worldPos) * worldPos;
     const float tangentLength = length(tangent);
 
     if (tangentLength < 1.0e-6f)
+    {
+        outNormal = float3(0.0f, 0.0f, 0.0f);
+        return false;
+    }
+
+    outNormal = tangent / tangentLength;
+    return true;
+}
+
+// True when topPlate and underPlate are closing faster than minClosingSpeed along the estimated boundary
+// normal at worldPoint (from topPlate toward exposed neighbors of underPlate). When underPlate has no
+// exposed neighbor in the 8-ring of worldPoint (buried >= 2 cells deep inside topPlate) or the tangent
+// normal cancels, return true so buried ocean crust is still subducted and never accumulates under the
+// overriding plate.
+bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed)
+{
+    float3 boundaryNormal;
+
+    if (!EstimateBoundaryNormalTowardPlate(worldPos, worldPoint, underPlate, boundaryNormal))
     {
         return true;
     }
@@ -461,7 +480,7 @@ bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPla
     const float4 poleUnder = LoadPoleRates(underPlate);
     const float3 velocityTop = cross(poleTop.xyz * poleTop.w, worldPos) * PlanetRadiusKm;
     const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, worldPos) * PlanetRadiusKm;
-    const float closingSpeed = dot(velocityTop - velocityUnder, tangent / tangentLength);
+    const float closingSpeed = dot(velocityTop - velocityUnder, boundaryNormal);
     return closingSpeed > minClosingSpeed;
 }
 
@@ -628,8 +647,14 @@ void RunSubductionFronts(uint point, bool killUnderCell)
             const float4 poleRatesNeighbor = LoadPoleRates(uint(neighborPlate));
             const float3 neighborVelocity = cross(poleRatesNeighbor.xyz * poleRatesNeighbor.w, worldPoint) * PlanetRadiusKm;
             const float3 neighborPos = HealpixPixToVec(uint(neighborPoint), StepParams.HealpixOrder);
-            const float3 edgeNormal = normalize(worldPoint - neighborPos);
-            const float closingSpeed = dot(neighborVelocity - topVelocity, edgeNormal);
+            float3 towardNeighbor;
+
+            if (killUnderCell || !EstimateBoundaryNormalTowardPlate(worldPoint, point, uint(neighborPlate), towardNeighbor))
+            {
+                towardNeighbor = normalize(neighborPos - worldPoint);
+            }
+
+            const float closingSpeed = dot(topVelocity - neighborVelocity, towardNeighbor);
             if (closingSpeed <= bestClosingSpeed)
             {
                 continue;

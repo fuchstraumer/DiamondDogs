@@ -137,6 +137,10 @@ namespace planet
             return 3u;
         case BufferExtent::EscapeHistogram:
             return 64u;
+        case BufferExtent::ShardPlateTotals:
+            return 64u;
+        case BufferExtent::ShardJob:
+            return 16u;
         default:
             return 0u;
         }
