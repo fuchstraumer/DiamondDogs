@@ -12,7 +12,7 @@ Write your text in ASD-STE100 (Simplified Technical English), as the style file 
 DiamondDogs is a Vulkan engine that the author uses for research. Its current job is to host the noise graph and
 planet generator (the plan is in `C:\SoftwareDev\CUDA_Noise\noise-audit-and-slang-plan.md`). The live modules are
 `foundation`, `ShaderBundle`, `Bootstrap`, `BootstrapVulkan`, `RhiSystem`, `PlatformSystem`, `RhiResources`, `RenderGraph` (Loom), `FrameCapture`, `GpuPyramid`,
-`ColorPipe`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler` and `AgentTools`. `TerrainModule`,
+`ColorPipe`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
 `VtfModule` and `modules/old` are out of the build; `docs/audit.md` section 6 says which to keep. OceanFft
 (`applications/OceanFft`) is the main application, and the test bed for the agent tools.
 
@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest video_encode_tests VideoEncodeTest
 ```
 
 For a build that runs on another machine, build `OceanFft_package` in Release on `ninja-msvc`. It writes
@@ -122,6 +122,8 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `LoomViewTest` | Loom's graph-declared image views on a real device, headless: two plane views of an imported NV12 image, written with `DispatchThreadsOver` each view and read back through a sampling pass, every byte against the CPU. |
 | `LoomDrawTest` | Loom step 7 on a real device, headless: a compute cull, a `DrawIndirectCount` depth prepass, a two-target GBuffer and a light pass into an `OffscreenFrameTarget`, every pixel against the CPU; then the Clear fallback with the light pass disabled. |
 | `LoomTriangleTest` | The same graph into `SwapchainFrameTarget`. Takes `--frames=N` and `--resize` like TriangleTest; with `--resize`, one recreation per resize, and the settled extents must equal the framebuffer. `--minimize` (no submit while minimized, frames resume), `--no-maintenance1` (the core presentation fallback), `--present-modes` (in-place mode switches), `--no-scaling`, `--deferred-memory` (crashes the NVIDIA driver; see the PlatformSystem README), `--present-wait` (every frame waits for the one before it to reach the display), `--present-wait-v1` and `--no-present-wait` (the fallbacks, with the features declined), `--no-fifo-latest-ready`. The loop runs through `FramePacer`: `--pacing=uncapped|vrr|cadence:<hz>` and `--latency=k`, with frame-gap statistics; a VRR run fails if two frames start closer than the ceiling. Also proves `Swapchain`'s acquire, present and release. |
+| `video_encode_tests` | VideoEncode with no GPU: the config checks against the encode capabilities, the level, CTB and transform choices, the coded extent and its conformance window, the VPS, SPS, PPS and VUI, the GOP plan, and the Annex-B file sink. |
+| `VideoEncodeTest` | GPU video encode end to end, headless: a Loom graph writes a synthetic RGB sequence and converts it to NV12 (`video_encode_loom`), `video::Encoder` encodes HEVC on the encode queue, ffmpeg muxes (`-c copy`, or `FfmpegMuxSink` while encoding) and decodes it, ffprobe checks the size, frame count and colour tags, and every decoded plane must reach 40 dB PSNR against `color_math`. Scenarios intra-1080p, stacked-4096 (three regions), stacked-4096-two-queues (two encoders, one per encode queue, from one graph) and ip-1080p; `--scenario=<name>`, `--keep-files`, `--no-encode` (the needs declined: Create must fail with NoEncodeQueue), and `--quality-level=N`, `--qp=N`, `--queue=N` for sweeps (`--queue` puts every stream on one queue). `vbr-1080p` runs only when named, and fails today (module README). Needs ffmpeg and ffprobe on PATH. |
 | `ContentGpuTest` | The content compiler's GPU field kinds on a real device, headless: a chain of three nodes through the executor and `cc::GpuBatch` (one Loom graph per graph shape), every sample against the CPU field kinds. An edit, an undo, two edits in one frame, a structure change, and a cached image supplied to its row again. |
 | `ComputeManifestTest` | The cook-to-dispatch path. Lodestone cooks `HashFill.slang`, `rhi::ShaderLibrary` selects each variant, `ResourceContext` creates every buffer, and every output word matches the CPU. |
 | `GpuPyramidTest` | `pyramid::MipGenerator` fills every level of rgba32f and rgba16f 2D arrays, on the fast and the general pipeline, for power-of-two, odd and non-square sizes. Each level matches the CPU reduction of the level above it: min and max bit for bit, averages within float rounding. |
@@ -152,6 +154,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/FrameCapture/` | Copies images and buffers out to PNG and raw files, for screenshots and the agent tools. `src/CaptureConversion` holds the CPU conversions. |
 | `modules/NoiseGraph/` | The cook of the noise field library. The Slang is in `assets/shaders/compute/Noise`, and its README credits the sources. |
 | `modules/InputSystem/` | Platform-free input: the control space, frame assembly, record and replay, and the GLFW source. |
+| `modules/VideoEncode/` | GPU video encode (namespace `video`): `video_encode` (the HEVC encoder on the Vulkan video encode queue, the sinks) and `video_encode_loom` (the RGB to NV12 conversion as Loom passes). The shader is `assets/shaders/compute/VideoEncode/Nv12Conversion.slang`. `README.md` explains it. |
 | `modules/ContentCompiler/` | The content compiler (namespace `cc`): kinds, recipes and ingestion. It depends on `foundation` only. |
 | `modules/AgentTools/` | The tool surface for agents (namespace `agent`): the registry and the JSON-RPC transport, `ToolServer`. |
 | `foundation/include/net/` | TCP sockets and `SocketWaker`, over `std::byte` spans. Only `src/net/SocketWin32.cpp` touches Winsock. |

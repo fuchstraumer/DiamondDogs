@@ -6,6 +6,7 @@ set(COLOR_PIPE_TEST_SOURCES
     test_transfer_functions.cpp
     test_display_target.cpp
     test_color_composite.cpp
+    test_ycbcr.cpp
 )
 
 add_unit_test_target(color_pipe_tests

@@ -58,6 +58,8 @@ else()
     add_subdirectory(FrameCapture)
     # fills mip chains with compute shaders (NvproPyramid)
     add_subdirectory(GpuPyramid)
+    # HEVC encode on the Vulkan video encode queue, and the RGB to NV12 conversion as a Loom pass
+    add_subdirectory(VideoEncode)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
     add_subdirectory(NoiseGraph)
     # This module provides imgui as a basic debugging UI
