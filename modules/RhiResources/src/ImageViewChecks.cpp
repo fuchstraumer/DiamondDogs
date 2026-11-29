@@ -1,7 +1,13 @@
 #include "ImageViewChecks.hpp"
+#include "ImageDataFormats.hpp"
+#include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiResourceFlags.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <expected>
+#include <span>
 
 namespace
 {
@@ -107,8 +113,25 @@ namespace rhi
 
         ImageViewPlan plan{};
         const ImageFormat requestedFormat = view.FormatOverride.value_or(image.Format);
+        const bool wholeImageAspect = range.AspectMask == ImageAspectFlags::None || range.AspectMask == ImageAspectFlags::Color;
 
-        if (IsMultiPlanarFormat(image.Format))
+        if (IsMultiPlanarFormat(image.Format) && wholeImageAspect)
+        {
+            // a whole-image view is for Vulkan Video only: no storage support, and sampling needs a YCbCr conversion
+            const bool fullRange = range.BaseMipLevel == 0u && range.LevelCount == imageMips &&
+                                   range.BaseArrayLayer == 0u && range.LayerCount == imageLayers;
+            const ImageUsageBits wholeImageUsage = view.Usage.value_or(ImageUsageBits::Invalid);
+            const ImageUsageBits videoUsages = ImageUsageBits::VideoEncodeSource | ImageUsageBits::VideoEncodeDpb;
+
+            if (!fullRange || requestedFormat != image.Format || wholeImageUsage == ImageUsageBits::Invalid ||
+                (wholeImageUsage & ~videoUsages) != ImageUsageBits::Invalid)
+            {
+                return std::unexpected(ResourceError::InvalidCreateInfo);
+            }
+
+            plan.Aspect = ImageAspectFlags::Color;
+        }
+        else if (IsMultiPlanarFormat(image.Format))
         {
             // one plane for each view, in the format of that plane
             const PlaneFormat* matchingPlane = nullptr;

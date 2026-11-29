@@ -653,13 +653,17 @@ into `VkImageViewUsageCreateInfo`. Empty means the usage of the image.
 - `image` must be a live image that is not retiring. A view, a buffer or a sampler fails with `WrongResourceKind`. A view
   of a view is refused for this reason.
 - The range must be inside the image, and a count of 0 is invalid. A 3D image has one layer for a view.
-- The aspect. A multi-planar image takes `Plane0` or `Plane1`, one plane for each view, and nothing else (`Color` on NV12
-  fails). A single-plane image takes `Color`, or the depth and stencil aspects that its format has, and no plane.
+- The aspect. A multi-planar image takes `Plane0` or `Plane1`, one plane for each view, or a whole-image view (below). A
+  single-plane image takes `Color`, or the depth and stencil aspects that its format has, and no plane.
 - The format. A plane view needs the format of its plane: R8 for plane 0 and RG8 for plane 1 of NV12. The table is in
   `ImageViewChecks.cpp`, and a later multi-planar format adds one row. A plane view that names no format fails too: say
   the plane format. **A single-plane image takes no format override.** An override of a different format needs the
   mutable-format flag on the image, and no public create path sets that flag for a single-plane image (only a
   multi-planar format gets it), so a differing override fails with `InvalidCreateInfo`.
+- A whole-image view of a multi-planar image is for Vulkan Video picture resources (`imageViewBinding`): aspect `Color`
+  (or `None`), the image's own format, the full mip and layer range, and an explicit usage of only `VideoEncodeSource`
+  and `VideoEncodeDpb`. Anything else fails with `InvalidCreateInfo`. Storage fails because the multi-planar format has no
+  storage support, and sampling fails because it needs a YCbCr conversion, which the context does not make.
 - The usage must be non-empty and a subset of the usage of the image. A plane view must also have the features that its
   usages need on the plane format (`vkGetPhysicalDeviceFormatProperties2`, optimal tiling), and a usage that a plane format
   never has (video encode) fails: `UnsupportedUsage`.
