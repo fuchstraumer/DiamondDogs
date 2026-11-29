@@ -104,7 +104,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 
 | Target | Proves |
 |---|---|
-| `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), delegates. |
+| `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), delegates, and `ChildProcess` (pipes, the stdin and stderr deadlock case, argument quoting, `Terminate`, the job that kills a grandchild when its parent dies) against `child_process_helper`. |
 | `rhi_system_tests` | Instance and device creation per API version, extension resolution, shader objects. |
 | `platform_system_tests` | Displays, windows, swapchain creation, JSON configuration, the EDID refresh range and adaptive-sync signs (against the author's LG EDID, before and after VRR was turned on). |
 | `resource_context_tests` | `ResourceContext` on a real device: every create path, uploads read back word for word, fills, copies, maps, samplers, four threads at once, and shutdown with queued work. |
@@ -155,6 +155,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/ContentCompiler/` | The content compiler (namespace `cc`): kinds, recipes and ingestion. It depends on `foundation` only. |
 | `modules/AgentTools/` | The tool surface for agents (namespace `agent`): the registry and the JSON-RPC transport, `ToolServer`. |
 | `foundation/include/net/` | TCP sockets and `SocketWaker`, over `std::byte` spans. Only `src/net/SocketWin32.cpp` touches Winsock. |
+| `foundation/include/process/` | `ChildProcess`: starts a program with an argument list (no shell), pipes stdin, captures stdout and stderr on reader threads, in a kill-on-close job. Only `src/process/ChildProcessWin32.cpp` touches Win32. Its README has the rules. |
 | `applications/ContentCooker/` | The offline cooker console. A stub today: it boots the launch and core stages, and its CMake file proves that it links no RHI. `--boot-timings` prints the table. |
 | `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `OceanSceneTools.cpp` holds the scene's tools. |
 | `scripts/agent_sidecar/` | The MCP sidecar between an agent and the tool server, its tests, and `check_engine.py`. The README lists the tools. |

@@ -52,6 +52,7 @@ if(NOT EMSCRIPTEN)
         async/test_frame_heap.cpp
         containers/test_mwsr_queue.cpp
         net/test_socket.cpp
+        process/test_child_process.cpp
         threading/test_atomic128.cpp
         threading/test_critical_section.cpp
         threading/test_srw_lock.cpp
@@ -78,6 +79,16 @@ target_include_directories(foundation_tests PRIVATE
 
 if(NOT EMSCRIPTEN)
     target_include_directories(foundation_tests PRIVATE ${Vulkan_INCLUDE_DIR})
+endif()
+
+# the child that the ChildProcess tests start. It links foundation for its "parent" mode, which starts a child of its own
+if(WIN32)
+    add_executable(child_process_helper "process/child_process_helper.cpp")
+    target_link_libraries(child_process_helper PRIVATE foundation)
+    target_include_directories(child_process_helper PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
+    set_target_properties(child_process_helper PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES FOLDER "Tests/UnitTests")
+    add_dependencies(foundation_tests child_process_helper)
+    target_compile_definitions(foundation_tests PRIVATE "CHILD_PROCESS_HELPER_PATH=\"$<TARGET_FILE:child_process_helper>\"")
 endif()
 
 # xxHash comes from Lodestone's checkout (see cmake/ConfigureLodestone.cmake). Only this test links it for now.

@@ -68,6 +68,15 @@ else()
     set(foundation_net_source_files)
 endif()
 
+# only a Win32 source exists today; another platform adds one source file beside it
+if(WIN32)
+    set(foundation_process_source_files
+        "include/process/ChildProcess.hpp"
+        "src/process/ChildProcessWin32.cpp")
+else()
+    set(foundation_process_source_files)
+endif()
+
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
     "include/reflect/TypeInfo.hpp"
@@ -169,6 +178,7 @@ source_group("foundation" FILES ${foundation_source_files})
 source_group("async" FILES ${foundation_async_source_files})
 source_group("content" FILES ${foundation_content_source_files})
 source_group("net" FILES ${foundation_net_source_files})
+source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
 source_group("containers" FILES ${foundation_containers_source_files})
 source_group("threading" FILES ${threading_source_files} ${threading_platform_source_files})
@@ -182,6 +192,7 @@ add_library(foundation STATIC
     ${foundation_async_source_files}
     ${foundation_content_source_files}
     ${foundation_net_source_files}
+    ${foundation_process_source_files}
     ${foundation_reflect_source_files}
     ${foundation_source_files}
     ${foundation_containers_source_files}
