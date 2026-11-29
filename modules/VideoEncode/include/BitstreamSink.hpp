@@ -29,8 +29,8 @@ namespace video
     struct EncodedFrame
     {
         std::span<const std::byte> Bytes;
-        int64_t FrameIndex;
-        FrameKind Kind;
+        int64_t FrameIndex{ -1 };
+        FrameKind Kind{ FrameKind::Invalid };
     };
 
     /** @brief Receives the stream in order: the parameter sets once, then each frame in submission order, then Flush.

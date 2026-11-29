@@ -365,6 +365,48 @@ TEST_F(VideoResourceTest, ReferenceNamesAVideoImage)
     destroyAndWait(image.Get());
 }
 
+TEST_F(VideoResourceTest, WholeImageViewsTakeTheVideoUsages)
+{
+    HevcMainProfile profile;
+
+    const ImageUsageBits sourceUsage = ImageUsageBits::VideoEncodeSource | ImageUsageBits::ComputeShaderUAV;
+    rhi::ResourceFuture<GraphicsResource> source = rhi::video::CreateVideoImage(*context, Nv12Info(k_EncodeWidth, k_EncodeHeight, sourceUsage), profile.List);
+    rhi::ResourceFuture<GraphicsResource> dpb = rhi::video::CreateVideoImage(*context, Nv12Info(k_EncodeWidth, k_EncodeHeight, ImageUsageBits::VideoEncodeDpb), profile.List);
+    ASSERT_EQ(context->Wait(source, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(source.Error());
+    ASSERT_EQ(context->Wait(dpb, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(dpb.Error());
+
+    ImageViewCreateInfo sourceView{};
+    sourceView.ViewType = ImageViewType::Type2D;
+    sourceView.Range = ImageRange{ ImageAspectFlags::Color, 0u, 1u, 0u, 1u };
+    sourceView.Usage = ImageUsageBits::VideoEncodeSource;
+
+    ImageViewCreateInfo dpbView = sourceView;
+    dpbView.Range.AspectMask = ImageAspectFlags::None;
+    dpbView.Usage = ImageUsageBits::VideoEncodeDpb;
+
+    // the storage usage of the source image is refused on a whole-image view
+    ImageViewCreateInfo storageView = sourceView;
+    storageView.Usage = ImageUsageBits::VideoEncodeSource | ImageUsageBits::ComputeShaderUAV;
+
+    rhi::ResourceFuture<GraphicsResource> sourceReply = context->CreateImageView(source.Get(), sourceView);
+    rhi::ResourceFuture<GraphicsResource> dpbReply = context->CreateImageView(dpb.Get(), dpbView);
+    rhi::ResourceFuture<GraphicsResource> storageReply = context->CreateImageView(source.Get(), storageView);
+
+    ASSERT_EQ(context->Wait(sourceReply, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(sourceReply.Error());
+    ASSERT_EQ(context->Wait(dpbReply, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(dpbReply.Error());
+    EXPECT_EQ(context->Wait(storageReply, k_TimeoutNs), rhi::FutureState::Failed);
+    EXPECT_EQ(storageReply.Error(), rhi::ResourceError::InvalidCreateInfo);
+
+    EXPECT_EQ(sourceReply.Get().Type, ResourceType::ImageView);
+    EXPECT_NE(sourceReply.Get().VkViewHandle, 0u);
+    EXPECT_EQ(sourceReply.Get().VkHandle, source.Get().VkHandle);
+    EXPECT_NE(dpbReply.Get().VkViewHandle, 0u);
+
+    // the images retire their views with them
+    destroyAndWait(source.Get());
+    destroyAndWait(dpb.Get());
+}
+
 /** Plane views made with CreateImageView, a compute shader that writes both planes, and a readback of each plane. */
 class VideoPlaneTest : public VideoResourceTest
 {

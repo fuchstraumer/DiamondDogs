@@ -1,6 +1,10 @@
 #include "BitstreamSink.hpp"
+#include "VideoEncodeError.hpp"
+#include <corecrt_wstdio.h>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <span>

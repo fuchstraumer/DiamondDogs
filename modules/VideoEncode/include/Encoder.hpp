@@ -20,8 +20,8 @@ namespace video
     class BitstreamSink;
     struct EncoderImpl;
 
-    /** @brief One NV12 source image of the encoder's ring, and the encoder's last read of it. Write the image, then
-     *  pass the slot to Submit. A writer on another queue waits on LastRead before it writes. */
+    /** @brief One NV12 source image of the encoder's ring, and the encoder's last read of it. Write the
+      * image, then pass the slot to Submit. A writer on another queue waits on LastRead before it writes. */
     struct SourceSlot
     {
         int32_t Index{ -1 };
@@ -29,7 +29,8 @@ namespace video
         rhi::GpuWait LastRead;
     };
 
-    /** @brief What the encoder chose from the config and the device. */
+    /** @brief What the encoder chose from the config and the device. Most of the time, we don't adjust
+      * these since we're just trying to dump frames as fast possible, not worrying about disk footprint. */
     struct EncoderInfo
     {
         /** @brief The size of the source images and of the coded picture, aligned up for the encoder. The SPS
@@ -57,8 +58,9 @@ namespace video
         int64_t FramesCollected{ 0 };
         int64_t BitstreamBytes{ 0 };
         int64_t ParameterSetBytes{ 0 };
-        /** @brief The GPU time of the collected frames' encode command buffers, from timestamps on the encode queue.
-         *  Zero when the encode family has no timestamps (EncoderInfo::HasGpuTimes). */
+        /** @brief The GPU time of the collected frames' encode command buffers, from rhi::GpuTimers on the encode
+         *  queue. Zero in Release, where the timers are compiled out, and when the timers are inactive
+         *  (EncoderInfo::HasGpuTimes). */
         int64_t EncodeGpuNanoseconds{ 0 };
     };
 
@@ -68,15 +70,15 @@ namespace video
      *  Per frame: NextSource, write the slot's image (a Loom pass, see VideoEncodeLoom.hpp), Submit after the write's
      *  timeline value, then Collect. Frames are encoded and handed to the sink in submission order. Every call is on
      *  one thread. The README explains the synchronization. */
-    class Encoder final
+    class Encoder
     {
     public:
         /** @brief Checks the config against the device's capabilities, then makes every object and writes the
          *  parameter sets to `sink`. `resources` and `sink` must outlive the encoder. Blocks until the resources exist. */
         [[nodiscard]] static EncodeResult<std::unique_ptr<Encoder>> Create(rhi::RhiSystem& rhi_system,
-                                                                          ResourceContext& resources,
-                                                                          const EncoderConfig& config,
-                                                                          BitstreamSink& sink);
+                                                                           ResourceContext& resources,
+                                                                           const EncoderConfig& config,
+                                                                           BitstreamSink& sink);
 
         /** @brief Waits for the GPU to finish every submitted frame, then destroys every object. It does not collect:
          *  call Finish first to keep the last frames. Destroy every graph that uses the source images first. */
@@ -91,8 +93,8 @@ namespace video
         [[nodiscard]] SourceSlot NextSource() const noexcept;
 
         /** @brief Records and submits the encode of the slot's image. The encode waits on `ready` (the timeline value of
-         *  the image's write; an empty wait is not waited on), and expects the image in the General layout. Blocks only
-         *  when every frame in flight is still on the GPU: it then waits for the oldest one and collects it. */
+         *  the image's write), and expects the image in the General layout. Blocks only when every frame in flight is
+         *  still on the GPU: it then waits for the oldest one and collects it. */
         [[nodiscard]] EncodeError Submit(const SourceSlot& slot, const rhi::GpuWait& ready);
 
         /** @brief Hands every finished frame to the sink, in submission order, and stops at the first unfinished one.
@@ -115,7 +117,7 @@ namespace video
 
     private:
         explicit Encoder(std::unique_ptr<EncoderImpl>&& _impl) noexcept;
-
+        // good ol' PImpl because of how many implementation details would pollute the headers otherwise
         std::unique_ptr<EncoderImpl> impl;
     };
 }

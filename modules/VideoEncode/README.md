@@ -129,7 +129,13 @@ None open. RhiResources' `CreateImageView` makes the whole-image NV12 views (Col
   31.4 ms of wall time per frame for both; both on queue 0, 61.6 ms. So put the encoders on different queues
   (`EncoderConfig::QueueIndex`). Two encoders on one queue must be driven from one thread.
 
-The GPU time comes from timestamps around each encode command buffer on the encode queue. The pass floor is 40 dB
+The GPU time comes from `rhi::GpuTimers`: one scope, `VideoEncode`, around each encode command buffer on the encode
+queue, which also shows as a debug label in Nsight, PIX and RenderDoc. The timers are compiled out of Release, so
+`EncodeGpuNanoseconds` is zero there and `HasGpuTimes` is false: measure speed in RelWithDebInfo. The tables above were
+measured with the encoder's own timestamps before 2026-11-29 (Release).
+
+Each frame slot has its own `rhi::CommandPool` with one command buffer, and the pool is reset before the slot records
+again. RhiSystem's pools have no per-buffer reset, and the slot's last encode has always finished by then. The pass floor is 40 dB
 for each plane. The PSNR is against the double-precision reference of the whole conversion, so it includes the
 conversion's rounding (at most one code value) and the encode's loss.
 

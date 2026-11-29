@@ -439,8 +439,14 @@ TEST_F(ImageViewTest, RefusalsNameTheirCause)
     depthOnColor.Range.AspectMask = ImageAspectFlags::Depth;
     ImageViewCreateInfo cubeOnPlainImage = ColorView(ImageViewType::Cube, 0u, 1u, 0u, 6u);
     ImageViewCreateInfo arrayOnOneLayer = ColorView(ImageViewType::Type2DArray, 0u, 1u, 0u, 2u);
+    // a whole-image NV12 view takes only the video usages, given explicitly
+    ImageViewCreateInfo wholeNv12Transfer = ColorView(ImageViewType::Type2D, 0u, 1u, 0u, 1u);
+    wholeNv12Transfer.Usage = ImageUsageBits::TransferSource;
+    ImageViewCreateInfo wholeNv12Sampled = ColorView(ImageViewType::Type2D, 0u, 1u, 0u, 1u);
+    ImageViewCreateInfo wholeNv12NoUsage = ColorView(ImageViewType::Type2D, 0u, 1u, 0u, 1u);
+    wholeNv12NoUsage.Usage = std::nullopt;
 
-    const std::array<Refusal, 14> refusals
+    const std::array<Refusal, 17> refusals
     {
         Refusal{ "mips outside the image", image, mipsOutside, rhi::ResourceError::InvalidCreateInfo },
         Refusal{ "layer outside the image", image, layerOutside, rhi::ResourceError::InvalidCreateInfo },
@@ -456,6 +462,9 @@ TEST_F(ImageViewTest, RefusalsNameTheirCause)
         Refusal{ "depth aspect on a color image", image, depthOnColor, rhi::ResourceError::InvalidCreateInfo },
         Refusal{ "cube view on an image that is not cube compatible", image, cubeOnPlainImage, rhi::ResourceError::InvalidCreateInfo },
         Refusal{ "array view with more layers than the image", image, arrayOnOneLayer, rhi::ResourceError::InvalidCreateInfo },
+        Refusal{ "whole NV12 view with a transfer usage", nv12, wholeNv12Transfer, rhi::ResourceError::InvalidCreateInfo },
+        Refusal{ "whole NV12 view with a sampled usage", nv12, wholeNv12Sampled, rhi::ResourceError::InvalidCreateInfo },
+        Refusal{ "whole NV12 view with the image's usage", nv12, wholeNv12NoUsage, rhi::ResourceError::InvalidCreateInfo },
     };
 
     for (const Refusal& refusal : refusals)
