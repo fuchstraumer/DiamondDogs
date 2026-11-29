@@ -87,7 +87,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID)
             continue;
         }
 
-        const uint neighbourFlat = plate * pointCount + uint(neighbour);
+        const uint neighbourFlat = PlateCellIndex(plate, uint(neighbour), pointCount);
         const CrustFlagBits neighbourFlags = LoadCrustFlagsIn(neighbourFlat);
 
         // the edge of the plate: the crust on the far side belongs to another plate, so no flux

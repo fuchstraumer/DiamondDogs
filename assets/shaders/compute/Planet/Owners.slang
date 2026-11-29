@@ -111,7 +111,7 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
             worldPoint.z * SharedRotationR2[plate];
 
         const int cell = int(HealpixVecToPix(frameDirection, StepParams.HealpixOrder));
-        const uint flattenedIdx = plate * StepParams.PointCount + uint(cell);
+        const uint flattenedIdx = PlateCellIndex(plate, uint(cell), StepParams.PointCount);
         CrustFlagBits crustFlags = LoadCrustFlagsIn(flattenedIdx);
         if (!crustFlags.IsAlive())
         {

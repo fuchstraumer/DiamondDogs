@@ -39,7 +39,7 @@ uint LoadPacked4Flags(uint plate, uint cellBase)
             return 0u;
         }
 
-        const uint flatBase = plate * StepParams.PointCount + cellBase;
+        const uint flatBase = PlateCellIndex(plate, cellBase, StepParams.PointCount);
         return CrustFlagsPackedIn.Load(flatBase >> 2u);
     }
 
@@ -53,7 +53,7 @@ uint LoadPacked4Flags(uint plate, uint cellBase)
             break;
         }
 
-        const uint flat = plate * StepParams.PointCount + cellIndex;
+        const uint flat = PlateCellIndex(plate, cellIndex, StepParams.PointCount);
         const uint byteVal = (CrustFlagsPackedIn.Load(flat >> 2u) >> ((flat & 3u) * 8u)) & 0x3u;
         packed4 |= byteVal << (step * 8u);
     }
@@ -168,7 +168,7 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
                 break;
             }
 
-            const uint flattenedIndex = liveGroup.Plate * StepParams.PointCount + cellIndex;
+            const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, StepParams.PointCount);
             const CrustFlagBits crustFlags = LoadCrustFlagsIn(flattenedIndex);
             liveMask |= (crustFlags.Bits & 0x3u) << (step * 2u);
         }
@@ -311,7 +311,7 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
                 break;
             }
 
-            const uint flattenedIndex = liveGroup.Plate * StepParams.PointCount + cellIndex;
+            const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, StepParams.PointCount);
             const CrustFlagBits crustFlags = LoadCrustFlagsIn(flattenedIndex);
             if (crustFlags.IsAlive())
             {
@@ -369,7 +369,7 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
                 const uint cellIndex = CRUST_FLAG_BYTES
                     ? (cellBase + step)
                     : (liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x);
-                const uint flattenedIndex = liveGroup.Plate * StepParams.PointCount + cellIndex;
+                const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, StepParams.PointCount);
                 LiveCell.Store(resultIdx, flattenedIndex);
                 resultIdx += 1u;
 

@@ -348,7 +348,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
     const uint root = FindShardRootGlobal(pixel);
     ShardParent.Store(pixel, root);
 
-    const CrustFlagBits flags = LoadCrustFlagsIn(uint(plate) * StepParams.PointCount + uint(cell));
+    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount));
     const uint isCont = flags.IsContinental() ? 1u : 0u;
 
     if (WaveActiveAllEqual(root))
@@ -706,7 +706,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint targetFlat = targetPlate * StepParams.PointCount + targetCell;
+    const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
     const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
 
     if (targetFlags.IsAlive() && targetFlags.IsContinental())
@@ -716,7 +716,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 
     const float3x4 sourceRotation = LoadRotation(sourcePlate);
     uint sourceCell = HealpixVecToPix(WorldToPlate(matchedWorldPos, sourceRotation), StepParams.HealpixOrder);
-    uint sourceFlat = sourcePlate * StepParams.PointCount + sourceCell;
+    uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
     CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
 
     if (!sourceFlags.IsAlive())
@@ -729,7 +729,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         sourceCell = uint(owners.GetBestCell());
-        sourceFlat = sourcePlate * StepParams.PointCount + sourceCell;
+        sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
         sourceFlags = LoadCrustFlags(sourceFlat);
 
         if (!sourceFlags.IsAlive())
@@ -755,7 +755,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint sourcePlate = ShardJobIn.Load(ShardJobSourcePlate);
-    const uint sourceFlat = sourcePlate * StepParams.PointCount + sourceCell;
+    const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
 
     if (!LoadCrustFlags(sourceFlat).IsAlive())
     {
@@ -837,7 +837,7 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 
     if (secondPlate == sourcePlate && secondCell >= 0)
     {
-        if (!LoadCrustFlagsIn(uint(sourcePlate) * StepParams.PointCount + uint(secondCell)).IsAlive())
+        if (!LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(secondCell), StepParams.PointCount)).IsAlive())
         {
             secondPlate = -1;
             secondCell = -1;
@@ -847,14 +847,14 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 
     const bool bestCleared = (ShardParentIn.Load(worldPoint) == winningRoot) ||
         (bestPlate == sourcePlate && bestCell >= 0 &&
-         !LoadCrustFlagsIn(uint(sourcePlate) * StepParams.PointCount + uint(bestCell)).IsAlive());
+         !LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(bestCell), StepParams.PointCount)).IsAlive());
 
     if (bestCleared)
     {
         const float3 worldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
         const float3x4 targetRotation = LoadRotation(uint(targetPlate));
         const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
-        const bool targetAlive = LoadCrustFlagsIn(uint(targetPlate) * StepParams.PointCount + targetCell).IsAlive();
+        const bool targetAlive = LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), targetCell, StepParams.PointCount)).IsAlive();
 
         if (targetAlive)
         {

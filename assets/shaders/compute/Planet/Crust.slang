@@ -105,7 +105,7 @@ void FillGapsCS(uint3 threadId : SV_DispatchThreadID)
         float3x4 rotation = LoadRotation(uint(plate));
         worldPoint = WorldToPlate(worldPoint, rotation);
         cell = int(HealpixVecToPix(worldPoint, StepParams.HealpixOrder));
-        WriteNewOceanCrust(uint(plate) * StepParams.PointCount + uint(cell));
+        WriteNewOceanCrust(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount));
         StoreOwners(point, int2(plate, cell), owners.Data.zw);
     }
 
@@ -163,7 +163,7 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
         const int source = GapSourceIn.Load(point);
         plate = int(GapSourcePlate(source));
         const uint cell = GapTargetCell(point, uint(plate));
-        const uint targetFlat = uint(plate) * StepParams.PointCount + cell;
+        const uint targetFlat = PlateCellIndex(uint(plate), cell, StepParams.PointCount);
 
         if (IsEncodedNewOceanGap(source))
         {
@@ -196,7 +196,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 {
     const uint prevCell = GapTargetCell(point, prevPlate);
 
-    if (LoadCrustFlagsIn(prevPlate * StepParams.PointCount + prevCell).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellIndex(prevPlate, prevCell, StepParams.PointCount)).IsAlive())
     {
         return prevPlate;
     }
@@ -317,7 +317,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         const uint candidateCell = GapTargetCell(point, candidatePlate);
 
-        if (LoadCrustFlagsIn(candidatePlate * StepParams.PointCount + candidateCell).IsAlive())
+        if (LoadCrustFlagsIn(PlateCellIndex(candidatePlate, candidateCell, StepParams.PointCount)).IsAlive())
         {
             continue;
         }
@@ -334,7 +334,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 // untouched so no live cell is overwritten or concurrently read by CopyCrust.
 int ClassifyGap(uint plate, uint cell)
 {
-    if (LoadCrustFlagsIn(plate * StepParams.PointCount + cell).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellIndex(plate, cell, StepParams.PointCount)).IsAlive())
     {
         return EncodeKeepExistingGap(plate);
     }
@@ -363,7 +363,7 @@ int ClassifyGap(uint plate, uint cell)
             continue;
         }
 
-        const uint neighborFlat = plate * StepParams.PointCount + uint(neighbor);
+        const uint neighborFlat = PlateCellIndex(plate, uint(neighbor), StepParams.PointCount);
         const CrustFlagBits neighborFlags = LoadCrustFlagsIn(neighborFlat);
         if (!neighborFlags.IsAlive())
         {
@@ -710,7 +710,7 @@ void KillSubductedCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThr
 // cells do not subduct: collision handles them.
 void KillIfSubducted(uint plate, uint cell)
 {
-    const uint flat = plate * StepParams.PointCount + cell;
+    const uint flat = PlateCellIndex(plate, cell, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlags(flat);
     if (!flags.IsAlive() || flags.IsContinental())
     {
@@ -754,8 +754,8 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
     if (underPlate >= 0)
     {
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
-        const uint topFlat = uint(topPlate) * StepParams.PointCount + uint(owners.GetBestCell());
-        const uint underFlat = uint(underPlate) * StepParams.PointCount + uint(owners.GetSecondCell());
+        const uint topFlat = PlateCellIndex(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+        const uint underFlat = PlateCellIndex(uint(underPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
         const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
         const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
         const float underAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(underFlat).GetBirth(), 0.0f);
@@ -804,7 +804,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         uint bestFrontType = FrontTypeNone;
         float bestClosingSpeed = -1.0e9f;
 
-        const uint topFlat = uint(topPlate) * StepParams.PointCount + uint(owners.GetBestCell());
+        const uint topFlat = PlateCellIndex(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
         bool loadedTopState = false;
         CrustFlagBits topFlags = { 0u };
@@ -850,7 +850,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             }
 
             const float closingSpeed = dot(topVelocity - neighborVelocity, towardNeighbor);
-            const uint neighborFlat = uint(neighborPlate) * StepParams.PointCount + uint(neighborOwners.GetBestCell());
+            const uint neighborFlat = PlateCellIndex(uint(neighborPlate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
             const CrustFlagBits neighborFlags = LoadCrustFlags(neighborFlat);
             const float neighborBirth = LoadCrustStateIn(neighborFlat).GetBirth();
             const float neighborAgeMy = max(Pass3Constants.Time - neighborBirth, 0.0f);

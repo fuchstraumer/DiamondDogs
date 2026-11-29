@@ -131,6 +131,9 @@ namespace planet_loom
     // Optional GPU telemetry and native 1D HEALPix state dump buffers
     inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryCounters{ "Planet.TelemetryCounters" };
     inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryCellSnap{ "Planet.TelemetryCellSnap" };
+    inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryTilePrev{ "Planet.TelemetryTilePrev" };
+    // Cells in one 16x16 tile; TelemetryTilePrev holds one word for each (plate, 16x16 tile)
+    inline constexpr uint32_t k_TelemetryTileCells16 = 256u;
     inline constexpr loom::ResourceKey<loom::Buffer> k_HealpixStateDump{ "Planet.HealpixStateDump" };
     inline constexpr uint32_t k_TelemetryCounterWordCount = 160u;
     inline constexpr uint32_t k_HealpixDumpWordsPerCell = 6u;
@@ -186,6 +189,12 @@ namespace planet_loom
         inline constexpr uint32_t k_LastStepCollisionFired = 47u;
         inline constexpr uint32_t k_LastStepRiftOutcome = 48u;
         inline constexpr uint32_t k_OceanAgeSumTenthsMyHi = 49u;
+
+        // Sparse tile sizing: occupied 4x4, 8x8, 16x16 tiles, then tiles new since the step before (6 words each)
+        inline constexpr uint32_t k_TileLatestBase = 50u;
+        inline constexpr uint32_t k_TileSlotCount = 6u;
+        inline constexpr uint32_t k_TilePeakBase = 144u;
+        inline constexpr uint32_t k_PeakPlateFrameLiveCells = 150u;
 
         inline constexpr uint32_t k_PlateCellCountBase = 64u;
         inline constexpr uint32_t k_PlateContCountBase = 96u;

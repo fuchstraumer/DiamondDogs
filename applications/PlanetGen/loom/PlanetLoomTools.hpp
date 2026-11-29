@@ -118,6 +118,14 @@ namespace planet_loom
         float EffectivePlateCount{ 0.0f };
         std::vector<int32_t> PlateCellCounts;
         std::vector<int32_t> PlateContinentalCounts;
+
+        // Sparse tile sizing, each as [4x4, 8x8, 16x16]: occupied (plate, tile) pairs and pairs new since the step
+        // before, at the latest step and peak over the run
+        std::vector<int32_t> TileOccupied;
+        std::vector<int32_t> TileNew;
+        std::vector<int32_t> PeakTileOccupied;
+        std::vector<int32_t> PeakTileNew;
+        uint32_t PeakPlateFrameLiveCells{ 0u };
     };
 
     struct DumpStateOutput

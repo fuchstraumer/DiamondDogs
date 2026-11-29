@@ -716,6 +716,11 @@ struct foundation::reflect::Describe<planet_loom::TelemetryOutput>
         Field<Reply, float>{ "EffectivePlateCount", &Reply::EffectivePlateCount },
         Field<Reply, std::vector<int32_t>>{ "PlateCellCounts", &Reply::PlateCellCounts },
         Field<Reply, std::vector<int32_t>>{ "PlateContinentalCounts", &Reply::PlateContinentalCounts },
+        Field<Reply, std::vector<int32_t>>{ "TileOccupied", &Reply::TileOccupied },
+        Field<Reply, std::vector<int32_t>>{ "TileNew", &Reply::TileNew },
+        Field<Reply, std::vector<int32_t>>{ "PeakTileOccupied", &Reply::PeakTileOccupied },
+        Field<Reply, std::vector<int32_t>>{ "PeakTileNew", &Reply::PeakTileNew },
+        Field<Reply, uint32_t>{ "PeakPlateFrameLiveCells", &Reply::PeakPlateFrameLiveCells },
     };
 };
 

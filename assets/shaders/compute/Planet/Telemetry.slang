@@ -8,11 +8,13 @@ __include HEALPix;
 //
 // Slot layout (160 uint words, mirrored 1:1 in PlanetGraph.hpp::telemetry_slots):
 //   [0..31]   Cumulative event counters and 64-bit integer height sums in meters (order-independent)
-//   [32..63]  Latest-step world-surface counters (computed over world points via OwnersIn)
+//   [32..63]  Latest-step counters: world-surface counters (computed over world points via OwnersIn), and the
+//             sparse tile counts in [50..55]
 //   [64..95]  Latest-step per-plate live cell counts (up to 32 plates)
 //   [96..127] Latest-step per-plate continental cell counts (up to 32 plates)
 //   [128..143] Latest-step world-surface continental relief histogram (16 bins, 0.5 km over [0, 8) km)
-//   [144..159] Reserved
+//   [144..150] Peaks over the run: tile occupancy, new tiles per step, plate-frame live cells
+//   [151..159] Reserved
 
 static const uint TelemetryCounterWords = 160u;
 
@@ -69,6 +71,20 @@ static const uint TelemetrySlotReliefMaxMm                = 46u;
 static const uint TelemetrySlotLastStepCollisionFired     = 47u;
 static const uint TelemetrySlotLastStepRiftOutcome        = 48u;
 static const uint TelemetrySlotOceanAgeSumTenthsMyHi      = 49u; // high word of slot 43: order 9 overflows 32 bits
+
+// Latest-step sparse tile counts (TelemetryTileOccupancyCS): occupied (plate, tile) pairs for 4x4, 8x8 and 16x16
+// tiles, then the pairs that were not occupied at the step before.
+static const uint TelemetrySlotTileLatestBase             = 50u;
+static const uint TelemetryTileSlotCount                  = 6u;
+
+// Peaks over the run. TelemetryPreUpliftCS folds in the latest tile counts of the step before, so the host takes
+// the max of the peak and the latest value.
+static const uint TelemetrySlotTilePeakBase               = 144u;
+static const uint TelemetrySlotPeakPlateFrameLiveCells    = 150u;
+
+// Nested HEALPix order makes each 4x4, 8x8 and 16x16 tile a run of 16, 64 and 256 consecutive cells.
+static const uint TelemetryTileCells4                     = 16u;
+static const uint TelemetryTileCells16                    = 256u;
 
 // Latest-step per-plate counts (up to 32 plates) and relief histogram
 static const uint TelemetrySlotPlateCellCountBase         = 64u;
@@ -136,6 +152,14 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
     if (slot == 0u)
     {
         TelemetryCounters.Add(TelemetrySlotStepsObserved, 1u);
+
+        for (uint tileSlot = 0u; tileSlot < TelemetryTileSlotCount; ++tileSlot)
+        {
+            const uint latest = TelemetryCounters.Load(TelemetrySlotTileLatestBase + tileSlot);
+            TelemetryCounters.Max(TelemetrySlotTilePeakBase + tileSlot, latest);
+        }
+
+        TelemetryCounters.Max(TelemetrySlotPeakPlateFrameLiveCells, liveLimit);
 
         for (uint clearSlot = 32u; clearSlot < 64u; ++clearSlot)
         {
@@ -379,7 +403,7 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
     if (plate >= 0 && cell >= 0)
     {
         owned = true;
-        const uint flat = uint(plate) * pointCount + uint(cell);
+        const uint flat = PlateCellIndex(uint(plate), uint(cell), pointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
         isContinental = flags.IsContinental();
@@ -429,6 +453,73 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
     }
 }
 
+// Runs right after TelemetryPostRiftCS: sizes the sparse tile pool. One thread for each (plate, 16x16 tile) scans
+// its 256 cells and counts the occupied 4x4, 8x8 and 16x16 tiles (a tile is occupied when one or more of its cells
+// is alive), and the tiles that were empty at the step before. Reads the sim state only.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void TelemetryTileOccupancyCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint tile = threadId.x;
+    const uint pointCount = StepParams.PointCount;
+    const uint tilesPerPlate = pointCount / TelemetryTileCells16;
+    const uint tileCount = StepParams.PlateCount * tilesPerPlate;
+
+    if (tile >= tileCount)
+    {
+        return;
+    }
+
+    const uint plate = tile / tilesPerPlate;
+    const uint firstCell = (tile % tilesPerPlate) * TelemetryTileCells16;
+
+    // bits 0..15: 4x4 tiles, bits 16..19: 8x8 tiles, bit 20: the 16x16 tile
+    uint mask4 = 0u;
+
+    for (uint sub = 0u; sub < 16u; ++sub)
+    {
+        const uint subFirstCell = firstCell + sub * TelemetryTileCells4;
+
+        for (uint cellInSub = 0u; cellInSub < TelemetryTileCells4; ++cellInSub)
+        {
+            const uint flat = PlateCellIndex(plate, subFirstCell + cellInSub, pointCount);
+
+            if (LoadCrustFlagsIn(flat).IsAlive())
+            {
+                mask4 |= 1u << sub;
+                break;
+            }
+        }
+    }
+
+    uint mask8 = 0u;
+
+    for (uint quad = 0u; quad < 4u; ++quad)
+    {
+        if (((mask4 >> (quad * 4u)) & 15u) != 0u)
+        {
+            mask8 |= 1u << quad;
+        }
+    }
+
+    const uint mask16 = (mask4 != 0u) ? 1u : 0u;
+    const uint packed = mask4 | (mask8 << 16u) | (mask16 << 20u);
+
+    const uint previous = TelemetryTilePrev.Load(tile);
+    TelemetryTilePrev.Store(tile, packed);
+
+    // At the first step every occupied tile is new, which is not an allocation of the run.
+    const bool firstStep = TelemetryCounters.Load(TelemetrySlotStepsObserved) <= 1u;
+    const uint fresh = firstStep ? 0u : (packed & ~previous);
+
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 0u, countbits(mask4));
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 1u, countbits(mask8));
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 2u, mask16);
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 3u, countbits(fresh & 0xFFFFu));
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 4u, countbits((fresh >> 16u) & 15u));
+    TelemetryWaveAdd(TelemetrySlotTileLatestBase + 5u, (fresh >> 20u) & 1u);
+}
+
 // On-demand native 1D equal-area HEALPix state packer (24 bytes per world cell, nested order, full f32 precision).
 // Layout per cell (6 uint words):
 //   word0 = owner_plate(u8, 255=none) | flags(u8)<<8 | orogeny_type(u8)<<16 | front_type(u8)<<24
@@ -465,7 +556,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
     if (plate >= 0 && cell >= 0)
     {
         plateByte = uint(plate) & 0xffu;
-        const uint flat = uint(plate) * StepParams.PointCount + uint(cell);
+        const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
 

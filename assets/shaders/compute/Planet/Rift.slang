@@ -334,7 +334,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         for (uint attempt = 0u; attempt < RiftPickAttempts && picked < 2u; ++attempt)
         {
             const uint cell = RiftHash(timeSeed + attempt * 0x9e3779b9u + sourcePlate) % pointCount;
-            const CrustFlagBits flags = LoadCrustFlagsIn(sourcePlate * pointCount + cell);
+            const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(sourcePlate, cell, pointCount));
 
             if (!flags.IsAlive() || !flags.IsContinental())
             {
@@ -580,7 +580,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint sourcePlate = RiftJobIn.Load(RiftJobSource);
-    const uint sourceFlat = sourcePlate * pointCount + cell;
+    const uint sourceFlat = PlateCellIndex(sourcePlate, cell, pointCount);
     const CrustFlagBits flags = LoadCrustFlags(sourceFlat);
 
     if (!flags.IsAlive())
@@ -620,7 +620,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint targetFlat = RiftJobIn.Load(RiftJobTarget) * pointCount + cell;
+    const uint targetFlat = PlateCellIndex(RiftJobIn.Load(RiftJobTarget), cell, pointCount);
     StoreCrustFlags(targetFlat, flags.Bits);
     StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
     StoreCrustFlags(sourceFlat, 0u);
@@ -648,13 +648,13 @@ void RefreshOwnersAfterRiftCS(uint3 threadId : SV_DispatchThreadID)
     const int secondCell = owners.GetSecondCell();
 
     if (bestPlate == sourcePlate && bestCell >= 0 &&
-        LoadCrustFlagsIn(uint(targetPlate) * pointCount + uint(bestCell)).IsAlive())
+        LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), uint(bestCell), pointCount)).IsAlive())
     {
         bestPlate = targetPlate;
     }
 
     if (secondPlate == sourcePlate && secondCell >= 0 &&
-        LoadCrustFlagsIn(uint(targetPlate) * pointCount + uint(secondCell)).IsAlive())
+        LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), uint(secondCell), pointCount)).IsAlive())
     {
         secondPlate = targetPlate;
     }

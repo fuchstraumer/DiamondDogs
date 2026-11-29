@@ -399,7 +399,7 @@ float4 SampleElevationCorner(int pt)
         return float4(-6.0f, 0.0f, 0.0f, 0.0f);
     }
 
-    const uint flat = uint(plate) * StepParams.PointCount + uint(cell);
+    const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(flat);
     const CrustStateData state = LoadCrustStateIn(flat);
     const FrontState front = LoadFrontStateIn(uint(pt));
@@ -987,7 +987,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
     float3 rgb = float3(0.02f, 0.04f, 0.10f);
     if (plate >= 0 && cell >= 0)
     {
-        const uint flat = uint(plate) * StepParams.PointCount + uint(cell);
+        const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
         const FrontState front = LoadFrontStateIn(uint(pt));

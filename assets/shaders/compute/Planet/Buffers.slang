@@ -194,6 +194,8 @@ IntsIn PassiveMarginStatsIn;
 // Bound only when PlanetGraphConfig::EnableTelemetry (or EnableStateDump for the dump) is true.
 Counters TelemetryCounters;
 Words TelemetryCellSnap;
+// One word per (plate, 16x16 tile): the occupancy masks of the step before (Telemetry.slang, TelemetryTileOccupancyCS).
+Words TelemetryTilePrev;
 Words HealpixStateDump;
 
 internal static const float PlateCapNone = 0.0f;
@@ -205,6 +207,12 @@ internal static const uint CrustFlagContinental = 1u << 1u;
 // recursively extrude one frozen birth timestamp into a multi-cell constant-age slab.
 internal static const uint CrustFlagCopied = 1u << 2u;
 internal static const int OrogenyVolcanic = 4;
+
+// Every flat per-plate cell array takes its index from this function, so that sparse tiles can replace it later.
+internal uint PlateCellIndex(uint plate, uint cell, uint pointCount)
+{
+    return plate * pointCount + cell;
+}
 
 internal struct CrustFlagBits
 {

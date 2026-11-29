@@ -1539,6 +1539,27 @@ namespace planet_loom
                 out.EffectivePlateCount = hhi > 1.0e-9 ? static_cast<float>(1.0 / hhi) : 0.0f;
             }
 
+            // The GPU folds a latest tile count into its peak at the next step, so the peak here is the max of both.
+            constexpr uint32_t k_TileSizes = 3u;
+            out.TileOccupied.resize(k_TileSizes, 0);
+            out.TileNew.resize(k_TileSizes, 0);
+            out.PeakTileOccupied.resize(k_TileSizes, 0);
+            out.PeakTileNew.resize(k_TileSizes, 0);
+
+            for (uint32_t size = 0u; size < k_TileSizes; ++size)
+            {
+                const uint32_t occupied = words[ts::k_TileLatestBase + size];
+                const uint32_t fresh = words[ts::k_TileLatestBase + k_TileSizes + size];
+                const uint32_t peakOccupied = std::max(words[ts::k_TilePeakBase + size], occupied);
+                const uint32_t peakFresh = std::max(words[ts::k_TilePeakBase + k_TileSizes + size], fresh);
+                out.TileOccupied[size] = static_cast<int32_t>(occupied);
+                out.TileNew[size] = static_cast<int32_t>(fresh);
+                out.PeakTileOccupied[size] = static_cast<int32_t>(peakOccupied);
+                out.PeakTileNew[size] = static_cast<int32_t>(peakFresh);
+            }
+
+            out.PeakPlateFrameLiveCells = std::max(words[ts::k_PeakPlateFrameLiveCells], out.PlateFrameLiveCells);
+
             bool hasFail = false;
             bool hasWarn = false;
 

@@ -122,14 +122,16 @@ namespace planet_loom
         inline constexpr loom::PassKey k_TelemetryPostPlumesPass{ "Planet.Telemetry.PostPlumes" };
         inline constexpr loom::PassKey k_TelemetryPostErosionPass{ "Planet.Telemetry.PostErosion" };
         inline constexpr loom::PassKey k_TelemetryPostRiftPass{ "Planet.Telemetry.PostRift" };
+        inline constexpr loom::PassKey k_TelemetryTileOccupancyPass{ "Planet.Telemetry.TileOccupancy" };
 
-        inline constexpr std::array<loom::PassKey, 5> k_TelemetryPassKeys
+        inline constexpr std::array<loom::PassKey, 6> k_TelemetryPassKeys
         {
             k_TelemetryPreUpliftPass,
             k_TelemetryPostUpliftPass,
             k_TelemetryPostPlumesPass,
             k_TelemetryPostErosionPass,
             k_TelemetryPostRiftPass,
+            k_TelemetryTileOccupancyPass,
         };
 
         inline constexpr std::array<loom::PassKey, 53> k_SimulationPassKeys
@@ -189,7 +191,7 @@ namespace planet_loom
             k_MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 70> k_AllPassKeys
+        inline constexpr std::array<loom::PassKey, 71> k_AllPassKeys
         {
             k_InitZeroCountersPass,
             k_OwnersPass,
@@ -249,6 +251,7 @@ namespace planet_loom
             k_SplitPlatePass,
             k_RefreshOwnersAfterRiftPass,
             k_TelemetryPostRiftPass,
+            k_TelemetryTileOccupancyPass,
             k_MovePlatesAndClearCountersPass,
             k_RenderMapPass,
             k_DumpHealpixStatePass,
@@ -495,6 +498,7 @@ namespace planet_loom
         if (includeTelemetryBuffers)
         {
             cmd.FillBuffer(rhi::BufferHandle{ ctx.BufferOf(k_TelemetryCounters).VkHandle }, 0u, ~0ull, 0u);
+            cmd.FillBuffer(rhi::BufferHandle{ ctx.BufferOf(k_TelemetryTilePrev).VkHandle }, 0u, ~0ull, 0u);
         }
     }
 
@@ -649,6 +653,18 @@ namespace planet_loom
                 .HistoryDepth = 0,
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
+
+            const int64_t tileWords = static_cast<int64_t>(pointCount / k_TelemetryTileCells16) *
+                                      static_cast<int64_t>(config.PlateCount);
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = k_TelemetryTilePrev,
+                .Lifetime = loom::ResourceLifetime::Persistent,
+                .Size = loom::SizeSource::Bytes(tileWords * 4),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
         }
 
         if (config.EnableStateDump)
@@ -727,6 +743,7 @@ namespace planet_loom
                 if (telemetryEnabled)
                 {
                     pass.Uses(k_TelemetryCounters, loom::ResourceAccess::Write, loom::BufferUse::TransferDestination);
+                    pass.Uses(k_TelemetryTilePrev, loom::ResourceAccess::Write, loom::BufferUse::TransferDestination);
                 }
 
                 if (callbacks.ZeroCounters != nullptr)
@@ -1658,6 +1675,20 @@ namespace planet_loom
                     pass.DispatchThreads(points, 1, 1);
                 };
                 seq.AddDispatch(k_TelemetryPostRiftPass, simPolicy, k_Queue, telemetryPostRift);
+
+                const int32_t tileThreads = static_cast<int32_t>((pointCount / k_TelemetryTileCells16) * config.PlateCount);
+                const auto telemetryTileOccupancy = [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TelemetryTileOccupancyCS;
+                    pass.Shader(k_Module, "TelemetryTileOccupancyCS");
+                    pass.Bind(ep::StepParams, k_StepParams);
+                    pass.Bind(ep::SomeVariants::CrustFlagsIn, k_CrustFlags);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, k_CrustFlags);
+                    pass.Bind(ep::TelemetryTilePrev, k_TelemetryTilePrev);
+                    pass.Bind(ep::TelemetryCounters, k_TelemetryCounters);
+                    pass.DispatchThreads(tileThreads, 1, 1);
+                };
+                seq.AddDispatch(k_TelemetryTileOccupancyPass, simPolicy, k_Queue, telemetryTileOccupancy);
             }
 
             addStageDump(k_DumpAfterRiftPass);

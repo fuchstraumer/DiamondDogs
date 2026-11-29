@@ -87,8 +87,8 @@ bool FindContinentalOverlap(in OwnersData owners, out uint lowPlate, out uint hi
         return false;
     }
 
-    const uint bestFlat = uint(bestPlate) * StepParams.PointCount + uint(owners.GetBestCell());
-    const uint secondFlat = uint(secondPlate) * StepParams.PointCount + uint(owners.GetSecondCell());
+    const uint bestFlat = PlateCellIndex(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+    const uint secondFlat = PlateCellIndex(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(bestFlat);
     const CrustFlagBits secondFlags = LoadCrustFlagsIn(secondFlat);
     if (!bestFlags.IsAlive() || !bestFlags.IsContinental() ||
@@ -150,7 +150,7 @@ uint LocalBlockMorton(uint localBlockX, uint localBlockY)
 
 uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock)
 {
-    const uint flatBase = plate * StepParams.PointCount + firstPixelInBlock;
+    const uint flatBase = PlateCellIndex(plate, firstPixelInBlock, StepParams.PointCount);
     if (CRUST_FLAG_BYTES)
     {
         const uint packed4 = CrustFlagsPackedIn.Load(flatBase >> 2u);
@@ -798,7 +798,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
 
         if (inSourceTerrane)
         {
-            const uint targetFlat = targetPlate * StepParams.PointCount + targetCell;
+            const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
             const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
             if (targetFlags.IsAlive() && targetFlags.IsContinental())
             {
@@ -808,7 +808,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
             }
             else
             {
-                const uint sourceFlat = sourcePlate * StepParams.PointCount + sourceCell;
+                const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
                 StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
                 StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
                 didTransfer = 1u;
@@ -866,7 +866,7 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
         const uint sourceRoot = BkeParent.Load(sourceBlock);
         if (sourceRoot != NoCollisionPair && BkeSeedFlag.Load(sourceRoot) != 0u)
         {
-            const uint sourceFlat = sourcePlate * StepParams.PointCount + sourceCell;
+            const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
         }
     }
@@ -1066,7 +1066,7 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
     if (targetCell < StepParams.PointCount)
     {
         const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
-        const CrustFlagBits targetFlags = LoadCrustFlagsIn(targetPlate * StepParams.PointCount + targetCell);
+        const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellIndex(targetPlate, targetCell, StepParams.PointCount));
         const bool isFree = !(targetFlags.IsAlive() && targetFlags.IsContinental());
 
         if (isFree)
@@ -1160,7 +1160,7 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
-    const uint targetFlat = targetPlate * StepParams.PointCount + targetCell;
+    const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
     const float distanceKm = SutureDistance.Load(targetCell);
     const float escapeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotEscapeRadiusBits));
     const float surgeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotSurgeRadiusBits));
@@ -1225,13 +1225,13 @@ void RefreshOwnersAfterCollisionCS(uint3 threadId : SV_DispatchThreadID)
     const float3 worldPos = HealpixPixToVec(worldPointIndex, StepParams.HealpixOrder);
     const float3x4 targetRotation = LoadRotation(uint(targetPlate));
     const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
-    const CrustFlagBits targetFlags = LoadCrustFlagsIn(uint(targetPlate) * StepParams.PointCount + targetCell);
+    const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), targetCell, StepParams.PointCount));
     const bool targetAlive = targetFlags.IsAlive();
     const bool targetContinental = targetAlive && targetFlags.IsContinental();
 
     if (secondPlate == sourcePlate && secondCell >= 0)
     {
-        const CrustFlagBits secondFlags = LoadCrustFlagsIn(uint(sourcePlate) * StepParams.PointCount + uint(secondCell));
+        const CrustFlagBits secondFlags = LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(secondCell), StepParams.PointCount));
         if (!secondFlags.IsAlive())
         {
             secondPlate = -1;
@@ -1242,7 +1242,7 @@ void RefreshOwnersAfterCollisionCS(uint3 threadId : SV_DispatchThreadID)
 
     if (bestPlate == sourcePlate && bestCell >= 0)
     {
-        const CrustFlagBits bestFlags = LoadCrustFlagsIn(uint(sourcePlate) * StepParams.PointCount + uint(bestCell));
+        const CrustFlagBits bestFlags = LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(bestCell), StepParams.PointCount));
         if (!bestFlags.IsAlive())
         {
             if (targetAlive)
@@ -1268,7 +1268,7 @@ void RefreshOwnersAfterCollisionCS(uint3 threadId : SV_DispatchThreadID)
     else if (bestPlate != targetPlate && targetContinental)
     {
         const bool bestIsContinental = (bestPlate >= 0 && bestCell >= 0)
-            ? LoadCrustFlagsIn(uint(bestPlate) * StepParams.PointCount + uint(bestCell)).IsContinental()
+            ? LoadCrustFlagsIn(PlateCellIndex(uint(bestPlate), uint(bestCell), StepParams.PointCount)).IsContinental()
             : false;
         if (!bestIsContinental)
         {
