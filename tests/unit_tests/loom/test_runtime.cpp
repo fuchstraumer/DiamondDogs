@@ -392,6 +392,31 @@ TEST(Runtime, CompileCopiesThePipelinesAndTheUses)
     EXPECT_EQ(data.Spans[output2].FirstLevel, 1);
 }
 
+// The public ExplainOrder and ExplainOrderJson read a CompiledGraph, as a client with only Graph::Compiled() can
+TEST(Runtime, ACompiledGraphExplainsItsOrder)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileHashGraph(k_EveryFrame, sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics";
+
+    const std::string text = loom::ExplainOrder(*compiled);
+    const size_t fillLine = text.find("Runtime.Fill");
+    const size_t againLine = text.find("Runtime.Again");
+    ASSERT_NE(fillLine, std::string::npos);
+    ASSERT_NE(againLine, std::string::npos);
+    EXPECT_LT(fillLine, againLine) << "passes in run order";
+
+    const foundation::content::JsonResult<std::string> json =
+        loom::ExplainOrderJson(*compiled, foundation::content::JsonStyle::Compact);
+    ASSERT_TRUE(json.has_value());
+
+    const std::string& jsonText = *json;
+    EXPECT_NE(jsonText.find("\"position\":0,\"pass\":\"Runtime.Fill\""), std::string::npos);
+    EXPECT_NE(jsonText.find("\"position\":1,\"pass\":\"Runtime.Again\""), std::string::npos);
+    EXPECT_NE(jsonText.find("\"node\":\"Runtime.Fill\",\"kind\":\"pass\",\"reason\":\"DataFlow\""),
+              std::string::npos) << "the data-flow edge from Fill into Again";
+}
+
 TEST(Runtime, EveryPassRunsWhenEveryRowIsReady)
 {
     loom::CollectingSink sink;

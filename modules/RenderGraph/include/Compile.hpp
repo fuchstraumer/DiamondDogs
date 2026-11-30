@@ -5,6 +5,7 @@
 #include "DeviceCapability.hpp"
 #include "LoomDeviceLimits.hpp"
 #include "LoomKeys.hpp"
+#include "content/JsonWriter.hpp"
 #include <optional>
 #include <span>
 #include <string>
@@ -53,6 +54,14 @@ namespace loom
 
     // Each path list's chosen path, and why Compile rejected each path before it. Empty for a graph with no path list.
     [[nodiscard]] std::string ExplainPaths(const CompiledGraph& compiled);
+
+    // Why the run order is what it is: each pass in order, with the edges into it, their reasons and source locations.
+    // Then the anchor orders. For a running graph, pass Graph::Compiled().
+    [[nodiscard]] std::string ExplainOrder(const CompiledGraph& compiled);
+    // The same data as JSON, for tools and graph visualizations: "passes" (position, pass, where, incoming, outgoing;
+    // each edge has node, kind, reason and maybe resource), then "anchorOrders" (earlier, later, where).
+    [[nodiscard]] foundation::content::JsonResult<std::string> ExplainOrderJson(const CompiledGraph& compiled,
+                                                                               foundation::content::JsonStyle style);
 
 }
 

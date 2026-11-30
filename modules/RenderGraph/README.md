@@ -219,7 +219,9 @@ Order builds the edges (anchors, sequences, single-writer data flow), sorts with
 declaration-order tie-break, and checks the data: LM501 (cycle), LM502 (a hazard with no ordering path), LM503 (a
 read before any write), LM504 (dead write), LM505 (orphan pass) and LM506 (a frame-start read with no contents at
 frame start). `Explain` and `ExplainPass` print the order and
-the reason for each edge.
+the reason for each edge. A client has only the compiled graph, so `ExplainOrder(compiled)` and
+`ExplainOrderJson(compiled, style)` (`Compile.hpp`) give the same text and JSON from it; for a running graph, pass
+`Graph::Compiled()`. The JSON is meant for tools and graph visualizations.
 
 - **Levels.** Each pass gets a Kahn level: the longest path to it, counted in passes. An anchor orders passes but
   adds no level of its own. `OrderedGraph::Levels[pass]` and `LevelCount` hold them.

@@ -16,6 +16,7 @@
 #include "freeze/FrozenGraph.hpp"
 #include "layout/LaidOutGraph.hpp"
 #include "layout/Layout.hpp"
+#include "order/Explain.hpp"
 #include "order/OrderedGraph.hpp"
 #include "resolve/ResolvedGraph.hpp"
 #include "size/Size.hpp"
@@ -142,6 +143,19 @@ namespace loom
         }
 
         return CompiledGraph{ std::move(data) };
+    }
+
+    std::string ExplainOrder(const CompiledGraph& compiled)
+    {
+        const CompiledData& data = compiled.Data();
+        return Explain(data.Frozen, data.Ordered);
+    }
+
+    foundation::content::JsonResult<std::string> ExplainOrderJson(const CompiledGraph& compiled,
+                                                                 foundation::content::JsonStyle style)
+    {
+        const CompiledData& data = compiled.Data();
+        return ExplainJson(data.Frozen, data.Ordered, style);
     }
 
 }
