@@ -14,19 +14,46 @@
 #include "ShaderLibrary.host.hpp"
 #include "StepState.hpp"
 #include "PlanetProjections.hpp"
+#include "VideoEncodeLoom.hpp"
 #include "utility/Delegate.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 class ResourceContext;
 
 namespace planet_loom
 {
-    using PresentMapParamsHost = planet_gen_shaders::PresentMapParams<
-        planet_gen_shaders::CookProfile::Spirv,
-        ::lodestone::LayoutRule::Std140>;
+    using PresentMapParamsHost =
+        planet_gen_shaders::PresentMapParams<planet_gen_shaders::CookProfile::Spirv,::lodestone::LayoutRule::Std140>;
+    using ErodeReliefParamsHost =
+        planet_gen_shaders::PlanetLab::ErodeReliefCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+    using ApplyErosionParamsHost =
+        planet_gen_shaders::PlanetLab::ApplyErosionCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+    using RenderMapPanelParamsHost =
+        planet_gen_shaders::PlanetLab::RenderMapPanelCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+
+    inline constexpr uint32_t k_MaxErosionSubsteps = 8u;
+    inline constexpr int32_t k_MaxRecordPanels = 3;
+    inline constexpr int32_t k_MaxRecordStreams = 6;
+    inline constexpr int32_t k_MaxRecordConversions = k_MaxRecordStreams * k_MaxRecordPanels;
+
+    /** Returns how many erosion substep pairs RegisterPlanetGraph records for a HEALPix order. */
+    [[nodiscard]] uint32_t ErosionSubstepSlotsForOrder(uint32_t order) noexcept;
+
+    struct PlanetRecordGraphConfig
+    {
+        bool Enabled{ false };
+        bool Stacked{ true };
+        int32_t StreamCount{ 0 };
+        int32_t CodedWidth{ 0 };
+        int32_t CodedHeight{ 0 };
+        int32_t MainWidth{ 0 };
+        int32_t MainHeight{ 0 };
+        int32_t PolarSize{ 0 };
+    };
 
     struct RenderMapView
     {
@@ -56,87 +83,96 @@ namespace planet_loom
         // The verify run sets it: the crust passes then do what the frozen reference does (subduction kills
         // per world point, and every gap gets new crust).
         bool FrozenReferenceCrust{ false };
+        PlanetRecordGraphConfig Record{};
     };
 
     // Imported uniform buffers
-    inline constexpr loom::ResourceKey<loom::Buffer> k_StepParams{ "Planet.StepParams" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_Pass3Constants{ "Planet.Pass3Constants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_UpliftConstants{ "Planet.UpliftConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShapingConstants{ "Planet.ShapingConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_MovePlatesConstants{ "Planet.MovePlatesConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlumeConstants{ "Planet.PlumeConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_RenderMapConstants{ "Planet.RenderMapConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PresentConstants{ "Planet.PresentConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> StepParams{ "Planet.StepParams" };
+    inline constexpr loom::ResourceKey<loom::Buffer> Pass3Constants{ "Planet.Pass3Constants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> UpliftConstants{ "Planet.UpliftConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShapingConstants{ "Planet.ShapingConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> MovePlatesConstants{ "Planet.MovePlatesConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlumeConstants{ "Planet.PlumeConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> RenderMapConstants{ "Planet.RenderMapConstants" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PresentConstants{ "Planet.PresentConstants" };
 
     // Imported persistent simulation state buffers
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CrustFlags{ "Planet.CrustFlags" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CrustState{ "Planet.CrustState" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_Rotations{ "Planet.Rotations" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PoleRates{ "Planet.PoleRates" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateRift{ "Planet.PlateRift" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateCapCenters{ "Planet.PlateCapCenters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateCapSpread{ "Planet.PlateCapSpread" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PreviousPlate{ "Planet.PreviousPlate" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CrustFlags{ "Planet.CrustFlags" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CrustState{ "Planet.CrustState" };
+    inline constexpr loom::ResourceKey<loom::Buffer> Rotations{ "Planet.Rotations" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PoleRates{ "Planet.PoleRates" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateRift{ "Planet.PlateRift" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateCapCenters{ "Planet.PlateCapCenters" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateCapSpread{ "Planet.PlateCapSpread" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PreviousPlate{ "Planet.PreviousPlate" };
 
     // Declared persistent counter buffers (zeroed once before frame 0, cleared every step by MovePlatesAndClearCountersCS)
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PairVotes{ "Planet.PairVotes" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_LowVotes{ "Planet.LowVotes" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollisionPairCount{ "Planet.CollisionPairCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollisionPairSpeedSum{ "Planet.CollisionPairSpeedSum" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollisionPairDeepCount{ "Planet.CollisionPairDeepCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateLiveCursor{ "Planet.PlateLiveCursor" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateFrontPointCount{ "Planet.PlateFrontPointCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateFrontPointCursor{ "Planet.PlateFrontPointCursor" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateContinentalCount{ "Planet.PlateContinentalCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateCounters{ "Planet.PlateCounters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlatePull{ "Planet.PlatePull" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateIncubation{ "Planet.PlateIncubation" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateRiftMode{ "Planet.PlateRiftMode" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PassiveMarginStats{ "Planet.PassiveMarginStats" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PairVotes{ "Planet.PairVotes" };
+    inline constexpr loom::ResourceKey<loom::Buffer> LowVotes{ "Planet.LowVotes" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairCount{ "Planet.CollisionPairCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairSpeedSum{ "Planet.CollisionPairSpeedSum" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairDeepCount{ "Planet.CollisionPairDeepCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateLiveCursor{ "Planet.PlateLiveCursor" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCount{ "Planet.PlateFrontPointCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCursor{ "Planet.PlateFrontPointCursor" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateContinentalCount{ "Planet.PlateContinentalCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateCounters{ "Planet.PlateCounters" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlatePositionHigh{ "Planet.PlatePositionHigh" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlatePull{ "Planet.PlatePull" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateIncubation{ "Planet.PlateIncubation" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateRiftMode{ "Planet.PlateRiftMode" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PassiveMarginStats{ "Planet.PassiveMarginStats" };
 
     // Declared scratch (headless) / persistent-in-live-mode buffers
-    inline constexpr loom::ResourceKey<loom::Buffer> k_Owners{ "Planet.Owners" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_FrontData{ "Planet.FrontData" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollisionJob{ "Planet.CollisionJob" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollideDispatch{ "Planet.CollideDispatch" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CollideScratchCounters{ "Planet.CollideScratchCounters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_SuturePositionSum{ "Planet.SuturePositionSum" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_EscapeHistogram{ "Planet.EscapeHistogram" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_BkeParent{ "Planet.BkeParent" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_BkeMask{ "Planet.BkeMask" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_BkeSeedFlag{ "Planet.BkeSeedFlag" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_SuturePoints{ "Planet.SuturePoints" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_SutureDistance{ "Planet.SutureDistance" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_GapSource{ "Planet.GapSource" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardParent{ "Planet.ShardParent" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardSize{ "Planet.ShardSize" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardContCount{ "Planet.ShardContCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardPlateTotals{ "Planet.ShardPlateTotals" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardBorderVotes{ "Planet.ShardBorderVotes" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardJob{ "Planet.ShardJob" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ShardDispatch{ "Planet.ShardDispatch" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_LiveGroupCounts{ "Planet.LiveGroupCounts" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateLiveOffset{ "Planet.PlateLiveOffset" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_LiveDispatch{ "Planet.LiveDispatch" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_LiveCell{ "Planet.LiveCell" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_PlateFrontPointOffset{ "Planet.PlateFrontPointOffset" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_FrontTileDispatch{ "Planet.FrontTileDispatch" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_FrontPoints{ "Planet.FrontPoints" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_FrontTileCaps{ "Planet.FrontTileCaps" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_CellFronts{ "Planet.CellFronts" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_RiftJob{ "Planet.RiftJob" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_ErodedRelief{ "Planet.ErodedRelief" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_RiftDispatch{ "Planet.RiftDispatch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> Owners{ "Planet.Owners" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontData{ "Planet.FrontData" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollisionJob{ "Planet.CollisionJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollideDispatch{ "Planet.CollideDispatch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollideScratchCounters{ "Planet.CollideScratchCounters" };
+    inline constexpr loom::ResourceKey<loom::Buffer> SuturePositionSum{ "Planet.SuturePositionSum" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EscapeHistogram{ "Planet.EscapeHistogram" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BkeParent{ "Planet.BkeParent" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BkeMask{ "Planet.BkeMask" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BkeSeedFlag{ "Planet.BkeSeedFlag" };
+    inline constexpr loom::ResourceKey<loom::Buffer> SuturePoints{ "Planet.SuturePoints" };
+    inline constexpr loom::ResourceKey<loom::Buffer> SutureDistance{ "Planet.SutureDistance" };
+    inline constexpr loom::ResourceKey<loom::Buffer> GapSource{ "Planet.GapSource" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardParent{ "Planet.ShardParent" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardSize{ "Planet.ShardSize" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardContCount{ "Planet.ShardContCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardPlateTotals{ "Planet.ShardPlateTotals" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardBorderVotes{ "Planet.ShardBorderVotes" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardJob{ "Planet.ShardJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardDispatch{ "Planet.ShardDispatch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> LiveGroupCounts{ "Planet.LiveGroupCounts" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateLiveOffset{ "Planet.PlateLiveOffset" };
+    inline constexpr loom::ResourceKey<loom::Buffer> LiveDispatch{ "Planet.LiveDispatch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> LiveCell{ "Planet.LiveCell" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointOffset{ "Planet.PlateFrontPointOffset" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontTileDispatch{ "Planet.FrontTileDispatch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontPoints{ "Planet.FrontPoints" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontTileCaps{ "Planet.FrontTileCaps" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
+    inline constexpr loom::ResourceKey<loom::Buffer> RiftJob{ "Planet.RiftJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ErodedRelief{ "Planet.ErodedRelief" };
+    inline constexpr loom::ResourceKey<loom::Buffer> RiftDispatch{ "Planet.RiftDispatch" };
 
     // Optional GPU telemetry and native 1D HEALPix state dump buffers
-    inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryCounters{ "Planet.TelemetryCounters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryCellSnap{ "Planet.TelemetryCellSnap" };
-    inline constexpr loom::ResourceKey<loom::Buffer> k_TelemetryTilePrev{ "Planet.TelemetryTilePrev" };
+    inline constexpr loom::ResourceKey<loom::Buffer> TelemetryCounters{ "Planet.TelemetryCounters" };
+    inline constexpr loom::ResourceKey<loom::Buffer> TelemetryCellSnap{ "Planet.TelemetryCellSnap" };
+    inline constexpr loom::ResourceKey<loom::Buffer> TelemetryTilePrev{ "Planet.TelemetryTilePrev" };
     // Cells in one 16x16 tile; TelemetryTilePrev holds one word for each (plate, 16x16 tile)
     inline constexpr uint32_t k_TelemetryTileCells16 = 256u;
-    inline constexpr loom::ResourceKey<loom::Buffer> k_HealpixStateDump{ "Planet.HealpixStateDump" };
+    inline constexpr loom::ResourceKey<loom::Buffer> HealpixStateDump{ "Planet.HealpixStateDump" };
     inline constexpr uint32_t k_TelemetryCounterWordCount = 160u;
     inline constexpr uint32_t k_HealpixDumpWordsPerCell = 6u;
+
+    inline constexpr loom::ResourceKey<loom::Buffer> TilePageTable{ "Planet.TilePageTable" };
+    inline constexpr loom::ResourceKey<loom::Buffer> TileAllocator{ "Planet.TileAllocator" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FreeTiles{ "Planet.FreeTiles" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ReturnedTiles{ "Planet.ReturnedTiles" };
+    inline constexpr uint32_t TileCells = 64u;
+    inline constexpr uint32_t TileAllocatorWords = 4u;
 
     namespace telemetry_slots
     {
@@ -203,27 +239,111 @@ namespace planet_loom
     }
 
     // Output map image, sampler, and swapchain frame target
-    inline constexpr loom::ResourceKey<loom::Image> k_MapOutput{ "Planet.MapOutput" };
-    inline constexpr loom::ResourceKey<loom::Sampler> k_MapSampler{ "Planet.MapSampler" };
-    inline constexpr loom::FrameTargetKey k_Screen{ "Planet.Screen" };
+    inline constexpr loom::ResourceKey<loom::Image> MapOutput{ "Planet.MapOutput" };
+    inline constexpr loom::ResourceKey<loom::Sampler> MapSampler{ "Planet.MapSampler" };
+    inline constexpr loom::FrameTargetKey Screen{ "Planet.Screen" };
+
+    // GPU video-encode scratch panels and imported NV12 targets (declared only when Record.Enabled is true).
+    // Panel keys are indexed by stream * k_MaxRecordPanels + panel.
+    inline constexpr std::array<loom::ResourceKey<loom::Image>, k_MaxRecordStreams> RecordNv12
+    {
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#0" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#1" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#2" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#3" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#4" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Nv12#5" },
+    };
+    inline constexpr std::array<loom::ResourceKey<loom::Image>, k_MaxRecordStreams> RecordLuma
+    {
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#0" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#1" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#2" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#3" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#4" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Luma#5" },
+    };
+    inline constexpr std::array<loom::ResourceKey<loom::Image>, k_MaxRecordStreams> RecordChroma
+    {
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#0" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#1" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#2" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#3" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#4" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Chroma#5" },
+    };
+    inline constexpr std::array<loom::ResourceKey<loom::Image>, k_MaxRecordConversions> RecordPanelImages
+    {
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#0" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#0" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#0" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#1" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#1" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#1" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#2" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#2" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#2" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#3" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#3" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#3" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#4" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#4" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#4" },
+        loom::ResourceKey<loom::Image>{ "Planet.Record.Panel0#5" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel1#5" }, loom::ResourceKey<loom::Image>{ "Planet.Record.Panel2#5" },
+    };
+    inline constexpr std::array<loom::PassKey, k_MaxRecordConversions> RecordPanelPasses
+    {
+        loom::PassKey{ "Planet.Record.RenderPanel0#0" }, loom::PassKey{ "Planet.Record.RenderPanel1#0" }, loom::PassKey{ "Planet.Record.RenderPanel2#0" },
+        loom::PassKey{ "Planet.Record.RenderPanel0#1" }, loom::PassKey{ "Planet.Record.RenderPanel1#1" }, loom::PassKey{ "Planet.Record.RenderPanel2#1" },
+        loom::PassKey{ "Planet.Record.RenderPanel0#2" }, loom::PassKey{ "Planet.Record.RenderPanel1#2" }, loom::PassKey{ "Planet.Record.RenderPanel2#2" },
+        loom::PassKey{ "Planet.Record.RenderPanel0#3" }, loom::PassKey{ "Planet.Record.RenderPanel1#3" }, loom::PassKey{ "Planet.Record.RenderPanel2#3" },
+        loom::PassKey{ "Planet.Record.RenderPanel0#4" }, loom::PassKey{ "Planet.Record.RenderPanel1#4" }, loom::PassKey{ "Planet.Record.RenderPanel2#4" },
+        loom::PassKey{ "Planet.Record.RenderPanel0#5" }, loom::PassKey{ "Planet.Record.RenderPanel1#5" }, loom::PassKey{ "Planet.Record.RenderPanel2#5" },
+    };
+    inline constexpr std::array<loom::ParamsKey<RenderMapPanelParamsHost>, k_MaxRecordConversions> RecordPanelParams
+    {
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#0" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#0" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#0" },
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#1" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#1" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#1" },
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#2" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#2" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#2" },
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#3" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#3" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#3" },
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#4" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#4" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#4" },
+        loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams0#5" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams1#5" }, loom::ParamsKey<RenderMapPanelParamsHost>{ "Planet.Record.PanelParams2#5" },
+    };
+    inline constexpr std::array<loom::PassKey, k_MaxRecordConversions> RecordConvertPasses
+    {
+        loom::PassKey{ "Planet.Record.Convert0#0" }, loom::PassKey{ "Planet.Record.Convert1#0" }, loom::PassKey{ "Planet.Record.Convert2#0" },
+        loom::PassKey{ "Planet.Record.Convert0#1" }, loom::PassKey{ "Planet.Record.Convert1#1" }, loom::PassKey{ "Planet.Record.Convert2#1" },
+        loom::PassKey{ "Planet.Record.Convert0#2" }, loom::PassKey{ "Planet.Record.Convert1#2" }, loom::PassKey{ "Planet.Record.Convert2#2" },
+        loom::PassKey{ "Planet.Record.Convert0#3" }, loom::PassKey{ "Planet.Record.Convert1#3" }, loom::PassKey{ "Planet.Record.Convert2#3" },
+        loom::PassKey{ "Planet.Record.Convert0#4" }, loom::PassKey{ "Planet.Record.Convert1#4" }, loom::PassKey{ "Planet.Record.Convert2#4" },
+        loom::PassKey{ "Planet.Record.Convert0#5" }, loom::PassKey{ "Planet.Record.Convert1#5" }, loom::PassKey{ "Planet.Record.Convert2#5" },
+    };
+    inline constexpr std::array<loom::ParamsKey<video::Nv12ConversionParams>, k_MaxRecordConversions> RecordConvertParams
+    {
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#0" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#0" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#0" },
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#1" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#1" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#1" },
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#2" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#2" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#2" },
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#3" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#3" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#3" },
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#4" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#4" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#4" },
+        loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams0#5" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams1#5" }, loom::ParamsKey<video::Nv12ConversionParams>{ "Planet.Record.ConvertParams2#5" },
+    };
+    inline constexpr std::array<loom::AnchorKey, k_MaxRecordConversions> RecordConvertedAnchors
+    {
+        loom::AnchorKey{ "Planet.Record.Converted0#0" }, loom::AnchorKey{ "Planet.Record.Converted1#0" }, loom::AnchorKey{ "Planet.Record.Converted2#0" },
+        loom::AnchorKey{ "Planet.Record.Converted0#1" }, loom::AnchorKey{ "Planet.Record.Converted1#1" }, loom::AnchorKey{ "Planet.Record.Converted2#1" },
+        loom::AnchorKey{ "Planet.Record.Converted0#2" }, loom::AnchorKey{ "Planet.Record.Converted1#2" }, loom::AnchorKey{ "Planet.Record.Converted2#2" },
+        loom::AnchorKey{ "Planet.Record.Converted0#3" }, loom::AnchorKey{ "Planet.Record.Converted1#3" }, loom::AnchorKey{ "Planet.Record.Converted2#3" },
+        loom::AnchorKey{ "Planet.Record.Converted0#4" }, loom::AnchorKey{ "Planet.Record.Converted1#4" }, loom::AnchorKey{ "Planet.Record.Converted2#4" },
+        loom::AnchorKey{ "Planet.Record.Converted0#5" }, loom::AnchorKey{ "Planet.Record.Converted1#5" }, loom::AnchorKey{ "Planet.Record.Converted2#5" },
+    };
 
     // Sequence and passes
-    inline constexpr loom::SequenceKey k_StepSequence{ "Planet.StepSequence" };
-    inline constexpr loom::PassKey k_InitZeroCountersPass{ "Planet.InitZeroCounters" };
-    inline constexpr loom::PassKey k_OwnersPass{ "Planet.Pass.Owners" };
-    inline constexpr loom::PassKey k_RenderMapPass{ "Planet.RenderMap" };
-    inline constexpr loom::PassKey k_DumpHealpixStatePass{ "Planet.DumpHealpixState" };
+    inline constexpr loom::SequenceKey StepSequence{ "Planet.StepSequence" };
+    inline constexpr loom::PassKey InitZeroCountersPass{ "Planet.InitZeroCounters" };
+    inline constexpr loom::PassKey OwnersPass{ "Planet.Pass.Owners" };
+    inline constexpr loom::PassKey RenderMapPass{ "Planet.RenderMap" };
+    inline constexpr loom::PassKey DumpHealpixStatePass{ "Planet.DumpHealpixState" };
 
     // The same dump, placed inside the step right after a pass that kills, creates or reassigns cells. A stage dump
     // runs one simulation step and captures the state at that point of it. Note: stages before RemoveSubductedCS
-    // (after_swap_to_majority, after_fill_gaps) capture k_FrontData from step N-1; after_remove_subducted and later
+    // (after_swap_to_majority, after_fill_gaps) capture FrontData from step N-1; after_remove_subducted and later
     // capture step N's fronts.
-    inline constexpr loom::PassKey k_DumpAfterSwapToMajorityPass{ "Planet.DumpHealpixState.AfterSwapToMajority" };
-    inline constexpr loom::PassKey k_DumpAfterFillGapsPass{ "Planet.DumpHealpixState.AfterFillGaps" };
-    inline constexpr loom::PassKey k_DumpAfterRemoveSubductedPass{ "Planet.DumpHealpixState.AfterRemoveSubducted" };
-    inline constexpr loom::PassKey k_DumpAfterCollisionPass{ "Planet.DumpHealpixState.AfterCollision" };
-    inline constexpr loom::PassKey k_DumpAfterErosionPass{ "Planet.DumpHealpixState.AfterErosion" };
-    inline constexpr loom::PassKey k_DumpAfterRiftPass{ "Planet.DumpHealpixState.AfterRift" };
+    inline constexpr loom::PassKey DumpAfterSwapToMajorityPass{ "Planet.DumpHealpixState.AfterSwapToMajority" };
+    inline constexpr loom::PassKey DumpAfterFillGapsPass{ "Planet.DumpHealpixState.AfterFillGaps" };
+    inline constexpr loom::PassKey DumpAfterRemoveSubductedPass{ "Planet.DumpHealpixState.AfterRemoveSubducted" };
+    inline constexpr loom::PassKey DumpAfterCollisionPass{ "Planet.DumpHealpixState.AfterCollision" };
+    inline constexpr loom::PassKey DumpAfterErosionPass{ "Planet.DumpHealpixState.AfterErosion" };
+    inline constexpr loom::PassKey DumpAfterRiftPass{ "Planet.DumpHealpixState.AfterRift" };
 
     struct DumpStage
     {
@@ -231,19 +351,19 @@ namespace planet_loom
         loom::PassKey Pass;
     };
 
-    inline constexpr std::array<DumpStage, 6> k_DumpStages
+    inline constexpr std::array<DumpStage, 6> DumpStages
     {
-        DumpStage{ "after_swap_to_majority", k_DumpAfterSwapToMajorityPass },
-        DumpStage{ "after_fill_gaps", k_DumpAfterFillGapsPass },
-        DumpStage{ "after_remove_subducted", k_DumpAfterRemoveSubductedPass },
-        DumpStage{ "after_collision", k_DumpAfterCollisionPass },
-        DumpStage{ "after_erosion", k_DumpAfterErosionPass },
-        DumpStage{ "after_rift", k_DumpAfterRiftPass },
+        DumpStage{ "after_swap_to_majority", DumpAfterSwapToMajorityPass },
+        DumpStage{ "after_fill_gaps", DumpAfterFillGapsPass },
+        DumpStage{ "after_remove_subducted", DumpAfterRemoveSubductedPass },
+        DumpStage{ "after_collision", DumpAfterCollisionPass },
+        DumpStage{ "after_erosion", DumpAfterErosionPass },
+        DumpStage{ "after_rift", DumpAfterRiftPass },
     };
 
-    inline constexpr loom::PassKey k_CaptureMapPass{ "Planet.CaptureMap" };
-    inline constexpr loom::PassKey k_PresentMapPass{ "Planet.PresentMap" };
-    inline constexpr loom::PassKey k_UiPass{ "Planet.Ui" };
+    inline constexpr loom::PassKey CaptureMapPass{ "Planet.CaptureMap" };
+    inline constexpr loom::PassKey PresentMapPass{ "Planet.PresentMap" };
+    inline constexpr loom::PassKey UiPass{ "Planet.Ui" };
 
     /** Returns all pass keys registered by RegisterPlanetGraph, for GPU timer hash lookup. */
     [[nodiscard]] std::span<const loom::PassKey> AllPlanetPassKeys() noexcept;
@@ -283,6 +403,29 @@ namespace planet_loom
 
     /** Triggers zeroing of live display/counter buffers and initial OwnersCS evaluation for step-0 live view. */
     void TriggerInitialLiveView(loom::Graph& graph);
+
+    /** Returns the conversion regions for one recording stream (1 for single, 3 for stacked). */
+    [[nodiscard]] std::vector<video::ConversionRegion> MakeRecordConversionRegions(const PlanetRecordGraphConfig& config,
+                                                                                   int32_t stream_index);
+
+    /** Sets the erosion substep push-constant params for all active substep slots at `order`. */
+    void SetErosionSubstepParams(loom::Graph& graph, uint32_t order);
+
+    /** Sets RenderMapPanelCS params for one layer stream at `time_my` (stacked: EqualEarth + PolarNorth + PolarSouth;
+     *  single: `single_projection`). */
+    void SetRecordPanelParams(loom::Graph& graph,
+                              const PlanetRecordGraphConfig& config,
+                              int32_t stream_index,
+                              float time_my,
+                              uint32_t mode,
+                              uint32_t single_projection);
+
+    /** Triggers the RenderMapPanelCS and ConvertToNv12CS passes for all streams in `config`. Returns the
+     *  number of passes triggered. */
+    [[nodiscard]] int32_t TriggerRecordPasses(loom::Graph& graph, const PlanetRecordGraphConfig& config);
+
+    /** Returns the number of simulation passes compiled for `config` (used to confirm a step ran in full). */
+    [[nodiscard]] int32_t ExpectedSimulationPassCount(const PlanetGraphConfig& config) noexcept;
 
     /** Owns the imported host/GPU buffer handles supplied to a realized PlanetGen Loom graph. */
     struct PlanetGraphImports

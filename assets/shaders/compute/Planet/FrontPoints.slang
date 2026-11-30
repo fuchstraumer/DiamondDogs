@@ -148,7 +148,9 @@ void ScatterFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 }
 
 static const uint SortGroupSize = 256u;
-static const uint MaxSortableFrontsPerPlate = 2048u;
+// 4096 uints = 16 KiB shared memory: stays within the WebGPU baseline workgroup storage limit while
+// covering Order-9 plates by looping in 2048-key (SortGroupSize * KeysPerThread) chunks.
+static const uint MaxSortableFrontsPerPlate = 4096u;
 groupshared uint SharedSortPixels[MaxSortableFrontsPerPlate];
 
 [shader("compute")][numthreads(SortGroupSize, 1, 1)]
@@ -174,13 +176,12 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
 
     // Setup register array: we do 8 keys locally, purely on this thread, before bouncing out to waves then SMEM
     static const uint KeysPerThread = 8u; // making a constant for now so we can tweak and tune if needed (occupancy)
+    static const uint ChunkKeys = SortGroupSize * KeysPerThread;
     uint localKeys[KeysPerThread];
     const uint waveSize = WaveGetLaneCount();
     const uint waveBlockSize = waveSize * KeysPerThread;
     const uint thisLaneLocal = WaveGetLaneIndex();
     const uint thisLaneGlobal = laneInGroup.x;
-    // localKeyStart needs to be relative to all waves, while `thisLaneLocal` is for our wave-relative indexing. oops!
-    const uint localKeyStart = thisLaneGlobal * KeysPerThread;
 
     // try something different; perfectly coalesced load into SMEM, and then one barrier
     // the previous approach was hitting different cache lines for each thread's keys, causing inefficient memory access patterns
@@ -192,74 +193,38 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
 
     GroupMemoryBarrierWithGroupSync(); // ensure all threads have finished writing to SharedSortPixels before proceeding
 
-    // populate the threadlocal array. this is going to hammer DRAM as each thread is going to get 8 
-    // values from the bound resource, but we only have to do this once and we can avoid barriers
-    // (also the scheduler can hide memory latency by interleaving other threads' work *BECAUSE* no barriers)
-    [unroll]
-    for (uint k = 0u; k < KeysPerThread; ++k)
-    {
-        const uint globalIdx = localKeyStart + k;
-        localKeys[k] = (globalIdx < paddedCount) ? SharedSortPixels[globalIdx] : 0xFFFFFFFFu;
-    }
-
-    // now run the local sort
-    [unroll]
-    for (uint stepSize = 2u; stepSize <= KeysPerThread; stepSize <<= 1u) // <<= 1u instead of multiplying by 2 each iteration
-    {
-        [unroll]
-        for (uint stride = stepSize >> 1u; stride > 0u; stride >>= 1u) // again, shift instead of doing math bc this is power-of-2
-        {
-            [unroll]
-            for (uint i = 0; i < KeysPerThread; ++i)
-            {
-                const bool isLow = (i & stride) == 0u;
-                if (isLow)
-                {
-                    const uint partnerIdx = i | stride;
-                    const bool ascending = ((localKeyStart + i) & stepSize) == 0u;
-                    const uint key = localKeys[i];
-                    const uint partnerKey = localKeys[partnerIdx];
-                    const uint minKey = min(key, partnerKey);
-                    const uint maxKey = max(key, partnerKey);
-                    localKeys[i] = ascending ? minKey : maxKey;
-                    localKeys[partnerIdx] = ascending ? maxKey : minKey;
-                }
-            }
-        }
-    }
-
-    // thread-local step done: now we go out to the waves
     const uint maxWaveStepSize = min(waveBlockSize, paddedCount);
     const uint waveStartingStep = KeysPerThread << 1u; // 2 times the keys per thread
-    for (uint waveStepSize = waveStartingStep; waveStepSize <= maxWaveStepSize; waveStepSize <<= 1u)
+
+    // Process disjoint 2048-key chunks so a 256-thread workgroup sorts up to MaxSortableFrontsPerPlate keys
+    // with no extra register pressure and no barrier between chunks.
+    for (uint chunkBase = 0u; chunkBase < paddedCount; chunkBase += ChunkKeys)
     {
-        for (uint waveStride = waveStepSize >> 1u; waveStride > 0u; waveStride >>= 1u)
+        const uint localKeyStart = chunkBase + thisLaneGlobal * KeysPerThread;
+
+        // populate the threadlocal array from SMEM
+        [unroll]
+        for (uint k = 0u; k < KeysPerThread; ++k)
         {
-            if (waveStride >= KeysPerThread)
-            {
-                const uint laneStride = waveStride / KeysPerThread;
-                const uint partnerLane = thisLaneLocal ^ laneStride; // xor to find partner index
-                const bool isLow = (thisLaneLocal & laneStride) == 0u; // similar approach as fft butterfly...
-                [unroll]
-                for (uint i = 0u; i < KeysPerThread; ++i)
-                {
-                    const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
-                    const uint laneValue = localKeys[i];
-                    // should be a super fast lane-to-lane read within the wave (check nsight)
-                    const uint partnerLaneValue = WaveReadLaneAt(laneValue, partnerLane);
-                    localKeys[i] = (isLow == ascending) ? min(laneValue, partnerLaneValue) : max(laneValue, partnerLaneValue);
-                }
-            }
-            else
+            const uint globalIdx = localKeyStart + k;
+            localKeys[k] = (globalIdx < paddedCount) ? SharedSortPixels[globalIdx] : 0xFFFFFFFFu;
+        }
+
+        // now run the local sort
+        [unroll]
+        for (uint stepSize = 2u; stepSize <= KeysPerThread; stepSize <<= 1u) // <<= 1u instead of multiplying by 2 each iteration
+        {
+            [unroll]
+            for (uint stride = stepSize >> 1u; stride > 0u; stride >>= 1u) // again, shift instead of doing math bc this is power-of-2
             {
                 [unroll]
-                for (uint i = 0u; i < KeysPerThread; ++i)
+                for (uint i = 0; i < KeysPerThread; ++i)
                 {
-                    const bool isLow = (i & waveStride) == 0u;
+                    const bool isLow = (i & stride) == 0u;
                     if (isLow)
                     {
-                        const uint partnerIdx = i | waveStride;
-                        const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
+                        const uint partnerIdx = i | stride;
+                        const bool ascending = ((localKeyStart + i) & stepSize) == 0u;
                         const uint key = localKeys[i];
                         const uint partnerKey = localKeys[partnerIdx];
                         const uint minKey = min(key, partnerKey);
@@ -270,16 +235,57 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
                 }
             }
         }
-    }
 
-    // now flush the sorted thread and wave blocks back to SMEM
-    // any localkey underneath padded count is now one of the writers
-    if (localKeyStart < paddedCount)
-    {
-        [unroll]
-        for (uint i = 0u; i < KeysPerThread; ++i)
+        // thread-local step done: now we go out to the waves
+        for (uint waveStepSize = waveStartingStep; waveStepSize <= maxWaveStepSize; waveStepSize <<= 1u)
         {
-            SharedSortPixels[localKeyStart + i] = localKeys[i];
+            for (uint waveStride = waveStepSize >> 1u; waveStride > 0u; waveStride >>= 1u)
+            {
+                if (waveStride >= KeysPerThread)
+                {
+                    const uint laneStride = waveStride / KeysPerThread;
+                    const uint partnerLane = thisLaneLocal ^ laneStride; // xor to find partner index
+                    const bool isLow = (thisLaneLocal & laneStride) == 0u; // similar approach as fft butterfly...
+                    [unroll]
+                    for (uint i = 0u; i < KeysPerThread; ++i)
+                    {
+                        const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
+                        const uint laneValue = localKeys[i];
+                        // should be a super fast lane-to-lane read within the wave (check nsight)
+                        const uint partnerLaneValue = WaveReadLaneAt(laneValue, partnerLane);
+                        localKeys[i] = (isLow == ascending) ? min(laneValue, partnerLaneValue) : max(laneValue, partnerLaneValue);
+                    }
+                }
+                else
+                {
+                    [unroll]
+                    for (uint i = 0u; i < KeysPerThread; ++i)
+                    {
+                        const bool isLow = (i & waveStride) == 0u;
+                        if (isLow)
+                        {
+                            const uint partnerIdx = i | waveStride;
+                            const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
+                            const uint key = localKeys[i];
+                            const uint partnerKey = localKeys[partnerIdx];
+                            const uint minKey = min(key, partnerKey);
+                            const uint maxKey = max(key, partnerKey);
+                            localKeys[i] = ascending ? minKey : maxKey;
+                            localKeys[partnerIdx] = ascending ? maxKey : minKey;
+                        }
+                    }
+                }
+            }
+        }
+
+        // now flush the sorted thread and wave blocks back to SMEM
+        if (localKeyStart < paddedCount)
+        {
+            [unroll]
+            for (uint i = 0u; i < KeysPerThread; ++i)
+            {
+                SharedSortPixels[localKeyStart + i] = localKeys[i];
+            }
         }
     }
 
@@ -316,60 +322,63 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
             else
             {
                 // once stride is below wave capacity, we can get back to wave intrinsics to crush what's left
-                if (localKeyStart < paddedCount)
+                for (uint chunkBase = 0u; chunkBase < paddedCount; chunkBase += ChunkKeys)
                 {
-                    // fill localKeys again: same deal as above, the deferred barrier means warp scheduler
-                    // can probably overlap memory fetches with computation in other warps, improving throughput
-                    [unroll]
-                    for (uint k = 0; k < KeysPerThread; ++k)
-                    {
-                        localKeys[k] = SharedSortPixels[localKeyStart + k];
-                    }
-                }
+                    const uint localKeyStart = chunkBase + thisLaneGlobal * KeysPerThread;
 
-                // divide inner stride by 2 each iteration
-                for (uint innerStride = crossWaveStrideSize; innerStride > 0u; innerStride >>= 1u)
-                {
-                    if (innerStride >= KeysPerThread)
+                    if (localKeyStart < paddedCount)
                     {
-                        const uint laneStride = innerStride / KeysPerThread;
-                        const uint partnerLane = thisLaneLocal ^ laneStride;
-                        const bool isLow = (thisLaneLocal & laneStride) == 0u;
                         [unroll]
-                        for (uint i = 0; i < KeysPerThread; ++i)
+                        for (uint k = 0u; k < KeysPerThread; ++k)
                         {
-                            const bool ascending = ((localKeyStart + i) & crossWaveStepSize) == 0u;
-                            const uint laneKey = localKeys[i];
-                            const uint partnerKey = WaveReadLaneAt(laneKey, partnerLane);
-                            localKeys[i] = (isLow == ascending) ? min(laneKey, partnerKey) : max(laneKey, partnerKey);
+                            localKeys[k] = SharedSortPixels[localKeyStart + k];
                         }
                     }
-                    else
+
+                    // divide inner stride by 2 each iteration
+                    for (uint innerStride = crossWaveStrideSize; innerStride > 0u; innerStride >>= 1u)
                     {
-                        // entirely thread-local comparison and swapping
-                        [unroll]
-                        for (uint i = 0; i < KeysPerThread; ++i)
+                        if (innerStride >= KeysPerThread)
                         {
-                            const bool isLow = ((i & innerStride) == 0u);
-                            if (isLow)
+                            const uint laneStride = innerStride / KeysPerThread;
+                            const uint partnerLane = thisLaneLocal ^ laneStride;
+                            const bool isLow = (thisLaneLocal & laneStride) == 0u;
+                            [unroll]
+                            for (uint i = 0u; i < KeysPerThread; ++i)
                             {
-                                const uint partnerIndex = i | innerStride;
                                 const bool ascending = ((localKeyStart + i) & crossWaveStepSize) == 0u;
-                                const uint threadKey = localKeys[i];
-                                const uint partnerKey = localKeys[partnerIndex];
-                                localKeys[i] = (ascending == (threadKey < partnerKey)) ? threadKey : partnerKey;
-                                localKeys[partnerIndex] = (ascending == (threadKey < partnerKey)) ? partnerKey : threadKey;
+                                const uint laneKey = localKeys[i];
+                                const uint partnerKey = WaveReadLaneAt(laneKey, partnerLane);
+                                localKeys[i] = (isLow == ascending) ? min(laneKey, partnerKey) : max(laneKey, partnerKey);
+                            }
+                        }
+                        else
+                        {
+                            // entirely thread-local comparison and swapping
+                            [unroll]
+                            for (uint i = 0u; i < KeysPerThread; ++i)
+                            {
+                                const bool isLow = ((i & innerStride) == 0u);
+                                if (isLow)
+                                {
+                                    const uint partnerIndex = i | innerStride;
+                                    const bool ascending = ((localKeyStart + i) & crossWaveStepSize) == 0u;
+                                    const uint threadKey = localKeys[i];
+                                    const uint partnerKey = localKeys[partnerIndex];
+                                    localKeys[i] = (ascending == (threadKey < partnerKey)) ? threadKey : partnerKey;
+                                    localKeys[partnerIndex] = (ascending == (threadKey < partnerKey)) ? partnerKey : threadKey;
+                                }
                             }
                         }
                     }
-                }
 
-                if (localKeyStart < paddedCount)
-                {
-                    [unroll]
-                    for (uint i = 0; i < KeysPerThread; ++i)
+                    if (localKeyStart < paddedCount)
                     {
-                        SharedSortPixels[localKeyStart + i] = localKeys[i];
+                        [unroll]
+                        for (uint i = 0u; i < KeysPerThread; ++i)
+                        {
+                            SharedSortPixels[localKeyStart + i] = localKeys[i];
+                        }
                     }
                 }
 

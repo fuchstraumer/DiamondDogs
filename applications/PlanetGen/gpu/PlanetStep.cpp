@@ -30,7 +30,7 @@ namespace planet
         // pass 3 and 3b write these, and the next step's OwnersCS / FillGapsCS read them
         constexpr std::array<std::string_view, 3> k_CarriedBuffers{ "PlateCapCenters", "PlateCapSpread", "PreviousPlate" };
 
-        constexpr std::array<StepBufferSpec, 31> k_ZeroedBuffers
+        constexpr std::array<StepBufferSpec, 32> k_ZeroedBuffers
         {
             StepBufferSpec{ "PairVotes", BufferExtent::PlatesSquared },
             StepBufferSpec{ "LowVotes", BufferExtent::PlatesSquared },
@@ -46,6 +46,7 @@ namespace planet
             StepBufferSpec{ "FrontTileDispatch", BufferExtent::IndirectDispatch },
             StepBufferSpec{ "PlateContinentalCount", BufferExtent::Plates },
             StepBufferSpec{ "PlateCounters", BufferExtent::PlatesTimes4 },
+            StepBufferSpec{ "PlatePositionHigh", BufferExtent::PlatesTimes4 },
             StepBufferSpec{ "PlatePull", BufferExtent::PlatesTimes3 },
             StepBufferSpec{ "Owners", BufferExtent::PointsTimes4 },
             StepBufferSpec{ "FrontData", BufferExtent::PointsTimes4 },
@@ -142,7 +143,7 @@ namespace planet
         case BufferExtent::ShardJob:
             return 16u;
         case BufferExtent::PassiveMarginStats:
-            return 256u;
+            return 512u;
         default:
             return 0u;
         }

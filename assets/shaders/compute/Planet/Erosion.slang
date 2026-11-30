@@ -14,6 +14,10 @@ __include HEALPix;
 // Two dispatches, so that every cell reads the relief of the step before: ErodeReliefCS writes the new relief of each
 // live cell to ErodedRelief (by live-list slot), and ApplyErosionCS copies it into CrustState. Volcanic cells
 // (OrogenyVolcanic) keep the erosion of Plumes.slang and are not changed here, but they still act as neighbours.
+//
+// Sub-steps: kappa grows as 1 / dx^2, so a finer grid needs more explicit steps for the same D. The graph records
+// `substepSlots` pairs of the two dispatches. Each step uses n = ceil(kappa / ErosionKappaLimit) of them (at most
+// substepSlots), each with dt / n; the other pairs change nothing. When n = 1, the result is the same as one step.
 // The stream power law, sediment and isostasy are the next step (see the README).
 
 static const uint ShapingFlagErosionEnabled = 1u << 4u;
@@ -30,9 +34,25 @@ internal float CellElevationKm(in CrustFlagBits flags, in CrustStateData state, 
     return TectonicCellElevationKm(flags, state, timeMy);
 }
 
+// the diffusion number of a whole step, before any sub-steps
+internal float ErosionStepKappa(in uint point_count)
+{
+    // the cell spacing of the HEALPix grid
+    const float spacingKm = PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(point_count));
+
+    return ShapingConstants.ErosionDiffusivity * StepParams.TimeStepMy / (spacingKm * spacingKm);
+}
+
+internal uint ErosionSubstepCount(in float step_kappa, in uint substep_slots)
+{
+    const uint wanted = uint(ceil(step_kappa / ErosionKappaLimit));
+
+    return clamp(wanted, 1u, max(substep_slots, 1u));
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID)
+void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
 
@@ -41,14 +61,22 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    ErodedRelief.Store(slot, ErosionUnchanged);
-
     if ((ShapingConstants.Flags & ShapingFlagErosionEnabled) == 0u)
     {
         return;
     }
 
     const uint pointCount = StepParams.PointCount;
+    const float stepKappa = ErosionStepKappa(pointCount);
+    const uint substepCount = ErosionSubstepCount(stepKappa, substepSlots);
+
+    if (substep >= substepCount)
+    {
+        return;
+    }
+
+    ErodedRelief.Store(slot, ErosionUnchanged);
+
     const uint flattened = LiveCell.Load(slot);
     const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
     const CrustStateData state = LoadCrustStateIn(flattened);
@@ -60,10 +88,9 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    // the cell spacing of the HEALPix grid, and the diffusion number of this step
-    const float spacingKm = PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(pointCount));
-    const float dt = StepParams.TimeStepMy;
-    const float kappa = min(ShapingConstants.ErosionDiffusivity * dt / (spacingKm * spacingKm), ErosionKappaLimit);
+    // the time and the diffusion number of this sub-step
+    const float dt = StepParams.TimeStepMy / float(substepCount);
+    const float kappa = min(stepKappa / float(substepCount), ErosionKappaLimit);
 
     const uint plate = flattened / pointCount;
     const uint cell = flattened - plate * pointCount;
@@ -117,11 +144,24 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID)
+void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
 
     if (slot >= PlateLiveOffset.Load(StepParams.PlateCount))
+    {
+        return;
+    }
+
+    if ((ShapingConstants.Flags & ShapingFlagErosionEnabled) == 0u)
+    {
+        return;
+    }
+
+    const float stepKappa = ErosionStepKappa(StepParams.PointCount);
+    const uint substepCount = ErosionSubstepCount(stepKappa, substepSlots);
+
+    if (substep >= substepCount)
     {
         return;
     }

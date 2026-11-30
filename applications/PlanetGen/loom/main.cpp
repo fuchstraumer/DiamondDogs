@@ -28,6 +28,7 @@
 #include "PlanetGraph.hpp"
 #include "PlanetLiveApp.hpp"
 #include "PlanetPresets.hpp"
+#include "PlanetRecord.hpp"
 #include "PlanetSession.hpp"
 #include "PlanetShaders.hpp"
 #include "PlanetStep.hpp"
@@ -108,6 +109,17 @@ namespace
         int32_t ToolPort{ -1 };
         int32_t FrameLimit{ -1 };
         std::optional<bool> ValidationFull;
+        std::filesystem::path RecordDir;
+        std::string RecordPrefix;
+        std::vector<uint32_t> RecordLayers;
+        planet_loom::RecordLayout RecordLayout{ planet_loom::RecordLayout::Stacked };
+        uint32_t RecordEvery{ 1u };
+        int32_t RecordFps{ 15 };
+        int32_t RecordQp{ 26 };
+        int32_t RecordGop{ 30 };
+        int32_t RecordQuality{ 0 };
+        std::optional<int32_t> RecordQueue;
+        bool RecordRaw{ false };
     };
 
     struct VerifySnapshot
@@ -177,6 +189,38 @@ namespace
 
         projection = planet_loom::ProjectionToShaderIndex(named);
         return true;
+    }
+
+    [[nodiscard]] bool ParseLayerList(std::string_view text, std::vector<uint32_t>& out_layers)
+    {
+        out_layers.clear();
+        size_t start = 0u;
+
+        while (start <= text.size())
+        {
+            const size_t comma = text.find(',', start);
+            const std::string_view token = comma == std::string_view::npos
+                ? text.substr(start)
+                : text.substr(start, comma - start);
+
+            uint32_t mode = 0u;
+
+            if (token.empty() || !ParseMode(token, mode) || mode == 8u)
+            {
+                return false;
+            }
+
+            out_layers.push_back(mode);
+
+            if (comma == std::string_view::npos)
+            {
+                break;
+            }
+
+            start = comma + 1u;
+        }
+
+        return !out_layers.empty() && std::ssize(out_layers) <= planet_loom::k_MaxRecordStreams;
     }
 
     [[nodiscard]] std::optional<LoomOptions> ParseOptions(std::span<char* const> arguments)
@@ -342,6 +386,62 @@ namespace
             {
                 options.ValidationFull = false;
             }
+            else if (text.starts_with("--record-dir="))
+            {
+                options.RecordDir = text.substr(13u);
+                valid = !options.RecordDir.empty();
+            }
+            else if (text.starts_with("--record-prefix="))
+            {
+                options.RecordPrefix = std::string{ text.substr(16u) };
+                valid = !options.RecordPrefix.empty();
+            }
+            else if (text.starts_with("--record-layers="))
+            {
+                valid = ParseLayerList(text.substr(16u), options.RecordLayers);
+            }
+            else if (text == "--record-layout=stacked")
+            {
+                options.RecordLayout = planet_loom::RecordLayout::Stacked;
+            }
+            else if (text == "--record-layout=single")
+            {
+                options.RecordLayout = planet_loom::RecordLayout::Single;
+            }
+            else if (text.starts_with("--record-every="))
+            {
+                valid = ParseUint(text.substr(15u), options.RecordEvery) && options.RecordEvery > 0u;
+            }
+            else if (text.starts_with("--record-fps="))
+            {
+                valid = ParseInt(text.substr(13u), options.RecordFps) && options.RecordFps > 0 && options.RecordFps <= 240;
+            }
+            else if (text.starts_with("--record-qp="))
+            {
+                valid = ParseInt(text.substr(12u), options.RecordQp) && options.RecordQp >= 0 && options.RecordQp <= 51;
+            }
+            else if (text.starts_with("--record-gop="))
+            {
+                valid = ParseInt(text.substr(13u), options.RecordGop) && options.RecordGop >= 1;
+            }
+            else if (text.starts_with("--record-quality="))
+            {
+                valid = ParseInt(text.substr(17u), options.RecordQuality) && options.RecordQuality >= 0;
+            }
+            else if (text.starts_with("--record-queue="))
+            {
+                int32_t queueIndex = -1;
+                valid = ParseInt(text.substr(15u), queueIndex) && queueIndex >= 0;
+
+                if (valid)
+                {
+                    options.RecordQueue = queueIndex;
+                }
+            }
+            else if (text == "--record-raw")
+            {
+                options.RecordRaw = true;
+            }
             else
             {
                 valid = false;
@@ -388,8 +488,16 @@ namespace
                          "[--seed=N] [--plates=4..32] [--rift=on|off] [--erosion=on|off] [--order=4..9] [--steps=N] [--dt=F] "
                          "[--width=N] [--height=N] [--mode=0..8|name] [--plumes=default|none] [--words] "
                          "[--verify] [--self-verify] [--timestamps] [--explain] [--capture-dir=<dir>] "
+                         "[--record-dir=<dir>] [--record-prefix=<str>] [--record-layers=atlas,plates,age] "
+                         "[--record-layout=stacked|single] [--record-every=N] [--record-fps=N] [--record-qp=N] "
+                         "[--record-gop=N] [--record-quality=N] [--record-queue=N] [--record-raw] "
                          "[--live] [--paused] [--frames=N] [--tool-port=0..65535] [--validation=full|none]");
             return std::nullopt;
+        }
+
+        if (!options.RecordDir.empty() && options.RecordLayers.empty())
+        {
+            options.RecordLayers = { 7u, 1u, 2u };
         }
 
         return options;
@@ -553,10 +661,11 @@ namespace
             appNeeds.append_range(bootstrap::QueryPoolNeeds());
         }
 
+        const bool validationFull = options.ValidationFull.value_or(options.Verify);
         const bootstrap::DeviceConfig deviceConfig
         {
             .ApiVersion = rhi::ApiVersion::Latest,
-            .Validation = options.Verify ? rhi::ValidationLayers::Full : rhi::ValidationLayers::None,
+            .Validation = validationFull ? rhi::ValidationLayers::Full : rhi::ValidationLayers::None,
             .ApplicationName = "PlanetGenLoom",
         };
 
@@ -698,7 +807,7 @@ namespace
 
             if (step + 1u == options.Steps)
             {
-                graph->Trigger(planet_loom::k_RenderMapPass);
+                graph->Trigger(planet_loom::RenderMapPass);
             }
 
             if (!imports.UpdateUniforms(resources, stepTime, options.Width, options.Height, mapView, plumeState, shapingState))
@@ -803,7 +912,7 @@ namespace
             const size_t rotBytes = initial.Rotations.size() * sizeof(math::Float4);
             const size_t poleBytes = initial.PoleRates.size() * sizeof(math::Float4);
 
-            out_snapshot->Owners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::k_Owners), ownersBytes);
+            out_snapshot->Owners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
             out_snapshot->CrustFlags = ReadBack(resources, *graph, imports.CrustFlags, flagsBytes);
             out_snapshot->CrustState = ReadBack(resources, *graph, imports.CrustState, stateBytes);
             out_snapshot->Rotations = ReadBack(resources, *graph, imports.Rotations, rotBytes);
@@ -822,7 +931,7 @@ namespace
 
         if (!options.CaptureDir.empty())
         {
-            const GraphicsResource mapImage = graph->ImageOf(planet_loom::k_MapOutput);
+            const GraphicsResource mapImage = graph->ImageOf(planet_loom::MapOutput);
             if (mapImage)
             {
                 capture::FrameCapture capture{ resources, 1u, options.CaptureDir, 1u };
@@ -1153,6 +1262,50 @@ int main(int argc, char* argv[])
     if (options->ToolPort >= 0)
     {
         return planet_loom::RunHeadlessToolApp(arguments, ToLiveOptions(*options), *initial);
+    }
+
+    if (!options->RecordDir.empty())
+    {
+        bool validation = true;
+#ifdef NDEBUG
+        validation = false;
+#endif
+        if (options->ValidationFull.has_value())
+        {
+            validation = *options->ValidationFull;
+        }
+
+        const planet_loom::PlanetRecordOptions recordOptions
+        {
+            .OutputDir = options->RecordDir,
+            .Prefix = options->RecordPrefix,
+            .Layers = options->RecordLayers,
+            .Layout = options->RecordLayout,
+            .Preset = options->Preset,
+            .Shaping = options->Shaping.value_or(planet_loom::ShapingPreset::Legacy),
+            .Seed = options->Seed,
+            .Order = options->Order,
+            .Steps = options->Steps,
+            .Dt = options->Dt,
+            .Width = options->Width,
+            .Height = options->Height,
+            .Projection = options->Projection,
+            .RecordEvery = options->RecordEvery,
+            .FrameRate = options->RecordFps,
+            .ConstantQp = options->RecordQp,
+            .GopLength = options->RecordGop,
+            .QualityLevel = options->RecordQuality,
+            .QueueOverride = options->RecordQueue,
+            .RawAnnexB = options->RecordRaw,
+            .Words = options->Words,
+            .ValidationFull = validation,
+            .Timestamps = options->Timestamps,
+            .PlumesEnabled = options->PlumesEnabled,
+            .RiftEnabled = RiftWanted(*options),
+            .ErosionEnabled = ErosionWanted(*options),
+            .Explain = options->Explain,
+        };
+        return planet_loom::RunRecordSimulation(arguments, recordOptions, *initial) ? 0 : 1;
     }
 
     const bool needSnapshot = options->Verify || options->SelfVerify;

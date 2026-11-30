@@ -110,12 +110,13 @@ namespace planet
         const CrustFlagStorage storage = (*shaders)->CrustFlags();
         const StepSize size{ static_cast<uint32_t>(pointCount), static_cast<uint32_t>(plateCount) };
         const size_t plateWords = plates * sizeof(uint32_t);
-        const std::array<ZeroBufferSpec, 9> zeroed
+        const std::array<ZeroBufferSpec, 10> zeroed
         {
             ZeroBufferSpec{ "PlateCapCenters", plates * 4u * sizeof(float), true },
             ZeroBufferSpec{ "PlateCapSpread", plateWords, true },
             ZeroBufferSpec{ "PlateContinentalCount", plateWords, false },
             ZeroBufferSpec{ "PlateCounters", plates * 4u * sizeof(int32_t), true },
+            ZeroBufferSpec{ "PlatePositionHigh", plates * 4u * sizeof(int32_t), true },
             ZeroBufferSpec{ "PlateLiveCursor", plateWords, false },
             ZeroBufferSpec{ "PlateLiveOffset", (plates + 1u) * sizeof(uint32_t), true },
             ZeroBufferSpec{ "LiveDispatch", 3u * sizeof(uint32_t), true },
@@ -440,13 +441,14 @@ namespace planet
         const size_t plates = static_cast<size_t>(plateCount);
         const CrustFlagStorage storage = (*shaders)->CrustFlags();
         const StepSize size{ static_cast<uint32_t>(pointCount), static_cast<uint32_t>(plateCount) };
-        const std::array<ZeroBufferSpec, 6> zeroed
+        const std::array<ZeroBufferSpec, 7> zeroed
         {
             ZeroBufferSpec{ "PlateCapCenters", plates * 4u * sizeof(float), false },
             ZeroBufferSpec{ "PlateCapSpread", plates * sizeof(uint32_t), false },
             ZeroBufferSpec{ "LiveGroupCounts", LiveGroupCount(size) * sizeof(uint32_t), false },
             ZeroBufferSpec{ "PlateContinentalCount", plates * sizeof(uint32_t), true },
             ZeroBufferSpec{ "PlateCounters", plates * 4u * sizeof(int32_t), true },
+            ZeroBufferSpec{ "PlatePositionHigh", plates * 4u * sizeof(int32_t), true },
             ZeroBufferSpec{ "PlatePull", plates * 3u * sizeof(int32_t), true },
         };
         GpuBuffers buffers(context.Session.Resources());

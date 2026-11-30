@@ -5,7 +5,7 @@ __include HEALPix;
 /*
     TorqueSums treats each plate as a rigid body and computes the torque balance needs to be to move the
     plates during the sim. This math is run as fixed point arithmetic, because atomic operations on 
-    floats change with ordering. This only holds up to ~130k points: more would need int64 atomics.
+    floats change with ordering. The position sums are 64-bit (PlatePositionHigh holds the high words).
 */
 
 static const float PositionSumScale = 16384.0f;
@@ -47,8 +47,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     // the centroid comes from the first dispatch: we get it back into floating point,
     // average it, and then rotate it to the world frame. we then adjust the trench amount
     // based on the plates speed and age
-    const int3 positionSumInt = plateCounters.xyz;
-    const float3 positionSum = (float3(positionSumInt) * PositionSumScaleInv);
+    const float3 positionSum = LoadPlatePositionSumIn(underPlate) * PositionSumScaleInv;
 
     const float3 centroidLocal = positionSum / float(cellCount);
     const float3x4 plateFrame = LoadRotation(underPlate);

@@ -1078,6 +1078,7 @@ namespace planet
             buffers.AddStorage("PoleRatesIn", std::as_bytes(std::span{ poleRates }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateRiftIn", std::as_bytes(std::span{ plateRift }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateCounters", std::as_bytes(std::span{ plateCounters }), false) != PlanetGpuError::Success ||
+            buffers.AddZeroedStorage("PlatePositionHigh", 4u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateContinentalCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlatePull", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateLiveCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||

@@ -20,6 +20,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from planet_healpix_analysis import analyze_pghp
+from planet_ocean_order import ocean_order_report
 
 
 class JsonRpcClient:
@@ -113,7 +114,7 @@ def _print_summary_table(checkpoints: list[dict[str, Any]], preset: str, order: 
     header = (
         f"{'Age':>6} {'Verdict':>7} {'Land%':>6} {'W1km':>6} {'p99':>5} {'N_eff':>5} {'MaxP%':>6} "
         f"{'Frags':>6} {'Conf':>5} {'Hole':>5} {'AgeM':>5} {'Yng%':>5} "
-        f"{'Cliff':>6} {'Smr%':>5} {'Crv%':>5} {'Cmb%':>5} {'Wake':>5} {'Born/s':>6} {'Col':>4} {'Rift':>4} {'RBlk':>4}"
+        f"{'Cliff':>6} {'Smr%':>5} {'Crv%':>5} {'Cmb%':>5} {'Coh':>5} {'Frg%':>5} {'Aln':>5} {'Wake':>5} {'Born/s':>6} {'Col':>4} {'Rift':>4} {'RBlk':>4}"
     )
     print(header)
     print("-" * len(header))
@@ -126,6 +127,7 @@ def _print_summary_table(checkpoints: list[dict[str, Any]], preset: str, order: 
         tp = hp["topology"]
         hy = hp["hypsometry"]
         sf = hp["seafloor_and_orogeny"]
+        oo = cp["ocean_order"]
         dstep = max(cp["step"] - prev_step, 1)
         born_total = int(tm.get("OceanCellsBorn", 0))
         born_per_step = (born_total - prev_born) / dstep if cp["step"] > 0 else 0.0
@@ -138,7 +140,8 @@ def _print_summary_table(checkpoints: list[dict[str, Any]], preset: str, order: 
             f"{pe['plate_fragments_total']:6d} {tp['continental_components_le4_cells']:5d} {tp['ocean_pinholes_1cell']:5d} "
             f"{sf['ocean_age_mean_my']:5.1f} {sf['young_ridge_frac_under_5my']*100:5.1f} "
             f"{sf['interior_age_cliff_norm']:6.2f} {sf['copy_smear_area_frac']*100:5.2f} "
-            f"{sf['age_curvature_gt3_frac']*100:5.1f} {sf['comb_tooth_frac']*100:5.2f} {wake_str:>5} "
+            f"{sf['age_curvature_gt3_frac']*100:5.1f} {sf['comb_tooth_frac']*100:5.2f} "
+            f"{oo['coherence_median']:5.3f} {oo['isochron_fragment_frac']*100:5.2f} {oo['defect_alignment']:5.3f} {wake_str:>5} "
             f"{born_per_step:6.0f} {int(tm.get('CollisionsTriggered', 0)):4d} "
             f"{int(tm.get('RiftsCompleted', 0)):4d} {int(tm.get('RiftsBlockedNoFreeSlot', 0)):4d}"
         )
@@ -298,6 +301,7 @@ def main() -> int:
             telemetry = client.call("planet.telemetry")
             dump = client.call("planet.dump_state", {"Name": f"state_{tag}"})
             healpix = analyze_pghp(dump["Path"])
+            ocean_order = ocean_order_report(dump["Path"])
 
             captures: dict[str, str] = {}
             if not args.no_images:
@@ -327,6 +331,7 @@ def main() -> int:
             combined_verdict = _merge_verdict(telemetry.get("Verdict", "PASS"), healpix["verdict"])
             combined_flags = list(dict.fromkeys(list(telemetry.get("Flags", [])) + list(healpix["flags"])))
             checkpoints.append({
+                "ocean_order": ocean_order,
                 "age_my": target_age,
                 "step": current_steps,
                 "verdict": combined_verdict,

@@ -249,7 +249,7 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
         }
         else
         {
-            const float3 positionSum = float3(plateCounters.xyz);
+            const float3 positionSum = LoadPlatePositionSumIn(plate);
             const float posLength = length(positionSum);
             if (posLength < 1.0e-3f * PositionSumScale * float(count))
             {

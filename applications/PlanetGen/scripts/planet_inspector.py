@@ -292,6 +292,28 @@ def healpix_vec_to_pix(dx: float, dy: float, dz: float, order: int) -> int:
     return (base_face << (2 * order)) | _spread_bits_16(face_x) | (_spread_bits_16(face_y) << 1)
 
 
+def _read_ocean_order_row(pghp_path: str) -> dict[str, Any] | None:
+    """The planet_ocean_order.py scalars for this dump's frame, from ocean_order.csv beside it (None if absent)."""
+    m = _PGHP_RE.match(os.path.basename(pghp_path))
+    csv_path = os.path.join(os.path.dirname(pghp_path), "ocean_order.csv")
+
+    if not m or not os.path.exists(csv_path):
+        return None
+
+    frame = int(m.group("idx"))
+
+    with open(csv_path, "r", encoding="utf-8") as f:
+        header = f.readline().strip().split(",")
+
+        for line in f:
+            values = line.strip().split(",")
+
+            if values and values[0].isdigit() and int(values[0]) == frame:
+                return {k: round(float(v), 4) for k, v in zip(header, values)}
+
+    return None
+
+
 class PghpCache:
     """Thread-safe LRU cache of loaded .pghp snapshots for sub-millisecond hover/click probing."""
 
@@ -393,7 +415,8 @@ def scan_runs(root_dir: str) -> dict[str, dict[str, Any]]:
                 all_indices_set.update(idx_map.keys())
 
             proj_out: dict[str, Any] = {}
-            layer_order = ["atlas", "age", "plates", "elevation", "relief", "fronts", "plumes", "voronoi", "raw"]
+            layer_order = ["atlas", "age", "plates", "elevation", "relief", "fronts", "plumes", "coherence", "isochron", "defects",
+                           "voronoi", "raw"]
             for proj, p_entry in sorted(projections.items()):
                 sorted_layers = sorted(
                     p_entry["layers"].keys(),
@@ -533,6 +556,7 @@ class InspectorState:
                 "max_pct": round(100.0 * float(np.max(shares)), 1) if shares.size > 0 else 0.0,
                 "n_eff": round(1.0 / hhi, 1) if hhi > 0.0 else 0.0,
             },
+            "ocean_order": _read_ocean_order_row(pghp_path),
         }
 
         with self._stats_lock:

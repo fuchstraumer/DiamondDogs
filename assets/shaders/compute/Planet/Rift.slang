@@ -46,6 +46,10 @@ static const uint RiftOutcomeTrialSkipped = 6u;
 static const uint RiftOutcomePassiveCollapse = 7u;
 
 static const float PassiveMarginScale = 1024.0f;
+// PassiveMarginStats: 8 low words for each plate in [0, 256), then their high words at the same offset + 256, so
+// that each position sum is a 64-bit integer (a 32-bit sum overflows above ~2.1M cells on one plate)
+static const uint PassiveMarginHighBase = 256u;
+static const uint PassiveMarginWords = 512u;
 static const float PassiveCollapseMinOceanFrac = 0.008f;
 static const float PassiveCollapseMinTotalOceanFrac = 0.015f;
 static const float PassiveCollapseMinContFrac = 0.002f;
@@ -135,20 +139,31 @@ internal void ClearRiftJob(uint outcome)
     RiftDispatch.Store(2u, 1u);
 }
 
-// Clears the 256-word per-plate PassiveMarginStats scratch buffer before ScanPassiveMarginsCS.
+// Clears the 512-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClearPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint base = threadId.x * 4u;
+    const uint base = threadId.x * 8u;
 
-    if (base < 256u)
+    if (base < PassiveMarginWords)
     {
-        PassiveMarginStats.Store(base + 0u, 0);
-        PassiveMarginStats.Store(base + 1u, 0);
-        PassiveMarginStats.Store(base + 2u, 0);
-        PassiveMarginStats.Store(base + 3u, 0);
+        [unroll]
+        for (uint word = 0u; word < 8u; ++word)
+        {
+            PassiveMarginStats.Store(base + word, 0);
+        }
     }
+}
+
+internal void AddPassiveMarginSum(uint index, int value)
+{
+    AddWideSum(PassiveMarginStats, index, PassiveMarginStats, PassiveMarginHighBase + index, value);
+}
+
+internal float LoadPassiveMarginSumIn(uint index)
+{
+    return WideSumToFloat(PassiveMarginStatsIn.Load(index), PassiveMarginStatsIn.Load(PassiveMarginHighBase + index));
 }
 
 // Accumulates per-plate continental and old-ocean (>= SubductionInitAgeMy) cell counts and fixed-point
@@ -221,17 +236,17 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 
             if (sumContN > 0)
             {
-                PassiveMarginStats.Add(base + 0u, sumContX);
-                PassiveMarginStats.Add(base + 1u, sumContY);
-                PassiveMarginStats.Add(base + 2u, sumContZ);
+                AddPassiveMarginSum(base + 0u, sumContX);
+                AddPassiveMarginSum(base + 1u, sumContY);
+                AddPassiveMarginSum(base + 2u, sumContZ);
                 PassiveMarginStats.Add(base + 3u, sumContN);
             }
 
             if (sumOldN > 0)
             {
-                PassiveMarginStats.Add(base + 4u, sumOldX);
-                PassiveMarginStats.Add(base + 5u, sumOldY);
-                PassiveMarginStats.Add(base + 6u, sumOldZ);
+                AddPassiveMarginSum(base + 4u, sumOldX);
+                AddPassiveMarginSum(base + 5u, sumOldY);
+                AddPassiveMarginSum(base + 6u, sumOldZ);
                 PassiveMarginStats.Add(base + 7u, sumOldN);
             }
         }
@@ -242,17 +257,17 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 
         if (contCount > 0)
         {
-            PassiveMarginStats.Add(base + 0u, contPos.x);
-            PassiveMarginStats.Add(base + 1u, contPos.y);
-            PassiveMarginStats.Add(base + 2u, contPos.z);
+            AddPassiveMarginSum(base + 0u, contPos.x);
+            AddPassiveMarginSum(base + 1u, contPos.y);
+            AddPassiveMarginSum(base + 2u, contPos.z);
             PassiveMarginStats.Add(base + 3u, contCount);
         }
 
         if (oldOceanCount > 0)
         {
-            PassiveMarginStats.Add(base + 4u, oldOceanPos.x);
-            PassiveMarginStats.Add(base + 5u, oldOceanPos.y);
-            PassiveMarginStats.Add(base + 6u, oldOceanPos.z);
+            AddPassiveMarginSum(base + 4u, oldOceanPos.x);
+            AddPassiveMarginSum(base + 5u, oldOceanPos.y);
+            AddPassiveMarginSum(base + 6u, oldOceanPos.z);
             PassiveMarginStats.Add(base + 7u, oldOceanCount);
         }
     }
@@ -406,14 +421,14 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             if (contN >= minCont && oldN >= minOld && totalOceanN >= minTotalOcean)
             {
                 const float3 cSum = float3(
-                    float(PassiveMarginStatsIn.Load(base + 0u)),
-                    float(PassiveMarginStatsIn.Load(base + 1u)),
-                    float(PassiveMarginStatsIn.Load(base + 2u))
+                    LoadPassiveMarginSumIn(base + 0u),
+                    LoadPassiveMarginSumIn(base + 1u),
+                    LoadPassiveMarginSumIn(base + 2u)
                 );
                 const float3 oSum = float3(
-                    float(PassiveMarginStatsIn.Load(base + 4u)),
-                    float(PassiveMarginStatsIn.Load(base + 5u)),
-                    float(PassiveMarginStatsIn.Load(base + 6u))
+                    LoadPassiveMarginSumIn(base + 4u),
+                    LoadPassiveMarginSumIn(base + 5u),
+                    LoadPassiveMarginSumIn(base + 6u)
                 );
 
                 if (length(cSum) > 1.0f && length(oSum) > 1.0f)
@@ -433,14 +448,14 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             {
                 const uint base = collapseSource * 8u;
                 collapseContDir = normalize(float3(
-                    float(PassiveMarginStatsIn.Load(base + 0u)),
-                    float(PassiveMarginStatsIn.Load(base + 1u)),
-                    float(PassiveMarginStatsIn.Load(base + 2u))
+                    LoadPassiveMarginSumIn(base + 0u),
+                    LoadPassiveMarginSumIn(base + 1u),
+                    LoadPassiveMarginSumIn(base + 2u)
                 ));
                 collapseOceanDir = normalize(float3(
-                    float(PassiveMarginStatsIn.Load(base + 4u)),
-                    float(PassiveMarginStatsIn.Load(base + 5u)),
-                    float(PassiveMarginStatsIn.Load(base + 6u))
+                    LoadPassiveMarginSumIn(base + 4u),
+                    LoadPassiveMarginSumIn(base + 5u),
+                    LoadPassiveMarginSumIn(base + 6u)
                 ));
                 const float3x3 sourceRotation = LoadRotationRW(collapseSource);
                 const float3 crossOC = cross(mul(sourceRotation, collapseOceanDir), mul(sourceRotation, collapseContDir));

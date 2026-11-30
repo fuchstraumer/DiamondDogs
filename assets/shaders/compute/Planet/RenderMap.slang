@@ -71,7 +71,8 @@ internal float WrapLongitude(in float lon)
     return lon - TwoPi * floor((lon + Pi) / TwoPi);
 }
 
-internal bool ProjectUvToSphere(in float u,
+internal bool ProjectUvToSphere(in RenderMapParams view,
+                                in float u,
                                 in float v,
                                 out float3 worldPoint,
                                 out float lat,
@@ -81,11 +82,11 @@ internal bool ProjectUvToSphere(in float u,
     lat = 0.0f;
     lon = 0.0f;
 
-    const uint projection = RenderMapConstants.Projection;
+    const uint projection = view.Projection;
 
     if (projection == RenderProjectionEquirectangular)
     {
-        lon = WrapLongitude(RenderMapConstants.CenterLonRad + (u - 0.5f) * TwoPi);
+        lon = WrapLongitude(view.CenterLonRad + (u - 0.5f) * TwoPi);
         lat = (0.5f - v) * Pi;
         float sinLat;
         float cosLat;
@@ -97,7 +98,7 @@ internal bool ProjectUvToSphere(in float u,
         return true;
     }
 
-    const float mapAspect = float(RenderMapConstants.Width) / max(float(RenderMapConstants.Height), 1.0f);
+    const float mapAspect = float(view.Width) / max(float(view.Height), 1.0f);
 
     if (projection == RenderProjectionEqualEarth)
     {
@@ -159,7 +160,7 @@ internal bool ProjectUvToSphere(in float u,
 
         const float sinLat = clamp(sin(theta) / mFactor, -1.0f, 1.0f);
         lat = asin(sinLat);
-        lon = WrapLongitude(RenderMapConstants.CenterLonRad + deltaLon);
+        lon = WrapLongitude(view.CenterLonRad + deltaLon);
         float sinLon;
         float cosLon;
         sincos(lon, sinLon, cosLon);
@@ -198,7 +199,7 @@ internal bool ProjectUvToSphere(in float u,
 
         const float sinLat = clamp((2.0f * theta + sin(2.0f * theta)) / Pi, -1.0f, 1.0f);
         lat = asin(sinLat);
-        lon = WrapLongitude(RenderMapConstants.CenterLonRad + deltaLon);
+        lon = WrapLongitude(view.CenterLonRad + deltaLon);
         float sinLon;
         float cosLon;
         sincos(lon, sinLon, cosLon);
@@ -233,8 +234,8 @@ internal bool ProjectUvToSphere(in float u,
         float cosCLat;
         float sinCLon;
         float cosCLon;
-        sincos(RenderMapConstants.CenterLatRad, sinCLat, cosCLat);
-        sincos(RenderMapConstants.CenterLonRad, sinCLon, cosCLon);
+        sincos(view.CenterLatRad, sinCLat, cosCLat);
+        sincos(view.CenterLonRad, sinCLon, cosCLon);
         const float3 forward = float3(cosCLat * cosCLon, cosCLat * sinCLon, sinCLat);
         const float3 refUp = (abs(forward.z) < 0.999f) ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
         const float3 east = normalize(cross(refUp, forward));
@@ -248,7 +249,7 @@ internal bool ProjectUvToSphere(in float u,
     // Lambert azimuthal equal-area hemisphere: zAbs = 1 - r^2 gives uniform area from pole (r=0) to equator (r=1).
     const float zAbs = 1.0f - r2;
     const float sinColat = sqrt(max(1.0f - zAbs * zAbs, 0.0f));
-    const float phi = atan2(py, px) + RenderMapConstants.CenterLonRad;
+    const float phi = atan2(py, px) + view.CenterLonRad;
     float sinPhi;
     float cosPhi;
     sincos(phi, sinPhi, cosPhi);
@@ -384,7 +385,7 @@ float3 BathymetryTopographyColor(float elevKm, bool isContinental, bool isSubduc
     return color;
 }
 
-float4 SampleElevationCorner(int pt)
+float4 SampleElevationCorner(int pt, in float time)
 {
     if (pt < 0)
     {
@@ -407,14 +408,14 @@ float4 SampleElevationCorner(int pt)
     const uint frontType = front.GetSubduction();
     const bool isSubduction = (frontType == 1u || frontType == 2u);
 
-    const float baseElev = BaseCrustElevationKm(isContinental, state.GetBirth(), RenderMapConstants.Time);
+    const float baseElev = BaseCrustElevationKm(isContinental, state.GetBirth(), time);
     const float reliefKm = state.GetRelief();
     const float3 cellWorldPos = HealpixPixToVec(uint(pt), StepParams.HealpixOrder);
-    const float swellKm = EvaluatePlumeSwellKm(cellWorldPos, RenderMapConstants.Time);
+    const float swellKm = EvaluatePlumeSwellKm(cellWorldPos, time);
     return float4(baseElev + reliefKm + swellKm, isContinental ? 1.0f : 0.0f, isSubduction ? 1.0f : 0.0f, reliefKm);
 }
 
-internal float4 SampleBilinearElevationAtPoint(in float3 dir, out float dEdU, out float dEdV, out float3 tU, out float3 tV)
+internal float4 SampleBilinearElevationAtPoint(in float3 dir, in float time, out float dEdU, out float dEdV, out float3 tU, out float3 tV)
 {
     uint baseFace = 0u;
     float2 faceUV = float2(0.0f, 0.0f);
@@ -429,10 +430,10 @@ internal float4 SampleBilinearElevationAtPoint(in float3 dir, out float dEdU, ou
     const int p01 = HealpixSampleIndex(baseFace, baseXY.x, baseXY.y + 1, StepParams.HealpixOrder);
     const int p11 = HealpixSampleIndex(baseFace, baseXY.x + 1, baseXY.y + 1, StepParams.HealpixOrder);
 
-    float4 s00 = (p00 >= 0) ? SampleElevationCorner(p00) : float4(0.0f);
-    float4 s10 = (p10 >= 0) ? SampleElevationCorner(p10) : float4(0.0f);
-    float4 s01 = (p01 >= 0) ? SampleElevationCorner(p01) : float4(0.0f);
-    float4 s11 = (p11 >= 0) ? SampleElevationCorner(p11) : float4(0.0f);
+    float4 s00 = (p00 >= 0) ? SampleElevationCorner(p00, time) : float4(0.0f);
+    float4 s10 = (p10 >= 0) ? SampleElevationCorner(p10, time) : float4(0.0f);
+    float4 s01 = (p01 >= 0) ? SampleElevationCorner(p01, time) : float4(0.0f);
+    float4 s11 = (p11 >= 0) ? SampleElevationCorner(p11, time) : float4(0.0f);
 
     // Karlbauer et al. (2024) 24-corner bridge across missing rhombic-dodecahedron diagonal corners
     if (p00 < 0) s00 = 0.5f * (s10 + s01);
@@ -719,12 +720,12 @@ internal float AtlasLineCoverage(in float value, in float spacing, in float perP
 }
 
 // the scale bar: AtlasLowestKm .. AtlasHighestKm left to right, a tick every km, a tall white tick at sea level
-internal bool AtlasScaleBar(in uint2 pixel, out float3 rgb)
+internal bool AtlasScaleBar(in RenderMapParams view, in uint2 pixel, out float3 rgb)
 {
     rgb = float3(0.0f, 0.0f, 0.0f);
-    const uint barWidth = min(320u, RenderMapConstants.Width / 3u);
+    const uint barWidth = min(320u, view.Width / 3u);
     const uint left = 12u;
-    const uint bottom = RenderMapConstants.Height - 12u;
+    const uint bottom = view.Height - 12u;
     const uint barTop = bottom - 10u;
     const uint tickTop = barTop - 6u;
 
@@ -765,18 +766,18 @@ internal bool AtlasScaleBar(in uint2 pixel, out float3 rgb)
     return true;
 }
 
-internal float3 RenderAtlas(in uint2 pixel, in float3 worldPoint, in float lat, in float lon)
+internal float3 RenderAtlas(in RenderMapParams view, in uint2 pixel, in float3 worldPoint, in float lat, in float lon)
 {
     float3 scaleRgb;
 
-    if (AtlasScaleBar(pixel, scaleRgb))
+    if (AtlasScaleBar(view, pixel, scaleRgb))
     {
         return scaleRgb;
     }
 
     float dEdU, dEdV;
     float3 tU, tV;
-    const float4 s = SampleBilinearElevationAtPoint(worldPoint, dEdU, dEdV, tU, tV);
+    const float4 s = SampleBilinearElevationAtPoint(worldPoint, view.Time, dEdU, dEdV, tU, tV);
     const float elevKm = s.x;
     const bool isLand = elevKm >= 0.0f;
 
@@ -802,7 +803,7 @@ internal float3 RenderAtlas(in uint2 pixel, in float3 worldPoint, in float lat, 
     float3 rgb = AtlasRamp(elevKm) * lerp(1.0f, shade, isLand ? 1.0f : 0.6f);
 
     // the vertical size of one pixel, in radians of arc
-    const float pixelArc = Pi / float(RenderMapConstants.Height);
+    const float pixelArc = Pi / float(view.Height);
     const float kmPerPixel = length(gradWorld) * pixelArc;
 
     // faint contours every km, then the coastline over them
@@ -812,7 +813,7 @@ internal float3 RenderAtlas(in uint2 pixel, in float3 worldPoint, in float lat, 
     rgb = lerp(rgb, float3(0.08f, 0.09f, 0.10f), coast * 0.85f);
 
     // a faint graticule every 30 degrees, the equator a little stronger
-    const float degreesPerPixel = 180.0f / float(RenderMapConstants.Height);
+    const float degreesPerPixel = 180.0f / float(view.Height);
     const float latDeg = lat * (180.0f / Pi);
     const float lonDeg = lon * (180.0f / Pi);
     const float latLine = AtlasLineCoverage(latDeg, 30.0f, degreesPerPixel, 0.25f);
@@ -823,37 +824,35 @@ internal float3 RenderAtlas(in uint2 pixel, in float3 worldPoint, in float lat, 
     return rgb;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
+internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
 {
-    if (threadId.x >= RenderMapConstants.Width || threadId.y >= RenderMapConstants.Height)
+    if (pixel.x >= view.Width || pixel.y >= view.Height)
     {
         return;
     }
 
-    const uint mode = RenderMapConstants.Mode;
+    const uint mode = view.Mode;
 
     if (mode == RenderModeAtlas)
     {
         float3 scaleRgb;
 
-        if (AtlasScaleBar(threadId.xy, scaleRgb))
+        if (AtlasScaleBar(view, pixel, scaleRgb))
         {
-            MapOutput[threadId.xy] = float4(scaleRgb, 1.0f);
+            MapOutput[pixel] = float4(scaleRgb, 1.0f);
             return;
         }
     }
 
-    const bool hasCrop = (RenderMapConstants.CropMaxU > RenderMapConstants.CropMinU) &&
-                         (RenderMapConstants.CropMaxV > RenderMapConstants.CropMinV);
-    const float minU = hasCrop ? RenderMapConstants.CropMinU : 0.0f;
-    const float minV = hasCrop ? RenderMapConstants.CropMinV : 0.0f;
-    const float maxU = hasCrop ? RenderMapConstants.CropMaxU : 1.0f;
-    const float maxV = hasCrop ? RenderMapConstants.CropMaxV : 1.0f;
+    const bool hasCrop = (view.CropMaxU > view.CropMinU) &&
+                         (view.CropMaxV > view.CropMinV);
+    const float minU = hasCrop ? view.CropMinU : 0.0f;
+    const float minV = hasCrop ? view.CropMinV : 0.0f;
+    const float maxU = hasCrop ? view.CropMaxU : 1.0f;
+    const float maxV = hasCrop ? view.CropMaxV : 1.0f;
 
-    const float rawU = (float(threadId.x) + 0.5f) / float(RenderMapConstants.Width);
-    const float rawV = (float(threadId.y) + 0.5f) / float(RenderMapConstants.Height);
+    const float rawU = (float(pixel.x) + 0.5f) / float(view.Width);
+    const float rawV = (float(pixel.y) + 0.5f) / float(view.Height);
     const float u = lerp(minU, maxU, rawU);
     const float v = lerp(minV, maxV, rawV);
 
@@ -861,15 +860,15 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
     float lat;
     float lon;
 
-    if (!ProjectUvToSphere(u, v, worldPoint, lat, lon))
+    if (!ProjectUvToSphere(view, u, v, worldPoint, lat, lon))
     {
         if (mode == RenderModeRaw)
         {
-            MapOutput[threadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            MapOutput[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
         else
         {
-            MapOutput[threadId.xy] = float4(0.02f, 0.03f, 0.05f, 1.0f);
+            MapOutput[pixel] = float4(0.02f, 0.03f, 0.05f, 1.0f);
         }
 
         return;
@@ -878,15 +877,15 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
     {
         float dEdU, dEdV;
         float3 tU, tV;
-        const float elevKm = SampleBilinearElevationAtPoint(worldPoint, dEdU, dEdV, tU, tV).x;
+        const float elevKm = SampleBilinearElevationAtPoint(worldPoint, view.Time, dEdU, dEdV, tU, tV).x;
         const uint code = uint(round(saturate((elevKm + 11.0f) / 22.0f) * 65535.0f));
-        MapOutput[threadId.xy] = float4(float(code >> 8u) / 255.0f, float(code & 0xffu) / 255.0f, 0.0f, 1.0f);
+        MapOutput[pixel] = float4(float(code >> 8u) / 255.0f, float(code & 0xffu) / 255.0f, 0.0f, 1.0f);
         return;
     }
 
     if (mode == RenderModeAtlas)
     {
-        MapOutput[threadId.xy] = float4(RenderAtlas(threadId.xy, worldPoint, lat, lon), 1.0f);
+        MapOutput[pixel] = float4(RenderAtlas(view, pixel, worldPoint, lat, lon), 1.0f);
         return;
     }
 
@@ -899,7 +898,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
         {
             float dEdU, dEdV;
             float3 tU, tV;
-            const float4 s = SampleBilinearElevationAtPoint(worldPoint, dEdU, dEdV, tU, tV);
+            const float4 s = SampleBilinearElevationAtPoint(worldPoint, view.Time, dEdU, dEdV, tU, tV);
             const bool isLand = s.y >= 0.5f;
             float3 rgb = BathymetryTopographyColor(s.x, isLand, s.z >= 0.35f, s.w);
             if (!isLand && s.y > 0.02f)
@@ -921,7 +920,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
             }
             rgb *= shade;
 
-            MapOutput[threadId.xy] = float4(rgb, 1.0f);
+            MapOutput[pixel] = float4(rgb, 1.0f);
             return;
         }
 
@@ -932,7 +931,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
 
         float dEdU, dEdV;
         float3 tU, tV;
-        const float4 s = SampleBilinearElevationAtPoint(warpedPoint, dEdU, dEdV, tU, tV);
+        const float4 s = SampleBilinearElevationAtPoint(warpedPoint, view.Time, dEdU, dEdV, tU, tV);
         const bool isSubduction = s.z >= 0.35f;
         const float trenchDepress = ShapingConstants.TrenchDepthKm * saturate((s.z - 0.25f) / 0.75f);
         const float rawElev = s.x + ShapingConstants.AtollLandBias - trenchDepress;
@@ -975,7 +974,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
         const float shade = clamp(1.0f - hillScale * dot(gradWorld * cellScale, sunDir), 0.68f, 1.28f);
         rgb *= shade;
 
-        MapOutput[threadId.xy] = float4(rgb, 1.0f);
+        MapOutput[pixel] = float4(rgb, 1.0f);
         return;
     }
 
@@ -1012,8 +1011,8 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
                 // Draw a crisp 1-pixel dark seam wherever an adjacent screen pixel belongs to a different plate,
                 // so Fibonacci-adjacent plate hues (e.g. P7 vs P20) never camouflage a real plate boundary.
                 bool onPlateSeam = false;
-                const float invW = 1.0f / float(RenderMapConstants.Width);
-                const float invH = 1.0f / float(RenderMapConstants.Height);
+                const float invW = 1.0f / float(view.Width);
+                const float invH = 1.0f / float(view.Height);
                 const float2 neighborOffsets[2] = { float2(invW, 0.0f), float2(0.0f, invH) };
                 for (uint nIdx = 0u; nIdx < 2u; ++nIdx)
                 {
@@ -1022,7 +1021,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
                     float3 nWorld;
                     float nLat;
                     float nLon;
-                    if (ProjectUvToSphere(nu, nv, nWorld, nLat, nLon))
+                    if (ProjectUvToSphere(view, nu, nv, nWorld, nLat, nLon))
                     {
                         const int nPt = int(HealpixVecToPix(nWorld, StepParams.HealpixOrder));
                         const int nPlate = LoadOwnersIn(uint(nPt)).GetBestPlate();
@@ -1046,7 +1045,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
             }
             else
             {
-                const float age = max(RenderMapConstants.Time - state.GetBirth(), 0.0f);
+                const float age = max(view.Time - state.GetBirth(), 0.0f);
                 // Young ridge (0 My) bright yellow-red -> old ocean (120+ My) dark blue
                 rgb = Heatmap(1.0f - saturate(age / 120.0f));
             }
@@ -1095,7 +1094,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
         else if (mode == RenderModePlumes)
         {
             rgb = isContinental ? float3(0.15f, 0.16f, 0.18f) : float3(0.03f, 0.05f, 0.11f);
-            const float swellKm = EvaluatePlumeSwellKm(worldPoint, RenderMapConstants.Time);
+            const float swellKm = EvaluatePlumeSwellKm(worldPoint, view.Time);
             if (swellKm > 0.05f)
             {
                 rgb = lerp(rgb, float3(0.06f, 0.34f, 0.50f), saturate(swellKm / 1.8f));
@@ -1103,7 +1102,7 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
 
             if (state.GetOrogenyType() == OrogenyVolcanic && state.GetRelief() > 0.05f)
             {
-                const float volcanicAge = max(RenderMapConstants.Time - state.GetOrogenyTime(), 0.0f);
+                const float volcanicAge = max(view.Time - state.GetOrogenyTime(), 0.0f);
                 const float freshness = 1.0f - saturate(volcanicAge / 80.0f);
                 const float3 oldSeamountColor = float3(0.36f, 0.12f, 0.54f);
                 const float3 warmChainColor = float3(0.95f, 0.32f, 0.12f);
@@ -1122,13 +1121,13 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
                 {
                     const MantlePlumeGpu plume = PlumeConstants.Plumes[plumeIdx];
                     const float lifeEnvelope = EvaluatePlumeLifeEnvelope(
-                        RenderMapConstants.Time, plume.TimingAndPulse.x, plume.TimingAndPulse.y);
+                        view.Time, plume.TimingAndPulse.x, plume.TimingAndPulse.y);
                     if (lifeEnvelope <= 0.0f)
                     {
                         continue;
                     }
 
-                    const float3 plumePos = EvaluatePlumePosition(plume, RenderMapConstants.Time, driftEnabled);
+                    const float3 plumePos = EvaluatePlumePosition(plume, view.Time, driftEnabled);
                     const float distKm = GeodesicKm(worldPoint, plumePos);
                     if (abs(distKm - plume.PositionAndRadius.w) < 35.0f)
                     {
@@ -1143,5 +1142,37 @@ void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
         }
     }
 
-    MapOutput[threadId.xy] = float4(rgb, 1.0f);
+    MapOutput[pixel] = float4(rgb, 1.0f);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void RenderMapCS(uint3 threadId : SV_DispatchThreadID)
+{
+    RenderMapPixel(threadId.xy, RenderMapConstants);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void RenderMapPanelCS(uint3 threadId : SV_DispatchThreadID,
+                      uniform uint width,
+                      uniform uint height,
+                      uniform float time,
+                      uniform uint mode,
+                      uniform uint projection)
+{
+    RenderMapParams view;
+    view.Width = width;
+    view.Height = height;
+    view.Time = time;
+    view.Mode = mode;
+    view.Projection = projection;
+    view.CenterLonRad = 0.0f;
+    view.CenterLatRad = 0.0f;
+    view.Pad0 = 0.0f;
+    view.CropMinU = 0.0f;
+    view.CropMinV = 0.0f;
+    view.CropMaxU = 1.0f;
+    view.CropMaxV = 1.0f;
+    RenderMapPixel(threadId.xy, view);
 }

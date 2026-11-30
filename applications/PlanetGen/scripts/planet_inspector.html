@@ -598,6 +598,36 @@
         ["rgb(20,26,36)", "Oceanic interior (> 1800 km)"],
       ],
     },
+    coherence: {
+      title: "Isochron Coherence (planet_ocean_order.py)",
+      desc: "Do nearby isochrons run parallel? Teal = ordered flow, yellow → orange → pink = directions disagree (kinks, swirls, clutter). Navy = flat crust (no age gradient). Gradients only within one plate, ~125 km smoothing at order 8. Parallel fake stripes still score as ordered: use the isochron layer for those.",
+      gradient: "linear-gradient(90deg, rgb(255,40,120) 0%, rgb(255,120,40) 30%, rgb(235,210,70) 50%, rgb(60,140,130) 70%, rgb(18,52,70) 100%)",
+      min: 0, max: 1, unit: "",
+      ticks: ["0 (buzz)", "0.3", "0.5", "0.7", "1 (ordered)"],
+      statKey: "coherence",
+    },
+    isochron: {
+      title: "Isochron Fragments (planet_ocean_order.py)",
+      desc: "Ocean age in 10 My bands (alternating blues, like tree rings). Red = a band piece smaller than 64 cells (~10,000 km² at order 9): fake ridges, stranded shards, strips.",
+      swatches: [
+        ["rgb(38,74,118)", "Even 10 My band"],
+        ["rgb(70,118,160)", "Odd 10 My band"],
+        ["rgb(255,70,50)", "Fragment (< 64 connected cells)"],
+        ["rgb(72,72,72)", "Continental crust"],
+      ],
+      statKey: "isochron",
+    },
+    defects: {
+      title: "Isochron Defects (planet_ocean_order.py)",
+      desc: "Cells with coherence < 0.5, colored by the direction of the defect line against the age gradient. Earth's defects are fracture zones: straight flowlines along the spreading direction (cyan). Loops, kinks and lines across the flow are magenta. Earth today: alignment 0.76; random directions: 0.64.",
+      swatches: [
+        ["rgb(60,225,255)", "Defect along the age gradient (flowline, fracture-zone-like)"],
+        ["rgb(255,60,200)", "Defect across the flow (kink, loop, fold-back)"],
+        ["rgb(20,36,52)", "Ordered ocean (coherence ≥ 0.5)"],
+        ["rgb(72,72,72)", "Continental crust"],
+      ],
+      statKey: "defects",
+    },
     plates: {
       title: "Tectonic Plates",
       desc: "Golden-ratio hue per plate ID; bright = continental, darker = oceanic, white tint = overlap, dark 1px seam = plate boundary.",
@@ -640,6 +670,10 @@
           if (def.statKey === "age") extra = `&gt;180 My ocean: <b>${stats.age_gt_180_pct}%</b>`;
           else if (def.statKey === "elevation") extra = `land: <b>${stats.land_pct}%</b>`;
           else if (def.statKey === "relief") extra = `nonzero relief: <b>${stats.relief_nz_pct}%</b>`;
+          else if (def.statKey === "coherence" && stats.ocean_order) {
+            const o = stats.ocean_order;
+            extra = `median: <b>${o.coherence_median}</b> &middot; ocean below 0.5: <b>${(100 * o.coherence_low_frac).toFixed(1)}%</b>`;
+          }
         }
       }
 
@@ -680,6 +714,12 @@
       } else if (hasStats && lyr === "plates" && stats.plates) {
         const p = stats.plates;
         html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">active=${p.active} &middot; N_eff=${p.n_eff} &middot; max=${p.max_pct}%</div>`;
+      } else if (hasStats && lyr === "defects" && stats.ocean_order) {
+        const o = stats.ocean_order;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">alignment=${o.defect_alignment} (Earth 0.76, random 0.64) &middot; within 30°=${(100 * o.defect_aligned_share).toFixed(0)}% &middot; defect area=${(100 * o.defect_frac).toFixed(1)}%</div>`;
+      } else if (hasStats && lyr === "isochron" && stats.ocean_order) {
+        const o = stats.ocean_order;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">pieces/Mkm²=${o.isochron_pieces_per_mkm2} &middot; fragment area=${(100 * o.isochron_fragment_frac).toFixed(2)}%</div>`;
       }
     }
 

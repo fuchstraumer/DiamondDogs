@@ -115,6 +115,9 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         PlateCounters.Store(counterBase + 1u, 0);
         PlateCounters.Store(counterBase + 2u, 0);
         PlateCounters.Store(counterBase + 3u, 0);
+        PlatePositionHigh.Store(counterBase + 0u, 0);
+        PlatePositionHigh.Store(counterBase + 1u, 0);
+        PlatePositionHigh.Store(counterBase + 2u, 0);
         PlatePull.Store(pullBase + 0u, 0);
         PlatePull.Store(pullBase + 1u, 0);
         PlatePull.Store(pullBase + 2u, 0);

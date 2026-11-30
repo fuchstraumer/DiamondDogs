@@ -6,10 +6,12 @@ lodestone_add_shader_cook(planet_gen_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     HOST_TYPES "math/ShaderHostTypes.hpp"
     TARGETS spirv
-    INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Noise"
+    INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Noise" ${VIDEO_ENCODE_SHADER_INCLUDE_DIRS}
     OPTIONS --O3 --g3
     MODULES "${PLANET_GEN_SHADER_DIR}/PlanetLab.slang"
-            "${PLANET_GEN_SHADER_DIR}/PlanetPresent.slang")
+            "${PLANET_GEN_SHADER_DIR}/PlanetPresent.slang"
+            "${VIDEO_ENCODE_SHADER_MODULE}")
+add_dependencies(planet_gen_shaders color_pipe_shader_data)
 set_target_properties(planet_gen_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 # planet_gpu: the programs of the PlanetLab module with their reflected bindings, and named buffers
@@ -100,6 +102,8 @@ add_executable(PlanetGenLoom
     "loom/PlanetProjections.hpp"
     "loom/PlanetPresets.cpp"
     "loom/PlanetPresets.hpp"
+    "loom/PlanetRecord.cpp"
+    "loom/PlanetRecord.hpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/FrameLimit.cpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/FrameLimit.hpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
@@ -124,6 +128,8 @@ target_link_libraries(PlanetGenLoom PRIVATE
     agent_tools
     bootstrap_vulkan
     frame_capture
+    video_encode
+    video_encode_loom
     ${Vulkan_LIBRARY})
 add_dependencies(PlanetGenLoom planet_gen_shaders)
 set_target_properties(PlanetGenLoom PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)

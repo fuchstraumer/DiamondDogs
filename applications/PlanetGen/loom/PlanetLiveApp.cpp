@@ -625,7 +625,7 @@ namespace planet_loom
             const PendingCaptureRequest request = *PendingCapture;
             PendingCapture.reset();
 
-            const GraphicsResource mapImage = Graph->ImageOf(k_MapOutput);
+            const GraphicsResource mapImage = Graph->ImageOf(MapOutput);
             if (!mapImage)
             {
                 return;
@@ -972,7 +972,7 @@ namespace planet_loom
                 .Downsample = downsample,
                 .Name = std::string{ name },
             };
-            Graph->Trigger(k_CaptureMapPass);
+            Graph->Trigger(CaptureMapPass);
 
             bool submitted = false;
             const bool ticked = TickOnce(false, submitted);
@@ -1064,7 +1064,7 @@ namespace planet_loom
                 return TelemetryOutput{ .Available = false, .Error = "timed out waiting for frame slot" };
             }
 
-            const GraphicsResource counterBuffer = Graph->BufferOf(k_TelemetryCounters);
+            const GraphicsResource counterBuffer = Graph->BufferOf(TelemetryCounters);
             const size_t counterBytes = static_cast<size_t>(k_TelemetryCounterWordCount) * sizeof(uint32_t);
             const std::vector<std::byte> raw = ReadBackBuffer(Resources, *Graph, counterBuffer, counterBytes);
 
@@ -1080,8 +1080,8 @@ namespace planet_loom
 
         DumpStateOutput LiveSessionController::DumpState(std::string_view name, std::string_view stage)
         {
-            // header flag 0 is the end of a step; flag i + 1 is k_DumpStages[i]
-            loom::PassKey dumpPass = k_DumpHealpixStatePass;
+            // header flag 0 is the end of a step; flag i + 1 is DumpStages[i]
+            loom::PassKey dumpPass = DumpHealpixStatePass;
             uint32_t stageFlag = 0u;
             const bool atEnd = stage == "end";
 
@@ -1091,13 +1091,13 @@ namespace planet_loom
                 {
                     return candidate.Name == stage;
                 };
-                const auto found = std::ranges::find_if(k_DumpStages, matchesStage);
+                const auto found = std::ranges::find_if(DumpStages, matchesStage);
 
-                if (found == k_DumpStages.end())
+                if (found == DumpStages.end())
                 {
                     std::string names{ "end" };
 
-                    for (const DumpStage& candidate : k_DumpStages)
+                    for (const DumpStage& candidate : DumpStages)
                     {
                         names += std::format(", {}", candidate.Name);
                     }
@@ -1106,7 +1106,7 @@ namespace planet_loom
                 }
 
                 dumpPass = found->Pass;
-                stageFlag = static_cast<uint32_t>(found - k_DumpStages.begin()) + 1u;
+                stageFlag = static_cast<uint32_t>(found - DumpStages.begin()) + 1u;
             }
 
             if (!Graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
@@ -1126,7 +1126,7 @@ namespace planet_loom
                 return DumpStateOutput{ .Error = "DumpHealpixStateCS pass failed to execute" };
             }
 
-            const GraphicsResource dumpBuffer = Graph->BufferOf(k_HealpixStateDump);
+            const GraphicsResource dumpBuffer = Graph->BufferOf(HealpixStateDump);
             const size_t payloadBytes = static_cast<size_t>(Initial.PointCount) *
                                         static_cast<size_t>(k_HealpixDumpWordsPerCell) *
                                         sizeof(uint32_t);
@@ -1809,7 +1809,7 @@ namespace planet_loom
         }
 
         loom::SwapchainFrameTarget target{ device, swapchain };
-        const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = target };
+        const loom::FrameTargetBinding binding{ .Key = Screen, .Target = target };
         const loom::RealizeInputs realizeInputs
         {
             .Resources = resources,

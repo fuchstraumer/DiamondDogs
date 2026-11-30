@@ -41,6 +41,26 @@ Words CrustFlagsWords;
 [ls_resource_tags("Aliased:CrustFlagsWords")]
 WordsIn CrustFlagsWordsIn;
 
+// Sparse tile resources and constants. One 8x8 tile is 64 cells in nested HEALPix order
+internal static const uint TileCellShift = 6u;
+internal static const uint TileCells = 64u;
+internal static const uint TileCellMask = TileCells - 1u;
+internal static const uint NoTile = 0xFFFFFFFFu;
+internal static const uint NoCell = 0xFFFFFFFFu;
+
+// TileAllocator words
+internal static const uint TileSlotTop = 0u; // count of free tiles; FreeTiles[0...top] are free
+internal static const uint TileSlotOverflow = 1u; // pops that found no free tile
+internal static const uint TileSlotReturned = 2u; // tiles that have been returned to the free list
+// One word per (plate, tile): the pool tile that stores it, or NoTile if it is not currently allocated
+Counters TilePageTable;
+[ls_resource_tags("Aliased:TilePageTable")]
+WordsIn TilePageTableIn;
+
+SignedCounters TileAllocator;
+Words FreeTiles;
+Words ReturnedTiles;
+
 Points LatticePoints;
 Counters PlateLiveCursor;
 Words PlateLiveOffset;
@@ -52,6 +72,11 @@ Words LiveGroupCounts;
 SignedCounters PlateCounters;
 [ls_resource_tags("Aliased:PlateCounters")]
 IntPointsIn PlateCountersIn;
+// the high words of the PlateCounters position sums (xyz; w is not used), so that each sum is a 64-bit integer.
+// A plate with more than 131,071 cells overflows a 32-bit sum at PositionSumScale.
+SignedCounters PlatePositionHigh;
+[ls_resource_tags("Aliased:PlatePositionHigh")]
+IntPointsIn PlatePositionHighIn;
 SignedCounters PlatePull;
 Counters PlateContinentalCount;
 // stores per-plate rotations as float4x3s, so we only need 3 loads
@@ -233,6 +258,11 @@ internal struct CrustFlagBits
 
 internal CrustFlagBits LoadCrustFlags(uint where)
 {
+    if (where == NoCell)
+    {
+        return {0u};
+    }
+
     // using an explicit branch because this is a compile-time static branch
     if (CRUST_FLAG_BYTES)
     {
@@ -246,6 +276,11 @@ internal CrustFlagBits LoadCrustFlags(uint where)
 
 internal CrustFlagBits LoadCrustFlagsIn(uint where)
 {
+    if (where == NoCell)
+    {
+        return {0u};
+    }
+
     if (CRUST_FLAG_BYTES)
     {
         return { uint(CrustFlagsIn.Load(where)) };
@@ -263,6 +298,11 @@ internal uint PackCrustFlags(bool alive, bool continental)
 
 internal void StoreCrustFlags(uint where, uint bits)
 {
+    if (where == NoCell)
+    {
+        return;
+    }
+
     if (CRUST_FLAG_BYTES)
     {
         CrustFlags.Store(where, uint8_t(bits));
@@ -273,17 +313,46 @@ internal void StoreCrustFlags(uint where, uint bits)
     }
 }
 
+// Adds a signed value to a 64-bit sum that is stored as two 32-bit words, with the same carry rule as
+// Lodestone's BoundAccumulator64Words. The final sum does not depend on the order of the adds.
+internal void AddWideSum<L : IAtomicBuffer<int>, H : IAtomicBuffer<int>>(L low, uint low_index, H high, uint high_index, int value)
+{
+    const uint previousLow = uint(low.Add(low_index, value));
+    const uint carry = (previousLow + uint(value)) < previousLow ? 1u : 0u;
+    const int highAdd = int(carry) + (value < 0 ? -1 : 0);
+
+    if (highAdd != 0)
+    {
+        high.Add(high_index, highAdd);
+    }
+}
+
+// The 64-bit sum as a float. A sum that fits in 32 bits gives the same float as float(int(low)).
+internal float WideSumToFloat(int low, int high)
+{
+    return Wide64.Make(uint(low), uint(high)).ToFloat();
+}
+
 internal void AddPlateCounters(uint where, int4 counters)
 {
-    PlateCounters.Add(where + 0u, counters.x);
-    PlateCounters.Add(where + 1u, counters.y);
-    PlateCounters.Add(where + 2u, counters.z);
+    AddWideSum(PlateCounters, where + 0u, PlatePositionHigh, where + 0u, counters.x);
+    AddWideSum(PlateCounters, where + 1u, PlatePositionHigh, where + 1u, counters.y);
+    AddWideSum(PlateCounters, where + 2u, PlatePositionHigh, where + 2u, counters.z);
     PlateCounters.Add(where + 3u, counters.w);
 }
 
 internal int4 LoadPlateCountersIn(uint where)
 {
     return PlateCountersIn.Load(where);
+}
+
+// the position sum of a plate in PositionSumScale units, from both words
+internal float3 LoadPlatePositionSumIn(uint plate)
+{
+    const int4 low = PlateCountersIn.Load(plate);
+    const int4 high = PlatePositionHighIn.Load(plate);
+
+    return float3(WideSumToFloat(low.x, high.x), WideSumToFloat(low.y, high.y), WideSumToFloat(low.z, high.z));
 }
 
 internal void AddPlatePull(uint where, int3 pull)
@@ -428,21 +497,41 @@ internal CrustStateData ZeroCrustState()
 
 internal CrustStateData LoadCrustState(uint where)
 {
+    if (where == NoCell)
+    {
+        return ZeroCrustState();
+    }
+
     return { CrustState.Load(where) };
 }
 
 internal CrustStateData LoadCrustStateIn(uint where)
 {
+    if (where == NoCell)
+    {
+        return ZeroCrustState();
+    }
+
     return { CrustStateIn.Load(where) };
 }
 
 internal void StoreCrustState(uint where, float relief, float birth, float orogenyTime, int orogenyType)
 {
+    if (where == NoCell)
+    {
+        return;
+    }
+
     CrustState.Store(where, float4(relief, birth, orogenyTime, asfloat(orogenyType)));
 }
 
 internal void StoreCrustState(uint where, CrustStateData crustState)
 {
+    if (where == NoCell)
+    {
+        return;
+    }
+
     CrustState.Store(where, crustState.Data);
 }
 
@@ -576,4 +665,94 @@ internal CellState LoadCellState(uint where)
 internal void StoreCellState(uint where, int frontPoint, float distance)
 {
     CellFronts.Store(where, int2(frontPoint, asint(distance)));
+}
+
+internal uint TilePageEntry(in uint plate, in uint cell, in uint pointCount)
+{
+    return plate * (pointCount >> TileCellShift) + (cell >> TileCellShift);
+}
+
+internal uint TileCellAddress(in uint tile, in uint cell)
+{
+    return (tile << TileCellShift) | (cell & TileCellMask);
+}
+
+internal uint PopFreeTile()
+{
+    const uint previousTop = TileAllocator.Add(TileSlotTop, -1);
+
+    if (previousTop <= 0)
+    {
+        TileAllocator.Add(TileSlotTop, 1);
+        TileAllocator.Add(TileSlotOverflow, 1);
+        return NoTile;
+    }
+
+    return FreeTiles.Load(uint(previousTop - 1));
+}
+
+internal uint ClaimTile(in uint entry)
+{
+    const uint mapped = TilePageTable.Load(entry);
+    if (mapped != NoTile)
+    {
+        return mapped;
+    }
+
+    const uint freeTile = PopFreeTile();
+    if (freeTile == NoTile)
+    {
+        return NoTile;
+    }
+
+    const uint winnerTile = TilePageTable.CompareExchange(entry, NoTile, freeTile);
+    if (winnerTile == NoTile)
+    {
+        return freeTile;
+    }
+
+    // another thread claimed the tile before us, release pass pushes the free tile back onto the stack
+    const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
+    ReturnedTiles.Store(uint(returnSlot), freeTile);
+    return winnerTile;
+}
+
+// used by passes that only read the crust. Returns NoCell for a cell in an unmapped tile (means the cell is dead)
+internal uint PlateCellReadAddress(in uint plate, in uint cell, in uint pointCount)
+{
+    const uint tile = TilePageTableIn.Load(TilePageEntry(plate, cell, pointCount));
+
+    if (tile == NoTile)
+    {
+        return NoCell;
+    }
+
+    return TileCellAddress(tile, cell);
+}
+
+// for passes that write the crust - use the atomic view 
+internal uint PlateCellReadWriteAddress(in uint plate, in uint cell, in uint pointCount)
+{
+    const uint tile = TilePageTable.Load(TilePageEntry(plate, cell, pointCount));
+
+    if (tile == NoTile)
+    {
+        return NoCell;
+    }
+
+    return TileCellAddress(tile, cell);
+}
+
+// for writes that can mark cells as alive, besides just writing the crust data
+internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCount)
+{
+    const uint entry = TilePageEntry(plate, cell, pointCount);
+    const uint tile = ClaimTile(entry);
+
+    if (tile == NoTile)
+    {
+        return NoCell;
+    }
+
+    return TileCellAddress(tile, cell);
 }

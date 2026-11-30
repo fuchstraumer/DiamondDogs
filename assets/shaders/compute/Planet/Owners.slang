@@ -11,6 +11,8 @@ struct OwnersParams
     uint PlateCount;
     float TimeStepMy;
     uint HealpixOrder;
+
+    uint PoolTiles;
 };
 
 ConstantBuffer<OwnersParams> StepParams;
