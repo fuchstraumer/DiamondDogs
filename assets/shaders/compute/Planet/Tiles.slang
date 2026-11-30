@@ -3,6 +3,22 @@ __include Buffers;
 
 // Sparse tile allocator passes. Full rules and design are in the readme.
 
+// stage A, runs once at init: every (plate, tile) page entry maps to the pool tile of the same index, so the paged
+// address equals the dense address plate * N + cell. The free stack stays empty: no tile is ever popped.
+[shader("compute")][numthreads(64,1,1)]
+void InitTilePageTableCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint entry = threadId.x;
+    const uint entryCount = StepParams.PlateCount * (StepParams.PointCount >> TileCellShift);
+
+    if (entry >= entryCount)
+    {
+        return;
+    }
+
+    TilePageTable.Store(entry, entry);
+}
+
 // runs once at init, stack order is fixed so that first pops are monotonic
 [shader("compute")][numthreads(64,1,1)]
 void InitTilePoolCS(uint3 threadId : SV_DispatchThreadID)

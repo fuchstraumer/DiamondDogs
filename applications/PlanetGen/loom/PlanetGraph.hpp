@@ -171,8 +171,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> TileAllocator{ "Planet.TileAllocator" };
     inline constexpr loom::ResourceKey<loom::Buffer> FreeTiles{ "Planet.FreeTiles" };
     inline constexpr loom::ResourceKey<loom::Buffer> ReturnedTiles{ "Planet.ReturnedTiles" };
-    inline constexpr uint32_t TileCells = 64u;
-    inline constexpr uint32_t TileAllocatorWords = 4u;
+    inline constexpr uint32_t k_TileCells = 64u;
+    inline constexpr uint32_t k_TileAllocatorWords = 4u;
 
     namespace telemetry_slots
     {
@@ -330,6 +330,7 @@ namespace planet_loom
     // Sequence and passes
     inline constexpr loom::SequenceKey StepSequence{ "Planet.StepSequence" };
     inline constexpr loom::PassKey InitZeroCountersPass{ "Planet.InitZeroCounters" };
+    inline constexpr loom::PassKey InitTilePageTablePass{ "Planet.Pass.InitTilePageTable" };
     inline constexpr loom::PassKey OwnersPass{ "Planet.Pass.Owners" };
     inline constexpr loom::PassKey RenderMapPass{ "Planet.RenderMap" };
     inline constexpr loom::PassKey DumpHealpixStatePass{ "Planet.DumpHealpixState" };

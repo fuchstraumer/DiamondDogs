@@ -5,8 +5,11 @@
 #include "Healpix.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
+#include "MantlePlumes.hpp"
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
+#include "PlanetPresets.hpp"
+#include "PlanetProjections.hpp"
 #include "PlanetStep.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
@@ -19,9 +22,12 @@
 #include "ShaderLibrary.host.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "StepState.hpp"
+#include "VideoEncodeError.hpp"
+#include "VideoEncodeLoom.hpp"
 #include "math/MathStorage.hpp"
 #include "utility/Delegate.hpp"
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -48,8 +54,13 @@ namespace planet_loom
         using MovePlatesParamsHost = shaders::MovePlatesParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
         using RenderMapParamsHost = shaders::RenderMapParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
 
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 14> PersistentCounters
+        // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
+        // is not here, because InitTilePageTableCS writes all of it.
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 17> PersistentCounters
         {
+            TileAllocator,
+            FreeTiles,
+            ReturnedTiles,
             PairVotes,
             LowVotes,
             CollisionPairCount,
@@ -248,9 +259,10 @@ namespace planet_loom
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 121> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 122> AllPassKeys
         {
             InitZeroCountersPass,
+            InitTilePageTablePass,
             OwnersPass,
             CountVotesPass,
             SwapToMajorityPass,
@@ -389,6 +401,34 @@ namespace planet_loom
                                                const T& value);
 
         void DestroyHandle(ResourceContext& resources, GraphicsResource& handle);
+
+        struct TilePoolSize
+        {
+            uint32_t PageEntries;
+            uint32_t PoolTiles;
+        };
+
+        // Stage A: an identity map over a dense pool (one pool tile per page entry), so the dense initial crust upload
+        // and every dense address stay valid. The 1.6 N pool (prep 2: peak 1.41-1.43 N at order 7, 1.20-1.22 N at
+        // order 8, plus up to ~0.2 N new in one step) comes with stage C, once the initial crust is packed into tiles.
+        [[nodiscard]] TilePoolSize ComputeTilePoolSize(uint32_t point_count, uint32_t plate_count) noexcept
+        {
+            const uint32_t pageEntries = (point_count / k_TileCells) * plate_count;
+            return TilePoolSize{ .PageEntries = pageEntries, .PoolTiles = pageEntries };
+        }
+
+        void DeclarePersistentBytes(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        {
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Persistent,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        }
 
         void DeclareBuffer(loom::GraphBuilder& graph,
                            loom::ResourceKey<loom::Buffer> key,
@@ -619,6 +659,7 @@ namespace planet_loom
     void TriggerInitialLiveView(loom::Graph& graph)
     {
         graph.Trigger(InitZeroCountersPass);
+        graph.Trigger(InitTilePageTablePass);
         graph.Trigger(OwnersPass);
     }
 
@@ -828,10 +869,13 @@ namespace planet_loom
             graph.Import(loom::BufferImportDeclaration{ .Key = PresentConstants, .ByteSize = static_cast<int64_t>(sizeof(PresentMapParamsHost)) });
         }
 
+        // The crust pool is sized in tiles: stage A keeps it dense (see ComputeTilePoolSize)
+        const TilePoolSize tilePool = ComputeTilePoolSize(pointCount, config.PlateCount);
+        const int64_t poolCells = static_cast<int64_t>(tilePool.PoolTiles) * static_cast<int64_t>(k_TileCells);
+
         // 8 imported persistent state buffers
-        const int64_t flagBytes = static_cast<int64_t>(pointCount) * static_cast<int64_t>(config.PlateCount) *
-                                  (config.UseByteCrustFlags ? 1 : 4);
-        const int64_t stateBytes = static_cast<int64_t>(pointCount) * static_cast<int64_t>(config.PlateCount) * 16;
+        const int64_t flagBytes = poolCells * (config.UseByteCrustFlags ? 1 : 4);
+        const int64_t stateBytes = poolCells * 16;
         const int64_t rotBytes = static_cast<int64_t>(config.PlateCount) * 3 * 16;
         const int64_t plateVec4Bytes = static_cast<int64_t>(config.PlateCount) * 16;
         const int64_t plateWordBytes = static_cast<int64_t>(config.PlateCount) * 4;
@@ -845,6 +889,13 @@ namespace planet_loom
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateCapCenters, .ByteSize = plateVec4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateCapSpread, .ByteSize = plateWordBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PreviousPlate, .ByteSize = pointIntBytes });
+
+        // Tile allocator buffers: Loom owns them, and the init passes fill them (no host data)
+        const int64_t wordBytes = static_cast<int64_t>(sizeof(uint32_t));
+        DeclarePersistentBytes(graph, TilePageTable, static_cast<int64_t>(tilePool.PageEntries) * wordBytes);
+        DeclarePersistentBytes(graph, TileAllocator, static_cast<int64_t>(k_TileAllocatorWords) * wordBytes);
+        DeclarePersistentBytes(graph, FreeTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes);
+        DeclarePersistentBytes(graph, ReturnedTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes);
 
         // 11 declared persistent counter buffers
         DeclareBuffer(graph, PairVotes, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
@@ -1062,6 +1113,16 @@ namespace planet_loom
                 }
             };
             seq.AddRecord(InitZeroCountersPass, initPolicy, k_Queue, initPass);
+
+            // 0b. Map every (plate, tile) page entry to its own pool tile (stage A identity map)
+            seq.AddDispatch(InitTilePageTablePass, initPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::InitTilePageTableCS;
+                pass.Shader(k_Module, "InitTilePageTableCS");
+                pass.Bind(ep::StepParams, StepParams);
+                pass.Bind(ep::TilePageTable, TilePageTable);
+                pass.DispatchThreads(static_cast<int32_t>(tilePool.PageEntries), 1, 1);
+            });
 
             // The 1D HEALPix state dump (planet.dump_state): one pass at the end of the sequence, and one stage pass
             // after each pass that kills, creates or reassigns cells. All are OnTrigger and write the same buffer.
@@ -2198,6 +2259,7 @@ namespace planet_loom
             .PlateCount = initial.PlateCount,
             .TimeStepMy = dt,
             .HealpixOrder = order,
+            .PoolTiles = ComputeTilePoolSize(initial.PointCount, initial.PlateCount).PoolTiles,
         };
         const Pass3ParamsHost pass3Params{ .Time = initial.InitialTime };
         const UpliftParamsHost upliftParams{ .Time = initial.InitialTime };
@@ -2282,6 +2344,7 @@ namespace planet_loom
             .PlateCount = initial.PlateCount,
             .TimeStepMy = dt,
             .HealpixOrder = order,
+            .PoolTiles = ComputeTilePoolSize(initial.PointCount, initial.PlateCount).PoolTiles,
         };
         return UpdateUniformBuffer(resources, StepParams, planet_loom::StepParams.Name, stepParams);
     }

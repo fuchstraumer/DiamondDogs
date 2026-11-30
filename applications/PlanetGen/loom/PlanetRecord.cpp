@@ -492,7 +492,8 @@ namespace planet_loom
         if (ok)
         {
             TriggerInitialLiveView(*graph);
-            ok = TickUntilPassCount(*graph, resources, 2, options.FrameRate);
+            // TriggerInitialLiveView: InitZeroCounters, InitTilePageTable, Owners
+            ok = TickUntilPassCount(*graph, resources, 3, options.FrameRate);
         }
 
         if (ok)

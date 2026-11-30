@@ -53,6 +53,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <memory>
 #include <optional>
@@ -100,6 +101,7 @@ namespace
         bool Timestamps{ false };
         std::optional<bool> Telemetry;
         bool Explain{ false };
+        std::filesystem::path ExplainOrderPath;
         bool PlumesEnabled{ false };
         bool PlumesExplicit{ false };
         bool Rift{ true };
@@ -330,6 +332,10 @@ namespace
             {
                 options.Explain = true;
             }
+            else if (text.starts_with("--explain-order="))
+            {
+                options.ExplainOrderPath = text.substr(16u);
+            }
             else if (text.starts_with("--capture-dir="))
             {
                 options.CaptureDir = text.substr(14u);
@@ -487,7 +493,7 @@ namespace
                          "usage: PlanetGenLoom (--reference=<dir> | --preset=earth|atoll) [--shaping=legacy|earth|atoll] "
                          "[--seed=N] [--plates=4..32] [--rift=on|off] [--erosion=on|off] [--order=4..9] [--steps=N] [--dt=F] "
                          "[--width=N] [--height=N] [--mode=0..8|name] [--plumes=default|none] [--words] "
-                         "[--verify] [--self-verify] [--timestamps] [--explain] [--capture-dir=<dir>] "
+                         "[--verify] [--self-verify] [--timestamps] [--explain] [--explain-order=<file.json>][--capture-dir=<dir>] "
                          "[--record-dir=<dir>] [--record-prefix=<str>] [--record-layers=atlas,plates,age] "
                          "[--record-layout=stacked|single] [--record-every=N] [--record-fps=N] [--record-qp=N] "
                          "[--record-gop=N] [--record-quality=N] [--record-queue=N] [--record-raw] "
@@ -875,6 +881,24 @@ namespace
         if (options.Explain)
         {
             std::println("=== ExplainLastTick ===\n{}", graph->ExplainLastTick());
+        }
+
+        if (!options.ExplainOrderPath.empty())
+        {
+            const foundation::content::JsonResult<std::string> order =
+                loom::ExplainOrderJson(graph->Compiled(), foundation::content::JsonStyle::Pretty);
+
+            if (order.has_value())
+            {
+                std::ofstream file{ options.ExplainOrderPath, std::ios::binary };
+                file << *order;
+                std::println("PlanetGenLoom: wrote the order explain to {}", options.ExplainOrderPath.string());
+            }
+            else
+            {
+                std::println(stderr, "PlanetGenLoom: ExplainOrderJson failed: {}",
+                             foundation::content::ToString(order.error()));
+            }
         }
 
         if (options.Timestamps)
