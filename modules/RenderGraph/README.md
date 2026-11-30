@@ -791,6 +791,16 @@ lacks (16-bit unorm, signed integer, three-component), and each of those is a re
 declared opaque in the header, so it stays light; code that names an enumerator includes Lodestone's
 `ResourceFlags.hpp`. RhiResources' flags are in `RhiResourceFlags.hpp` (renamed 2026-11-19 to end a name clash).
 
+## BindByName
+
+`pass.BindByName(names)` takes a `std::span<const std::string_view>`, usually the generated `ep::Bindings` or
+`ep::SomeVariantsBindings`. Each name binds to the key named `<prefix><name>`, where the prefix is the sequence's
+(`SequenceBuilder::SetBindPrefix`, empty outside a sequence), with the reflected access. Freeze resolves the names,
+so declaration order does not matter, and takes the resource kind from the key. A name with no key is LM103. An
+explicit `Bind` (or `BindPrevious`, `BindFrameStart`) of the same binding wins, in either order; LM119 (a note)
+reports one that names the key `BindByName` found anyway. Use an explicit `Bind` for a slot whose name differs from
+its key (`OwnersIn`), for an `AccessModifier`, and for a same-as pair.
+
 ## Views, same-as bindings and aliases
 
 Three words, three ideas. Keep them apart in code, comments and diagnostics. The line between the first two is where

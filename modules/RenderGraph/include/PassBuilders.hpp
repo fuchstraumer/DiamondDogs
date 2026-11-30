@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <memory>
 #include <source_location>
+#include <string>
+#include <span>
 #include <string_view>
 
 namespace loom
@@ -68,6 +70,14 @@ namespace loom
         void Bind(std::string_view binding_name, ResourceKey<Sampler> resource,
                   std::source_location where = std::source_location::current());
 
+        // Binds each name to the key named <prefix><name>, where the prefix is the sequence's
+        // (SequenceBuilder::SetBindPrefix) and empty outside a sequence. Pass the generated ep::Bindings or
+        // ep::SomeVariantsBindings, or a list. Freeze resolves the names, so declaration order does not matter: a name
+        // with no key is LM103. An explicit Bind of the same binding wins, in either order; LM119 notes one that names
+        // the key BindByName would have found.
+        void BindByName(std::span<const std::string_view> binding_names,
+                        std::source_location where = std::source_location::current());
+
         // Reads the history slot: last frame's contents (R4).
         void BindPrevious(std::string_view binding_name, ResourceKey<Buffer> resource,
                           std::source_location where = std::source_location::current());
@@ -94,7 +104,11 @@ namespace loom
         ~ShaderPassBuilder() = default;
 
     private:
+        friend class SequenceBuilder;
+
         void addParams(KeyRef params, uint32_t byte_size, uint32_t alignment, std::source_location where);
+
+        std::string bindPrefix;
     };
 
     // The builder an AddDispatch lambda receives.

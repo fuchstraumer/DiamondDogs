@@ -6,6 +6,8 @@
 #include "PassBuilders.hpp"
 #include <memory>
 #include <source_location>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace loom
@@ -29,6 +31,9 @@ namespace loom
         void After(AnchorKey anchor, std::source_location where = std::source_location::current());
         void Before(AnchorKey anchor, std::source_location where = std::source_location::current());
         void ExposeAnchor(AnchorKey anchor, std::source_location where = std::source_location::current());
+        // The key prefix of BindByName in this sequence's dispatch and draw passes ("Planet." binds "Owners" to the
+        // key "Planet.Owners"). Applies to the passes added after the call.
+        void SetBindPrefix(std::string_view prefix);
 
         // `where` is forwarded into the pass builder, so Freeze points at this call, not at this header (S4).
         template<typename Build>
@@ -36,6 +41,7 @@ namespace loom
                          std::source_location where = std::source_location::current())
         {
             DispatchBuilder builder{ pass, run_policy, queue_affinity, where };
+            builder.bindPrefix = bindPrefix;
             std::forward<Build>(build)(builder);
             commitPass(builder);
         }
@@ -45,6 +51,7 @@ namespace loom
                      std::source_location where = std::source_location::current())
         {
             DrawBuilder builder{ pass, run_policy, queue_affinity, where };
+            builder.bindPrefix = bindPrefix;
             std::forward<Build>(build)(builder);
             commitPass(builder);
         }
@@ -70,6 +77,7 @@ namespace loom
         [[nodiscard]] std::unique_ptr<SequenceRecord> takeRecord() noexcept;
 
         std::unique_ptr<SequenceRecord> record;
+        std::string bindPrefix;
     };
 
 }

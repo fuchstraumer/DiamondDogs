@@ -3,6 +3,7 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
+#include <span>
 #include "utility/Delegate.hpp"
 #include <cstdint>
 #include <memory>
@@ -116,6 +117,20 @@ namespace loom
         std::source_location where)
     {
         record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, ToBindNarrowing(access), BindTime::Current, where));
+    }
+
+    void ShaderPassBuilder::BindByName(std::span<const std::string_view> binding_names, std::source_location where)
+    {
+        for (const std::string_view name : binding_names)
+        {
+            BindRecord bind = MakeBind(name, KeyRef{}, ResourceKind{}, BindNarrowing::Reflected, BindTime::Current, where);
+            bind.ByName = true;
+            bind.KeyName = bindPrefix;
+            bind.KeyName += name;
+            bind.Resource.Hash = detail::HashArxSv(bind.KeyName);
+            record->Binds.push_back(std::move(bind));
+        }
+
     }
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Image> resource, std::source_location where)

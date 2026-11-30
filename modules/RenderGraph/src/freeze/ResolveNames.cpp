@@ -10,6 +10,9 @@
 #include "LoomKeys.hpp"
 #include "Records.hpp"
 #include <cstdint>
+#include <utility>
+#include <string_view>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <unordered_map>
@@ -35,9 +38,44 @@ namespace loom::freeze
         std::ranges::to<std::vector>();
     }
 
-    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const std::vector<BindRecord>& binds)
+    namespace
     {
-        auto toFrozen = [&](const BindRecord& bind) -> FrozenBind
+        // The explicit bind (Bind, BindPrevious, BindFrameStart) of a binding, or null
+        const BindRecord* ExplicitBindOf(const std::vector<BindRecord>& binds, std::string_view binding_name)
+        {
+            for (const BindRecord& bind : binds)
+            {
+                if (!bind.ByName && bind.BindingName == binding_name)
+                {
+                    return &bind;
+                }
+
+            }
+
+            return nullptr;
+        }
+
+        // True when an earlier BindByName in the pass already names this binding
+        bool NamedBefore(const std::vector<BindRecord>& binds, const BindRecord& named)
+        {
+            for (const BindRecord& bind : binds)
+            {
+                if (&bind == &named)
+                {
+                    return false;
+                }
+
+                if (bind.ByName && bind.BindingName == named.BindingName)
+                {
+                    return true;
+                }
+
+            }
+
+            return false;
+        }
+
+        FrozenBind FreezeExplicitBind(FreezeContext& context, const BindRecord& bind)
         {
             return FrozenBind
             {
@@ -50,11 +88,86 @@ namespace loom::freeze
                 .FrameStart = bind.FrameStart,
                 .Where = bind.Where
             };
-        };
+        }
 
-        return binds |
-               std::views::transform(toFrozen) |
-               std::ranges::to<std::vector>();
+        // BindByName: the key named KeyName, with the class it was declared as. No key is LM103.
+        std::optional<FrozenBind> FreezeNamedBind(FreezeContext& context, const BindRecord& bind)
+        {
+            const KeyRef key{ bind.KeyName, bind.Resource.Hash };
+            const auto found = context.Keys.find(key.Hash);
+            const bool isResource = found != context.Keys.end() &&
+                                    (found->second.Class == KeyClass::Buffer ||
+                                     found->second.Class == KeyClass::Image ||
+                                     found->second.Class == KeyClass::Sampler);
+
+            if (!isResource)
+            {
+                // reports LM103 for no key, LM107 for a key that is not a resource
+                [[maybe_unused]] const ResourceIndex none = ResolveResource(context, key, KeyClass::Buffer, bind.Where);
+                return std::nullopt;
+            }
+
+            const KeyClass keyClass = found->second.Class;
+            return FrozenBind
+            {
+                .BindingName = bind.BindingName,
+                .Resource = ResolveResource(context, key, keyClass, bind.Where),
+                .Kind = KeyClassToKind(keyClass),
+                .Narrowing = bind.Narrowing,
+                .View = ViewOfKey(context, key),
+                .Previous = false,
+                .FrameStart = false,
+                .Where = bind.Where
+            };
+        }
+    }
+
+    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const std::vector<BindRecord>& binds)
+    {
+        std::vector<FrozenBind> frozen;
+        frozen.reserve(binds.size());
+
+        for (const BindRecord& bind : binds)
+        {
+            if (!bind.ByName)
+            {
+                frozen.push_back(FreezeExplicitBind(context, bind));
+                continue;
+            }
+
+            if (NamedBefore(binds, bind))
+            {
+                continue;
+            }
+
+            const BindRecord* explicitBind = ExplicitBindOf(binds, bind.BindingName);
+
+            if (explicitBind != nullptr)
+            {
+                if (explicitBind->Resource.Hash == bind.Resource.Hash)
+                {
+                    // Freeze's MakeDiagnostic makes errors; LM119 is a note and must not stop Compile
+                    Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM119, explicitBind->Where);
+                    diag.Severity = DiagnosticSeverity::Note;
+                    diag.Resource = explicitBind->Resource;
+                    diag.Binding = bind.BindingName;
+                    diag.OtherWhere = bind.Where;
+                    context.Sink.Report(diag);
+                }
+
+                continue;
+            }
+
+            std::optional<FrozenBind> named = FreezeNamedBind(context, bind);
+
+            if (named.has_value())
+            {
+                frozen.push_back(std::move(*named));
+            }
+
+        }
+
+        return frozen;
     }
 
     FrozenDispatch ResolveDispatch(FreezeContext& context, const DispatchRecord& record)

@@ -108,6 +108,10 @@ namespace loom
         BindNarrowing Narrowing;
         bool Previous{ false };             // BindPrevious: reads the history slot (R4)
         bool FrameStart{ false };           // BindFrameStart: reads the contents before this frame's writers
+        // BindByName: Freeze finds the key by KeyName (prefix + binding name), and takes Kind from it. Resource holds
+        // only the hash.
+        bool ByName{ false };
+        std::string KeyName;
         std::source_location Where;
     };
 

@@ -19,12 +19,14 @@
 #include "compile/CompiledData.hpp"
 #include "freeze_test_helpers.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <gtest/gtest.h>
@@ -415,6 +417,94 @@ TEST(Runtime, ACompiledGraphExplainsItsOrder)
     EXPECT_NE(jsonText.find("\"position\":1,\"pass\":\"Runtime.Again\""), std::string::npos);
     EXPECT_NE(jsonText.find("\"node\":\"Runtime.Fill\",\"kind\":\"pass\",\"reason\":\"DataFlow\""),
               std::string::npos) << "the data-flow edge from Fill into Again";
+}
+
+// BindByName: the sequence prefix makes "Output" the key Runtime.Output, with the reflected access. An explicit Bind
+// of the same binding wins, in either order: Again's write-only Output2 (a reflected read-write would be LM503, a read
+// before any write). That Bind names the key BindByName finds, so it is LM119 (a note). An unknown name is LM103.
+TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
+{
+    constexpr loom::SequenceKey k_Tick{ "Runtime.Tick" };
+    constexpr std::array<std::string_view, 1> k_FillNames{ "Output" };
+    constexpr std::array<std::string_view, 1> k_AgainNames{ "Output2" };
+
+    const auto buildGraph = [&](loom::GraphBuilder& graph, std::string_view again_extra)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_Output, .ByteSize = k_Bytes });
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = k_Output2,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(k_Bytes),
+            .Cpu = loom::CpuAccess::Readback,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        });
+
+        const auto fill = [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.BindByName(k_FillNames);
+            pass.Params(k_FillParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        const auto again = [&](loom::DispatchBuilder& pass)
+        {
+            const std::array<std::string_view, 1> extra{ again_extra };
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.BindByName(k_AgainNames);
+            pass.Bind("Hashed", k_Output);
+            pass.Bind("Output2", k_Output2, loom::AccessModifier::WriteOnly);
+            pass.BindByName(again_extra.empty() ? std::span<const std::string_view>{} : std::span{ extra });
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        const auto tick = [&](loom::SequenceBuilder& sequence)
+        {
+            sequence.SetBindPrefix("Runtime.");
+            sequence.AddDispatch(loom::PassKey{ "Runtime.NamedFill" }, k_EveryFrame, k_Graphics, fill);
+            sequence.AddDispatch(loom::PassKey{ "Runtime.NamedAgain" }, k_EveryFrame, k_Graphics, again);
+        };
+
+        graph.AddSequence(k_Tick, tick);
+    };
+
+    loom::CollectingSink sink;
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    buildGraph(graph, std::string_view{});
+    const std::optional<loom::CompiledGraph> compiled = loom::Compile(graph, Inputs(), sink);
+    const int32_t lastCode = sink.Diagnostics().empty() ? 0 : static_cast<int32_t>(sink.Diagnostics().back().Code);
+
+    ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics, the last LM" << lastCode;
+    EXPECT_EQ(sink.ErrorCount(), 0);
+    ASSERT_EQ(sink.NoteCount(), 1) << "the Bind of Output2 names the key BindByName finds";
+    EXPECT_EQ(sink.Diagnostics()[0].Code, loom::DiagnosticCode::LM119);
+
+    const loom::CompiledData& data = compiled->Data();
+    const int32_t namedFill = compiled->PassIndexOf(loom::PassKey{ "Runtime.NamedFill" });
+    const int32_t namedAgain = compiled->PassIndexOf(loom::PassKey{ "Runtime.NamedAgain" });
+    const int32_t output = compiled->ResourceIndexOf(k_Output.ToRef());
+    const int32_t output2 = compiled->ResourceIndexOf(k_Output2.ToRef());
+    ASSERT_GE(namedFill, 0);
+    ASSERT_GE(namedAgain, 0);
+    EXPECT_NE(UseOf(data, namedFill, output), nullptr) << "Output: found by name";
+    EXPECT_NE(UseOf(data, namedAgain, output), nullptr) << "Hashed: the explicit Bind";
+    EXPECT_NE(UseOf(data, namedAgain, output2), nullptr) << "Output2: the explicit Bind won";
+
+    loom::CollectingSink badSink;
+    loom::GraphBuilder badGraph{ "Runtime.Graph", "Runtime.Library" };
+    buildGraph(badGraph, "NoSuchKey");
+    EXPECT_FALSE(loom::Compile(badGraph, Inputs(), badSink).has_value());
+    const auto isUnknownKey = [](const loom::Diagnostic& diag)
+    {
+        return diag.Code == loom::DiagnosticCode::LM103;
+    };
+
+    const bool reportsUnknownKey = std::ranges::any_of(badSink.Diagnostics(), isUnknownKey);
+    EXPECT_TRUE(reportsUnknownKey);
 }
 
 TEST(Runtime, EveryPassRunsWhenEveryRowIsReady)

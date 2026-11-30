@@ -421,9 +421,15 @@ namespace loom::freeze
     {
         for (auto&& [bindIdx, bind] : record.Binds | std::views::enumerate)
         {
+            // BindByName may repeat a name, and an explicit Bind overrides it (ResolveBinds): only explicit binds repeat
+            if (bind.ByName)
+            {
+                continue;
+            }
+
             const auto sameName = [&bind](const BindRecord& earlier)
             {
-                return earlier.BindingName == bind.BindingName;
+                return !earlier.ByName && earlier.BindingName == bind.BindingName;
             };
 
             const auto earlierBinds = record.Binds | std::views::take(bindIdx);
@@ -460,9 +466,21 @@ namespace loom::freeze
 
     void CheckHistoryBinds(FreezeContext& context, const FrozenPass& pass, const PassRecord& record)
     {
-        for (auto&& [bindIdx, bind] : record.Binds | std::views::enumerate)
+        for (const BindRecord& bind : record.Binds)
         {
-            const ResourceIndex resource = pass.Binds[bindIdx].Resource;
+            // BindByName never reads history. The frozen binds skip overridden names, so find this one by name.
+            if (!bind.Previous)
+            {
+                continue;
+            }
+
+            const auto sameName = [&bind](const FrozenBind& frozen)
+            {
+                return frozen.BindingName == bind.BindingName;
+            };
+
+            const auto frozenBind = std::ranges::find_if(pass.Binds, sameName);
+            const ResourceIndex resource = frozenBind != pass.Binds.end() ? frozenBind->Resource : ResourceIndex{ -1 };
             const bool hasHistory = HistoryDepthOf(context.Graph, resource) > 0;
 
             // an unresolved key is already LM103 or LM107: one error per mistake

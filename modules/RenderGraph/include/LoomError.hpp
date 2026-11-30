@@ -52,6 +52,7 @@ namespace loom
         LM116 = 116, // The paths of a path list expose different anchors
         LM117 = 117, // A view's parent is not an image row (a view of a view, or not an image)
         LM118 = 118, // A view states a range or a format that Loom does not support yet
+        LM119 = 119, // Note: an explicit Bind names the key that BindByName would find for the same binding
 
         // Resolve
         LM201 = 201, // Unknown module or entry point

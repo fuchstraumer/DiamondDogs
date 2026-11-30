@@ -61,6 +61,8 @@ namespace loom
                               "A view's parent is not an image row: a view of a view, or of a key that is not an image." },
             CatalogEntry{ LM118, "LM118", k_Error,
                               "A view states a mip range, a layer range or a format. Only a whole plane is supported." },
+            CatalogEntry{ LM119, "LM119", loom::DiagnosticSeverity::Note,
+                              "An explicit Bind names the key that BindByName finds for the same binding. The Bind can go." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },

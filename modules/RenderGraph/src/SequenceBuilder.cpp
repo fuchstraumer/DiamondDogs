@@ -38,6 +38,11 @@ namespace loom
         record->ExposedAnchors.push_back(exposed);
     }
 
+    void SequenceBuilder::SetBindPrefix(std::string_view prefix)
+    {
+        bindPrefix = std::string{ prefix };
+    }
+
     void SequenceBuilder::commitPass(PassBuilder& pass)
     {
         std::unique_ptr<PassRecord> passRecord = pass.takeRecord();
