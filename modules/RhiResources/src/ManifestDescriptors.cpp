@@ -37,10 +37,10 @@ namespace
         std::string_view AliasTarget;
     };
 
-    // Checks [ls_resource_tags("Aliased:<Target>")] so read-only views can share a backing resource with an atomic/RW binding.
+    // Checks [ls_resource_tags("SameAs:<Target>")] so read-only views can share a backing resource with an atomic/RW binding.
     [[nodiscard]] std::optional<std::string_view> FindAliasTarget(const lodestone::manifest::ResolvedResource& resource) noexcept
     {
-        constexpr std::string_view k_AliasPrefix{ "Aliased:" };
+        constexpr std::string_view k_AliasPrefix{ "SameAs:" };
         const uint32_t tagCount = resource.TagCount();
 
         for (uint32_t i = 0u; i < tagCount; ++i)
@@ -154,7 +154,7 @@ std::optional<std::string> WriteManifestDescriptors(
     std::vector<VkWriteDescriptorSet> writes;
     // two stages that read one resource list it twice: write each binding once
     std::set<uint32_t> written;
-    // guard against binding both a backing buffer and its Aliased:<Target> view in the same dispatch/set
+    // guard against binding both a backing buffer and its SameAs:<Target> view in the same dispatch/set
     std::unordered_map<uint64_t, std::pair<std::string_view, bool>> boundBufferHandles;
 
     for (const std::string_view entryPoint : entry_points)

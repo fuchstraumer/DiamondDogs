@@ -137,7 +137,7 @@ namespace loom::freeze
         }
     }
 
-    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const std::vector<BindRecord>& binds)
+    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const KeyRef& passKey, const std::vector<BindRecord>& binds)
     {
         std::vector<FrozenBind> frozen;
         frozen.reserve(binds.size());
@@ -159,11 +159,16 @@ namespace loom::freeze
 
             if (explicitBind != nullptr)
             {
-                if (explicitBind->Resource.Hash == bind.Resource.Hash)
+                // a Bind with an access modifier narrows what BindByName would take, so it cannot go
+                const bool sameKey = explicitBind->Resource.Hash == bind.Resource.Hash;
+                const bool narrows = explicitBind->Narrowing != BindNarrowing::Reflected;
+
+                if (sameKey && !narrows)
                 {
                     // Freeze's MakeDiagnostic makes errors; LM119 is a note and must not stop Compile
                     Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM119, explicitBind->Where);
                     diag.Severity = DiagnosticSeverity::Note;
+                    diag.Pass = passKey;
                     diag.Resource = explicitBind->Resource;
                     diag.Binding = bind.BindingName;
                     diag.OtherWhere = bind.Where;
@@ -244,7 +249,7 @@ namespace loom::freeze
             frozen.Shader = pass.Shaders.front();
         }
 
-        frozen.Binds = ResolveBinds(context, pass.Binds);
+        frozen.Binds = ResolveBinds(context, pass.Key, pass.Binds);
         frozen.Params = pass.Params;
     }
 

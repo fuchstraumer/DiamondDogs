@@ -421,7 +421,8 @@ TEST(Runtime, ACompiledGraphExplainsItsOrder)
 
 // BindByName: the sequence prefix makes "Output" the key Runtime.Output, with the reflected access. An explicit Bind
 // of the same binding wins, in either order: Again's write-only Output2 (a reflected read-write would be LM503, a read
-// before any write). That Bind names the key BindByName finds, so it is LM119 (a note). A name that no variant has is LM301.
+// before any write). That Bind narrows the access, so it is not LM119. Fill's plain Bind of Output names the key
+// BindByName finds, so it is LM119 (a note). A name that no variant has is LM301.
 TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
 {
     constexpr loom::SequenceKey k_Tick{ "Runtime.Tick" };
@@ -446,6 +447,7 @@ TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
         {
             pass.Shader("LoomHashFill", "HashFillCS");
             pass.BindByName(k_FillNames);
+            pass.Bind("Output", k_Output);
             pass.Params(k_FillParams);
             pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
         };
@@ -480,8 +482,9 @@ TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
 
     ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics, the last LM" << lastCode;
     EXPECT_EQ(sink.ErrorCount(), 0);
-    ASSERT_EQ(sink.NoteCount(), 1) << "the Bind of Output2 names the key BindByName finds";
+    ASSERT_EQ(sink.NoteCount(), 1) << "only the plain Bind of Output; the WriteOnly Bind of Output2 narrows";
     EXPECT_EQ(sink.Diagnostics()[0].Code, loom::DiagnosticCode::LM119);
+    EXPECT_EQ(sink.Diagnostics()[0].Pass, loom::PassKey{ "Runtime.NamedFill" }.ToRef()) << "LM119 names its pass";
 
     const loom::CompiledData& data = compiled->Data();
     const int32_t namedFill = compiled->PassIndexOf(loom::PassKey{ "Runtime.NamedFill" });

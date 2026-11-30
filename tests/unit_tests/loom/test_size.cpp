@@ -496,6 +496,69 @@ TEST(BindSameAs, BindByNameGivesASameAsBindingItsRootsKey)
     EXPECT_EQ(binds[0].Resource, binds[1].Resource) << "CountersIn takes Counters' key";
 }
 
+// ReadCS reads CountersIn and not its root. BindByName gives CountersIn the key "<prefix>Counters".
+TEST(BindSameAs, BindByNameGivesARootlessSameAsBindingThePrefixedRootKey)
+{
+    constexpr std::array<std::string_view, 2> k_Names{ "CountersIn", "Values" };
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(BufferOfBytes(k_Counters, 256));
+    graph.Declare(BufferOfBytes(k_Values, 256));
+
+    const auto read = [&](loom::DispatchBuilder& pass)
+    {
+        pass.Shader(k_Module, "ReadCS");
+        pass.BindByName(k_Names);
+        pass.DispatchThreads(64, 1, 1);
+    };
+
+    const auto tick = [&](loom::SequenceBuilder& sequence)
+    {
+        sequence.SetBindPrefix("Size.");
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, read);
+    };
+
+    graph.AddSequence(loom::SequenceKey{ "Size.Tick" }, tick);
+
+    SizeRun run;
+    RunSize(graph, run);
+
+    ASSERT_TRUE(run.Bound.has_value());
+    EXPECT_EQ(run.Sink.ErrorCount(), 0);
+
+    const std::vector<loom::FrozenBind>& binds = run.Frozen->Passes[0].Binds;
+    ASSERT_EQ(binds.size(), 2u);
+    EXPECT_EQ(run.Frozen->Resources[binds[0].Resource.Value].Key, k_Counters.ToRef());
+}
+
+// The same pass with no key "<prefix>Counters": LM103.
+TEST(BindSameAs, BindByNameOfARootlessSameAsBindingWithNoRootKeyIsLM103)
+{
+    constexpr std::array<std::string_view, 2> k_Names{ "CountersIn", "Values" };
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(BufferOfBytes(k_Values, 256));
+
+    const auto read = [&](loom::DispatchBuilder& pass)
+    {
+        pass.Shader(k_Module, "ReadCS");
+        pass.BindByName(k_Names);
+        pass.DispatchThreads(64, 1, 1);
+    };
+
+    const auto tick = [&](loom::SequenceBuilder& sequence)
+    {
+        sequence.SetBindPrefix("Size.");
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, read);
+    };
+
+    graph.AddSequence(loom::SequenceKey{ "Size.Tick" }, tick);
+
+    SizeRun run;
+    RunSize(graph, run);
+
+    EXPECT_FALSE(run.Bound.has_value());
+    EXPECT_EQ(OnlyCode(run.Sink), loom::DiagnosticCode::LM103);
+}
+
 // A BindByName name that no variant of the entry point has is LM301, as a misspelled Bind is.
 TEST(BindSameAs, BindByNameOfANameInNoVariantIsLM301)
 {

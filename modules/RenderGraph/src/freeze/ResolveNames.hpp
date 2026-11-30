@@ -14,7 +14,7 @@ namespace loom::freeze
     std::vector<FrozenAnchorUse> ResolveAnchorUses(FreezeContext& context, const std::vector<AnchorUseRecord>& uses);
 
     // The bind's own Kind says which table its key must name, so a buffer key bound as an image is LM107.
-    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const std::vector<BindRecord>& binds);
+    std::vector<FrozenBind> ResolveBinds(FreezeContext& context, const KeyRef& passKey, const std::vector<BindRecord>& binds);
 
     FrozenDispatch ResolveDispatch(FreezeContext& context, const DispatchRecord& record);
 
