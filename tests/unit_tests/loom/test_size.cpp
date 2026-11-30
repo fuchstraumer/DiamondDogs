@@ -4,9 +4,11 @@
 #include "size/Size.hpp"
 #include "size/SizedGraph.hpp"
 #include "bind/BoundGraph.hpp"
+#include "bind/Helpers.hpp"
 #include "resolve/ResolvedGraph.hpp"
 #include "freeze/FrozenGraph.hpp"
 #include "GraphBuilder.hpp"
+#include "SequenceBuilder.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "ImageDataFormats.hpp"
@@ -430,6 +432,99 @@ TEST(BindSameAs, SameAsAndRootOnDifferentKeysIsLM307)
     EXPECT_EQ(diagnostic.Resource, k_Other.ToRef());
     EXPECT_EQ(diagnostic.Where.line(), viewLine);
     EXPECT_EQ(diagnostic.OtherWhere.line(), rootLine);
+}
+
+// A binding's tags, one at a time (Lodestone splits the attribute's string on spaces): name and value split on ':'.
+TEST(BindTags, EachTagIsReadIntoOneResult)
+{
+    loom::bind::BindingTags both{};
+    loom::bind::ParseTag("SameAs:Counters", both);
+    loom::bind::ParseTag("Access:WriteOnly", both);
+    EXPECT_EQ(both.SameAsRoot, "Counters");
+    EXPECT_EQ(both.Access, loom::BindNarrowing::WriteOnly);
+    EXPECT_TRUE(both.Unknown.empty());
+    EXPECT_TRUE(both.Bad.empty());
+
+    loom::bind::BindingTags unknown{};
+    loom::bind::ParseTag("Acess:ReadOnly", unknown);
+    EXPECT_EQ(unknown.Unknown, "Acess:ReadOnly") << "LM310";
+    EXPECT_EQ(unknown.Access, loom::BindNarrowing::Reflected);
+
+    loom::bind::BindingTags badValue{};
+    loom::bind::ParseTag("Access:Sometimes", badValue);
+    EXPECT_EQ(badValue.Bad, "Access:Sometimes") << "LM311";
+
+    loom::bind::BindingTags repeated{};
+    loom::bind::ParseTag("SameAs:A", repeated);
+    loom::bind::ParseTag("SameAs:B", repeated);
+    EXPECT_EQ(repeated.SameAsRoot, "A");
+    EXPECT_EQ(repeated.Bad, "SameAs:B") << "LM311";
+}
+
+// BindByName on a SameAs binding: no key Size.CountersIn exists, so Bind takes the root's key from the tag string.
+TEST(BindSameAs, BindByNameGivesASameAsBindingItsRootsKey)
+{
+    constexpr std::array<std::string_view, 3> k_Names{ "Counters", "CountersIn", "Values" };
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(BufferOfBytes(k_Counters, 256));
+    graph.Declare(BufferOfBytes(k_Values, 256));
+
+    const auto count = [&](loom::DispatchBuilder& pass)
+    {
+        pass.Shader(k_Module, "CountCS");
+        pass.BindByName(k_Names);
+        pass.DispatchThreads(64, 1, 1);
+    };
+
+    const auto tick = [&](loom::SequenceBuilder& sequence)
+    {
+        sequence.SetBindPrefix("Size.");
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, count);
+    };
+
+    graph.AddSequence(loom::SequenceKey{ "Size.Tick" }, tick);
+
+    SizeRun run;
+    RunSize(graph, run);
+
+    ASSERT_TRUE(run.Bound.has_value());
+    EXPECT_EQ(run.Sink.ErrorCount(), 0);
+    EXPECT_EQ(run.Sink.WarningCount(), 0) << "the tag string parses";
+
+    const std::vector<loom::FrozenBind>& binds = run.Frozen->Passes[0].Binds;
+    ASSERT_EQ(binds.size(), 3u);
+    EXPECT_EQ(binds[0].Resource, binds[1].Resource) << "CountersIn takes Counters' key";
+}
+
+// A BindByName name that no variant of the entry point has is LM301, as a misspelled Bind is.
+TEST(BindSameAs, BindByNameOfANameInNoVariantIsLM301)
+{
+    constexpr std::array<std::string_view, 3> k_Names{ "Counters", "CountersIn", "Valuse" };
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(BufferOfBytes(k_Counters, 256));
+    graph.Declare(BufferOfBytes(k_Values, 256));
+
+    const auto count = [&](loom::DispatchBuilder& pass)
+    {
+        pass.Shader(k_Module, "CountCS");
+        pass.BindByName(k_Names);
+        pass.Bind("Values", k_Values);
+        pass.DispatchThreads(64, 1, 1);
+    };
+
+    const auto tick = [&](loom::SequenceBuilder& sequence)
+    {
+        sequence.SetBindPrefix("Size.");
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, count);
+    };
+
+    graph.AddSequence(loom::SequenceKey{ "Size.Tick" }, tick);
+
+    SizeRun run;
+    RunSize(graph, run);
+
+    EXPECT_FALSE(run.Bound.has_value());
+    EXPECT_EQ(OnlyCode(run.Sink), loom::DiagnosticCode::LM301);
 }
 
 // LM307's limit: it compares keys inside one pass. A pass that reads only the same-as binding has no root to compare with, so

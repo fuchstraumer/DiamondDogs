@@ -22,20 +22,72 @@ namespace loom::bind
         return resource.Name();
     }
 
-    std::string_view SameAsRootOf(const lodestone::manifest::ResolvedResource& resource)
+    namespace
     {
-        constexpr std::string_view k_SameAsTag{ "SameAs:" };
+        void ReadTag(std::string_view tag, bool& seen_same_as, bool& seen_access, BindingTags& out)
+        {
+            constexpr std::string_view k_SameAs{ "SameAs" };
+            constexpr std::string_view k_Access{ "Access" };
+
+            const size_t colon = tag.find(':');
+            const std::string_view name = tag.substr(0u, colon);
+            const std::string_view value = colon == std::string_view::npos ? std::string_view{} : tag.substr(colon + 1u);
+
+            if (name == k_SameAs)
+            {
+                if (seen_same_as || value.empty())
+                {
+                    out.Bad = out.Bad.empty() ? tag : out.Bad;
+                    return;
+                }
+
+                seen_same_as = true;
+                out.SameAsRoot = value;
+                return;
+            }
+
+            if (name == k_Access)
+            {
+                const bool readOnly = value == "ReadOnly";
+                const bool writeOnly = value == "WriteOnly";
+
+                if (seen_access || (!readOnly && !writeOnly))
+                {
+                    out.Bad = out.Bad.empty() ? tag : out.Bad;
+                    return;
+                }
+
+                seen_access = true;
+                out.Access = readOnly ? BindNarrowing::ReadOnly : BindNarrowing::WriteOnly;
+                return;
+            }
+
+            out.Unknown = out.Unknown.empty() ? tag : out.Unknown;
+        }
+    }
+
+    void ParseTag(std::string_view tag, BindingTags& out)
+    {
+        bool seenSameAs = !out.SameAsRoot.empty();
+        bool seenAccess = out.Access != BindNarrowing::Reflected;
+        ReadTag(tag, seenSameAs, seenAccess, out);
+    }
+
+    BindingTags ParseBindingTags(const lodestone::manifest::ResolvedResource& resource)
+    {
+        BindingTags tags{};
 
         for (uint32_t tagIndex = 0u; tagIndex < resource.TagCount(); ++tagIndex)
         {
-            const std::string_view tag = resource.Tag(tagIndex);
-            if (tag.starts_with(k_SameAsTag))
-            {
-                return tag.substr(k_SameAsTag.size());
-            }
+            ParseTag(resource.Tag(tagIndex), tags);
         }
 
-        return {};
+        return tags;
+    }
+
+    std::string_view SameAsRootOf(const lodestone::manifest::ResolvedResource& resource)
+    {
+        return ParseBindingTags(resource).SameAsRoot;
     }
 
     ResourceAccess ToResourceAccess(lodestone::ResourceAccess access)
@@ -79,6 +131,16 @@ namespace loom::bind
         }
 
         return reflected;
+    }
+
+    BindNarrowing EffectiveNarrowing(BindNarrowing bind_narrowing, const lodestone::manifest::ResolvedResource& resource)
+    {
+        if (bind_narrowing != BindNarrowing::Reflected)
+        {
+            return bind_narrowing;
+        }
+
+        return ParseBindingTags(resource).Access;
     }
 
     bool KeyFitsBinding(ResourceKind kind, lodestone::BindingKind binding_kind)

@@ -2,7 +2,7 @@ module LoomSizeTest;
 import LodestoneAttributes;
 
 // Loom's Size tests, and Bind's same-as rule (LM307). Counters is an atomic buffer of 64 uints; CountersIn is a
-// read-only same-as binding of the same 256 bytes as 16 uint4s, so the two strides differ and the byte sizes agree. Fixed states 32 floats
+// read-only same-as binding (its tags also state Access:ReadOnly) of the same 256 bytes as 16 uint4s, so the two strides differ and the byte sizes agree. Fixed states 32 floats
 // (128 bytes), which no 256-byte resource can match. Values states no size, so the graph must give it one. Args
 // carries indirect dispatch arguments.
 
@@ -10,7 +10,7 @@ import LodestoneAttributes;
 RWStructuredBuffer<uint> Counters;
 
 [ls_element_count("16")]
-[ls_resource_tags("SameAs:Counters")]
+[ls_resource_tags("SameAs:Counters Access:ReadOnly")]
 StructuredBuffer<uint4> CountersIn;
 
 [ls_element_count("32")]

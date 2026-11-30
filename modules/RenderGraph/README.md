@@ -796,10 +796,17 @@ declared opaque in the header, so it stays light; code that names an enumerator 
 `pass.BindByName(names)` takes a `std::span<const std::string_view>`, usually the generated `ep::Bindings` or
 `ep::SomeVariantsBindings`. Each name binds to the key named `<prefix><name>`, where the prefix is the sequence's
 (`SequenceBuilder::SetBindPrefix`, empty outside a sequence), with the reflected access. Freeze resolves the names,
-so declaration order does not matter, and takes the resource kind from the key. A name with no key is LM103. An
+so declaration order does not matter, and takes the resource kind from the key. A name with no key goes on to Bind,
+which reads the shader: a name the selected variant lacks is skipped (so `ep::SomeVariantsBindings` is safe), a name
+no variant has is LM301, a `SameAs:<root>` binding takes the key of its root's bind, and anything else is LM103. An
 explicit `Bind` (or `BindPrevious`, `BindFrameStart`) of the same binding wins, in either order; LM119 (a note)
 reports one that names the key `BindByName` found anyway. Use an explicit `Bind` for a slot whose name differs from
-its key (`OwnersIn`), for an `AccessModifier`, and for a same-as pair.
+its key (`OwnersIn`) and that has no `SameAs` tag.
+
+Binding tags: `[ls_resource_tags("SameAs:CrustFlags Access:ReadOnly")]`. Lodestone splits the string on spaces and
+allows only letters, digits and `_.:-`. Loom reads `SameAs:<root binding>` and `Access:ReadOnly|WriteOnly`. The
+access a slot gets: a `Bind` `AccessModifier`, else the `Access` tag, else the reflected access; LM303 still refuses
+one that adds access. An unknown tag is LM310 (a warning); a repeated tag or a bad value is LM311.
 
 ## Views, same-as bindings and aliases
 

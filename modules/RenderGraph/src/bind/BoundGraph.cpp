@@ -66,7 +66,7 @@ namespace
             if (bindIndex != bind::k_NotInVariant)
             {
                 const FrozenBind& frozenBind = pass.Binds[bindIndex];
-                slot.Access = bind::NarrowedAccess(slot.Access, frozenBind.Narrowing);
+                slot.Access = bind::NarrowedAccess(slot.Access, bind::EffectiveNarrowing(frozenBind.Narrowing, resource));
                 slot.Resource = frozenBind.Resource;
                 slot.View = frozenBind.View;
                 slot.Previous = frozenBind.Previous;
@@ -89,7 +89,7 @@ namespace
 
 }
 
-std::optional<BoundGraph> Bind(const FrozenGraph& frozen, const ResolvedGraph& resolved, DiagnosticSink& sink)
+std::optional<BoundGraph> Bind(FrozenGraph& frozen, const ResolvedGraph& resolved, DiagnosticSink& sink)
 {
     using namespace bind;
     BindContext context
@@ -105,21 +105,32 @@ std::optional<BoundGraph> Bind(const FrozenGraph& frozen, const ResolvedGraph& r
 
     for (size_t passIndex = 0u; passIndex < frozen.Passes.size(); ++passIndex)
     {
-        const FrozenPass& pass = frozen.Passes[passIndex];
+        FrozenPass& pass = frozen.Passes[passIndex];
         const ResolvedPass& resolvedPass = resolved.Passes[passIndex];
-        result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
 
         // a Record pass runs a callback, not a shader
         if (resolvedPass.Environment == nullptr)
         {
+            result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
             continue;
         }
 
         const std::optional<PassLayout> layout = MergePassLayout(context, pass, resolvedPass);
         if (!layout.has_value())
         {
+            result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
             continue;
         }
+
+        // BindByName names with no key: the shader's tags decide (SameAs), so the bind list can shrink here
+        if (!ResolveDeferredBinds(context, pass, resolvedPass, *layout))
+        {
+            result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
+            continue;
+        }
+
+        CheckBindingTags(context, pass, *layout);
+        result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
 
         const std::vector<int32_t> matches = MatchBinds(context, pass, resolvedPass, *layout);
         CheckUnboundResources(context, pass, *layout, matches);

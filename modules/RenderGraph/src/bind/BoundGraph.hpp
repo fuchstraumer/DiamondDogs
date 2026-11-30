@@ -84,7 +84,8 @@ namespace loom
 
     // Reports every Bind error it finds, not only the first one. Returns no graph when it reported an error. Keep the
     // bundle open while the sink holds diagnostics: their binding names are views into it.
-    [[nodiscard]] std::optional<BoundGraph> Bind(const FrozenGraph& frozen,
+    // It finishes BindByName in `frozen`: a deferred bind takes its SameAs root's key, or leaves the pass's list.
+    [[nodiscard]] std::optional<BoundGraph> Bind(FrozenGraph& frozen,
                                                  const ResolvedGraph& resolved,
                                                  DiagnosticSink& sink);
 

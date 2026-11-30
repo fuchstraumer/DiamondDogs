@@ -1,4 +1,5 @@
 #include "PassStatements.hpp"
+#include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestIndex.hpp"
 #include "bind/BindContext.hpp"
 #include "bind/Slots.hpp"
@@ -8,6 +9,7 @@
 #include "Records.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
+#include "LoomKeys.hpp"
 #include "ShaderManifest.hpp"
 #include "ShaderManifestLayout.hpp"
 #include "freeze/FrozenGraph.hpp"
@@ -15,7 +17,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <source_location>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -143,7 +147,7 @@ namespace
         }
 
         const ResourceAccess reflected = ToResourceAccess(resource.Access());
-        const ResourceAccess narrowed = NarrowedAccess(reflected, bind.Narrowing);
+        const ResourceAccess narrowed = NarrowedAccess(reflected, EffectiveNarrowing(bind.Narrowing, resource));
         if (AddsAccess(narrowed, reflected))
         {
             Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM303, pass, bind.Where, name);
@@ -152,6 +156,175 @@ namespace
             diag.Actual = AccessValue("Access", narrowed);
             context.Sink.Report(diag);
         }
+    }
+
+}
+
+namespace
+{
+
+    // The resource (or view) row of a key name, for a SameAs binding whose root is not bound in its pass.
+    std::optional<FrozenBind> BindOfKeyName(const FrozenGraph& frozen, const FrozenBind& bind, std::string_view keyName)
+    {
+        const uint64_t hash = detail::HashArxSv(keyName);
+
+        for (size_t index = 0u; index < frozen.Resources.size(); ++index)
+        {
+            if (frozen.Resources[index].Key.Hash != hash)
+            {
+                continue;
+            }
+
+            FrozenBind resolvedBind = bind;
+            resolvedBind.Resource = ResourceIndex{ static_cast<int32_t>(index) };
+            resolvedBind.Kind = frozen.Resources[index].Kind;
+            resolvedBind.Deferred = false;
+            return resolvedBind;
+        }
+
+        for (size_t index = 0u; index < frozen.Views.size(); ++index)
+        {
+            if (frozen.Views[index].Key.Hash != hash)
+            {
+                continue;
+            }
+
+            const ResourceIndex parent = frozen.Views[index].Parent;
+            FrozenBind resolvedBind = bind;
+            resolvedBind.Resource = parent;
+            resolvedBind.Kind = frozen.Resources[parent.Value].Kind;
+            resolvedBind.View = static_cast<int32_t>(index);
+            resolvedBind.Deferred = false;
+            return resolvedBind;
+        }
+
+        return std::nullopt;
+    }
+
+}
+
+bool ResolveDeferredBinds(BindContext& context,
+                          FrozenPass& pass,
+                          const ResolvedPass& resolved,
+                          const PassLayout& layout)
+{
+    std::vector<FrozenBind> kept;
+    kept.reserve(pass.Binds.size());
+    // filled on the first miss only
+    std::vector<std::string_view> otherNames;
+    bool valid = true;
+
+    for (const FrozenBind& bind : pass.Binds)
+    {
+        if (!bind.Deferred)
+        {
+            kept.push_back(bind);
+            continue;
+        }
+
+        const int32_t position = FindResource(layout, bind.BindingName);
+
+        if (position == k_NotInVariant)
+        {
+            if (otherNames.empty())
+            {
+                otherNames = NamesInAnyVariant(resolved);
+            }
+
+            // only in another variant (ep::SomeVariantsBindings): this variant does not read it
+            if (!std::ranges::binary_search(otherNames, std::string_view{ bind.BindingName }))
+            {
+                Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM301, pass, bind.Where, bind.BindingName);
+                diag.Suggestion = lodestone::NearestName(bind.BindingName, otherNames);
+                context.Sink.Report(diag);
+                valid = false;
+            }
+
+            continue;
+        }
+
+        const std::string_view root = SameAsRootOf(layout.Resources[position].Resource);
+        const auto bindsRoot = [root](const FrozenBind& other)
+        {
+            return !other.Deferred && !root.empty() && other.BindingName == root;
+        };
+
+        const auto rootBind = std::ranges::find_if(pass.Binds, bindsRoot);
+
+        // the root is not bound in this pass: take the key BindByName would give the root, "<prefix><root>"
+        if (rootBind == pass.Binds.end() && !root.empty())
+        {
+            const std::string_view prefix = std::string_view{ bind.DeferredKey }.substr(0u, bind.DeferredKey.size() - bind.BindingName.size());
+            const std::string rootKey = std::string{ prefix } + std::string{ root };
+            std::optional<FrozenBind> rootKeyBind = BindOfKeyName(context.Frozen, bind, rootKey);
+
+            if (rootKeyBind)
+            {
+                kept.push_back(std::move(*rootKeyBind));
+                continue;
+            }
+
+        }
+
+        if (rootBind == pass.Binds.end())
+        {
+            Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM103, pass, bind.Where, bind.BindingName);
+            diag.Resource = KeyRef{ bind.DeferredKey, detail::HashArxSv(bind.DeferredKey) };
+            diag.Severity = DiagnosticSeverity::Error;
+            context.Sink.Report(diag);
+            valid = false;
+            continue;
+        }
+
+        FrozenBind resolvedBind = bind;
+        resolvedBind.Resource = rootBind->Resource;
+        resolvedBind.Kind = rootBind->Kind;
+        resolvedBind.View = rootBind->View;
+        resolvedBind.Deferred = false;
+        kept.push_back(std::move(resolvedBind));
+    }
+
+    if (valid)
+    {
+        pass.Binds = std::move(kept);
+    }
+
+    return valid;
+}
+
+void CheckBindingTags(BindContext& context, const FrozenPass& pass, const PassLayout& layout)
+{
+    for (const lodestone::manifest::MergedResource& merged : layout.Resources)
+    {
+        const BindingTags tags = ParseBindingTags(merged.Resource);
+        const std::string_view name = BindingNameOf(merged.Resource);
+
+        if (!tags.Unknown.empty())
+        {
+            Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM310, pass, pass.Shader.Where, name);
+            diag.Actual = DiagnosticValue{ .FieldName = "Tag", .Kind = DiagnosticValueKind::Text, .Text = tags.Unknown };
+            context.Sink.Report(diag);
+        }
+
+        if (!tags.Bad.empty())
+        {
+            Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM311, pass, pass.Shader.Where, name);
+            diag.Actual = DiagnosticValue{ .FieldName = "Tag", .Kind = DiagnosticValueKind::Text, .Text = tags.Bad };
+            context.Sink.Report(diag);
+        }
+
+        // a SameAs root must be a real root, not another alias
+        const int32_t rootPosition = tags.SameAsRoot.empty() ? k_NotInVariant : FindResource(layout, tags.SameAsRoot);
+        const bool rootIsAlias = rootPosition != k_NotInVariant &&
+                                 !SameAsRootOf(layout.Resources[rootPosition].Resource).empty();
+
+        if (rootIsAlias)
+        {
+            Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM311, pass, pass.Shader.Where, name);
+            diag.Actual = DiagnosticValue{ .FieldName = "Tag", .Kind = DiagnosticValueKind::Text, .Text = tags.SameAsRoot };
+            context.Sink.Report(diag);
+        }
+
     }
 
 }

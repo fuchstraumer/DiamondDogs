@@ -25,6 +25,17 @@ namespace loom
                                                       const ResolvedPass& resolved,
                                                       const PassLayout& layout);
 
+        // BindByName binds that Freeze deferred (no key of the name): dropped when the selected variant has no such
+        // binding (LM301 when no variant has it), the root's key for a SameAs binding, LM103 otherwise.
+        // False after an error: the pass keeps its list (the diagnostics view into it) and Bind skips the pass.
+        [[nodiscard]] bool ResolveDeferredBinds(BindContext& context,
+                                  FrozenPass& pass,
+                                  const ResolvedPass& resolved,
+                                  const PassLayout& layout);
+
+        // LM310 and LM311 for the tag strings of the pass's bindings
+        void CheckBindingTags(BindContext& context, const FrozenPass& pass, const PassLayout& layout);
+
         void CheckUnboundResources(BindContext& context,
                                    const FrozenPass& pass,
                                    const PassLayout& layout,

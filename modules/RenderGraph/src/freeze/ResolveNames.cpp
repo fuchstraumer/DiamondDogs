@@ -90,19 +90,34 @@ namespace loom::freeze
             };
         }
 
-        // BindByName: the key named KeyName, with the class it was declared as. No key is LM103.
+        // BindByName: the key named KeyName, with the class it was declared as. No key defers the bind to the Bind
+        // stage, which reads the shader's tags (a SameAs binding takes its root's key). A key that is not a resource
+        // is LM107.
         std::optional<FrozenBind> FreezeNamedBind(FreezeContext& context, const BindRecord& bind)
         {
             const KeyRef key{ bind.KeyName, bind.Resource.Hash };
             const auto found = context.Keys.find(key.Hash);
-            const bool isResource = found != context.Keys.end() &&
-                                    (found->second.Class == KeyClass::Buffer ||
-                                     found->second.Class == KeyClass::Image ||
-                                     found->second.Class == KeyClass::Sampler);
+            if (found == context.Keys.end())
+            {
+                return FrozenBind
+                {
+                    .BindingName = bind.BindingName,
+                    .Resource = ResourceIndex{ -1 },
+                    .Kind = ResourceKind{},
+                    .Narrowing = bind.Narrowing,
+                    .Deferred = true,
+                    .DeferredKey = bind.KeyName,
+                    .Where = bind.Where
+                };
+            }
+
+            const bool isResource = found->second.Class == KeyClass::Buffer ||
+                                    found->second.Class == KeyClass::Image ||
+                                    found->second.Class == KeyClass::Sampler;
 
             if (!isResource)
             {
-                // reports LM103 for no key, LM107 for a key that is not a resource
+                // LM107: the key is a pass, an anchor or another non-resource
                 [[maybe_unused]] const ResourceIndex none = ResolveResource(context, key, KeyClass::Buffer, bind.Where);
                 return std::nullopt;
             }

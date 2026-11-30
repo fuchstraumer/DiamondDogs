@@ -144,6 +144,10 @@ namespace loom
         int32_t View{ -1 };                 // FrozenGraph::Views, when the bind names a view of Resource
         bool Previous{ false };
         bool FrameStart{ false };
+        // BindByName found no key of this name. Bind resolves it from the shader: skipped when the selected variant
+        // has no such binding, the root's key for a SameAs binding, LM103 otherwise. Resource is invalid until then.
+        bool Deferred{ false };
+        std::string DeferredKey;            // prefix + binding name, for the LM103 text
         std::source_location Where;
     };
 

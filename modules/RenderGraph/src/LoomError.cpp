@@ -97,6 +97,10 @@ namespace loom
                                "A path list produces a key that the chosen path does not write." },
             CatalogEntry{ LM309, "LM309", k_Error,
                                "A path writes a key from outside its list that the list does not produce. Declare it in the path, or add it to Produces." },
+            CatalogEntry{ LM310, "LM310", k_Warning,
+                               "A binding's tag string has a tag that Loom does not know. Loom reads SameAs:<root> and Access:ReadOnly|WriteOnly." },
+            CatalogEntry{ LM311, "LM311", k_Error,
+                               "A binding's tag string repeats a tag, or gives a bad value (Access takes ReadOnly or WriteOnly)." },
 
             CatalogEntry{ LM401, "LM401", k_Error,
                                "A binding needs a byte size, an extent or a layer count that the resource does not have." },

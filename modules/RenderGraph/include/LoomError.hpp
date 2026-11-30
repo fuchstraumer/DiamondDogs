@@ -73,6 +73,8 @@ namespace loom
         LM307 = 307, // A same-as binding and its root are bound to different keys in one pass
         LM308 = 308, // A path list produces a key that the chosen path does not write
         LM309 = 309, // A path writes a key from outside the list that the list does not produce
+        LM310 = 310, // A binding's tag string has a tag name Loom does not know (a warning)
+        LM311 = 311, // A binding's tag string repeats a tag, or gives a bad value
 
         // Size
         LM401 = 401, // A binding needs a byte size that the resource does not have

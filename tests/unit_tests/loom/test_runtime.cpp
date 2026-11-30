@@ -421,7 +421,7 @@ TEST(Runtime, ACompiledGraphExplainsItsOrder)
 
 // BindByName: the sequence prefix makes "Output" the key Runtime.Output, with the reflected access. An explicit Bind
 // of the same binding wins, in either order: Again's write-only Output2 (a reflected read-write would be LM503, a read
-// before any write). That Bind names the key BindByName finds, so it is LM119 (a note). An unknown name is LM103.
+// before any write). That Bind names the key BindByName finds, so it is LM119 (a note). A name that no variant has is LM301.
 TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
 {
     constexpr loom::SequenceKey k_Tick{ "Runtime.Tick" };
@@ -498,13 +498,13 @@ TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
     loom::GraphBuilder badGraph{ "Runtime.Graph", "Runtime.Library" };
     buildGraph(badGraph, "NoSuchKey");
     EXPECT_FALSE(loom::Compile(badGraph, Inputs(), badSink).has_value());
-    const auto isUnknownKey = [](const loom::Diagnostic& diag)
+    const auto isUnknownName = [](const loom::Diagnostic& diag)
     {
-        return diag.Code == loom::DiagnosticCode::LM103;
+        return diag.Code == loom::DiagnosticCode::LM301;
     };
 
-    const bool reportsUnknownKey = std::ranges::any_of(badSink.Diagnostics(), isUnknownKey);
-    EXPECT_TRUE(reportsUnknownKey);
+    const bool reportsUnknownName = std::ranges::any_of(badSink.Diagnostics(), isUnknownName);
+    EXPECT_TRUE(reportsUnknownName);
 }
 
 TEST(Runtime, EveryPassRunsWhenEveryRowIsReady)
