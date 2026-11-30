@@ -260,7 +260,7 @@ int main(int argc, char* argv[])
         if (options->ToolPort >= 0)
         {
             if (buffers.RecordCopy(initCommands, "Rotations", "Initial.Rotations") != planet::PlanetGpuError::Success ||
-                buffers.RecordCopy(initCommands, "PoleRatesIn", "Initial.PoleRatesIn") != planet::PlanetGpuError::Success)
+                buffers.RecordCopy(initCommands, "PoleRates", "Initial.PoleRatesIn") != planet::PlanetGpuError::Success)
             {
                 session->DiscardCommands(initCommands);
                 return 1;
@@ -570,7 +570,7 @@ namespace
         rhi::CommandBuffer commandBuffer = Session.BeginCommands();
 
         if (Buffers.RecordCopy(commandBuffer, "Initial.Rotations", "Rotations") != planet::PlanetGpuError::Success ||
-            Buffers.RecordCopy(commandBuffer, "Initial.PoleRatesIn", "PoleRatesIn") != planet::PlanetGpuError::Success ||
+            Buffers.RecordCopy(commandBuffer, "Initial.PoleRatesIn", "PoleRates") != planet::PlanetGpuError::Success ||
             StepRunner.RecordReset(commandBuffer) != planet::PlanetGpuError::Success)
         {
             Session.DiscardCommands(commandBuffer);
@@ -690,7 +690,7 @@ namespace
         const planet::PlanetGpuResult<std::vector<uint32_t>> frontOffsets =
             buffers.ReadWords("PlateFrontPointOffset");
         const planet::PlanetGpuResult<std::vector<math::Float4>> poleRates =
-            buffers.ReadFloat4s("PoleRatesIn");
+            buffers.ReadFloat4s("PoleRates");
         const planet::PlanetGpuResult<std::vector<uint32_t>> collisionJob =
             buffers.ReadWords("CollisionJob");
         const planet::PlanetGpuResult<std::vector<uint32_t>> scratchCounters =

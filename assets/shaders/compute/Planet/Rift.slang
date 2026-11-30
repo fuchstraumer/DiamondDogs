@@ -62,12 +62,14 @@ Floats PlateIncubation;
 // the mode of the split that last filled each plate slot (RiftModeContinental or RiftModePassiveCollapse). At most one
 // collapse plate is alive at a time, so that collapse plates do not take every free slot from the continental rifts
 Words PlateRiftMode;
-[ls_resource_tags("Aliased:PlateRiftIn")]
+[ls_resource_tags("SameAs:PlateRift")]
 Points PlateRiftRW;
+[ls_resource_tags("Access:WriteOnly")]
 Words RiftJob;
-[ls_resource_tags("Aliased:RiftJob")]
+[ls_resource_tags("SameAs:RiftJob")]
 WordsIn RiftJobIn;
 // 3 words: the group count of SplitPlateCS and RefreshOwnersAfterRiftCS (0 when no plate rifts)
+[ls_resource_tags("Access:WriteOnly")]
 Words RiftDispatch;
 
 internal uint RiftHash(uint value)

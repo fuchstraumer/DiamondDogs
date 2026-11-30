@@ -1087,6 +1087,8 @@ namespace planet_loom
 
         const auto buildSequence = [&](loom::SequenceBuilder& seq)
         {
+            seq.SetBindPrefix("Planet.");
+
             // 0. Zero persistent counters (plus interactive/dump display and telemetry buffers)
             const auto initPass = [persistDisplayBuffers, telemetryEnabled, &callbacks](loom::RecordBuilder& pass)
             {
@@ -1119,8 +1121,7 @@ namespace planet_loom
             {
                 namespace ep = pl::InitTilePageTableCS;
                 pass.Shader(k_Module, "InitTilePageTableCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::TilePageTable, TilePageTable);
+                pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(static_cast<int32_t>(tilePool.PageEntries), 1, 1);
             });
 
@@ -1132,16 +1133,9 @@ namespace planet_loom
             {
                 namespace ep = pl::DumpHealpixStateCS;
                 pass.Shader(k_Module, "DumpHealpixStateCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::RenderMapConstants, RenderMapConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::PlumeConstants, PlumeConstants);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CrustStateIn, CrustState);
-                pass.Bind(ep::FrontDataIn, FrontData);
-                pass.Bind(ep::HealpixStateDump, HealpixStateDump, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::OwnersIn, Owners);
                 pass.DispatchThreads(points, 1, 1);
             };
 
@@ -1158,15 +1152,11 @@ namespace planet_loom
             {
                 namespace ep = pl::OwnersCS;
                 pass.Shader(k_Module, "OwnersCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CrustStateIn, CrustState);
                 pass.Bind(ep::Owners, Owners, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateCapSpreadIn, PlateCapSpread);
-                pass.Bind(ep::PreviousPlateIn, PreviousPlate);
-                pass.Bind(ep::Rotations, Rotations);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1175,12 +1165,9 @@ namespace planet_loom
             {
                 namespace ep = pl::CountVotesCS;
                 pass.Shader(k_Module, "CountVotesCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::LowVotes, LowVotes);
-                pass.Bind(ep::OwnersIn, Owners);
-                pass.Bind(ep::PairVotes, PairVotes);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1189,12 +1176,9 @@ namespace planet_loom
             {
                 namespace ep = pl::SwapToMajorityCS;
                 pass.Shader(k_Module, "SwapToMajorityCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::LowVotesIn, LowVotes);
-                pass.Bind(ep::Owners, Owners);
-                pass.Bind(ep::PairVotesIn, PairVotes);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1208,14 +1192,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::FillGapsCS;
                     pass.Shader(k_Module, "FillGapsCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::Pass3Constants, Pass3Constants);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CrustState, CrustState);
-                    pass.Bind(ep::Owners, Owners);
-                    pass.Bind(ep::PreviousPlate, PreviousPlate);
-                    pass.Bind(ep::Rotations, Rotations);
                     pass.DispatchThreads(points, 1, 1);
                 });
             }
@@ -1225,14 +1204,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::ClassifyGapsCS;
                     pass.Shader(k_Module, "ClassifyGapsCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::PreviousPlateIn, PreviousPlate);
-                    pass.Bind(ep::Rotations, Rotations);
-                    pass.Bind(ep::PoleRatesIn, PoleRates);
-                    pass.Bind(ep::GapSource, GapSource, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1240,15 +1214,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::FillSpreadingGapsCS;
                     pass.Shader(k_Module, "FillSpreadingGapsCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::Pass3Constants, Pass3Constants);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CrustState, CrustState);
-                    pass.Bind(ep::Owners, Owners);
-                    pass.Bind(ep::PreviousPlate, PreviousPlate);
-                    pass.Bind(ep::Rotations, Rotations);
-                    pass.Bind(ep::GapSourceIn, GapSource);
                     pass.DispatchThreads(points, 1, 1);
                 });
             }
@@ -1263,14 +1231,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::RemoveSubductedCS;
                     pass.Shader(k_Module, "RemoveSubductedCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::Pass3Constants, Pass3Constants);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
-                    pass.Bind(ep::FrontData, FrontData, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::PoleRatesIn, PoleRates);
                     pass.DispatchThreads(points, 1, 1);
                 });
             }
@@ -1280,15 +1243,10 @@ namespace planet_loom
                 {
                     namespace ep = pl::SubductionFrontsCS;
                     pass.Shader(k_Module, "SubductionFrontsCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::Pass3Constants, Pass3Constants);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::CrustStateIn, CrustState);
-                    pass.Bind(ep::FrontData, FrontData, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::PoleRatesIn, PoleRates);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1296,17 +1254,10 @@ namespace planet_loom
                 {
                     namespace ep = pl::KillSubductedCS;
                     pass.Shader(k_Module, "KillSubductedCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::Pass3Constants, Pass3Constants);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::PoleRatesIn, PoleRates);
-                    pass.Bind(ep::Rotations, Rotations);
                     pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateCapSpreadIn, PlateCapSpread);
                     pass.DispatchThreads(liveThreads, 1, 1);
                 });
             }
@@ -1318,14 +1269,9 @@ namespace planet_loom
             {
                 namespace ep = pl::DetectCollisionsCS;
                 pass.Shader(k_Module, "DetectCollisionsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CollisionPairCount, CollisionPairCount);
-                pass.Bind(ep::CollisionPairDeepCount, CollisionPairDeepCount);
-                pass.Bind(ep::CollisionPairSpeedSum, CollisionPairSpeedSum);
-                pass.Bind(ep::OwnersIn, Owners);
-                pass.Bind(ep::PoleRatesIn, PoleRates);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1334,13 +1280,9 @@ namespace planet_loom
             {
                 namespace ep = pl::SelectCollisionPairCS;
                 pass.Shader(k_Module, "SelectCollisionPairCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::CollideDispatch, CollideDispatch, loom::AccessModifier::WriteOnly);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::CollisionJob, CollisionJob, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::CollisionPairCountIn, CollisionPairCount);
-                pass.Bind(ep::CollisionPairDeepCountIn, CollisionPairDeepCount);
-                pass.Bind(ep::CollisionPairSpeedSumIn, CollisionPairSpeedSum);
                 pass.Bind(ep::EscapeHistogram, EscapeHistogram, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::SuturePositionSum, SuturePositionSum, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(1, 1, 1);
@@ -1351,13 +1293,12 @@ namespace planet_loom
             {
                 namespace ep = pl::BkeTileInitAndLocalUnionCS;
                 pass.Shader(k_Module, "BkeTileInitAndLocalUnionCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsPackedIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
                 pass.DispatchIndirect(CollideDispatch, 0);
             });
 
@@ -1366,9 +1307,8 @@ namespace planet_loom
             {
                 namespace ep = pl::BkeStitchSeamsCS;
                 pass.Shader(k_Module, "BkeStitchSeamsCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeParent, BkeParent);
                 pass.DispatchIndirect(CollideDispatch, 0);
             });
 
@@ -1377,9 +1317,8 @@ namespace planet_loom
             {
                 namespace ep = pl::BkeFlattenCS;
                 pass.Shader(k_Module, "BkeFlattenCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeParent, BkeParent);
                 pass.DispatchIndirect(CollideDispatch, 12);
             });
 
@@ -1388,13 +1327,10 @@ namespace planet_loom
             {
                 namespace ep = pl::MarkTerraneSeedsCS;
                 pass.Shader(k_Module, "MarkTerraneSeedsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeSeedFlag, BkeSeedFlag);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
-                pass.Bind(ep::OwnersIn, Owners);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
@@ -1403,11 +1339,10 @@ namespace planet_loom
             {
                 namespace ep = pl::CountTerraneCS;
                 pass.Shader(k_Module, "CountTerraneCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters);
                 pass.DispatchIndirect(CollideDispatch, 12);
             });
 
@@ -1416,9 +1351,8 @@ namespace planet_loom
             {
                 namespace ep = pl::DecideTransferCS;
                 pass.Shader(k_Module, "DecideTransferCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJob, CollisionJob);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
 
@@ -1427,18 +1361,13 @@ namespace planet_loom
             {
                 namespace ep = pl::TransferTerraneDirectCS;
                 pass.Shader(k_Module, "TransferTerraneDirectCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
-                pass.Bind(ep::CrustState, CrustState);
-                pass.Bind(ep::Rotations, Rotations);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::SuturePositionSum, SuturePositionSum);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
@@ -1447,14 +1376,13 @@ namespace planet_loom
             {
                 namespace ep = pl::ClearSourceTerraneCS;
                 pass.Shader(k_Module, "ClearSourceTerraneCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
                 pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJob, CollisionJob);
                 pass.Bind(ep::SuturePositionSum, SuturePositionSum, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1464,8 +1392,8 @@ namespace planet_loom
             {
                 namespace ep = pl::ComputeSutureCapSpreadCS;
                 pass.Shader(k_Module, "ComputeSutureCapSpreadCS");
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJob, CollisionJob);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
@@ -1475,9 +1403,8 @@ namespace planet_loom
             {
                 namespace ep = pl::NearestSuturePointCS;
                 pass.Shader(k_Module, "NearestSuturePointCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
@@ -1488,12 +1415,10 @@ namespace planet_loom
             {
                 namespace ep = pl::EscapeHistogramCS;
                 pass.Shader(k_Module, "EscapeHistogramCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
-                pass.Bind(ep::EscapeHistogram, EscapeHistogram);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1503,8 +1428,8 @@ namespace planet_loom
             {
                 namespace ep = pl::EscapePrefixSumCS;
                 pass.Shader(k_Module, "EscapePrefixSumCS");
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJob, CollisionJob);
                 pass.Bind(ep::EscapeHistogram, EscapeHistogram, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
@@ -1514,13 +1439,10 @@ namespace planet_loom
             {
                 namespace ep = pl::ApplyEscapeAndSurgeCS;
                 pass.Shader(k_Module, "ApplyEscapeAndSurgeCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::Pass3Constants, Pass3Constants);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
                 pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
-                pass.Bind(ep::CrustState, CrustState);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1530,14 +1452,9 @@ namespace planet_loom
             {
                 namespace ep = pl::RefreshOwnersAfterCollisionCS;
                 pass.Shader(k_Module, "RefreshOwnersAfterCollisionCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CollisionJobIn, CollisionJob);
-                pass.Bind(ep::Owners, Owners);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters);
-                pass.Bind(ep::PreviousPlate, PreviousPlate);
-                pass.Bind(ep::Rotations, Rotations);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
@@ -1551,8 +1468,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardTileUnionCS;
                     pass.Shader(k_Module, "ShardTileUnionCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::OwnersIn, Owners);
+                    pass.BindByName(ep::Bindings);
                     pass.Bind(ep::ShardBorderVotes, ShardBorderVotes, loom::AccessModifier::WriteOnly);
                     pass.Bind(ep::ShardContCount, ShardContCount, loom::AccessModifier::WriteOnly);
                     pass.Bind(ep::ShardJob, ShardJob, loom::AccessModifier::WriteOnly);
@@ -1566,9 +1482,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardStitchSeamsCS;
                     pass.Shader(k_Module, "ShardStitchSeamsCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::ShardParent, ShardParent);
+                    pass.BindByName(ep::Bindings);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1576,14 +1490,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardFlattenAndCountCS;
                     pass.Shader(k_Module, "ShardFlattenAndCountCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::ShardContCount, ShardContCount);
-                    pass.Bind(ep::ShardParent, ShardParent);
-                    pass.Bind(ep::ShardPlateTotals, ShardPlateTotals);
-                    pass.Bind(ep::ShardSize, ShardSize);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1591,13 +1500,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardPickCandidateCS;
                     pass.Shader(k_Module, "ShardPickCandidateCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::ShardContCountIn, ShardContCount);
-                    pass.Bind(ep::ShardJob, ShardJob);
-                    pass.Bind(ep::ShardParentIn, ShardParent);
-                    pass.Bind(ep::ShardPlateTotalsIn, ShardPlateTotals);
-                    pass.Bind(ep::ShardSizeIn, ShardSize);
+                    pass.BindByName(ep::Bindings);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1605,12 +1508,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardCountHostBorderCS;
                     pass.Shader(k_Module, "ShardCountHostBorderCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::ShardBorderVotes, ShardBorderVotes);
-                    pass.Bind(ep::ShardJobIn, ShardJob);
-                    pass.Bind(ep::ShardParentIn, ShardParent);
-                    pass.Bind(ep::ShardSizeIn, ShardSize);
+                    pass.BindByName(ep::Bindings);
                     pass.DispatchThreads(points, 1, 1);
                 });
 
@@ -1618,14 +1516,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ShardFinalizeJobCS;
                     pass.Shader(k_Module, "ShardFinalizeJobCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::PlateCapCenters, PlateCapCenters);
-                    pass.Bind(ep::ShardBorderVotesIn, ShardBorderVotes);
-                    pass.Bind(ep::ShardDispatch, ShardDispatch, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardJob, ShardJob);
-                    pass.Bind(ep::ShardPlateTotalsIn, ShardPlateTotals);
-                    pass.Bind(ep::ShardSizeIn, ShardSize);
+                    pass.BindByName(ep::Bindings);
                     pass.DispatchThreads(1, 1, 1);
                 });
 
@@ -1633,14 +1524,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::TransferAbsorbedShardCS;
                     pass.Shader(k_Module, "TransferAbsorbedShardCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CrustState, CrustState);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::Rotations, Rotations);
-                    pass.Bind(ep::ShardJobIn, ShardJob);
-                    pass.Bind(ep::ShardParentIn, ShardParent);
                     pass.DispatchIndirect(ShardDispatch, 0);
                 });
 
@@ -1648,13 +1534,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::ClearAbsorbedShardCS;
                     pass.Shader(k_Module, "ClearAbsorbedShardCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::OwnersIn, Owners);
-                    pass.Bind(ep::Rotations, Rotations);
-                    pass.Bind(ep::ShardJobIn, ShardJob);
-                    pass.Bind(ep::ShardParentIn, ShardParent);
                     pass.DispatchIndirect(ShardDispatch, 0);
                 });
 
@@ -1662,14 +1544,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::RefreshOwnersAfterAbsorbCS;
                     pass.Shader(k_Module, "RefreshOwnersAfterAbsorbCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::Owners, Owners);
-                    pass.Bind(ep::PreviousPlate, PreviousPlate);
-                    pass.Bind(ep::Rotations, Rotations);
-                    pass.Bind(ep::ShardJobIn, ShardJob);
-                    pass.Bind(ep::ShardParentIn, ShardParent);
                     pass.DispatchIndirect(ShardDispatch, 0);
                 });
             }
@@ -1679,15 +1556,11 @@ namespace planet_loom
             {
                 namespace ep = pl::CountLiveCellsCS;
                 pass.Shader(k_Module, "CountLiveCellsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsPackedIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::LiveGroupCounts, LiveGroupCounts, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateCapSpreadIn, PlateCapSpread);
-                pass.Bind(ep::PlateContinentalCount, PlateContinentalCount);
-                pass.Bind(ep::PlateCounters, PlateCounters);
-                pass.Bind(ep::PlatePositionHigh, PlatePositionHigh);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
@@ -1696,12 +1569,7 @@ namespace planet_loom
             {
                 namespace ep = pl::OffsetLiveCellsCS;
                 pass.Shader(k_Module, "OffsetLiveCellsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::LiveDispatch, LiveDispatch, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters);
-                pass.Bind(ep::PlateCapSpread, PlateCapSpread);
-                pass.Bind(ep::PlateCountersIn, PlateCounters);
-                pass.Bind(ep::PlatePositionHighIn, PlatePositionHigh);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(1, 1, 1);
             });
@@ -1711,14 +1579,12 @@ namespace planet_loom
             {
                 namespace ep = pl::ScatterLiveCellsCS;
                 pass.Shader(k_Module, "ScatterLiveCellsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsPackedIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::LiveGroupCounts, LiveGroupCounts, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateCapSpread, PlateCapSpread);
-                pass.Bind(ep::PlateLiveCursor, PlateLiveCursor);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
@@ -1728,10 +1594,7 @@ namespace planet_loom
             {
                 namespace ep = pl::CountFrontPointsCS;
                 pass.Shader(k_Module, "CountFrontPointsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::FrontDataIn, FrontData);
-                pass.Bind(ep::OwnersIn, Owners);
-                pass.Bind(ep::PlateFrontPointCount, PlateFrontPointCount);
+                pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1740,9 +1603,7 @@ namespace planet_loom
             {
                 namespace ep = pl::OffsetFrontPointsCS;
                 pass.Shader(k_Module, "OffsetFrontPointsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::FrontTileDispatch, FrontTileDispatch, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::PlateFrontPointCountIn, PlateFrontPointCount);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(1, 1, 1);
             });
@@ -1752,11 +1613,8 @@ namespace planet_loom
             {
                 namespace ep = pl::ScatterFrontPointsCS;
                 pass.Shader(k_Module, "ScatterFrontPointsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::FrontDataIn, FrontData);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::OwnersIn, Owners);
-                pass.Bind(ep::PlateFrontPointCursor, PlateFrontPointCursor);
                 pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(points, 1, 1);
             });
@@ -1766,8 +1624,7 @@ namespace planet_loom
             {
                 namespace ep = pl::SortFrontPointsCS;
                 pass.Shader(k_Module, "SortFrontPointsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::FrontPoints, FrontPoints);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(plates * static_cast<int32_t>(planet::k_SortGroupSize), 1, 1);
             });
@@ -1777,7 +1634,7 @@ namespace planet_loom
             {
                 namespace ep = pl::BuildFrontTileCapsCS;
                 pass.Shader(k_Module, "BuildFrontTileCapsCS");
-                pass.Bind(ep::StepParams, StepParams);
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::FrontTileCaps, FrontTileCaps, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
@@ -1789,13 +1646,7 @@ namespace planet_loom
             {
                 namespace ep = pl::SumPullCS;
                 pass.Shader(k_Module, "SumPullCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::FrontDataIn, FrontData);
-                pass.Bind(ep::OwnersIn, Owners);
-                pass.Bind(ep::PlateCountersIn, PlateCounters);
-                pass.Bind(ep::PlatePositionHighIn, PlatePositionHigh);
-                pass.Bind(ep::PlatePull, PlatePull);
-                pass.Bind(ep::Rotations, Rotations);
+                pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1805,16 +1656,13 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryPreUpliftCS;
                     pass.Shader(k_Module, "TelemetryPreUpliftCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                     pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::CollisionJobIn, CollisionJob);
-                    pass.Bind(ep::CrustStateIn, CrustState);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPreUpliftPass, simPolicy, k_Queue, telemetryPreUplift);
@@ -1825,20 +1673,15 @@ namespace planet_loom
             {
                 namespace ep = pl::FrontDistanceAndUpliftCS;
                 pass.Shader(k_Module, "FrontDistanceAndUpliftCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::UpliftConstants, UpliftConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
                 pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::CrustState, CrustState);
-                pass.Bind(ep::FrontDataIn, FrontData);
                 pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::FrontTileCaps, FrontTileCaps, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::Rotations, Rotations);
                 pass.DispatchIndirect(LiveDispatch, 0);
             });
 
@@ -1848,14 +1691,11 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryPostUpliftCS;
                     pass.Shader(k_Module, "TelemetryPostUpliftCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPostUpliftPass, simPolicy, k_Queue, telemetryPostUplift);
@@ -1866,15 +1706,11 @@ namespace planet_loom
             {
                 namespace ep = pl::ApplyMantlePlumesCS;
                 pass.Shader(k_Module, "ApplyMantlePlumesCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::PlumeConstants, PlumeConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::CrustState, CrustState);
                 pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::Rotations, Rotations);
                 pass.DispatchIndirect(LiveDispatch, 0);
             });
 
@@ -1884,14 +1720,11 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryPostPlumesCS;
                     pass.Shader(k_Module, "TelemetryPostPlumesCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPostPlumesPass, simPolicy, k_Queue, telemetryPostPlumes);
@@ -1908,13 +1741,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::ErodeReliefCS;
                     pass.Shader(k_Module, "ErodeReliefCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::UpliftConstants, UpliftConstants);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
-                    pass.Bind(ep::ErodedRelief, ErodedRelief, loom::AccessModifier::WriteOnly);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Params(erodeParamsKey);
@@ -1927,10 +1756,7 @@ namespace planet_loom
                 {
                     namespace ep = pl::ApplyErosionCS;
                     pass.Shader(k_Module, "ApplyErosionCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
-                    pass.Bind(ep::CrustState, CrustState);
-                    pass.Bind(ep::ErodedReliefIn, ErodedRelief);
+                    pass.BindByName(ep::Bindings);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Params(applyParamsKey);
@@ -1945,16 +1771,12 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryPostErosionCS;
                     pass.Shader(k_Module, "TelemetryPostErosionCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::UpliftConstants, UpliftConstants);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
                     pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPostErosionPass, simPolicy, k_Queue, telemetryPostErosion);
@@ -1967,6 +1789,7 @@ namespace planet_loom
             {
                 namespace ep = pl::ClearPassiveMarginsCS;
                 pass.Shader(k_Module, "ClearPassiveMarginsCS");
+                pass.BindByName(ep::Bindings);
                 pass.Bind(ep::PassiveMarginStats, PassiveMarginStats, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(64, 1, 1);
             });
@@ -1976,15 +1799,11 @@ namespace planet_loom
             {
                 namespace ep = pl::ScanPassiveMarginsCS;
                 pass.Shader(k_Module, "ScanPassiveMarginsCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::MovePlatesConstants, MovePlatesConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CrustStateIn, CrustState);
                 pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PassiveMarginStats, PassiveMarginStats);
                 pass.DispatchIndirect(LiveDispatch, 0);
             });
 
@@ -1993,22 +1812,9 @@ namespace planet_loom
             {
                 namespace ep = pl::DecideRiftCS;
                 pass.Shader(k_Module, "DecideRiftCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::MovePlatesConstants, MovePlatesConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::PassiveMarginStatsIn, PassiveMarginStats);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters);
-                pass.Bind(ep::PlateContinentalCount, PlateContinentalCount);
-                pass.Bind(ep::PlateCountersIn, PlateCounters);
-                pass.Bind(ep::PlateIncubation, PlateIncubation);
-                pass.Bind(ep::PlateRiftMode, PlateRiftMode);
-                pass.Bind(ep::PlateRiftRW, PlateRift);
-                pass.Bind(ep::PoleRatesRW, PoleRates);
-                pass.Bind(ep::RiftDispatch, RiftDispatch, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::RiftJob, RiftJob, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::RotationsRW, Rotations);
                 pass.DispatchThreads(1, 1, 1);
             });
 
@@ -2017,11 +1823,9 @@ namespace planet_loom
             {
                 namespace ep = pl::SplitPlateCS;
                 pass.Shader(k_Module, "SplitPlateCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::CrustState, CrustState);
-                pass.Bind(ep::RiftJobIn, RiftJob);
                 pass.DispatchIndirect(RiftDispatch, 0);
             });
 
@@ -2030,12 +1834,9 @@ namespace planet_loom
             {
                 namespace ep = pl::RefreshOwnersAfterRiftCS;
                 pass.Shader(k_Module, "RefreshOwnersAfterRiftCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::Owners, Owners);
-                pass.Bind(ep::PreviousPlate, PreviousPlate);
-                pass.Bind(ep::RiftJobIn, RiftJob);
                 pass.DispatchIndirect(RiftDispatch, 0);
             });
 
@@ -2045,19 +1846,10 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryPostRiftCS;
                     pass.Shader(k_Module, "TelemetryPostRiftCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::UpliftConstants, UpliftConstants);
-                    pass.Bind(ep::ShapingConstants, ShapingConstants);
-                    pass.Bind(ep::PlumeConstants, PlumeConstants);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CrustStateIn, CrustState);
-                    pass.Bind(ep::FrontDataIn, FrontData);
-                    pass.Bind(ep::OwnersIn, Owners);
                     pass.Bind(ep::PlateContinentalCount, PlateContinentalCount, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateCountersIn, PlateCounters);
-                    pass.Bind(ep::RiftJobIn, RiftJob);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchThreads(points, 1, 1);
                 };
                 seq.AddDispatch(TelemetryPostRiftPass, simPolicy, k_Queue, telemetryPostRift);
@@ -2067,11 +1859,9 @@ namespace planet_loom
                 {
                     namespace ep = pl::TelemetryTileOccupancyCS;
                     pass.Shader(k_Module, "TelemetryTileOccupancyCS");
-                    pass.Bind(ep::StepParams, StepParams);
-                    pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::TelemetryTilePrev, TelemetryTilePrev);
-                    pass.Bind(ep::TelemetryCounters, TelemetryCounters);
                     pass.DispatchThreads(tileThreads, 1, 1);
                 };
                 seq.AddDispatch(TelemetryTileOccupancyPass, simPolicy, k_Queue, telemetryTileOccupancy);
@@ -2084,23 +1874,7 @@ namespace planet_loom
             {
                 namespace ep = pl::MovePlatesAndClearCountersCS;
                 pass.Shader(k_Module, "MovePlatesAndClearCountersCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::MovePlatesConstants, MovePlatesConstants);
-                pass.Bind(ep::CollisionPairCount, CollisionPairCount);
-                pass.Bind(ep::CollisionPairDeepCount, CollisionPairDeepCount);
-                pass.Bind(ep::CollisionPairSpeedSum, CollisionPairSpeedSum);
-                pass.Bind(ep::LowVotes, LowVotes);
-                pass.Bind(ep::PairVotes, PairVotes);
-                pass.Bind(ep::PlateContinentalCount, PlateContinentalCount);
-                pass.Bind(ep::PlateCounters, PlateCounters);
-                pass.Bind(ep::PlatePositionHigh, PlatePositionHigh);
-                pass.Bind(ep::PlateFrontPointCount, PlateFrontPointCount);
-                pass.Bind(ep::PlateFrontPointCursor, PlateFrontPointCursor);
-                pass.Bind(ep::PlateLiveCursor, PlateLiveCursor);
-                pass.Bind(ep::PlatePull, PlatePull);
-                pass.Bind(ep::PlateRiftIn, PlateRift);
-                pass.Bind(ep::PoleRatesRW, PoleRates);
-                pass.Bind(ep::RotationsRW, Rotations);
+                pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(1, 1, 1);
             });
 
@@ -2114,17 +1888,10 @@ namespace planet_loom
             {
                 namespace ep = pl::RenderMapCS;
                 pass.Shader(k_Module, "RenderMapCS");
-                pass.Bind(ep::StepParams, StepParams);
-                pass.Bind(ep::RenderMapConstants, RenderMapConstants);
-                pass.Bind(ep::PlumeConstants, PlumeConstants);
-                pass.Bind(ep::ShapingConstants, ShapingConstants);
-                pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CrustStateIn, CrustState);
-                pass.Bind(ep::FrontDataIn, FrontData);
-                pass.Bind(ep::MapOutput, MapOutput, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::OwnersIn, Owners);
                 pass.DispatchThreadsOver(MapOutput);
             };
             seq.AddDispatch(RenderMapPass, renderPolicy, k_Queue, renderMap);
@@ -2184,16 +1951,11 @@ namespace planet_loom
                         {
                             namespace ep = pl::RenderMapPanelCS;
                             pass.Shader(k_Module, "RenderMapPanelCS");
-                            pass.Bind(ep::StepParams, StepParams);
-                            pass.Bind(ep::PlumeConstants, PlumeConstants);
-                            pass.Bind(ep::ShapingConstants, ShapingConstants);
-                            pass.Bind(ep::SomeVariants::CrustFlagsIn, CrustFlags);
+                            pass.BindByName(ep::Bindings);
+                            pass.BindByName(ep::SomeVariantsBindings);
                             pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                             pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::ReadOnly);
-                            pass.Bind(ep::CrustStateIn, CrustState);
-                            pass.Bind(ep::FrontDataIn, FrontData);
                             pass.Bind(ep::MapOutput, outputImage, loom::AccessModifier::WriteOnly);
-                            pass.Bind(ep::OwnersIn, Owners);
                             pass.Params(paramsKey);
                             pass.DispatchThreadsOver(outputImage);
                         };

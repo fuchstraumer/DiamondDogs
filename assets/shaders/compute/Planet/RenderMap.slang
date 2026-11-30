@@ -43,6 +43,7 @@ struct RenderMapParams
 };
 
 ConstantBuffer<RenderMapParams> RenderMapConstants;
+[ls_resource_tags("Access:WriteOnly")]
 [format("rgba8")]
 RWTexture2D<float4> MapOutput;
 

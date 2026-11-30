@@ -32,13 +32,13 @@ extern struct CellPoints : IReadWriteBuffer<int2>;
 
 // stores alive and continental bits: bit 0 = alive, bit 1 = continental
 FlagBytes CrustFlags;
-[ls_resource_tags("Aliased:CrustFlags")]
+[ls_resource_tags("SameAs:CrustFlags")]
 FlagBytesIn CrustFlagsIn;
-[ls_resource_tags("Aliased:CrustFlags")]
+[ls_resource_tags("SameAs:CrustFlags")]
 WordsIn CrustFlagsPackedIn;
 
 Words CrustFlagsWords;
-[ls_resource_tags("Aliased:CrustFlagsWords")]
+[ls_resource_tags("SameAs:CrustFlagsWords")]
 WordsIn CrustFlagsWordsIn;
 
 // Sparse tile resources and constants. One 8x8 tile is 64 cells in nested HEALPix order
@@ -54,7 +54,7 @@ internal static const uint TileSlotOverflow = 1u; // pops that found no free til
 internal static const uint TileSlotReturned = 2u; // tiles that have been returned to the free list
 // One word per (plate, tile): the pool tile that stores it, or NoTile if it is not currently allocated
 Counters TilePageTable;
-[ls_resource_tags("Aliased:TilePageTable")]
+[ls_resource_tags("SameAs:TilePageTable")]
 WordsIn TilePageTableIn;
 
 SignedCounters TileAllocator;
@@ -65,23 +65,24 @@ Points LatticePoints;
 Counters PlateLiveCursor;
 Words PlateLiveOffset;
 Words LiveCell;
+[ls_resource_tags("Access:WriteOnly")]
 Words LiveDispatch;
 Words LiveGroupCounts;
 // PlateCounters stores per-plate counters into what is effectively an int4 array, indexed
 // as scalar only because of the atomics required. xyz = PlatePositionSum, w = PlateCellCount
 SignedCounters PlateCounters;
-[ls_resource_tags("Aliased:PlateCounters")]
+[ls_resource_tags("SameAs:PlateCounters")]
 IntPointsIn PlateCountersIn;
 // the high words of the PlateCounters position sums (xyz; w is not used), so that each sum is a 64-bit integer.
 // A plate with more than 131,071 cells overflows a 32-bit sum at PositionSumScale.
 SignedCounters PlatePositionHigh;
-[ls_resource_tags("Aliased:PlatePositionHigh")]
+[ls_resource_tags("SameAs:PlatePositionHigh")]
 IntPointsIn PlatePositionHighIn;
 SignedCounters PlatePull;
 Counters PlateContinentalCount;
 // stores per-plate rotations as float4x3s, so we only need 3 loads
 PointsIn Rotations;
-[ls_resource_tags("Aliased:Rotations")]
+[ls_resource_tags("SameAs:Rotations")]
 Points RotationsRW; // written by MovePlatesAndClearCountersCS
 
 // `PlateCapCenter` stores the central "cap" of each plate around its live cells, in the plates frame.
@@ -94,29 +95,30 @@ Counters PlateCapSpread;
 
 // this tag tells us to make this an alis of PlateCapSpread - but without the atomic instructions to read
 // from it, since the Owners.slang is just trying to *only* read without needing atomicity
-[ls_resource_tags("Aliased:PlateCapSpread")]
+[ls_resource_tags("SameAs:PlateCapSpread")]
 WordsIn PlateCapSpreadIn; // read by OwnersCS
-[ls_resource_tags("Aliased:PlateFrontPointCount")]
+[ls_resource_tags("SameAs:PlateFrontPointCount")]
 WordsIn PlateFrontPointCountIn; // read by OffsetFrontPointsCS
-[ls_resource_tags("Aliased:PairVotes")]
+[ls_resource_tags("SameAs:PairVotes")]
 WordsIn PairVotesIn; // read by SwapToMajorityCS
-[ls_resource_tags("Aliased:LowVotes")]
+[ls_resource_tags("SameAs:LowVotes")]
 WordsIn LowVotesIn; // read by SwapToMajorityCS
 
 // Used by Owners.slang (readonly via PreviousPlateIn) and FillGapsCS (updated in-place for next tick)
 Ints PreviousPlate;
-[ls_resource_tags("Aliased:PreviousPlate")]
+[ls_resource_tags("SameAs:PreviousPlate")]
 IntsIn PreviousPlateIn;
 
 // ClassifyGapsCS writes it and FillSpreadingGapsCS reads it, for gap points only: encoded new crust or encoded
 // keep-existing (each with the chosen plate), or the flat index of the lattice cell whose crust the gap copies.
+[ls_resource_tags("Access:WriteOnly")]
 Ints GapSource;
-[ls_resource_tags("Aliased:GapSource")]
+[ls_resource_tags("SameAs:GapSource")]
 IntsIn GapSourceIn;
 
 // .x = BestPlate, .y = BestCell, .z = SecondPlate, .w = SecondCell
 IntPoints Owners;
-[ls_resource_tags("Aliased:Owners")]
+[ls_resource_tags("SameAs:Owners")]
 IntPointsIn OwnersIn;
 
 // Used by Front.slang
@@ -127,30 +129,34 @@ Counters PairVotes;
 Counters LowVotes;
 
 // Used by Crust.slang entrypoints (FillGapsCS, RemoveSubductedCS, and related functions)
+[ls_resource_tags("SameAs:PoleRates")]
 PointsIn PoleRatesIn; // readonly view for Crust.slang
-[ls_resource_tags("Aliased:PoleRatesIn")]
+[ls_resource_tags("SameAs:PoleRates")]
 Points PoleRatesRW; // written by MovePlatesAndClearCountersCS
 // per-plate rift push state: .xyz = rift_axis (zero if inactive), .w = rift_time (My)
+[ls_resource_tags("SameAs:PlateRift")]
 PointsIn PlateRiftIn;
 Points CrustState;
-[ls_resource_tags("Aliased:CrustState")]
+[ls_resource_tags("SameAs:CrustState")]
 PointsIn CrustStateIn;
 
+[ls_resource_tags("Access:WriteOnly")]
 Points FrontData;
-[ls_resource_tags("Aliased:FrontData")]
+[ls_resource_tags("SameAs:FrontData")]
 PointsIn FrontDataIn;
 
 // Used by FrontPoints.slang and Uplift.slang
 Counters PlateFrontPointCount;
 Counters PlateFrontPointCursor;
 Words PlateFrontPointOffset;
-[ls_resource_tags("Aliased:PlateFrontPointOffset")]
+[ls_resource_tags("SameAs:PlateFrontPointOffset")]
 WordsIn PlateFrontPointOffsetIn; // read by SortFrontPointsCS
 
 
 CellPoints CellFronts;
 Points FrontPoints;
 Points FrontTileCaps;
+[ls_resource_tags("Access:WriteOnly")]
 Words FrontTileDispatch;
 
 // Used by Collide.slang (Phase 2: Pure-GPU Continental Collision & Allegretti 2x2 BKE CCL)
@@ -158,16 +164,16 @@ Words FrontTileDispatch;
 Counters CollisionPairCount;
 Counters CollisionPairSpeedSum;
 Counters CollisionPairDeepCount;
-[ls_resource_tags("Aliased:CollisionPairCount")]
+[ls_resource_tags("SameAs:CollisionPairCount")]
 WordsIn CollisionPairCountIn;
-[ls_resource_tags("Aliased:CollisionPairSpeedSum")]
+[ls_resource_tags("SameAs:CollisionPairSpeedSum")]
 WordsIn CollisionPairSpeedSumIn;
-[ls_resource_tags("Aliased:CollisionPairDeepCount")]
+[ls_resource_tags("SameAs:CollisionPairDeepCount")]
 WordsIn CollisionPairDeepCountIn;
 
 // 16-word selected collision job descriptor (see Collide.slang JobSlot* constants).
 Words CollisionJob;
-[ls_resource_tags("Aliased:CollisionJob")]
+[ls_resource_tags("SameAs:CollisionJob")]
 WordsIn CollisionJobIn;
 
 // 12-word indirect dispatch table: 4 x {groupCountX, 1, 1} at byte offsets 0, 12, 24, 36.
@@ -175,6 +181,7 @@ WordsIn CollisionJobIn;
 // [3..5]  = 2x2 block passes  (ceil(2 * (PointCount / 4) / 64))
 // [6..8]  = cell passes       (ceil(PointCount / 64))
 // [9..11] = single-group passes (1)
+[ls_resource_tags("Access:WriteOnly")]
 Words CollideDispatch;
 
 // Allegretti 2x2 BKE CCL buffers (2 * (PointCount / 4) = PointCount / 2 entries across PlateA & PlateB).
@@ -191,28 +198,29 @@ Counters EscapeHistogram;
 
 // Disconnected shard absorption and tiny-plate retirement (ShardAbsorb.slang).
 Counters ShardParent;
-[ls_resource_tags("Aliased:ShardParent")]
+[ls_resource_tags("SameAs:ShardParent")]
 WordsIn ShardParentIn;
 Counters ShardSize;
-[ls_resource_tags("Aliased:ShardSize")]
+[ls_resource_tags("SameAs:ShardSize")]
 WordsIn ShardSizeIn;
 Counters ShardContCount;
-[ls_resource_tags("Aliased:ShardContCount")]
+[ls_resource_tags("SameAs:ShardContCount")]
 WordsIn ShardContCountIn;
 Counters ShardPlateTotals;
-[ls_resource_tags("Aliased:ShardPlateTotals")]
+[ls_resource_tags("SameAs:ShardPlateTotals")]
 WordsIn ShardPlateTotalsIn;
 Counters ShardBorderVotes;
-[ls_resource_tags("Aliased:ShardBorderVotes")]
+[ls_resource_tags("SameAs:ShardBorderVotes")]
 WordsIn ShardBorderVotesIn;
 Counters ShardJob;
-[ls_resource_tags("Aliased:ShardJob")]
+[ls_resource_tags("SameAs:ShardJob")]
 WordsIn ShardJobIn;
+[ls_resource_tags("Access:WriteOnly")]
 Words ShardDispatch;
 
 // Per-plate passive-margin collapse accumulators (32 plates x 8 ints: contSum.xyz, contCount, oldOceanSum.xyz, oldOceanCount).
 SignedCounters PassiveMarginStats;
-[ls_resource_tags("Aliased:PassiveMarginStats")]
+[ls_resource_tags("SameAs:PassiveMarginStats")]
 IntsIn PassiveMarginStatsIn;
 
 // Strip-able GPU telemetry and native 1D HEALPix state dump (Telemetry.slang).
@@ -221,6 +229,7 @@ Counters TelemetryCounters;
 Words TelemetryCellSnap;
 // One word per (plate, 16x16 tile): the occupancy masks of the step before (Telemetry.slang, TelemetryTileOccupancyCS).
 Words TelemetryTilePrev;
+[ls_resource_tags("Access:WriteOnly")]
 Words HealpixStateDump;
 
 internal static const float PlateCapNone = 0.0f;

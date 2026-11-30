@@ -360,11 +360,11 @@ aggregation would remove 18 of the 808 atomics.
 - **Next:** Phase 2 — Pure-GPU Continental Collision (`Collide.slang` — Allegretti `2×2` BKE CCL, user typing the Slang implementation). See [HANDOFF.md](HANDOFF.md).
 
 #### 2026-11-19 14:35 (Gemini)
-- **Packed buffer layout & read-only aliasing (`[ls_resource_tags("Aliased:...")]`):**
+- **Packed buffer layout & read-only aliasing (`[ls_resource_tags("SameAs:...")]`):**
   - Coalesced split buffers into 16-byte/8-byte vector buffers: `Owners` (`int4`, updated in-place by `FillGapsCS`, replacing `BestPlate`/`BestCell`/`SecondPlate`/`SecondCell`/`Pass3Plate`/`Pass3Cell`), `CrustFlags` (1-byte bitfield), `CrustState` (`float4`: relief, birth, orogenyTime, `asfloat(orogeny)`), `FrontData` (`float4`: strength, speed, slabAge, `asfloat(subduction)`), `CellFronts` (`int2`: frontPoint, `asint(distance)`), `PlateCounters` (`int4`: positionSum.xyz, cellCount), `PoleRatesIn` (`float4`: pole.xyz, rate), `Rotations` (`3 × float4` per plate).
-  - `ManifestDescriptors.cpp` resolves `Aliased:<Target>` tags and enforces a same-dispatch aliasing guard.
+  - `ManifestDescriptors.cpp` resolves `SameAs:<Target>` tags (Loom reads the same tags for BindByName) and enforces a same-dispatch aliasing guard.
 - **Shader optimizations (100 000 points, RTX 4080, RelWithDebInfo, bytes):**
-  - `OwnersCS`: `groupshared` world-space cap prologue + `Aliased:PlateCapSpread` RO view + skip `LoadCrustStateIn` on continental cells (`47.1 µs → 24.6 µs` bench).
+  - `OwnersCS`: `groupshared` world-space cap prologue + `SameAs:PlateCapSpread` RO view + skip `LoadCrustStateIn` on continental cells (`47.1 µs → 24.6 µs` bench).
   - `LiveCells.slang`: `CrustFlagsPackedIn` (`WordsIn` alias of `CrustFlags`) loads 4 contiguous cells in one `LDG.E.32`, skips dead chunks with `(packed4 & 0x01010101u) == 0u`, uses `countbits` + uniform `GroupCursor == 0u` early-out (`CountLiveCellsCS` `8.2 µs`, `ScatterLiveCellsCS` `7.8 µs`).
   - `NearestFrontPointCS`: maximizes `dot(worldPoint, frontPoint.xyz)` without per-candidate tie-breaker, recomputing exact chord `asin` once after the loop (`20.5 µs → 14.3 µs` bench; `21.6 µs → 16.9 µs` locked 2205 MHz).
   - `RemoveSubductedCS`: linearized single `STG.128` write to `FrontData`; `FillGapsCS` skips non-gap `Owners` writes and updates `PreviousPlate` in-place.

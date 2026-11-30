@@ -1115,7 +1115,7 @@ namespace
         const auto flags = buffers.Read(flagBufferName);
         const auto state = buffers.Read("CrustState");
         const auto rots = buffers.Read("Rotations");
-        const auto poles = buffers.Read("PoleRatesIn");
+        const auto poles = buffers.Read("PoleRates");
 
         if (!owners.has_value() || !flags.has_value() || !state.has_value() ||
             !rots.has_value() || !poles.has_value())

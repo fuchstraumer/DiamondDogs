@@ -25,8 +25,9 @@ static const float ErosionKappaLimit = 0.24f;      // explicit 4-neighbour diffu
 static const float ErosionUnchanged = -3.402823466e+38f;
 
 // the new relief of each live cell, by its slot in LiveCell, or ErosionUnchanged
+[ls_resource_tags("Access:WriteOnly")]
 Floats ErodedRelief;
-[ls_resource_tags("Aliased:ErodedRelief")]
+[ls_resource_tags("SameAs:ErodedRelief")]
 FloatsIn ErodedReliefIn;
 
 internal float CellElevationKm(in CrustFlagBits flags, in CrustStateData state, in float timeMy)

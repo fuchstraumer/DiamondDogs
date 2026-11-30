@@ -621,7 +621,7 @@ namespace planet
             };
 
             return buffers.AddStorage("Rotations", std::as_bytes(std::span{ rotations }), false) == PlanetGpuError::Success &&
-                   buffers.AddStorage("PoleRatesIn", std::as_bytes(std::span{ poleRates }), false) == PlanetGpuError::Success;
+                   buffers.AddStorage("PoleRates", std::as_bytes(std::span{ poleRates }), false) == PlanetGpuError::Success;
         }
 
         [[nodiscard]] std::vector<uint8_t> ComputeBfsTerrane(std::span<const uint8_t> continental,
@@ -1075,8 +1075,8 @@ namespace planet
             buffers.AddStorage("LiveCell", std::as_bytes(std::span{ liveCells }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateLiveOffset", std::as_bytes(std::span{ liveOffset }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("Rotations", std::as_bytes(std::span{ rotations }), true) != PlanetGpuError::Success ||
-            buffers.AddStorage("PoleRatesIn", std::as_bytes(std::span{ poleRates }), false) != PlanetGpuError::Success ||
-            buffers.AddStorage("PlateRiftIn", std::as_bytes(std::span{ plateRift }), false) != PlanetGpuError::Success ||
+            buffers.AddStorage("PoleRates", std::as_bytes(std::span{ poleRates }), false) != PlanetGpuError::Success ||
+            buffers.AddStorage("PlateRift", std::as_bytes(std::span{ plateRift }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateCounters", std::as_bytes(std::span{ plateCounters }), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlatePositionHigh", 4u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateContinentalCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||

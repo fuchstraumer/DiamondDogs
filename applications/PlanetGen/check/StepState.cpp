@@ -148,7 +148,7 @@ namespace planet
 
             const size_t riftBytes = static_cast<size_t>(size.PlateCount) * 4u * sizeof(float);
 
-            if (buffers.AddZeroedStorage("PlateRiftIn", riftBytes, false) != PlanetGpuError::Success)
+            if (buffers.AddZeroedStorage("PlateRift", riftBytes, false) != PlanetGpuError::Success)
             {
                 return false;
             }
@@ -597,7 +597,7 @@ namespace planet
         }
 
         if (buffers.AddStorage("Rotations", std::as_bytes(std::span{ initial->Rotations }), readable) != PlanetGpuError::Success ||
-            buffers.AddStorage("PoleRatesIn", std::as_bytes(std::span{ initial->PoleRates }), readable) != PlanetGpuError::Success)
+            buffers.AddStorage("PoleRates", std::as_bytes(std::span{ initial->PoleRates }), readable) != PlanetGpuError::Success)
         {
             return false;
         }
@@ -747,7 +747,7 @@ namespace planet
             packed.emplace_back((*poles)[i], (*rates)[i]);
         }
 
-        return buffers.AddStorage("PoleRatesIn", std::as_bytes(std::span{ packed }), readable) == PlanetGpuError::Success;
+        return buffers.AddStorage("PoleRates", std::as_bytes(std::span{ packed }), readable) == PlanetGpuError::Success;
     }
 
     bool AddOwnersBuffer(GpuBuffers& buffers,
