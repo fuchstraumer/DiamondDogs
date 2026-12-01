@@ -15,6 +15,7 @@ __include HEALPix;
 //   6 = Plumes    (mantle hotspot conduits, thermal swell, and volcanic island/seamount track age)
 //   7 = Atlas     (for people: one continuous elevation ramp, hillshade, coastline, contours, scale bar)
 //   8 = Raw       (for scripts: elevation in R (high byte) and G (low byte), km = 22 * (R*256+G)/65535 - 11)
+//   9 = Boundaries (the smoothed boundary motion class: closing red, spreading cyan, transform yellow)
 
 // RenderMapConstants.Projection:
 //   0 = Equirectangular (default)
@@ -59,6 +60,7 @@ static const uint RenderModeVoronoi   = 5u;
 static const uint RenderModePlumes    = 6u;
 static const uint RenderModeAtlas     = 7u;
 static const uint RenderModeRaw       = 8u;
+static const uint RenderModeBoundaries = 9u;
 
 static const uint RenderProjectionEquirectangular = 0u;
 static const uint RenderProjectionEqualEarth      = 1u;
@@ -1081,6 +1083,24 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
                 rgb = float3(0.95f, 0.15f, 0.15f);
             }
             else if (hasOverlap)
+            {
+                rgb = float3(0.96f, 0.85f, 0.15f);
+            }
+        }
+        else if (mode == RenderModeBoundaries)
+        {
+            rgb = isContinental ? float3(0.24f, 0.26f, 0.24f) : float3(0.08f, 0.10f, 0.14f);
+            const uint motion = uint(BoundaryClassIn.Load(uint(pt))) & 3u;
+
+            if (motion == 1u)
+            {
+                rgb = float3(0.95f, 0.15f, 0.15f);
+            }
+            else if (motion == 2u)
+            {
+                rgb = float3(0.10f, 0.78f, 0.92f);
+            }
+            else if (motion == 3u)
             {
                 rgb = float3(0.96f, 0.85f, 0.15f);
             }

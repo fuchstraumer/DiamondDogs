@@ -386,8 +386,10 @@ namespace planet_loom
                 "5: Voronoi",
                 "6: Mantle Plumes",
                 "7: Atlas (shaded relief)",
+                "8: Raw (scripts)",
+                "9: Boundaries",
             };
-            ImGui::Combo("Layer", &host->Sim.RenderMode, k_ModeLabels, 8);
+            ImGui::Combo("Layer", &host->Sim.RenderMode, k_ModeLabels, 10);
 
             ImGui::Combo("Projection", &host->Sim.RenderProjection, k_ProjectionLabels.data(),
                          static_cast<int>(k_ProjectionLabels.size()));
@@ -660,7 +662,7 @@ namespace planet_loom
             const RenderProjection projection = ShaderIndexToProjection(Sim.RenderProjection);
             return RenderMapView
             {
-                .Mode = static_cast<uint32_t>(std::clamp(Sim.RenderMode, 0, 8)),
+                .Mode = static_cast<uint32_t>(std::clamp(Sim.RenderMode, 0, 9)),
                 .Projection = projection != RenderProjection::Invalid
                     ? projection
                     : RenderProjection::Equirectangular,
@@ -948,7 +950,7 @@ namespace planet_loom
 
             const int32_t savedMode = Sim.RenderMode;
             const int32_t savedProjection = Sim.RenderProjection;
-            const bool overrideMode = mode >= 0 && mode <= 8 && mode != savedMode;
+            const bool overrideMode = mode >= 0 && mode <= 9 && mode != savedMode;
             const bool overrideProjection = ShaderIndexToProjection(projection) != RenderProjection::Invalid &&
                                             projection != savedProjection;
 

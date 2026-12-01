@@ -56,8 +56,9 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 17> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 18> PersistentCounters
         {
+            BoundaryClass,
             TileAllocator,
             FreeTiles,
             ReturnedTiles,
@@ -80,6 +81,8 @@ namespace planet_loom
         inline constexpr loom::PassKey CountVotesPass{ "Planet.Pass.CountVotes" };
         inline constexpr loom::PassKey SwapToMajorityPass{ "Planet.Pass.SwapToMajority" };
         inline constexpr loom::PassKey FillGapsPass{ "Planet.Pass.FillGaps" };
+        inline constexpr loom::PassKey ClassifyBoundariesPass{ "Planet.Pass.ClassifyBoundaries" };
+        inline constexpr loom::PassKey SmoothBoundaryClassPass{ "Planet.Pass.SmoothBoundaryClass" };
         inline constexpr loom::PassKey ClassifyGapsPass{ "Planet.Pass.ClassifyGaps" };
         inline constexpr loom::PassKey FillSpreadingGapsPass{ "Planet.Pass.FillSpreadingGaps" };
         inline constexpr loom::PassKey RemoveSubductedPass{ "Planet.Pass.RemoveSubducted" };
@@ -187,12 +190,14 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 66> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 68> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
             SwapToMajorityPass,
             FillGapsPass,
+            ClassifyBoundariesPass,
+            SmoothBoundaryClassPass,
             ClassifyGapsPass,
             FillSpreadingGapsPass,
             RemoveSubductedPass,
@@ -257,7 +262,7 @@ namespace planet_loom
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 121> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 123> AllPassKeys
         {
             InitZeroCountersPass,
             InitTilePageTablePass,
@@ -265,6 +270,8 @@ namespace planet_loom
             CountVotesPass,
             SwapToMajorityPass,
             FillGapsPass,
+            ClassifyBoundariesPass,
+            SmoothBoundaryClassPass,
             ClassifyGapsPass,
             FillSpreadingGapsPass,
             RemoveSubductedPass,
@@ -909,6 +916,8 @@ namespace planet_loom
         DeclareBuffer(graph, PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
         DeclareBuffer(graph, PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, PlateRiftMode, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
+        // kept across steps for the hysteresis of the transform dead band; the reference run does not write it
+        DeclareBuffer(graph, BoundaryClass, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, PassiveMarginStats, loom::ResourceLifetime::Frame, planet::BufferExtent::PassiveMarginStats, size);
 
         const bool interactive = config.LiveMode || config.InteractiveControl;
@@ -937,6 +946,7 @@ namespace planet_loom
         if (!config.FrozenReferenceCrust)
         {
             DeclareBuffer(graph, GapSource, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, BoundaryClassRaw, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
@@ -1197,6 +1207,24 @@ namespace planet_loom
             }
             else
             {
+                // the boundary motion class of each world point (spreading, transform, closing), smoothed along the
+                // boundary; ClassifyGapsCS reads it
+                seq.AddDispatch(ClassifyBoundariesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ClassifyBoundariesCS;
+                    pass.Shader(k_Module, "ClassifyBoundariesCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
+                seq.AddDispatch(SmoothBoundaryClassPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::SmoothBoundaryClassCS;
+                    pass.Shader(k_Module, "SmoothBoundaryClassCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.DispatchThreads(points, 1, 1);
+                });
+
                 seq.AddDispatch(ClassifyGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
                 {
                     namespace ep = pl::ClassifyGapsCS;

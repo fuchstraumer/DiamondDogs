@@ -15,6 +15,11 @@ namespace planet_loom
 {
     namespace
     {
+        // Width of the continent-free band at a plate boundary, as the gap between the best and second plate-seed
+        // dot products (with 28 plates, 0.05 is about 400 to 500 km), and the score penalty right at the boundary.
+        constexpr double k_ContinentBoundaryMarginDot = 0.05;
+        constexpr double k_ContinentBoundaryPenalty = 0.3;
+
         struct PlateSeed
         {
             double X{ 0.0 };
@@ -384,7 +389,7 @@ namespace planet_loom
 
         state.CrustState.resize(totalCells, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
 
-        const double baseContThresh = (preset == PlanetPreset::Atoll) ? 0.315 : 0.56;
+        const double baseContThresh = (preset == PlanetPreset::Atoll) ? 0.315 : 0.535;
 
         for (int32_t cell = 0; cell < points; ++cell)
         {
@@ -458,8 +463,13 @@ namespace planet_loom
                 mountainSeed = std::max(0.0, score - 0.56);
             }
 
+            // Keep every continent inside one plate: lower the score near a plate boundary, so coasts bend away from
+            // it and each boundary starts as ocean. A continent across a boundary began as a continent-continent
+            // overlap at T=0 and ploughed through its neighbour.
+            const double boundaryWeight = 1.0 - std::clamp(marginDist / k_ContinentBoundaryMarginDot, 0.0, 1.0);
+            const double boundaryPenalty = k_ContinentBoundaryPenalty * boundaryWeight;
             const double thresh = baseContThresh + 0.5 * plateSeeds[static_cast<size_t>(bestPlate)].ContThresholdBias;
-            const bool isCont = score > thresh;
+            const bool isCont = (score - boundaryPenalty) > thresh;
 
             const size_t flat = static_cast<size_t>(bestPlate) * static_cast<size_t>(points) + static_cast<size_t>(cell);
             healpixAlive[flat] = 1u;

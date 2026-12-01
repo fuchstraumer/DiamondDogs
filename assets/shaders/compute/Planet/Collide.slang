@@ -102,7 +102,36 @@ bool FindContinentalOverlap(in OwnersData owners, out uint lowPlate, out uint hi
     return true;
 }
 
-bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate)
+bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
+{
+    if (owners.GetBestPlate() == int(plate))
+    {
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(owners.GetBestCell()), StepParams.PointCount));
+
+        if (flags.IsAlive() && flags.IsContinental())
+        {
+            return true;
+        }
+    }
+
+    if (owners.GetSecondPlate() == int(plate))
+    {
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(owners.GetSecondCell()), StepParams.PointCount));
+
+        if (flags.IsAlive() && flags.IsContinental())
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// A probe passes when it is overlap of the same pair, or when the hidden plate has no continental crust there. The
+// second case means the hidden continental piece ends inside the probe ring: it is swallowed whole and must collide.
+// Without it, a hidden sliver narrower than the probe ring never collided and travelled through the top continent.
+// A real first contact still fails: the probes on the hidden plate's side find its continent.
+bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate, uint hiddenPlate)
 {
     const float cellSpacingKm = sqrt(2.0f * HealpixTwoPi / float(StepParams.PointCount)) * PlanetRadiusKm;
     const float halfPenetrationAngle = 0.5f * (TerranePenetrationKm + cellSpacingKm) / PlanetRadiusKm;
@@ -132,8 +161,10 @@ bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate)
 
             uint probeLow;
             uint probeHigh;
-            if (!FindContinentalOverlap(probeOwners, probeLow, probeHigh) ||
-                probeLow != lowPlate || probeHigh != highPlate)
+            const bool isPairOverlap = FindContinentalOverlap(probeOwners, probeLow, probeHigh) &&
+                                       probeLow == lowPlate && probeHigh == highPlate;
+
+            if (!isPairOverlap && HasLiveContinentalCellOf(probeOwners, hiddenPlate))
             {
                 return false;
             }
@@ -296,7 +327,7 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
     CollisionPairCount.Add(pairIndex, 1u);
     CollisionPairSpeedSum.Add(pairIndex, uint(round(convergenceSpeed * CollisionSpeedFixedScale)));
 
-    if (IsOverlapDeepEnough(worldPoint, lowPlate, highPlate))
+    if (IsOverlapDeepEnough(worldPoint, lowPlate, highPlate, uint(owners.GetSecondPlate())))
     {
         CollisionPairDeepCount.Add(pairIndex, 1u);
     }

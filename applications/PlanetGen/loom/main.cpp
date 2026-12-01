@@ -159,7 +159,7 @@ namespace
 
     [[nodiscard]] bool ParseMode(std::string_view text, uint32_t& mode)
     {
-        if (ParseUint(text, mode) && mode <= 8u)
+        if (ParseUint(text, mode) && mode <= 9u)
         {
             return true;
         }
@@ -172,6 +172,7 @@ namespace
         if (text == "plumes")    { mode = 6u; return true; }
         if (text == "atlas")     { mode = 7u; return true; }
         if (text == "raw")       { mode = 8u; return true; }
+        if (text == "boundaries") { mode = 9u; return true; }
         return false;
     }
 
@@ -492,7 +493,7 @@ namespace
             std::println(stderr,
                          "usage: PlanetGenLoom (--reference=<dir> | --preset=earth|atoll) [--shaping=legacy|earth|atoll] "
                          "[--seed=N] [--plates=4..32] [--rift=on|off] [--erosion=on|off] [--order=4..9] [--steps=N] [--dt=F] "
-                         "[--width=N] [--height=N] [--mode=0..8|name] [--plumes=default|none] [--words] "
+                         "[--width=N] [--height=N] [--mode=0..9|name] [--plumes=default|none] [--words] "
                          "[--verify] [--self-verify] [--timestamps] [--explain] [--explain-order=<file.json>][--capture-dir=<dir>] "
                          "[--record-dir=<dir>] [--record-prefix=<str>] [--record-layers=atlas,plates,age] "
                          "[--record-layout=stacked|single] [--record-every=N] [--record-fps=N] [--record-qp=N] "
@@ -509,15 +510,17 @@ namespace
         return options;
     }
 
-    // the parity checks compare against runs with no rifting
+    // --verify compares against legacy PlanetStep, which has no rifting or erosion. --self-verify runs Loom against
+    // itself, so it keeps both: it is the repeatability gate, and it must cover every pass that can race.
+    // (fixed: --self-verify forced both off, so it passed while the rift path raced at step 256)
     [[nodiscard]] bool RiftWanted(const LoomOptions& options) noexcept
     {
-        return options.Rift && !options.Verify && !options.SelfVerify;
+        return options.Rift && !options.Verify;
     }
 
     [[nodiscard]] bool ErosionWanted(const LoomOptions& options) noexcept
     {
-        return options.Erosion && !options.Verify && !options.SelfVerify;
+        return options.Erosion && !options.Verify;
     }
 
     // --verify compares against legacy PlanetStep, which kills subducted crust per world point and gives every gap
@@ -1139,6 +1142,25 @@ namespace
         float MaxAbsFloatDiff{ 0.0f };
     };
 
+    // Owners holds int4 (best plate, best cell, second plate, second cell) per point. A plate id at or past the plate
+    // count has no crust and no front-list range, so per-plate passes read and write past their buffers.
+    [[nodiscard]] size_t CountOwnersOutOfRange(std::span<const std::byte> owners, uint32_t plate_count) noexcept
+    {
+        size_t outOfRange = 0u;
+        const size_t points = owners.size() / sizeof(math::Int4);
+
+        for (size_t point = 0u; point < points; ++point)
+        {
+            int32_t entry[4];
+            std::memcpy(entry, owners.data() + point * sizeof(math::Int4), sizeof(entry));
+            const bool bestBad = entry[0] >= static_cast<int32_t>(plate_count) || entry[0] < -1;
+            const bool secondBad = entry[2] >= static_cast<int32_t>(plate_count) || entry[2] < -1;
+            outOfRange += (bestBad || secondBad) ? 1u : 0u;
+        }
+
+        return outOfRange;
+    }
+
     [[nodiscard]] size_t CountByteDiffs(std::span<const std::byte> lhs, std::span<const std::byte> rhs) noexcept
     {
         if (lhs.size() != rhs.size())
@@ -1379,6 +1401,15 @@ int main(int argc, char* argv[])
                  rotDiffs.ByteDiffs, rotDiffs.FloatDiffs, rotDiffs.MaxAbsFloatDiff);
     std::println("  PoleRates  : {} byte diffs, {} float4 diffs (>1e-5, max={:.3g})",
                  poleDiffs.ByteDiffs, poleDiffs.FloatDiffs, poleDiffs.MaxAbsFloatDiff);
+
+    const size_t ownersOutOfRange = CountOwnersOutOfRange(loomSnapshot.Owners, initial->PlateCount);
+    std::println("  Owners plate ids out of range [-1, {}): {} points", initial->PlateCount, ownersOutOfRange);
+
+    if (ownersOutOfRange != 0u)
+    {
+        std::println(stderr, "FAIL: Owners names plates that do not exist.");
+        return 1;
+    }
 
     const bool exactMatch = ownersDiffs == 0u &&
                             flagsDiffs == 0u &&

@@ -116,6 +116,18 @@ Ints GapSource;
 [ls_resource_tags("SameAs:GapSource")]
 IntsIn GapSourceIn;
 
+// The boundary motion class of each world point (Crust.slang: ClassifyBoundariesCS, SmoothBoundaryClassCS). It is
+// kept from step to step, for hysteresis. Bits 0-1: 0 none, 1 closing, 2 spreading, 3 transform. Bits 8-12: the
+// other plate. The init pass zeroes it.
+Ints BoundaryClass;
+[ls_resource_tags("SameAs:BoundaryClass")]
+IntsIn BoundaryClassIn;
+// The class of one step before the smoothing along the boundary
+[ls_resource_tags("Access:WriteOnly")]
+Ints BoundaryClassRaw;
+[ls_resource_tags("SameAs:BoundaryClassRaw")]
+IntsIn BoundaryClassRawIn;
+
 // .x = BestPlate, .y = BestCell, .z = SecondPlate, .w = SecondCell
 IntPoints Owners;
 [ls_resource_tags("SameAs:Owners")]

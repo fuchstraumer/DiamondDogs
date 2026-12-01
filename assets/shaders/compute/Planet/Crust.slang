@@ -35,6 +35,22 @@ static const uint GapEncodedKeepTag = 0xC0000000u;
 static const uint HoleLiveNeighbors = 6u;
 static const uint k_MaxBoundaryOtherPlates = 3u;
 
+// Boundary motion classes. A boundary is a transform when the relative velocity is within k_TransformDeadBandSin
+// (sin 20 deg) of the boundary tangent: there, gaps continue the existing crust instead of making 0 My crust.
+static const uint k_BoundaryClosing = 1u;
+static const uint k_BoundarySpreading = 2u;
+static const uint k_BoundaryTransform = 3u;
+static const uint k_BoundaryNone = 0u;
+static const uint k_BoundaryClassMask = 3u;
+static const uint k_BoundaryOtherPlateShift = 8u;
+// sin 20 deg; with hysteresis, a transform stays one up to 25 deg, and a spreading boundary becomes a transform only
+// below 15 deg
+static const float k_TransformDeadBandSin = 0.34202f;
+static const float k_TransformKeepSin = 0.42262f;
+static const float k_SpreadingKeepSin = 0.25882f;
+// the boundary normal comes from the centroids of the two plates over this square radius of world points (5 x 5)
+static const int k_BoundaryNormalRadius = 2;
+
 static const uint FrontTypeNone = 0u;
 static const uint FrontTypeSubductionOverlap = 1u;
 static const uint FrontTypeSubductionBorder = 2u;
@@ -114,6 +130,8 @@ void FillGapsCS(uint3 threadId : SV_DispatchThreadID)
 
 uint GapTargetCell(uint point, uint plate);
 uint PickSymmetricRidgePlate(uint point, uint prevPlate);
+uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float deadBandSin);
+uint LoadBoundaryMotion(uint worldPoint);
 int ClassifyGap(uint plate, uint cell);
 void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied);
 
@@ -211,12 +229,6 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
     float bestDotPrev = -2.0f;
     int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
-    float3 towardOthers[k_MaxBoundaryOtherPlates] =
-    {
-        float3(0.0f, 0.0f, 0.0f),
-        float3(0.0f, 0.0f, 0.0f),
-        float3(0.0f, 0.0f, 0.0f),
-    };
     float bestDotOther[k_MaxBoundaryOtherPlates] = { -2.0f, -2.0f, -2.0f };
     uint otherPlateCount = 0u;
 
@@ -270,14 +282,6 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         const float3 nbCellWorld = PlateToWorld(HealpixPixToVec(nbCell, order), LoadRotation(uint(neighborPlate)));
         bestDotOther[slot] = max(bestDotOther[slot], dot(worldPos, nbCellWorld));
-
-        const float3 offset = HealpixPixToVec(uint(neighbor), order) - worldPos;
-        const float offsetLength = length(offset);
-
-        if (offsetLength > 1.0e-6f)
-        {
-            towardOthers[slot] += offset / offsetLength;
-        }
     }
 
     if (otherPlateCount == 0u)
@@ -285,8 +289,6 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
         return prevPlate;
     }
 
-    const float4 polePrev = LoadPoleRates(prevPlate);
-    const float3 velocityPrev = cross(polePrev.xyz * polePrev.w, worldPos) * PlanetRadiusKm;
     uint bestPlate = prevPlate;
     float bestDot = bestDotPrev;
 
@@ -297,20 +299,9 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
             continue;
         }
 
-        const float3 tangent = towardOthers[k] - dot(towardOthers[k], worldPos) * worldPos;
-        const float tangentLength = length(tangent);
-
-        if (tangentLength < 1.0e-6f)
-        {
-            continue;
-        }
-
         const uint candidatePlate = uint(otherPlates[k]);
-        const float4 poleOther = LoadPoleRates(candidatePlate);
-        const float3 velocityOther = cross(poleOther.xyz * poleOther.w, worldPos) * PlanetRadiusKm;
-        const float openingSpeed = dot(velocityOther - velocityPrev, tangent / tangentLength);
 
-        if (openingSpeed <= DivergentBoundarySpeedThreshold)
+        if (LoadBoundaryMotion(point) != k_BoundarySpreading)
         {
             continue;
         }
@@ -411,16 +402,9 @@ int ClassifyGap(uint plate, uint cell)
 
     const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, StepParams.HealpixOrder), LoadRotation(plate));
     const uint worldPoint = HealpixVecToPix(cellWorld, StepParams.HealpixOrder);
-    const float3 position = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
     HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
 
     int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
-    float3 towardOthers[k_MaxBoundaryOtherPlates] =
-    {
-        float3(0.0f, 0.0f, 0.0f),
-        float3(0.0f, 0.0f, 0.0f),
-        float3(0.0f, 0.0f, 0.0f),
-    };
     uint otherPlateCount = 0u;
 
     for (uint direction = 0u; direction < 8u; ++direction)
@@ -460,53 +444,302 @@ int ClassifyGap(uint plate, uint cell)
             otherPlates[otherPlateCount] = neighborPlate;
             otherPlateCount += 1u;
         }
-
-        const float3 offset = HealpixPixToVec(uint(neighbor), StepParams.HealpixOrder) - position;
-        const float offsetLength = length(offset);
-
-        if (offsetLength > 1.0e-6f)
-        {
-            towardOthers[slot] += offset / offsetLength;
-        }
     }
 
-    bool isSpreading = otherPlateCount == 0u;
+    // the smoothed class of the gap point; a gap with no classified point near it spreads, as the old rule did
+    const uint motion = LoadBoundaryMotion(worldPoint);
+    const bool isSpreading = otherPlateCount == 0u || motion == k_BoundarySpreading || motion == k_BoundaryNone;
+    const bool isTransform = motion == k_BoundaryTransform;
 
-    if (otherPlateCount > 0u)
+    if (isSpreading)
     {
-        const float4 polePlate = LoadPoleRates(plate);
-        const float3 velocityPlate = cross(polePlate.xyz * polePlate.w, position) * PlanetRadiusKm;
+        return EncodeNewOceanGap(plate);
+    }
 
-        for (uint k = 0u; k < otherPlateCount; ++k)
-        {
-            const float3 tangent = towardOthers[k] - dot(towardOthers[k], position) * position;
-            const float tangentLength = length(tangent);
-
-            if (tangentLength < 1.0e-6f)
-            {
-                isSpreading = true;
-                continue;
-            }
-
-            const float4 poleOther = LoadPoleRates(uint(otherPlates[k]));
-            const float3 velocityOther = cross(poleOther.xyz * poleOther.w, position) * PlanetRadiusKm;
-            const float openingSpeed = dot(velocityOther - velocityPlate, tangent / tangentLength);
-
-            if (openingSpeed > DivergentBoundarySpeedThreshold)
-            {
-                isSpreading = true;
-            }
-        }
+    // A transform continues the crust beside it, from a copied cell too: the plates slide past each other, so the
+    // crust there is old crust and not 0 My crust.
+    if (isTransform)
+    {
+        const int continueSource = (uncopiedOceanSource != k_NoCopySource) ? uncopiedOceanSource : oceanSource;
+        return (continueSource != k_NoCopySource) ? continueSource : EncodeNewOceanGap(plate);
     }
 
     // Refuse to chain boundary copies from already-copied cells: if an ultraslow or oblique boundary opens
     // beyond a 1-cell lattice buffer, birth fresh oceanic crust instead of extruding a frozen timestamp.
-    if (isSpreading || uncopiedOceanSource == k_NoCopySource)
+    if (uncopiedOceanSource == k_NoCopySource)
     {
         return EncodeNewOceanGap(plate);
     }
 
     return uncopiedOceanSource;
+}
+
+// Classifies the motion between plate and otherPlate at worldPoint. The boundary normal points from the centroid
+// of plate's world points to the centroid of otherPlate's, over the 5 x 5 square around worldPoint, so one ragged
+// lattice cell does not turn it. Spreading: the plates open faster than DivergentBoundarySpeedThreshold, and more
+// than deadBandSin of the relative speed is opening. Transform: the relative velocity is within asin(deadBandSin) of
+// the boundary tangent. Closing: the rest (it also holds slow oblique opening, which copies as before).
+uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float deadBandSin)
+{
+    const uint order = StepParams.HealpixOrder;
+    const float3 position = HealpixPixToVec(worldPoint, order);
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(worldPoint, order, baseFace, faceX, faceY);
+
+    float3 sumPlate = float3(0.0f, 0.0f, 0.0f);
+    float3 sumOther = float3(0.0f, 0.0f, 0.0f);
+    uint countPlate = 0u;
+    uint countOther = 0u;
+
+    for (int deltaY = -k_BoundaryNormalRadius; deltaY <= k_BoundaryNormalRadius; ++deltaY)
+    {
+        for (int deltaX = -k_BoundaryNormalRadius; deltaX <= k_BoundaryNormalRadius; ++deltaX)
+        {
+            const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, deltaX, deltaY, order);
+            if (neighbor < 0)
+            {
+                continue;
+            }
+
+            const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+
+            if (neighborPlate == int(plate))
+            {
+                sumPlate += HealpixPixToVec(uint(neighbor), order);
+                countPlate += 1u;
+            }
+            else if (neighborPlate == int(otherPlate))
+            {
+                sumOther += HealpixPixToVec(uint(neighbor), order);
+                countOther += 1u;
+            }
+        }
+    }
+
+    // with no world point of otherPlate nearby there is no boundary to read: spread, as the old rule did
+    if (countOther == 0u)
+    {
+        return k_BoundarySpreading;
+    }
+
+    const float3 centroidPlate = (countPlate > 0u) ? (sumPlate / float(countPlate)) : position;
+    const float3 centroidOther = sumOther / float(countOther);
+    const float3 across = centroidOther - centroidPlate;
+    const float3 tangent = across - dot(across, position) * position;
+    const float tangentLength = length(tangent);
+
+    if (tangentLength < 1.0e-6f)
+    {
+        return k_BoundarySpreading;
+    }
+
+    const float3 boundaryNormal = tangent / tangentLength;
+    const float4 polePlate = LoadPoleRates(plate);
+    const float4 poleOther = LoadPoleRates(otherPlate);
+    const float3 velocityPlate = cross(polePlate.xyz * polePlate.w, position) * PlanetRadiusKm;
+    const float3 velocityOther = cross(poleOther.xyz * poleOther.w, position) * PlanetRadiusKm;
+    const float3 relativeVelocity = velocityOther - velocityPlate;
+    const float openingSpeed = dot(relativeVelocity, boundaryNormal);
+    const float deadBandSpeed = deadBandSin * length(relativeVelocity);
+
+    if (openingSpeed > DivergentBoundarySpeedThreshold && openingSpeed > deadBandSpeed)
+    {
+        return k_BoundarySpreading;
+    }
+
+    if (abs(openingSpeed) <= deadBandSpeed)
+    {
+        return k_BoundaryTransform;
+    }
+
+    return k_BoundaryClosing;
+}
+
+uint LoadBoundaryMotion(uint worldPoint)
+{
+    return uint(BoundaryClassIn.Load(worldPoint)) & k_BoundaryClassMask;
+}
+
+// The other plate that most of the 8 neighbours of point belong to (the lowest id on a tie), or -1
+int FindMajorityOtherPlate(uint point, int plate)
+{
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(point, StepParams.HealpixOrder, baseFace, faceX, faceY);
+
+    int plates[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+
+    for (uint direction = 0u; direction < 8u; ++direction)
+    {
+        const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
+                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+        if (neighbor < 0)
+        {
+            continue;
+        }
+
+        plates[direction] = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+    }
+
+    int bestPlate = -1;
+    uint bestCount = 0u;
+
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        if (plates[i] < 0 || plates[i] == plate)
+        {
+            continue;
+        }
+
+        uint count = 0u;
+
+        for (uint j = 0u; j < 8u; ++j)
+        {
+            count += (plates[j] == plates[i]) ? 1u : 0u;
+        }
+
+        if (count > bestCount || (count == bestCount && plates[i] < bestPlate))
+        {
+            bestCount = count;
+            bestPlate = plates[i];
+        }
+    }
+
+    return bestPlate;
+}
+
+// Step 1 of the boundary class: each owned world point with another plate in its 8 neighbours gets the motion
+// class against the majority other plate. The dead band has hysteresis against the class of the step before, so a
+// boundary near 20 deg does not flip each step.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void ClassifyBoundariesCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint point = threadId.x;
+    if (point >= StepParams.PointCount)
+    {
+        return;
+    }
+
+    const int plate = LoadOwnersIn(point).GetBestPlate();
+    const int otherPlate = (plate >= 0) ? FindMajorityOtherPlate(point, plate) : -1;
+
+    if (otherPlate < 0)
+    {
+        BoundaryClassRaw.Store(point, int(k_BoundaryNone));
+        return;
+    }
+
+    const uint previous = uint(BoundaryClassIn.Load(point));
+    const bool samePair = ((previous >> k_BoundaryOtherPlateShift) & 31u) == uint(otherPlate);
+    const uint previousMotion = samePair ? (previous & k_BoundaryClassMask) : k_BoundaryNone;
+    float deadBandSin = k_TransformDeadBandSin;
+
+    if (previousMotion == k_BoundaryTransform)
+    {
+        deadBandSin = k_TransformKeepSin;
+    }
+    else if (previousMotion == k_BoundarySpreading)
+    {
+        deadBandSin = k_SpreadingKeepSin;
+    }
+
+    const uint motion = ClassifyBoundaryMotion(point, uint(plate), uint(otherPlate), deadBandSin);
+    BoundaryClassRaw.Store(point, int(motion | (uint(otherPlate) << k_BoundaryOtherPlateShift)));
+}
+
+// Step 2 of the boundary class: the majority class over the 5 x 5 square, along the boundary. A boundary point
+// counts only the points of the same plate pair; a gap point (no plate) counts every classified point. A tie keeps
+// the point's own class (for a gap point, the order spreading, transform, closing).
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void SmoothBoundaryClassCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint point = threadId.x;
+    if (point >= StepParams.PointCount)
+    {
+        return;
+    }
+
+    const uint order = StepParams.HealpixOrder;
+    const int plate = LoadOwnersIn(point).GetBestPlate();
+    const uint own = uint(BoundaryClassRawIn.Load(point));
+    const uint ownMotion = own & k_BoundaryClassMask;
+    const int ownOther = int((own >> k_BoundaryOtherPlateShift) & 31u);
+
+    // an owned point that is not on a boundary stays none
+    if (plate >= 0 && ownMotion == k_BoundaryNone)
+    {
+        BoundaryClass.Store(point, int(k_BoundaryNone));
+        return;
+    }
+
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(point, order, baseFace, faceX, faceY);
+
+    uint votes[4] = { 0u, 0u, 0u, 0u };
+    int gapOther = -1;
+
+    for (int deltaY = -k_BoundaryNormalRadius; deltaY <= k_BoundaryNormalRadius; ++deltaY)
+    {
+        for (int deltaX = -k_BoundaryNormalRadius; deltaX <= k_BoundaryNormalRadius; ++deltaX)
+        {
+            const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, deltaX, deltaY, order);
+            if (neighbor < 0)
+            {
+                continue;
+            }
+
+            const uint value = uint(BoundaryClassRawIn.Load(uint(neighbor)));
+            const uint motion = value & k_BoundaryClassMask;
+            if (motion == k_BoundaryNone)
+            {
+                continue;
+            }
+
+            const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+            const int neighborOther = int((value >> k_BoundaryOtherPlateShift) & 31u);
+
+            if (plate >= 0)
+            {
+                const bool samePair = (neighborPlate == plate && neighborOther == ownOther) ||
+                                      (neighborPlate == ownOther && neighborOther == plate);
+                if (!samePair)
+                {
+                    continue;
+                }
+            }
+            else if (gapOther < 0)
+            {
+                gapOther = neighborOther;
+            }
+
+            votes[motion] += 1u;
+        }
+    }
+
+    uint best = ownMotion;
+    uint bestVotes = (ownMotion != k_BoundaryNone) ? votes[ownMotion] : 0u;
+    const uint order3[3] = { k_BoundarySpreading, k_BoundaryTransform, k_BoundaryClosing };
+
+    for (uint i = 0u; i < 3u; ++i)
+    {
+        const uint motion = order3[i];
+
+        if (votes[motion] > bestVotes)
+        {
+            bestVotes = votes[motion];
+            best = motion;
+        }
+    }
+
+    const int other = (plate >= 0) ? ownOther : max(gapOther, 0);
+    BoundaryClass.Store(point, int(best | (uint(other) << k_BoundaryOtherPlateShift)));
 }
 
 void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied)

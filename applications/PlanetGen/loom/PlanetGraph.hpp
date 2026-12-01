@@ -137,6 +137,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> SuturePoints{ "Planet.SuturePoints" };
     inline constexpr loom::ResourceKey<loom::Buffer> SutureDistance{ "Planet.SutureDistance" };
     inline constexpr loom::ResourceKey<loom::Buffer> GapSource{ "Planet.GapSource" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClass{ "Planet.BoundaryClass" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClassRaw{ "Planet.BoundaryClassRaw" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardParent{ "Planet.ShardParent" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardSize{ "Planet.ShardSize" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardContCount{ "Planet.ShardContCount" };
