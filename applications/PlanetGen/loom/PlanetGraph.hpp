@@ -141,7 +141,7 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> ShardSize{ "Planet.ShardSize" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardContCount{ "Planet.ShardContCount" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardPlateTotals{ "Planet.ShardPlateTotals" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardBorderVotes{ "Planet.ShardBorderVotes" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardTargetPlate{ "Planet.ShardTargetPlate" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardJob{ "Planet.ShardJob" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardDispatch{ "Planet.ShardDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> LiveGroupCounts{ "Planet.LiveGroupCounts" };

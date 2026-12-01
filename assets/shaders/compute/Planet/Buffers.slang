@@ -209,16 +209,17 @@ WordsIn ShardContCountIn;
 Counters ShardPlateTotals;
 [ls_resource_tags("SameAs:ShardPlateTotals")]
 WordsIn ShardPlateTotalsIn;
-Counters ShardBorderVotes;
-[ls_resource_tags("SameAs:ShardBorderVotes")]
-WordsIn ShardBorderVotesIn;
+Counters ShardTargetPlate;
+[ls_resource_tags("SameAs:ShardTargetPlate")]
+WordsIn ShardTargetPlateIn;
 Counters ShardJob;
 [ls_resource_tags("SameAs:ShardJob")]
 WordsIn ShardJobIn;
 [ls_resource_tags("Access:WriteOnly")]
 Words ShardDispatch;
 
-// Per-plate passive-margin collapse accumulators (32 plates x 8 ints: contSum.xyz, contCount, oldOceanSum.xyz, oldOceanCount).
+// Per-plate passive-margin collapse accumulators (32 plates x 12 ints low + 384 high words = 768 ints:
+// contSum.xyz, contCount, oldOceanSum.xyz, oldOceanCount, coastAxisSum.xyz, coastEdgeCount).
 SignedCounters PassiveMarginStats;
 [ls_resource_tags("SameAs:PassiveMarginStats")]
 IntsIn PassiveMarginStatsIn;

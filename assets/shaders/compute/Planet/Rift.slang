@@ -46,13 +46,19 @@ static const uint RiftOutcomeTrialSkipped = 6u;
 static const uint RiftOutcomePassiveCollapse = 7u;
 
 static const float PassiveMarginScale = 1024.0f;
-// PassiveMarginStats: 8 low words for each plate in [0, 256), then their high words at the same offset + 256, so
-// that each position sum is a 64-bit integer (a 32-bit sum overflows above ~2.1M cells on one plate)
-static const uint PassiveMarginHighBase = 256u;
-static const uint PassiveMarginWords = 512u;
+// PassiveMarginStats: 12 low words for each plate in [0, 384), then their high words at offset + 384, so that
+// each position and coast-axis sum is a 64-bit integer (a 32-bit sum overflows above ~2.1M cells on one plate).
+// Per-plate layout: [0..2]=contSum.xyz, [3]=contCount, [4..6]=oldOceanSum.xyz, [7]=oldOceanCount,
+// [8..10]=coastAxisSum.xyz (unit p x q from old-ocean cell p to continental neighbor q), [11]=coastEdgeCount.
+static const uint PassiveMarginStride = 12u;
+static const uint PassiveMarginHighBase = 384u;
+static const uint PassiveMarginWords = 768u;
 static const float PassiveCollapseMinOceanFrac = 0.008f;
 static const float PassiveCollapseMinTotalOceanFrac = 0.015f;
 static const float PassiveCollapseMinContFrac = 0.002f;
+static const int PassiveCollapseMinCoastEdges = 8;
+static const float PassiveCollapseMinCoherence = 0.45f;
+static const float PassiveCollapseConeCos = 0.5f; // ~60 deg cone around the old-ocean centroid
 static const uint PassiveCollapseMinFreeSlots = 4u;
 static const float PassiveCollapseSpeedKmPerMy = 35.0f;
 static const float PassiveCollapsePushOffsetMy = 20.0f;
@@ -141,20 +147,14 @@ internal void ClearRiftJob(uint outcome)
     RiftDispatch.Store(2u, 1u);
 }
 
-// Clears the 512-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
+// Clears the 768-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClearPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint base = threadId.x * 8u;
-
-    if (base < PassiveMarginWords)
+    for (uint word = threadId.x; word < PassiveMarginWords; word += 64u)
     {
-        [unroll]
-        for (uint word = 0u; word < 8u; ++word)
-        {
-            PassiveMarginStats.Store(base + word, 0);
-        }
+        PassiveMarginStats.Store(word, 0);
     }
 }
 
@@ -168,8 +168,8 @@ internal float LoadPassiveMarginSumIn(uint index)
     return WideSumToFloat(PassiveMarginStatsIn.Load(index), PassiveMarginStatsIn.Load(PassiveMarginHighBase + index));
 }
 
-// Accumulates per-plate continental and old-ocean (>= SubductionInitAgeMy) cell counts and fixed-point
-// plate-frame position sums over LiveCell so DecideRiftCS can deterministically initiate passive-margin collapse.
+// Accumulates per-plate continental/old-ocean centroids and coast-derived collapse axis sums over LiveCell so
+// DecideRiftCS can deterministically initiate passive-margin collapse only on coherent one-sided margins.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
@@ -199,11 +199,14 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const float3 localPos = HealpixPixToVec(cell, StepParams.HealpixOrder);
+    const uint order = StepParams.HealpixOrder;
+    const float3 localPos = HealpixPixToVec(cell, order);
     int3 contPos = int3(0, 0, 0);
     int contCount = 0;
     int3 oldOceanPos = int3(0, 0, 0);
     int oldOceanCount = 0;
+    int3 coastAxis = int3(0, 0, 0);
+    int coastEdges = 0;
 
     if (flags.IsContinental())
     {
@@ -218,6 +221,45 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
         {
             oldOceanPos = int3(round(localPos * PassiveMarginScale));
             oldOceanCount = 1;
+
+            uint baseFace;
+            uint pixelX;
+            uint pixelY;
+            HealpixDecode(cell, order, baseFace, pixelX, pixelY);
+
+            [unroll]
+            for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
+            {
+                const uint dirIndex = k_CardinalNeighborIndices[cardinal];
+                const int nbCell = HealpixNeighbor(baseFace,
+                                                   int(pixelX),
+                                                   int(pixelY),
+                                                   k_NeighborDeltaX[dirIndex],
+                                                   k_NeighborDeltaY[dirIndex],
+                                                   order);
+
+                if (nbCell < 0)
+                {
+                    continue;
+                }
+
+                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(nbCell), pointCount));
+
+                if (!nbFlags.IsAlive() || !nbFlags.IsContinental())
+                {
+                    continue;
+                }
+
+                const float3 nbPos = HealpixPixToVec(uint(nbCell), order);
+                const float3 edgeAxis = cross(localPos, nbPos);
+                const float edgeLen = length(edgeAxis);
+
+                if (edgeLen > 1.0e-7f)
+                {
+                    coastAxis += int3(round((edgeAxis / edgeLen) * PassiveMarginScale));
+                    coastEdges += 1;
+                }
+            }
         }
     }
 
@@ -231,10 +273,14 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
         const int sumOldY = WaveActiveSum(oldOceanPos.y);
         const int sumOldZ = WaveActiveSum(oldOceanPos.z);
         const int sumOldN = WaveActiveSum(oldOceanCount);
+        const int sumCoastX = WaveActiveSum(coastAxis.x);
+        const int sumCoastY = WaveActiveSum(coastAxis.y);
+        const int sumCoastZ = WaveActiveSum(coastAxis.z);
+        const int sumCoastN = WaveActiveSum(coastEdges);
 
         if (WaveIsFirstLane())
         {
-            const uint base = plate * 8u;
+            const uint base = plate * PassiveMarginStride;
 
             if (sumContN > 0)
             {
@@ -251,11 +297,19 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
                 AddPassiveMarginSum(base + 6u, sumOldZ);
                 PassiveMarginStats.Add(base + 7u, sumOldN);
             }
+
+            if (sumCoastN > 0)
+            {
+                AddPassiveMarginSum(base + 8u, sumCoastX);
+                AddPassiveMarginSum(base + 9u, sumCoastY);
+                AddPassiveMarginSum(base + 10u, sumCoastZ);
+                PassiveMarginStats.Add(base + 11u, sumCoastN);
+            }
         }
     }
     else
     {
-        const uint base = plate * 8u;
+        const uint base = plate * PassiveMarginStride;
 
         if (contCount > 0)
         {
@@ -271,6 +325,14 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
             AddPassiveMarginSum(base + 5u, oldOceanPos.y);
             AddPassiveMarginSum(base + 6u, oldOceanPos.z);
             PassiveMarginStats.Add(base + 7u, oldOceanCount);
+        }
+
+        if (coastEdges > 0)
+        {
+            AddPassiveMarginSum(base + 8u, coastAxis.x);
+            AddPassiveMarginSum(base + 9u, coastAxis.y);
+            AddPassiveMarginSum(base + 10u, coastAxis.z);
+            PassiveMarginStats.Add(base + 11u, coastEdges);
         }
     }
 }
@@ -412,15 +474,17 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
 
         if (isPlate)
         {
-            const uint base = plate * 8u;
+            const uint base = plate * PassiveMarginStride;
             const int contN = PassiveMarginStatsIn.Load(base + 3u);
             const int oldN = PassiveMarginStatsIn.Load(base + 7u);
+            const int coastEdges = PassiveMarginStatsIn.Load(base + 11u);
             const int totalOceanN = max(cellCount - contN, 0);
             const int minCont = max(int(PassiveCollapseMinContFrac * float(pointCount)), 16);
             const int minOld = max(int(PassiveCollapseMinOceanFrac * float(pointCount)), 32);
             const int minTotalOcean = max(int(PassiveCollapseMinTotalOceanFrac * float(pointCount)), 64);
 
-            if (contN >= minCont && oldN >= minOld && totalOceanN >= minTotalOcean)
+            if (contN >= minCont && oldN >= minOld && totalOceanN >= minTotalOcean &&
+                coastEdges >= PassiveCollapseMinCoastEdges)
             {
                 const float3 cSum = float3(
                     LoadPassiveMarginSumIn(base + 0u),
@@ -432,8 +496,14 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                     LoadPassiveMarginSumIn(base + 5u),
                     LoadPassiveMarginSumIn(base + 6u)
                 );
+                const float3 coastSum = float3(
+                    LoadPassiveMarginSumIn(base + 8u),
+                    LoadPassiveMarginSumIn(base + 9u),
+                    LoadPassiveMarginSumIn(base + 10u)
+                );
+                const float coherence = length(coastSum) / (PassiveMarginScale * float(coastEdges));
 
-                if (length(cSum) > 1.0f && length(oSum) > 1.0f)
+                if (length(cSum) > 1.0f && length(oSum) > 1.0f && coherence >= PassiveCollapseMinCoherence)
                 {
                     passiveKey = (uint(oldN) << 5u) | (31u - plate);
                 }
@@ -448,7 +518,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
 
             if (plate == 0u)
             {
-                const uint base = collapseSource * 8u;
+                const uint base = collapseSource * PassiveMarginStride;
                 collapseContDir = normalize(float3(
                     LoadPassiveMarginSumIn(base + 0u),
                     LoadPassiveMarginSumIn(base + 1u),
@@ -459,13 +529,18 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                     LoadPassiveMarginSumIn(base + 5u),
                     LoadPassiveMarginSumIn(base + 6u)
                 ));
-                const float3x3 sourceRotation = LoadRotationRW(collapseSource);
-                const float3 crossOC = cross(mul(sourceRotation, collapseOceanDir), mul(sourceRotation, collapseContDir));
-                const float crossLen = length(crossOC);
+                const float3 coastAxisSum = float3(
+                    LoadPassiveMarginSumIn(base + 8u),
+                    LoadPassiveMarginSumIn(base + 9u),
+                    LoadPassiveMarginSumIn(base + 10u)
+                );
+                const float coastAxisLen = length(coastAxisSum);
+                const float3 rawTangent = collapseOceanDir - dot(collapseOceanDir, collapseContDir) * collapseContDir;
 
-                if (crossLen > 1.0e-5f)
+                if (coastAxisLen > 1.0e-5f && length(rawTangent) > 1.0e-5f)
                 {
-                    collapseAxis = crossOC / crossLen;
+                    const float3x3 sourceRotation = LoadRotationRW(collapseSource);
+                    collapseAxis = normalize(mul(sourceRotation, coastAxisSum / coastAxisLen));
                     collapses = true;
                 }
             }
@@ -615,12 +690,18 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
             return;
         }
 
-        // only the half-space on the basin's side. (fixed: old ocean on the far side of the continent also moved,
-        // which opened a ridge at the far margin and left a disconnected plate)
+        // Cone + half-space cut: detach only ocean within ~60 deg of the old-ocean centroid on the basin's side
+        // so the collapse plate faces the continent from one coherent side instead of wrapping around it.
         const float3 contDir = LoadRiftVector(RiftJobFirst);
         const float3 oceanDir = LoadRiftVector(RiftJobSecond);
-        const float3 tangent = normalize(oceanDir - dot(oceanDir, contDir) * contDir);
-        moves = dot(direction, tangent) > 0.0f;
+        const float3 rawTangent = oceanDir - dot(oceanDir, contDir) * contDir;
+        const float tangentLen = length(rawTangent);
+
+        if (tangentLen > 1.0e-5f)
+        {
+            const float3 tangent = rawTangent / tangentLen;
+            moves = (dot(direction, tangent) > 0.0f) && (dot(direction, oceanDir) > PassiveCollapseConeCos);
+        }
     }
     else
     {

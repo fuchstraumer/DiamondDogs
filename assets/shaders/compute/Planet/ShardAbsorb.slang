@@ -2,32 +2,45 @@ implementing PlanetLab;
 __include Buffers;
 __include HEALPix;
 
-// Disconnected plate-shard absorption and tiny-plate retirement (T4 slice 3a + island-wake fix).
+// Disconnected plate-shard absorption and tiny-plate retirement (R1 + R4).
 //
 // Runs after RefreshOwnersAfterCollisionCS and before CountLiveCellsCS (skipped when FrozenReferenceCrust is set).
-// Uses 16x16 Morton tile-local union-find + seam stitching on the 4-connected world-grid Owners map to find every
-// connected component of every plate simultaneously, picks at most one eligible component deterministically per step:
-//   - priority 0: tiny whole oceanic plates (< 1.0 % of sphere) or tiny whole microplates (< 0.4 % of sphere)
-//   - priority 1: detached continental-bearing shards (< 0.5 % of sphere, or < 1.0 % when >= 50 % continental)
-//   - priority 2: detached oceanic shards (< 0.5 % of sphere)
-// and welds it into the strictly larger neighboring plate with the longest shared cardinal border, invalidating both
-// plates' bounding caps so CountLiveCellsCS rebuilds them and frees retired plate slots in the same step.
+// Uses 16x16 Morton tile-local union-find + seam stitching on the 8-connected world-grid Owners map to find every
+// connected component of every plate simultaneously, picks the largest adjacent stable host plate per eligible
+// component deterministically in one pass, and welds all non-conflicting shards in one O(PointCount) batch:
+//   - tiny whole oceanic plates (< 1.0 % of sphere) or tiny whole microplates (< 0.4 % of sphere)
+//   - detached continental-bearing shards (< 0.5 % of sphere, or < 1.0 % when >= 50 % continental)
+//   - detached oceanic shards (< 0.5 % of sphere)
+// SourceMask and TargetMask are kept disjoint per step (conflicted plates flip deterministically each step) so
+// TransferAbsorbedShardCS never reads and writes the same plate concurrently.
 
 static const uint NoShardRoot = 0xFFFFFFFFu;
-static const uint NoShardKey = 0xFFFFFFFFu;
-static const uint ShardKeyRootMask = 0x0FFFFFFFu;
+static const uint NoShardHost = 0u;
+static const uint ShardHostSizeCap = 0x07FFFFFFu;
 
 // ShardJob word indices (16 uints total).
-static const uint ShardJobWinningKey = 0u;
-static const uint ShardJobActive = 1u;
-static const uint ShardJobWinningRoot = 2u;
-static const uint ShardJobSourcePlate = 3u;
-static const uint ShardJobTargetPlate = 4u;
-static const uint ShardJobWholePlate = 5u;
+static const uint ShardJobSourceMask = 0u;
+static const uint ShardJobTargetMask = 1u;
+static const uint ShardJobRetiredMask = 2u;
+static const uint ShardJobAcceptedSourceMask = 3u;
+static const uint ShardJobAcceptedTargetMask = 4u;
+static const uint ShardJobAcceptedRetiredMask = 5u;
+// Every plate that a whole-plate (retiring) component voted for as its host.
+static const uint ShardJobRetireHostMask = 6u;
 
 // Groupshared storage for 16x16 world-grid tile union-find (256 Morton entries).
 groupshared int SharedShardPlate[256];
 groupshared uint SharedShardParent[256];
+
+internal uint ShardHash(uint value)
+{
+    value ^= value >> 16u;
+    value *= 0x7feb352du;
+    value ^= value >> 15u;
+    value *= 0x846ca68bu;
+    value ^= value >> 16u;
+    return value;
+}
 
 internal uint ShardLocalMorton(uint localX, uint localY)
 {
@@ -142,12 +155,13 @@ internal uint ShardSmallLimit(uint pointCount)
 
 internal uint ShardTinyOceanLimit(uint pointCount)
 {
-    return max(pointCount / 100u, 32u);
+    // 0.1% of the sphere (about 0.5 million km^2): true microplates only. At 1% it retired Cocos-sized plates.
+    return max(pointCount / 1000u, 32u);
 }
 
 internal uint ShardTinyMicroplateLimit(uint pointCount)
 {
-    return max(pointCount / 250u, 16u);
+    return max(pointCount / 2500u, 16u);
 }
 
 internal uint ShardBareContLimit(uint pointCount)
@@ -155,7 +169,101 @@ internal uint ShardBareContLimit(uint pointCount)
     return max(pointCount / 100u, 32u);
 }
 
-// Stage 1: 16x16 tile-local 4-connected union-find on world Owners and scratch buffer initialization.
+internal bool IsEligibleShardComponent(uint compSize,
+                                       uint compCont,
+                                       uint plateTotal,
+                                       uint plateCont,
+                                       uint pointCount,
+                                       out bool isWholePlate)
+{
+    const uint smallLimit = ShardSmallLimit(pointCount);
+    const uint tinyOceanLimit = ShardTinyOceanLimit(pointCount);
+    const uint tinyMicroLimit = ShardTinyMicroplateLimit(pointCount);
+    const uint bareContLimit = ShardBareContLimit(pointCount);
+
+    const bool isDisconnected = compSize < plateTotal;
+    const bool isTinyWholeOcean = !isDisconnected && (plateCont == 0u) && (plateTotal < tinyOceanLimit);
+    const bool isTinyWholeMicro = !isDisconnected && (plateTotal < tinyMicroLimit);
+    const bool isSmallShard = isDisconnected && (compSize < smallLimit);
+    const bool isBareContShard = isDisconnected && (compSize < bareContLimit) && (compCont * 2u >= compSize);
+
+    isWholePlate = isTinyWholeOcean || isTinyWholeMicro;
+    return isWholePlate || isSmallShard || isBareContShard;
+}
+
+internal uint PackShardHost(uint nbSize, uint nbPlate)
+{
+    return (min(nbSize, ShardHostSizeCap) << 5u) | (31u - nbPlate);
+}
+
+internal uint UnpackShardHostPlate(uint packedHost)
+{
+    return 31u - (packedHost & 31u);
+}
+
+internal bool RootIsAcceptedTransfer(uint worldPoint,
+                                     int sourcePlateInt,
+                                     uint acceptedSourceMask,
+                                     uint acceptedTargetMask,
+                                     out uint outSourcePlate,
+                                     out uint outTargetPlate)
+{
+    outSourcePlate = 0u;
+    outTargetPlate = 0u;
+
+    if (sourcePlateInt < 0)
+    {
+        return false;
+    }
+
+    const uint sourcePlate = uint(sourcePlateInt);
+
+    if ((acceptedSourceMask & (1u << sourcePlate)) == 0u)
+    {
+        return false;
+    }
+
+    const uint root = ShardParentIn.Load(worldPoint);
+
+    if (root == NoShardRoot)
+    {
+        return false;
+    }
+
+    const uint packedHost = ShardTargetPlateIn.Load(root);
+
+    if (packedHost == NoShardHost)
+    {
+        return false;
+    }
+
+    const uint targetPlate = UnpackShardHostPlate(packedHost);
+
+    if ((acceptedTargetMask & (1u << targetPlate)) == 0u)
+    {
+        return false;
+    }
+
+    outSourcePlate = sourcePlate;
+    outTargetPlate = targetPlate;
+    return true;
+}
+
+internal bool PixelIsAcceptedTransfer(uint worldPoint,
+                                      uint acceptedSourceMask,
+                                      uint acceptedTargetMask,
+                                      out uint outSourcePlate,
+                                      out uint outTargetPlate)
+{
+    return RootIsAcceptedTransfer(worldPoint,
+                                  LoadOwnersIn(worldPoint).GetBestPlate(),
+                                  acceptedSourceMask,
+                                  acceptedTargetMask,
+                                  outSourcePlate,
+                                  outTargetPlate);
+}
+
+// Stage 1: 16x16 tile-local 8-connected union-find on world Owners and scratch buffer initialization.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
@@ -174,20 +282,16 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
         // Clear per-step scratch buffers in place so no separate transfer fill pass is needed.
         ShardSize.Store(pixel, 0u);
         ShardContCount.Store(pixel, 0u);
+        ShardTargetPlate.Store(pixel, NoShardHost);
 
         if (pixel < 64u)
         {
             ShardPlateTotals.Store(pixel, 0u);
         }
 
-        if (pixel < StepParams.PlateCount)
-        {
-            ShardBorderVotes.Store(pixel, 0u);
-        }
-
         if (pixel < 16u)
         {
-            ShardJob.Store(pixel, (pixel == ShardJobWinningKey) ? NoShardKey : 0u);
+            ShardJob.Store(pixel, 0u);
         }
     }
 
@@ -214,6 +318,26 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
                 UnionShardShared(localMorton, southMorton);
             }
         }
+
+        if (localX > 0u && localY > 0u)
+        {
+            const uint swMorton = ShardLocalMorton(localX - 1u, localY - 1u);
+
+            if (SharedShardPlate[swMorton] == plate)
+            {
+                UnionShardShared(localMorton, swMorton);
+            }
+        }
+
+        if (localX < 15u && localY > 0u)
+        {
+            const uint seMorton = ShardLocalMorton(localX + 1u, localY - 1u);
+
+            if (SharedShardPlate[seMorton] == plate)
+            {
+                UnionShardShared(localMorton, seMorton);
+            }
+        }
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -232,7 +356,7 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     }
 }
 
-// Stage 2: stitch 16x16 tile borders and HEALPix base-face seams across the 4 cardinal neighbors.
+// Stage 2: stitch 16x16 tile borders and HEALPix base-face seams across all 8 neighbors.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ShardStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
@@ -287,6 +411,26 @@ void ShardStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThre
         }
     }
 
+    if ((localX == 0u || localY == 0u) && pixelX > 0u && pixelY > 0u)
+    {
+        const uint swPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY - 1u, order);
+
+        if (LoadOwnersIn(swPixel).GetBestPlate() == plate)
+        {
+            UnionShardGlobal(pixel, swPixel);
+        }
+    }
+
+    if ((localX == 15u || localY == 0u) && (pixelX + 1u < sideLength) && pixelY > 0u)
+    {
+        const uint sePixel = HealpixEncode(baseFace, pixelX + 1u, pixelY - 1u, order);
+
+        if (LoadOwnersIn(sePixel).GetBestPlate() == plate)
+        {
+            UnionShardGlobal(pixel, sePixel);
+        }
+    }
+
     const bool onBaseFaceEdge =
         (pixelX == 0u) || (pixelY == 0u) ||
         (pixelX + 1u == sideLength) || (pixelY + 1u == sideLength);
@@ -299,9 +443,8 @@ void ShardStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThre
     const int sideLengthInt = int(sideLength);
 
     [unroll]
-    for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
+    for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
     {
-        const uint dirIndex = k_CardinalNeighborIndices[cardinal];
         const int deltaX = k_NeighborDeltaX[dirIndex];
         const int deltaY = k_NeighborDeltaY[dirIndex];
         const int steppedX = int(pixelX) + deltaX;
@@ -404,15 +547,20 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
     }
 }
 
-// Stage 4: pick one eligible shard or tiny plate that touches at least one strictly larger stable host plate.
+// Stage 4: for every eligible shard or tiny plate simultaneously, pick the largest adjacent stable host plate
+// deterministically via ShardTargetPlate[root] and record participating source/target/retired plate masks.
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void ShardPickCandidateCS(uint3 threadId : SV_DispatchThreadID)
+void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint pixel = threadId.x;
-    uint localKey = NoShardKey;
+    const uint pointCount = StepParams.PointCount;
+    uint localSourceMask = 0u;
+    uint localTargetMask = 0u;
+    uint localRetiredMask = 0u;
+    uint localRetireHostMask = 0u;
 
-    if (pixel < StepParams.PointCount)
+    if (pixel < pointCount)
     {
         const int plate = LoadOwnersIn(pixel).GetBestPlate();
 
@@ -424,30 +572,23 @@ void ShardPickCandidateCS(uint3 threadId : SV_DispatchThreadID)
             const uint plateTotal = ShardPlateTotalsIn.Load(uint(plate));
             const uint plateCont = ShardPlateTotalsIn.Load(32u + uint(plate));
 
-            const uint smallLimit = ShardSmallLimit(StepParams.PointCount);
-            const uint tinyOceanLimit = ShardTinyOceanLimit(StepParams.PointCount);
-            const uint tinyMicroLimit = ShardTinyMicroplateLimit(StepParams.PointCount);
-            const uint bareContLimit = ShardBareContLimit(StepParams.PointCount);
+            bool isWholePlate = false;
 
-            const bool isDisconnected = compSize < plateTotal;
-            const bool isTinyWholeOcean = !isDisconnected && (plateCont == 0u) && (plateTotal < tinyOceanLimit);
-            const bool isTinyWholeMicro = !isDisconnected && (plateTotal < tinyMicroLimit);
-            const bool isSmallShard = isDisconnected && (compSize < smallLimit);
-            const bool isBareContShard = isDisconnected && (compSize < bareContLimit) && (compCont * 2u >= compSize);
-
-            if (isTinyWholeOcean || isTinyWholeMicro || isSmallShard || isBareContShard)
+            if (IsEligibleShardComponent(compSize, compCont, plateTotal, plateCont, pointCount, isWholePlate))
             {
+                const uint smallLimit = ShardSmallLimit(pointCount);
                 uint baseFace;
                 uint pixelX;
                 uint pixelY;
                 HealpixDecode(pixel, StepParams.HealpixOrder, baseFace, pixelX, pixelY);
 
-                bool touchesStableHost = false;
+                uint bestPackedHost = NoShardHost;
+                uint pixelHostMask = 0u;
 
+                // All 8 neighbors: components are 8-connected, so a shard can touch its host only at a corner.
                 [unroll]
-                for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
+                for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
                 {
-                    const uint dirIndex = k_CardinalNeighborIndices[cardinal];
                     const int nbPixel = HealpixNeighbor(baseFace,
                                                         int(pixelX),
                                                         int(pixelY),
@@ -470,362 +611,312 @@ void ShardPickCandidateCS(uint3 threadId : SV_DispatchThreadID)
                     const uint nbRoot = ShardParentIn.Load(uint(nbPixel));
                     const uint nbSize = ShardSizeIn.Load(nbRoot);
 
-                    if (nbSize > compSize && nbSize >= smallLimit)
+                    if (nbSize <= compSize || nbSize < smallLimit)
                     {
-                        touchesStableHost = true;
-                        break;
+                        continue;
                     }
+
+                    const uint nbCont = ShardContCountIn.Load(nbRoot);
+                    const uint nbPlateTotal = ShardPlateTotalsIn.Load(uint(nbPlate));
+                    const uint nbPlateCont = ShardPlateTotalsIn.Load(32u + uint(nbPlate));
+                    bool nbWholePlate = false;
+
+                    if (IsEligibleShardComponent(nbSize, nbCont, nbPlateTotal, nbPlateCont, pointCount, nbWholePlate))
+                    {
+                        continue;
+                    }
+
+                    bestPackedHost = max(bestPackedHost, PackShardHost(nbSize, uint(nbPlate)));
+                    pixelHostMask |= (1u << uint(nbPlate));
                 }
 
-                if (touchesStableHost)
+                localTargetMask |= pixelHostMask;
+
+                if (bestPackedHost != NoShardHost)
                 {
-                    uint priority = 2u;
+                    ShardTargetPlate.Max(root, bestPackedHost);
+                    localSourceMask = 1u << uint(plate);
 
-                    if (isTinyWholeOcean || isTinyWholeMicro)
+                    if (isWholePlate)
                     {
-                        priority = 0u;
+                        localRetiredMask = localSourceMask;
+                        localRetireHostMask = pixelHostMask;
                     }
-                    else if (compCont > 0u)
-                    {
-                        priority = 1u;
-                    }
-
-                    localKey = (priority << 28u) | (root & ShardKeyRootMask);
                 }
             }
         }
     }
 
-    const uint waveBest = WaveActiveMin(localKey);
+    const uint waveSource = WaveActiveBitOr(localSourceMask);
+    const uint waveTarget = WaveActiveBitOr(localTargetMask);
+    const uint waveRetired = WaveActiveBitOr(localRetiredMask);
+    const uint waveRetireHost = WaveActiveBitOr(localRetireHostMask);
 
-    if (WaveIsFirstLane() && waveBest != NoShardKey)
+    if (WaveIsFirstLane())
     {
-        ShardJob.Min(ShardJobWinningKey, waveBest);
-    }
-}
-
-// Stage 5: count cardinal border edges from the winning component to each strictly larger stable host plate.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void ShardCountHostBorderCS(uint3 threadId : SV_DispatchThreadID)
-{
-    const uint winningKey = ShardJobIn.Load(ShardJobWinningKey);
-
-    if (winningKey == NoShardKey)
-    {
-        return;
-    }
-
-    const uint pixel = threadId.x;
-
-    if (pixel >= StepParams.PointCount)
-    {
-        return;
-    }
-
-    const uint winningRoot = winningKey & ShardKeyRootMask;
-
-    if (ShardParentIn.Load(pixel) != winningRoot)
-    {
-        return;
-    }
-
-    const int sourcePlate = LoadOwnersIn(pixel).GetBestPlate();
-    const uint compSize = ShardSizeIn.Load(winningRoot);
-    const uint smallLimit = ShardSmallLimit(StepParams.PointCount);
-
-    uint baseFace;
-    uint pixelX;
-    uint pixelY;
-    HealpixDecode(pixel, StepParams.HealpixOrder, baseFace, pixelX, pixelY);
-
-    [unroll]
-    for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
-    {
-        const uint dirIndex = k_CardinalNeighborIndices[cardinal];
-        const int nbPixel = HealpixNeighbor(baseFace,
-                                            int(pixelX),
-                                            int(pixelY),
-                                            k_NeighborDeltaX[dirIndex],
-                                            k_NeighborDeltaY[dirIndex],
-                                            StepParams.HealpixOrder);
-
-        if (nbPixel < 0)
+        if (waveSource != 0u)
         {
-            continue;
+            ShardJob.Or(ShardJobSourceMask, waveSource);
         }
 
-        const int nbPlate = LoadOwnersIn(uint(nbPixel)).GetBestPlate();
-
-        if (nbPlate < 0 || nbPlate == sourcePlate)
+        if (waveTarget != 0u)
         {
-            continue;
+            ShardJob.Or(ShardJobTargetMask, waveTarget);
         }
 
-        const uint nbRoot = ShardParentIn.Load(uint(nbPixel));
-        const uint nbSize = ShardSizeIn.Load(nbRoot);
-
-        if (nbSize > compSize && nbSize >= smallLimit)
+        if (waveRetired != 0u)
         {
-            ShardBorderVotes.Add(uint(nbPlate), 1u);
+            ShardJob.Or(ShardJobRetiredMask, waveRetired);
+        }
+
+        if (waveRetireHost != 0u)
+        {
+            ShardJob.Or(ShardJobRetireHostMask, waveRetireHost);
         }
     }
 }
 
-// Stage 6: pick the winning host plate by longest shared border (lowest ID on tie), write indirect dispatch,
-// and invalidate modified plates' bounding caps.
+// Stage 5: resolve disjoint AcceptedSourceMask / AcceptedTargetMask in one wave, invalidate modified plates'
+// bounding caps, and write the indirect dispatch count.
 [shader("compute")]
 [numthreads(32, 1, 1)]
-void ShardFinalizeJobCS(uint3 laneInGroup : SV_GroupThreadID)
+void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
 {
-    if (laneInGroup.x != 0u)
+    const uint plate = laneInGroup.x;
+    const uint plateCount = StepParams.PlateCount;
+    const bool isPlate = plate < plateCount;
+
+    const uint sourceMask = ShardJob.Load(ShardJobSourceMask);
+    const uint targetMask = ShardJob.Load(ShardJobTargetMask);
+    const uint retiredMask = ShardJob.Load(ShardJobRetiredMask);
+    const uint retireHostMask = ShardJob.Load(ShardJobRetireHostMask);
+
+    const uint bit = isPlate ? (1u << plate) : 0u;
+    const bool wantsSource = (sourceMask & bit) != 0u;
+    const bool wantsTarget = (targetMask & bit) != 0u;
+
+    bool acceptSource = false;
+    bool acceptTarget = false;
+
+    if (wantsSource && !wantsTarget)
     {
-        return;
+        acceptSource = true;
+    }
+    else if (!wantsSource && wantsTarget)
+    {
+        acceptTarget = true;
+    }
+    else if (wantsSource && wantsTarget)
+    {
+        // Deterministic per-step split so a plate that is both losing and absorbing shards never aliases
+        // CrustFlags/CrustState within one Transfer dispatch; the opposite direction runs on the next step.
+        const uint flip = ShardHash(asuint(MovePlatesConstants.Time) ^ (plate * 0x9e3779b9u) ^ 0x5bd1e995u);
+        acceptSource = (flip & 1u) == 0u;
+        acceptTarget = !acceptSource;
     }
 
-    const uint winningKey = ShardJob.Load(ShardJobWinningKey);
+    uint acceptedSourceMask = WaveActiveBitOr(acceptSource ? bit : 0u);
+    uint acceptedTargetMask = WaveActiveBitOr(acceptTarget ? bit : 0u);
 
-    if (winningKey == NoShardKey)
+    // Guarantee forward progress if every active plate was conflicted and all flipped to the same side.
+    if (sourceMask != 0u && targetMask != 0u)
     {
-        ShardJob.Store(ShardJobActive, 0u);
-        ShardDispatch.Store(0u, 0u);
-        ShardDispatch.Store(1u, 1u);
-        ShardDispatch.Store(2u, 1u);
-        return;
-    }
-
-    const uint winningRoot = winningKey & ShardKeyRootMask;
-    const uint sourcePlate = uint(LoadOwnersIn(winningRoot).GetBestPlate());
-    const uint compSize = ShardSizeIn.Load(winningRoot);
-    const uint plateTotal = ShardPlateTotalsIn.Load(sourcePlate);
-
-    uint bestHost = 0u;
-    uint bestVotes = 0u;
-
-    for (uint plate = 0u; plate < StepParams.PlateCount; ++plate)
-    {
-        if (plate == sourcePlate)
+        if (acceptedSourceMask == 0u)
         {
-            continue;
+            const uint forcedBit = 1u << firstbitlow(sourceMask);
+            acceptedSourceMask |= forcedBit;
+            acceptedTargetMask &= ~forcedBit;
         }
-
-        const uint votes = ShardBorderVotesIn.Load(plate);
-
-        if (votes > bestVotes)
+        else if (acceptedTargetMask == 0u)
         {
-            bestVotes = votes;
-            bestHost = plate;
+            const uint forcedBit = 1u << firstbitlow(targetMask);
+            acceptedTargetMask |= forcedBit;
+            acceptedSourceMask &= ~forcedBit;
         }
     }
 
-    if (bestVotes == 0u)
+    // A retirement clears every cell of the plate, so it is safe only when each host it can transfer to is
+    // accepted as a target. Otherwise the plate stays a normal source: accepted pixels move, the rest stay alive,
+    // and it retires on a later step. Without this, a refused host destroyed the whole plate's crust.
+    const bool everyRetireHostAccepted = (retireHostMask & ~acceptedTargetMask) == 0u;
+    const uint acceptedRetiredMask = everyRetireHostAccepted ? (retiredMask & acceptedSourceMask) : 0u;
+    const bool hasWork = (acceptedSourceMask != 0u) && (acceptedTargetMask != 0u);
+
+    if (hasWork && isPlate && (((acceptedSourceMask | acceptedTargetMask) & bit) != 0u))
     {
-        ShardJob.Store(ShardJobActive, 0u);
-        ShardDispatch.Store(0u, 0u);
-        ShardDispatch.Store(1u, 1u);
-        ShardDispatch.Store(2u, 1u);
+        PlateCapCenters.Store(plate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+    }
+
+    if (plate != 0u)
+    {
         return;
     }
 
-    ShardJob.Store(ShardJobActive, 1u);
-    ShardJob.Store(ShardJobWinningRoot, winningRoot);
-    ShardJob.Store(ShardJobSourcePlate, sourcePlate);
-    ShardJob.Store(ShardJobTargetPlate, bestHost);
-    ShardJob.Store(ShardJobWholePlate, (compSize >= plateTotal) ? 1u : 0u);
+    ShardJob.Store(ShardJobAcceptedSourceMask, hasWork ? acceptedSourceMask : 0u);
+    ShardJob.Store(ShardJobAcceptedTargetMask, hasWork ? acceptedTargetMask : 0u);
+    ShardJob.Store(ShardJobAcceptedRetiredMask, hasWork ? acceptedRetiredMask : 0u);
 
-    PlateCapCenters.Store(sourcePlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
-    PlateCapCenters.Store(bestHost, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
-
-    ShardDispatch.Store(0u, (StepParams.PointCount + 63u) / 64u);
+    ShardDispatch.Store(0u, hasWork ? ((StepParams.PointCount + 63u) / 64u) : 0u);
     ShardDispatch.Store(1u, 1u);
     ShardDispatch.Store(2u, 1u);
 }
 
-// Stage 7 (indirect): gather-transfer shard cells onto targetPlate's lattice (disjoint from sourcePlate: race-free).
-// Checks worldPoint and its 8 neighbors so every world point in winningRoot that forward-maps to targetCell populates
-// targetCell even when rotated HEALPix lattices round differently in the reverse direction.
+// Stage 6 (indirect): transfer all accepted shard cells onto their host plates in one O(PointCount) pass.
+// Gather, not scatter: each thread is one cell index on every accepted host plate. It finds the world pixel under
+// that host cell and copies the shard crust seen there. A scatter from world pixels left host cells that no pixel
+// hit; when the host rotated later, world pixels landed on those dead cells and the gap fill made new-ocean specks.
+// Each host cell is written by its own thread only, and host and source plates are disjoint, so the pass is
+// race-free and deterministic. Two host cells over one world pixel both copy that pixel's crust (no hole).
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint targetCell = threadId.x;
+    const uint pointCount = StepParams.PointCount;
 
-    if (targetCell >= StepParams.PointCount)
+    if (targetCell >= pointCount)
     {
         return;
     }
 
-    const uint winningRoot = ShardJobIn.Load(ShardJobWinningRoot);
-    const uint sourcePlate = ShardJobIn.Load(ShardJobSourcePlate);
-    const uint targetPlate = ShardJobIn.Load(ShardJobTargetPlate);
+    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
+    const uint order = StepParams.HealpixOrder;
+    const float3 cellPlatePos = HealpixPixToVec(targetCell, order);
+    uint targetMask = acceptedTargetMask;
 
-    const float3x4 targetRotation = LoadRotation(targetPlate);
-    const float3 worldPos = PlateToWorld(HealpixPixToVec(targetCell, StepParams.HealpixOrder), targetRotation);
-    const uint worldPoint = HealpixVecToPix(worldPos, StepParams.HealpixOrder);
-
-    uint matchedWorldPoint = worldPoint;
-    float3 matchedWorldPos = worldPos;
-    bool inShard = (ShardParentIn.Load(worldPoint) == winningRoot);
-
-    if (!inShard)
+    while (targetMask != 0u)
     {
-        uint baseFace;
-        int faceX;
-        int faceY;
-        HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
+        const uint targetPlate = firstbitlow(targetMask);
+        targetMask &= (targetMask - 1u);
 
-        for (uint direction = 0u; direction < 8u; ++direction)
+        const uint worldPoint = HealpixVecToPix(PlateToWorld(cellPlatePos, LoadRotation(targetPlate)), order);
+        uint sourcePlate = 0u;
+        uint hostPlate = 0u;
+
+        if (!PixelIsAcceptedTransfer(worldPoint, acceptedSourceMask, acceptedTargetMask, sourcePlate, hostPlate))
         {
-            const int nb = HealpixNeighbor(baseFace,
-                                           faceX,
-                                           faceY,
-                                           k_NeighborDeltaX[direction],
-                                           k_NeighborDeltaY[direction],
-                                           StepParams.HealpixOrder);
-
-            if (nb < 0 || ShardParentIn.Load(uint(nb)) != winningRoot)
-            {
-                continue;
-            }
-
-            const float3 nbWorldPos = HealpixPixToVec(uint(nb), StepParams.HealpixOrder);
-            const uint nbTargetCell = HealpixVecToPix(WorldToPlate(nbWorldPos, targetRotation), StepParams.HealpixOrder);
-
-            if (nbTargetCell == targetCell)
-            {
-                matchedWorldPoint = uint(nb);
-                matchedWorldPos = nbWorldPos;
-                inShard = true;
-                break;
-            }
-        }
-    }
-
-    if (!inShard)
-    {
-        return;
-    }
-
-    const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
-    const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
-
-    if (targetFlags.IsAlive() && targetFlags.IsContinental())
-    {
-        return;
-    }
-
-    const float3x4 sourceRotation = LoadRotation(sourcePlate);
-    uint sourceCell = HealpixVecToPix(WorldToPlate(matchedWorldPos, sourceRotation), StepParams.HealpixOrder);
-    uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
-    CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
-
-    if (!sourceFlags.IsAlive())
-    {
-        const OwnersData owners = LoadOwnersIn(matchedWorldPoint);
-
-        if (owners.GetBestPlate() != int(sourcePlate) || owners.GetBestCell() < 0)
-        {
-            return;
+            continue;
         }
 
-        sourceCell = uint(owners.GetBestCell());
-        sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
-        sourceFlags = LoadCrustFlags(sourceFlat);
+        if (hostPlate != targetPlate)
+        {
+            continue;
+        }
+
+        const uint targetFlat = PlateCellIndex(targetPlate, targetCell, pointCount);
+        const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
+
+        if (targetFlags.IsAlive() && targetFlags.IsContinental())
+        {
+            continue;
+        }
+
+        const int sourceCellInt = LoadOwnersIn(worldPoint).GetBestCell();
+
+        if (sourceCellInt < 0)
+        {
+            continue;
+        }
+
+        const uint sourceFlat = PlateCellIndex(sourcePlate, uint(sourceCellInt), pointCount);
+        const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
 
         if (!sourceFlags.IsAlive())
         {
-            return;
+            continue;
         }
-    }
 
-    StoreCrustFlags(targetFlat, PackCrustFlags(true, sourceFlags.IsContinental()));
-    StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
+        StoreCrustFlags(targetFlat, PackCrustFlags(true, sourceFlags.IsContinental()));
+        StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
+    }
 }
 
-// Stage 8 (indirect): clear transferred shard cells from sourcePlate (or all cells on whole-plate retirement).
+// Stage 7 (indirect): clear transferred shard cells from their source plates (and all cells on retired whole plates).
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint sourceCell = threadId.x;
+    const uint pixel = threadId.x;
+    const uint pointCount = StepParams.PointCount;
 
-    if (sourceCell >= StepParams.PointCount)
+    if (pixel >= pointCount)
     {
         return;
     }
 
-    const uint sourcePlate = ShardJobIn.Load(ShardJobSourcePlate);
-    const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
+    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
+    const uint acceptedRetiredMask = ShardJobIn.Load(ShardJobAcceptedRetiredMask);
 
-    if (!LoadCrustFlags(sourceFlat).IsAlive())
+    // Whole-plate retirements clear every live cell on each retired plate, including hidden overlapped cells.
+    uint retiredMask = acceptedRetiredMask;
+
+    while (retiredMask != 0u)
     {
-        return;
-    }
+        const uint retiredPlate = firstbitlow(retiredMask);
+        retiredMask &= (retiredMask - 1u);
 
-    if (ShardJobIn.Load(ShardJobWholePlate) != 0u)
-    {
-        StoreCrustFlags(sourceFlat, 0u);
-        return;
-    }
+        const uint retiredFlat = PlateCellIndex(retiredPlate, pixel, pointCount);
 
-    const uint winningRoot = ShardJobIn.Load(ShardJobWinningRoot);
-    const float3x4 sourceRotation = LoadRotation(sourcePlate);
-    const float3 worldPos = PlateToWorld(HealpixPixToVec(sourceCell, StepParams.HealpixOrder), sourceRotation);
-    const uint worldPoint = HealpixVecToPix(worldPos, StepParams.HealpixOrder);
-
-    bool inShard = (ShardParentIn.Load(worldPoint) == winningRoot);
-
-    if (!inShard)
-    {
-        uint baseFace;
-        int faceX;
-        int faceY;
-        HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
-
-        for (uint direction = 0u; direction < 8u; ++direction)
+        if (LoadCrustFlags(retiredFlat).IsAlive())
         {
-            const int nb = HealpixNeighbor(baseFace,
-                                           faceX,
-                                           faceY,
-                                           k_NeighborDeltaX[direction],
-                                           k_NeighborDeltaY[direction],
-                                           StepParams.HealpixOrder);
-
-            if (nb < 0)
-            {
-                continue;
-            }
-
-            if (ShardParentIn.Load(uint(nb)) == winningRoot &&
-                all(LoadOwnersIn(uint(nb)).Data.xy == int2(int(sourcePlate), int(sourceCell))))
-            {
-                inShard = true;
-                break;
-            }
+            StoreCrustFlags(retiredFlat, 0u);
         }
     }
 
-    if (inShard)
+    // Gather over source cells, like the transfer: each thread is one cell index on every accepted source plate.
+    // A scatter from world pixels cleared only the cells some pixel showed; the hidden cells stayed alive and came
+    // back as dots of the old plate (and then specks) when it moved.
+    const uint order = StepParams.HealpixOrder;
+    const float3 cellPlatePos = HealpixPixToVec(pixel, order);
+    uint sourceMask = acceptedSourceMask & ~acceptedRetiredMask;
+
+    while (sourceMask != 0u)
     {
+        const uint sourcePlate = firstbitlow(sourceMask);
+        sourceMask &= (sourceMask - 1u);
+
+        const uint sourceFlat = PlateCellIndex(sourcePlate, pixel, pointCount);
+
+        if (!LoadCrustFlags(sourceFlat).IsAlive())
+        {
+            continue;
+        }
+
+        const uint worldPoint = HealpixVecToPix(PlateToWorld(cellPlatePos, LoadRotation(sourcePlate)), order);
+        uint pixelSource = 0u;
+        uint pixelTarget = 0u;
+
+        if (!PixelIsAcceptedTransfer(worldPoint, acceptedSourceMask, acceptedTargetMask, pixelSource, pixelTarget))
+        {
+            continue;
+        }
+
+        if (pixelSource != sourcePlate)
+        {
+            continue;
+        }
+
         StoreCrustFlags(sourceFlat, 0u);
     }
 }
 
-// Stage 9 (indirect): update world Owners and PreviousPlate so absorbed cells point at targetPlate.
+// Stage 8 (indirect): update world Owners and PreviousPlate so absorbed cells point at their host plates.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint worldPoint = threadId.x;
+    const uint pointCount = StepParams.PointCount;
 
-    if (worldPoint >= StepParams.PointCount)
+    if (worldPoint >= pointCount)
     {
         return;
     }
 
-    const int sourcePlate = int(ShardJobIn.Load(ShardJobSourcePlate));
-    const int targetPlate = int(ShardJobIn.Load(ShardJobTargetPlate));
-    const uint winningRoot = ShardJobIn.Load(ShardJobWinningRoot);
+    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
 
     const OwnersData owners = LoadOwners(worldPoint);
     int bestPlate = owners.GetBestPlate();
@@ -835,9 +926,9 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 
     bool changed = false;
 
-    if (secondPlate == sourcePlate && secondCell >= 0)
+    if (secondPlate >= 0 && secondCell >= 0 && ((acceptedSourceMask & (1u << uint(secondPlate))) != 0u))
     {
-        if (!LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(secondCell), StepParams.PointCount)).IsAlive())
+        if (!LoadCrustFlagsIn(PlateCellIndex(uint(secondPlate), uint(secondCell), pointCount)).IsAlive())
         {
             secondPlate = -1;
             secondCell = -1;
@@ -845,29 +936,40 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
         }
     }
 
-    const bool bestCleared = (ShardParentIn.Load(worldPoint) == winningRoot) ||
-        (bestPlate == sourcePlate && bestCell >= 0 &&
-         !LoadCrustFlagsIn(PlateCellIndex(uint(sourcePlate), uint(bestCell), StepParams.PointCount)).IsAlive());
+    uint sourcePlate = 0u;
+    uint targetPlate = 0u;
+    const bool acceptedTransfer =
+        RootIsAcceptedTransfer(worldPoint, bestPlate, acceptedSourceMask, acceptedTargetMask, sourcePlate, targetPlate);
+    const bool bestCleared = acceptedTransfer ||
+        (bestPlate >= 0 && bestCell >= 0 && ((acceptedSourceMask & (1u << uint(bestPlate))) != 0u) &&
+         !LoadCrustFlagsIn(PlateCellIndex(uint(bestPlate), uint(bestCell), pointCount)).IsAlive());
 
     if (bestCleared)
     {
-        const float3 worldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
-        const float3x4 targetRotation = LoadRotation(uint(targetPlate));
-        const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
-        const bool targetAlive = LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), targetCell, StepParams.PointCount)).IsAlive();
+        bool assignedHost = false;
 
-        if (targetAlive)
+        if (acceptedTransfer)
         {
-            if (secondPlate == targetPlate)
-            {
-                secondPlate = -1;
-                secondCell = -1;
-            }
+            const float3 worldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
+            const float3x4 targetRotation = LoadRotation(targetPlate);
+            const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
+            const bool targetAlive = LoadCrustFlagsIn(PlateCellIndex(targetPlate, targetCell, pointCount)).IsAlive();
 
-            bestPlate = targetPlate;
-            bestCell = int(targetCell);
+            if (targetAlive)
+            {
+                if (secondPlate == int(targetPlate))
+                {
+                    secondPlate = -1;
+                    secondCell = -1;
+                }
+
+                bestPlate = int(targetPlate);
+                bestCell = int(targetCell);
+                assignedHost = true;
+            }
         }
-        else
+
+        if (!assignedHost)
         {
             bestPlate = secondPlate;
             bestCell = secondCell;
@@ -882,9 +984,12 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
     {
         StoreOwners(worldPoint, int2(bestPlate, bestCell), int2(secondPlate, secondCell));
 
-        if (bestCleared)
+        // a pixel left with no plate keeps its old PreviousPlate: -1 here made the next gap fill encode plate 31
+        const int previousPlate = (bestPlate >= 0) ? bestPlate : (acceptedTransfer ? int(targetPlate) : -1);
+
+        if (bestCleared && previousPlate >= 0)
         {
-            PreviousPlate.Store(worldPoint, (bestPlate >= 0) ? bestPlate : targetPlate);
+            PreviousPlate.Store(worldPoint, previousPlate);
         }
     }
 }
