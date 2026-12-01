@@ -143,7 +143,7 @@ namespace planet
         case BufferExtent::ShardJob:
             return 16u;
         case BufferExtent::PassiveMarginStats:
-            return 768u;
+            return 1152u;
         default:
             return 0u;
         }

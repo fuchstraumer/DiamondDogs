@@ -15,10 +15,13 @@ __include HEALPix;
 static const float RiftIncubationTimeMy = 100.0f;   // the mantle under a supercontinent warms (Phillips and Coltice 2010)
 static const float RiftWaitMy = 40.0f;              // mean time from a warm mantle to the rift
 static const float RiftMinimumArea = 0.04f;         // a plate below this fraction of the sphere does not rift
-static const float RiftWarp = 0.075f;               // how irregular the cut line is
+static const float RiftMinContinentalArea = 0.015f; // minimum continental share to split a plate
+static const float RiftPlateStressArea = 0.12f;     // total plate area fraction above which intraplate stress accelerates rifting
+static const float RiftWarp = 0.05f;                // how irregular the cut line is
 static const float RiftSlowSpeedKmPerMy = 5.0f;     // speed of each half in the slow phase (Brune 2016)
 // 0.5 * (1 - cos(1.42 * 0.4537)): the cap of a supercontinent, as a fraction of the sphere (tectonics.SupercontinentArea)
 static const float SupercontinentArea = 0.10018f;
+static const float RiftMaxWarmRate = 5.0f;          // upper cap on warming acceleration for oversized plates/supercontinents
 // a plate rifts only with continental crust, but that crust can be a few percent of its grid: 512 tries
 static const uint RiftPickAttempts = 512u;
 static const uint RiftGroupSize = 32u;
@@ -27,8 +30,8 @@ static const uint RiftJobActive = 0u;
 static const uint RiftJobSource = 1u;
 static const uint RiftJobTarget = 2u;
 static const uint RiftJobSeed = 3u;
-static const uint RiftJobFirst = 4u;   // 3 words: the first pick (or continent centroid in collapse mode)
-static const uint RiftJobSecond = 7u;  // 3 words: the second pick (or old-ocean centroid in collapse mode)
+static const uint RiftJobFirst = 4u;   // 3 words: cut plane normal (continental) or continent centroid (collapse)
+static const uint RiftJobSecond = 7u;  // 3 words: unused (continental) or old-ocean centroid (collapse)
 static const uint RiftJobOutcome = 10u; // telemetry outcome code (RiftOutcome*)
 static const uint RiftJobMode = 11u;   // 0 = continental rift, 1 = passive-margin collapse
 static const uint NoPlate = 0xffffffffu;
@@ -46,13 +49,14 @@ static const uint RiftOutcomeTrialSkipped = 6u;
 static const uint RiftOutcomePassiveCollapse = 7u;
 
 static const float PassiveMarginScale = 1024.0f;
-// PassiveMarginStats: 12 low words for each plate in [0, 384), then their high words at offset + 384, so that
-// each position and coast-axis sum is a 64-bit integer (a 32-bit sum overflows above ~2.1M cells on one plate).
+// PassiveMarginStats: 18 low words for each plate in [0, 576), then their high words at offset + 576, so that
+// each position, covariance, and coast-axis sum is a 64-bit integer (a 32-bit sum overflows above ~2.1M cells).
 // Per-plate layout: [0..2]=contSum.xyz, [3]=contCount, [4..6]=oldOceanSum.xyz, [7]=oldOceanCount,
-// [8..10]=coastAxisSum.xyz (unit p x q from old-ocean cell p to continental neighbor q), [11]=coastEdgeCount.
-static const uint PassiveMarginStride = 12u;
-static const uint PassiveMarginHighBase = 384u;
-static const uint PassiveMarginWords = 768u;
+// [8..10]=coastAxisSum.xyz (unit p x q from old-ocean cell p to continental neighbor q), [11]=coastEdgeCount,
+// [12..14]=contSqSum.(xx,yy,zz), [15..17]=contCrossSum.(xy,xz,yz).
+static const uint PassiveMarginStride = 18u;
+static const uint PassiveMarginHighBase = 576u;
+static const uint PassiveMarginWords = 1152u;
 static const float PassiveCollapseMinOceanFrac = 0.008f;
 static const float PassiveCollapseMinTotalOceanFrac = 0.015f;
 static const float PassiveCollapseMinContFrac = 0.002f;
@@ -147,7 +151,7 @@ internal void ClearRiftJob(uint outcome)
     RiftDispatch.Store(2u, 1u);
 }
 
-// Clears the 768-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
+// Clears the 1152-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClearPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
@@ -168,15 +172,13 @@ internal float LoadPassiveMarginSumIn(uint index)
     return WideSumToFloat(PassiveMarginStatsIn.Load(index), PassiveMarginStatsIn.Load(PassiveMarginHighBase + index));
 }
 
-// Accumulates per-plate continental/old-ocean centroids and coast-derived collapse axis sums over LiveCell so
-// DecideRiftCS can deterministically initiate passive-margin collapse only on coherent one-sided margins.
+// Accumulates per-plate continental centroids/second moments, old-ocean centroids, and coast-derived collapse axis
+// sums over LiveCell so DecideRiftCS can cut continents across their waist and collapse coherent old passive margins.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const float initAgeMy = ShapingConstants.SubductionInitAgeMy;
-
-    if (initAgeMy <= 0.0f || MovePlatesConstants.RiftEnabled == 0u)
+    if (MovePlatesConstants.RiftEnabled == 0u)
     {
         return;
     }
@@ -201,8 +203,11 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint order = StepParams.HealpixOrder;
     const float3 localPos = HealpixPixToVec(cell, order);
+    const float initAgeMy = ShapingConstants.SubductionInitAgeMy;
     int3 contPos = int3(0, 0, 0);
     int contCount = 0;
+    int3 contSq = int3(0, 0, 0);
+    int3 contCross = int3(0, 0, 0);
     int3 oldOceanPos = int3(0, 0, 0);
     int oldOceanCount = 0;
     int3 coastAxis = int3(0, 0, 0);
@@ -211,9 +216,11 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
     if (flags.IsContinental())
     {
         contPos = int3(round(localPos * PassiveMarginScale));
+        contSq = int3(round(float3(localPos.x * localPos.x, localPos.y * localPos.y, localPos.z * localPos.z) * PassiveMarginScale));
+        contCross = int3(round(float3(localPos.x * localPos.y, localPos.x * localPos.z, localPos.y * localPos.z) * PassiveMarginScale));
         contCount = 1;
     }
-    else
+    else if (initAgeMy > 0.0f)
     {
         const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(flat).GetBirth();
 
@@ -269,6 +276,12 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
         const int sumContY = WaveActiveSum(contPos.y);
         const int sumContZ = WaveActiveSum(contPos.z);
         const int sumContN = WaveActiveSum(contCount);
+        const int sumSqX = WaveActiveSum(contSq.x);
+        const int sumSqY = WaveActiveSum(contSq.y);
+        const int sumSqZ = WaveActiveSum(contSq.z);
+        const int sumCrossXY = WaveActiveSum(contCross.x);
+        const int sumCrossXZ = WaveActiveSum(contCross.y);
+        const int sumCrossYZ = WaveActiveSum(contCross.z);
         const int sumOldX = WaveActiveSum(oldOceanPos.x);
         const int sumOldY = WaveActiveSum(oldOceanPos.y);
         const int sumOldZ = WaveActiveSum(oldOceanPos.z);
@@ -288,6 +301,12 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
                 AddPassiveMarginSum(base + 1u, sumContY);
                 AddPassiveMarginSum(base + 2u, sumContZ);
                 PassiveMarginStats.Add(base + 3u, sumContN);
+                AddPassiveMarginSum(base + 12u, sumSqX);
+                AddPassiveMarginSum(base + 13u, sumSqY);
+                AddPassiveMarginSum(base + 14u, sumSqZ);
+                AddPassiveMarginSum(base + 15u, sumCrossXY);
+                AddPassiveMarginSum(base + 16u, sumCrossXZ);
+                AddPassiveMarginSum(base + 17u, sumCrossYZ);
             }
 
             if (sumOldN > 0)
@@ -317,6 +336,12 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
             AddPassiveMarginSum(base + 1u, contPos.y);
             AddPassiveMarginSum(base + 2u, contPos.z);
             PassiveMarginStats.Add(base + 3u, contCount);
+            AddPassiveMarginSum(base + 12u, contSq.x);
+            AddPassiveMarginSum(base + 13u, contSq.y);
+            AddPassiveMarginSum(base + 14u, contSq.z);
+            AddPassiveMarginSum(base + 15u, contCross.x);
+            AddPassiveMarginSum(base + 16u, contCross.y);
+            AddPassiveMarginSum(base + 17u, contCross.z);
         }
 
         if (oldOceanCount > 0)
@@ -365,18 +390,26 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         riftMode = PlateRiftMode.Load(plate);
     }
 
-    // the mantle warms under continental crust: fast under a supercontinent, slowly under a small continent
+    // the mantle warms under continental crust and intraplate tensile stress builds on oversized plates
+    const float plateArea = float(cellCount) / float(pointCount);
     const float continentalShare = float(continentalCount) / float(pointCount);
-    incubation += dt * MantleVigor * min(continentalShare / SupercontinentArea, 1.0f);
+    const float superRatio = continentalShare / SupercontinentArea;
+    const float areaRatio = plateArea / RiftPlateStressArea;
+    const float drive = max(superRatio, areaRatio);
+    const float warmRate = (drive > 1.0f) ? min(drive * drive, RiftMaxWarmRate) : drive;
+    incubation += dt * MantleVigor * warmRate;
 
-    // a plate from the start state has had no rift; give it a random head start, as tectonics.Start does
+    // give only larger starter plates a moderate staggered head start (<= 50 My) so no artificial t=15 My straits fire
     const bool neverRifted = all(rift.xyz == 0.0f);
-    const float headStart = neverRifted ? RiftHash01(plate * 0x27d4eb2du + 0x3c6ef372u) * RiftIncubationTimeMy : 0.0f;
+    const float headStart = (neverRifted && (continentalShare >= SupercontinentArea || plateArea >= 0.055f))
+        ? RiftHash01(plate * 0x27d4eb2du + 0x3c6ef372u) * (0.5f * RiftIncubationTimeMy)
+        : 0.0f;
     const bool warm = incubation + headStart >= RiftIncubationTimeMy;
-    const bool large = float(cellCount) > RiftMinimumArea * float(pointCount);
-    const bool trial = RiftHash01(timeSeed ^ (plate * 0x85ebca6bu)) < dt * MantleVigor / RiftWaitMy;
+    const bool large = plateArea > RiftMinimumArea;
+    const float effectiveWaitMy = (drive > 1.0f) ? max(RiftWaitMy / (drive * drive), 8.0f) : RiftWaitMy;
+    const bool trial = RiftHash01(timeSeed ^ (plate * 0x85ebca6bu)) < dt * MantleVigor / effectiveWaitMy;
     const bool enabled = MovePlatesConstants.RiftEnabled != 0u;
-    const bool hasContinent = isPlate && continentalCount >= 2u;
+    const bool hasContinent = isPlate && continentalCount >= 2u && continentalShare >= RiftMinContinentalArea;
     const bool warmAndLarge = enabled && hasContinent && warm && large;
     const bool eligible = warmAndLarge && trial;
     const bool isFree = isPlate && cellCount == 0 && continentalCount == 0u;
@@ -401,60 +434,127 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         sourcePlate = (sourceKey + rotation) & (RiftGroupSize - 1u);
     }
 
-    // lane 0 picks two points of the continent: the cut line passes between them
-    uint picked = 0u;
-    float3 first = float3(0.0f, 0.0f, 0.0f);
-    float3 second = float3(0.0f, 0.0f, 0.0f);
+    // lane 0 cuts the continent across its covariance waist, checks >= 20% continental balance on both sides,
+    // and places the Euler pole past one waist tip so the rift opens as a propagating V-shaped wedge.
+    const uint riftSeed = RiftHash(timeSeed ^ 0x1b873593u);
+    float3 cutNormal = float3(0.0f, 0.0f, 0.0f);
+    float3 axis = float3(0.0f, 0.0f, 0.0f);
+    float slowRate = RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm;
+    bool splits = false;
 
     if (plate == 0u && sourcePlate != NoPlate)
     {
-        // sample cell indices of the plate's own grid, not slots of the live list: the order of the live list comes
-        // from atomic cursors and changes from run to run, and a run must repeat exactly
-        for (uint attempt = 0u; attempt < RiftPickAttempts && picked < 2u; ++attempt)
+        const uint base = sourcePlate * PassiveMarginStride;
+        const int contN = PassiveMarginStatsIn.Load(base + 3u);
+
+        if (contN >= 8)
         {
-            const uint cell = RiftHash(timeSeed + attempt * 0x9e3779b9u + sourcePlate) % pointCount;
-            const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(sourcePlate, cell, pointCount));
+            const float invScaleN = 1.0f / (PassiveMarginScale * float(contN));
+            const float3 mean = float3(
+                LoadPassiveMarginSumIn(base + 0u),
+                LoadPassiveMarginSumIn(base + 1u),
+                LoadPassiveMarginSumIn(base + 2u)
+            ) * invScaleN;
+            const float meanLen = length(mean);
 
-            if (!flags.IsAlive() || !flags.IsContinental())
+            if (meanLen > 1.0e-4f)
             {
-                continue;
-            }
+                const float3 c = mean / meanLen;
+                const float sxx = LoadPassiveMarginSumIn(base + 12u) * invScaleN;
+                const float syy = LoadPassiveMarginSumIn(base + 13u) * invScaleN;
+                const float szz = LoadPassiveMarginSumIn(base + 14u) * invScaleN;
+                const float sxy = LoadPassiveMarginSumIn(base + 15u) * invScaleN;
+                const float sxz = LoadPassiveMarginSumIn(base + 16u) * invScaleN;
+                const float syz = LoadPassiveMarginSumIn(base + 17u) * invScaleN;
 
-            const float3 direction = HealpixPixToVec(cell, StepParams.HealpixOrder);
+                const float m00 = sxx - mean.x * mean.x;
+                const float m11 = syy - mean.y * mean.y;
+                const float m22 = szz - mean.z * mean.z;
+                const float m01 = sxy - mean.x * mean.y;
+                const float m02 = sxz - mean.x * mean.z;
+                const float m12 = syz - mean.y * mean.z;
 
-            if (picked == 0u)
-            {
-                first = direction;
-                picked = 1u;
-            }
-            else if (dot(first, direction) < 0.9999f)
-            {
-                second = direction;
-                picked = 2u;
+                const float3 refAxis = (abs(c.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+                const float3 e1 = normalize(cross(refAxis, c));
+                const float3 e2 = cross(c, e1);
+
+                const float3 me1 = float3(m00 * e1.x + m01 * e1.y + m02 * e1.z,
+                                          m01 * e1.x + m11 * e1.y + m12 * e1.z,
+                                          m02 * e1.x + m12 * e1.y + m22 * e1.z);
+                const float3 me2 = float3(m00 * e2.x + m01 * e2.y + m02 * e2.z,
+                                          m01 * e2.x + m11 * e2.y + m12 * e2.z,
+                                          m02 * e2.x + m12 * e2.y + m22 * e2.z);
+
+                const float a = dot(e1, me1);
+                const float b = dot(e1, me2);
+                const float d = dot(e2, me2);
+                const float diff = a - d;
+                const float disc = sqrt(diff * diff + 4.0f * b * b);
+                const float trace = a + d;
+
+                const float theta = (disc > 1.0e-4f * max(trace, 1.0e-4f))
+                    ? (0.5f * atan2(2.0f * b, diff))
+                    : (RiftHash01(timeSeed ^ (sourcePlate * 0x9e3779b9u)) * 3.14159265f);
+
+                cutNormal = normalize(cos(theta) * e1 + sin(theta) * e2);
+                const float3 uWaist = normalize(cross(c, cutNormal));
+
+                // Deterministic balance check on the plate's own grid so grazing cuts are rejected without resetting incubation.
+                // Also measure the continent's waist extent along +/- uWaist so the wedge hinge sits strictly outside it.
+                uint posCont = 0u;
+                uint negCont = 0u;
+                float maxWaistPos = 0.0f;
+                float maxWaistNeg = 0.0f;
+                for (uint attempt = 0u; attempt < RiftPickAttempts; ++attempt)
+                {
+                    const uint cell = RiftHash(timeSeed + attempt * 0x9e3779b9u + sourcePlate) % pointCount;
+                    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(sourcePlate, cell, pointCount));
+
+                    if (!flags.IsAlive() || !flags.IsContinental())
+                    {
+                        continue;
+                    }
+
+                    const float3 dir = HealpixPixToVec(cell, StepParams.HealpixOrder);
+                    const float waistProj = dot(dir, uWaist);
+                    maxWaistPos = max(maxWaistPos, waistProj);
+                    maxWaistNeg = max(maxWaistNeg, -waistProj);
+
+                    const float3 warp = float3(RiftWaveNoise(dir, riftSeed),
+                                               RiftWaveNoise(dir, riftSeed ^ 0xa511e9b3u),
+                                               RiftWaveNoise(dir, riftSeed ^ 0x63d83595u));
+                    const float3 warped = normalize(dir + RiftWarp * warp);
+
+                    if (dot(warped, cutNormal) > 0.0f)
+                    {
+                        ++posCont;
+                    }
+                    else
+                    {
+                        ++negCont;
+                    }
+                }
+
+                const uint totalSampled = posCont + negCont;
+                if (totalSampled >= 8u && min(posCont, negCont) * 5u >= totalSampled)
+                {
+                    const float hingeSign = ((RiftHash(timeSeed ^ (sourcePlate * 0x27d4eb2du)) & 1u) != 0u) ? 1.0f : -1.0f;
+                    const float tipSin = clamp((hingeSign > 0.0f) ? maxWaistPos : maxWaistNeg, 0.0f, 0.999f);
+                    const float tipAngle = asin(tipSin);
+                    const float phi = clamp(tipAngle + 0.35f, 0.55f, 1.35f);
+                    // axisLocal x c = +sin(phi) * cutNormal for both hingeSign values, so targetPlate (dot > 0) opens away from sourcePlate.
+                    const float3 axisLocal = normalize(hingeSign * cos(phi) * c + sin(phi) * uWaist);
+                    const float3x3 sourceRotation = LoadRotationRW(sourcePlate);
+                    axis = normalize(mul(sourceRotation, axisLocal));
+                    const float maxRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
+                    slowRate = min((RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm) / max(sin(phi), 0.45f), maxRate);
+                    splits = true;
+                }
             }
         }
     }
 
-    picked = WaveReadLaneFirst(picked);
-    first = WaveReadLaneFirst(first);
-    second = WaveReadLaneFirst(second);
-
-    // in the world, rotation about first x second carries first toward second. The halves take opposite signs
-    float3 axis = float3(0.0f, 0.0f, 0.0f);
-    bool splits = false;
-
-    if (picked == 2u)
-    {
-        const float3x3 sourceRotation = LoadRotationRW(sourcePlate);
-        const float3 cross12 = cross(mul(sourceRotation, first), mul(sourceRotation, second));
-        const float crossLength = length(cross12);
-
-        if (crossLength > 1.0e-6f)
-        {
-            axis = cross12 / crossLength;
-            splits = true;
-        }
-    }
+    splits = WaveReadLaneFirst(splits);
 
     // If no continental rift fired this step, check whether any continent-bearing plate carries a large
     // old-ocean (>= SubductionInitAgeMy) passive-margin basin and detach that basin into the free slot
@@ -482,9 +582,10 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             const int minCont = max(int(PassiveCollapseMinContFrac * float(pointCount)), 16);
             const int minOld = max(int(PassiveCollapseMinOceanFrac * float(pointCount)), 32);
             const int minTotalOcean = max(int(PassiveCollapseMinTotalOceanFrac * float(pointCount)), 64);
+            const int minCoastEdges = max(int(1u << StepParams.HealpixOrder) / 16, PassiveCollapseMinCoastEdges);
 
             if (contN >= minCont && oldN >= minOld && totalOceanN >= minTotalOcean &&
-                coastEdges >= PassiveCollapseMinCoastEdges)
+                coastEdges >= minCoastEdges)
             {
                 const float3 cSum = float3(
                     LoadPassiveMarginSumIn(base + 0u),
@@ -628,7 +729,6 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const float slowRate = RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm;
     PoleRatesRW.Store(targetPlate, float4(axis, slowRate));
     PoleRatesRW.Store(sourcePlate, float4(-axis, slowRate));
     PlateRiftRW.Store(targetPlate, float4(axis, timeMy));
@@ -647,9 +747,9 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     RiftJob.Store(RiftJobActive, 1u);
     RiftJob.Store(RiftJobSource, sourcePlate);
     RiftJob.Store(RiftJobTarget, targetPlate);
-    RiftJob.Store(RiftJobSeed, RiftHash(timeSeed ^ 0x1b873593u));
-    StoreRiftVector(RiftJobFirst, first);
-    StoreRiftVector(RiftJobSecond, second);
+    RiftJob.Store(RiftJobSeed, riftSeed);
+    StoreRiftVector(RiftJobFirst, cutNormal);
+    StoreRiftVector(RiftJobSecond, float3(0.0f, 0.0f, 0.0f));
     RiftJob.Store(RiftJobOutcome, RiftOutcomeCompleted);
     RiftJob.Store(RiftJobMode, RiftModeContinental);
 
@@ -710,7 +810,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
                                    RiftWaveNoise(direction, seed ^ 0xa511e9b3u),
                                    RiftWaveNoise(direction, seed ^ 0x63d83595u));
         const float3 warped = normalize(direction + RiftWarp * warp);
-        moves = dot(warped, LoadRiftVector(RiftJobSecond)) > dot(warped, LoadRiftVector(RiftJobFirst));
+        moves = dot(warped, LoadRiftVector(RiftJobFirst)) > 0.0f;
     }
 
     if (!moves)

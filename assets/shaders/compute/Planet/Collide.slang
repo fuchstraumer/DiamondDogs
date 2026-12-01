@@ -40,14 +40,17 @@ static const uint JobSlotSutureCapCenterYBits = 11u;
 static const uint JobSlotSutureCapCenterZBits = 12u;
 static const uint JobSlotSutureCapValid = 13u;
 static const uint JobSlotSutureCapSpreadBits = 14u;
+static const uint JobSlotAbsorbSourceOcean = 15u;
 
 // CollideScratchCounters word indices (8 uints total).
 static const uint ScratchSlotTerraneCountA = 0u;
 static const uint ScratchSlotTerraneCountB = 1u;
 static const uint ScratchSlotSutureCount = 2u;
 static const uint ScratchSlotReceivedCount = 3u;
-static const uint ScratchSlotReserved4 = 4u;
-static const uint ScratchSlotReserved5 = 5u;
+static const uint ScratchSlotTotalContA = 4u;
+static const uint ScratchSlotTotalContB = 5u;
+static const uint ScratchSlotTotalOceanA = 6u;
+static const uint ScratchSlotTotalOceanB = 7u;
 
 static const float2 k_ProbeCompass[8] =
 {
@@ -179,14 +182,17 @@ uint LocalBlockMorton(uint localBlockX, uint localBlockY)
     return SpreadBits16(localBlockX) | (SpreadBits16(localBlockY) << 1u);
 }
 
-uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock)
+uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock, out uint oceanCount)
 {
     const uint flatBase = PlateCellIndex(plate, firstPixelInBlock, StepParams.PointCount);
     if (CRUST_FLAG_BYTES)
     {
         const uint packed4 = CrustFlagsPackedIn.Load(flatBase >> 2u);
         // Bit 0 = alive, bit 1 = continental; bit is 1 iff both alive and continental are set.
-        const uint bothBits = packed4 & (packed4 >> 1u) & 0x01010101u;
+        const uint aliveBits = packed4 & 0x01010101u;
+        const uint contFlagBits = (packed4 >> 1u) & 0x01010101u;
+        const uint bothBits = aliveBits & contFlagBits;
+        oceanCount = countbits(aliveBits & ~contFlagBits);
         return (bothBits & 1u)
              | ((bothBits >> 7u) & 2u)
              | ((bothBits >> 14u) & 4u)
@@ -194,13 +200,21 @@ uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock)
     }
 
     uint blockMask = 0u;
+    oceanCount = 0u;
     [unroll]
     for (uint localBit = 0u; localBit < 4u; ++localBit)
     {
         const CrustFlagBits flags = LoadCrustFlagsIn(flatBase + localBit);
-        if (flags.IsAlive() && flags.IsContinental())
+        if (flags.IsAlive())
         {
-            blockMask |= (1u << localBit);
+            if (flags.IsContinental())
+            {
+                blockMask |= (1u << localBit);
+            }
+            else
+            {
+                ++oceanCount;
+            }
         }
     }
 
@@ -445,9 +459,24 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
     const uint blockInPlate = (tileIndex << 6u) | localMorton;
     const uint firstPixelInBlock = blockInPlate << 2u;
 
-    const uint blockMask = LoadBlockContinentalMask(plate, firstPixelInBlock);
+    uint blockOceanCount = 0u;
+    const uint blockMask = LoadBlockContinentalMask(plate, firstPixelInBlock, blockOceanCount);
     SharedBlockMask[localMorton] = blockMask;
     SharedBlockParent[localMorton] = (blockMask != 0u) ? localMorton : NoCollisionPair;
+
+    const uint waveCont = WaveActiveSum(countbits(blockMask));
+    const uint waveOcean = WaveActiveSum(blockOceanCount);
+    if (WaveIsFirstLane())
+    {
+        if (waveCont > 0u)
+        {
+            CollideScratchCounters.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, waveCont);
+        }
+        if (waveOcean > 0u)
+        {
+            CollideScratchCounters.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, waveOcean);
+        }
+    }
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -771,6 +800,20 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint targetPlate = transferPlateA ? plateB : plateA;
     const uint sourceSlot = transferPlateA ? 0u : 1u;
     const uint sourceTerraneCount = transferPlateA ? terraneCountA : terraneCountB;
+    const uint sourceTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContA : ScratchSlotTotalContB);
+    const uint sourceTotalOcean = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB);
+    const uint targetTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContB : ScratchSlotTotalContA);
+    const uint targetTotalOcean = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalOceanB : ScratchSlotTotalOceanA);
+    const uint targetTotalCells = targetTotalCont + targetTotalOcean;
+
+    // When a plate loses >= 90% of its continental crust in a collision, absorb its oceanic skirt onto targetPlate
+    // and retire sourcePlate cleanly if the skirt is tiny (<= 4% of sphere) or <= 10% and targetPlate stays <= 25%.
+    const bool tinyOceanSkirt = (sourceTotalOcean * 25u <= StepParams.PointCount);
+    const bool moderateFit = (sourceTotalOcean * 10u <= StepParams.PointCount) &&
+                             ((targetTotalCells + sourceTotalOcean) * 4u <= StepParams.PointCount);
+    const bool absorbSourceOcean = (sourceTotalCont > 0u) &&
+                                   (sourceTerraneCount * 10u >= sourceTotalCont * 9u) &&
+                                   (tinyOceanSkirt || moderateFit);
 
     const float planetSurfaceAreaKm2 = 2.0f * HealpixTwoPi * PlanetRadiusKm * PlanetRadiusKm;
     const float terraneAreaKm2 = float(sourceTerraneCount) * planetSurfaceAreaKm2 / float(StepParams.PointCount);
@@ -786,6 +829,7 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     CollisionJob.Store(JobSlotSurgeRadiusBits, asuint(surgeRadiusKm));
     CollisionJob.Store(JobSlotSurgeAmplitudeBits, asuint(surgeAmplitudeKm));
     CollisionJob.Store(JobSlotSourceTerraneCount, sourceTerraneCount);
+    CollisionJob.Store(JobSlotAbsorbSourceOcean, absorbSourceOcean ? 1u : 0u);
 }
 
 // -----------------------------------------------------------------------------
@@ -802,6 +846,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
     const uint sourcePlate = CollisionJobIn.Load(JobSlotSourcePlate);
     const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
     const uint sourceSlot = CollisionJobIn.Load(JobSlotSourceSlot);
+    const uint absorbSourceOcean = CollisionJobIn.Load(JobSlotAbsorbSourceOcean);
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     uint didTransfer = 0u;
@@ -843,6 +888,21 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
                 StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
                 StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
                 didTransfer = 1u;
+            }
+        }
+        else if (absorbSourceOcean != 0u)
+        {
+            const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
+            const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
+            if (sourceFlags.IsAlive() && !sourceFlags.IsContinental())
+            {
+                const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
+                const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
+                if (!targetFlags.IsAlive())
+                {
+                    StoreCrustFlags(targetFlat, sourceFlags.Bits);
+                    StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
+                }
             }
         }
     }
@@ -888,6 +948,7 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint sourcePlate = CollisionJob.Load(JobSlotSourcePlate);
     const uint sourceSlot = CollisionJob.Load(JobSlotSourceSlot);
+    const uint absorbSourceOcean = CollisionJob.Load(JobSlotAbsorbSourceOcean);
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     const uint sourceBlock = sourceSlot * blocksPerPlate + (sourceCell >> 2u);
@@ -898,6 +959,15 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
         if (sourceRoot != NoCollisionPair && BkeSeedFlag.Load(sourceRoot) != 0u)
         {
             const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
+            StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
+        }
+    }
+    else if (absorbSourceOcean != 0u)
+    {
+        const uint sourceFlat = PlateCellIndex(sourcePlate, sourceCell, StepParams.PointCount);
+        const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
+        if (sourceFlags.IsAlive() && !sourceFlags.IsContinental())
+        {
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
         }
     }
