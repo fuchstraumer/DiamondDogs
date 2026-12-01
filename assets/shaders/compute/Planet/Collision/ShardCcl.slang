@@ -264,6 +264,49 @@ internal bool PixelIsAcceptedTransfer(uint worldPoint,
                                   outTargetPlate);
 }
 
+internal static const uint ShardCadenceSteps = 4u;
+internal static const uint NoShardCollisionPair = 0xFFFFFFFFu;
+
+// Stage 0: gate the 8-pass shard absorption chain on cadence or a collision step.
+// Writes 4 x 16-byte aligned indirect dispatch slots into ShardDispatch (16 uints):
+//   offset  0 (words  0.. 3): Stages 6-8 (Transfer/Clear/Refresh, 64-thread groups; overwritten by ShardFinalizeBatchCS)
+//   offset 16 (words  4.. 7): Stages 1-2 (ShardTileUnionCS/ShardStitchSeamsCS, 256-thread groups)
+//   offset 32 (words  8..11): Stages 3-4 (ShardFlattenAndCountCS/ShardPickHostsCS, 64-thread groups)
+//   offset 48 (words 12..15): Stage 5    (ShardFinalizeBatchCS, 1 group)
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void ShardGateCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint stepIndex = uint(round(MovePlatesConstants.Time / max(StepParams.TimeStepMy, 1.0e-6f)));
+    const bool collisionRan = CollisionJobIn.Load(0u) != NoShardCollisionPair;
+    const bool shouldRun = ((stepIndex % ShardCadenceSteps) == 0u) || collisionRan;
+
+    const uint pointCount = StepParams.PointCount;
+    const uint groups256 = shouldRun ? ((pointCount + 255u) / 256u) : 0u;
+    const uint groups64  = shouldRun ? ((pointCount + 63u) / 64u) : 0u;
+    const uint groups1   = shouldRun ? 1u : 0u;
+
+    ShardDispatch.Store(0u, 0u);
+    ShardDispatch.Store(1u, 1u);
+    ShardDispatch.Store(2u, 1u);
+    ShardDispatch.Store(3u, 0u);
+
+    ShardDispatch.Store(4u, groups256);
+    ShardDispatch.Store(5u, 1u);
+    ShardDispatch.Store(6u, 1u);
+    ShardDispatch.Store(7u, 0u);
+
+    ShardDispatch.Store(8u, groups64);
+    ShardDispatch.Store(9u, 1u);
+    ShardDispatch.Store(10u, 1u);
+    ShardDispatch.Store(11u, 0u);
+
+    ShardDispatch.Store(12u, groups1);
+    ShardDispatch.Store(13u, 1u);
+    ShardDispatch.Store(14u, 1u);
+    ShardDispatch.Store(15u, 0u);
+}
+
 // Stage 1: 16x16 tile-local 8-connected union-find on world Owners and scratch buffer initialization.
 [shader("compute")]
 [numthreads(256, 1, 1)]

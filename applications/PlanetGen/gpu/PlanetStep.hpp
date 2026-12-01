@@ -106,7 +106,8 @@ namespace planet
         ShardPlateTotals,
         ShardJob,
         PassiveMarginStats,
-        LiveDispatch
+        LiveDispatch,
+        ShardDispatch
     };
 
     struct StepBufferSpec

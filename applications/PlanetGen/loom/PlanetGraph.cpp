@@ -105,6 +105,7 @@ namespace planet_loom
         inline constexpr loom::PassKey EscapePrefixSumPass{ "Planet.Pass.EscapePrefixSum" };
         inline constexpr loom::PassKey ApplyEscapeAndSurgePass{ "Planet.Pass.ApplyEscapeAndSurge" };
         inline constexpr loom::PassKey RefreshOwnersAfterCollisionPass{ "Planet.Pass.RefreshOwnersAfterCollision" };
+        inline constexpr loom::PassKey ShardGatePass{ "Planet.Pass.ShardGate" };
         inline constexpr loom::PassKey ShardTileUnionPass{ "Planet.Pass.ShardTileUnion" };
         inline constexpr loom::PassKey ShardStitchSeamsPass{ "Planet.Pass.ShardStitchSeams" };
         inline constexpr loom::PassKey ShardFlattenAndCountPass{ "Planet.Pass.ShardFlattenAndCount" };
@@ -191,7 +192,7 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 68> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 69> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
@@ -220,6 +221,7 @@ namespace planet_loom
             EscapePrefixSumPass,
             ApplyEscapeAndSurgePass,
             RefreshOwnersAfterCollisionPass,
+            ShardGatePass,
             ShardTileUnionPass,
             ShardStitchSeamsPass,
             ShardFlattenAndCountPass,
@@ -263,7 +265,7 @@ namespace planet_loom
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 123> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 124> AllPassKeys
         {
             InitZeroCountersPass,
             InitTilePageTablePass,
@@ -294,6 +296,7 @@ namespace planet_loom
             EscapePrefixSumPass,
             ApplyEscapeAndSurgePass,
             RefreshOwnersAfterCollisionPass,
+            ShardGatePass,
             ShardTileUnionPass,
             ShardStitchSeamsPass,
             ShardFlattenAndCountPass,
@@ -955,7 +958,7 @@ namespace planet_loom
             DeclareBuffer(graph, ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardPlateTotals, size);
             DeclareBuffer(graph, ShardTargetPlate, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardJob, size);
-            DeclareBuffer(graph, ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
+            DeclareBuffer(graph, ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardDispatch, size);
         }
         DeclareBuffer(graph, LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
         DeclareBuffer(graph, PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size);
@@ -1491,6 +1494,15 @@ namespace planet_loom
             // Welds all non-conflicting eligible small shards and tiny plates per step in one O(PointCount) batch.
             if (!config.FrozenReferenceCrust)
             {
+                seq.AddDispatch(ShardGatePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::ShardGateCS;
+                    pass.Shader(k_Module, "ShardGateCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.Bind(ep::ShardDispatch, ShardDispatch, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(1, 1, 1);
+                });
+
                 seq.AddDispatch(ShardTileUnionPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
                 {
                     namespace ep = pl::ShardTileUnionCS;
@@ -1502,7 +1514,7 @@ namespace planet_loom
                     pass.Bind(ep::ShardParent, ShardParent, loom::AccessModifier::WriteOnly);
                     pass.Bind(ep::ShardPlateTotals, ShardPlateTotals, loom::AccessModifier::WriteOnly);
                     pass.Bind(ep::ShardSize, ShardSize, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(points, 1, 1);
+                    pass.DispatchIndirect(ShardDispatch, 16);
                 });
 
                 seq.AddDispatch(ShardStitchSeamsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1510,7 +1522,7 @@ namespace planet_loom
                     namespace ep = pl::ShardStitchSeamsCS;
                     pass.Shader(k_Module, "ShardStitchSeamsCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(points, 1, 1);
+                    pass.DispatchIndirect(ShardDispatch, 16);
                 });
 
                 seq.AddDispatch(ShardFlattenAndCountPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1520,7 +1532,7 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.DispatchThreads(points, 1, 1);
+                    pass.DispatchIndirect(ShardDispatch, 32);
                 });
 
                 seq.AddDispatch(ShardPickHostsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1528,7 +1540,7 @@ namespace planet_loom
                     namespace ep = pl::ShardPickHostsCS;
                     pass.Shader(k_Module, "ShardPickHostsCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(points, 1, 1);
+                    pass.DispatchIndirect(ShardDispatch, 32);
                 });
 
                 seq.AddDispatch(ShardFinalizeBatchPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1536,7 +1548,7 @@ namespace planet_loom
                     namespace ep = pl::ShardFinalizeBatchCS;
                     pass.Shader(k_Module, "ShardFinalizeBatchCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(1, 1, 1);
+                    pass.DispatchIndirect(ShardDispatch, 48);
                 });
 
                 seq.AddDispatch(TransferAbsorbedShardPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)

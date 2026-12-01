@@ -147,6 +147,8 @@ namespace planet
             return 1152u;
         case BufferExtent::LiveDispatch:
             return 8u; // 8 words, 16 bytes x 2
+        case BufferExtent::ShardDispatch:
+            return 16u; // 16 words, 16 bytes x 4
         default:
             return 0u;
         }

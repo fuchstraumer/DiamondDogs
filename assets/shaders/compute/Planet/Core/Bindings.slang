@@ -232,7 +232,6 @@ WordsIn ShardTargetPlateIn;
 Counters ShardJob;
 [ls_resource_tags("SameAs:ShardJob")]
 WordsIn ShardJobIn;
-[ls_resource_tags("Access:WriteOnly")]
 Words ShardDispatch;
 
 // Per-plate passive-margin and continental-shape accumulators (32 plates x 18 ints low + 576 high words = 1152 ints:
