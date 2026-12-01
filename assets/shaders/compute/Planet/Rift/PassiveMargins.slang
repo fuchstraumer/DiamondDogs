@@ -55,7 +55,27 @@ internal static const float PassiveMarginScale = 1024.0f;
 // Per-plate layout: [0..2]=contSum.xyz, [3]=contCount, [4..6]=oldOceanSum.xyz, [7]=oldOceanCount,
 // [8..10]=coastAxisSum.xyz (unit p x q from old-ocean cell p to continental neighbor q), [11]=coastEdgeCount,
 // [12..14]=contSqSum.(xx,yy,zz), [15..17]=contCrossSum.(xy,xz,yz).
+// now made into index constants here so we don't mix them up and the name makes the correspondence to the layout explicit
+internal static const uint PassiveMarginContSumX = 0u;
+internal static const uint PassiveMarginContSumY = 1u;
+internal static const uint PassiveMarginContSumZ = 2u;
+internal static const uint PassiveMarginContCount = 3u;
+internal static const uint PassiveMarginOldOceanSumX = 4u;
+internal static const uint PassiveMarginOldOceanSumY = 5u;
+internal static const uint PassiveMarginOldOceanSumZ = 6u;
+internal static const uint PassiveMarginOldOceanCount = 7u;
+internal static const uint PassiveMarginCoastAxisSumX = 8u;
+internal static const uint PassiveMarginCoastAxisSumY = 9u;
+internal static const uint PassiveMarginCoastAxisSumZ = 10u;
+internal static const uint PassiveMarginCoastEdgeCount = 11u;
+internal static const uint PassiveMarginContSqSumXX = 12u;
+internal static const uint PassiveMarginContSqSumYY = 13u;
+internal static const uint PassiveMarginContSqSumZZ = 14u;
+internal static const uint PassiveMarginContCrossSumXY = 15u;
+internal static const uint PassiveMarginContCrossSumXZ = 16u;
+internal static const uint PassiveMarginContCrossSumYZ = 17u;
 internal static const uint PassiveMarginStride = 18u;
+
 internal static const uint PassiveMarginHighBase = 576u;
 internal static const uint PassiveMarginWords = 1152u;
 internal static const float PassiveCollapseMinOceanFrac = 0.008f;
@@ -173,67 +193,155 @@ internal float LoadPassiveMarginSumIn(uint index)
     return WideSumToFloat(PassiveMarginStatsIn.Load(index), PassiveMarginStatsIn.Load(PassiveMarginHighBase + index));
 }
 
-// Accumulates per-plate continental centroids/second moments, old-ocean centroids, and coast-derived collapse axis
-// sums over LiveCell so DecideRiftCS can cut continents across their waist and collapse coherent old passive margins.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
+
+internal struct AccumulateMarginCellInputState
 {
-    if (MovePlatesConstants.RiftEnabled == 0u)
+    uint flat;
+    uint plate;
+    uint cell;
+};
+
+internal struct AccumulateMarginCellOutputState
+{
+    int3 continentPos;
+    int continentCount;
+    int3 continentSq;
+    int3 continentCross;
+    int3 oldOceanPos;
+    int oldOceanCount;
+    int3 coastAxis;
+    int coastEdges;
+};
+
+internal static const uint PassiveMarginGroupSize = 256u;
+internal static const uint PassiveMarginCellsPerThread = 8u;
+// have each group process 2056 cells
+internal static const uint PassiveMarginChunkCells = PassiveMarginGroupSize * PassiveMarginCellsPerThread;
+groupshared uint SharedGroupPlate;
+groupshared int SharedMarginSums[PassiveMarginStride]; // works for any wave size, tweak on original suggested plans w Neon
+
+internal AccumulateMarginCellOutputState WaveSumMarginOutput(in AccumulateMarginCellOutputState accum)
+{
+    AccumulateMarginCellOutputState sum;
+    sum.continentPos = WaveActiveSum(accum.continentPos);
+    sum.continentCount = WaveActiveSum(accum.continentCount);
+    sum.continentSq = WaveActiveSum(accum.continentSq);
+    sum.continentCross = WaveActiveSum(accum.continentCross);
+    sum.oldOceanPos = WaveActiveSum(accum.oldOceanPos);
+    sum.oldOceanCount = WaveActiveSum(accum.oldOceanCount);
+    sum.coastAxis = WaveActiveSum(accum.coastAxis);
+    sum.coastEdges = WaveActiveSum(accum.coastEdges);
+    return sum;
+}
+
+internal void FlushPassiveMarginStats(uint plate, in AccumulateMarginCellOutputState stats)
+{
+    const uint base = plate * PassiveMarginStride;
+
+    if (stats.continentCount > 0)
     {
-        return;
+        AddPassiveMarginSum(base + PassiveMarginContSumX, stats.continentPos.x);
+        AddPassiveMarginSum(base + PassiveMarginContSumY, stats.continentPos.y);
+        AddPassiveMarginSum(base + PassiveMarginContSumZ, stats.continentPos.z);
+        PassiveMarginStats.Add(base + PassiveMarginContCount, stats.continentCount);
+        AddPassiveMarginSum(base + PassiveMarginContSqSumXX, stats.continentSq.x);
+        AddPassiveMarginSum(base + PassiveMarginContSqSumYY, stats.continentSq.y);
+        AddPassiveMarginSum(base + PassiveMarginContSqSumZZ, stats.continentSq.z);
+        AddPassiveMarginSum(base + PassiveMarginContCrossSumXY, stats.continentCross.x);
+        AddPassiveMarginSum(base + PassiveMarginContCrossSumXZ, stats.continentCross.y);
+        AddPassiveMarginSum(base + PassiveMarginContCrossSumYZ, stats.continentCross.z);
     }
 
-    const uint slot = threadId.x;
-
-    if (slot >= PlateLiveOffset.Load(StepParams.PlateCount))
+    if (stats.oldOceanCount > 0)
     {
-        return;
+        AddPassiveMarginSum(base + PassiveMarginOldOceanSumX, stats.oldOceanPos.x);
+        AddPassiveMarginSum(base + PassiveMarginOldOceanSumY, stats.oldOceanPos.y);
+        AddPassiveMarginSum(base + PassiveMarginOldOceanSumZ, stats.oldOceanPos.z);
+        PassiveMarginStats.Add(base + PassiveMarginOldOceanCount, stats.oldOceanCount);
     }
 
-    const uint pointCount = StepParams.PointCount;
-    const uint flat = LiveCell.Load(slot);
-    const uint plate = flat / pointCount;
-    const uint cell = flat - plate * pointCount;
-    const CrustFlagBits flags = LoadCrustFlagsIn(flat);
+    if (stats.coastEdges > 0)
+    {
+        AddPassiveMarginSum(base + PassiveMarginCoastAxisSumX, stats.coastAxis.x);
+        AddPassiveMarginSum(base + PassiveMarginCoastAxisSumY, stats.coastAxis.y);
+        AddPassiveMarginSum(base + PassiveMarginCoastAxisSumZ, stats.coastAxis.z);
+        PassiveMarginStats.Add(base + PassiveMarginCoastEdgeCount, stats.coastEdges);
+    }
+}
 
+internal void AccumulateSharedMarginSums(in AccumulateMarginCellOutputState accum)
+{
+    // do wave-level accumulation of the output state
+    const AccumulateMarginCellOutputState waveSum = WaveSumMarginOutput(accum);
+    if (WaveIsFirstLane())
+    {
+        if (waveSum.continentCount > 0)
+        {
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSumX], waveSum.continentPos.x);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSumY], waveSum.continentPos.y);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSumZ], waveSum.continentPos.z);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContCount], waveSum.continentCount);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumXX], waveSum.continentSq.x);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumYY], waveSum.continentSq.y);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumZZ], waveSum.continentSq.z);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXY], waveSum.continentCross.x);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXZ], waveSum.continentCross.y);
+            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumYZ], waveSum.continentCross.z);
+        }
+
+        if (waveSum.oldOceanCount > 0)
+        {
+            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumX], waveSum.oldOceanPos.x);
+            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumY], waveSum.oldOceanPos.y);
+            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumZ], waveSum.oldOceanPos.z);
+            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanCount], waveSum.oldOceanCount);
+        }
+
+        if (waveSum.coastEdges > 0)
+        {
+            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumX], waveSum.coastAxis.x);
+            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumY], waveSum.coastAxis.y);
+            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumZ], waveSum.coastAxis.z);
+            InterlockedAdd(SharedMarginSums[PassiveMarginCoastEdgeCount], waveSum.coastEdges);
+        }
+    }
+}
+
+internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
+                                          inout AccumulateMarginCellOutputState output)
+{
+    const CrustFlagBits flags = LoadCrustFlagsIn(input.flat);
+    
     if (!flags.IsAlive())
     {
         return;
     }
 
+    
     const uint order = StepParams.HealpixOrder;
-    const float3 localPos = HealpixPixToVec(cell, order);
+    const float3 localPos = HealpixPixToVec(input.cell, order);
     const float initAgeMy = ShapingConstants.SubductionInitAgeMy;
-    int3 contPos = int3(0, 0, 0);
-    int contCount = 0;
-    int3 contSq = int3(0, 0, 0);
-    int3 contCross = int3(0, 0, 0);
-    int3 oldOceanPos = int3(0, 0, 0);
-    int oldOceanCount = 0;
-    int3 coastAxis = int3(0, 0, 0);
-    int coastEdges = 0;
 
     if (flags.IsContinental())
     {
-        contPos = int3(round(localPos * PassiveMarginScale));
-        contSq = int3(round(float3(localPos.x * localPos.x, localPos.y * localPos.y, localPos.z * localPos.z) * PassiveMarginScale));
-        contCross = int3(round(float3(localPos.x * localPos.y, localPos.x * localPos.z, localPos.y * localPos.z) * PassiveMarginScale));
-        contCount = 1;
+        output.continentPos += int3(round(localPos * PassiveMarginScale));
+        output.continentSq += int3(round(float3(localPos.x * localPos.x, localPos.y * localPos.y, localPos.z * localPos.z) * PassiveMarginScale));
+        output.continentCross += int3(round(float3(localPos.x * localPos.y, localPos.x * localPos.z, localPos.y * localPos.z) * PassiveMarginScale));
+        output.continentCount += 1;
     }
     else if (initAgeMy > 0.0f)
     {
-        const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(flat).GetBirth();
+        const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(input.flat).GetBirth();
 
         if (ageMy >= initAgeMy)
         {
-            oldOceanPos = int3(round(localPos * PassiveMarginScale));
-            oldOceanCount = 1;
+            output.oldOceanPos += int3(round(localPos * PassiveMarginScale));
+            output.oldOceanCount += 1;
 
             uint baseFace;
             uint pixelX;
             uint pixelY;
-            HealpixDecode(cell, order, baseFace, pixelX, pixelY);
+            HealpixDecode(input.cell, order, baseFace, pixelX, pixelY);
 
             [unroll]
             for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
@@ -251,7 +359,7 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
                     continue;
                 }
 
-                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(nbCell), pointCount));
+                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellIndex(input.plate, uint(nbCell), StepParams.PointCount));
 
                 if (!nbFlags.IsAlive() || !nbFlags.IsContinental())
                 {
@@ -264,103 +372,125 @@ void ScanPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 
                 if (edgeLen > 1.0e-7f)
                 {
-                    coastAxis += int3(round((edgeAxis / edgeLen) * PassiveMarginScale));
-                    coastEdges += 1;
+                    output.coastAxis += int3(round((edgeAxis / edgeLen) * PassiveMarginScale));
+                    output.coastEdges += 1;
                 }
             }
         }
     }
+}
 
-    if (WaveActiveAllEqual(plate))
+// Accumulates per-plate continental centroids/second moments, old-ocean centroids, and coast-derived collapse axis
+// sums over LiveCell so DecideRiftCS can cut continents across their waist and collapse coherent old passive margins.
+[shader("compute")]
+[numthreads(PassiveMarginGroupSize, 1, 1)]
+void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThreadID)
+{
+    if (MovePlatesConstants.RiftEnabled == 0u)
     {
-        const int sumContX = WaveActiveSum(contPos.x);
-        const int sumContY = WaveActiveSum(contPos.y);
-        const int sumContZ = WaveActiveSum(contPos.z);
-        const int sumContN = WaveActiveSum(contCount);
-        const int sumSqX = WaveActiveSum(contSq.x);
-        const int sumSqY = WaveActiveSum(contSq.y);
-        const int sumSqZ = WaveActiveSum(contSq.z);
-        const int sumCrossXY = WaveActiveSum(contCross.x);
-        const int sumCrossXZ = WaveActiveSum(contCross.y);
-        const int sumCrossYZ = WaveActiveSum(contCross.z);
-        const int sumOldX = WaveActiveSum(oldOceanPos.x);
-        const int sumOldY = WaveActiveSum(oldOceanPos.y);
-        const int sumOldZ = WaveActiveSum(oldOceanPos.z);
-        const int sumOldN = WaveActiveSum(oldOceanCount);
-        const int sumCoastX = WaveActiveSum(coastAxis.x);
-        const int sumCoastY = WaveActiveSum(coastAxis.y);
-        const int sumCoastZ = WaveActiveSum(coastAxis.z);
-        const int sumCoastN = WaveActiveSum(coastEdges);
+        return;
+    }
 
-        if (WaveIsFirstLane())
+    const uint totalLive = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint chunkBase = groupID.x * PassiveMarginChunkCells;
+
+    if (chunkBase >= totalLive)
+    {
+        return;
+    }
+
+    if (laneID.x == 0u)
+    {
+        const uint firstPlate = LiveCell.Load(chunkBase) / StepParams.PointCount;
+        const uint lastSlot = min(chunkBase + PassiveMarginChunkCells - 1u, totalLive - 1u);
+        const uint lastPlate = LiveCell.Load(lastSlot) / StepParams.PointCount;
+        SharedGroupPlate = (firstPlate == lastPlate) ? firstPlate : NoPlate;
+    }
+
+    if (laneID.x < PassiveMarginStride)
+    {
+        SharedMarginSums[laneID.x] = 0;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint groupPlate = SharedGroupPlate;
+    // I do wonder if Slang zero-initializes in this case? UB scary...
+    AccumulateMarginCellOutputState output = {};
+
+    if (groupPlate != NoPlate)
+    {
+        for (uint k = 0u; k < PassiveMarginCellsPerThread; ++k)
         {
-            const uint base = plate * PassiveMarginStride;
+            const uint slot = chunkBase + ((k * PassiveMarginGroupSize) + laneID.x);
 
-            if (sumContN > 0)
+            if (slot < totalLive)
             {
-                AddPassiveMarginSum(base + 0u, sumContX);
-                AddPassiveMarginSum(base + 1u, sumContY);
-                AddPassiveMarginSum(base + 2u, sumContZ);
-                PassiveMarginStats.Add(base + 3u, sumContN);
-                AddPassiveMarginSum(base + 12u, sumSqX);
-                AddPassiveMarginSum(base + 13u, sumSqY);
-                AddPassiveMarginSum(base + 14u, sumSqZ);
-                AddPassiveMarginSum(base + 15u, sumCrossXY);
-                AddPassiveMarginSum(base + 16u, sumCrossXZ);
-                AddPassiveMarginSum(base + 17u, sumCrossYZ);
+                AccumulateMarginCellInputState input = {};
+                input.flat = LiveCell.Load(slot);
+                input.plate = groupPlate;
+                input.cell = input.flat - input.plate * StepParams.PointCount;
+                AccumulatePassiveMarginCell(input, output);
             }
 
-            if (sumOldN > 0)
-            {
-                AddPassiveMarginSum(base + 4u, sumOldX);
-                AddPassiveMarginSum(base + 5u, sumOldY);
-                AddPassiveMarginSum(base + 6u, sumOldZ);
-                PassiveMarginStats.Add(base + 7u, sumOldN);
-            }
+        }
 
-            if (sumCoastN > 0)
+        AccumulateSharedMarginSums(output);
+        GroupMemoryBarrierWithGroupSync();
+        if (laneID.x < PassiveMarginStride)
+        {
+            const int laneSum = SharedMarginSums[laneID.x];
+            if (laneSum != 0)
             {
-                AddPassiveMarginSum(base + 8u, sumCoastX);
-                AddPassiveMarginSum(base + 9u, sumCoastY);
-                AddPassiveMarginSum(base + 10u, sumCoastZ);
-                PassiveMarginStats.Add(base + 11u, sumCoastN);
+                const uint dstOffset = groupPlate * PassiveMarginStride + laneID.x;
+                if (laneID.x == PassiveMarginContCount ||
+                    laneID.x == PassiveMarginOldOceanCount ||
+                    laneID.x == PassiveMarginCoastEdgeCount)
+                {
+                    // these are the counters that won't overflow, directly add to the stats
+                    PassiveMarginStats.Add(dstOffset, laneSum);
+                }
+                else
+                {
+                    AddPassiveMarginSum(dstOffset, laneSum);
+                }
             }
         }
     }
     else
     {
-        const uint base = plate * PassiveMarginStride;
+        const uint pointCount = StepParams.PointCount;
 
-        if (contCount > 0)
+        for (uint k = 0u; k < PassiveMarginCellsPerThread; ++k)
         {
-            AddPassiveMarginSum(base + 0u, contPos.x);
-            AddPassiveMarginSum(base + 1u, contPos.y);
-            AddPassiveMarginSum(base + 2u, contPos.z);
-            PassiveMarginStats.Add(base + 3u, contCount);
-            AddPassiveMarginSum(base + 12u, contSq.x);
-            AddPassiveMarginSum(base + 13u, contSq.y);
-            AddPassiveMarginSum(base + 14u, contSq.z);
-            AddPassiveMarginSum(base + 15u, contCross.x);
-            AddPassiveMarginSum(base + 16u, contCross.y);
-            AddPassiveMarginSum(base + 17u, contCross.z);
-        }
+            const uint slot = chunkBase + ((k * PassiveMarginGroupSize) + laneID.x);
 
-        if (oldOceanCount > 0)
-        {
-            AddPassiveMarginSum(base + 4u, oldOceanPos.x);
-            AddPassiveMarginSum(base + 5u, oldOceanPos.y);
-            AddPassiveMarginSum(base + 6u, oldOceanPos.z);
-            PassiveMarginStats.Add(base + 7u, oldOceanCount);
-        }
+            if (slot >= totalLive)
+            {
+                continue;
+            }
 
-        if (coastEdges > 0)
-        {
-            AddPassiveMarginSum(base + 8u, coastAxis.x);
-            AddPassiveMarginSum(base + 9u, coastAxis.y);
-            AddPassiveMarginSum(base + 10u, coastAxis.z);
-            PassiveMarginStats.Add(base + 11u, coastEdges);
+            AccumulateMarginCellInputState input = {};
+            input.flat = LiveCell.Load(slot);
+            input.plate = input.flat / pointCount;
+            input.cell = input.flat - input.plate * pointCount;
+
+            AccumulateMarginCellOutputState cellOutput = {};
+            AccumulatePassiveMarginCell(input, cellOutput);
+
+            if (WaveActiveAllEqual(input.plate))
+            {
+                const AccumulateMarginCellOutputState waveSum = WaveSumMarginOutput(cellOutput);
+
+                if (WaveIsFirstLane())
+                {
+                    FlushPassiveMarginStats(input.plate, waveSum);
+                }
+            }
+            else
+            {
+                FlushPassiveMarginStats(input.plate, cellOutput);
+            }
         }
     }
 }
-
-// one wave: lane i is plate i. PlateCount <= 32 (the same limit as OffsetFrontPointsCS)

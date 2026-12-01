@@ -959,7 +959,7 @@ namespace planet_loom
         }
         DeclareBuffer(graph, LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
         DeclareBuffer(graph, PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size);
-        DeclareBuffer(graph, LiveDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
+        DeclareBuffer(graph, LiveDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveDispatch, size);
         DeclareBuffer(graph, LiveCell, loom::ResourceLifetime::Frame, planet::BufferExtent::Cells, size);
         DeclareBuffer(graph, PlateFrontPointOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size, loom::CpuAccess::Readback);
         DeclareBuffer(graph, FrontTileDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
@@ -1823,7 +1823,7 @@ namespace planet_loom
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                pass.DispatchIndirect(LiveDispatch, 0);
+                pass.DispatchIndirect(LiveDispatch, 16);
             });
 
             // 35. DecideRiftCS: one wave picks at most one plate to split (or passive-margin collapse), and a free slot

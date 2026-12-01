@@ -37,7 +37,7 @@ namespace planet
             StepBufferSpec{ "LowVotes", BufferExtent::PlatesSquared },
             StepBufferSpec{ "PlateLiveCursor", BufferExtent::Plates },
             StepBufferSpec{ "PlateLiveOffset", BufferExtent::PlatesPlusOne },
-            StepBufferSpec{ "LiveDispatch", BufferExtent::IndirectDispatch },
+            StepBufferSpec{ "LiveDispatch", BufferExtent::LiveDispatch },
             StepBufferSpec{ "LiveGroupCounts", BufferExtent::LiveGroups },
             StepBufferSpec{ "PlateFrontPointCount", BufferExtent::Plates },
             StepBufferSpec{ "PlateFrontPointCursor", BufferExtent::Plates },
@@ -145,6 +145,8 @@ namespace planet
             return 16u;
         case BufferExtent::PassiveMarginStats:
             return 1152u;
+        case BufferExtent::LiveDispatch:
+            return 8u; // 8 words, 16 bytes x 2
         default:
             return 0u;
         }

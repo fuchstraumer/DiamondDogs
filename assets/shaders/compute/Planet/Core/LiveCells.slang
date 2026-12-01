@@ -269,6 +269,12 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
         LiveDispatch.Store(0u, (total + ListGroupSize - 1u) / ListGroupSize);
         LiveDispatch.Store(1u, 1u);
         LiveDispatch.Store(2u, 1u);
+        LiveDispatch.Store(3u, 0u);
+        // 2048-cell groups for the updated PassiveMarginsCS, which reads arguments starting at offset 16b
+        LiveDispatch.Store(4u, (total + 2047u) / 2048u);
+        LiveDispatch.Store(5u, 1u);
+        LiveDispatch.Store(6u, 1u);
+        LiveDispatch.Store(7u, 0u);
     }
 
 }
