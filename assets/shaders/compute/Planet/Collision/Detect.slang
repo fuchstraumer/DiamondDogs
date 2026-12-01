@@ -25,7 +25,10 @@ internal static const int OrogenyHimalayan = 2;
 // overriding plate, it transfers to that plate (terrane accretion). The polarity comes from the ocean-overlap votes
 // of the pair (Front.slang); a pair with fewer votes has no known polarity and does not dock. A terrane larger than
 // 1 / DockMaxTerraneDivisor of the sphere does not transfer: stopping that convergence is the torque pass's job.
-internal static const uint MinDockPolarityVotes = 8u;
+// Docking is OFF: no pair reaches this vote count. Two-seed order 9 runs (2026-12-01) showed larger, less compact
+// plates with more pieces: a docked terrane lands inside the downgoing plate's ocean, and docks weld without limit.
+// Set it back to 8u to turn docking on again, after crust thickness gives accretion a physical rule.
+internal static const uint MinDockPolarityVotes = 0xFFFFFFFFu;
 internal static const uint DockMaxTerraneDivisor = 400u;
 // A pair whose dock was too large waits this many steps before it can dock again. A large continent does not shrink
 // fast, so the wait is long; at 0.5 My steps it is 100 My.
