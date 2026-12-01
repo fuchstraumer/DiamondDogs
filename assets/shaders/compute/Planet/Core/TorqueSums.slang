@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include Buffers;
-__include HEALPix;
+__include Core.Bindings;
+__include Core.Types;
+__include Core.HEALPix;
 
 /*
     TorqueSums treats each plate as a rigid body and computes the torque balance needs to be to move the

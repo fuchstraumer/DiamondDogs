@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include HEALPix;
-__include Buffers;
+__include Core.HEALPix;
+__include Core.Bindings;
+__include Core.Types;
 
 // Pass 1 of the plate port: for each world point, the best two plates that have crust there.
 // Reference: tectonics.FindOwners. Each thread reads shared buffers and writes only its own four values.

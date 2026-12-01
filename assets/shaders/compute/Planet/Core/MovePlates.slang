@@ -1,5 +1,6 @@
 implementing PlanetLab;
-__include Buffers;
+__include Core.Bindings;
+__include Core.Types;
 
 // Advances plate Euler poles, angular rates, and plate-to-world rotation matrices on the GPU
 // from Pass 6 torque sums, then clears all per-plate and per-pair atomic counters for the next tick.

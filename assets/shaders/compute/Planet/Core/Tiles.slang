@@ -1,5 +1,6 @@
 implementing PlanetLab;
-__include Buffers;
+__include Core.Bindings;
+__include Core.Types;
 
 // Sparse tile allocator passes. Full rules and design are in the readme.
 

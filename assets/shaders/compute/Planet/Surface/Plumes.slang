@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include Buffers;
-__include HEALPix;
+__include Core.Bindings;
+__include Core.Types;
+__include Core.HEALPix;
 
 // Analytical + live-parameterizable mantle plume & hotspot volcanism pass.
 // Grounded in Arnould, Coltice & Flament (EPSL 2020): upper-mantle conduit r_p ~ 80 km,

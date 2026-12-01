@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include Buffers;
-__include HEALPix;
+__include Core.Bindings;
+__include Core.Types;
+__include Core.HEALPix;
 
 // Optional GPU telemetry passes and native 1D HEALPix state dump.
 // Telemetry passes are registered in Loom only when PlanetGraphConfig::EnableTelemetry is true; when they are

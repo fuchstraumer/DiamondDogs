@@ -1,0 +1,694 @@
+implementing PlanetLab;
+__include Core.Bindings;
+__include Core.Types;
+
+struct UpliftParams
+{
+    float Time;
+};
+
+internal static const uint ShapingFlagSlabDipEnabled      = 1u << 0u;
+internal static const uint ShapingFlagCoastalNoiseEnabled = 1u << 1u;
+internal static const uint ShapingFlagAtollShapingEnabled = 1u << 2u;
+internal static const uint ShapingFlagCustomProfileLut    = 1u << 3u;
+
+struct ShapingParams
+{
+    float BaseUplift;
+    float ContinentErosion;
+    float AccretionRelief;
+    float AccretionStartRelief;
+
+    float ContinentalReachKm;
+    float IslandArcReachKm;
+    float ArcDistanceKm;
+    float CollisionReachKm;
+
+    float CollisionUpliftScale;
+    float SlabDipAgeWeight;
+    float SlabDipSpeedWeight;
+    float TrenchDepthKm;
+
+    float CoastalWarpAmplitude;
+    float CoastalDetailKm;
+    float AtollLagoonStrength;
+    float NoiseFrequency;
+
+    uint Flags;
+    uint NoiseSeed;
+    float AtollLandBias;
+    // the decay of ocean relief, in the units of ContinentErosion (0 = none)
+    float OceanErosion;
+
+    // Erosion.slang: diffusion of land height (km^2/My), and the orogenic collapse above an elevation
+    float ErosionDiffusivity;
+    float CollapseElevationKm;
+    float CollapseTimeMy;
+    float ErosionPad;
+
+    // The age-depth curve of the ocean floor (OceanFloorElevationKm), depths below sea level in km. Below
+    // OceanPlateModelAgeMy (or at all ages when OceanPlateDepthKm <= 0): OceanRidgeDepthKm + OceanSubsidenceKm *
+    // sqrt(age), at most OceanMaxDepthKm. From OceanPlateModelAgeMy when OceanPlateDepthKm > 0: OceanPlateDepthKm -
+    // OceanPlateRelaxKm * exp(-age * OceanPlateRelaxPerMy). Sediment, up to OceanSedimentMaxKm with the time constant
+    // OceanSedimentTimeMy, then lifts the floor by its isostatic share.
+    float OceanRidgeDepthKm;
+    float OceanSubsidenceKm;
+    float OceanMaxDepthKm;
+    float OceanPlateModelAgeMy;
+
+    float OceanPlateDepthKm;
+    float OceanPlateRelaxKm;
+    float OceanPlateRelaxPerMy;
+    float OceanSedimentMaxKm;
+
+    float OceanSedimentTimeMy;
+    // Age (My) above which dense oceanic lithosphere initiates subduction at sliding boundaries and
+    // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
+    float SubductionInitAgeMy;
+    float OceanDepthPad1;
+    float OceanDepthPad2;
+
+    float4 ProfileLut[4];
+};
+
+ConstantBuffer<UpliftParams> UpliftConstants;
+ConstantBuffer<ShapingParams> ShapingConstants;
+
+// distances in km, rates are in km per million years (My)
+internal static const float TimeStepMy = 2.0f;
+internal static const float ActiveUplift = 0.002f;
+internal static const int OrogenyAndean = 1;
+internal static const int OrogenyIslandArc = 3;
+
+internal float EvaluateShapingProfileLut(in float u)
+{
+    const float clamped = saturate(u) * 15.0f;
+    const uint idx0 = min(uint(floor(clamped)), 15u);
+    const uint idx1 = min(idx0 + 1u, 15u);
+    const float fracT = clamped - float(idx0);
+    const float v0 = ShapingConstants.ProfileLut[idx0 >> 2u][idx0 & 3u];
+    const float v1 = ShapingConstants.ProfileLut[idx1 >> 2u][idx1 & 3u];
+    return saturate(lerp(v0, v1, fracT));
+}
+
+internal void ComputeEffectiveSubductionReach(in float baseReach,
+                                              in float slabAge,
+                                              in float speed,
+                                              out float effectiveReach,
+                                              out float effectivePeakKm)
+{
+    if ((ShapingConstants.Flags & ShapingFlagSlabDipEnabled) == 0u)
+    {
+        effectiveReach = baseReach;
+        effectivePeakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+        return;
+    }
+
+    // Cortial et al. (2019) + Benioff slab dip approximation: volcanic arc forms near ~100 km slab depth,
+    // so trench-to-arc distance ~ 100 km / tan(dip). Older slabs sink steeper; faster convergence flattens dip.
+    const float ageNorm = clamp((slabAge - 60.0f) / 60.0f, -1.0f, 1.5f);
+    const float speedNorm = clamp((speed - 50.0f) / 50.0f, -1.0f, 1.5f);
+    const float dipDeg = clamp(
+        30.0f + 18.0f * ShapingConstants.SlabDipAgeWeight * ageNorm - 14.0f * ShapingConstants.SlabDipSpeedWeight * speedNorm,
+        8.0f, 65.0f);
+    const float dipRad = dipDeg * (3.14159265f / 180.0f);
+    const float dipArcKm = 100.0f / max(tan(dipRad), 0.12f);
+    const float reachScale = clamp(dipArcKm / 173.205f, 0.55f, 1.45f);
+
+    effectiveReach = clamp(baseReach * reachScale, 180.0f, 2200.0f);
+    effectivePeakKm = clamp(dipArcKm, 75.0f, 0.45f * effectiveReach);
+}
+
+internal float SubductionProfile(float distance, float reach, float peak)
+{
+    if (distance >= reach || reach <= 1.0e-3f)
+    {
+        return 0.0f;
+    }
+
+    if ((ShapingConstants.Flags & ShapingFlagCustomProfileLut) != 0u)
+    {
+        return EvaluateShapingProfileLut(distance / reach);
+    }
+
+    if (distance < peak)
+    {
+        return smoothstep(0.0f, 1.0f, distance / max(peak, 1.0f));
+    }
+
+    const float scalar = (distance - peak) / max(reach - peak, 1.0f);
+    return 1.0f - smoothstep(0.0f, 1.0f, scalar);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void UpliftCS(uint3 threadID : SV_DispatchThreadID)
+{
+    const uint pointLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    if (threadID.x >= pointLimit)
+    {
+        return;
+    }
+
+    const uint flattenedPt = LiveCell.Load(threadID.x);
+    const CrustFlagBits crustFlags = LoadCrustFlags(flattenedPt);
+    const bool isContinental = crustFlags.IsContinental();
+    CrustStateData crustState = ZeroCrustState();
+    bool wasVolcanic = false;
+    float relief = 0.0f;
+
+    const CellState cellState = LoadCellState(flattenedPt);
+    const int frontPoint = cellState.GetFrontPoint();
+    if (frontPoint >= 0)
+    {
+        const FrontState frontState = LoadFrontStateIn(frontPoint);
+        const float baseReach = isContinental ? ShapingConstants.ContinentalReachKm : ShapingConstants.IslandArcReachKm;
+        float reach = baseReach;
+        float peakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+        ComputeEffectiveSubductionReach(baseReach, frontState.GetSlabAge(), frontState.GetSpeed(), reach, peakKm);
+
+        const float shape = SubductionProfile(cellState.GetDistance(), reach, peakKm);
+        const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
+        const float dt = StepParams.TimeStepMy;
+        crustState = LoadCrustState(flattenedPt);
+        wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
+        relief = crustState.GetRelief() + (rate * dt);
+
+        if (rate > ActiveUplift && (isContinental || !wasVolcanic))
+        {
+            const int updatedOrogeny = isContinental ? OrogenyAndean : OrogenyIslandArc;
+            crustState.SetOrogenyType(updatedOrogeny);
+            crustState.SetOrogenyTime(UpliftConstants.Time);
+        }
+    }
+
+    if (isContinental)
+    {
+        relief *= 1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation;
+    }
+
+    relief = min(relief, PeakElevation);
+
+    // a tall ocean island arc is upgraded to a continent at this point (volcanic hotspot chains stay oceanic)
+    if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
+    {
+        uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
+        StoreCrustFlags(flattenedPt, flagBits);
+        relief = ShapingConstants.AccretionStartRelief;
+    }
+
+    if (frontPoint >= 0 || isContinental)
+    {
+        crustState.SetRelief(relief);
+        StoreCrustState(flattenedPt, crustState);
+    }
+}
+float OceanReliefDecayFactor()
+{
+    return saturate(1.0f - max(ShapingConstants.OceanErosion, 0.0f) * StepParams.TimeStepMy / PeakElevation);
+}
+
+// The decay alone, for an ocean cell that no front reaches. Skips the read/write when decay is off, and skips the
+// write when relief is already zero.
+void DecayOceanRelief(uint flattenedPoint)
+{
+    if (ShapingConstants.OceanErosion <= 0.0f)
+    {
+        return;
+    }
+
+    CrustStateData crustState = LoadCrustState(flattenedPoint);
+    const float relief = crustState.GetRelief();
+
+    if (relief == 0.0f)
+    {
+        return;
+    }
+
+    crustState.SetRelief(relief * OceanReliefDecayFactor());
+    StoreCrustState(flattenedPoint, crustState);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
+                              uint3 groupID : SV_GroupID,
+                              uint3 laneInGroup : SV_GroupThreadID)
+{
+    const uint idxLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const bool isLive = threadId.x < idxLimit;
+
+    const uint groupFirstCell = groupID.x * SearchBlockSize;
+    const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
+    const uint firstPlate = LiveCell.Load(groupFirstCell) / StepParams.PointCount;
+    const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
+    const uint lastPlate = (LiveCell.Load(groupLastCell) / StepParams.PointCount) + 1u;
+    const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
+
+    uint flattenedPoint = 0u;
+    float3 worldPoint = float3(0.0f, 0.0f, 0.0f);
+    uint begin = 0u;
+    uint end = 0u;
+    CrustFlagBits crustFlags = { 0u };
+    bool isContinental = false;
+
+    if (isLive)
+    {
+        flattenedPoint = LiveCell.Load(threadId.x);
+        crustFlags = LoadCrustFlags(flattenedPoint);
+        isContinental = crustFlags.IsContinental();
+        const uint plateIdx = flattenedPoint / StepParams.PointCount;
+        const uint plateCell = flattenedPoint % StepParams.PointCount;
+        const float3x4 plateTransform = LoadRotation(plateIdx);
+        const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
+        worldPoint = PlateToWorld(latticePoint, plateTransform);
+        begin = PlateFrontPointOffset.Load(plateIdx);
+        end = PlateFrontPointOffset.Load(plateIdx + 1u);
+    }
+
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveCount = (SearchBlockSize + waveSize - 1u) / waveSize;
+    const uint waveIndex = laneInGroup.x / waveSize;
+
+    const float3 waveGroupSum = WaveActiveSum(worldPoint);
+    const bool waveAnyContinent = WaveActiveAnyTrue(isContinental);
+    if (WaveIsFirstLane())
+    {
+        SharedGroupCenterSum[waveIndex] = waveGroupSum;
+        SharedGroupHasContinentWaves[waveIndex] = waveAnyContinent ? 1u : 0u;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneInGroup.x == 0u)
+    {
+        float3 sum = float3(0.0f, 0.0f, 0.0f);
+        uint anyCont = 0u;
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            sum += SharedGroupCenterSum[w];
+            anyCont |= SharedGroupHasContinentWaves[w];
+        }
+        SharedGroupHasContinent = anyCont;
+        const float len = length(sum);
+        if (len < 1e-5f)
+        {
+            SharedGroupCenter = float3(0.0f, 0.0f, 1.0f);
+            SharedGroupAngle = 3.14159265f;
+        }
+        else
+        {
+            SharedGroupCenter = sum / len;
+            SharedGroupAngle = 0.0f;
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const float3 groupCenter = SharedGroupCenter;
+    const bool groupHasContinent = SharedGroupHasContinent != 0u;
+    const float groupCos = isLive ? dot(worldPoint, groupCenter) : 1.0f;
+    const float waveGroupMinCos = WaveActiveMin(groupCos);
+    if (WaveIsFirstLane())
+    {
+        SharedGroupMinCos[waveIndex] = waveGroupMinCos;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneInGroup.x == 0u && SharedGroupAngle == 0.0f)
+    {
+        float minCos = 1.0f;
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            minCos = min(minCos, SharedGroupMinCos[w]);
+        }
+        SharedGroupAngle = acos(clamp(minCos, -1.0f, 1.0f));
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const float groupAngle = SharedGroupAngle;
+    // the farthest a front can lift a cell: ComputeEffectiveSubductionReach scales the reach by at most 1.45 and
+    // clamps it to [180, 2200] km when the slab dip is on, and a collision lifts continents out to CollisionReachKm.
+    // The old fixed floors (1850 and 500 km) kept every group searching that far even with a shorter reach
+    const bool slabDip = (ShapingConstants.Flags & ShapingFlagSlabDipEnabled) != 0u;
+    const float contReachKm = slabDip ? clamp(ShapingConstants.ContinentalReachKm * 1.45f, 180.0f, 2200.0f)
+                                      : ShapingConstants.ContinentalReachKm;
+    const float arcReachKm = slabDip ? clamp(ShapingConstants.IslandArcReachKm * 1.45f, 180.0f, 2200.0f)
+                                     : ShapingConstants.IslandArcReachKm;
+    const float maxGroupContKm = max(contReachKm, ShapingConstants.CollisionReachKm) + 50.0f;
+    const float maxGroupArcKm = arcReachKm + 50.0f;
+    const float groupReachRad = groupHasContinent ? (maxGroupContKm / 6370.0f) : (maxGroupArcKm / 6370.0f);
+
+    NearestCandidate nearest0 = NoCandidate();
+    NearestCandidate nearest1 = NoCandidate();
+    NearestCandidate nearest2 = NoCandidate();
+    NearestCandidate nearest3 = NoCandidate();
+
+    if (sharedBegin < sharedEnd)
+    {
+        const uint alignedSharedBegin = sharedBegin & ~63u;
+        for (uint sharedStart = alignedSharedBegin; sharedStart < sharedEnd; sharedStart += SearchBlockSize)
+        {
+            const float4 tileCap = FrontTileCaps.Load(sharedStart >> 6u);
+            const float maxAllowed = min(3.14159265f, groupReachRad + groupAngle + tileCap.w + 1.0e-3f);
+            if (clamp(dot(groupCenter, tileCap.xyz), -1.0f, 1.0f) < cos(maxAllowed))
+            {
+                continue;
+            }
+
+            const uint loadSlot = sharedStart + laneInGroup.x;
+            if (loadSlot < sharedEnd)
+            {
+                SharedFrontPoints[laneInGroup.x] = FrontPoints.Load(loadSlot);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            const uint first = max(begin, sharedStart);
+            const uint last = min(end, min(sharedStart + SearchBlockSize, sharedEnd));
+
+            uint slot = first;
+            for (; slot + SearchUnrollDepth <= last; slot += SearchUnrollDepth)
+            {
+                const uint sharedSlot = slot - sharedStart;
+                nearest0 = Nearest(nearest0, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot]));
+                nearest1 = Nearest(nearest1, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 1u]));
+                nearest2 = Nearest(nearest2, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 2u]));
+                nearest3 = Nearest(nearest3, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 3u]));
+            }
+
+            for (; slot < last; ++slot)
+            {
+                nearest0 = Nearest(nearest0, MakeCandidate(worldPoint, SharedFrontPoints[slot - sharedStart]));
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+
+    if (!isLive)
+    {
+        return;
+    }
+
+    const NearestCandidate best = Nearest(Nearest(nearest0, nearest1), Nearest(nearest2, nearest3));
+    float distance = asfloat(0x7f800000);
+    if (best.Index >= 0)
+    {
+        const float3 delta = worldPoint - HealpixPixToVec(uint(best.Index), StepParams.HealpixOrder);
+        distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
+    }
+
+    StoreCellState(flattenedPoint, best.Index, distance);
+
+    if (best.Index < 0 && !isContinental)
+    {
+        DecayOceanRelief(flattenedPoint);
+        return;
+    }
+
+    CrustStateData crustState = LoadCrustState(flattenedPoint);
+    const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
+    float relief = crustState.GetRelief();
+
+    if (best.Index >= 0)
+    {
+        const FrontState frontState = LoadFrontStateIn(uint(best.Index));
+        const uint frontType = frontState.GetSubduction();
+        const float dt = StepParams.TimeStepMy;
+
+        if (frontType == FrontTypeCollision)
+        {
+            if (isContinental)
+            {
+                const float collisionReachKm = ShapingConstants.CollisionReachKm;
+                const float u = clamp(distance / max(collisionReachKm, 1.0f), 0.0f, 1.0f);
+                const float foldProfile = (1.0f - u * u) * (1.0f - u * u);
+                const float rate = ShapingConstants.CollisionUpliftScale * ShapingConstants.BaseUplift * foldProfile * frontState.GetStrength();
+                relief += rate * dt;
+
+                if (rate > ActiveUplift)
+                {
+                    crustState.SetOrogenyType(OrogenyHimalayan);
+                    crustState.SetOrogenyTime(UpliftConstants.Time);
+                }
+            }
+        }
+        else
+        {
+            const float baseReach = isContinental ? ShapingConstants.ContinentalReachKm : ShapingConstants.IslandArcReachKm;
+            float reach = baseReach;
+            float peakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+            ComputeEffectiveSubductionReach(baseReach, frontState.GetSlabAge(), frontState.GetSpeed(), reach, peakKm);
+
+            const float shape = SubductionProfile(distance, reach, peakKm);
+            const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
+            relief += rate * dt;
+
+            if (rate > ActiveUplift)
+            {
+                const int updatedOrogeny = isContinental ? OrogenyAndean : OrogenyIslandArc;
+                if (isContinental || !wasVolcanic)
+                {
+                    crustState.SetOrogenyType(updatedOrogeny);
+                    crustState.SetOrogenyTime(UpliftConstants.Time);
+                }
+            }
+        }
+    }
+
+    if (isContinental)
+    {
+        relief *= 1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation;
+    }
+    else
+    {
+        relief *= OceanReliefDecayFactor();
+    }
+
+    relief = min(relief, PeakElevation);
+
+    // volcanic hotspot chains stay oceanic and do not accrete into continents at trenches
+    if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
+    {
+        const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
+        StoreCrustFlags(flattenedPoint, flagBits);
+        relief = ShapingConstants.AccretionStartRelief;
+    }
+
+    crustState.SetRelief(relief);
+    StoreCrustState(flattenedPoint, crustState);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
+                         uint groupID : SV_GroupID,
+                         uint laneInGroup : SV_GroupThreadID)
+{
+    // The brute force search to find nearest points to the subducting points: our initial
+    // thought was to use jump flooding for this, but given our point count (fairly small),
+    // a simple brute force approach is likely more than sufficient for our needs.
+
+    // every lane now takes part in the groupshared loads and barriers - so a lane past
+    // the end of the list is aware of this, but doesn't return since it has to help still
+    const uint idxLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const bool isLive = threadId.x < idxLimit;
+
+    // the live list is in plate order, and so are the front points: the plates of a groups
+    // first and last cells bound one contiguous range of slots, even if the group spans multiple plates
+    const uint groupFirstCell = groupID.x * SearchBlockSize;
+    const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
+    const uint firstPlate = LiveCell.Load(groupFirstCell) / StepParams.PointCount;
+    const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
+    const uint lastPlate = (LiveCell.Load(groupLastCell) / StepParams.PointCount) + 1u;
+    const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
+
+    uint flattenedPoint = 0u;
+    float3 worldPoint = float3(0.0f, 0.0f, 0.0f);
+    uint begin = 0u;
+    uint end = 0u;
+
+    if (isLive)
+    {
+        flattenedPoint = LiveCell.Load(threadId.x);
+        const uint plateIdx = flattenedPoint / StepParams.PointCount;
+        const uint plateCell = flattenedPoint % StepParams.PointCount;
+        const float3x4 plateTransform = LoadRotation(plateIdx);
+        const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
+        worldPoint = PlateToWorld(latticePoint, plateTransform);
+        begin = PlateFrontPointOffset.Load(plateIdx);
+        end = PlateFrontPointOffset.Load(plateIdx + 1u);
+    }
+
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveCount = (SearchBlockSize + waveSize - 1u) / waveSize;
+    const uint waveIndex = laneInGroup.x / waveSize;
+
+    const float3 waveGroupSum = WaveActiveSum(worldPoint);
+    if (WaveIsFirstLane())
+    {
+        SharedGroupCenterSum[waveIndex] = waveGroupSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneInGroup.x == 0u)
+    {
+        float3 sum = float3(0.0f, 0.0f, 0.0f);
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            sum += SharedGroupCenterSum[w];
+        }
+        const float len = length(sum);
+        if (len < 1e-5f)
+        {
+            SharedGroupCenter = float3(0.0f, 0.0f, 1.0f);
+            SharedGroupAngle = 3.14159265f;
+        }
+        else
+        {
+            SharedGroupCenter = sum / len;
+            SharedGroupAngle = 0.0f;
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const float3 groupCenter = SharedGroupCenter;
+    const float groupCos = isLive ? dot(worldPoint, groupCenter) : 1.0f;
+    const float waveGroupMinCos = WaveActiveMin(groupCos);
+    if (WaveIsFirstLane())
+    {
+        SharedGroupMinCos[waveIndex] = waveGroupMinCos;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneInGroup.x == 0u && SharedGroupAngle == 0.0f)
+    {
+        float minCos = 1.0f;
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            minCos = min(minCos, SharedGroupMinCos[w]);
+        }
+        SharedGroupAngle = acos(clamp(minCos, -1.0f, 1.0f));
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const float groupAngle = SharedGroupAngle;
+
+    NearestCandidate nearest0 = NoCandidate();
+    NearestCandidate nearest1 = NoCandidate();
+    NearestCandidate nearest2 = NoCandidate();
+    NearestCandidate nearest3 = NoCandidate();
+
+    for (uint sharedStart = sharedBegin; sharedStart < sharedEnd; sharedStart += SearchBlockSize)
+    {
+        const uint loadSlot = sharedStart + laneInGroup.x;
+        const bool validTileSlot = loadSlot < sharedEnd;
+        float3 tilePoint = float3(0.0f, 0.0f, 0.0f);
+        if (validTileSlot)
+        {
+            const float4 loaded = FrontPoints.Load(loadSlot);
+            SharedFrontPoints[laneInGroup.x] = loaded;
+            tilePoint = loaded.xyz;
+        }
+
+        const float3 waveTileSum = WaveActiveSum(tilePoint);
+        if (WaveIsFirstLane())
+        {
+            SharedTileCenterSum[waveIndex] = waveTileSum;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        if (laneInGroup.x == 0u)
+        {
+            float3 sum = float3(0.0f, 0.0f, 0.0f);
+            for (uint w = 0u; w < waveCount; ++w)
+            {
+                sum += SharedTileCenterSum[w];
+            }
+            const float len = length(sum);
+            if (len < 1e-5f)
+            {
+                SharedTileCenter = float3(0.0f, 0.0f, 1.0f);
+                SharedTileAngle = 3.14159265f;
+            }
+            else
+            {
+                SharedTileCenter = sum / len;
+                SharedTileAngle = 0.0f;
+            }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        const float3 tileCenter = SharedTileCenter;
+        const float tileCos = validTileSlot ? dot(tilePoint, tileCenter) : 1.0f;
+        const float waveTileMinCos = WaveActiveMin(tileCos);
+        if (WaveIsFirstLane())
+        {
+            SharedTileMinCos[waveIndex] = waveTileMinCos;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        if (laneInGroup.x == 0u && SharedTileAngle == 0.0f)
+        {
+            float minCos = 1.0f;
+            for (uint w = 0u; w < waveCount; ++w)
+            {
+                minCos = min(minCos, SharedTileMinCos[w]);
+            }
+            SharedTileAngle = acos(clamp(minCos, -1.0f, 1.0f));
+        }
+        
+        GroupMemoryBarrierWithGroupSync();
+
+        const float tileAngle = SharedTileAngle;
+        const float maxAllowedAngle = min(3.14159265f, MaxFrontAngleRad + groupAngle + tileAngle);
+        if (clamp(dot(groupCenter, tileCenter), -1.0f, 1.0f) >= cos(maxAllowedAngle))
+        {
+            // check this lanes own plate range, inside this shared block!
+            const uint first = max(begin, sharedStart);
+            const uint last = min(end, min(sharedStart + SearchBlockSize, sharedEnd));
+
+            uint slot = first;
+            for(; slot + SearchUnrollDepth <= last; slot += SearchUnrollDepth)
+            {
+                const uint sharedSlot = slot - sharedStart;
+                nearest0 = Nearest(nearest0, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot]));
+                nearest1 = Nearest(nearest1, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 1]));
+                nearest2 = Nearest(nearest2, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 2]));
+                nearest3 = Nearest(nearest3, MakeCandidate(worldPoint, SharedFrontPoints[sharedSlot + 3]));
+            }
+
+            for (; slot < last; ++slot)
+            {
+                nearest0 = Nearest(nearest0, MakeCandidate(worldPoint, SharedFrontPoints[slot - sharedStart]));
+            }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    // *now* "dead" cell threads can exit, as they have no further work to help with
+    if (!isLive)
+    {
+        return;
+    }
+
+    const NearestCandidate best = Nearest(Nearest(nearest0, nearest1), Nearest(nearest2, nearest3));
+    float distance = asfloat(0x7f800000);
+    if (best.Index >= 0)
+    {
+        const float3 delta = worldPoint - HealpixPixToVec(uint(best.Index), StepParams.HealpixOrder);
+        distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
+    }
+
+    StoreCellState(flattenedPoint, best.Index, distance);
+}

@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include Buffers;
-__include HEALPix;
+__include Core.Bindings;
+__include Core.Types;
+__include Core.HEALPix;
 
 static const uint LiveGroupSize = 256u;
 static const uint CellsPerThread = 4u;

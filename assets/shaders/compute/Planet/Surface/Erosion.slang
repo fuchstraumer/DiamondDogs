@@ -1,6 +1,7 @@
 implementing PlanetLab;
-__include Buffers;
-__include HEALPix;
+__include Core.Bindings;
+__include Core.Types;
+__include Core.HEALPix;
 
 // The landscape budget of one step: the first, cheap stand-in for erosion. It has two terms, both on land only (the
 // part of the crust above sea level):
