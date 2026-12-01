@@ -183,6 +183,12 @@ WordsIn CollisionPairSpeedSumIn;
 [ls_resource_tags("SameAs:CollisionPairDeepCount")]
 WordsIn CollisionPairDeepCountIn;
 
+// Per pair (lowPlate * PlateCount + highPlate), the first step at which the pair may dock again. A dock that is too
+// large to transfer writes it, so the same pair does not take the collision job every step. Persistent.
+Words DockCooldown;
+[ls_resource_tags("SameAs:DockCooldown")]
+WordsIn DockCooldownIn;
+
 // 16-word selected collision job descriptor (see Collide.slang JobSlot* constants).
 Words CollisionJob;
 [ls_resource_tags("SameAs:CollisionJob")]

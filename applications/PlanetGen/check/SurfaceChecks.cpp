@@ -506,8 +506,12 @@ namespace planet
             "ComputeSutureCapSpreadCS", "NearestSuturePointCS", "EscapeHistogramCS", "EscapePrefixSumCS", "ApplyEscapeAndSurgeCS",
         };
 
-        constexpr std::array<StepBufferSpec, 13> k_CollideZeroedBuffers
+        // PairVotes and LowVotes stay zero: with no ocean-overlap polarity, no pair docks
+        constexpr std::array<StepBufferSpec, 16> k_CollideZeroedBuffers
         {
+            StepBufferSpec{ "PairVotes", BufferExtent::PlatesSquared },
+            StepBufferSpec{ "LowVotes", BufferExtent::PlatesSquared },
+            StepBufferSpec{ "DockCooldown", BufferExtent::PlatesSquared },
             StepBufferSpec{ "CollisionPairCount", BufferExtent::PlatesSquared },
             StepBufferSpec{ "CollisionPairSpeedSum", BufferExtent::PlatesSquared },
             StepBufferSpec{ "CollisionPairDeepCount", BufferExtent::PlatesSquared },
@@ -918,6 +922,7 @@ namespace planet
             constexpr uint32_t k_Order = 5u;
             constexpr uint32_t k_PointCount = 12288u;
             constexpr uint32_t k_PlateCount = 4u;
+            constexpr float k_TimeMy = 10.0f;
             constexpr std::array<std::string_view, 2> k_GateEntryPoints{ "DetectCollisionsCS", "SelectCollisionPairCS" };
             const StepSize size{ k_PointCount, k_PlateCount };
 
@@ -942,6 +947,7 @@ namespace planet
             GpuBuffers buffers(context.Session.Resources());
 
             if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
+                !AddTimeUniform(buffers, **shaders, "SelectCollisionPairCS", "Pass3Constants", k_TimeMy) ||
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, false) ||
                 buffers.AddStorage("Owners", std::as_bytes(std::span{ owners }), false) != PlanetGpuError::Success ||

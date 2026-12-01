@@ -112,6 +112,7 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairCount{ "Planet.CollisionPairCount" };
     inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairSpeedSum{ "Planet.CollisionPairSpeedSum" };
     inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairDeepCount{ "Planet.CollisionPairDeepCount" };
+    inline constexpr loom::ResourceKey<loom::Buffer> DockCooldown{ "Planet.DockCooldown" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateLiveCursor{ "Planet.PlateLiveCursor" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCount{ "Planet.PlateFrontPointCount" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCursor{ "Planet.PlateFrontPointCursor" };
@@ -233,6 +234,13 @@ namespace planet_loom
         inline constexpr uint32_t k_TileSlotCount = 6u;
         inline constexpr uint32_t k_TilePeakBase = 144u;
         inline constexpr uint32_t k_PeakPlateFrameLiveCells = 150u;
+
+        // the collision or dock job of the last step (Collide.slang); plate A is 0xFFFFFFFF when no job ran
+        inline constexpr uint32_t k_LastJobPlateA = 151u;
+        inline constexpr uint32_t k_LastJobPlateB = 152u;
+        inline constexpr uint32_t k_LastJobSeededA = 153u;
+        inline constexpr uint32_t k_LastJobSeededB = 154u;
+        inline constexpr uint32_t k_LastJobSourceCells = 155u;
 
         inline constexpr uint32_t k_PlateCellCountBase = 64u;
         inline constexpr uint32_t k_PlateContCountBase = 96u;

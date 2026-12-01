@@ -81,6 +81,13 @@ static const uint TelemetryTileSlotCount                  = 6u;
 // the max of the peak and the latest value.
 static const uint TelemetrySlotTilePeakBase               = 144u;
 static const uint TelemetrySlotPeakPlateFrameLiveCells    = 150u;
+// The collision or dock job of the last step: the pair (plate A = 0xFFFFFFFF when no job ran), the seeded terrane
+// cells on each plate, and the source cells the job moves (0 when a dock was too large)
+static const uint TelemetrySlotLastJobPlateA              = 151u;
+static const uint TelemetrySlotLastJobPlateB              = 152u;
+static const uint TelemetrySlotLastJobSeededA             = 153u;
+static const uint TelemetrySlotLastJobSeededB             = 154u;
+static const uint TelemetrySlotLastJobSourceCells         = 155u;
 
 // Nested HEALPix order makes each 4x4, 8x8 and 16x16 tile a run of 16, 64 and 256 consecutive cells.
 static const uint TelemetryTileCells4                     = 16u;
@@ -180,6 +187,11 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         const bool collisionFired = CollisionJobIn.Load(JobSlotPlateA) != NoCollisionPair;
+        TelemetryCounters.Store(TelemetrySlotLastJobPlateA, CollisionJobIn.Load(JobSlotPlateA));
+        TelemetryCounters.Store(TelemetrySlotLastJobPlateB, collisionFired ? CollisionJobIn.Load(JobSlotPlateB) : NoCollisionPair);
+        TelemetryCounters.Store(TelemetrySlotLastJobSeededA, collisionFired ? CollideScratchCounters.Load(ScratchSlotTerraneCountA) : 0u);
+        TelemetryCounters.Store(TelemetrySlotLastJobSeededB, collisionFired ? CollideScratchCounters.Load(ScratchSlotTerraneCountB) : 0u);
+        TelemetryCounters.Store(TelemetrySlotLastJobSourceCells, collisionFired ? CollisionJobIn.Load(JobSlotSourceTerraneCount) : 0u);
 
         if (collisionFired)
         {

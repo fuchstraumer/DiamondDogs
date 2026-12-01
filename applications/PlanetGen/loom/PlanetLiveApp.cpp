@@ -1423,6 +1423,13 @@ namespace planet_loom
             out.OceanCellsBorn = words[ts::k_OceanCellsBorn];
             out.SubductionOverlapPoints = words[ts::k_SubductionOverlapPoints];
             out.SnapOverflowCells = words[ts::k_SnapOverflowCells];
+
+            const bool jobRan = words[ts::k_LastJobPlateA] != 0xFFFFFFFFu;
+            out.LastJobPlateA = jobRan ? static_cast<int32_t>(words[ts::k_LastJobPlateA]) : -1;
+            out.LastJobPlateB = jobRan ? static_cast<int32_t>(words[ts::k_LastJobPlateB]) : -1;
+            out.LastJobSeededA = words[ts::k_LastJobSeededA];
+            out.LastJobSeededB = words[ts::k_LastJobSeededB];
+            out.LastJobSourceCells = words[ts::k_LastJobSourceCells];
             out.UpliftOceanToContFlips = words[ts::k_UpliftOceanToContFlips];
             out.UpliftVolcanicToContFlips = words[ts::k_UpliftVolcanicToContFlips];
             out.UpliftVolcanicOverwritten = words[ts::k_UpliftVolcanicOverwritten];

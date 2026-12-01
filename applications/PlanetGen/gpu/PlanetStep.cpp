@@ -30,8 +30,9 @@ namespace planet
         // pass 3 and 3b write these, and the next step's OwnersCS / FillGapsCS read them
         constexpr std::array<std::string_view, 3> k_CarriedBuffers{ "PlateCapCenters", "PlateCapSpread", "PreviousPlate" };
 
-        constexpr std::array<StepBufferSpec, 32> k_ZeroedBuffers
+        constexpr std::array<StepBufferSpec, 33> k_ZeroedBuffers
         {
+            StepBufferSpec{ "DockCooldown", BufferExtent::PlatesSquared },
             StepBufferSpec{ "PairVotes", BufferExtent::PlatesSquared },
             StepBufferSpec{ "LowVotes", BufferExtent::PlatesSquared },
             StepBufferSpec{ "PlateLiveCursor", BufferExtent::Plates },

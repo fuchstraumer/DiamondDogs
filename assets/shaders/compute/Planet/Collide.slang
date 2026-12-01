@@ -20,6 +20,16 @@ static const float HimalayanSurgeThresholdKm = 0.1f;
 static const float MinEscapeSearchRadiusKm = 2500.0f;
 static const int OrogenyHimalayan = 2;
 
+// Docking: a continent on the downgoing plate of an ocean-ocean boundary cannot subduct. When it reaches the
+// overriding plate, it transfers to that plate (terrane accretion). The polarity comes from the ocean-overlap votes
+// of the pair (Front.slang); a pair with fewer votes has no known polarity and does not dock. A terrane larger than
+// 1 / DockMaxTerraneDivisor of the sphere does not transfer: stopping that convergence is the torque pass's job.
+static const uint MinDockPolarityVotes = 8u;
+static const uint DockMaxTerraneDivisor = 400u;
+// A pair whose dock was too large waits this many steps before it can dock again. A large continent does not shrink
+// fast, so the wait is long; at 0.5 My steps it is 100 My.
+static const uint DockCooldownSteps = 200u;
+
 static const float SuturePositionFixedScale = 16384.0f;
 static const uint EscapeHistogramBins = 64u;
 static const uint SutureTileSize = 64u;
@@ -102,6 +112,54 @@ bool FindContinentalOverlap(in OwnersData owners, out uint lowPlate, out uint hi
 
     lowPlate = uint(min(bestPlate, secondPlate));
     highPlate = uint(max(bestPlate, secondPlate));
+    return true;
+}
+
+// A docking overlap: continental crust of one plate over live ocean of the other, where the continent's plate is the
+// downgoing plate of the pair's ocean-ocean front. continentPlate gets the plate that carries the continent.
+bool FindDockingOverlap(in OwnersData owners, out uint lowPlate, out uint highPlate, out uint continentPlate)
+{
+    lowPlate = NoCollisionPair;
+    highPlate = NoCollisionPair;
+    continentPlate = NoCollisionPair;
+
+    const int bestPlate = owners.GetBestPlate();
+    const int secondPlate = owners.GetSecondPlate();
+    if (bestPlate < 0 || secondPlate < 0)
+    {
+        return false;
+    }
+
+    const CrustFlagBits bestFlags = LoadCrustFlagsIn(
+        PlateCellIndex(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount));
+    const CrustFlagBits secondFlags = LoadCrustFlagsIn(
+        PlateCellIndex(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount));
+    if (!bestFlags.IsAlive() || !secondFlags.IsAlive() || bestFlags.IsContinental() == secondFlags.IsContinental())
+    {
+        return false;
+    }
+
+    const uint low = uint(min(bestPlate, secondPlate));
+    const uint high = uint(max(bestPlate, secondPlate));
+    const uint pair = low * StepParams.PlateCount + high;
+    const uint pairVotes = PairVotesIn.Load(pair);
+    if (pairVotes < MinDockPolarityVotes)
+    {
+        return false;
+    }
+
+    // the plate that more ocean-overlap points put on top overrides; the other plate goes down
+    const bool lowOverrides = 2u * LowVotesIn.Load(pair) >= pairVotes;
+    const uint downgoingPlate = lowOverrides ? high : low;
+    const uint continentalPlate = uint(bestFlags.IsContinental() ? bestPlate : secondPlate);
+    if (continentalPlate != downgoingPlate)
+    {
+        return false;
+    }
+
+    lowPlate = low;
+    highPlate = high;
+    continentPlate = continentalPlate;
     return true;
 }
 
@@ -326,12 +384,20 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
     const OwnersData owners = LoadOwnersIn(worldPointIndex);
     uint lowPlate;
     uint highPlate;
-    if (!FindContinentalOverlap(owners, lowPlate, highPlate))
+    uint continentPlate = NoCollisionPair;
+    const bool isCollision = FindContinentalOverlap(owners, lowPlate, highPlate);
+    const bool isDocking = !isCollision && FindDockingOverlap(owners, lowPlate, highPlate, continentPlate);
+
+    if (!isCollision && !isDocking)
     {
         return;
     }
 
-    const uint pairIndex = lowPlate * StepParams.PlateCount + highPlate;
+    // A collision counts at lowPlate * PlateCount + highPlate. A dock counts in the other triangle of the same
+    // tables, at highPlate * PlateCount + lowPlate, so that SelectCollisionPairCS can give collisions priority.
+    const uint pairIndex = isDocking
+        ? highPlate * StepParams.PlateCount + lowPlate
+        : lowPlate * StepParams.PlateCount + highPlate;
     const float4 poleRatesLow = LoadPoleRates(lowPlate);
     const float4 poleRatesHigh = LoadPoleRates(highPlate);
     const float3 relativeSpin = (poleRatesLow.xyz * poleRatesLow.w) - (poleRatesHigh.xyz * poleRatesHigh.w);
@@ -341,10 +407,45 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
     CollisionPairCount.Add(pairIndex, 1u);
     CollisionPairSpeedSum.Add(pairIndex, uint(round(convergenceSpeed * CollisionSpeedFixedScale)));
 
-    if (IsOverlapDeepEnough(worldPoint, lowPlate, highPlate, uint(owners.GetSecondPlate())))
+    // a terrane docks at first contact, so a dock needs no depth test and no deep count
+    if (!isDocking && IsOverlapDeepEnough(worldPoint, lowPlate, highPlate, uint(owners.GetSecondPlate())))
     {
         CollisionPairDeepCount.Add(pairIndex, 1u);
     }
+}
+
+uint CurrentStepIndex()
+{
+    return uint(round(Pass3Constants.Time / max(StepParams.TimeStepMy, 1.0e-6f)));
+}
+
+// The dock pair for this step: the first dock pair after a start index that moves by one pair each step. A pair in
+// its cooldown (a dock that was too large) is skipped.
+uint SelectDockPair(uint lane, uint totalPairs)
+{
+    const uint stepIndex = CurrentStepIndex();
+    const uint startPair = stepIndex % totalPairs;
+    uint localBestKey = NoCollisionPair;
+
+    for (uint pairIndex = lane; pairIndex < totalPairs; pairIndex += 32u)
+    {
+        const uint plateA = pairIndex / StepParams.PlateCount;
+        const uint plateB = pairIndex % StepParams.PlateCount;
+        if (plateA >= plateB)
+        {
+            continue;
+        }
+
+        const uint dockIndex = plateB * StepParams.PlateCount + plateA;
+        const bool coolingDown = stepIndex < DockCooldownIn.Load(pairIndex);
+        if (!coolingDown && CollisionPairCountIn.Load(dockIndex) >= MinCollisionCells)
+        {
+            localBestKey = min(localBestKey, (pairIndex + totalPairs - startPair) % totalPairs);
+        }
+    }
+
+    const uint bestKey = WaveActiveMin(localBestKey);
+    return (bestKey == NoCollisionPair) ? NoCollisionPair : (bestKey + startPair) % totalPairs;
 }
 
 [shader("compute")]
@@ -365,7 +466,11 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
         }
     }
 
-    const uint winningPair = WaveActiveMin(localBestPair);
+    // a collision goes first; a dock runs only in a step with no collision
+    const uint winningCollision = WaveActiveMin(localBestPair);
+    const uint winningDock = SelectDockPair(lane, totalPairs);
+    const uint winningPair = (winningCollision != NoCollisionPair) ? winningCollision : winningDock;
+    const bool isDockJob = (winningCollision == NoCollisionPair) && (winningDock != NoCollisionPair);
 
     // Clear per-collision histogram & scratch counters only when a collision actually triggers.
     if (winningPair != NoCollisionPair)
@@ -397,8 +502,9 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
 
     const uint plateA = winningPair / StepParams.PlateCount;
     const uint plateB = winningPair % StepParams.PlateCount;
-    const uint overlapCount = max(CollisionPairCountIn.Load(winningPair), 1u);
-    const float averageSpeed = (float(CollisionPairSpeedSumIn.Load(winningPair)) / CollisionSpeedFixedScale)
+    const uint countIndex = isDockJob ? (plateB * StepParams.PlateCount + plateA) : winningPair;
+    const uint overlapCount = max(CollisionPairCountIn.Load(countIndex), 1u);
+    const float averageSpeed = (float(CollisionPairSpeedSumIn.Load(countIndex)) / CollisionSpeedFixedScale)
                              / float(overlapCount);
 
     CollisionJob.Store(JobSlotPlateA, plateA);
@@ -724,9 +830,30 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
 
     uint lowPlate;
     uint highPlate;
-    if (!FindContinentalOverlap(owners, lowPlate, highPlate) ||
-        lowPlate != plateA || highPlate != plateB)
+    uint continentPlate = NoCollisionPair;
+    const bool isCollision = FindContinentalOverlap(owners, lowPlate, highPlate) &&
+                             lowPlate == plateA && highPlate == plateB;
+
+    if (!isCollision)
     {
+        // a docking point seeds only the terrane on the downgoing plate: the other plate has ocean there
+        const bool isDocking = FindDockingOverlap(owners, lowPlate, highPlate, continentPlate) &&
+                               lowPlate == plateA && highPlate == plateB;
+        if (!isDocking)
+        {
+            return;
+        }
+
+        const bool continentIsBest = uint(owners.GetBestPlate()) == continentPlate;
+        const uint continentCell = uint(continentIsBest ? owners.GetBestCell() : owners.GetSecondCell());
+        const uint continentSlotBase = (continentPlate == plateA) ? 0u : (StepParams.PointCount >> 2u);
+        const uint continentRoot = BkeParent.Load(continentSlotBase + (continentCell >> 2u));
+
+        if (continentRoot != NoCollisionPair)
+        {
+            BkeSeedFlag.Store(continentRoot, 1u);
+        }
+
         return;
     }
 
@@ -795,11 +922,22 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint terraneCountA = CollideScratchCounters.Load(ScratchSlotTerraneCountA);
     const uint terraneCountB = CollideScratchCounters.Load(ScratchSlotTerraneCountB);
 
-    const bool transferPlateA = (terraneCountA <= terraneCountB);
+    // A docking-only job seeds one plate: that plate is the source. A collision moves the smaller terrane.
+    const bool isDockingOnly = (terraneCountA == 0u) != (terraneCountB == 0u);
+    const bool transferPlateA = isDockingOnly ? (terraneCountA > 0u) : (terraneCountA <= terraneCountB);
     const uint sourcePlate = transferPlateA ? plateA : plateB;
     const uint targetPlate = transferPlateA ? plateB : plateA;
     const uint sourceSlot = transferPlateA ? 0u : 1u;
-    const uint sourceTerraneCount = transferPlateA ? terraneCountA : terraneCountB;
+    const uint seededSourceCount = transferPlateA ? terraneCountA : terraneCountB;
+
+    // a large docking terrane stays: a source terrane count of 0 makes the transfer and clear passes do nothing
+    const bool dockTooLarge = isDockingOnly && (seededSourceCount * DockMaxTerraneDivisor > StepParams.PointCount);
+    const uint sourceTerraneCount = dockTooLarge ? 0u : seededSourceCount;
+
+    if (dockTooLarge)
+    {
+        DockCooldown.Store(plateA * StepParams.PlateCount + plateB, CurrentStepIndex() + DockCooldownSteps);
+    }
     const uint sourceTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContA : ScratchSlotTotalContB);
     const uint sourceTotalOcean = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB);
     const uint targetTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContB : ScratchSlotTotalContA);
@@ -811,7 +949,9 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     const bool tinyOceanSkirt = (sourceTotalOcean * 25u <= StepParams.PointCount);
     const bool moderateFit = (sourceTotalOcean * 10u <= StepParams.PointCount) &&
                              ((targetTotalCells + sourceTotalOcean) * 4u <= StepParams.PointCount);
-    const bool absorbSourceOcean = (sourceTotalCont > 0u) &&
+    // A dock never absorbs the skirt: the source is the downgoing ocean plate, which keeps subducting.
+    const bool absorbSourceOcean = !isDockingOnly &&
+                                   (sourceTotalCont > 0u) &&
                                    (sourceTerraneCount * 10u >= sourceTotalCont * 9u) &&
                                    (tinyOceanSkirt || moderateFit);
 
@@ -847,6 +987,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
     const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
     const uint sourceSlot = CollisionJobIn.Load(JobSlotSourceSlot);
     const uint absorbSourceOcean = CollisionJobIn.Load(JobSlotAbsorbSourceOcean);
+    const bool hasSourceTerrane = CollisionJobIn.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     uint didTransfer = 0u;
@@ -866,7 +1007,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
         const bool isSourceContinental = (sourceMask & (1u << (sourceCell & 3u))) != 0u;
 
         bool inSourceTerrane = false;
-        if (isSourceContinental)
+        if (hasSourceTerrane && isSourceContinental)
         {
             const uint sourceRoot = BkeParent.Load(sourceBlock);
             inSourceTerrane = (sourceRoot != NoCollisionPair) && (BkeSeedFlag.Load(sourceRoot) != 0u);
@@ -949,11 +1090,12 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
     const uint sourcePlate = CollisionJob.Load(JobSlotSourcePlate);
     const uint sourceSlot = CollisionJob.Load(JobSlotSourceSlot);
     const uint absorbSourceOcean = CollisionJob.Load(JobSlotAbsorbSourceOcean);
+    const bool hasSourceTerrane = CollisionJob.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     const uint sourceBlock = sourceSlot * blocksPerPlate + (sourceCell >> 2u);
     const uint sourceMask = BkeMask.Load(sourceBlock);
-    if ((sourceMask & (1u << (sourceCell & 3u))) != 0u)
+    if (hasSourceTerrane && (sourceMask & (1u << (sourceCell & 3u))) != 0u)
     {
         const uint sourceRoot = BkeParent.Load(sourceBlock);
         if (sourceRoot != NoCollisionPair && BkeSeedFlag.Load(sourceRoot) != 0u)

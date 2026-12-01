@@ -56,9 +56,10 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 18> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 19> PersistentCounters
         {
             BoundaryClass,
+            DockCooldown,
             TileAllocator,
             FreeTiles,
             ReturnedTiles,
@@ -907,6 +908,7 @@ namespace planet_loom
         DeclareBuffer(graph, CollisionPairCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
         DeclareBuffer(graph, CollisionPairSpeedSum, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
         DeclareBuffer(graph, CollisionPairDeepCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
+        DeclareBuffer(graph, DockCooldown, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
         DeclareBuffer(graph, PlateLiveCursor, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, PlateFrontPointCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, PlateFrontPointCursor, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);

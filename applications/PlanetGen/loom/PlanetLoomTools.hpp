@@ -74,6 +74,13 @@ namespace planet_loom
         uint32_t SubductionOverlapPoints{ 0u };
         uint32_t SnapOverflowCells{ 0u };
 
+        // the collision or dock job of the last step: plates -1 when no job ran
+        int32_t LastJobPlateA{ -1 };
+        int32_t LastJobPlateB{ -1 };
+        uint32_t LastJobSeededA{ 0u };
+        uint32_t LastJobSeededB{ 0u };
+        uint32_t LastJobSourceCells{ 0u };
+
         uint32_t RiftsCompleted{ 0u };
         uint32_t RiftsBlockedNoFreeSlot{ 0u };
         uint32_t RiftsBlockedNotWarm{ 0u };
