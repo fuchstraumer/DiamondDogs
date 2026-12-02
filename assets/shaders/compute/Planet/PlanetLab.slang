@@ -34,6 +34,7 @@ __include Collision.ShardTransfer;
 
 // Surface: subduction front indexing, uplift, mantle plumes, and erosion
 __include Surface.FrontIndex;
+__include Surface.FrontJfa;
 __include Surface.Uplift;
 __include Surface.Plumes;
 __include Surface.Erosion;

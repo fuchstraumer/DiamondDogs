@@ -4,43 +4,6 @@ __include Core.Types;
 
 
 internal static const uint SearchUnrollDepth = 4u;
-
-struct NearestCandidate
-{
-    float Cosine;
-    int Index;
-};
-
-NearestCandidate NoCandidate()
-{
-    return { -2.0f, -1 };
-}
-
-NearestCandidate MakeCandidate(float3 worldPoint, float4 frontPoint)
-{
-    return { dot(worldPoint, frontPoint.xyz), int(asuint(frontPoint.w)) };
-}
-
-NearestCandidate Nearest(NearestCandidate lhs, NearestCandidate rhs)
-{
-    if (rhs.Cosine > lhs.Cosine)
-    {
-        return rhs;
-    }
-
-    if (rhs.Cosine == lhs.Cosine && rhs.Index >= 0 && (lhs.Index < 0 || rhs.Index < lhs.Index))
-    {
-        return rhs;
-    }
-
-    return lhs;
-}
-
-void StoreFrontPointData(uint where, float3 position, uint point)
-{
-    FrontPoints.Store(where, float4(position, asfloat(point)));
-}
-
 /*
     The job of these entry points is to process all the points on subduction fronts,
     where one plate is diving underneath another. These are the points from previous 
