@@ -29,6 +29,18 @@ This is the loop for an agent that optimizes shaders: trace, read the stalls, ch
 Run-to-run noise: two traces of PlanetGenBench taken minutes apart agreed within about 1 point on the share of
 each shader, and within about 5 points on its top stall. A smaller change is noise.
 
+## Per-dispatch report (`dispatch_profile.py`)
+Sample shares are not times, and dispatches that Loom lets overlap mix in a whole-trace hotspot list. For real
+per-pass numbers, read the dispatch ranges of a GPU Trace:
+```powershell
+python -m scripts.profiler.dispatch_profile <trace.ngfx-gputrace> --json report.json --top 40
+```
+It prints each dispatch's GPU time (from the trace timeline; no debug labels needed), its shader, its hardware
+throughput (SM issue, ALU/FMA/XU pipes, L1TEX, VidL2, VRAM GB/s and %, hit rates), occupancy, active threads per
+warp, shared-memory bank conflicts, load latency and top stalls. The shader of a dispatch is its top hotspot, so a
+very short dispatch can show "?" or a neighbour's name. Remember that a hot line is where warps wait (the first use
+of a load), not the load itself.
+
 ## What these scripts do not do
 - Nsight Compute (NCU) is not installed on this machine.
   NCU profiles CUDA kernels. It does not profile Vulkan dispatches.

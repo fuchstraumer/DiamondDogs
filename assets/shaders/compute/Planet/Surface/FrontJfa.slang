@@ -38,7 +38,7 @@ internal bool IsOwnerCellContinental(in int plate, in int cell)
 
 // Seeds world-grid JFA buffer from OwnersIn + FrontDatain. Stamps every owned pixels plateId into
 // top 6 bits so JfaStepCS won't need to read OnwersIn again.
-// One group is one 16x16 Morton tile (PointCount is a multiple of 256), so the group also writes the tile's
+// One group is one 16x16 Morton tile (from order 3 up, PointCount is a multiple of 256), so the group also writes the tile's
 // continental flag for the tail's cull test. No early return: every thread must reach the barriers.
 [shader("compute")][numthreads(JfaGroupSize, 1, 1)]
 void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
@@ -52,24 +52,28 @@ void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_Gr
 
     GroupMemoryBarrierWithGroupSync();
 
-    const OwnersData owners = LoadOwnersIn(pixel);
-    const int bestPlate = owners.GetBestPlate();
-    uint word = JfaEmptyWord;
-
-    if (bestPlate >= 0)
+    // Below order 3 the grid has fewer than 256 pixels, so part of the one group is out of range.
+    if (pixel < StepParams.PointCount)
     {
-        const uint frontType = FrontTypesIn.Load(pixel);
-        const uint seed = (frontType != FrontTypeNone) ? pixel : JfaNoSeed;
-        word = PackJfaWord(uint(bestPlate), seed);
-    }
+        const OwnersData owners = LoadOwnersIn(pixel);
+        const int bestPlate = owners.GetBestPlate();
+        uint word = JfaEmptyWord;
 
-    FrontJfaOut.Store(pixel, word);
+        if (bestPlate >= 0)
+        {
+            const uint frontType = FrontTypesIn.Load(pixel);
+            const uint seed = (frontType != FrontTypeNone) ? pixel : JfaNoSeed;
+            word = PackJfaWord(uint(bestPlate), seed);
+        }
 
-    const bool continental = IsOwnerCellContinental(bestPlate, owners.GetBestCell()) ||
-                             IsOwnerCellContinental(owners.GetSecondPlate(), owners.GetSecondCell());
-    if (continental)
-    {
-        InterlockedOr(gs_JfaTileContinental, 1u);
+        FrontJfaOut.Store(pixel, word);
+
+        const bool continental = IsOwnerCellContinental(bestPlate, owners.GetBestCell()) ||
+                                 IsOwnerCellContinental(owners.GetSecondPlate(), owners.GetSecondCell());
+        if (continental)
+        {
+            InterlockedOr(gs_JfaTileContinental, 1u);
+        }
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -573,7 +577,7 @@ internal uint DescendJfaSeed(in uint pixel, in uint packed, in uint order)
 // A tile can skip the tail when no coarse seed of its 16 coarse cells lies within the uplift reach of its cells
 // plus a margin: the tile radius (~11.3 cells, use 12) plus the error the coarse level and the tail can still
 // fix (8 cells, the tail's reach). Cells of a third plate in a parent have no slot and are not tested.
-internal static const float JfaCullMarginCells = 20.0f;
+internal static const float JfaCullMarginCells = 24.0f;
 internal static const uint JfaTileCentreOffset = 0xC0u; // Morton (8, 8) inside a 16x16 tile
 internal static const uint JfaCoarseSlotsPerTile = 32u; // 16 coarse cells x 2 slots
 internal static const uint JfaCullFarKey = 0x7F800000u; // +infinity as uint
@@ -618,6 +622,84 @@ internal bool IsJfaTileOutOfReach(in uint tileIndex)
     return nearestKm > reachKm;
 }
 
+// ---- Seed list for the tail ----
+// The 4 tail steps can only pass on seeds that are in the 32x32 window. So the group collects the distinct seed
+// words of the window into a list (a groupshared hash set, then an append), decodes each seed position once, and
+// each pixel tests every list entry of its plate. This finds the nearest seed in the whole window, so the result
+// is equal to or nearer than the 4 steps. A tile with more than JfaListCapacity seeds uses the 4 steps.
+// The list order comes from atomics, but the tie rule (smaller seed) makes the result independent of it.
+// Measured, no gain (run 36): sorting the list into per-plate spans plus two running bests in the search.
+internal static const uint JfaListCapacity = 128u;
+internal static const uint JfaListHashSlots = 512u;
+
+groupshared uint gs_JfaListHash[JfaListHashSlots];
+groupshared uint gs_JfaListWord[JfaListCapacity];
+groupshared float3 gs_JfaListPosition[JfaListCapacity];
+groupshared uint gs_JfaListCount;
+
+internal uint JfaListHashSlot(in uint word)
+{
+    // Multiplicative hash; the top bits are the best mixed.
+    return (word * 0x9E3779B1u) >> 23u;
+}
+
+internal void InsertJfaListWord(in uint word)
+{
+    uint hashSlot = JfaListHashSlot(word);
+
+    for (uint probe = 0u; probe < JfaListHashSlots; ++probe)
+    {
+        uint previous;
+        InterlockedCompareExchange(gs_JfaListHash[hashSlot], JfaEmptyWord, word, previous);
+
+        if (previous == JfaEmptyWord)
+        {
+            uint listIndex;
+            InterlockedAdd(gs_JfaListCount, 1u, listIndex);
+
+            if (listIndex < JfaListCapacity)
+            {
+                gs_JfaListWord[listIndex] = word;
+            }
+
+            return;
+        }
+
+        if (previous == word)
+        {
+            return;
+        }
+
+        hashSlot = (hashSlot + 1u) & (JfaListHashSlots - 1u);
+    }
+}
+
+// Nearest list seed of `plate` to `worldPos`; ties go to the smaller seed. The list reads are the same address
+// for all lanes, so they are broadcasts.
+internal uint FindNearestListSeed(in uint plate, in float3 worldPos, in uint listCount)
+{
+    uint bestSeed = JfaNoSeed;
+    float bestCosine = -2.0f;
+
+    for (uint listIndex = 0u; listIndex < listCount; ++listIndex)
+    {
+        const uint2 entry = UnpackJfaWord(gs_JfaListWord[listIndex]);
+        if (entry.x != plate)
+        {
+            continue;
+        }
+
+        const float cosine = dot(worldPos, gs_JfaListPosition[listIndex]);
+        if (cosine > bestCosine || (cosine == bestCosine && entry.y < bestSeed))
+        {
+            bestCosine = cosine;
+            bestSeed = entry.y;
+        }
+    }
+
+    return bestSeed;
+}
+
 [shader("compute")][numthreads(JfaGroupSize, 1, 1)]
 void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
 {
@@ -646,6 +728,20 @@ void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const bool tileInterior = (tileX >= halo) && (tileX + tileSide + halo <= sideLength) &&
                               (tileY >= halo) && (tileY + tileSide + halo <= sideLength);
 
+    for (uint hashSlot = groupIndex; hashSlot < JfaListHashSlots; hashSlot += JfaGroupSize)
+    {
+        gs_JfaListHash[hashSlot] = JfaEmptyWord;
+    }
+
+    if (groupIndex == 0u)
+    {
+        gs_JfaListCount = 0u;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    // JfaTailSlots is a multiple of the group size, so every lane runs every pass of this loop and the shuffle
+    // below sees a full wave.
     for (uint slot = groupIndex; slot < JfaTailSlots; slot += JfaGroupSize)
     {
         const int deltaX = int(slot % JfaTailSpan) - halo;
@@ -661,24 +757,64 @@ void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
             neighbor = HealpixNeighbor(tileFace, tileX, tileY, deltaX, deltaY, order);
         }
 
+        const uint word = (neighbor >= 0) ? UpsampleJfaWord(uint(neighbor), FrontJfaIn.Load(uint(neighbor))) : JfaEmptyWord;
         gs_JfaTailPixel[slot] = (neighbor >= 0) ? uint(neighbor) : JfaTailNoPixel;
-        gs_JfaTailWords[slot] = (neighbor >= 0) ? UpsampleJfaWord(uint(neighbor), FrontJfaIn.Load(uint(neighbor))) : JfaEmptyWord;
+        gs_JfaTailWords[slot] = word;
+
+        // Lanes hold neighbouring slots of one row, and the upsample gives runs of one coarse seed. A lane that
+        // holds the same word as the lane on its left skips the insert: only the first lane of a run does it.
+        const uint lane = WaveGetLaneIndex();
+        const uint leftWord = WaveReadLaneAt(word, (lane == 0u) ? 0u : lane - 1u);
+        const bool firstOfRun = (lane == 0u) || (leftWord != word);
+        const uint2 unpacked = UnpackJfaWord(word);
+
+        if (firstOfRun && unpacked.x != JfaNoPlate && unpacked.y != JfaNoSeed)
+        {
+            InsertJfaListWord(word);
+        }
     }
 
     GroupMemoryBarrierWithGroupSync();
-    RunJfaTailStep(groupIndex, 0u, JfaTailSlots, 4u, 4u);
-    GroupMemoryBarrierWithGroupSync();
-    RunJfaTailStep(groupIndex, JfaTailSlots, 0u, 2u, 2u);
-    GroupMemoryBarrierWithGroupSync();
-    RunJfaTailStep(groupIndex, 0u, JfaTailSlots, 1u, 1u);
-    GroupMemoryBarrierWithGroupSync();
-    RunJfaTailStep(groupIndex, JfaTailSlots, 0u, 1u, 0u);
-    GroupMemoryBarrierWithGroupSync();
+
+    const uint listCount = gs_JfaListCount;
 
     // Morton lane -> tile-local (x, y); the tile's pixels are contiguous, so the store is coalesced.
     const uint localX = CompactBits16(groupIndex);
     const uint localY = CompactBits16(groupIndex >> 1u);
     const uint outputSlot = (localY + JfaTailHalo) * JfaTailSpan + (localX + JfaTailHalo);
     const uint outputPixel = tileFirstPixel + groupIndex;
-    FrontJfaOut.Store(outputPixel, DescendJfaSeed(outputPixel, gs_JfaTailWords[outputSlot], order));
+
+    // Group-uniform branch: listCount is the same for all threads.
+    if (listCount > JfaListCapacity)
+    {
+        RunJfaTailStep(groupIndex, 0u, JfaTailSlots, 4u, 4u);
+        GroupMemoryBarrierWithGroupSync();
+        RunJfaTailStep(groupIndex, JfaTailSlots, 0u, 2u, 2u);
+        GroupMemoryBarrierWithGroupSync();
+        RunJfaTailStep(groupIndex, 0u, JfaTailSlots, 1u, 1u);
+        GroupMemoryBarrierWithGroupSync();
+        RunJfaTailStep(groupIndex, JfaTailSlots, 0u, 1u, 0u);
+        GroupMemoryBarrierWithGroupSync();
+        FrontJfaOut.Store(outputPixel, DescendJfaSeed(outputPixel, gs_JfaTailWords[outputSlot], order));
+        return;
+    }
+
+    if (groupIndex < listCount)
+    {
+        gs_JfaListPosition[groupIndex] = LoadJfaPosition(UnpackJfaWord(gs_JfaListWord[groupIndex]).y);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint selfPacked = gs_JfaTailWords[outputSlot];
+    const uint2 self = UnpackJfaWord(selfPacked);
+    uint resolved = selfPacked;
+
+    if (self.x != JfaNoPlate && self.y != outputPixel)
+    {
+        const float3 worldPos = LoadJfaPosition(outputPixel);
+        resolved = PackJfaWord(self.x, FindNearestListSeed(self.x, worldPos, listCount));
+    }
+
+    FrontJfaOut.Store(outputPixel, DescendJfaSeed(outputPixel, resolved, order));
 }
