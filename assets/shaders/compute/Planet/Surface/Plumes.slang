@@ -193,7 +193,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint idxLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
     if (threadId.x >= idxLimit)
     {
         return;

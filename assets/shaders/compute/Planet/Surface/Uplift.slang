@@ -80,6 +80,7 @@ internal static const float ActiveUplift = 0.002f;
 internal static const int OrogenyAndean = 1;
 internal static const int OrogenyIslandArc = 3;
 
+
 internal float EvaluateShapingProfileLut(in float u)
 {
     const float clamped = saturate(u) * 15.0f;
@@ -144,7 +145,7 @@ internal float SubductionProfile(float distance, float reach, float peak)
 [numthreads(64, 1, 1)]
 void UpliftCS(uint3 threadID : SV_DispatchThreadID)
 {
-    const uint pointLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint pointLimit = LoadPlateLiveOffset(StepParams.PlateCount);
     if (threadID.x >= pointLimit)
     {
         return;
@@ -235,7 +236,7 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
                               uint3 groupID : SV_GroupID,
                               uint3 laneInGroup : SV_GroupThreadID)
 {
-    const uint idxLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
     const bool isLive = threadId.x < idxLimit;
 
     const uint groupFirstCell = groupID.x * SearchBlockSize;
@@ -494,7 +495,7 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
 
     // every lane now takes part in the groupshared loads and barriers - so a lane past
     // the end of the list is aware of this, but doesn't return since it has to help still
-    const uint idxLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
     const bool isLive = threadId.x < idxLimit;
 
     // the live list is in plate order, and so are the front points: the plates of a groups

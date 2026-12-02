@@ -1,13 +1,8 @@
 implementing PlanetLab;
 import LodestoneAttributes;
 import LodestoneShims;
-
-// The buffer forms of the plate passes. Each buffer is a Lodestone shim, so a spirv cook binds it as a descriptor and a
-// spirv-modern cook stores its device address, with no change here.
-
-// The crust flags (alive, continental) take one byte for each cell when the device has 8-bit storage, and one word for
-// each cell when it does not. A byte store changes only its own byte, so two threads that write neighbouring cells need
-// no atomic in either form. The word form uses four times the memory (and bandwidth, more importantly)
+// We try to use byte-sized flags when possible primarily to reduce bandwidth, but 
+// it needs int8 atomic support so has to be gated
 [ls_axis_boolean][ls_axis_kind("Capability")]
 extern static const bool CRUST_FLAG_BYTES = true;
 
@@ -250,3 +245,10 @@ Words TelemetryTilePrev;
 [ls_resource_tags("Access:WriteOnly")]
 Words HealpixStateDump;
 
+// World-grid Jump-Flood distance Transform ping-pong buffers, used in Surface/FrontJfa.slang
+// Packed uint32 per world pixel.
+// bits 0:25 = nearest front world pixel (0x03FFFFFF used for NoSeed)
+// bits 26:31 = plateId, (0x3F used for NoPlate)
+WordsIn FrontJfaIn;
+[ls_resource_tags("Access:WriteOnly")]
+Words FrontJfaOut;

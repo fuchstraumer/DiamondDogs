@@ -65,5 +65,24 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     const float3 axis = cross(centroidWorld, worldPoint);
     const float3 pullForce = axis / max(length(axis), 1e-6f) * slabWeight;
     const int3 intPull = int3(round(pullForce * PullScale));
-    AddPlatePull(underPlate * 3u, intPull);
+
+    while (true)
+    {
+        const uint leaderPlate = WaveReadLaneFirst(underPlate);
+        bool plateMatch = (leaderPlate == underPlate);
+        // sum pull vectors across all matching lanes
+        const int3 waveSum = WaveActiveSum(plateMatch ? intPull : int3(0, 0, 0));
+        if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
+        {
+            AddPlatePull(underPlate * 3u, waveSum);
+        }
+
+        // break matching lanes, so only active lanes that haven't contributed yet
+        // will remain in the next loop
+        if (plateMatch)
+        {
+            break;
+        }
+    }
+    
 }

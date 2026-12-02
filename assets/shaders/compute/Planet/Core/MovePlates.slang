@@ -35,7 +35,7 @@ float3x3 RodriguesRotation(in float3 pole, in float angle)
     const float t = 1.0f - c;
 
     return float3x3(
-        c + t * pole.x * pole.x,          t * pole.x * pole.y - s * pole.z, t * pole.x * pole.z + s * pole.y,
+        c + t * pole.x * pole.x, t * pole.x * pole.y - s * pole.z, t * pole.x * pole.z + s * pole.y,
         t * pole.y * pole.x + s * pole.z, c + t * pole.y * pole.y,          t * pole.y * pole.z - s * pole.x,
         t * pole.z * pole.x - s * pole.y, t * pole.z * pole.y + s * pole.x, c + t * pole.z * pole.z
     );

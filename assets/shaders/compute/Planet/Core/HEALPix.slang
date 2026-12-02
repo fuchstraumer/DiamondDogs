@@ -353,6 +353,54 @@ internal int HealpixSampleIndex(uint baseFace, int faceX, int faceY, uint order)
     return HealpixNeighbor(baseFace, faceX, faceY, 0, 0, order);
 }
 
+// Multi-cell neighbor lookfor for JFA (|deltaX|, |deltaY| < sideLength)
+// Falls back to two-hop cardinal walk across the 8 degree-3 vertices where direct diag. neighbor lookup fails.
+internal int HealpixJumpNeighbor(in uint baseFace, in int2 faceCoord, in int2 delta, uniform uint order)
+{
+    const int direct = HealpixNeighbor(baseFace, faceCoord.x, faceCoord.y, delta.x, delta.y, order);
+    if (direct >= 0 || delta.x == 0 || delta.y == 0)
+    {
+        return direct;
+    }
+
+    // 3 = SW (-X), 5 = SE (+X)
+    const int seamSectorX = (faceCoord.x + delta.x) < 0 ? 3 : 5;
+    const int midpointPixel = HealpixNeighbor(baseFace, faceCoord.x, faceCoord.y, delta.x, 0, order);
+    if (midpointPixel < 0)
+    {
+        return -1;
+    }
+
+    uint midFace;
+    int midX;
+    int midY;
+    HealpixDecode(uint(midpointPixel), order, midFace, midX, midY);
+
+    // Transform remaining (0, deltaY) into midFace's coordinate frame (flip BEFORE swap, matching k_SeamTransformMask).
+    int remainingDx = 0;
+    int remainingDy = delta.y;
+    
+    const uint maskX = k_SeamTransformMask[seamSectorX][baseFace >> 2u];
+    if ((maskX & k_SeamFlipX) != 0u)
+    {
+        remainingDx = -remainingDx;
+    }
+
+    if ((maskX & k_SeamFlipY) != 0u)
+    {
+        remainingDy = -remainingDy;
+    }
+
+    if ((maskX & k_SeamSwapXY) != 0u)
+    {
+        const int swapTemp = remainingDx;
+        remainingDx = remainingDy;
+        remainingDy = swapTemp;
+    }
+
+    return HealpixNeighbor(midFace, midX, midY, remainingDx, remainingDy, order);
+}
+
 
 // Verification probe - run by PlaneetGenCheck
 struct HealpixProbeParams

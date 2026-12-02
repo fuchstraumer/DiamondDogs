@@ -534,3 +534,11 @@ internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCo
 
     return TileCellAddress(tile, cell);
 }
+
+// Tons of entrypoints read this, and it's bound as a storage buffer in almost
+// every case: Use a wave broadcasting read to avoid having every thread in the
+// wave perform the load, since this doesn't seem to be scalarizing as expected
+internal uint LoadPlateLiveOffset(uniform uint plate_count)
+{
+    return WaveReadLaneFirst(PlateLiveOffset.Load(plate_count));
+}

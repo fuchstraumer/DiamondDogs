@@ -391,7 +391,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
         return;
     }
 
-    const uint totalLive = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint totalLive = LoadPlateLiveOffset(StepParams.PlateCount);
     const uint chunkBase = groupID.x * PassiveMarginChunkCells;
 
     if (chunkBase >= totalLive)

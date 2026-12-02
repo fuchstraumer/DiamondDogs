@@ -57,8 +57,9 @@ internal uint ErosionSubstepCount(in float step_kappa, in uint substep_slots)
 void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
+    const uint maxPoints = LoadPlateLiveOffset(StepParams.PlateCount);
 
-    if (slot >= PlateLiveOffset.Load(StepParams.PlateCount))
+    if (slot >= maxPoints)
     {
         return;
     }
@@ -149,8 +150,9 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
 void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
+    const uint maxPoints = LoadPlateLiveOffset(StepParams.PlateCount);
 
-    if (slot >= PlateLiveOffset.Load(StepParams.PlateCount))
+    if (slot >= maxPoints)
     {
         return;
     }
