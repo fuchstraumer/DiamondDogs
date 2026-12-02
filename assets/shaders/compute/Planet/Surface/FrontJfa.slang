@@ -58,7 +58,7 @@ void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_Gr
 
     if (bestPlate >= 0)
     {
-        const uint frontType = LoadFrontStateIn(pixel).GetSubduction();
+        const uint frontType = FrontTypesIn.Load(pixel);
         const uint seed = (frontType != FrontTypeNone) ? pixel : JfaNoSeed;
         word = PackJfaWord(uint(bestPlate), seed);
     }
@@ -578,40 +578,32 @@ internal static const uint JfaTileCentreOffset = 0xC0u; // Morton (8, 8) inside 
 internal static const uint JfaCoarseSlotsPerTile = 32u; // 16 coarse cells x 2 slots
 internal static const uint JfaCullFarKey = 0x7F800000u; // +infinity as uint
 
-groupshared uint gs_JfaTailNearestKey;
-
-// 1 - cosine is >= 0, so its float bits order like the value: InterlockedMin on the bits finds the nearest seed.
+// 1 - cosine is >= 0, so its float bits order like the value: a min on the bits finds the nearest seed.
 internal uint JfaCullKey(in float3 centre, in uint seed)
 {
     return asuint(max(0.0f, 1.0f - dot(centre, LoadJfaPosition(seed))));
 }
 
-internal bool IsJfaTileOutOfReach(in uint tileIndex, in uint groupIndex)
+// Every wave evaluates the test by itself (WaveActiveMin over the 32 slots), so the group needs no groupshared
+// memory and no barrier; all waves get the same answer. Works for any wave size.
+internal bool IsJfaTileOutOfReach(in uint tileIndex)
 {
-    if (groupIndex == 0u)
-    {
-        gs_JfaTailNearestKey = JfaCullFarKey;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
     const uint tileFirstPixel = tileIndex << 8u;
+    const float3 centre = LoadJfaPosition(tileFirstPixel + JfaTileCentreOffset);
+    uint laneKey = JfaCullFarKey;
 
-    if (groupIndex < JfaCoarseSlotsPerTile)
+    for (uint slotIndex = WaveGetLaneIndex(); slotIndex < JfaCoarseSlotsPerTile; slotIndex += WaveGetLaneCount())
     {
-        const uint coarseCell = (tileFirstPixel >> JfaChildShift) + (groupIndex >> 1u);
-        const uint seed = UnpackJfaWord(CoarseJfaIn.Load(2u * coarseCell + (groupIndex & 1u))).y;
+        const uint coarseCell = (tileFirstPixel >> JfaChildShift) + (slotIndex >> 1u);
+        const uint seed = UnpackJfaWord(CoarseJfaIn.Load(2u * coarseCell + (slotIndex & 1u))).y;
 
         if (seed != JfaNoSeed)
         {
-            const float3 centre = LoadJfaPosition(tileFirstPixel + JfaTileCentreOffset);
-            InterlockedMin(gs_JfaTailNearestKey, JfaCullKey(centre, seed));
+            laneKey = min(laneKey, JfaCullKey(centre, seed));
         }
     }
 
-    GroupMemoryBarrierWithGroupSync();
-
-    const uint nearestKey = gs_JfaTailNearestKey;
+    const uint nearestKey = WaveActiveMin(laneKey);
     if (nearestKey == JfaCullFarKey)
     {
         return true;
@@ -634,7 +626,7 @@ void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const uint tileFirstPixel = groupID.x << 8u;
 
     // Group-uniform branch: an out-of-reach tile keeps only its own fronts; every other pixel gets no seed.
-    if (IsJfaTileOutOfReach(groupID.x, groupIndex))
+    if (IsJfaTileOutOfReach(groupID.x))
     {
         const uint pixel = tileFirstPixel + groupIndex;
         const uint fineWord = FrontJfaIn.Load(pixel);

@@ -1,6 +1,7 @@
 #include "CheckHarness.hpp"
 #include "CommandBuffer.hpp"
 #include "GpuBuffers.hpp"
+#include "OwnersPacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "PlanetMath.hpp"
 #include "PlanetSession.hpp"
@@ -453,6 +454,18 @@ namespace planet
         return passed;
     }
 
+    PlanetGpuResult<std::vector<math::Int4>> ReadOwners(const GpuBuffers& buffers)
+    {
+        const PlanetGpuResult<std::vector<std::byte>> bytes = buffers.Read("Owners");
+
+        if (!bytes.has_value())
+        {
+            return std::unexpected(bytes.error());
+        }
+
+        return UnpackOwners(*bytes);
+    }
+
     bool CompareOwnersXY(std::string_view label_prefix,
                          const GpuBuffers& buffers,
                          const ReferenceSet& reference,
@@ -460,7 +473,7 @@ namespace planet
                          std::string_view cell_file,
                          int64_t allowed_differences)
     {
-        const PlanetGpuResult<std::vector<math::Int4>> actual = buffers.ReadInt4s("Owners");
+        const PlanetGpuResult<std::vector<math::Int4>> actual = ReadOwners(buffers);
         const std::optional<std::vector<int32_t>> expectedPlate = reference.Ints(plate_file);
         const std::optional<std::vector<int32_t>> expectedCell = reference.Ints(cell_file);
 

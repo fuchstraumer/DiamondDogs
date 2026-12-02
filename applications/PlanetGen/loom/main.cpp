@@ -22,6 +22,7 @@
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "MantlePlumes.hpp"
+#include "OwnersPacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "Queue.hpp"
 #include "RhiResult.hpp"
@@ -972,7 +973,7 @@ namespace
 
         if (out_snapshot != nullptr)
         {
-            const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Int4);
+            const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * planet::k_OwnerWordsPerPoint * sizeof(uint32_t);
             const size_t flagsBytes = initial.CrustFlags.size();
             const size_t stateBytes = initial.CrustState.size() * sizeof(math::Float4);
             const size_t rotBytes = initial.Rotations.size() * sizeof(math::Float4);
@@ -997,7 +998,7 @@ namespace
 
         if (!options.FrontSnapshotDir.empty())
         {
-            const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Int4);
+            const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * planet::k_OwnerWordsPerPoint * sizeof(uint32_t);
             const size_t frontBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Float4);
             const size_t cellFrontsBytes = static_cast<size_t>(initial.PointCount) *
                                            static_cast<size_t>(initial.PlateCount) * 2u * sizeof(int32_t);
@@ -1276,19 +1277,21 @@ namespace
         float MaxAbsFloatDiff{ 0.0f };
     };
 
-    // Owners holds int4 (best plate, best cell, second plate, second cell) per point. A plate id at or past the plate
+    // Owners holds two packed words (best, second) per point (OwnersPacking.hpp). A plate id at or past the plate
     // count has no crust and no front-list range, so per-plate passes read and write past their buffers.
     [[nodiscard]] size_t CountOwnersOutOfRange(std::span<const std::byte> owners, uint32_t plate_count) noexcept
     {
         size_t outOfRange = 0u;
-        const size_t points = owners.size() / sizeof(math::Int4);
+        const size_t points = owners.size() / (planet::k_OwnerWordsPerPoint * sizeof(uint32_t));
 
         for (size_t point = 0u; point < points; ++point)
         {
-            int32_t entry[4];
-            std::memcpy(entry, owners.data() + point * sizeof(math::Int4), sizeof(entry));
-            const bool bestBad = entry[0] >= static_cast<int32_t>(plate_count) || entry[0] < -1;
-            const bool secondBad = entry[2] >= static_cast<int32_t>(plate_count) || entry[2] < -1;
+            uint32_t words[2];
+            std::memcpy(words, owners.data() + point * sizeof(words), sizeof(words));
+            const int32_t bestPlate = planet::OwnerPlate(words[0]);
+            const int32_t secondPlate = planet::OwnerPlate(words[1]);
+            const bool bestBad = bestPlate >= static_cast<int32_t>(plate_count);
+            const bool secondBad = secondPlate >= static_cast<int32_t>(plate_count);
             outOfRange += (bestBad || secondBad) ? 1u : 0u;
         }
 

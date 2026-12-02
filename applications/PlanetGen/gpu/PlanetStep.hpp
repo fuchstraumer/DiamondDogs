@@ -109,7 +109,8 @@ namespace planet
         LiveDispatch,
         ShardDispatch,
         EighthPoints, // coarse JFA: 2 words per 4x4 parent
-        JfaTiles // one word per 16x16 world tile
+        JfaTiles, // one word per 16x16 world tile
+        PointsTimes2 // Owners: two packed words per point (OwnersPacking.hpp)
     };
 
     struct StepBufferSpec

@@ -373,9 +373,9 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
 
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = LiveCell.Load(groupFirstCell) / StepParams.PointCount;
+    const uint firstPlate = PlateOfFlatCell(LiveCell.Load(groupFirstCell), StepParams.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = (LiveCell.Load(groupLastCell) / StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LiveCell.Load(groupLastCell), StepParams.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -390,8 +390,8 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
         flattenedPoint = LiveCell.Load(threadId.x);
         crustFlags = LoadCrustFlags(flattenedPoint);
         isContinental = crustFlags.IsContinental();
-        const uint plateIdx = flattenedPoint / StepParams.PointCount;
-        const uint plateCell = flattenedPoint % StepParams.PointCount;
+        const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
+        const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
         const float3x4 plateTransform = LoadRotation(plateIdx);
         const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
         worldPoint = PlateToWorld(latticePoint, plateTransform);
@@ -547,9 +547,9 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
     // first and last cells bound one contiguous range of slots, even if the group spans multiple plates
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = LiveCell.Load(groupFirstCell) / StepParams.PointCount;
+    const uint firstPlate = PlateOfFlatCell(LiveCell.Load(groupFirstCell), StepParams.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = (LiveCell.Load(groupLastCell) / StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LiveCell.Load(groupLastCell), StepParams.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -560,8 +560,8 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
     if (isLive)
     {
         flattenedPoint = LiveCell.Load(threadId.x);
-        const uint plateIdx = flattenedPoint / StepParams.PointCount;
-        const uint plateCell = flattenedPoint % StepParams.PointCount;
+        const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
+        const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
         const float3x4 plateTransform = LoadRotation(plateIdx);
         const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
         worldPoint = PlateToWorld(latticePoint, plateTransform);
@@ -753,8 +753,8 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
     const CrustFlagBits crustFlags = LoadCrustFlags(flattenedPoint);
     const bool isContinental = crustFlags.IsContinental();
     
-    const uint plateIndex = flattenedPoint / StepParams.PointCount;
-    const uint plateCell = flattenedPoint % StepParams.PointCount;
+    const uint plateIndex = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
+    const uint plateCell = flattenedPoint - plateIndex * StepParams.PointCount;
     const float3x4 plateTransform = LoadRotation(plateIndex);
     const float3 worldPoint = PlateToWorld(HealpixPixToVec(plateCell, StepParams.HealpixOrder), plateTransform);
     const uint worldPix = HealpixVecToPix(worldPoint, StepParams.HealpixOrder);

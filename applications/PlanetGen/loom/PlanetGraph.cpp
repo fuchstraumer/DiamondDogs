@@ -1068,8 +1068,9 @@ namespace planet_loom
         // 21 declared scratch / live-persistent buffers
         const loom::CpuAccess frontSnapshotCpu =
             config.EnableFrontSnapshot ? loom::CpuAccess::Readback : loom::CpuAccess::None;
-        DeclareBuffer(graph, Owners, displayLifetime, planet::BufferExtent::PointsTimes4, size, loom::CpuAccess::Readback);
+        DeclareBuffer(graph, Owners, displayLifetime, planet::BufferExtent::PointsTimes2, size, loom::CpuAccess::Readback);
         DeclareBuffer(graph, FrontData, displayLifetime, planet::BufferExtent::PointsTimes4, size, frontSnapshotCpu);
+        DeclareBuffer(graph, FrontTypes, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, CollisionJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, loom::CpuAccess::Readback);
         DeclareBuffer(graph, CollideDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideDispatch, size);
         DeclareBuffer(graph, CollideScratchCounters, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideCounters, size);
@@ -1427,6 +1428,7 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                    pass.Bind(ep::FrontTypes, FrontTypes, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(points, 1, 1);
                 });
             }
@@ -1440,6 +1442,7 @@ namespace planet_loom
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags, loom::AccessModifier::ReadOnly);
+                    pass.Bind(ep::FrontTypes, FrontTypes, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(points, 1, 1);
                 });
 

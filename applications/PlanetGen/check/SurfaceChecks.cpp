@@ -4,6 +4,7 @@
 #include "CommandBuffer.hpp"
 #include "GpuBuffers.hpp"
 #include "Healpix.hpp"
+#include "OwnersPacking.hpp"
 #include "PlanetMath.hpp"
 #include "PlanetSession.hpp"
 #include "PlanetShaders.hpp"
@@ -141,7 +142,7 @@ namespace planet
         };
         const std::array<ZeroBufferSpec, 1> outputs
         {
-            ZeroBufferSpec{ "Owners", static_cast<size_t>(pointCount) * 4u * sizeof(int32_t), true },
+            ZeroBufferSpec{ "Owners", static_cast<size_t>(pointCount) * k_OwnerWordsPerPoint * sizeof(uint32_t), true },
         };
         GpuBuffers buffers(context.Session.Resources());
 
@@ -168,7 +169,7 @@ namespace planet
             return false;
         }
 
-        const PlanetGpuResult<std::vector<math::Int4>> actual = buffers.ReadInt4s("Owners");
+        const PlanetGpuResult<std::vector<math::Int4>> actual = ReadOwners(buffers);
         const std::optional<std::vector<int32_t>> bestPlate = context.Reference.Ints("owners_best_plate");
         const std::optional<std::vector<int32_t>> bestCell = context.Reference.Ints("owners_best_cell");
         const std::optional<std::vector<int32_t>> secondPlate = context.Reference.Ints("owners_second_plate");
@@ -245,7 +246,7 @@ namespace planet
             return false;
         }
 
-        const PlanetGpuResult<std::vector<math::Int4>> actual = buffers.ReadInt4s("Owners");
+        const PlanetGpuResult<std::vector<math::Int4>> actual = ReadOwners(buffers);
         const std::optional<std::vector<int32_t>> bestPlate = context.Reference.Ints("front_best_plate");
         const std::optional<std::vector<int32_t>> bestCell = context.Reference.Ints("front_best_cell");
         const std::optional<std::vector<int32_t>> secondPlate = context.Reference.Ints("front_second_plate");
@@ -294,9 +295,10 @@ namespace planet
         {
             ReferenceBufferSpec{ "PreviousPlate", "previous_plate", ReferenceArrayForm::Int, false },
         };
-        const std::array<ZeroBufferSpec, 1> zeroed
+        const std::array<ZeroBufferSpec, 2> zeroed
         {
             ZeroBufferSpec{ "FrontData", static_cast<size_t>(pointCount) * 4u * sizeof(float), true },
+            ZeroBufferSpec{ "FrontTypes", static_cast<size_t>(pointCount) * sizeof(uint32_t), false },
         };
         GpuBuffers buffers(context.Session.Resources());
 
@@ -749,6 +751,7 @@ namespace planet
                 }
             }
 
+            const std::vector<uint32_t> packedOwners = PackOwners(owners);
             GpuBuffers buffers(context.Session.Resources());
 
             if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
@@ -756,7 +759,7 @@ namespace planet
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, true) ||
                 buffers.AddStorage("CrustState", std::as_bytes(std::span{ crustState }), true) != PlanetGpuError::Success ||
-                buffers.AddStorage("Owners", std::as_bytes(std::span{ owners }), false) != PlanetGpuError::Success ||
+                buffers.AddStorage("Owners", std::as_bytes(std::span{ packedOwners }), false) != PlanetGpuError::Success ||
                 !AddCollideZeroedBuffers(buffers, size))
             {
                 return false;
@@ -944,13 +947,14 @@ namespace planet
                 owners[p] = math::Int4{ 0, static_cast<int32_t>(p), -1, -1 };
             }
 
+            const std::vector<uint32_t> packedOwners = PackOwners(owners);
             GpuBuffers buffers(context.Session.Resources());
 
             if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
                 !AddTimeUniform(buffers, **shaders, "SelectCollisionPairCS", "Pass3Constants", k_TimeMy) ||
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, false) ||
-                buffers.AddStorage("Owners", std::as_bytes(std::span{ owners }), false) != PlanetGpuError::Success ||
+                buffers.AddStorage("Owners", std::as_bytes(std::span{ packedOwners }), false) != PlanetGpuError::Success ||
                 !AddCollideZeroedBuffers(buffers, size))
             {
                 return false;

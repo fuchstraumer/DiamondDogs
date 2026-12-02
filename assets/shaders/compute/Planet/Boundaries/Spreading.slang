@@ -33,7 +33,7 @@ uint GapSourcePlate(int source)
         return uint(source) & 31u;
     }
 
-    return uint(source & ~GapHoleCopyBit) / StepParams.PointCount;
+    return PlateOfFlatCell(uint(source & ~GapHoleCopyBit), StepParams.PointCount);
 }
 
 uint GapTargetCell(uint point, uint plate);

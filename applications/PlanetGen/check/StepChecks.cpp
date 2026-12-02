@@ -2,6 +2,7 @@
 #include "CheckHarness.hpp"
 #include "CommandBuffer.hpp"
 #include "GpuBuffers.hpp"
+#include "OwnersPacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "PlanetMath.hpp"
 #include "PlanetSession.hpp"
@@ -739,6 +740,29 @@ namespace planet
         const uint32_t pointCount = meta->PointCount;
         const uint32_t plateCount = meta->PlateCount;
         const uint32_t liveCount = meta->LiveCount;
+
+        // FrontTypes is FrontData .w (the type word of each float4), as StoreFrontState writes it.
+        const size_t frontCount = frontData->size() / (4u * sizeof(float));
+        std::vector<uint32_t> frontTypes(frontCount);
+
+        for (size_t point = 0u; point < frontCount; ++point)
+        {
+            std::memcpy(&frontTypes[point], frontData->data() + point * 4u * sizeof(float) + 3u * sizeof(float), sizeof(uint32_t));
+        }
+
+        const std::span<const std::byte> frontTypeBytes = std::as_bytes(std::span{ frontTypes });
+
+        // Owners: snapshots from before 2026-12-02 hold int4 per point; the GPU now takes two packed words.
+        std::vector<std::byte> ownersBytes = *owners;
+
+        if (owners->size() == static_cast<size_t>(pointCount) * sizeof(math::Int4))
+        {
+            std::vector<math::Int4> unpacked(pointCount);
+            std::memcpy(unpacked.data(), owners->data(), owners->size());
+            const std::vector<uint32_t> packed = PackOwners(unpacked);
+            const std::span<const std::byte> packedBytes = std::as_bytes(std::span{ packed });
+            ownersBytes.assign(packedBytes.begin(), packedBytes.end());
+        }
         const size_t cellCount = static_cast<size_t>(pointCount) * static_cast<size_t>(plateCount);
 
         const std::array<UniformValue, 5> stepValues
@@ -771,8 +795,9 @@ namespace planet
                 bfBuffers.AddUniformFrom(**shaders, "FrontDistanceAndUpliftCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
                 bfBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
-                bfBuffers.AddStorage("Owners", *owners, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("FrontTypes", frontTypeBytes, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
@@ -855,8 +880,9 @@ namespace planet
                 jfaBuffers.AddUniformFrom(**shaders, "FrontUpliftFromJfaCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
                 jfaBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
-                jfaBuffers.AddStorage("Owners", *owners, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("FrontTypes", frontTypeBytes, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||

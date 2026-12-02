@@ -30,7 +30,7 @@ namespace planet
         // pass 3 and 3b write these, and the next step's OwnersCS / FillGapsCS read them
         constexpr std::array<std::string_view, 3> k_CarriedBuffers{ "PlateCapCenters", "PlateCapSpread", "PreviousPlate" };
 
-        constexpr std::array<StepBufferSpec, 33> k_ZeroedBuffers
+        constexpr std::array<StepBufferSpec, 34> k_ZeroedBuffers
         {
             StepBufferSpec{ "DockCooldown", BufferExtent::PlatesSquared },
             StepBufferSpec{ "PairVotes", BufferExtent::PlatesSquared },
@@ -49,8 +49,9 @@ namespace planet
             StepBufferSpec{ "PlateCounters", BufferExtent::PlatesTimes4 },
             StepBufferSpec{ "PlatePositionHigh", BufferExtent::PlatesTimes4 },
             StepBufferSpec{ "PlatePull", BufferExtent::PlatesTimes3 },
-            StepBufferSpec{ "Owners", BufferExtent::PointsTimes4 },
+            StepBufferSpec{ "Owners", BufferExtent::PointsTimes2 },
             StepBufferSpec{ "FrontData", BufferExtent::PointsTimes4 },
+            StepBufferSpec{ "FrontTypes", BufferExtent::Points },
             StepBufferSpec{ "CellFronts", BufferExtent::CellsTimes2 },
             StepBufferSpec{ "CollisionPairCount", BufferExtent::PlatesSquared },
             StepBufferSpec{ "CollisionPairSpeedSum", BufferExtent::PlatesSquared },
@@ -133,6 +134,8 @@ namespace planet
             return points / 8u;
         case BufferExtent::JfaTiles:
             return points / 256u;
+        case BufferExtent::PointsTimes2:
+            return points * 2u;
         case BufferExtent::CollideJob:
             return 16u;
         case BufferExtent::CollideDispatch:

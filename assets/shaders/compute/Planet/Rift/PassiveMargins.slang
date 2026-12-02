@@ -401,9 +401,9 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
 
     if (laneID.x == 0u)
     {
-        const uint firstPlate = LiveCell.Load(chunkBase) / StepParams.PointCount;
+        const uint firstPlate = PlateOfFlatCell(LiveCell.Load(chunkBase), StepParams.PointCount);
         const uint lastSlot = min(chunkBase + PassiveMarginChunkCells - 1u, totalLive - 1u);
-        const uint lastPlate = LiveCell.Load(lastSlot) / StepParams.PointCount;
+        const uint lastPlate = PlateOfFlatCell(LiveCell.Load(lastSlot), StepParams.PointCount);
         SharedGroupPlate = (firstPlate == lastPlate) ? firstPlate : NoPlate;
     }
 
@@ -472,7 +472,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
 
             AccumulateMarginCellInputState input = {};
             input.flat = LiveCell.Load(slot);
-            input.plate = input.flat / pointCount;
+            input.plate = PlateOfFlatCell(input.flat, pointCount);
             input.cell = input.flat - input.plate * pointCount;
 
             AccumulateMarginCellOutputState cellOutput = {};

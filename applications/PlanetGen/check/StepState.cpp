@@ -1,6 +1,7 @@
 #include "StepState.hpp"
 #include "GpuBuffers.hpp"
 #include "Healpix.hpp"
+#include "OwnersPacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "PlanetMath.hpp"
 #include "PlanetShaders.hpp"
@@ -772,11 +773,11 @@ namespace planet
             return false;
         }
 
-        std::vector<math::Int4> packed(pointCount);
+        std::vector<math::Int4> owners(pointCount);
 
         for (size_t i = 0u; i < pointCount; ++i)
         {
-            packed[i] = math::Int4
+            owners[i] = math::Int4
             {
                 bestPlate.has_value() ? (*bestPlate)[i] : -1,
                 bestCell.has_value() ? (*bestCell)[i] : -1,
@@ -785,6 +786,7 @@ namespace planet
             };
         }
 
+        const std::vector<uint32_t> packed = PackOwners(owners);
         return buffers.AddStorage("Owners", std::as_bytes(std::span{ packed }), readable) == PlanetGpuError::Success;
     }
 
@@ -811,6 +813,7 @@ namespace planet
         }
 
         std::vector<math::Float4> packed(pointCount);
+        std::vector<uint32_t> types(pointCount);
 
         for (size_t i = 0u; i < pointCount; ++i)
         {
@@ -819,9 +822,12 @@ namespace planet
             const float slabAgeVal = slabAge.has_value() ? (*slabAge)[i] : 0.0f;
             const uint32_t subductionVal = subduction.has_value() ? (*subduction)[i] : 0u;
             packed[i] = math::Float4{ strengthVal, speedVal, slabAgeVal, std::bit_cast<float>(subductionVal) };
+            types[i] = subductionVal;
         }
 
-        return buffers.AddStorage("FrontData", std::as_bytes(std::span{ packed }), readable) == PlanetGpuError::Success;
+        // FrontTypes holds FrontData .w alone, for the passes that need only the type.
+        return buffers.AddStorage("FrontData", std::as_bytes(std::span{ packed }), readable) == PlanetGpuError::Success &&
+               buffers.AddStorage("FrontTypes", std::as_bytes(std::span{ types }), false) == PlanetGpuError::Success;
     }
 
     bool AddCellFrontsBuffer(GpuBuffers& buffers,

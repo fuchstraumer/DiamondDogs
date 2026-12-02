@@ -28,11 +28,13 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         return;
     }
 
-    const FrontState frontState = LoadFrontStateIn(pointID);
-    if (frontState.GetSubduction() != 1u)
+    // FrontTypes is 4 bytes per point; the 16-byte FrontState loads only for the few subduction points
+    if (FrontTypesIn.Load(pointID) != 1u)
     {
         return;
     }
+
+    const FrontState frontState = LoadFrontStateIn(pointID);
 
     // torque balance is influenced by the plate going underneath this front subduction point
     const OwnersData owners = LoadOwnersIn(pointID);

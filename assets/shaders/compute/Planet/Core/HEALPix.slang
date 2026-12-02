@@ -233,6 +233,14 @@ internal int HealpixNeighbor(in uint baseFace, in int faceX, in int faceY, in in
     const int sideLength = int(1u << order);
     int neighborX = faceX + deltaX;
     int neighborY = faceY + deltaY;
+
+    // Interior fast path (~99% of calls at order 9): same face, no transform, so the two seam tables (indexed
+    // constant loads) are skipped. Same result as the general path below (seam sector 4).
+    if (uint(neighborX) < uint(sideLength) && uint(neighborY) < uint(sideLength))
+    {
+        return int(HealpixEncode(baseFace, uint(neighborX), uint(neighborY), order));
+    }
+
     int seamSector = 4;
 
     if (neighborX < 0)

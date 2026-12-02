@@ -186,6 +186,7 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaA{ "Planet.CoarseJfaA" };
     inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaB{ "Planet.CoarseJfaB" };
     inline constexpr loom::ResourceKey<loom::Buffer> JfaTileFlags{ "Planet.JfaTileFlags" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontTypes{ "Planet.FrontTypes" };
     inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
     inline constexpr loom::ResourceKey<loom::Buffer> RiftJob{ "Planet.RiftJob" };
     inline constexpr loom::ResourceKey<loom::Buffer> ErodedRelief{ "Planet.ErodedRelief" };

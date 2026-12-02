@@ -17,6 +17,33 @@ internal uint PlateCellIndex(uint plate, uint cell, uint pointCount)
     return plate * pointCount + cell;
 }
 
+// Integer division by a uniform divisor compiles to a slow reciprocal sequence (XU pipe). HEALPix point counts
+// are 12 * 4^order = 3 * 2^k, so: floor(x / (3 * 2^k)) = floor((x >> k) / 3), and floor(y / 3) equals
+// (y * 0xAAAAAAAB) >> 33 for every 32-bit y. Exact; any other divisor takes the plain division.
+internal uint DivideByUniform(uint value, uint divisor)
+{
+    const uint shift = firstbitlow(divisor);
+    const uint odd = divisor >> shift;
+
+    if (odd == 1u)
+    {
+        return value >> shift;
+    }
+
+    if (odd == 3u)
+    {
+        return uint((uint64_t(value >> shift) * 0xAAAAAAABull) >> 33u);
+    }
+
+    return value / divisor;
+}
+
+// The plate of a flat per-plate cell index (the inverse of PlateCellIndex).
+internal uint PlateOfFlatCell(uint flattened, uint pointCount)
+{
+    return DivideByUniform(flattened, pointCount);
+}
+
 internal struct CrustFlagBits
 {
     uint Bits;
@@ -196,24 +223,48 @@ struct OwnersData
 
 };
 
+// Owners is stored as two words per point (half the bytes of an int4: the readers are bandwidth-bound). A word is
+// (plate + 1) in the top 6 bits and the cell in the low 26 bits; 0 is "no plate" (-1, -1). 26 bits hold every
+// cell up to order 11, 6 bits every plate id up to 62. The host side (OwnersPacking.hpp) must match.
+internal static const uint OwnerCellBits = 26u;
+internal static const uint OwnerCellMask = (1u << OwnerCellBits) - 1u;
+
+internal uint PackOwner(int2 plateCell)
+{
+    if (plateCell.x < 0)
+    {
+        return 0u;
+    }
+
+    return (uint(plateCell.x + 1) << OwnerCellBits) | (uint(plateCell.y) & OwnerCellMask);
+}
+
+internal int2 UnpackOwner(uint word)
+{
+    const int plate = int(word >> OwnerCellBits) - 1;
+    return int2(plate, (plate < 0) ? -1 : int(word & OwnerCellMask));
+}
+
 internal OwnersData LoadOwners(uint where)
 {
-    return { Owners.Load(where) };
+    const uint2 packed = Owners.Load(where);
+    return { int4(UnpackOwner(packed.x), UnpackOwner(packed.y)) };
 }
 
 internal OwnersData LoadOwnersIn(uint where)
 {
-    return { OwnersIn.Load(where) };
+    const uint2 packed = OwnersIn.Load(where);
+    return { int4(UnpackOwner(packed.x), UnpackOwner(packed.y)) };
 }
 
 internal void StoreOwners(uint where, int2 best, int2 second)
 {
-    Owners.Store(where, int4(best.xy, second.xy));
+    Owners.Store(where, uint2(PackOwner(best), PackOwner(second)));
 }
 
 internal void StoreOwners(uint where, OwnersData owners)
 {
-    Owners.Store(where, owners.Data);
+    Owners.Store(where, uint2(PackOwner(owners.Data.xy), PackOwner(owners.Data.zw)));
 }
 
 // CrustState gets an actual struct - it's more complex, and it would be too easy for users to mix up
@@ -413,6 +464,7 @@ internal FrontState LoadFrontStateIn(uint where)
 internal void StoreFrontState(uint where, FrontState frontState)
 {
     FrontData.Store(where, frontState.Data);
+    FrontTypes.Store(where, frontState.GetSubduction());
 }
 
 internal FrontState ZeroFrontState()

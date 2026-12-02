@@ -26,8 +26,8 @@ LiveGroup FindLiveGroup(uint group)
 {
     const uint groupsPerPlate = (StepParams.PointCount + CellsPerGroup - 1u) / CellsPerGroup;
     LiveGroup result;
-    result.Plate = group / groupsPerPlate;
-    result.FirstCell = (group % groupsPerPlate) * CellsPerGroup;
+    result.Plate = DivideByUniform(group, groupsPerPlate);
+    result.FirstCell = (group - result.Plate * groupsPerPlate) * CellsPerGroup;
     return result;
 }
 
@@ -62,6 +62,9 @@ uint LoadPacked4Flags(uint plate, uint cellBase)
     return packed4;
 }
 
+// One thread evaluates the cull and the group waits at a barrier: tried on 12-02 with every thread evaluating it
+// (no barrier), and both passes got ~30 us slower, because the test (HealpixPixToVec, sincos, two loads) costs more
+// on 256 threads than the wait does.
 groupshared uint GroupCulled;
 
 // True when the group's 32 x 32 tile lies outside its plate's bounding cap, so the tile holds no live cell of that

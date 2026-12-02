@@ -23,6 +23,9 @@ extern struct IntPoints : IReadWriteBuffer<int4>;
 extern struct IntPointsIn : IReadBuffer<int4>;
 // only two passes use this, and they can get by with just two packed points
 extern struct CellPoints : IReadWriteBuffer<int2>;
+// two packed words per element (Owners: best, second; see PackOwner in Types.slang)
+extern struct WordPairs : IReadWriteBuffer<uint2>;
+extern struct WordPairsIn : IReadBuffer<uint2>;
 
 // stores alive and continental bits: bit 0 = alive, bit 1 = continental
 FlagBytes CrustFlags;
@@ -122,10 +125,11 @@ Ints BoundaryClassRaw;
 [ls_resource_tags("SameAs:BoundaryClassRaw")]
 IntsIn BoundaryClassRawIn;
 
-// .x = BestPlate, .y = BestCell, .z = SecondPlate, .w = SecondCell
-IntPoints Owners;
+// Two packed words per world point: .x = best (plate, cell), .y = second (plate, cell). See PackOwner in Types.slang.
+// OwnersData unpacks them to the int4 (BestPlate, BestCell, SecondPlate, SecondCell) that the passes use.
+WordPairs Owners;
 [ls_resource_tags("SameAs:Owners")]
-IntPointsIn OwnersIn;
+WordPairsIn OwnersIn;
 
 // Used by Front.slang
 // P * P integer counts, indexed by low * PlateCount + high. The host clears both to zero before the first dispatch.
@@ -150,6 +154,11 @@ PointsIn CrustStateIn;
 Points FrontData;
 [ls_resource_tags("SameAs:FrontData")]
 PointsIn FrontDataIn;
+// The front type of each world point (FrontData .w), written with FrontData. Readers that need only the type
+// load 4 bytes here in place of the 16-byte FrontData.
+Words FrontTypes;
+[ls_resource_tags("SameAs:FrontTypes")]
+WordsIn FrontTypesIn;
 
 // Used by FrontPoints.slang and Uplift.slang
 Counters PlateFrontPointCount;

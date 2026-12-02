@@ -118,6 +118,9 @@ namespace planet
                                        std::string_view plate_file,
                                        std::string_view cell_file,
                                        int64_t allowed_differences);
+
+    /** Reads the packed Owners buffer back as int4 (best plate, best cell, second plate, second cell) per point. */
+    [[nodiscard]] PlanetGpuResult<std::vector<math::Int4>> ReadOwners(const GpuBuffers& buffers);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_CHECK_HARNESS_HPP

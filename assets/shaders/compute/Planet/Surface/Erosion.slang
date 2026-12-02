@@ -95,7 +95,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     const float dt = StepParams.TimeStepMy / float(substepCount);
     const float kappa = min(stepKappa / float(substepCount), ErosionKappaLimit);
 
-    const uint plate = flattened / pointCount;
+    const uint plate = PlateOfFlatCell(flattened, pointCount);
     const uint cell = flattened - plate * pointCount;
     uint baseFace;
     int faceX;
