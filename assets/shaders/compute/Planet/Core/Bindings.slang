@@ -252,3 +252,20 @@ Words HealpixStateDump;
 WordsIn FrontJfaIn;
 [ls_resource_tags("Access:WriteOnly")]
 Words FrontJfaOut;
+
+// Coarse JFA (order - 2, one cell per 4x4 fine parent): two packed JFA words per coarse cell, at 2 * cell and
+// 2 * cell + 1, for the two most common plates in the parent. Seeds are FINE front pixels.
+WordsIn CoarseJfaIn;
+[ls_resource_tags("Access:WriteOnly")]
+Words CoarseJfaOut;
+
+// One word per 16x16 world tile (JfaSeedFrontsCS group): 1 when a best or second owner cell in the tile is
+// continental. JfaTailCS uses it to pick the uplift reach for its cull test.
+Words JfaTileFlags;
+[ls_resource_tags("SameAs:JfaTileFlags")]
+WordsIn JfaTileFlagsIn;
+
+// Octahedral 16+16 bit unit vector of each world pixel centre (OctEncodeUnit). Built once at init; JFA only.
+Words PositionOct;
+[ls_resource_tags("SameAs:PositionOct")]
+WordsIn PositionOctIn;

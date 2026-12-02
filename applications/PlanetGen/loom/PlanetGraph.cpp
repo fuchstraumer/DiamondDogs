@@ -153,6 +153,23 @@ namespace planet_loom
             loom::ParamsKey<JfaStepParamsHost>{ "Planet.Params.JfaStep.10" },
             loom::ParamsKey<JfaStepParamsHost>{ "Planet.Params.JfaStep.11" },
         };
+        inline constexpr std::array<loom::ParamsKey<JfaCoarseStepParamsHost>, k_MaxJfaSteps> JfaCoarseStepParams
+        {
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.0" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.1" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.2" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.3" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.4" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.5" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.6" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.7" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.8" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.9" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.10" },
+            loom::ParamsKey<JfaCoarseStepParamsHost>{ "Planet.Params.JfaCoarseStep.11" },
+        };
+        inline constexpr loom::PassKey JfaCoarseSeedPass{ "Planet.Pass.JfaCoarseSeed" };
+        inline constexpr loom::PassKey JfaTailPass{ "Planet.Pass.JfaTail" };
         inline constexpr loom::PassKey SumPullPass{ "Planet.Pass.SumPull" };
         inline constexpr loom::PassKey FrontDistanceAndUpliftPass{ "Planet.Pass.FrontDistanceAndUplift" };
         inline constexpr loom::PassKey FrontUpliftFromJfaPass{ "Planet.Pass.FrontUpliftFromJfa" };
@@ -224,7 +241,7 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 83> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 85> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
@@ -271,6 +288,7 @@ namespace planet_loom
             SortFrontPointsPass,
             BuildFrontTileCapsPass,
             JfaSeedFrontsPass,
+            JfaCoarseSeedPass,
             JfaStepPasses[0],
             JfaStepPasses[1],
             JfaStepPasses[2],
@@ -283,6 +301,7 @@ namespace planet_loom
             JfaStepPasses[9],
             JfaStepPasses[10],
             JfaStepPasses[11],
+            JfaTailPass,
             SumPullPass,
             FrontDistanceAndUpliftPass,
             FrontUpliftFromJfaPass,
@@ -311,10 +330,11 @@ namespace planet_loom
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 138> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 141> AllPassKeys
         {
             InitZeroCountersPass,
             InitTilePageTablePass,
+            BuildPositionOctPass,
             OwnersPass,
             CountVotesPass,
             SwapToMajorityPass,
@@ -360,6 +380,7 @@ namespace planet_loom
             SortFrontPointsPass,
             BuildFrontTileCapsPass,
             JfaSeedFrontsPass,
+            JfaCoarseSeedPass,
             JfaStepPasses[0],
             JfaStepPasses[1],
             JfaStepPasses[2],
@@ -372,6 +393,7 @@ namespace planet_loom
             JfaStepPasses[9],
             JfaStepPasses[10],
             JfaStepPasses[11],
+            JfaTailPass,
             SumPullPass,
             TelemetryPreUpliftPass,
             FrontDistanceAndUpliftPass,
@@ -671,9 +693,21 @@ namespace planet_loom
         return 1u;
     }
 
+    bool JfaUsesFusedTail(uint32_t order) noexcept
+    {
+        return order >= k_MinJfaTailOrder;
+    }
+
     uint32_t JfaStepCountForOrder(uint32_t order) noexcept
     {
         const uint32_t clampedOrder = std::clamp(order, 1u, k_MaxJfaSteps - 1u);
+
+        // Coarse-to-fine: JFA+1 at order - 2 (coarseSide/2 .. 1, 1); the tail then runs at full resolution.
+        if (JfaUsesFusedTail(clampedOrder))
+        {
+            return clampedOrder - 1u;
+        }
+
         return clampedOrder + 1u;
     }
 
@@ -734,6 +768,7 @@ namespace planet_loom
     {
         graph.Trigger(InitZeroCountersPass);
         graph.Trigger(InitTilePageTablePass);
+        graph.Trigger(BuildPositionOctPass);
         graph.Trigger(OwnersPass);
     }
 
@@ -830,12 +865,26 @@ namespace planet_loom
     void SetJfaStepParams(loom::Graph& graph, uint32_t order)
     {
         const uint32_t stepCount = JfaStepCountForOrder(order);
-        uint32_t jumpStep = 1u << (stepCount - 2u);
+        const uint32_t clampedOrder = std::clamp(order, 1u, k_MaxJfaSteps - 1u);
+        const bool coarseToFine = JfaUsesFusedTail(clampedOrder);
+
+        // Coarse steps start at half the coarse side (order - 2), flat steps at half the full side.
+        const uint32_t gridOrder = coarseToFine ? (clampedOrder - 2u) : clampedOrder;
+        uint32_t jumpStep = 1u << (gridOrder - 1u);
 
         for (uint32_t index = 0u; index < stepCount; ++index)
         {
-            const JfaStepParamsHost params{ .jumpStep = jumpStep };
-            graph.Set(JfaStepParams[index], params);
+            if (coarseToFine)
+            {
+                const JfaCoarseStepParamsHost params{ .jumpStep = jumpStep };
+                graph.Set(JfaCoarseStepParams[index], params);
+            }
+            else
+            {
+                const JfaStepParamsHost params{ .jumpStep = jumpStep };
+                graph.Set(JfaStepParams[index], params);
+            }
+
             jumpStep = (jumpStep > 1u) ? (jumpStep >> 1u) : 1u;
         }
     }
@@ -925,7 +974,9 @@ namespace planet_loom
     int32_t ExpectedSimulationPassCount(const PlanetGraphConfig& config) noexcept
     {
         const int32_t erosionPasses = static_cast<int32_t>(ErosionSubstepSlotsForOrder(config.HealpixOrder) * 2u);
-        const int32_t jfaSteps = static_cast<int32_t>(JfaStepCountForOrder(config.HealpixOrder));
+        // Coarse-to-fine adds JfaCoarseSeedCS and JfaTailCS to the step passes.
+        const int32_t jfaExtra = JfaUsesFusedTail(config.HealpixOrder) ? 2 : 0;
+        const int32_t jfaSteps = static_cast<int32_t>(JfaStepCountForOrder(config.HealpixOrder)) + jfaExtra;
         const int32_t corePasses = config.FrozenReferenceCrust ? 38 : (44 + jfaSteps);
         const int32_t telemetryPasses = config.EnableTelemetry ? 6 : 0;
         return corePasses + erosionPasses + telemetryPasses;
@@ -1057,6 +1108,14 @@ namespace planet_loom
         {
             DeclareBuffer(graph, FrontJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
             DeclareBuffer(graph, FrontJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, PositionOct, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
+            DeclareBuffer(graph, JfaTileFlags, loom::ResourceLifetime::Frame, planet::BufferExtent::JfaTiles, size);
+
+            if (JfaUsesFusedTail(config.HealpixOrder))
+            {
+                DeclareBuffer(graph, CoarseJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
+                DeclareBuffer(graph, CoarseJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
+            }
         }
         DeclareBuffer(graph, CellFronts, displayLifetime, planet::BufferExtent::CellsTimes2, size, frontSnapshotCpu);
         DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, frontSnapshotCpu);
@@ -1226,6 +1285,20 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(static_cast<int32_t>(tilePool.PageEntries), 1, 1);
             });
+
+            // 0c. Octahedral pixel-centre positions for the JFA candidate tests (positions never change)
+            if (!config.FrozenReferenceCrust)
+            {
+                const auto buildPositionOct = [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::BuildPositionOctCS;
+                    pass.Shader(k_Module, "BuildPositionOctCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.Bind(ep::PositionOct, PositionOct, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(points, 1, 1);
+                };
+                seq.AddDispatch(BuildPositionOctPass, initPolicy, k_Queue, buildPositionOct);
+            }
 
             // The 1D HEALPix state dump (planet.dump_state): one pass at the end of the sequence, and one stage pass
             // after each pass that kills, creates or reassigns cells. All are OnTrigger and write the same buffer.
@@ -1780,33 +1853,89 @@ namespace planet_loom
                     namespace ep = pl::JfaSeedFrontsCS;
                     pass.Shader(k_Module, "JfaSeedFrontsCS");
                     pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                     pass.Bind(ep::FrontJfaOut, FrontJfaA, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::JfaTileFlags, JfaTileFlags, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(points, 1, 1);
                 };
                 seq.AddDispatch(JfaSeedFrontsPass, simPolicy, k_Queue, buildJfaSeed);
 
-                // 26..N. JfaStepCS ping-pong (sideLength/2 .. 1, plus trailing 1 for JFA+1)
                 const uint32_t jfaStepCount = JfaStepCountForOrder(config.HealpixOrder);
 
-                for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+                if (JfaUsesFusedTail(config.HealpixOrder))
                 {
-                    const loom::ResourceKey<loom::Buffer> srcBuffer = (stepIndex % 2u == 0u) ? FrontJfaA : FrontJfaB;
-                    const loom::ResourceKey<loom::Buffer> dstBuffer = (stepIndex % 2u == 0u) ? FrontJfaB : FrontJfaA;
-                    const loom::ParamsKey<JfaStepParamsHost> paramsKey = JfaStepParams[stepIndex];
-                    const auto buildJfaStep = [k_Module, srcBuffer, dstBuffer, paramsKey, points](loom::DispatchBuilder& pass)
+                    // 26. JfaCoarseSeedCS: two plate slots per 4x4 parent (order - 2) from the fine seeds in FrontJfaA
+                    const int32_t coarseCells = points / 16;
+                    const auto buildCoarseSeed = [k_Module, coarseCells](loom::DispatchBuilder& pass)
                     {
-                        namespace ep = pl::JfaStepCS;
-                        pass.Shader(k_Module, "JfaStepCS");
+                        namespace ep = pl::JfaCoarseSeedCS;
+                        pass.Shader(k_Module, "JfaCoarseSeedCS");
                         pass.BindByName(ep::Bindings);
-                        pass.Bind(ep::FrontJfaIn, srcBuffer, loom::AccessModifier::ReadOnly);
-                        pass.Bind(ep::FrontJfaOut, dstBuffer, loom::AccessModifier::WriteOnly);
-                        pass.Params(paramsKey);
+                        pass.Bind(ep::FrontJfaIn, FrontJfaA, loom::AccessModifier::ReadOnly);
+                        pass.Bind(ep::CoarseJfaOut, CoarseJfaA, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(coarseCells, 1, 1);
+                    };
+                    seq.AddDispatch(JfaCoarseSeedPass, simPolicy, k_Queue, buildCoarseSeed);
+
+                    // 27..N. JfaCoarseStepCS ping-pong at order - 2 (coarseSide/2 .. 1, plus trailing 1)
+                    for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+                    {
+                        const loom::ResourceKey<loom::Buffer> srcBuffer = (stepIndex % 2u == 0u) ? CoarseJfaA : CoarseJfaB;
+                        const loom::ResourceKey<loom::Buffer> dstBuffer = (stepIndex % 2u == 0u) ? CoarseJfaB : CoarseJfaA;
+                        const loom::ParamsKey<JfaCoarseStepParamsHost> paramsKey = JfaCoarseStepParams[stepIndex];
+                        const auto buildCoarseStep = [k_Module, srcBuffer, dstBuffer, paramsKey, coarseCells](loom::DispatchBuilder& pass)
+                        {
+                            namespace ep = pl::JfaCoarseStepCS;
+                            pass.Shader(k_Module, "JfaCoarseStepCS");
+                            pass.BindByName(ep::Bindings);
+                            pass.Bind(ep::CoarseJfaIn, srcBuffer, loom::AccessModifier::ReadOnly);
+                            pass.Bind(ep::CoarseJfaOut, dstBuffer, loom::AccessModifier::WriteOnly);
+                            pass.Params(paramsKey);
+                            pass.DispatchThreads(coarseCells, 1, 1);
+                        };
+                        seq.AddDispatch(JfaStepPasses[stepIndex], simPolicy, k_Queue, buildCoarseStep);
+                    }
+
+                    // N+1. JfaTailCS: upsample (fine fronts keep themselves, others take the parent slot of their
+                    // plate), then steps 4, 2, 1, 1 in groupshared memory, one 16x16 tile per group
+                    const loom::ResourceKey<loom::Buffer> finalCoarse = (jfaStepCount % 2u == 0u) ? CoarseJfaA : CoarseJfaB;
+                    const auto buildJfaTail = [k_Module, finalCoarse, points](loom::DispatchBuilder& pass)
+                    {
+                        namespace ep = pl::JfaTailCS;
+                        pass.Shader(k_Module, "JfaTailCS");
+                        pass.BindByName(ep::Bindings);
+                        pass.Bind(ep::FrontJfaIn, FrontJfaA, loom::AccessModifier::ReadOnly);
+                        pass.Bind(ep::CoarseJfaIn, finalCoarse, loom::AccessModifier::ReadOnly);
+                        pass.Bind(ep::FrontJfaOut, FrontJfaB, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(points, 1, 1);
                     };
-                    seq.AddDispatch(JfaStepPasses[stepIndex], simPolicy, k_Queue, buildJfaStep);
+                    seq.AddDispatch(JfaTailPass, simPolicy, k_Queue, buildJfaTail);
+                    finalJfaBuffer = FrontJfaB;
                 }
+                else
+                {
+                    // 26..N. JfaStepCS ping-pong (sideLength/2 .. 1, plus trailing 1 for JFA+1)
+                    for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+                    {
+                        const loom::ResourceKey<loom::Buffer> srcBuffer = (stepIndex % 2u == 0u) ? FrontJfaA : FrontJfaB;
+                        const loom::ResourceKey<loom::Buffer> dstBuffer = (stepIndex % 2u == 0u) ? FrontJfaB : FrontJfaA;
+                        const loom::ParamsKey<JfaStepParamsHost> paramsKey = JfaStepParams[stepIndex];
+                        const auto buildJfaStep = [k_Module, srcBuffer, dstBuffer, paramsKey, points](loom::DispatchBuilder& pass)
+                        {
+                            namespace ep = pl::JfaStepCS;
+                            pass.Shader(k_Module, "JfaStepCS");
+                            pass.BindByName(ep::Bindings);
+                            pass.Bind(ep::FrontJfaIn, srcBuffer, loom::AccessModifier::ReadOnly);
+                            pass.Bind(ep::FrontJfaOut, dstBuffer, loom::AccessModifier::WriteOnly);
+                            pass.Params(paramsKey);
+                            pass.DispatchThreads(points, 1, 1);
+                        };
+                        seq.AddDispatch(JfaStepPasses[stepIndex], simPolicy, k_Queue, buildJfaStep);
+                    }
 
-                finalJfaBuffer = (jfaStepCount % 2u == 0u) ? FrontJfaA : FrontJfaB;
+                    finalJfaBuffer = (jfaStepCount % 2u == 0u) ? FrontJfaA : FrontJfaB;
+                }
             }
 
             // 30. SumPullCS

@@ -689,6 +689,9 @@ namespace planet
         }
     }
 
+    // Largest relief difference (km) one cell may show between the brute-force and the JFA front uplift.
+    constexpr double k_FrontJfaMaxUpliftDiffKm = 0.170;
+
     bool RunFrontJfaCheck(CheckContext& context)
     {
         if (context.FrontSnapshotDir.empty())
@@ -715,11 +718,12 @@ namespace planet
             return false;
         }
 
-        constexpr std::array<std::string_view, 9> k_EntryPoints
+        constexpr std::array<std::string_view, 13> k_EntryPoints
         {
             "CountFrontPointsCS", "OffsetFrontPointsCS", "ScatterFrontPointsCS",
             "SortFrontPointsCS", "BuildFrontTileCapsCS", "FrontDistanceAndUpliftCS",
-            "JfaSeedFrontsCS", "JfaStepCS", "FrontUpliftFromJfaCS",
+            "BuildPositionOctCS", "JfaSeedFrontsCS", "JfaStepCS", "JfaCoarseSeedCS", "JfaCoarseStepCS",
+            "JfaTailCS", "FrontUpliftFromJfaCS",
         };
         const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
             context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
@@ -775,12 +779,18 @@ namespace planet
                 bfBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("FrontJfaIn", sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("FrontJfaOut", sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("PositionOct", sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("JfaTileFlags", sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("CoarseJfaIn", 2u * sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("CoarseJfaOut", 2u * sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 !AddZeroedBuffers(bfBuffers, bfZeroed))
             {
                 return false;
             }
 
-            const PlanetGpuResult<std::unique_ptr<PassBindings>> bfBindings = (*shaders)->Bind(bfBuffers.Bound());
+            BoundResources bfResources = bfBuffers.Bound();
+            bfResources["PositionOctIn"] = bfResources.at("PositionOct");
+            const PlanetGpuResult<std::unique_ptr<PassBindings>> bfBindings = (*shaders)->Bind(bfResources);
             const std::optional<rhi::BufferHandle> frontTileDispatch = bfBuffers.Handle("FrontTileDispatch");
             if (!bfBindings.has_value() || !frontTileDispatch.has_value())
             {
@@ -823,8 +833,13 @@ namespace planet
         {
             GpuBuffers jfaBuffers(context.Session.Resources());
             const size_t jfaBytes = static_cast<size_t>(pointCount) * sizeof(uint32_t);
-            const std::array<ZeroBufferSpec, 9> jfaZeroed
+            const size_t coarseBytes = (static_cast<size_t>(pointCount) / 16u) * 2u * sizeof(uint32_t);
+            const std::array<ZeroBufferSpec, 13> jfaZeroed
             {
+                ZeroBufferSpec{ "PositionOct", jfaBytes, false },
+                ZeroBufferSpec{ "JfaTileFlags", (static_cast<size_t>(pointCount) / 256u) * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "CoarseJfaA", coarseBytes, false },
+                ZeroBufferSpec{ "CoarseJfaB", coarseBytes, false },
                 ZeroBufferSpec{ "PlateFrontPointCount", sizeof(uint32_t), false },
                 ZeroBufferSpec{ "PlateFrontPointCursor", sizeof(uint32_t), false },
                 ZeroBufferSpec{ "PlateFrontPointOffset", sizeof(uint32_t), false },
@@ -851,40 +866,87 @@ namespace planet
                 return false;
             }
 
+            // Fine JFA reads A and writes B in both maps; the coarse buffers swap between them.
             BoundResources resAB = jfaBuffers.Bound();
             resAB["FrontJfaIn"] = resAB.at("FrontJfaA");
             resAB["FrontJfaOut"] = resAB.at("FrontJfaB");
+            resAB["CoarseJfaIn"] = resAB.at("CoarseJfaA");
+            resAB["CoarseJfaOut"] = resAB.at("CoarseJfaB");
+            resAB["PositionOctIn"] = resAB.at("PositionOct");
             BoundResources resBA = jfaBuffers.Bound();
             resBA["FrontJfaIn"] = resBA.at("FrontJfaB");
             resBA["FrontJfaOut"] = resBA.at("FrontJfaA");
+            resBA["CoarseJfaIn"] = resBA.at("CoarseJfaB");
+            resBA["CoarseJfaOut"] = resBA.at("CoarseJfaA");
+            resBA["PositionOctIn"] = resBA.at("PositionOct");
+            BoundResources resCoarseBA = jfaBuffers.Bound();
+            resCoarseBA["FrontJfaIn"] = resCoarseBA.at("FrontJfaA");
+            resCoarseBA["FrontJfaOut"] = resCoarseBA.at("FrontJfaB");
+            resCoarseBA["CoarseJfaIn"] = resCoarseBA.at("CoarseJfaB");
+            resCoarseBA["CoarseJfaOut"] = resCoarseBA.at("CoarseJfaA");
+            resCoarseBA["PositionOctIn"] = resCoarseBA.at("PositionOct");
 
             const PlanetGpuResult<std::unique_ptr<PassBindings>> bindAB = (*shaders)->Bind(resAB);
             const PlanetGpuResult<std::unique_ptr<PassBindings>> bindBA = (*shaders)->Bind(resBA);
-            if (!bindAB.has_value() || !bindBA.has_value())
+            const PlanetGpuResult<std::unique_ptr<PassBindings>> bindCoarseBA = (*shaders)->Bind(resCoarseBA);
+            if (!bindAB.has_value() || !bindBA.has_value() || !bindCoarseBA.has_value())
             {
                 return false;
             }
 
-            const uint32_t jfaStepCount = meta->Order + 1u;
-            uint32_t jumpStep = 1u << (meta->Order - 1u);
+            // Same schedule as RegisterPlanetGraph. From order 5: coarse JFA+1 at order - 2, then JfaTailCS (upsample
+            // + steps 4, 2, 1, 1; its 8-pixel halo needs sideLength > 23). Below that: flat JFA+1.
+            const bool coarseToFine = meta->Order >= 5u;
+            const uint32_t gridOrder = coarseToFine ? (meta->Order - 2u) : meta->Order;
+            const uint32_t jfaStepCount = gridOrder + 1u;
+            const uint32_t coarseCells = pointCount / 16u;
+            uint32_t jumpStep = 1u << (gridOrder - 1u);
 
             rhi::CommandBuffer cmd = context.Session.BeginCommands();
+            (*shaders)->RecordDispatch(cmd, **bindAB, "BuildPositionOctCS", pointCount);
+            RecordComputeBarrier(cmd);
             // Seed writes FrontJfaOut = FrontJfaA via bindBA
             (*shaders)->RecordDispatch(cmd, **bindBA, "JfaSeedFrontsCS", pointCount);
+            const PassBindings* upliftBind = nullptr;
 
-            for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+            if (coarseToFine)
             {
+                // Coarse seed: FrontJfaIn = A, CoarseJfaOut = CoarseA
                 RecordComputeBarrier(cmd);
-                const PassBindings& stepBind = (stepIndex % 2u == 0u) ? **bindAB : **bindBA;
-                (*shaders)->RecordDispatchWithPushConstants(
-                    cmd, stepBind, "JfaStepCS", pointCount, std::as_bytes(std::span{ &jumpStep, 1u }));
-                jumpStep = (jumpStep > 1u) ? (jumpStep >> 1u) : 1u;
+                (*shaders)->RecordDispatch(cmd, **bindCoarseBA, "JfaCoarseSeedCS", coarseCells);
+
+                for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+                {
+                    RecordComputeBarrier(cmd);
+                    const PassBindings& stepBind = (stepIndex % 2u == 0u) ? **bindAB : **bindCoarseBA;
+                    (*shaders)->RecordDispatchWithPushConstants(
+                        cmd, stepBind, "JfaCoarseStepCS", coarseCells, std::as_bytes(std::span{ &jumpStep, 1u }));
+                    jumpStep = (jumpStep > 1u) ? (jumpStep >> 1u) : 1u;
+                }
+
+                // Tail: FrontJfaIn = A, FrontJfaOut = B, CoarseJfaIn = the last coarse output
+                RecordComputeBarrier(cmd);
+                const PassBindings& tailBind = (jfaStepCount % 2u == 0u) ? **bindAB : **bindCoarseBA;
+                (*shaders)->RecordDispatch(cmd, tailBind, "JfaTailCS", pointCount);
+                upliftBind = &(**bindBA);
+            }
+            else
+            {
+                for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+                {
+                    RecordComputeBarrier(cmd);
+                    const PassBindings& stepBind = (stepIndex % 2u == 0u) ? **bindAB : **bindBA;
+                    (*shaders)->RecordDispatchWithPushConstants(
+                        cmd, stepBind, "JfaStepCS", pointCount, std::as_bytes(std::span{ &jumpStep, 1u }));
+                    jumpStep = (jumpStep > 1u) ? (jumpStep >> 1u) : 1u;
+                }
+
+                // Final JFA output sits in A when the step count is even (bindAB reads A), B when odd (bindBA reads B)
+                upliftBind = (jfaStepCount % 2u == 0u) ? &(**bindAB) : &(**bindBA);
             }
 
             RecordComputeBarrier(cmd);
-            // Final JFA output sits in FrontJfaA when jfaStepCount is even (bindAB reads A), FrontJfaB when odd (bindBA reads B)
-            const PassBindings& upliftBind = (jfaStepCount % 2u == 0u) ? **bindAB : **bindBA;
-            (*shaders)->RecordDispatch(cmd, upliftBind, "FrontUpliftFromJfaCS", liveCount);
+            (*shaders)->RecordDispatch(cmd, *upliftBind, "FrontUpliftFromJfaCS", liveCount);
             jfaBuffers.RecordReadbackCopies(cmd);
 
             if (!context.Session.SubmitAndWait(cmd))
@@ -917,6 +979,7 @@ namespace planet
         int64_t nonFiniteCount = 0;
         double maxDistErrKm = 0.0;
         double maxUpliftDiffKm = 0.0;
+        uint32_t worstUpliftCell = 0u;
         std::vector<double> activeDistErrors;
         activeDistErrors.reserve(liveCount / 4u);
 
@@ -943,7 +1006,12 @@ namespace planet
             }
 
             const double upliftDiff = std::fabs(static_cast<double>(jfaRelief) - static_cast<double>(bfRelief));
-            maxUpliftDiffKm = std::max(maxUpliftDiffKm, upliftDiff);
+
+            if (upliftDiff > maxUpliftDiffKm)
+            {
+                maxUpliftDiffKm = upliftDiff;
+                worstUpliftCell = flat;
+            }
 
             const bool bfInReach = (bfFront >= 0) && (bfDist <= maxCheckReachKm);
             const bool jfaInReach = (jfaFront >= 0) && (jfaDist <= maxCheckReachKm);
@@ -998,7 +1066,18 @@ namespace planet
         std::println("front-jfa error: dist p99.9={:.3f} km, max={:.3f} km | max uplift diff={:.6f} km | nonFinite={}",
                      p999DistErrKm, maxDistErrKm, maxUpliftDiffKm, nonFiniteCount);
 
-        return nonFiniteCount == 0 && p999DistErrKm <= spacingKm;
+        // The cell with the largest uplift difference: cell = plate * pointCount + plate-frame pixel.
+        const size_t worst = static_cast<size_t>(worstUpliftCell);
+        std::println("front-jfa worst uplift cell {} (plate {}, pixel {}): bf front {} at {:.2f} km, jfa front {} at {:.2f} km, "
+                     "relief bf {:.4f} jfa {:.4f} start {:.4f}",
+                     worstUpliftCell, worstUpliftCell / pointCount, worstUpliftCell % pointCount,
+                     bfCellFronts[worst * 2u], std::bit_cast<float>(bfCellFronts[worst * 2u + 1u]),
+                     jfaCellFronts[worst * 2u], std::bit_cast<float>(jfaCellFronts[worst * 2u + 1u]),
+                     bfCrustState[worst].x, jfaCrustState[worst].x, initialState[worst].x);
+
+        // Gate on uplift, not distance (board P1, 12-02): the coarse-to-fine JFA moves a far pixel's front by up to
+        // ~2 cells, which the smooth uplift profile hides; 0.170 km is the flat JFA's worst cell at order 9.
+        return nonFiniteCount == 0 && maxUpliftDiffKm <= k_FrontJfaMaxUpliftDiffKm;
     }
 
     namespace

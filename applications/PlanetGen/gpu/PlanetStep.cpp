@@ -129,6 +129,10 @@ namespace planet
             return 3u;
         case BufferExtent::HalfPoints:
             return points / 2u;
+        case BufferExtent::EighthPoints:
+            return points / 8u;
+        case BufferExtent::JfaTiles:
+            return points / 256u;
         case BufferExtent::CollideJob:
             return 16u;
         case BufferExtent::CollideDispatch:

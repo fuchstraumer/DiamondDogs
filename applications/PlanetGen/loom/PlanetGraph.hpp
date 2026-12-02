@@ -34,6 +34,8 @@ namespace planet_loom
         planet_gen_shaders::PlanetLab::ApplyErosionCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using JfaStepParamsHost =
         planet_gen_shaders::PlanetLab::JfaStepCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+    using JfaCoarseStepParamsHost =
+        planet_gen_shaders::PlanetLab::JfaCoarseStepCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using RenderMapPanelParamsHost =
         planet_gen_shaders::PlanetLab::RenderMapPanelCS::Params<planet_gen_shaders::CookProfile::Spirv>;
 
@@ -46,7 +48,23 @@ namespace planet_loom
     /** Returns how many erosion substep pairs RegisterPlanetGraph records for a HEALPix order. */
     [[nodiscard]] uint32_t ErosionSubstepSlotsForOrder(uint32_t order) noexcept;
 
-    /** Returns how many JFA+1 step dispatches RegisterPlanetGraph records for a HEALPix order (sideLength/2 .. 1, 1). */
+    /**
+     * Lowest HEALPix order that uses the coarse-to-fine JFA (coarse order - 2, then JfaTailCS). The tail's 8-pixel
+     * halo needs sideLength > 23.
+     */
+    inline constexpr uint32_t k_MinJfaTailOrder = 5u;
+
+    /**
+     * Returns true when RegisterPlanetGraph runs the coarse-to-fine JFA: JfaCoarseSeedCS, JfaCoarseStepCS at
+     * order - 2, then JfaTailCS (upsample + steps 4, 2, 1, 1). False: flat JfaStepCS at full resolution.
+     */
+    [[nodiscard]] bool JfaUsesFusedTail(uint32_t order) noexcept;
+
+    /**
+     * Returns how many JFA step dispatches RegisterPlanetGraph records for a HEALPix order: coarse steps
+     * coarseSide/2 .. 1 plus a trailing 1 when the coarse-to-fine path runs, else flat steps sideLength/2 .. 1
+     * plus a trailing 1 (JFA+1).
+     */
     [[nodiscard]] uint32_t JfaStepCountForOrder(uint32_t order) noexcept;
 
     struct PlanetRecordGraphConfig
@@ -164,6 +182,10 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTileCaps{ "Planet.FrontTileCaps" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaA{ "Planet.FrontJfaA" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaB{ "Planet.FrontJfaB" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PositionOct{ "Planet.PositionOct" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaA{ "Planet.CoarseJfaA" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaB{ "Planet.CoarseJfaB" };
+    inline constexpr loom::ResourceKey<loom::Buffer> JfaTileFlags{ "Planet.JfaTileFlags" };
     inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
     inline constexpr loom::ResourceKey<loom::Buffer> RiftJob{ "Planet.RiftJob" };
     inline constexpr loom::ResourceKey<loom::Buffer> ErodedRelief{ "Planet.ErodedRelief" };
@@ -350,6 +372,7 @@ namespace planet_loom
     inline constexpr loom::SequenceKey StepSequence{ "Planet.StepSequence" };
     inline constexpr loom::PassKey InitZeroCountersPass{ "Planet.InitZeroCounters" };
     inline constexpr loom::PassKey InitTilePageTablePass{ "Planet.Pass.InitTilePageTable" };
+    inline constexpr loom::PassKey BuildPositionOctPass{ "Planet.Pass.BuildPositionOct" };
     inline constexpr loom::PassKey OwnersPass{ "Planet.Pass.Owners" };
     inline constexpr loom::PassKey RenderMapPass{ "Planet.RenderMap" };
     inline constexpr loom::PassKey DumpHealpixStatePass{ "Planet.DumpHealpixState" };

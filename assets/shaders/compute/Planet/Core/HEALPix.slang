@@ -401,6 +401,34 @@ internal int HealpixJumpNeighbor(in uint baseFace, in int2 faceCoord, in int2 de
     return HealpixNeighbor(midFace, midX, midY, remainingDx, remainingDy, order);
 }
 
+// Octahedral unit-vector packing, 16 bits per axis (Cigolle et al. 2014, "A Survey of Efficient Representations
+// for Independent Unit Vectors"). Max error ~6.5e-5 rad (~410 m on Earth): good for nearest-seed tests up to
+// order ~11, but NOT exact, so sim passes that must stay bit-exact keep HealpixPixToVec.
+internal uint OctEncodeUnit(in float3 direction)
+{
+    const float3 scaled = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+    float2 folded = scaled.xy;
+
+    if (scaled.z < 0.0f)
+    {
+        const float2 signs = float2((scaled.x >= 0.0f) ? 1.0f : -1.0f, (scaled.y >= 0.0f) ? 1.0f : -1.0f);
+        folded = (1.0f - abs(scaled.yx)) * signs;
+    }
+
+    const uint2 quantized = uint2(round(saturate(folded * 0.5f + 0.5f) * 65535.0f));
+    return quantized.x | (quantized.y << 16u);
+}
+
+internal float3 OctDecodeUnit(in uint packed)
+{
+    const float2 folded = float2(float(packed & 0xFFFFu), float(packed >> 16u)) * (2.0f / 65535.0f) - 1.0f;
+    float3 direction = float3(folded, 1.0f - abs(folded.x) - abs(folded.y));
+    const float fold = saturate(-direction.z);
+    direction.x += (direction.x >= 0.0f) ? -fold : fold;
+    direction.y += (direction.y >= 0.0f) ? -fold : fold;
+    return normalize(direction);
+}
+
 
 // Verification probe - run by PlaneetGenCheck
 struct HealpixProbeParams
