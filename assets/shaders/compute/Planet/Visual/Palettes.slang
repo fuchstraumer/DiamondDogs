@@ -136,7 +136,7 @@ float4 SampleElevationCorner(int pt, in float time)
         return float4(-6.0f, 0.0f, 0.0f, 0.0f);
     }
 
-    const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
+    const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(flat);
     const CrustStateData state = LoadCrustStateIn(flat);
     const FrontState front = LoadFrontStateIn(uint(pt));

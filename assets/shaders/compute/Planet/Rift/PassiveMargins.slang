@@ -310,7 +310,8 @@ internal void AccumulateSharedMarginSums(in AccumulateMarginCellOutputState accu
 internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
                                           inout AccumulateMarginCellOutputState output)
 {
-    const CrustFlagBits flags = LoadCrustFlagsIn(input.flat);
+    const uint cellAddress = PlateCellReadAddress(input.plate, input.cell, StepParams.PointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     
     if (!flags.IsAlive())
     {
@@ -331,7 +332,7 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
     }
     else if (initAgeMy > 0.0f)
     {
-        const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(input.flat).GetBirth();
+        const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(cellAddress).GetBirth();
 
         if (ageMy >= initAgeMy)
         {
@@ -359,7 +360,7 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
                     continue;
                 }
 
-                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellIndex(input.plate, uint(nbCell), StepParams.PointCount));
+                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellReadAddress(input.plate, uint(nbCell), StepParams.PointCount));
 
                 if (!nbFlags.IsAlive() || !nbFlags.IsContinental())
                 {

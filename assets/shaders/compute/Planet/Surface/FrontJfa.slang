@@ -33,7 +33,7 @@ internal bool IsOwnerCellContinental(in int plate, in int cell)
         return false;
     }
 
-    return LoadCrustFlagsIn(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount)).IsContinental();
+    return LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount)).IsContinental();
 }
 
 // Seeds world-grid JFA buffer from OwnersIn + FrontDatain. Stamps every owned pixels plateId into

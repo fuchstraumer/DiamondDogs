@@ -16,7 +16,12 @@ uint LocalBlockMorton(uint localBlockX, uint localBlockY)
 
 uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock, out uint oceanCount)
 {
-    const uint flatBase = PlateCellIndex(plate, firstPixelInBlock, StepParams.PointCount);
+    const uint flatBase = PlateCellReadAddress(plate, firstPixelInBlock, StepParams.PointCount);
+    if (flatBase == NoCell)
+    {
+        oceanCount = 0u;
+        return 0u;
+    }
     if (CRUST_FLAG_BYTES)
     {
         const uint packed4 = CrustFlagsPackedIn.Load(flatBase >> 2u);

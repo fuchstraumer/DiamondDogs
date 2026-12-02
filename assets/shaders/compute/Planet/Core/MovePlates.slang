@@ -134,4 +134,9 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         CollisionPairSpeedSum.Store(pair, 0u);
         CollisionPairDeepCount.Store(pair, 0u);
     }
+
+    if (threadId.x == 0u)
+    {
+        TileAllocator.Store(TileSlotReturned, 0);
+    }
 }

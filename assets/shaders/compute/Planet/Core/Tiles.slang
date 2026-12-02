@@ -20,21 +20,24 @@ void InitTilePageTableCS(uint3 threadId : SV_DispatchThreadID)
     TilePageTable.Store(entry, entry);
 }
 
-// runs once at init, stack order is fixed so that first pops are monotonic
+// runs once at init: pushes the unused pool tiles [InitialUsedTiles .. PoolTiles) onto the free stack
+// in reverse order so the first pops are InitialUsedTiles, InitialUsedTiles + 1, ...
 [shader("compute")][numthreads(64,1,1)]
 void InitTilePoolCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint index = threadId.x;
     const uint poolTiles = StepParams.PoolTiles;
+    const uint usedTiles = min(StepParams.InitialUsedTiles, poolTiles);
+    const uint freeTiles = poolTiles - usedTiles;
 
     if (index == 0u)
     {
-        TileAllocator.Store(TileSlotTop, int(poolTiles));
+        TileAllocator.Store(TileSlotTop, int(freeTiles));
         TileAllocator.Store(TileSlotOverflow, 0);
         TileAllocator.Store(TileSlotReturned, 0);
     }
 
-    if (index >= poolTiles)
+    if (index >= freeTiles)
     {
         return;
     }

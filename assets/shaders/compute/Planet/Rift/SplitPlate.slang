@@ -17,7 +17,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint sourcePlate = RiftJobIn.Load(RiftJobSource);
-    const uint sourceFlat = PlateCellIndex(sourcePlate, cell, pointCount);
+    const uint sourceFlat = PlateCellReadWriteAddress(sourcePlate, cell, pointCount);
     const CrustFlagBits flags = LoadCrustFlags(sourceFlat);
 
     if (!flags.IsAlive())
@@ -63,7 +63,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint targetFlat = PlateCellIndex(RiftJobIn.Load(RiftJobTarget), cell, pointCount);
+    const uint targetFlat = PlateCellWriteAddress(RiftJobIn.Load(RiftJobTarget), cell, pointCount);
     StoreCrustFlags(targetFlat, flags.Bits);
     StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
     StoreCrustFlags(sourceFlat, 0u);
@@ -91,13 +91,13 @@ void RefreshOwnersAfterRiftCS(uint3 threadId : SV_DispatchThreadID)
     const int secondCell = owners.GetSecondCell();
 
     if (bestPlate == sourcePlate && bestCell >= 0 &&
-        LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), uint(bestCell), pointCount)).IsAlive())
+        LoadCrustFlagsIn(PlateCellReadAddress(uint(targetPlate), uint(bestCell), pointCount)).IsAlive())
     {
         bestPlate = targetPlate;
     }
 
     if (secondPlate == sourcePlate && secondCell >= 0 &&
-        LoadCrustFlagsIn(PlateCellIndex(uint(targetPlate), uint(secondCell), pointCount)).IsAlive())
+        LoadCrustFlagsIn(PlateCellReadAddress(uint(targetPlate), uint(secondCell), pointCount)).IsAlive())
     {
         secondPlate = targetPlate;
     }

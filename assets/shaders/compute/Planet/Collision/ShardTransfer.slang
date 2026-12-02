@@ -41,8 +41,8 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
             continue;
         }
 
-        const uint targetFlat = PlateCellIndex(targetPlate, targetCell, pointCount);
-        const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
+        const uint targetRead = PlateCellReadWriteAddress(targetPlate, targetCell, pointCount);
+        const CrustFlagBits targetFlags = LoadCrustFlags(targetRead);
 
         if (targetFlags.IsAlive() && targetFlags.IsContinental())
         {
@@ -56,7 +56,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
             continue;
         }
 
-        const uint sourceFlat = PlateCellIndex(sourcePlate, uint(sourceCellInt), pointCount);
+        const uint sourceFlat = PlateCellReadWriteAddress(sourcePlate, uint(sourceCellInt), pointCount);
         const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
 
         if (!sourceFlags.IsAlive())
@@ -64,8 +64,9 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
             continue;
         }
 
-        StoreCrustFlags(targetFlat, PackCrustFlags(true, sourceFlags.IsContinental()));
-        StoreCrustState(targetFlat, LoadCrustState(sourceFlat));
+        const uint targetWrite = PlateCellWriteAddress(targetPlate, targetCell, pointCount);
+        StoreCrustFlags(targetWrite, PackCrustFlags(true, sourceFlags.IsContinental()));
+        StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
     }
 }
 
@@ -94,7 +95,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         const uint retiredPlate = firstbitlow(retiredMask);
         retiredMask &= (retiredMask - 1u);
 
-        const uint retiredFlat = PlateCellIndex(retiredPlate, pixel, pointCount);
+        const uint retiredFlat = PlateCellReadAddress(retiredPlate, pixel, pointCount);
 
         if (LoadCrustFlags(retiredFlat).IsAlive())
         {
@@ -114,7 +115,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         const uint sourcePlate = firstbitlow(sourceMask);
         sourceMask &= (sourceMask - 1u);
 
-        const uint sourceFlat = PlateCellIndex(sourcePlate, pixel, pointCount);
+        const uint sourceFlat = PlateCellReadAddress(sourcePlate, pixel, pointCount);
 
         if (!LoadCrustFlags(sourceFlat).IsAlive())
         {
@@ -165,7 +166,7 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 
     if (secondPlate >= 0 && secondCell >= 0 && ((acceptedSourceMask & (1u << uint(secondPlate))) != 0u))
     {
-        if (!LoadCrustFlagsIn(PlateCellIndex(uint(secondPlate), uint(secondCell), pointCount)).IsAlive())
+        if (!LoadCrustFlagsIn(PlateCellReadAddress(uint(secondPlate), uint(secondCell), pointCount)).IsAlive())
         {
             secondPlate = -1;
             secondCell = -1;
@@ -179,7 +180,7 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
         RootIsAcceptedTransfer(worldPoint, bestPlate, acceptedSourceMask, acceptedTargetMask, sourcePlate, targetPlate);
     const bool bestCleared = acceptedTransfer ||
         (bestPlate >= 0 && bestCell >= 0 && ((acceptedSourceMask & (1u << uint(bestPlate))) != 0u) &&
-         !LoadCrustFlagsIn(PlateCellIndex(uint(bestPlate), uint(bestCell), pointCount)).IsAlive());
+         !LoadCrustFlagsIn(PlateCellReadAddress(uint(bestPlate), uint(bestCell), pointCount)).IsAlive());
 
     if (bestCleared)
     {
@@ -190,7 +191,7 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
             const float3 worldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
             const float3x4 targetRotation = LoadRotation(targetPlate);
             const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
-            const bool targetAlive = LoadCrustFlagsIn(PlateCellIndex(targetPlate, targetCell, pointCount)).IsAlive();
+            const bool targetAlive = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, pointCount)).IsAlive();
 
             if (targetAlive)
             {

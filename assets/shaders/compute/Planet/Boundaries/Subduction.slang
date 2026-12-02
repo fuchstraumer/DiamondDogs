@@ -183,7 +183,7 @@ void KillSubductedCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThr
 // cells do not subduct: collision handles them.
 void KillIfSubducted(uint plate, uint cell)
 {
-    const uint flat = PlateCellIndex(plate, cell, StepParams.PointCount);
+    const uint flat = PlateCellReadAddress(plate, cell, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlags(flat);
     if (!flags.IsAlive() || flags.IsContinental())
     {
@@ -227,8 +227,8 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
     if (underPlate >= 0)
     {
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
-        const uint topFlat = PlateCellIndex(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
-        const uint underFlat = PlateCellIndex(uint(underPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+        const uint underFlat = PlateCellReadAddress(uint(underPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
         const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
         const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
         const float underAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(underFlat).GetBirth(), 0.0f);
@@ -277,7 +277,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         uint bestFrontType = FrontTypeNone;
         float bestClosingSpeed = -1.0e9f;
 
-        const uint topFlat = PlateCellIndex(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
         bool loadedTopState = false;
         CrustFlagBits topFlags = { 0u };
@@ -323,7 +323,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             }
 
             const float closingSpeed = dot(topVelocity - neighborVelocity, towardNeighbor);
-            const uint neighborFlat = PlateCellIndex(uint(neighborPlate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
+            const uint neighborFlat = PlateCellReadAddress(uint(neighborPlate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
             const CrustFlagBits neighborFlags = LoadCrustFlags(neighborFlat);
             const float neighborBirth = LoadCrustStateIn(neighborFlat).GetBirth();
             const float neighborAgeMy = max(Pass3Constants.Time - neighborBirth, 0.0f);

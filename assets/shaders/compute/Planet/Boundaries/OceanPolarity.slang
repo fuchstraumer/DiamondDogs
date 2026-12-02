@@ -78,9 +78,9 @@ bool FindOceanOverlap(in OwnersData owners, out int low, out int high)
         return false;
     }
 
-    const uint bestFlat = PlateCellIndex(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
     const CrustFlagBits crustFlagsBest = LoadCrustFlagsIn(bestFlat);
-    const uint secondFlat = PlateCellIndex(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
     const CrustFlagBits crustFlagsSecond = LoadCrustFlagsIn(secondFlat);
     if (crustFlagsBest.IsContinental() || crustFlagsSecond.IsContinental())
     {

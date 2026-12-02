@@ -167,7 +167,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
     float3 rgb = float3(0.02f, 0.04f, 0.10f);
     if (plate >= 0 && cell >= 0)
     {
-        const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
+        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
         const FrontState front = LoadFrontStateIn(uint(pt));

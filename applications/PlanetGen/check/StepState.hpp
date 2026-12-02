@@ -95,6 +95,9 @@ namespace planet
                                            const ReferenceSet& reference,
                                            CrustFlagStorage storage,
                                            std::span<const ReferenceBufferSpec> specs);
+    /** @brief Binds an identity TilePageTable and zeroed TileAllocator/FreeTiles/ReturnedTiles for dense checks. */
+    [[nodiscard]] bool AddIdentityTileBuffers(GpuBuffers& buffers, StepSize size);
+
     [[nodiscard]] bool AddParamsUniform(GpuBuffers& buffers,
                                         const PlanetShaders& shaders,
                                         std::string_view entry_point,

@@ -27,7 +27,7 @@ void FillGapsCS(uint3 threadId : SV_DispatchThreadID)
         float3x4 rotation = LoadRotation(uint(plate));
         worldPoint = WorldToPlate(worldPoint, rotation);
         cell = int(HealpixVecToPix(worldPoint, StepParams.HealpixOrder));
-        WriteNewOceanCrust(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount));
+        WriteNewOceanCrust(PlateCellWriteAddress(uint(plate), uint(cell), StepParams.PointCount));
         StoreOwners(point, int2(plate, cell), owners.Data.zw);
     }
 

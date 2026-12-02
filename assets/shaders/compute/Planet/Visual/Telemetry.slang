@@ -208,8 +208,9 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint flattened = LiveCell.Load(slot);
-    const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
-    const CrustStateData state = LoadCrustStateIn(flattened);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
+    const CrustStateData state = LoadCrustStateIn(cellAddress);
     StoreTelemetrySnap(slot, flags.IsContinental(), state.GetOrogenyType(), state.GetRelief());
 }
 
@@ -233,8 +234,9 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LiveCell.Load(slot);
-    const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
-    const CrustStateData state = LoadCrustStateIn(flattened);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
+    const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
     const float newRelief = state.GetRelief();
@@ -282,8 +284,9 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LiveCell.Load(slot);
-    const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
-    const CrustStateData state = LoadCrustStateIn(flattened);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
+    const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
     const float newRelief = state.GetRelief();
@@ -322,8 +325,9 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LiveCell.Load(slot);
-    const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
-    const CrustStateData state = LoadCrustStateIn(flattened);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
+    const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool isContinental = flags.IsContinental();
     const float relief = state.GetRelief();
     const float timeMy = UpliftConstants.Time;
@@ -416,7 +420,7 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
     if (plate >= 0 && cell >= 0)
     {
         owned = true;
-        const uint flat = PlateCellIndex(uint(plate), uint(cell), pointCount);
+        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), pointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
         isContinental = flags.IsContinental();
@@ -495,7 +499,7 @@ void TelemetryTileOccupancyCS(uint3 threadId : SV_DispatchThreadID)
 
         for (uint cellInSub = 0u; cellInSub < TelemetryTileCells4; ++cellInSub)
         {
-            const uint flat = PlateCellIndex(plate, subFirstCell + cellInSub, pointCount);
+            const uint flat = PlateCellReadAddress(plate, subFirstCell + cellInSub, pointCount);
 
             if (LoadCrustFlagsIn(flat).IsAlive())
             {
@@ -569,7 +573,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
     if (plate >= 0 && cell >= 0)
     {
         plateByte = uint(plate) & 0xffu;
-        const uint flat = PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount);
+        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
 

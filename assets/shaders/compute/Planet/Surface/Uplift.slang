@@ -185,7 +185,8 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     }
 
     const uint flattenedPt = LiveCell.Load(threadID.x);
-    const CrustFlagBits crustFlags = LoadCrustFlags(flattenedPt);
+    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPt, StepParams.PointCount);
+    const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
     const bool isContinental = crustFlags.IsContinental();
     CrustStateData crustState = ZeroCrustState();
     bool wasVolcanic = false;
@@ -204,7 +205,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
         const float shape = SubductionProfile(cellState.GetDistance(), reach, peakKm);
         const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
         const float dt = StepParams.TimeStepMy;
-        crustState = LoadCrustState(flattenedPt);
+        crustState = LoadCrustState(crustAddress);
         wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
         relief = crustState.GetRelief() + (rate * dt);
 
@@ -227,14 +228,14 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
     {
         uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
-        StoreCrustFlags(flattenedPt, flagBits);
+        StoreCrustFlags(crustAddress, flagBits);
         relief = ShapingConstants.AccretionStartRelief;
     }
 
     if (frontPoint >= 0 || isContinental)
     {
         crustState.SetRelief(relief);
-        StoreCrustState(flattenedPt, crustState);
+        StoreCrustState(crustAddress, crustState);
     }
 }
 float OceanReliefDecayFactor()
@@ -278,18 +279,18 @@ internal float MaxReachKmForCell(bool isContinental)
     return arcReachKm + 50.0f;
 }
 
-internal void ApplyUpliftForCell(uint flattenedPoint, CrustFlagBits crustFlags, int bestFrontIndex, float distanceKm)
+internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFlagBits crustFlags, int bestFrontIndex, float distanceKm)
 {
     const bool isContinental = crustFlags.IsContinental();
     StoreCellState(flattenedPoint, bestFrontIndex, distanceKm);
 
     if (bestFrontIndex < 0 && !isContinental)
     {
-        DecayOceanRelief(flattenedPoint);
+        DecayOceanRelief(crustAddress);
         return;
     }
 
-    CrustStateData crustState = LoadCrustState(flattenedPoint);
+    CrustStateData crustState = LoadCrustState(crustAddress);
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
     float relief = crustState.GetRelief();
 
@@ -354,12 +355,12 @@ internal void ApplyUpliftForCell(uint flattenedPoint, CrustFlagBits crustFlags, 
     if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
     {
         const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
-        StoreCrustFlags(flattenedPoint, flagBits);
+        StoreCrustFlags(crustAddress, flagBits);
         relief = ShapingConstants.AccretionStartRelief;
     }
 
     crustState.SetRelief(relief);
-    StoreCrustState(flattenedPoint, crustState);
+    StoreCrustState(crustAddress, crustState);
 }
 
 [shader("compute")]
@@ -379,6 +380,7 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
+    uint crustAddress = NoCell;
     float3 worldPoint = float3(0.0f, 0.0f, 0.0f);
     uint begin = 0u;
     uint end = 0u;
@@ -388,10 +390,11 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
     if (isLive)
     {
         flattenedPoint = LiveCell.Load(threadId.x);
-        crustFlags = LoadCrustFlags(flattenedPoint);
-        isContinental = crustFlags.IsContinental();
         const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
         const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
+        crustAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
+        crustFlags = LoadCrustFlags(crustAddress);
+        isContinental = crustFlags.IsContinental();
         const float3x4 plateTransform = LoadRotation(plateIdx);
         const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
         worldPoint = PlateToWorld(latticePoint, plateTransform);
@@ -525,7 +528,7 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
         distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
     }
 
-    ApplyUpliftForCell(flattenedPoint, crustFlags, bestIndex, distance);
+    ApplyUpliftForCell(flattenedPoint, crustAddress, crustFlags, bestIndex, distance);
 }
 
 [shader("compute")]
@@ -750,11 +753,12 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
     }
 
     const uint flattenedPoint = LiveCell.Load(threadID.x);
-    const CrustFlagBits crustFlags = LoadCrustFlags(flattenedPoint);
-    const bool isContinental = crustFlags.IsContinental();
-    
     const uint plateIndex = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
     const uint plateCell = flattenedPoint - plateIndex * StepParams.PointCount;
+    const uint crustAddress = PlateCellReadAddress(plateIndex, plateCell, StepParams.PointCount);
+    const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
+    const bool isContinental = crustFlags.IsContinental();
+    
     const float3x4 plateTransform = LoadRotation(plateIndex);
     const float3 worldPoint = PlateToWorld(HealpixPixToVec(plateCell, StepParams.HealpixOrder), plateTransform);
     const uint worldPix = HealpixVecToPix(worldPoint, StepParams.HealpixOrder);
@@ -843,5 +847,5 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
         }
     }
 
-    ApplyUpliftForCell(flattenedPoint, crustFlags, finalBestFront, distanceKm);
+    ApplyUpliftForCell(flattenedPoint, crustAddress, crustFlags, finalBestFront, distanceKm);
 }

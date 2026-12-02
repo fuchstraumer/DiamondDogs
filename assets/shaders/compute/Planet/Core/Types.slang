@@ -509,7 +509,7 @@ internal uint TileCellAddress(in uint tile, in uint cell)
 
 internal uint PopFreeTile()
 {
-    const uint previousTop = TileAllocator.Add(TileSlotTop, -1);
+    const int previousTop = TileAllocator.Add(TileSlotTop, -1);
 
     if (previousTop <= 0)
     {
@@ -529,27 +529,60 @@ internal uint ClaimTile(in uint entry)
         return mapped;
     }
 
-    const uint freeTile = PopFreeTile();
-    if (freeTile == NoTile)
+    // Coalesce concurrent claims for the same page entry within the wave so at most one lane per wave
+    // pops from FreeTiles for a given entry (avoids burning 32x transient tiles into ReturnedTiles).
+    uint result = NoTile;
+    bool pending = true;
+    while (pending)
     {
-        return NoTile;
+        const uint activeEntry = WaveReadLaneFirst(entry);
+        if (entry == activeEntry)
+        {
+            uint claimed = NoTile;
+            if (WaveIsFirstLane())
+            {
+                const uint existing = TilePageTable.Load(activeEntry);
+                if (existing != NoTile)
+                {
+                    claimed = existing;
+                }
+                else
+                {
+                    const uint freeTile = PopFreeTile();
+                    if (freeTile != NoTile)
+                    {
+                        const uint winnerTile = TilePageTable.CompareExchange(activeEntry, NoTile, freeTile);
+                        if (winnerTile == NoTile)
+                        {
+                            claimed = freeTile;
+                        }
+                        else
+                        {
+                            // another wave claimed the tile before us, release pass pushes the free tile back onto the stack
+                            const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
+                            ReturnedTiles.Store(uint(returnSlot), freeTile);
+                            claimed = winnerTile;
+                        }
+                    }
+                }
+            }
+
+            result = WaveReadLaneFirst(claimed);
+            pending = false;
+        }
     }
 
-    const uint winnerTile = TilePageTable.CompareExchange(entry, NoTile, freeTile);
-    if (winnerTile == NoTile)
-    {
-        return freeTile;
-    }
-
-    // another thread claimed the tile before us, release pass pushes the free tile back onto the stack
-    const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
-    ReturnedTiles.Store(uint(returnSlot), freeTile);
-    return winnerTile;
+    return result;
 }
 
 // used by passes that only read the crust. Returns NoCell for a cell in an unmapped tile (means the cell is dead)
 internal uint PlateCellReadAddress(in uint plate, in uint cell, in uint pointCount)
 {
+    if ((pointCount & TileCellMask) != 0u)
+    {
+        return PlateCellIndex(plate, cell, pointCount);
+    }
+
     const uint tile = TilePageTableIn.Load(TilePageEntry(plate, cell, pointCount));
 
     if (tile == NoTile)
@@ -560,9 +593,22 @@ internal uint PlateCellReadAddress(in uint plate, in uint cell, in uint pointCou
     return TileCellAddress(tile, cell);
 }
 
+// Translates a logical flat index (PlateCellIndex, e.g. from LiveCell) into a paged read address.
+internal uint PlateCellReadAddressFromFlat(in uint flattened, in uint pointCount)
+{
+    const uint plate = PlateOfFlatCell(flattened, pointCount);
+    const uint cell = flattened - plate * pointCount;
+    return PlateCellReadAddress(plate, cell, pointCount);
+}
+
 // for passes that write the crust - use the atomic view 
 internal uint PlateCellReadWriteAddress(in uint plate, in uint cell, in uint pointCount)
 {
+    if ((pointCount & TileCellMask) != 0u)
+    {
+        return PlateCellIndex(plate, cell, pointCount);
+    }
+
     const uint tile = TilePageTable.Load(TilePageEntry(plate, cell, pointCount));
 
     if (tile == NoTile)
@@ -576,6 +622,11 @@ internal uint PlateCellReadWriteAddress(in uint plate, in uint cell, in uint poi
 // for writes that can mark cells as alive, besides just writing the crust data
 internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCount)
 {
+    if ((pointCount & TileCellMask) != 0u)
+    {
+        return PlateCellIndex(plate, cell, pointCount);
+    }
+
     const uint entry = TilePageEntry(plate, cell, pointCount);
     const uint tile = ClaimTile(entry);
 

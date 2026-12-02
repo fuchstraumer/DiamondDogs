@@ -23,6 +23,7 @@
 #include "LoomKeys.hpp"
 #include "MantlePlumes.hpp"
 #include "OwnersPacking.hpp"
+#include "TilePacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "Queue.hpp"
 #include "RhiResult.hpp"
@@ -971,6 +972,51 @@ namespace
 
         bool ok = true;
 
+        {
+            const std::vector<std::byte> allocBytes =
+                ReadBack(resources, *graph, graph->BufferOf(planet_loom::TileAllocator), planet::k_TileAllocatorWords * sizeof(int32_t));
+            if (allocBytes.size() == planet::k_TileAllocatorWords * sizeof(int32_t))
+            {
+                int32_t allocWords[planet::k_TileAllocatorWords]{};
+                std::memcpy(allocWords, allocBytes.data(), sizeof(allocWords));
+                if (allocWords[planet::k_TileSlotOverflow] != 0)
+                {
+                    std::println(stderr, "PlanetGenLoom: FAIL - sparse tile pool overflowed ({} failed pops, free top {})",
+                                 allocWords[planet::k_TileSlotOverflow], allocWords[planet::k_TileSlotTop]);
+                    ok = false;
+                }
+            }
+            else
+            {
+                std::println(stderr, "PlanetGenLoom: failed to read back TileAllocator");
+                ok = false;
+            }
+        }
+
+        const auto readDenseCrust = [&](std::vector<std::byte>& denseFlags, std::vector<std::byte>& denseState) -> bool
+        {
+            const planet::TilePoolSize pool = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, imports.SparseTilePool);
+            const size_t poolCells = static_cast<size_t>(pool.PoolTiles) * planet::k_TileCells;
+            const size_t poolFlagBytes = poolCells * (useBytes ? 1u : sizeof(uint32_t));
+            const size_t poolStateBytes = poolCells * sizeof(math::Float4);
+            const size_t pageTableBytes = static_cast<size_t>(pool.PageEntries) * sizeof(uint32_t);
+
+            const std::vector<std::byte> pageBytes = ReadBack(resources, *graph, imports.TilePageTable, pageTableBytes);
+            const std::vector<std::byte> poolFlags = ReadBack(resources, *graph, imports.CrustFlags, poolFlagBytes);
+            const std::vector<std::byte> poolState = ReadBack(resources, *graph, imports.CrustState, poolStateBytes);
+
+            if (pageBytes.size() != pageTableBytes || poolFlags.size() != poolFlagBytes || poolState.size() != poolStateBytes)
+            {
+                return false;
+            }
+
+            std::vector<uint32_t> pageTable(pool.PageEntries);
+            std::memcpy(pageTable.data(), pageBytes.data(), pageTableBytes);
+            planet::UnpackCrustTilesToDense(pageTable, poolFlags, poolState, initial.PointCount, initial.PlateCount,
+                                            useBytes, denseFlags, denseState);
+            return true;
+        };
+
         if (out_snapshot != nullptr)
         {
             const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * planet::k_OwnerWordsPerPoint * sizeof(uint32_t);
@@ -980,12 +1026,12 @@ namespace
             const size_t poleBytes = initial.PoleRates.size() * sizeof(math::Float4);
 
             out_snapshot->Owners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
-            out_snapshot->CrustFlags = ReadBack(resources, *graph, imports.CrustFlags, flagsBytes);
-            out_snapshot->CrustState = ReadBack(resources, *graph, imports.CrustState, stateBytes);
+            const bool unpackedCrust = readDenseCrust(out_snapshot->CrustFlags, out_snapshot->CrustState);
             out_snapshot->Rotations = ReadBack(resources, *graph, imports.Rotations, rotBytes);
             out_snapshot->PoleRates = ReadBack(resources, *graph, imports.PoleRates, poleBytes);
 
-            if (out_snapshot->Owners.size() != ownersBytes ||
+            if (!unpackedCrust ||
+                out_snapshot->Owners.size() != ownersBytes ||
                 out_snapshot->CrustFlags.size() != flagsBytes ||
                 out_snapshot->CrustState.size() != stateBytes ||
                 out_snapshot->Rotations.size() != rotBytes ||
@@ -1010,8 +1056,10 @@ namespace
             const std::vector<std::byte> snapOwners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
             const std::vector<std::byte> snapFrontData = ReadBack(resources, *graph, graph->BufferOf(planet_loom::FrontData), frontBytes);
             const std::vector<std::byte> snapCellFronts = ReadBack(resources, *graph, graph->BufferOf(planet_loom::CellFronts), cellFrontsBytes);
-            const std::vector<std::byte> snapFlags = ReadBack(resources, *graph, imports.CrustFlags, flagsBytes);
-            const std::vector<std::byte> snapState = ReadBack(resources, *graph, imports.CrustState, stateBytes);
+            std::vector<std::byte> snapFlags;
+            std::vector<std::byte> snapState;
+            const bool unpackedSnapCrust = readDenseCrust(snapFlags, snapState);
+            (void)unpackedSnapCrust;
             const std::vector<std::byte> snapLiveOffsets = ReadBack(resources, *graph, graph->BufferOf(planet_loom::PlateLiveOffset), liveOffsetsBytes);
             const std::vector<std::byte> snapRiftJob = ReadBack(resources, *graph, graph->BufferOf(planet_loom::RiftJob), riftJobBytes);
 
@@ -1265,6 +1313,8 @@ namespace
         out_snapshot.Owners = *owners;
         out_snapshot.CrustFlags = *flags;
         out_snapshot.CrustState = *state;
+        planet::ZeroDeadDenseCrust(out_snapshot.CrustFlags, out_snapshot.CrustState,
+                                   (*shaders)->CrustFlags() == planet::CrustFlagStorage::Bytes);
         out_snapshot.Rotations = *rots;
         out_snapshot.PoleRates = *poles;
         return true;

@@ -7,6 +7,7 @@
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
 #include "RhiTypes.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -133,7 +134,7 @@ namespace planet
         case BufferExtent::EighthPoints:
             return points / 8u;
         case BufferExtent::JfaTiles:
-            return points / 256u;
+            return std::max<size_t>(1u, (points + 255u) / 256u);
         case BufferExtent::PointsTimes2:
             return points * 2u;
         case BufferExtent::CollideJob:

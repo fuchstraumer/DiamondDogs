@@ -149,7 +149,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                 for (uint attempt = 0u; attempt < RiftPickAttempts; ++attempt)
                 {
                     const uint cell = RiftHash(timeSeed + attempt * 0x9e3779b9u + sourcePlate) % pointCount;
-                    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(sourcePlate, cell, pointCount));
+                    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(sourcePlate, cell, pointCount));
 
                     if (!flags.IsAlive() || !flags.IsContinental())
                     {

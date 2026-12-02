@@ -808,6 +808,7 @@ namespace planet
                 bfBuffers.AddZeroedStorage("JfaTileFlags", sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("CoarseJfaIn", 2u * sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("CoarseJfaOut", 2u * sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                !AddIdentityTileBuffers(bfBuffers, StepSize{ pointCount, plateCount }) ||
                 !AddZeroedBuffers(bfBuffers, bfZeroed))
             {
                 return false;
@@ -887,6 +888,7 @@ namespace planet
                 jfaBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
+                !AddIdentityTileBuffers(jfaBuffers, StepSize{ pointCount, plateCount }) ||
                 !AddZeroedBuffers(jfaBuffers, jfaZeroed))
             {
                 return false;

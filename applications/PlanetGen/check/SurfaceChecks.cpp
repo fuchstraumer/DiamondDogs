@@ -1077,6 +1077,7 @@ namespace planet
         const std::string_view flagBuffer = CrustFlagBufferNames(storage);
 
         if (buffers.AddUniformFrom(**shaders, "ApplyMantlePlumesCS", "StepParams", paramsValues) != PlanetGpuError::Success ||
+            !AddIdentityTileBuffers(buffers, StepSize{ k_PointCount, k_PlateCount }) ||
             buffers.AddUniformFrom(**shaders, "MovePlatesAndClearCountersCS", "MovePlatesConstants", movePlatesValues) != PlanetGpuError::Success ||
             buffers.AddUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
             !AddDefaultShapingUniform(buffers) ||

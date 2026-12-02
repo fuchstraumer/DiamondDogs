@@ -81,8 +81,11 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     ErodedRelief.Store(slot, ErosionUnchanged);
 
     const uint flattened = LiveCell.Load(slot);
-    const CrustFlagBits flags = LoadCrustFlagsIn(flattened);
-    const CrustStateData state = LoadCrustStateIn(flattened);
+    const uint plate = PlateOfFlatCell(flattened, pointCount);
+    const uint cell = flattened - plate * pointCount;
+    const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);
+    const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
+    const CrustStateData state = LoadCrustStateIn(cellAddress);
     const float timeMy = UpliftConstants.Time;
     const float elevation = CellElevationKm(flags, state, timeMy);
 
@@ -95,8 +98,6 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     const float dt = StepParams.TimeStepMy / float(substepCount);
     const float kappa = min(stepKappa / float(substepCount), ErosionKappaLimit);
 
-    const uint plate = PlateOfFlatCell(flattened, pointCount);
-    const uint cell = flattened - plate * pointCount;
     uint baseFace;
     int faceX;
     int faceY;
@@ -117,7 +118,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
             continue;
         }
 
-        const uint neighbourFlat = PlateCellIndex(plate, uint(neighbour), pointCount);
+        const uint neighbourFlat = PlateCellReadAddress(plate, uint(neighbour), pointCount);
         const CrustFlagBits neighbourFlags = LoadCrustFlagsIn(neighbourFlat);
 
         // the edge of the plate: the crust on the far side belongs to another plate, so no flux
@@ -178,7 +179,11 @@ void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, 
     }
 
     const uint flattened = LiveCell.Load(slot);
-    CrustStateData state = LoadCrustState(flattened);
+    const uint pointCount = StepParams.PointCount;
+    const uint plate = PlateOfFlatCell(flattened, pointCount);
+    const uint cell = flattened - plate * pointCount;
+    const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);
+    CrustStateData state = LoadCrustState(cellAddress);
     state.SetRelief(relief);
-    StoreCrustState(flattened, state);
+    StoreCrustState(cellAddress, state);
 }

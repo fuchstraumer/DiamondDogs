@@ -1,4 +1,5 @@
 #include "PlanetGraph.hpp"
+#include "TilePacking.hpp"
 #include "CommandBuffer.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
@@ -241,7 +242,7 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 85> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 86> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
@@ -327,13 +328,14 @@ namespace planet_loom
             DecideRiftPass,
             SplitPlatePass,
             RefreshOwnersAfterRiftPass,
+            ReleaseEmptyTilesPass,
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 141> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 142> AllPassKeys
         {
             InitZeroCountersPass,
-            InitTilePageTablePass,
+            InitTilePoolPass,
             BuildPositionOctPass,
             OwnersPass,
             CountVotesPass,
@@ -425,6 +427,7 @@ namespace planet_loom
             RefreshOwnersAfterRiftPass,
             TelemetryPostRiftPass,
             TelemetryTileOccupancyPass,
+            ReleaseEmptyTilesPass,
             MovePlatesAndClearCountersPass,
             RenderMapPass,
             RecordPanelPasses[0], RecordPanelPasses[1], RecordPanelPasses[2],
@@ -492,29 +495,17 @@ namespace planet_loom
 
         void DestroyHandle(ResourceContext& resources, GraphicsResource& handle);
 
-        struct TilePoolSize
-        {
-            uint32_t PageEntries;
-            uint32_t PoolTiles;
-        };
-
-        // Stage A: an identity map over a dense pool (one pool tile per page entry), so the dense initial crust upload
-        // and every dense address stay valid. The 1.6 N pool (prep 2: peak 1.41-1.43 N at order 7, 1.20-1.22 N at
-        // order 8, plus up to ~0.2 N new in one step) comes with stage C, once the initial crust is packed into tiles.
-        [[nodiscard]] TilePoolSize ComputeTilePoolSize(uint32_t point_count, uint32_t plate_count) noexcept
-        {
-            const uint32_t pageEntries = (point_count / k_TileCells) * plate_count;
-            return TilePoolSize{ .PageEntries = pageEntries, .PoolTiles = pageEntries };
-        }
-
-        void DeclarePersistentBytes(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        void DeclarePersistentBytes(loom::GraphBuilder& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    int64_t bytes,
+                                    loom::CpuAccess cpu)
         {
             graph.Declare(loom::BufferDeclaration
             {
                 .Key = key,
                 .Lifetime = loom::ResourceLifetime::Persistent,
                 .Size = loom::SizeSource::Bytes(bytes),
-                .Cpu = loom::CpuAccess::None,
+                .Cpu = cpu,
                 .HistoryDepth = 0,
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
@@ -767,7 +758,7 @@ namespace planet_loom
     void TriggerInitialLiveView(loom::Graph& graph)
     {
         graph.Trigger(InitZeroCountersPass);
-        graph.Trigger(InitTilePageTablePass);
+        graph.Trigger(InitTilePoolPass);
         graph.Trigger(BuildPositionOctPass);
         graph.Trigger(OwnersPass);
     }
@@ -977,7 +968,7 @@ namespace planet_loom
         // Coarse-to-fine adds JfaCoarseSeedCS and JfaTailCS to the step passes.
         const int32_t jfaExtra = JfaUsesFusedTail(config.HealpixOrder) ? 2 : 0;
         const int32_t jfaSteps = static_cast<int32_t>(JfaStepCountForOrder(config.HealpixOrder)) + jfaExtra;
-        const int32_t corePasses = config.FrozenReferenceCrust ? 38 : (44 + jfaSteps);
+        const int32_t corePasses = config.FrozenReferenceCrust ? 39 : (45 + jfaSteps);
         const int32_t telemetryPasses = config.EnableTelemetry ? 6 : 0;
         return corePasses + erosionPasses + telemetryPasses;
     }
@@ -1008,20 +999,22 @@ namespace planet_loom
             graph.Import(loom::BufferImportDeclaration{ .Key = PresentConstants, .ByteSize = static_cast<int64_t>(sizeof(PresentMapParamsHost)) });
         }
 
-        // The crust pool is sized in tiles: stage A keeps it dense (see ComputeTilePoolSize)
-        const TilePoolSize tilePool = ComputeTilePoolSize(pointCount, config.PlateCount);
+        // The crust pool is sized in tiles (Stage B: dense-sized; Stage C: 1.6 N sparse pool)
+        const planet::TilePoolSize tilePool = planet::ComputeTilePoolSize(pointCount, config.PlateCount, config.SparseTilePool);
         const int64_t poolCells = static_cast<int64_t>(tilePool.PoolTiles) * static_cast<int64_t>(k_TileCells);
 
-        // 8 imported persistent state buffers
+        // 9 imported persistent state buffers (including host-packed TilePageTable)
         const int64_t flagBytes = poolCells * (config.UseByteCrustFlags ? 1 : 4);
         const int64_t stateBytes = poolCells * 16;
         const int64_t rotBytes = static_cast<int64_t>(config.PlateCount) * 3 * 16;
         const int64_t plateVec4Bytes = static_cast<int64_t>(config.PlateCount) * 16;
         const int64_t plateWordBytes = static_cast<int64_t>(config.PlateCount) * 4;
         const int64_t pointIntBytes = static_cast<int64_t>(pointCount) * 4;
+        const int64_t wordBytes = static_cast<int64_t>(sizeof(uint32_t));
 
         graph.Import(loom::BufferImportDeclaration{ .Key = CrustFlags, .ByteSize = flagBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = CrustState, .ByteSize = stateBytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = TilePageTable, .ByteSize = static_cast<int64_t>(tilePool.PageEntries) * wordBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Rotations, .ByteSize = rotBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PoleRates, .ByteSize = plateVec4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateRift, .ByteSize = plateVec4Bytes });
@@ -1029,12 +1022,10 @@ namespace planet_loom
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateCapSpread, .ByteSize = plateWordBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PreviousPlate, .ByteSize = pointIntBytes });
 
-        // Tile allocator buffers: Loom owns them, and the init passes fill them (no host data)
-        const int64_t wordBytes = static_cast<int64_t>(sizeof(uint32_t));
-        DeclarePersistentBytes(graph, TilePageTable, static_cast<int64_t>(tilePool.PageEntries) * wordBytes);
-        DeclarePersistentBytes(graph, TileAllocator, static_cast<int64_t>(k_TileAllocatorWords) * wordBytes);
-        DeclarePersistentBytes(graph, FreeTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes);
-        DeclarePersistentBytes(graph, ReturnedTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes);
+        // Tile allocator buffers: Loom owns them, and InitTilePoolCS fills them at startup
+        DeclarePersistentBytes(graph, TileAllocator, static_cast<int64_t>(k_TileAllocatorWords) * wordBytes, loom::CpuAccess::Readback);
+        DeclarePersistentBytes(graph, FreeTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes, loom::CpuAccess::None);
+        DeclarePersistentBytes(graph, ReturnedTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes, loom::CpuAccess::None);
 
         // 11 declared persistent counter buffers
         DeclareBuffer(graph, PairVotes, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
@@ -1278,14 +1269,17 @@ namespace planet_loom
             };
             seq.AddRecord(InitZeroCountersPass, initPolicy, k_Queue, initPass);
 
-            // 0b. Map every (plate, tile) page entry to its own pool tile (stage A identity map)
-            seq.AddDispatch(InitTilePageTablePass, initPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            // 0b. Push unused pool tiles [InitialUsedTiles .. PoolTiles) onto FreeTiles
+            const auto buildInitTilePool = [k_Module, tilePool](loom::DispatchBuilder& pass)
             {
-                namespace ep = pl::InitTilePageTableCS;
-                pass.Shader(k_Module, "InitTilePageTableCS");
+                namespace ep = pl::InitTilePoolCS;
+                pass.Shader(k_Module, "InitTilePoolCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(static_cast<int32_t>(tilePool.PageEntries), 1, 1);
-            });
+                pass.Bind(ep::TileAllocator, TileAllocator, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::FreeTiles, FreeTiles, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(std::max<int32_t>(1, static_cast<int32_t>(tilePool.PoolTiles)), 1, 1);
+            };
+            seq.AddDispatch(InitTilePoolPass, initPolicy, k_Queue, buildInitTilePool);
 
             // 0c. Octahedral pixel-centre positions for the JFA candidate tests (positions never change)
             if (!config.FrozenReferenceCrust)
@@ -2190,6 +2184,19 @@ namespace planet_loom
 
             addStageDump(DumpAfterRiftPass);
 
+            // 37b. ReleaseEmptyTilesCS: unmap empty tiles, clear their flags, and push empty + returned tiles to FreeTiles
+            const int32_t releaseThreads = static_cast<int32_t>(std::max(tilePool.PageEntries, tilePool.PoolTiles));
+            const auto buildReleaseEmptyTiles = [k_Module, releaseThreads](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ReleaseEmptyTilesCS;
+                pass.Shader(k_Module, "ReleaseEmptyTilesCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.DispatchThreads(releaseThreads, 1, 1);
+            };
+            seq.AddDispatch(ReleaseEmptyTilesPass, simPolicy, k_Queue, buildReleaseEmptyTiles);
+
             // 38. MovePlatesAndClearCountersCS
             seq.AddDispatch(MovePlatesAndClearCountersPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
@@ -2336,13 +2343,26 @@ namespace planet_loom
             return false;
         }
 
+        const planet::TilePoolSize tilePool = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, SparseTilePool);
+        const planet::PackedCrustTiles packed = planet::PackInitialCrustTiles(
+            initial.CrustFlags, initial.CrustState, initial.PointCount, initial.PlateCount, use_bytes, tilePool.PoolTiles);
+
+        if (packed.Overflow)
+        {
+            std::println(stderr, "PlanetGraphImports: initial live tiles exceed pool size ({})", tilePool.PoolTiles);
+            return false;
+        }
+
+        InitialUsedTiles = packed.UsedTiles;
+
         const StepParamsHost stepParams
         {
             .PointCount = initial.PointCount,
             .PlateCount = initial.PlateCount,
             .TimeStepMy = dt,
             .HealpixOrder = order,
-            .PoolTiles = ComputeTilePoolSize(initial.PointCount, initial.PlateCount).PoolTiles,
+            .PoolTiles = tilePool.PoolTiles,
+            .InitialUsedTiles = packed.UsedTiles,
         };
         const Pass3ParamsHost pass3Params{ .Time = initial.InitialTime };
         const UpliftParamsHost upliftParams{ .Time = initial.InitialTime };
@@ -2361,8 +2381,9 @@ namespace planet_loom
                CreateAndSupplyUniform(graph, resources, planet_loom::MovePlatesConstants, BufferUsageBits::ComputeShaderUBO, movePlatesParams, MovePlatesConstants) &&
                CreateAndSupplyUniform(graph, resources, planet_loom::PlumeConstants, BufferUsageBits::ComputeShaderUBO, plumeParams, PlumeConstants) &&
                CreateAndSupplyUniform(graph, resources, planet_loom::RenderMapConstants, BufferUsageBits::ComputeShaderUBO, renderMapParams, RenderMapConstants) &&
-               CreateAndSupplyStorage(graph, resources, planet_loom::CrustFlags, initial.CrustFlags, CrustFlags) &&
-               CreateAndSupplyStorage(graph, resources, planet_loom::CrustState, std::as_bytes(std::span{ initial.CrustState }), CrustState) &&
+               CreateAndSupplyStorage(graph, resources, planet_loom::CrustFlags, packed.CrustFlags, CrustFlags) &&
+               CreateAndSupplyStorage(graph, resources, planet_loom::CrustState, std::as_bytes(std::span{ packed.CrustState }), CrustState) &&
+               CreateAndSupplyStorage(graph, resources, planet_loom::TilePageTable, std::as_bytes(std::span{ packed.PageTable }), TilePageTable) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::Rotations, std::as_bytes(std::span{ initial.Rotations }), Rotations) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::PoleRates, std::as_bytes(std::span{ initial.PoleRates }), PoleRates) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::PlateRift, std::as_bytes(std::span{ zeroRift }), PlateRift) &&
@@ -2432,7 +2453,8 @@ namespace planet_loom
             .PlateCount = initial.PlateCount,
             .TimeStepMy = dt,
             .HealpixOrder = order,
-            .PoolTiles = ComputeTilePoolSize(initial.PointCount, initial.PlateCount).PoolTiles,
+            .PoolTiles = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, SparseTilePool).PoolTiles,
+            .InitialUsedTiles = InitialUsedTiles,
         };
         return UpdateUniformBuffer(resources, StepParams, planet_loom::StepParams.Name, stepParams);
     }
@@ -2458,14 +2480,26 @@ namespace planet_loom
             return false;
         }
 
+        const planet::TilePoolSize tilePool = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, SparseTilePool);
+        const planet::PackedCrustTiles packed = planet::PackInitialCrustTiles(
+            initial.CrustFlags, initial.CrustState, initial.PointCount, initial.PlateCount, use_bytes, tilePool.PoolTiles);
+
+        if (packed.Overflow)
+        {
+            return false;
+        }
+
+        InitialUsedTiles = packed.UsedTiles;
+
         const rhi::GpuWait last = graph.LastSubmit();
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
         const std::vector<math::Float4> zeroRift(initial.PlateCount, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
 
         return UpdateStepDt(resources, initial, dt, order) &&
                UpdateUniforms(resources, initial.InitialTime, width, height, view, plumes, shaping) &&
-               ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustFlags, planet_loom::CrustFlags.Name, initial.CrustFlags) &&
-               ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustState, planet_loom::CrustState.Name, std::as_bytes(std::span{ initial.CrustState })) &&
+               ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustFlags, planet_loom::CrustFlags.Name, packed.CrustFlags) &&
+               ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustState, planet_loom::CrustState.Name, std::as_bytes(std::span{ packed.CrustState })) &&
+               ResetStorageBuffer(resources, afterGraph, last.Submitted, TilePageTable, planet_loom::TilePageTable.Name, std::as_bytes(std::span{ packed.PageTable })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, Rotations, planet_loom::Rotations.Name, std::as_bytes(std::span{ initial.Rotations })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, PoleRates, planet_loom::PoleRates.Name, std::as_bytes(std::span{ initial.PoleRates })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, PlateRift, planet_loom::PlateRift.Name, std::as_bytes(std::span{ zeroRift })) &&
@@ -2486,6 +2520,7 @@ namespace planet_loom
         DestroyHandle(resources, PresentConstants);
         DestroyHandle(resources, CrustFlags);
         DestroyHandle(resources, CrustState);
+        DestroyHandle(resources, TilePageTable);
         DestroyHandle(resources, Rotations);
         DestroyHandle(resources, PoleRates);
         DestroyHandle(resources, PlateRift);

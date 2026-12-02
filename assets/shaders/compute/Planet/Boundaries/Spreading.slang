@@ -89,17 +89,21 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
         const int source = GapSourceIn.Load(point);
         plate = int(GapSourcePlate(source));
         const uint cell = GapTargetCell(point, uint(plate));
-        const uint targetFlat = PlateCellIndex(uint(plate), cell, StepParams.PointCount);
 
         if (IsEncodedNewOceanGap(source))
         {
-            WriteNewOceanCrust(targetFlat);
+            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, StepParams.PointCount);
+            WriteNewOceanCrust(targetAddr);
         }
         else if (!IsEncodedKeepExistingGap(source))
         {
             const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
             const uint sourceFlat = uint(source & ~GapHoleCopyBit);
-            CopyCrust(sourceFlat, targetFlat, !isHoleCopy);
+            const uint sourcePlate = PlateOfFlatCell(sourceFlat, StepParams.PointCount);
+            const uint sourceCell = sourceFlat - sourcePlate * StepParams.PointCount;
+            const uint sourceAddr = PlateCellReadWriteAddress(sourcePlate, sourceCell, StepParams.PointCount);
+            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, StepParams.PointCount);
+            CopyCrust(sourceAddr, targetAddr, !isHoleCopy);
         }
 
         StoreOwners(point, int2(plate, int(cell)), owners.Data.zw);
@@ -122,7 +126,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 {
     const uint prevCell = GapTargetCell(point, prevPlate);
 
-    if (LoadCrustFlagsIn(PlateCellIndex(prevPlate, prevCell, StepParams.PointCount)).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellReadAddress(prevPlate, prevCell, StepParams.PointCount)).IsAlive())
     {
         return prevPlate;
     }
@@ -216,7 +220,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         const uint candidateCell = GapTargetCell(point, candidatePlate);
 
-        if (LoadCrustFlagsIn(PlateCellIndex(candidatePlate, candidateCell, StepParams.PointCount)).IsAlive())
+        if (LoadCrustFlagsIn(PlateCellReadAddress(candidatePlate, candidateCell, StepParams.PointCount)).IsAlive())
         {
             continue;
         }
@@ -233,7 +237,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 // untouched so no live cell is overwritten or concurrently read by CopyCrust.
 int ClassifyGap(uint plate, uint cell)
 {
-    if (LoadCrustFlagsIn(PlateCellIndex(plate, cell, StepParams.PointCount)).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellReadAddress(plate, cell, StepParams.PointCount)).IsAlive())
     {
         return EncodeKeepExistingGap(plate);
     }
@@ -263,7 +267,7 @@ int ClassifyGap(uint plate, uint cell)
         }
 
         const uint neighborFlat = PlateCellIndex(plate, uint(neighbor), StepParams.PointCount);
-        const CrustFlagBits neighborFlags = LoadCrustFlagsIn(neighborFlat);
+        const CrustFlagBits neighborFlags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(neighbor), StepParams.PointCount));
         if (!neighborFlags.IsAlive())
         {
             continue;

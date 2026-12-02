@@ -103,6 +103,7 @@ namespace planet_loom
         bool LiveMode{ false };
         bool EnableCapturePass{ false };
         bool EnableTelemetry{ false };
+        bool SparseTilePool{ true };
         bool EnableStateDump{ false };
         bool EnableFrontSnapshot{ false };
         // The verify run sets it: the crust passes then do what the frozen reference does (subduction kills
@@ -372,7 +373,8 @@ namespace planet_loom
     // Sequence and passes
     inline constexpr loom::SequenceKey StepSequence{ "Planet.StepSequence" };
     inline constexpr loom::PassKey InitZeroCountersPass{ "Planet.InitZeroCounters" };
-    inline constexpr loom::PassKey InitTilePageTablePass{ "Planet.Pass.InitTilePageTable" };
+    inline constexpr loom::PassKey InitTilePoolPass{ "Planet.Pass.InitTilePool" };
+    inline constexpr loom::PassKey ReleaseEmptyTilesPass{ "Planet.Pass.ReleaseEmptyTiles" };
     inline constexpr loom::PassKey BuildPositionOctPass{ "Planet.Pass.BuildPositionOct" };
     inline constexpr loom::PassKey OwnersPass{ "Planet.Pass.Owners" };
     inline constexpr loom::PassKey RenderMapPass{ "Planet.RenderMap" };
@@ -488,6 +490,7 @@ namespace planet_loom
 
         GraphicsResource CrustFlags;
         GraphicsResource CrustState;
+        GraphicsResource TilePageTable;
         GraphicsResource Rotations;
         GraphicsResource PoleRates;
         GraphicsResource PlateRift;
@@ -499,6 +502,9 @@ namespace planet_loom
         bool RiftEnabled{ false };
         // True when the graph uses the active JFA front-distance path (false for --verify FrozenReferenceCrust)
         bool UseJfa{ true };
+        // True for T12 Stage C (1.6 N sparse pool); false for Stage B (dense-sized pool with real allocation)
+        bool SparseTilePool{ true };
+        uint32_t InitialUsedTiles{ 0u };
 
         [[nodiscard]] bool SupplyAll(loom::Graph& graph,
                                      ResourceContext& resources,

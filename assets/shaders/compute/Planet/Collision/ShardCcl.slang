@@ -672,7 +672,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
         ShardParent.Store(pixel, root);
     }
 
-    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount));
+    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount));
     const uint isCont = flags.IsContinental() ? 1u : 0u;
 
     if (WaveActiveAllEqual(root))

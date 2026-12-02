@@ -95,8 +95,8 @@ bool FindContinentalOverlap(in OwnersData owners, out uint lowPlate, out uint hi
         return false;
     }
 
-    const uint bestFlat = PlateCellIndex(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
-    const uint secondFlat = PlateCellIndex(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(bestFlat);
     const CrustFlagBits secondFlags = LoadCrustFlagsIn(secondFlat);
     if (!bestFlags.IsAlive() || !bestFlags.IsContinental() ||
@@ -126,9 +126,9 @@ bool FindDockingOverlap(in OwnersData owners, out uint lowPlate, out uint highPl
     }
 
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(
-        PlateCellIndex(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount));
+        PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount));
     const CrustFlagBits secondFlags = LoadCrustFlagsIn(
-        PlateCellIndex(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount));
+        PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount));
     if (!bestFlags.IsAlive() || !secondFlags.IsAlive() || bestFlags.IsContinental() == secondFlags.IsContinental())
     {
         return false;
@@ -162,7 +162,7 @@ bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
 {
     if (owners.GetBestPlate() == int(plate))
     {
-        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(owners.GetBestCell()), StepParams.PointCount));
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetBestCell()), StepParams.PointCount));
 
         if (flags.IsAlive() && flags.IsContinental())
         {
@@ -172,7 +172,7 @@ bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
 
     if (owners.GetSecondPlate() == int(plate))
     {
-        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(plate, uint(owners.GetSecondCell()), StepParams.PointCount));
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetSecondCell()), StepParams.PointCount));
 
         if (flags.IsAlive() && flags.IsContinental())
         {

@@ -14,6 +14,7 @@ struct OwnersParams
     uint HealpixOrder;
 
     uint PoolTiles;
+    uint InitialUsedTiles;
 };
 
 ConstantBuffer<OwnersParams> StepParams;
@@ -114,7 +115,7 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
             worldPoint.z * SharedRotationR2[plate];
 
         const int cell = int(HealpixVecToPix(frameDirection, StepParams.HealpixOrder));
-        const uint flattenedIdx = PlateCellIndex(plate, uint(cell), StepParams.PointCount);
+        const uint flattenedIdx = PlateCellReadAddress(plate, uint(cell), StepParams.PointCount);
         CrustFlagBits crustFlags = LoadCrustFlagsIn(flattenedIdx);
         if (!crustFlags.IsAlive())
         {

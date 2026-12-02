@@ -2,6 +2,7 @@
 #include "GpuBuffers.hpp"
 #include "Healpix.hpp"
 #include "OwnersPacking.hpp"
+#include "TilePacking.hpp"
 #include "PlanetGpuErrors.hpp"
 #include "PlanetMath.hpp"
 #include "PlanetShaders.hpp"
@@ -298,6 +299,15 @@ namespace planet
         return true;
     }
 
+    bool AddIdentityTileBuffers(GpuBuffers& buffers, StepSize size)
+    {
+        const std::vector<uint32_t> identityTable = MakeIdentityTilePageTable(size.PointCount, size.PlateCount);
+        return buffers.AddStorage("TilePageTable", std::as_bytes(std::span{ identityTable }), false) == PlanetGpuError::Success &&
+               buffers.AddZeroedStorage("TileAllocator", k_TileAllocatorWords * sizeof(uint32_t), false) == PlanetGpuError::Success &&
+               buffers.AddZeroedStorage("FreeTiles", sizeof(uint32_t), false) == PlanetGpuError::Success &&
+               buffers.AddZeroedStorage("ReturnedTiles", sizeof(uint32_t), false) == PlanetGpuError::Success;
+    }
+
     bool AddParamsUniform(GpuBuffers& buffers,
                           const PlanetShaders& shaders,
                           std::string_view entry_point,
@@ -312,7 +322,8 @@ namespace planet
             UniformFloat("TimeStepMy", time_step_my),
             UniformUint("HealpixOrder", healpix_order),
         };
-        return buffers.AddUniformFrom(shaders, entry_point, "StepParams", values) == PlanetGpuError::Success;
+        return buffers.AddUniformFrom(shaders, entry_point, "StepParams", values) == PlanetGpuError::Success &&
+               AddIdentityTileBuffers(buffers, size);
     }
 
     bool AddTimeUniform(GpuBuffers& buffers,

@@ -298,11 +298,12 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
     }
 
     const uint flattenedPoint = LiveCell.Load(threadId.x);
-    const CrustFlagBits crustFlags = LoadCrustFlags(flattenedPoint);
-    const bool isContinental = crustFlags.IsContinental();
-
     const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
     const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
+    const uint cellAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
+    const CrustFlagBits crustFlags = LoadCrustFlags(cellAddress);
+    const bool isContinental = crustFlags.IsContinental();
+
     const float3x4 plateTransform = LoadRotation(plateIdx);
     const float3 latticePoint = HealpixPixToVec(plateCell, StepParams.HealpixOrder);
     const float3 worldPoint = PlateToWorld(latticePoint, plateTransform);
@@ -333,7 +334,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
                            plume.LifeEnvelope * crustFactor * PlumeConstants.GlobalStrength;
     }
 
-    CrustStateData crustState = LoadCrustState(flattenedPoint);
+    CrustStateData crustState = LoadCrustState(cellAddress);
     float relief = crustState.GetRelief();
     const float dt = StepParams.TimeStepMy;
     bool modified = false;
@@ -389,9 +390,9 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         PlumeConstants.AccretionThresholdKm > 0.0f &&
         relief > PlumeConstants.AccretionThresholdKm)
     {
-        StoreCrustFlags(flattenedPoint, PackCrustFlags(crustFlags.IsAlive(), true));
+        StoreCrustFlags(cellAddress, PackCrustFlags(crustFlags.IsAlive(), true));
     }
 
     crustState.SetRelief(relief);
-    StoreCrustState(flattenedPoint, crustState);
+    StoreCrustState(cellAddress, crustState);
 }

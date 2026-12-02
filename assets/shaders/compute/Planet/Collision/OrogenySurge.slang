@@ -175,7 +175,7 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
     if (targetCell < StepParams.PointCount)
     {
         const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
-        const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellIndex(targetPlate, targetCell, StepParams.PointCount));
+        const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, StepParams.PointCount));
         const bool isFree = !(targetFlags.IsAlive() && targetFlags.IsContinental());
 
         if (isFree)
@@ -269,7 +269,7 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
-    const uint targetFlat = PlateCellIndex(targetPlate, targetCell, StepParams.PointCount);
+    uint targetFlat = PlateCellReadWriteAddress(targetPlate, targetCell, StepParams.PointCount);
     const float distanceKm = SutureDistance.Load(targetCell);
     const float escapeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotEscapeRadiusBits));
     const float surgeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotSurgeRadiusBits));
@@ -280,6 +280,7 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
 
     if (!isContinental && escapeRadiusKm >= 0.0f && distanceKm <= escapeRadiusKm)
     {
+        targetFlat = PlateCellWriteAddress(targetPlate, targetCell, StepParams.PointCount);
         StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
         StoreCrustState(targetFlat, 0.0f, Pass3Constants.Time, Pass3Constants.Time, 0);
         isContinental = true;
