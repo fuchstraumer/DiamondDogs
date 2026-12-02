@@ -32,6 +32,8 @@ internal static const uint ShardJobRetireHostMask = 6u;
 // Groupshared storage for 16x16 world-grid tile union-find (256 Morton entries).
 groupshared int SharedShardPlate[256];
 groupshared uint SharedShardParent[256];
+groupshared uint SharedTileUniform;
+
 
 internal uint ShardHash(uint value)
 {
@@ -97,10 +99,36 @@ internal void UnionShardShared(uint indexA, uint indexB)
     }
 }
 
+// UnionShardGlobal only ever decreases `SharedParent[x]` via Min, so 
+// we can use lockfree path halving without races!
 internal uint FindShardRootGlobal(uint pixelIndex)
 {
     uint current = pixelIndex;
 
+    while (true)
+    {
+        const uint parent = ShardParent.Load(current);
+
+        if (parent == current)
+        {
+            return current;
+        }
+
+        const uint grandParent = ShardParent.Load(parent);
+        if (grandParent < parent)
+        {
+            // atomic will be skipped once parent is already a root
+            ShardParent.Min(current, grandParent);
+        }
+
+        current = grandParent;
+    }
+}
+
+// readonly version of above for ShardFlattenAndCountCS
+internal uint FindShardRootReadOnly(uint pixelIndex)
+{
+    uint current = pixelIndex;
     while (true)
     {
         const uint parent = ShardParent.Load(current);
@@ -264,7 +292,7 @@ internal bool PixelIsAcceptedTransfer(uint worldPoint,
                                   outTargetPlate);
 }
 
-internal static const uint ShardCadenceSteps = 4u;
+internal static const uint ShardCadenceSteps = 1u;
 internal static const uint NoShardCollisionPair = 0xFFFFFFFFu;
 
 // Stage 0: gate the 8-pass shard absorption chain on cadence or a collision step.
@@ -319,7 +347,6 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     const bool inBounds = pixel < StepParams.PointCount;
     const int plate = inBounds ? LoadOwnersIn(pixel).GetBestPlate() : -1;
     SharedShardPlate[localMorton] = plate;
-    SharedShardParent[localMorton] = (plate >= 0) ? localMorton : NoShardRoot;
 
     if (inBounds)
     {
@@ -338,6 +365,37 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
             ShardJob.Store(pixel, 0u);
         }
     }
+
+    if (localMorton == 0u)
+    {
+        SharedTileUniform = (plate >= 0) ? 1u : 0u;
+    }
+
+    // doing this wave-uniformity check does mean that we need 2 upfront barriers, but when it
+    // does give us an early return, it should save a ton of work (and it will fire often, since
+    // most tiles are uniform and made up of one plate, especially as order increases!)
+    GroupMemoryBarrierWithGroupSync();
+
+    // wave coalesced uniformity check: is this tile of the grid uniform in terms of plate assignment?
+    const bool waveUniform = WaveActiveAllTrue(plate == SharedShardPlate[0u]);
+    if (WaveIsFirstLane() && !waveUniform)
+    {
+        InterlockedAnd(SharedTileUniform, 0u);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (SharedTileUniform != 0u)
+    {
+        if (inBounds)
+        {
+            ShardParent.Store(pixel, groupId.x << 8u);
+        }
+
+        return;
+    }
+
+    SharedShardParent[localMorton] = (plate >= 0) ? localMorton : NoShardRoot;
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -400,78 +458,142 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     }
 }
 
+groupshared int SharedEdgePlate[64];
+groupshared int SharedEdgeNbPlate[64];
+
 // Stage 2: stitch 16x16 tile borders and HEALPix base-face seams across all 8 neighbors.
 [shader("compute")]
-[numthreads(256, 1, 1)]
+[numthreads(64, 1, 1)]
 void ShardStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
 {
-    const uint localMorton = localId.x;
-    const uint localX = CompactBits16(localMorton);
-    const uint localY = CompactBits16(localMorton >> 1u);
+    const uint laneID = localId.x;
+    const uint edge = laneID >> 4u; // 0=W, 1=S, 2=E, 3=N
+    // do laneID & 15 to get the position within the edge (0-15)
+    const uint laneInEdge = laneID & 0xFu;
 
-    if (localX > 0u && localX < 15u && localY > 0u && localY < 15u)
-    {
-        return;
-    }
-
-    const uint pixel = (groupId.x << 8u) | localMorton;
-
-    if (pixel >= StepParams.PointCount)
-    {
-        return;
-    }
-
-    const int plate = LoadOwnersIn(pixel).GetBestPlate();
-
-    if (plate < 0)
-    {
-        return;
-    }
-
+    const uint localX = (edge == 0u) ? 0u : ((edge == 2u) ? 15u : laneInEdge);
+    const uint localY = (edge == 1u) ? 0u : ((edge == 3u) ? 15u : laneInEdge);
+    const uint pixel = (groupId.x << 8u) | ShardLocalMorton(localX, localY);
+    
     const uint order = StepParams.HealpixOrder;
     const uint sideLength = 1u << order;
-    uint baseFace;
-    uint pixelX;
-    uint pixelY;
-    HealpixDecode(pixel, order, baseFace, pixelX, pixelY);
+    const bool inBounds = pixel < StepParams.PointCount;
+    const int plate = inBounds ? LoadOwnersIn(pixel).GetBestPlate() : -1;
 
-    if (localX == 0u && pixelX > 0u)
+    uint baseFace = 0u;
+    uint pixelX = 0u;
+    uint pixelY = 0u;
+    uint nbPixel = 0u;
+    int nbPlate = -1;
+
+    if (inBounds)
     {
-        const uint westPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY, order);
+        HealpixDecode(pixel, order, baseFace, pixelX, pixelY);
 
-        if (LoadOwnersIn(westPixel).GetBestPlate() == plate)
+        if (edge == 0u && pixelX > 0u)
         {
-            UnionShardGlobal(pixel, westPixel);
+            nbPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY, order);
+            nbPlate = LoadOwnersIn(nbPixel).GetBestPlate();
+        }
+        else if (edge == 1u && pixelY > 0u)
+        {
+            nbPixel = HealpixEncode(baseFace, pixelX, pixelY - 1u, order);
+            nbPlate = LoadOwnersIn(nbPixel).GetBestPlate();
+        }
+        else if (edge == 2u && (pixelX + 1u < sideLength))
+        {
+            nbPixel = HealpixEncode(baseFace, pixelX + 1u, pixelY, order);
+            nbPlate = LoadOwnersIn(nbPixel).GetBestPlate();
         }
     }
 
-    if (localY == 0u && pixelY > 0u)
-    {
-        const uint southPixel = HealpixEncode(baseFace, pixelX, pixelY - 1u, order);
+    SharedEdgePlate[laneID] = plate;
+    SharedEdgeNbPlate[laneID] = nbPlate;
+    GroupMemoryBarrierWithGroupSync();
 
-        if (LoadOwnersIn(southPixel).GetBestPlate() == plate)
+    if (!inBounds || plate < 0)
+    {
+        return;
+    }
+
+    const uint edgeBase = edge << 4u;
+    
+    // cardinal W and S edges: union only at the start of runs, collapses 16->1
+    if ((edge == 0u || edge == 1u) && nbPlate == plate)
+    {
+        const bool sameRunAsPrev =
+            (laneInEdge > 0u) &&
+            (SharedEdgePlate[edgeBase + laneInEdge - 1u] == plate) &&
+            (SharedEdgeNbPlate[edgeBase + laneInEdge - 1u] == plate);
+        
+        if (!sameRunAsPrev)
         {
-            UnionShardGlobal(pixel, southPixel);
+            UnionShardGlobal(pixel, nbPixel);
         }
     }
 
-    if ((localX == 0u || localY == 0u) && pixelX > 0u && pixelY > 0u)
+    // diagonal SW across west edge
+    if (edge == 0u && pixelX > 0u && pixelY > 0u)
     {
-        const uint swPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY - 1u, order);
-
-        if (LoadOwnersIn(swPixel).GetBestPlate() == plate)
+        if (laneInEdge == 0u)
         {
-            UnionShardGlobal(pixel, swPixel);
+            // tile corner (0.0) -> diagonally SW, check directly
+            const uint swCorner = HealpixEncode(baseFace, pixelX - 1u, pixelY - 1u, order);
+            if (LoadOwnersIn(swCorner).GetBestPlate() == plate)
+            {
+                UnionShardGlobal(pixel, swCorner);
+            }
+        }
+        else if ((SharedEdgeNbPlate[laneInEdge - 1u] == plate) &&
+                 (SharedEdgePlate[laneInEdge - 1u] != plate) &&
+                 (nbPlate != plate))
+        {
+            // checkerboard diagonal across West seam
+            const uint otherPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY - 1u, order);
+            UnionShardGlobal(pixel, otherPixel);
         }
     }
 
-    if ((localX == 15u || localY == 0u) && (pixelX + 1u < sideLength) && pixelY > 0u)
+    // diagonals SW and SE across south edge
+    if (edge == 1u && pixelY > 0u)
     {
-        const uint sePixel = HealpixEncode(baseFace, pixelX + 1u, pixelY - 1u, order);
-
-        if (LoadOwnersIn(sePixel).GetBestPlate() == plate)
+        if ((laneInEdge > 0u) &&
+            (SharedEdgeNbPlate[edgeBase + laneInEdge - 1u] == plate) &&
+            (SharedEdgePlate[edgeBase + laneInEdge - 1u] != plate) &&
+            (nbPlate != plate))
         {
-            UnionShardGlobal(pixel, sePixel);
+            const uint otherPixel = HealpixEncode(baseFace, pixelX - 1u, pixelY - 1u, order);
+            UnionShardGlobal(pixel, otherPixel);
+        }
+
+        if ((laneInEdge < 15u) &&
+            (SharedEdgeNbPlate[edgeBase + laneInEdge + 1u] == plate) &&
+            (SharedEdgePlate[edgeBase + laneInEdge + 1u] != plate) &&
+            (nbPlate != plate))
+        {
+            const uint otherPixel = HealpixEncode(baseFace, pixelX + 1u, pixelY - 1u, order);
+            UnionShardGlobal(pixel, otherPixel);
+        }
+        else if ((laneInEdge == 15u) && (pixelX + 1u < sideLength))
+        {
+            // tile corner (15,0), diagonally SE, check directly
+            const uint seCorner = HealpixEncode(baseFace, pixelX + 1u, pixelY - 1u, order);
+            if (LoadOwnersIn(seCorner).GetBestPlate() == plate)
+            {
+                UnionShardGlobal(pixel, seCorner);
+            }
+        }
+    }
+
+    // final case: diagonal SE across East edge (edge 2, laneInEdge>0; laneInEdge==0 was prev case)
+    if ((edge == 2u) && (laneInEdge > 0u) && (pixelX + 1u < sideLength) && (pixelY > 0u))
+    {
+        if ((SharedEdgeNbPlate[edgeBase + laneInEdge - 1u] == plate) &&
+            (SharedEdgePlate[edgeBase + laneInEdge - 1u] != plate) &&
+            (nbPlate != plate))
+        {
+            const uint otherPixel = HealpixEncode(baseFace, pixelX + 1u, pixelY - 1u, order);
+            UnionShardGlobal(pixel, otherPixel);
         }
     }
 
@@ -532,8 +654,23 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint root = FindShardRootGlobal(pixel);
-    ShardParent.Store(pixel, root);
+    const uint initialParent = ShardParent.Load(pixel);
+    uint root = 0u;
+
+    if (WaveActiveAllEqual(initialParent))
+    {
+        const uint firstRoot = WaveIsFirstLane() ? FindShardRootReadOnly(initialParent) : 0u;
+        root = WaveReadLaneFirst(firstRoot);
+    }
+    else
+    {
+        root = FindShardRootReadOnly(initialParent);
+    }
+
+    if (root != initialParent)
+    {
+        ShardParent.Store(pixel, root);
+    }
 
     const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellIndex(uint(plate), uint(cell), StepParams.PointCount));
     const uint isCont = flags.IsContinental() ? 1u : 0u;
