@@ -21,6 +21,7 @@ namespace
     struct CheckOptions
     {
         std::filesystem::path Reference;
+        std::filesystem::path FrontSnapshot;
         std::vector<planet::NamedCheck> Checks;
     };
 
@@ -85,7 +86,7 @@ int main(int argc, char* argv[])
         }
 
         std::println("crust flags in {}:", storageName);
-        planet::CheckContext context{ *session, *reference, storage };
+        planet::CheckContext context{ *session, *reference, storage, options->FrontSnapshot };
 
         for (const planet::NamedCheck& check : checksToRun)
         {
@@ -103,6 +104,7 @@ namespace
     std::optional<CheckOptions> ParseOptions(std::span<char* const> arguments)
     {
         constexpr std::string_view k_ReferenceFlag{ "--reference=" };
+        constexpr std::string_view k_FrontSnapshotFlag{ "--front-snapshot=" };
         constexpr std::string_view k_ChecksFlag{ "--checks=" };
         const std::span<const planet::NamedCheck> allChecks = planet::AllChecks();
         CheckOptions options;
@@ -114,6 +116,10 @@ namespace
             if (text.starts_with(k_ReferenceFlag))
             {
                 options.Reference = text.substr(k_ReferenceFlag.size());
+            }
+            else if (text.starts_with(k_FrontSnapshotFlag))
+            {
+                options.FrontSnapshot = text.substr(k_FrontSnapshotFlag.size());
             }
             else if (text.starts_with(k_ChecksFlag))
             {

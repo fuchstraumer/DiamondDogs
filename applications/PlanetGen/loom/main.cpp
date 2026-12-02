@@ -102,6 +102,7 @@ namespace
         std::optional<bool> Telemetry;
         bool Explain{ false };
         std::filesystem::path ExplainOrderPath;
+        std::filesystem::path FrontSnapshotDir;
         bool PlumesEnabled{ false };
         bool PlumesExplicit{ false };
         bool Rift{ true };
@@ -340,6 +341,10 @@ namespace
             else if (text.starts_with("--capture-dir="))
             {
                 options.CaptureDir = text.substr(14u);
+            }
+            else if (text.starts_with("--dump-front-snapshot="))
+            {
+                options.FrontSnapshotDir = text.substr(22u);
             }
             else if (text == "--plumes=default")
             {
@@ -656,6 +661,22 @@ namespace
         return result;
     }
 
+    [[nodiscard]] bool WriteBinaryFile(const std::filesystem::path& path, std::span<const std::byte> data)
+    {
+        std::ofstream file{ path, std::ios::binary | std::ios::trunc };
+        if (!file)
+        {
+            return false;
+        }
+
+        if (!data.empty())
+        {
+            file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        }
+
+        return static_cast<bool>(file);
+    }
+
     [[nodiscard]] bool RunLoomSimulation(std::span<char* const> arguments,
                                          const LoomOptions& options,
                                          const planet::HealpixInitialState& initial,
@@ -701,6 +722,7 @@ namespace
             .InteractiveControl = false,
             .LiveMode = false,
             .EnableCapturePass = false,
+            .EnableFrontSnapshot = !options.FrontSnapshotDir.empty(),
             .FrozenReferenceCrust = FrozenReferenceCrustWanted(options),
         };
 
@@ -765,6 +787,7 @@ namespace
         shapingState.ErosionEnabled = ErosionWanted(options);
 
         imports.RiftEnabled = RiftWanted(options);
+        imports.UseJfa = !graphConfig.FrozenReferenceCrust;
 
         const planet_loom::RenderMapView mapView
         {
@@ -802,6 +825,8 @@ namespace
             return false;
         }
 
+        std::vector<std::byte> preFinalStepRotations;
+
         for (uint32_t step = 0u; step < options.Steps; ++step)
         {
             if (!graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
@@ -810,6 +835,20 @@ namespace
                 graph.reset();
                 imports.Destroy(resources);
                 return false;
+            }
+
+            if (!options.FrontSnapshotDir.empty() && step + 1u == options.Steps)
+            {
+                const size_t rotBytes = initial.Rotations.size() * sizeof(math::Float4);
+                if (step == 0u)
+                {
+                    const auto initialSpan = std::as_bytes(std::span{ initial.Rotations });
+                    preFinalStepRotations.assign(initialSpan.begin(), initialSpan.end());
+                }
+                else
+                {
+                    preFinalStepRotations = ReadBack(resources, *graph, imports.Rotations, rotBytes);
+                }
             }
 
             const float stepTime = initial.InitialTime + static_cast<float>(step + 1u) * options.Dt;
@@ -952,6 +991,101 @@ namespace
                 out_snapshot->PoleRates.size() != poleBytes)
             {
                 std::println(stderr, "PlanetGenLoom: Loom readback failed");
+                ok = false;
+            }
+        }
+
+        if (!options.FrontSnapshotDir.empty())
+        {
+            const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Int4);
+            const size_t frontBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Float4);
+            const size_t cellFrontsBytes = static_cast<size_t>(initial.PointCount) *
+                                           static_cast<size_t>(initial.PlateCount) * 2u * sizeof(int32_t);
+            const size_t flagsBytes = initial.CrustFlags.size();
+            const size_t stateBytes = initial.CrustState.size() * sizeof(math::Float4);
+            const size_t liveOffsetsBytes = (static_cast<size_t>(initial.PlateCount) + 1u) * sizeof(uint32_t);
+            const size_t riftJobBytes = 16u * sizeof(uint32_t);
+
+            const std::vector<std::byte> snapOwners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
+            const std::vector<std::byte> snapFrontData = ReadBack(resources, *graph, graph->BufferOf(planet_loom::FrontData), frontBytes);
+            const std::vector<std::byte> snapCellFronts = ReadBack(resources, *graph, graph->BufferOf(planet_loom::CellFronts), cellFrontsBytes);
+            const std::vector<std::byte> snapFlags = ReadBack(resources, *graph, imports.CrustFlags, flagsBytes);
+            const std::vector<std::byte> snapState = ReadBack(resources, *graph, imports.CrustState, stateBytes);
+            const std::vector<std::byte> snapLiveOffsets = ReadBack(resources, *graph, graph->BufferOf(planet_loom::PlateLiveOffset), liveOffsetsBytes);
+            const std::vector<std::byte> snapRiftJob = ReadBack(resources, *graph, graph->BufferOf(planet_loom::RiftJob), riftJobBytes);
+
+            uint32_t liveCount = 0u;
+            if (snapLiveOffsets.size() == liveOffsetsBytes)
+            {
+                std::memcpy(&liveCount, snapLiveOffsets.data() + static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t), sizeof(uint32_t));
+            }
+            const size_t liveCellFullBytes = static_cast<size_t>(initial.PointCount) *
+                                             static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t);
+            const size_t liveCellBytes = static_cast<size_t>(liveCount) * sizeof(uint32_t);
+            const std::vector<std::byte> snapLiveCell = ReadBack(resources, *graph, graph->BufferOf(planet_loom::LiveCell), liveCellFullBytes);
+
+            uint32_t riftActive = 0u;
+            if (snapRiftJob.size() >= sizeof(uint32_t))
+            {
+                std::memcpy(&riftActive, snapRiftJob.data(), sizeof(uint32_t));
+            }
+
+            std::error_code dirError;
+            std::filesystem::create_directories(options.FrontSnapshotDir, dirError);
+
+            const planet_loom::ShapingParamsHost packedShaping = planet_loom::PackShapingUniform(shapingState);
+            const float finalTime = initial.InitialTime + static_cast<float>(options.Steps) * options.Dt;
+
+            const bool wroteFiles =
+                !dirError &&
+                preFinalStepRotations.size() == initial.Rotations.size() * sizeof(math::Float4) &&
+                snapOwners.size() == ownersBytes &&
+                snapFrontData.size() == frontBytes &&
+                snapCellFronts.size() == cellFrontsBytes &&
+                snapFlags.size() == flagsBytes &&
+                snapState.size() == stateBytes &&
+                snapLiveOffsets.size() == liveOffsetsBytes &&
+                snapLiveCell.size() == liveCellFullBytes &&
+                liveCellBytes <= snapLiveCell.size() &&
+                WriteBinaryFile(options.FrontSnapshotDir / "rotations.bin", preFinalStepRotations) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "owners.bin", snapOwners) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "front_data.bin", snapFrontData) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "cell_fronts.bin", snapCellFronts) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "crust_flags.bin", snapFlags) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "crust_state.bin", snapState) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "plate_live_offset.bin", snapLiveOffsets) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "live_cell.bin", std::span{ snapLiveCell }.first(liveCellBytes)) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "shaping_params.bin", std::as_bytes(std::span{ &packedShaping, 1u }));
+
+            if (wroteFiles)
+            {
+                std::ofstream meta{ options.FrontSnapshotDir / "meta.txt", std::ios::trunc };
+                meta << "order=" << options.Order << "\n"
+                     << "point_count=" << initial.PointCount << "\n"
+                     << "plate_count=" << initial.PlateCount << "\n"
+                     << "live_count=" << liveCount << "\n"
+                     << "steps=" << options.Steps << "\n"
+                     << "dt=" << options.Dt << "\n"
+                     << "time=" << finalTime << "\n"
+                     << "seed=" << options.Seed << "\n"
+                     << "use_byte_crust_flags=" << (useBytes ? 1 : 0) << "\n"
+                     << "rift_active_on_final_step=" << riftActive << "\n";
+                std::println("PlanetGenLoom: wrote front snapshot ({} live cells, riftActive={}) to {}",
+                             liveCount, riftActive, options.FrontSnapshotDir.string());
+            }
+            else
+            {
+                std::println(stderr,
+                             "PlanetGenLoom: failed to write front snapshot to {} (dirErr={} rot={}/{} owners={}/{} front={}/{} cellFronts={}/{} flags={}/{} state={}/{} offsets={}/{} live={}/{})",
+                             options.FrontSnapshotDir.string(), dirError.message(),
+                             preFinalStepRotations.size(), initial.Rotations.size() * sizeof(math::Float4),
+                             snapOwners.size(), ownersBytes,
+                             snapFrontData.size(), frontBytes,
+                             snapCellFronts.size(), cellFrontsBytes,
+                             snapFlags.size(), flagsBytes,
+                             snapState.size(), stateBytes,
+                             snapLiveOffsets.size(), liveOffsetsBytes,
+                             snapLiveCell.size(), liveCellBytes);
                 ok = false;
             }
         }

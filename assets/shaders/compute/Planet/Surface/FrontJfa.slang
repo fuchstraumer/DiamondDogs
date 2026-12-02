@@ -47,10 +47,42 @@ void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID)
     FrontJfaOut.Store(pixel, PackJfaWord(uint(bestPlate), seed));
 }
 
+internal void TestJfaCandidate(in uint neighborPacked,
+                               in uint selfPlate,
+                               in uint pixel,
+                               in uint order,
+                               inout bool haveWorldPos,
+                               inout float3 worldPos,
+                               inout float bestCosine,
+                               inout uint bestSeed)
+{
+    const uint2 neighborWord = UnpackJfaWord(neighborPacked);
+    const uint neighborPlate = neighborWord.x;
+    const uint neighborSeed = neighborWord.y;
+    if (neighborPlate != selfPlate || neighborSeed == JfaNoSeed || neighborSeed == bestSeed)
+    {
+        return;
+    }
+
+    if (!haveWorldPos)
+    {
+        worldPos = HealpixPixToVec(pixel, order);
+        bestCosine = (bestSeed != JfaNoSeed) ? dot(worldPos, HealpixPixToVec(bestSeed, order)) : -2.0f;
+        haveWorldPos = true;
+    }
+
+    const float candidateCosine = dot(worldPos, HealpixPixToVec(neighborSeed, order));
+    if (candidateCosine > bestCosine || (candidateCosine == bestCosine && neighborSeed < bestSeed))
+    {
+        bestCosine = candidateCosine;
+        bestSeed = neighborSeed;
+    }
+}
+
 // one jump-flood step at stride `jumpStep`, host schedules this as [sideLength/2 ... 1] plus a trailing
 // 1 for JFA+1 (jumpStep will be a push constant on desktop, can't yet be an immediate on WebGPU bc of slang)
 [shader("compute")][numthreads(JfaGroupSize, 1, 1)]
-void JfaStepCS(uint3 threadID : SV_DispatchThreadID, uniform uint jumpStep)
+void JfaStepCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uniform uint jumpStep)
 {
     const uint pixel = threadID.x;
     if (pixel >= StepParams.PointCount)
@@ -69,60 +101,70 @@ void JfaStepCS(uint3 threadID : SV_DispatchThreadID, uniform uint jumpStep)
         return;
     }
 
-    uint baseFace;
-    int faceX;
-    int faceY;
-    HealpixDecode(pixel, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    const uint order = StepParams.HealpixOrder;
+    const int sideLength = int(1u << order);
     const int stepSigned = int(jumpStep);
 
-    // Precompute candidates per direction for each thread
-    uint candidates[8];
-    uint candidateCount = 0u;
+    // Every 256-thread workgroup is one contiguous 16x16 Morton tile; check once per group whether
+    // all 8 neighbor jumps stay strictly inside the same base face.
+    uint tileFace;
+    int tileX;
+    int tileY;
+    HealpixDecode(groupID.x << 8u, order, tileFace, tileX, tileY);
+    const bool tileInterior = (tileX >= stepSigned) && (tileX + 15 + stepSigned < sideLength) &&
+                              (tileY >= stepSigned) && (tileY + 15 + stepSigned < sideLength);
 
-    for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
+    bool haveWorldPos = false;
+    float3 worldPos = float3(0.0f, 0.0f, 0.0f);
+    float bestCosine = -2.0f;
+
+    if (tileInterior)
     {
-        const int nbDx = k_NeighborDeltaX[dirIndex];
-        const int nbDy = k_NeighborDeltaY[dirIndex];
-        const int neighbor = HealpixJumpNeighbor(baseFace,
-                                                 int2(faceX, faceY),
-                                                 int2(nbDx, nbDy) * stepSigned.xx,
-                                                 StepParams.HealpixOrder);
+        // Fast path: dilated Morton arithmetic computes all 8 same-face neighbor addresses in 6 bit ops,
+        // avoiding per-thread HealpixDecode, SpreadBits16, and k_AdjacentBaseFace / k_SeamTransformMask lookups.
+        const uint faceShift = 2u * order;
+        const uint faceMask = (1u << faceShift) - 1u;
+        const uint baseFaceBits = pixel & ~faceMask;
+        const uint inFaceMorton = pixel & faceMask;
+        const uint xBits = inFaceMorton & 0x55555555u;
+        const uint yBits = inFaceMorton & 0xAAAAAAAAu;
+        const uint stepX = SpreadBits16(jumpStep);
+        const uint stepY = stepX << 1u;
 
-        if (neighbor < 0)
-        {
-            continue;
-        }
+        const uint xMinus = (xBits - stepX) & 0x55555555u;
+        const uint xPlus = ((xBits | 0xAAAAAAAAu) + stepX) & 0x55555555u;
+        const uint yMinus = (yBits - stepY) & 0xAAAAAAAAu;
+        const uint yPlus = ((yBits | 0x55555555u) + stepY) & 0xAAAAAAAAu;
 
-        const uint neighborPacked = FrontJfaIn.Load(uint(neighbor));
-        const uint2 neighborWord = UnpackJfaWord(neighborPacked);
-        const uint neighborPlate = neighborWord.x;
-        const uint neighborSeed = neighborWord.y;
-        
-        if (neighborPlate == selfPlate && neighborSeed != JfaNoSeed && neighborSeed != bestSeed)
+        // 8 neighbors: SW, W, NW, N, NE, E, SE, S (rolled to keep I-cache tight and local_mem = 0)
+        for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
         {
-            candidates[candidateCount++] = neighborSeed;
+            const int dx = k_NeighborDeltaX[dirIndex];
+            const int dy = k_NeighborDeltaY[dirIndex];
+            const uint nx = (dx < 0) ? xMinus : ((dx > 0) ? xPlus : xBits);
+            const uint ny = (dy < 0) ? yMinus : ((dy > 0) ? yPlus : yBits);
+            TestJfaCandidate(FrontJfaIn.Load(baseFaceBits | nx | ny), selfPlate, pixel, order, haveWorldPos, worldPos, bestCosine, bestSeed);
         }
     }
-
-    // early out if no candidates
-    if (candidateCount == 0u)
+    else
     {
-        FrontJfaOut.Store(pixel, selfPacked);
-        return;
-    }
+        uint baseFace;
+        int faceX;
+        int faceY;
+        HealpixDecode(pixel, order, baseFace, faceX, faceY);
 
-    // hoist at least two calls to HealpixPixToVec since it's a really ALU intensive computation
-    const float3 worldPos = HealpixPixToVec(pixel, StepParams.HealpixOrder);
-    float bestCosine = (bestSeed != JfaNoSeed) ? dot(worldPos, HealpixPixToVec(bestSeed, StepParams.HealpixOrder)) : -2.0f;
-
-    for (uint i = 0u; i < candidateCount; ++i)
-    {
-        const uint candidateSeed = candidates[i];
-        const float candidateCosine = dot(worldPos, HealpixPixToVec(candidateSeed, StepParams.HealpixOrder));
-        if (candidateCosine > bestCosine || (candidateCosine == bestCosine && candidateSeed < bestSeed))
+        for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
         {
-            bestCosine = candidateCosine;
-            bestSeed = candidateSeed;
+            const int neighbor = HealpixJumpNeighbor(baseFace,
+                                                     int2(faceX, faceY),
+                                                     int2(k_NeighborDeltaX[dirIndex], k_NeighborDeltaY[dirIndex]) * stepSigned.xx,
+                                                     order);
+            if (neighbor < 0)
+            {
+                continue;
+            }
+
+            TestJfaCandidate(FrontJfaIn.Load(uint(neighbor)), selfPlate, pixel, order, haveWorldPos, worldPos, bestCosine, bestSeed);
         }
     }
 

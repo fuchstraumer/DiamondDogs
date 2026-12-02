@@ -112,6 +112,12 @@ namespace planet
                             const PassBindings& bindings,
                             std::string_view entry_point,
                             uint32_t thread_count) const;
+        /** @brief Binds the program and its set, pushes constants at offset 0, and dispatches for `thread_count` threads in x. */
+        void RecordDispatchWithPushConstants(rhi::CommandBuffer& command_buffer,
+                                             const PassBindings& bindings,
+                                             std::string_view entry_point,
+                                             uint32_t thread_count,
+                                             std::span<const std::byte> push_constants) const;
         /** @brief Binds the program and its set, and dispatches enough workgroups for `width` x `height` threads in xy. */
         void RecordDispatch2D(rhi::CommandBuffer& command_buffer,
                               const PassBindings& bindings,

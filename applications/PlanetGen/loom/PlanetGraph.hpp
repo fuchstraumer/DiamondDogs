@@ -32,16 +32,22 @@ namespace planet_loom
         planet_gen_shaders::PlanetLab::ErodeReliefCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using ApplyErosionParamsHost =
         planet_gen_shaders::PlanetLab::ApplyErosionCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+    using JfaStepParamsHost =
+        planet_gen_shaders::PlanetLab::JfaStepCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using RenderMapPanelParamsHost =
         planet_gen_shaders::PlanetLab::RenderMapPanelCS::Params<planet_gen_shaders::CookProfile::Spirv>;
 
     inline constexpr uint32_t k_MaxErosionSubsteps = 8u;
+    inline constexpr uint32_t k_MaxJfaSteps = 12u;
     inline constexpr int32_t k_MaxRecordPanels = 3;
     inline constexpr int32_t k_MaxRecordStreams = 6;
     inline constexpr int32_t k_MaxRecordConversions = k_MaxRecordStreams * k_MaxRecordPanels;
 
     /** Returns how many erosion substep pairs RegisterPlanetGraph records for a HEALPix order. */
     [[nodiscard]] uint32_t ErosionSubstepSlotsForOrder(uint32_t order) noexcept;
+
+    /** Returns how many JFA+1 step dispatches RegisterPlanetGraph records for a HEALPix order (sideLength/2 .. 1, 1). */
+    [[nodiscard]] uint32_t JfaStepCountForOrder(uint32_t order) noexcept;
 
     struct PlanetRecordGraphConfig
     {
@@ -80,6 +86,7 @@ namespace planet_loom
         bool EnableCapturePass{ false };
         bool EnableTelemetry{ false };
         bool EnableStateDump{ false };
+        bool EnableFrontSnapshot{ false };
         // The verify run sets it: the crust passes then do what the frozen reference does (subduction kills
         // per world point, and every gap gets new crust).
         bool FrozenReferenceCrust{ false };
@@ -155,6 +162,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTileDispatch{ "Planet.FrontTileDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontPoints{ "Planet.FrontPoints" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTileCaps{ "Planet.FrontTileCaps" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaA{ "Planet.FrontJfaA" };
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaB{ "Planet.FrontJfaB" };
     inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
     inline constexpr loom::ResourceKey<loom::Buffer> RiftJob{ "Planet.RiftJob" };
     inline constexpr loom::ResourceKey<loom::Buffer> ErodedRelief{ "Planet.ErodedRelief" };
@@ -422,6 +431,9 @@ namespace planet_loom
     /** Sets the erosion substep push-constant params for all active substep slots at `order`. */
     void SetErosionSubstepParams(loom::Graph& graph, uint32_t order);
 
+    /** Sets the JFA+1 jump-step push-constant params for all active JFA slots at `order`. */
+    void SetJfaStepParams(loom::Graph& graph, uint32_t order);
+
     /** Sets RenderMapPanelCS params for one layer stream at `time_my` (stacked: EqualEarth + PolarNorth + PolarSouth;
      *  single: `single_projection`). */
     void SetRecordPanelParams(loom::Graph& graph,
@@ -461,6 +473,8 @@ namespace planet_loom
 
         // DecideRiftCS splits plates only when this is set, and only into free plate slots (AddRiftSlots)
         bool RiftEnabled{ false };
+        // True when the graph uses the active JFA front-distance path (false for --verify FrozenReferenceCrust)
+        bool UseJfa{ true };
 
         [[nodiscard]] bool SupplyAll(loom::Graph& graph,
                                      ResourceContext& resources,

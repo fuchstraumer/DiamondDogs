@@ -31,6 +31,7 @@ namespace planet
     [[nodiscard]] bool RunHealpixCheck(CheckContext& context);
     [[nodiscard]] bool RunCollideCheck(CheckContext& context);
     [[nodiscard]] bool RunPlumesCheck(CheckContext& context);
+    [[nodiscard]] bool RunFrontJfaCheck(CheckContext& context);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_STEP_CHECKS_HPP

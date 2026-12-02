@@ -360,6 +360,24 @@ namespace planet
         command_buffer.Dispatch((thread_count + workgroupX - 1u) / workgroupX, 1, 1);
     }
 
+    void PlanetShaders::RecordDispatchWithPushConstants(rhi::CommandBuffer& command_buffer,
+                                                        const PassBindings& bindings,
+                                                        std::string_view entry_point,
+                                                        uint32_t thread_count,
+                                                        std::span<const std::byte> push_constants) const
+    {
+        const PlanetShadersImpl::Pass* pass = impl->Find(entry_point);
+        assert(pass != nullptr);
+        const size_t passIndex = static_cast<size_t>(pass - impl->Passes.data());
+        const rhi::DescriptorSetHandle set{ reinterpret_cast<uint64_t>(bindings.impl->Sets[passIndex]) };
+        const uint32_t workgroupX = pass->Program->Workgroup()[0];
+
+        RhiAssert(command_buffer.BindShaders(pass->Program->Program()));
+        command_buffer.BindDescriptorSets(rhi::PipelineBindPoint::Compute, pass->Program->PipelineLayout(), 0, std::span{ &set, 1 });
+        command_buffer.PushConstants(pass->Program->PipelineLayout(), rhi::ShaderStageFlags::Compute, 0u, push_constants);
+        command_buffer.Dispatch((thread_count + workgroupX - 1u) / workgroupX, 1, 1);
+    }
+
     void PlanetShaders::RecordDispatch2D(rhi::CommandBuffer& command_buffer,
                                          const PassBindings& bindings,
                                          std::string_view entry_point,

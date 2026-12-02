@@ -4,6 +4,7 @@
 #include "StepState.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -20,6 +21,7 @@ namespace planet
         PlanetSession& Session;
         const ReferenceSet& Reference;
         CrustFlagChoice CrustFlags{ CrustFlagChoice::Invalid };
+        std::filesystem::path FrontSnapshotDir;
     };
 
     struct DispatchStage

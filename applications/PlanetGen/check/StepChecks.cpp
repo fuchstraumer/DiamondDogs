@@ -16,10 +16,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <print>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -27,7 +31,7 @@ namespace planet
 {
     namespace
     {
-        constexpr std::array<std::string_view, 35> k_AllEntryPoints
+        constexpr std::array<std::string_view, 38> k_AllEntryPoints
         {
             "MapProbeCS", "OwnersCS", "CountVotesCS", "SwapToMajorityCS", "FillGapsCS", "RemoveSubductedCS",
             "DetectCollisionsCS", "SelectCollisionPairCS", "BkeTileInitAndLocalUnionCS", "BkeStitchSeamsCS", "BkeFlattenCS",
@@ -37,10 +41,11 @@ namespace planet
             "CountLiveCellsCS", "OffsetLiveCellsCS", "ScatterLiveCellsCS",
             "CountFrontPointsCS", "OffsetFrontPointsCS", "ScatterFrontPointsCS", "SortFrontPointsCS",
             "NearestFrontPointCS", "BuildFrontTileCapsCS", "FrontDistanceAndUpliftCS", "SumPullCS", "UpliftCS",
+            "JfaSeedFrontsCS", "JfaStepCS", "FrontUpliftFromJfaCS",
             "ApplyMantlePlumesCS",
         };
 
-        constexpr std::array<NamedCheck, 12> k_AllChecks
+        constexpr std::array<NamedCheck, 13> k_AllChecks
         {
             NamedCheck{ "map", CheckMap },
             NamedCheck{ "owners", CheckOwners },
@@ -54,6 +59,7 @@ namespace planet
             NamedCheck{ "healpix", RunHealpixCheck },
             NamedCheck{ "collide", RunCollideCheck },
             NamedCheck{ "plumes", RunPlumesCheck },
+            NamedCheck{ "front-jfa", RunFrontJfaCheck },
         };
 
         // NearestFrontPointCS and UpliftCS run this many threads to a group on the live cell list
@@ -569,6 +575,430 @@ namespace planet
         }
 
         return CompareTorqueSums("chain p6", buffers, context.Reference) && passed;
+    }
+
+    namespace
+    {
+        [[nodiscard]] std::optional<std::vector<std::byte>> ReadBinaryFile(const std::filesystem::path& path)
+        {
+            std::ifstream file{ path, std::ios::binary | std::ios::ate };
+            if (!file)
+            {
+                return std::nullopt;
+            }
+
+            const std::streamsize size = file.tellg();
+            if (size < 0)
+            {
+                return std::nullopt;
+            }
+
+            file.seekg(0, std::ios::beg);
+            std::vector<std::byte> bytes(static_cast<size_t>(size));
+            if (size > 0 && !file.read(reinterpret_cast<char*>(bytes.data()), size))
+            {
+                return std::nullopt;
+            }
+
+            return bytes;
+        }
+
+        struct FrontSnapshotMeta
+        {
+            uint32_t Order{ 0u };
+            uint32_t PointCount{ 0u };
+            uint32_t PlateCount{ 0u };
+            uint32_t LiveCount{ 0u };
+            float Dt{ 0.0f };
+            float Time{ 0.0f };
+            bool UseByteCrustFlags{ true };
+        };
+
+        [[nodiscard]] std::optional<FrontSnapshotMeta> ReadFrontSnapshotMeta(const std::filesystem::path& path)
+        {
+            std::ifstream file{ path };
+            if (!file)
+            {
+                return std::nullopt;
+            }
+
+            FrontSnapshotMeta meta;
+            std::string line;
+            while (std::getline(file, line))
+            {
+                const size_t eq = line.find('=');
+                if (eq == std::string::npos)
+                {
+                    continue;
+                }
+
+                const std::string key = line.substr(0u, eq);
+                const std::string val = line.substr(eq + 1u);
+
+                if (key == "order") { meta.Order = static_cast<uint32_t>(std::stoul(val)); }
+                else if (key == "point_count") { meta.PointCount = static_cast<uint32_t>(std::stoul(val)); }
+                else if (key == "plate_count") { meta.PlateCount = static_cast<uint32_t>(std::stoul(val)); }
+                else if (key == "live_count") { meta.LiveCount = static_cast<uint32_t>(std::stoul(val)); }
+                else if (key == "dt") { meta.Dt = std::stof(val); }
+                else if (key == "time") { meta.Time = std::stof(val); }
+                else if (key == "use_byte_crust_flags") { meta.UseByteCrustFlags = (std::stoi(val) != 0); }
+            }
+
+            if (meta.Order == 0u || meta.PointCount == 0u || meta.PlateCount == 0u || meta.LiveCount == 0u)
+            {
+                return std::nullopt;
+            }
+
+            return meta;
+        }
+
+        [[nodiscard]] std::vector<std::byte> PackSnapshotCrustFlags(std::span<const std::byte> raw_flags,
+                                                                    bool source_is_bytes,
+                                                                    CrustFlagStorage target_storage)
+        {
+            if (source_is_bytes && target_storage == CrustFlagStorage::Bytes)
+            {
+                return std::vector<std::byte>(raw_flags.begin(), raw_flags.end());
+            }
+
+            if (!source_is_bytes && target_storage == CrustFlagStorage::Words)
+            {
+                return std::vector<std::byte>(raw_flags.begin(), raw_flags.end());
+            }
+
+            if (source_is_bytes && target_storage == CrustFlagStorage::Words)
+            {
+                std::vector<uint32_t> words(raw_flags.size());
+                for (size_t i = 0u; i < raw_flags.size(); ++i)
+                {
+                    words[i] = static_cast<uint32_t>(std::to_integer<uint8_t>(raw_flags[i]));
+                }
+                const auto span = std::as_bytes(std::span{ words });
+                return std::vector<std::byte>(span.begin(), span.end());
+            }
+
+            const size_t count = raw_flags.size() / sizeof(uint32_t);
+            std::vector<std::byte> bytes(count);
+            for (size_t i = 0u; i < count; ++i)
+            {
+                uint32_t word = 0u;
+                std::memcpy(&word, raw_flags.data() + i * sizeof(uint32_t), sizeof(uint32_t));
+                bytes[i] = static_cast<std::byte>(word & 0xFFu);
+            }
+            return bytes;
+        }
+    }
+
+    bool RunFrontJfaCheck(CheckContext& context)
+    {
+        if (context.FrontSnapshotDir.empty())
+        {
+            std::println("front-jfa: SKIP (pass --front-snapshot=<dir> from PlanetGenLoom --dump-front-snapshot)");
+            return true;
+        }
+
+        const std::optional<FrontSnapshotMeta> meta = ReadFrontSnapshotMeta(context.FrontSnapshotDir / "meta.txt");
+        const std::optional<std::vector<std::byte>> rotations = ReadBinaryFile(context.FrontSnapshotDir / "rotations.bin");
+        const std::optional<std::vector<std::byte>> owners = ReadBinaryFile(context.FrontSnapshotDir / "owners.bin");
+        const std::optional<std::vector<std::byte>> frontData = ReadBinaryFile(context.FrontSnapshotDir / "front_data.bin");
+        const std::optional<std::vector<std::byte>> rawFlags = ReadBinaryFile(context.FrontSnapshotDir / "crust_flags.bin");
+        const std::optional<std::vector<std::byte>> crustState = ReadBinaryFile(context.FrontSnapshotDir / "crust_state.bin");
+        const std::optional<std::vector<std::byte>> liveOffsets = ReadBinaryFile(context.FrontSnapshotDir / "plate_live_offset.bin");
+        const std::optional<std::vector<std::byte>> liveCells = ReadBinaryFile(context.FrontSnapshotDir / "live_cell.bin");
+        const std::optional<std::vector<std::byte>> shapingBytes = ReadBinaryFile(context.FrontSnapshotDir / "shaping_params.bin");
+
+        if (!meta.has_value() || !rotations.has_value() || !owners.has_value() || !frontData.has_value() ||
+            !rawFlags.has_value() || !crustState.has_value() || !liveOffsets.has_value() ||
+            !liveCells.has_value() || !shapingBytes.has_value())
+        {
+            std::println(stderr, "front-jfa: failed to load snapshot files from {}", context.FrontSnapshotDir.string());
+            return false;
+        }
+
+        constexpr std::array<std::string_view, 9> k_EntryPoints
+        {
+            "CountFrontPointsCS", "OffsetFrontPointsCS", "ScatterFrontPointsCS",
+            "SortFrontPointsCS", "BuildFrontTileCapsCS", "FrontDistanceAndUpliftCS",
+            "JfaSeedFrontsCS", "JfaStepCS", "FrontUpliftFromJfaCS",
+        };
+        const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
+            context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
+        if (!shaders.has_value())
+        {
+            return false;
+        }
+
+        const CrustFlagStorage storage = (*shaders)->CrustFlags();
+        const std::string_view flagBufferName = CrustFlagBufferNames(storage);
+        const std::vector<std::byte> packedFlags = PackSnapshotCrustFlags(*rawFlags, meta->UseByteCrustFlags, storage);
+
+        const uint32_t pointCount = meta->PointCount;
+        const uint32_t plateCount = meta->PlateCount;
+        const uint32_t liveCount = meta->LiveCount;
+        const size_t cellCount = static_cast<size_t>(pointCount) * static_cast<size_t>(plateCount);
+
+        const std::array<UniformValue, 5> stepValues
+        {
+            UniformUint("PointCount", pointCount),
+            UniformUint("PlateCount", plateCount),
+            UniformFloat("TimeStepMy", meta->Dt),
+            UniformUint("HealpixOrder", meta->Order),
+            UniformUint("PoolTiles", (pointCount / 64u) * plateCount),
+        };
+        const std::array<UniformValue, 1> upliftTime{ UniformFloat("Time", meta->Time) };
+
+        // ---- Path A: Frozen Brute-Force (FrontIndex.slang + FrontDistanceAndUpliftCS) ----
+        std::vector<int32_t> bfCellFronts;
+        std::vector<math::Float4> bfCrustState;
+        {
+            GpuBuffers bfBuffers(context.Session.Resources());
+            const std::array<ZeroBufferSpec, 7> bfZeroed
+            {
+                ZeroBufferSpec{ "PlateFrontPointCount", static_cast<size_t>(plateCount) * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateFrontPointCursor", static_cast<size_t>(plateCount) * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateFrontPointOffset", (static_cast<size_t>(plateCount) + 1u) * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontTileDispatch", 3u * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontPoints", static_cast<size_t>(pointCount) * 4u * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontTileCaps", static_cast<size_t>(DivRoundUp(pointCount, 64u)) * 4u * sizeof(float), false },
+                ZeroBufferSpec{ "CellFronts", cellCount * 2u * sizeof(int32_t), true },
+            };
+
+            if (bfBuffers.AddUniformFrom(**shaders, "CountFrontPointsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
+                bfBuffers.AddUniformFrom(**shaders, "FrontDistanceAndUpliftCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
+                bfBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("Owners", *owners, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("FrontJfaIn", sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                bfBuffers.AddZeroedStorage("FrontJfaOut", sizeof(uint32_t), false) != PlanetGpuError::Success ||
+                !AddZeroedBuffers(bfBuffers, bfZeroed))
+            {
+                return false;
+            }
+
+            const PlanetGpuResult<std::unique_ptr<PassBindings>> bfBindings = (*shaders)->Bind(bfBuffers.Bound());
+            const std::optional<rhi::BufferHandle> frontTileDispatch = bfBuffers.Handle("FrontTileDispatch");
+            if (!bfBindings.has_value() || !frontTileDispatch.has_value())
+            {
+                return false;
+            }
+
+            rhi::CommandBuffer cmd = context.Session.BeginCommands();
+            (*shaders)->RecordDispatch(cmd, **bfBindings, "CountFrontPointsCS", pointCount);
+            RecordComputeBarrier(cmd);
+            (*shaders)->RecordDispatch(cmd, **bfBindings, "OffsetFrontPointsCS", 1u);
+            RecordIndirectBarrier(cmd);
+            (*shaders)->RecordDispatch(cmd, **bfBindings, "ScatterFrontPointsCS", pointCount);
+            RecordComputeBarrier(cmd);
+            (*shaders)->RecordDispatch(cmd, **bfBindings, "SortFrontPointsCS", plateCount * k_SortGroupSize);
+            RecordComputeBarrier(cmd);
+            (*shaders)->RecordDispatchIndirect(cmd, **bfBindings, "BuildFrontTileCapsCS", *frontTileDispatch, 0u);
+            RecordComputeBarrier(cmd);
+            (*shaders)->RecordDispatch(cmd, **bfBindings, "FrontDistanceAndUpliftCS", liveCount);
+            bfBuffers.RecordReadbackCopies(cmd);
+
+            if (!context.Session.SubmitAndWait(cmd))
+            {
+                return false;
+            }
+
+            const PlanetGpuResult<std::vector<int32_t>> readFronts = bfBuffers.ReadInts("CellFronts");
+            const PlanetGpuResult<std::vector<math::Float4>> readState = bfBuffers.ReadFloat4s("CrustState");
+            if (!readFronts.has_value() || !readState.has_value())
+            {
+                return false;
+            }
+
+            bfCellFronts = *readFronts;
+            bfCrustState = *readState;
+        }
+
+        // ---- Path B: HEALPix World-Grid JFA+1 (JfaSeedFrontsCS + JfaStepCS + FrontUpliftFromJfaCS) ----
+        std::vector<int32_t> jfaCellFronts;
+        std::vector<math::Float4> jfaCrustState;
+        {
+            GpuBuffers jfaBuffers(context.Session.Resources());
+            const size_t jfaBytes = static_cast<size_t>(pointCount) * sizeof(uint32_t);
+            const std::array<ZeroBufferSpec, 9> jfaZeroed
+            {
+                ZeroBufferSpec{ "PlateFrontPointCount", sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateFrontPointCursor", sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateFrontPointOffset", sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontTileDispatch", 3u * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontPoints", 4u * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "FrontTileCaps", 4u * sizeof(float), false },
+                ZeroBufferSpec{ "FrontJfaA", jfaBytes, false },
+                ZeroBufferSpec{ "FrontJfaB", jfaBytes, false },
+                ZeroBufferSpec{ "CellFronts", cellCount * 2u * sizeof(int32_t), true },
+            };
+
+            if (jfaBuffers.AddUniformFrom(**shaders, "JfaSeedFrontsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
+                jfaBuffers.AddUniformFrom(**shaders, "FrontUpliftFromJfaCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
+                jfaBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("Owners", *owners, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
+                !AddZeroedBuffers(jfaBuffers, jfaZeroed))
+            {
+                return false;
+            }
+
+            BoundResources resAB = jfaBuffers.Bound();
+            resAB["FrontJfaIn"] = resAB.at("FrontJfaA");
+            resAB["FrontJfaOut"] = resAB.at("FrontJfaB");
+            BoundResources resBA = jfaBuffers.Bound();
+            resBA["FrontJfaIn"] = resBA.at("FrontJfaB");
+            resBA["FrontJfaOut"] = resBA.at("FrontJfaA");
+
+            const PlanetGpuResult<std::unique_ptr<PassBindings>> bindAB = (*shaders)->Bind(resAB);
+            const PlanetGpuResult<std::unique_ptr<PassBindings>> bindBA = (*shaders)->Bind(resBA);
+            if (!bindAB.has_value() || !bindBA.has_value())
+            {
+                return false;
+            }
+
+            const uint32_t jfaStepCount = meta->Order + 1u;
+            uint32_t jumpStep = 1u << (meta->Order - 1u);
+
+            rhi::CommandBuffer cmd = context.Session.BeginCommands();
+            // Seed writes FrontJfaOut = FrontJfaA via bindBA
+            (*shaders)->RecordDispatch(cmd, **bindBA, "JfaSeedFrontsCS", pointCount);
+
+            for (uint32_t stepIndex = 0u; stepIndex < jfaStepCount; ++stepIndex)
+            {
+                RecordComputeBarrier(cmd);
+                const PassBindings& stepBind = (stepIndex % 2u == 0u) ? **bindAB : **bindBA;
+                (*shaders)->RecordDispatchWithPushConstants(
+                    cmd, stepBind, "JfaStepCS", pointCount, std::as_bytes(std::span{ &jumpStep, 1u }));
+                jumpStep = (jumpStep > 1u) ? (jumpStep >> 1u) : 1u;
+            }
+
+            RecordComputeBarrier(cmd);
+            // Final JFA output sits in FrontJfaA when jfaStepCount is even (bindAB reads A), FrontJfaB when odd (bindBA reads B)
+            const PassBindings& upliftBind = (jfaStepCount % 2u == 0u) ? **bindAB : **bindBA;
+            (*shaders)->RecordDispatch(cmd, upliftBind, "FrontUpliftFromJfaCS", liveCount);
+            jfaBuffers.RecordReadbackCopies(cmd);
+
+            if (!context.Session.SubmitAndWait(cmd))
+            {
+                return false;
+            }
+
+            const PlanetGpuResult<std::vector<int32_t>> readFronts = jfaBuffers.ReadInts("CellFronts");
+            const PlanetGpuResult<std::vector<math::Float4>> readState = jfaBuffers.ReadFloat4s("CrustState");
+            if (!readFronts.has_value() || !readState.has_value())
+            {
+                return false;
+            }
+
+            jfaCellFronts = *readFronts;
+            jfaCrustState = *readState;
+        }
+
+        // ---- Compare Path A vs Path B across all live cells ----
+        const double spacingKm = PointSpacingRadians(static_cast<int32_t>(pointCount)) * k_PlanetRadiusKm;
+        std::vector<uint32_t> liveCellIds(liveCount);
+        std::memcpy(liveCellIds.data(), liveCells->data(), liveCells->size());
+        std::vector<math::Float4> initialState(cellCount);
+        std::memcpy(initialState.data(), crustState->data(), crustState->size());
+
+        int64_t activeCount = 0;
+        int64_t changedCount = 0;
+        int64_t bisectorTies = 0;
+        int64_t plateLimitOrBuried = 0;
+        int64_t nonFiniteCount = 0;
+        double maxDistErrKm = 0.0;
+        double maxUpliftDiffKm = 0.0;
+        std::vector<double> activeDistErrors;
+        activeDistErrors.reserve(liveCount / 4u);
+
+        for (uint32_t i = 0u; i < liveCount; ++i)
+        {
+            const uint32_t flat = liveCellIds[i];
+            const uint8_t flagByte = meta->UseByteCrustFlags
+                ? std::to_integer<uint8_t>((*rawFlags)[flat])
+                : static_cast<uint8_t>(std::to_integer<uint8_t>((*rawFlags)[flat * 4u]));
+            const bool isCont = (flagByte & 2u) != 0u;
+            const float maxCheckReachKm = isCont ? 2250.0f : 450.0f;
+
+            const int32_t bfFront = bfCellFronts[static_cast<size_t>(flat) * 2u];
+            const float bfDist = std::bit_cast<float>(bfCellFronts[static_cast<size_t>(flat) * 2u + 1u]);
+            const int32_t jfaFront = jfaCellFronts[static_cast<size_t>(flat) * 2u];
+            const float jfaDist = std::bit_cast<float>(jfaCellFronts[static_cast<size_t>(flat) * 2u + 1u]);
+
+            const float bfRelief = bfCrustState[flat].x;
+            const float jfaRelief = jfaCrustState[flat].x;
+            if (!std::isfinite(bfRelief) || !std::isfinite(jfaRelief))
+            {
+                ++nonFiniteCount;
+                continue;
+            }
+
+            const double upliftDiff = std::fabs(static_cast<double>(jfaRelief) - static_cast<double>(bfRelief));
+            maxUpliftDiffKm = std::max(maxUpliftDiffKm, upliftDiff);
+
+            const bool bfInReach = (bfFront >= 0) && (bfDist <= maxCheckReachKm);
+            const bool jfaInReach = (jfaFront >= 0) && (jfaDist <= maxCheckReachKm);
+            if (!bfInReach && !jfaInReach && upliftDiff == 0.0)
+            {
+                continue;
+            }
+
+            ++activeCount;
+
+            if (bfFront != jfaFront)
+            {
+                ++changedCount;
+                if (bfFront >= 0 && jfaFront >= 0 && std::isfinite(bfDist) && std::isfinite(jfaDist))
+                {
+                    const double errKm = std::fabs(static_cast<double>(jfaDist) - static_cast<double>(bfDist));
+                    if (errKm <= 0.5 * spacingKm)
+                    {
+                        ++bisectorTies;
+                    }
+                    else
+                    {
+                        ++plateLimitOrBuried;
+                    }
+                }
+                else
+                {
+                    ++plateLimitOrBuried;
+                }
+            }
+
+            if (bfFront >= 0 && jfaFront >= 0 && std::isfinite(bfDist) && std::isfinite(jfaDist))
+            {
+                const double errKm = std::fabs(static_cast<double>(jfaDist) - static_cast<double>(bfDist));
+                maxDistErrKm = std::max(maxDistErrKm, errKm);
+                activeDistErrors.push_back(errKm);
+            }
+        }
+
+        double p999DistErrKm = 0.0;
+        if (!activeDistErrors.empty())
+        {
+            const size_t idx999 = std::min(
+                activeDistErrors.size() - 1u,
+                static_cast<size_t>(static_cast<double>(activeDistErrors.size()) * 0.999));
+            std::nth_element(activeDistErrors.begin(), activeDistErrors.begin() + static_cast<std::ptrdiff_t>(idx999), activeDistErrors.end());
+            p999DistErrKm = activeDistErrors[idx999];
+        }
+
+        std::println("front-jfa (order {}, dx={:.2f} km): active={}, changed={} (bisector_ties={}, plate_limit_or_buried={})",
+                     meta->Order, spacingKm, activeCount, changedCount, bisectorTies, plateLimitOrBuried);
+        std::println("front-jfa error: dist p99.9={:.3f} km, max={:.3f} km | max uplift diff={:.6f} km | nonFinite={}",
+                     p999DistErrKm, maxDistErrKm, maxUpliftDiffKm, nonFiniteCount);
+
+        return nonFiniteCount == 0 && p999DistErrKm <= spacingKm;
     }
 
     namespace
