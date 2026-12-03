@@ -32,9 +32,8 @@
 #include "PlanetPresets.hpp"
 #include "PlanetRecord.hpp"
 #include "PlanetSession.hpp"
+#include "PlanetBufferSizes.hpp"
 #include "PlanetShaders.hpp"
-#include "PlanetStep.hpp"
-#include "ReferenceSet.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
@@ -84,9 +83,8 @@ namespace
 
     struct LoomOptions
     {
-        std::filesystem::path Reference;
         std::filesystem::path CaptureDir;
-        planet_loom::PlanetPreset Preset{ planet_loom::PlanetPreset::Reference };
+        planet_loom::PlanetPreset Preset{ planet_loom::PlanetPreset::Earth };
         std::optional<planet_loom::ShapingPreset> Shaping;
         uint64_t Seed{ 42ull };
         uint32_t PlateCount{ 0u };
@@ -98,7 +96,6 @@ namespace
         uint32_t Mode{ 0u };
         uint32_t Projection{ 0u };
         bool Words{ false };
-        bool Verify{ false };
         bool SelfVerify{ false };
         bool Timestamps{ false };
         std::optional<bool> Telemetry;
@@ -238,11 +235,7 @@ namespace
             const std::string_view text{ argument };
             bool valid = true;
 
-            if (text.starts_with("--reference="))
-            {
-                options.Reference = text.substr(12u);
-            }
-            else if (text.starts_with("--preset="))
+            if (text.starts_with("--preset="))
             {
                 const std::optional<planet_loom::PlanetPreset> parsed =
                     planet_loom::ParsePlanetPreset(text.substr(9u));
@@ -319,10 +312,6 @@ namespace
             else if (text == "--words")
             {
                 options.Words = true;
-            }
-            else if (text == "--verify")
-            {
-                options.Verify = true;
             }
             else if (text == "--self-verify")
             {
@@ -469,44 +458,21 @@ namespace
         }
 
         if ((options.Live || options.Preset == planet_loom::PlanetPreset::Atoll) &&
-            !options.PlumesExplicit &&
-            !options.Verify)
+            !options.PlumesExplicit)
         {
             options.PlumesEnabled = true;
         }
 
         if (!options.Shaping.has_value())
         {
-            if (options.Verify)
-            {
-                options.Shaping = planet_loom::ShapingPreset::Legacy;
-            }
-            else if (options.Preset == planet_loom::PlanetPreset::Atoll)
+            if (options.Preset == planet_loom::PlanetPreset::Atoll)
             {
                 options.Shaping = planet_loom::ShapingPreset::Atoll;
             }
-            else if (options.Preset == planet_loom::PlanetPreset::Earth)
+            else
             {
                 options.Shaping = planet_loom::ShapingPreset::Earth;
             }
-            else
-            {
-                options.Shaping = planet_loom::ShapingPreset::Legacy;
-            }
-        }
-
-        if (options.Preset == planet_loom::PlanetPreset::Reference && options.Reference.empty())
-        {
-            std::println(stderr,
-                         "usage: PlanetGenLoom (--reference=<dir> | --preset=earth|atoll) [--shaping=legacy|earth|atoll] "
-                         "[--seed=N] [--plates=4..32] [--rift=on|off] [--erosion=on|off] [--order=4..9] [--steps=N] [--dt=F] "
-                         "[--width=N] [--height=N] [--mode=0..9|name] [--plumes=default|none] [--words] "
-                         "[--verify] [--self-verify] [--timestamps] [--explain] [--explain-order=<file.json>][--capture-dir=<dir>] "
-                         "[--record-dir=<dir>] [--record-prefix=<str>] [--record-layers=atlas,plates,age] "
-                         "[--record-layout=stacked|single] [--record-every=N] [--record-fps=N] [--record-qp=N] "
-                         "[--record-gop=N] [--record-quality=N] [--record-queue=N] [--record-raw] "
-                         "[--live] [--paused] [--frames=N] [--tool-port=0..65535] [--validation=full|none]");
-            return std::nullopt;
         }
 
         if (!options.RecordDir.empty() && options.RecordLayers.empty())
@@ -517,24 +483,14 @@ namespace
         return options;
     }
 
-    // --verify compares against legacy PlanetStep, which has no rifting or erosion. --self-verify runs Loom against
-    // itself, so it keeps both: it is the repeatability gate, and it must cover every pass that can race.
-    // (fixed: --self-verify forced both off, so it passed while the rift path raced at step 256)
     [[nodiscard]] bool RiftWanted(const LoomOptions& options) noexcept
     {
-        return options.Rift && !options.Verify;
+        return options.Rift;
     }
 
     [[nodiscard]] bool ErosionWanted(const LoomOptions& options) noexcept
     {
-        return options.Erosion && !options.Verify;
-    }
-
-    // --verify compares against legacy PlanetStep, which kills subducted crust per world point and gives every gap
-    // new crust; --self-verify runs Loom against itself and tests the active crust passes
-    [[nodiscard]] bool FrozenReferenceCrustWanted(const LoomOptions& options) noexcept
-    {
-        return options.Verify;
+        return options.Erosion;
     }
 
     [[nodiscard]] planet_loom::PlanetLiveOptions ToLiveOptions(const LoomOptions& options)
@@ -693,7 +649,7 @@ namespace
             appNeeds.append_range(bootstrap::QueryPoolNeeds());
         }
 
-        const bool validationFull = options.ValidationFull.value_or(options.Verify);
+        const bool validationFull = options.ValidationFull.value_or(false);
         const bootstrap::DeviceConfig deviceConfig
         {
             .ApiVersion = rhi::ApiVersion::Latest,
@@ -725,7 +681,6 @@ namespace
             .LiveMode = false,
             .EnableCapturePass = false,
             .EnableFrontSnapshot = !options.FrontSnapshotDir.empty(),
-            .FrozenReferenceCrust = FrozenReferenceCrustWanted(options),
         };
 
         loom::GraphBuilder builder{ "PlanetGen.Graph", "PlanetLab" };
@@ -789,7 +744,6 @@ namespace
         shapingState.ErosionEnabled = ErosionWanted(options);
 
         imports.RiftEnabled = RiftWanted(options);
-        imports.UseJfa = !graphConfig.FrozenReferenceCrust;
 
         const planet_loom::RenderMapView mapView
         {
@@ -1210,116 +1164,6 @@ namespace
         return ok;
     }
 
-    [[nodiscard]] bool RunLegacySimulation(std::span<char* const> arguments,
-                                           const LoomOptions& options,
-                                           const planet::ReferenceSet& reference,
-                                           VerifySnapshot& out_snapshot)
-    {
-        const planet::PlanetSessionConfig sessionConfig
-        {
-            .ApplicationName = "PlanetGenLoom.LegacyVerify",
-            .Validation = rhi::ValidationLayers::Full,
-            .ConfigMode = planet::ConfigFileMode::Ignore,
-            .ExtraNeeds = {},
-        };
-
-        const std::unique_ptr<planet::PlanetSession> session =
-            planet::PlanetSession::Start(arguments, sessionConfig);
-
-        if (session == nullptr)
-        {
-            return false;
-        }
-
-        const planet::CrustFlagChoice choice = options.Words
-            ? planet::CrustFlagChoice::Words
-            : planet::CrustFlagChoice::Bytes;
-
-        const planet::PlanetGpuResult<std::unique_ptr<planet::PlanetShaders>> shaders =
-            session->CreateShaders(choice, planet::k_LiveStepEntryPoints);
-
-        if (!shaders.has_value())
-        {
-            return false;
-        }
-
-        const uint32_t pointCount = static_cast<uint32_t>(planet::HealpixPixelCount(options.Order));
-        const planet::StepSize size{ pointCount, static_cast<uint32_t>(reference.PlateCount()) };
-        planet::GpuBuffers buffers(session->Resources());
-
-        const std::array<planet::UniformValue, 1> movePlatesInit
-        {
-            planet::UniformFloat("Time", reference.Time()),
-        };
-
-        if (!planet::AddHealpixStepBuffers(buffers, **shaders, reference, options.Order,
-                                           (*shaders)->CrustFlags(), false, options.Dt, true) ||
-            buffers.AddUniformFrom(**shaders, "MovePlatesAndClearCountersCS", "MovePlatesConstants", movePlatesInit) != planet::PlanetGpuError::Success)
-        {
-            return false;
-        }
-
-        const planet::PlanetGpuResult<std::unique_ptr<planet::PlanetStep>> stepRunner =
-            planet::PlanetStep::Create(**shaders, buffers, size);
-
-        if (!stepRunner.has_value())
-        {
-            return false;
-        }
-
-        for (uint32_t step = 0u; step < options.Steps; ++step)
-        {
-            const float time = reference.Time() + static_cast<float>(step + 1u) * options.Dt;
-            const std::array<planet::UniformValue, 1> timeValues
-            {
-                planet::UniformFloat("Time", time),
-            };
-
-            if (buffers.UpdateUniformFrom(**shaders, "FillGapsCS", "Pass3Constants", timeValues) != planet::PlanetGpuError::Success ||
-                buffers.UpdateUniformFrom(**shaders, "FrontDistanceAndUpliftCS", "UpliftConstants", timeValues) != planet::PlanetGpuError::Success ||
-                buffers.UpdateUniformFrom(**shaders, "MovePlatesAndClearCountersCS", "MovePlatesConstants", timeValues) != planet::PlanetGpuError::Success)
-            {
-                return false;
-            }
-
-            rhi::CommandBuffer commandBuffer = session->BeginCommands();
-            (*stepRunner)->RecordLiveStep(commandBuffer);
-
-            if (step + 1u == options.Steps)
-            {
-                buffers.RecordReadbackCopies(commandBuffer);
-            }
-
-            if (!session->SubmitAndWait(commandBuffer))
-            {
-                return false;
-            }
-        }
-
-        const std::string_view flagBufferName = planet::CrustFlagBufferNames((*shaders)->CrustFlags());
-        const auto owners = buffers.Read("Owners");
-        const auto flags = buffers.Read(flagBufferName);
-        const auto state = buffers.Read("CrustState");
-        const auto rots = buffers.Read("Rotations");
-        const auto poles = buffers.Read("PoleRates");
-
-        if (!owners.has_value() || !flags.has_value() || !state.has_value() ||
-            !rots.has_value() || !poles.has_value())
-        {
-            std::println(stderr, "PlanetGenLoom: legacy readback failed");
-            return false;
-        }
-
-        out_snapshot.Owners = *owners;
-        out_snapshot.CrustFlags = *flags;
-        out_snapshot.CrustState = *state;
-        planet::ZeroDeadDenseCrust(out_snapshot.CrustFlags, out_snapshot.CrustState,
-                                   (*shaders)->CrustFlags() == planet::CrustFlagStorage::Bytes);
-        out_snapshot.Rotations = *rots;
-        out_snapshot.PoleRates = *poles;
-        return true;
-    }
-
     struct DiffReport
     {
         size_t ByteDiffs{ 0u };
@@ -1448,38 +1292,22 @@ int main(int argc, char* argv[])
         ? planet::CrustFlagStorage::Words
         : planet::CrustFlagStorage::Bytes;
 
-    std::optional<planet::ReferenceSet> reference;
-    std::optional<planet::HealpixInitialState> initial;
+    const planet_loom::PlanetPreset activePreset =
+        (options->Preset == planet_loom::PlanetPreset::Reference)
+            ? planet_loom::PlanetPreset::Earth
+            : options->Preset;
 
-    if (options->Preset == planet_loom::PlanetPreset::Reference)
+    const uint32_t plateCount = options->PlateCount != 0u
+        ? options->PlateCount
+        : (activePreset == planet_loom::PlanetPreset::Atoll ? 28u : 20u);
+
+    std::optional<planet::HealpixInitialState> initial = planet_loom::GenerateProceduralHealpixState(
+        activePreset, options->Order, plateCount, options->Seed, storage);
+    if (!initial.has_value())
     {
-        reference = planet::ReferenceSet::Open(options->Reference);
-        if (!reference.has_value())
-        {
-            return 1;
-        }
-
-        initial = planet::ResampleHealpixState(*reference, options->Order, storage);
-        if (!initial.has_value())
-        {
-            std::println(stderr, "PlanetGenLoom: failed to resample reference state at order {}", options->Order);
-            return 1;
-        }
-    }
-    else
-    {
-        const uint32_t plateCount = options->PlateCount != 0u
-            ? options->PlateCount
-            : (options->Preset == planet_loom::PlanetPreset::Atoll ? 28u : 20u);
-
-        initial = planet_loom::GenerateProceduralHealpixState(
-            options->Preset, options->Order, plateCount, options->Seed, storage);
-        if (!initial.has_value())
-        {
-            std::println(stderr, "PlanetGenLoom: failed to generate procedural state for preset '{}'",
-                         planet_loom::PlanetPresetName(options->Preset));
-            return 1;
-        }
+        std::println(stderr, "PlanetGenLoom: failed to generate procedural state for preset '{}'",
+                     planet_loom::PlanetPresetName(activePreset));
+        return 1;
     }
 
     if (RiftWanted(*options))
@@ -1541,10 +1369,10 @@ int main(int argc, char* argv[])
         return planet_loom::RunRecordSimulation(arguments, recordOptions, *initial) ? 0 : 1;
     }
 
-    const bool needSnapshot = options->Verify || options->SelfVerify;
-    VerifySnapshot loomSnapshot;
+    const bool needSnapshot = options->SelfVerify;
+    VerifySnapshot firstSnapshot;
 
-    if (!RunLoomSimulation(arguments, *options, *initial, needSnapshot ? &loomSnapshot : nullptr))
+    if (!RunLoomSimulation(arguments, *options, *initial, needSnapshot ? &firstSnapshot : nullptr))
     {
         return 1;
     }
@@ -1554,34 +1382,22 @@ int main(int argc, char* argv[])
         return 0;
     }
 
-    VerifySnapshot legacySnapshot;
+    VerifySnapshot secondSnapshot;
 
-    if (options->SelfVerify)
-    {
-        if (!RunLoomSimulation(arguments, *options, *initial, &legacySnapshot))
-        {
-            return 1;
-        }
-    }
-    else if (!reference.has_value())
-    {
-        std::println(stderr, "PlanetGenLoom: --verify against Legacy requires --reference (use --self-verify for procedural presets)");
-        return 1;
-    }
-    else if (!RunLegacySimulation(arguments, *options, *reference, legacySnapshot))
+    if (!RunLoomSimulation(arguments, *options, *initial, &secondSnapshot))
     {
         return 1;
     }
 
-    const size_t ownersDiffs = CountByteDiffs(loomSnapshot.Owners, legacySnapshot.Owners);
-    const size_t flagsDiffs = CountByteDiffs(loomSnapshot.CrustFlags, legacySnapshot.CrustFlags);
-    const DiffReport stateDiffs = CompareFloat4Buffer(loomSnapshot.CrustState, legacySnapshot.CrustState, true);
-    const DiffReport rotDiffs = CompareFloat4Buffer(loomSnapshot.Rotations, legacySnapshot.Rotations, false);
-    const DiffReport poleDiffs = CompareFloat4Buffer(loomSnapshot.PoleRates, legacySnapshot.PoleRates, false);
+    const size_t ownersDiffs = CountByteDiffs(firstSnapshot.Owners, secondSnapshot.Owners);
+    const size_t flagsDiffs = CountByteDiffs(firstSnapshot.CrustFlags, secondSnapshot.CrustFlags);
+    const DiffReport stateDiffs = CompareFloat4Buffer(firstSnapshot.CrustState, secondSnapshot.CrustState, true);
+    const DiffReport rotDiffs = CompareFloat4Buffer(firstSnapshot.Rotations, secondSnapshot.Rotations, false);
+    const DiffReport poleDiffs = CompareFloat4Buffer(firstSnapshot.PoleRates, secondSnapshot.PoleRates, false);
 
-    std::println("=== Parity Check (Loom vs Legacy PlanetStep, {} steps) ===", options->Steps);
-    std::println("  Owners     : {} byte diffs (of {} bytes)", ownersDiffs, loomSnapshot.Owners.size());
-    std::println("  CrustFlags : {} byte diffs (of {} bytes)", flagsDiffs, loomSnapshot.CrustFlags.size());
+    std::println("=== Self-Verify Determinism Check ({} steps) ===", options->Steps);
+    std::println("  Owners     : {} byte diffs (of {} bytes)", ownersDiffs, firstSnapshot.Owners.size());
+    std::println("  CrustFlags : {} byte diffs (of {} bytes)", flagsDiffs, firstSnapshot.CrustFlags.size());
     std::println("  CrustState : {} byte diffs, {} float4 diffs (>1e-5, max={:.3g})",
                  stateDiffs.ByteDiffs, stateDiffs.FloatDiffs, stateDiffs.MaxAbsFloatDiff);
     std::println("  Rotations  : {} byte diffs, {} float4 diffs (>1e-5, max={:.3g})",
@@ -1589,7 +1405,7 @@ int main(int argc, char* argv[])
     std::println("  PoleRates  : {} byte diffs, {} float4 diffs (>1e-5, max={:.3g})",
                  poleDiffs.ByteDiffs, poleDiffs.FloatDiffs, poleDiffs.MaxAbsFloatDiff);
 
-    const size_t ownersOutOfRange = CountOwnersOutOfRange(loomSnapshot.Owners, initial->PlateCount);
+    const size_t ownersOutOfRange = CountOwnersOutOfRange(firstSnapshot.Owners, initial->PlateCount);
     std::println("  Owners plate ids out of range [-1, {}): {} points", initial->PlateCount, ownersOutOfRange);
 
     if (ownersOutOfRange != 0u)

@@ -9,7 +9,6 @@ import NoiseCellular;
 // Core: bindings, data types, grids, tiles, and plate kinematics
 __include Core.Bindings;
 __include Core.Types;
-__include Core.Fibonacci;
 __include Core.HEALPix;
 __include Core.Tiles;
 __include Core.Owners;
@@ -17,12 +16,11 @@ __include Core.LiveCells;
 __include Core.MovePlates;
 __include Core.TorqueSums;
 
-// Boundaries: ocean polarity, motion classification, spreading, subduction, and frozen --verify crust
+// Boundaries: ocean polarity, motion classification, spreading, and subduction
 __include Boundaries.OceanPolarity;
 __include Boundaries.Classify;
 __include Boundaries.Spreading;
 __include Boundaries.Subduction;
-__include Boundaries.LegacyCrust;
 
 // Collision: continental collision, terrane docking, BKE CCL, orogeny surge, and shard absorption
 __include Collision.Detect;

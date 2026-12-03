@@ -18,16 +18,8 @@ namespace planet
 
     [[nodiscard]] std::span<const std::string_view> AllCheckEntryPoints() noexcept;
     [[nodiscard]] std::span<const NamedCheck> AllChecks() noexcept;
+    [[nodiscard]] std::span<const NamedCheck> DefaultChecks() noexcept;
 
-    [[nodiscard]] bool CheckMap(CheckContext& context);
-    [[nodiscard]] bool CheckOwners(CheckContext& context);
-    [[nodiscard]] bool CheckFront(CheckContext& context);
-    [[nodiscard]] bool CheckCrust(CheckContext& context);
-    [[nodiscard]] bool CheckLiveCells(CheckContext& context);
-    [[nodiscard]] bool CheckFrontDistance(CheckContext& context);
-    [[nodiscard]] bool CheckUplift(CheckContext& context);
-    [[nodiscard]] bool CheckTorqueSums(CheckContext& context);
-    [[nodiscard]] bool CheckChain(CheckContext& context);
     [[nodiscard]] bool RunHealpixCheck(CheckContext& context);
     [[nodiscard]] bool RunCollideCheck(CheckContext& context);
     [[nodiscard]] bool RunPlumesCheck(CheckContext& context);

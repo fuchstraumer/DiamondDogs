@@ -578,11 +578,6 @@ internal uint ClaimTile(in uint entry)
 // used by passes that only read the crust. Returns NoCell for a cell in an unmapped tile (means the cell is dead)
 internal uint PlateCellReadAddress(in uint plate, in uint cell, in uint pointCount)
 {
-    if ((pointCount & TileCellMask) != 0u)
-    {
-        return PlateCellIndex(plate, cell, pointCount);
-    }
-
     const uint tile = TilePageTableIn.Load(TilePageEntry(plate, cell, pointCount));
 
     if (tile == NoTile)
@@ -604,11 +599,6 @@ internal uint PlateCellReadAddressFromFlat(in uint flattened, in uint pointCount
 // for passes that write the crust - use the atomic view 
 internal uint PlateCellReadWriteAddress(in uint plate, in uint cell, in uint pointCount)
 {
-    if ((pointCount & TileCellMask) != 0u)
-    {
-        return PlateCellIndex(plate, cell, pointCount);
-    }
-
     const uint tile = TilePageTable.Load(TilePageEntry(plate, cell, pointCount));
 
     if (tile == NoTile)
@@ -622,11 +612,6 @@ internal uint PlateCellReadWriteAddress(in uint plate, in uint cell, in uint poi
 // for writes that can mark cells as alive, besides just writing the crust data
 internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCount)
 {
-    if ((pointCount & TileCellMask) != 0u)
-    {
-        return PlateCellIndex(plate, cell, pointCount);
-    }
-
     const uint entry = TilePageEntry(plate, cell, pointCount);
     const uint tile = ClaimTile(entry);
 

@@ -11,7 +11,7 @@
 #include "PassStatements.hpp"
 #include "PlanetPresets.hpp"
 #include "PlanetProjections.hpp"
-#include "PlanetStep.hpp"
+#include "PlanetBufferSizes.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
@@ -82,12 +82,10 @@ namespace planet_loom
 
         inline constexpr loom::PassKey CountVotesPass{ "Planet.Pass.CountVotes" };
         inline constexpr loom::PassKey SwapToMajorityPass{ "Planet.Pass.SwapToMajority" };
-        inline constexpr loom::PassKey FillGapsPass{ "Planet.Pass.FillGaps" };
         inline constexpr loom::PassKey ClassifyBoundariesPass{ "Planet.Pass.ClassifyBoundaries" };
         inline constexpr loom::PassKey SmoothBoundaryClassPass{ "Planet.Pass.SmoothBoundaryClass" };
         inline constexpr loom::PassKey ClassifyGapsPass{ "Planet.Pass.ClassifyGaps" };
         inline constexpr loom::PassKey FillSpreadingGapsPass{ "Planet.Pass.FillSpreadingGaps" };
-        inline constexpr loom::PassKey RemoveSubductedPass{ "Planet.Pass.RemoveSubducted" };
         inline constexpr loom::PassKey SubductionFrontsPass{ "Planet.Pass.SubductionFronts" };
         inline constexpr loom::PassKey KillSubductedPass{ "Planet.Pass.KillSubducted" };
         inline constexpr loom::PassKey DetectCollisionsPass{ "Planet.Pass.DetectCollisions" };
@@ -118,11 +116,6 @@ namespace planet_loom
         inline constexpr loom::PassKey CountLiveCellsPass{ "Planet.Pass.CountLiveCells" };
         inline constexpr loom::PassKey OffsetLiveCellsPass{ "Planet.Pass.OffsetLiveCells" };
         inline constexpr loom::PassKey ScatterLiveCellsPass{ "Planet.Pass.ScatterLiveCells" };
-        inline constexpr loom::PassKey CountFrontPointsPass{ "Planet.Pass.CountFrontPoints" };
-        inline constexpr loom::PassKey OffsetFrontPointsPass{ "Planet.Pass.OffsetFrontPoints" };
-        inline constexpr loom::PassKey ScatterFrontPointsPass{ "Planet.Pass.ScatterFrontPoints" };
-        inline constexpr loom::PassKey SortFrontPointsPass{ "Planet.Pass.SortFrontPoints" };
-        inline constexpr loom::PassKey BuildFrontTileCapsPass{ "Planet.Pass.BuildFrontTileCaps" };
         inline constexpr loom::PassKey JfaSeedFrontsPass{ "Planet.Pass.JfaSeedFronts" };
         inline constexpr std::array<loom::PassKey, k_MaxJfaSteps> JfaStepPasses
         {
@@ -172,7 +165,6 @@ namespace planet_loom
         inline constexpr loom::PassKey JfaCoarseSeedPass{ "Planet.Pass.JfaCoarseSeed" };
         inline constexpr loom::PassKey JfaTailPass{ "Planet.Pass.JfaTail" };
         inline constexpr loom::PassKey SumPullPass{ "Planet.Pass.SumPull" };
-        inline constexpr loom::PassKey FrontDistanceAndUpliftPass{ "Planet.Pass.FrontDistanceAndUplift" };
         inline constexpr loom::PassKey FrontUpliftFromJfaPass{ "Planet.Pass.FrontUpliftFromJfa" };
         inline constexpr loom::PassKey ApplyMantlePlumesPass{ "Planet.Pass.ApplyMantlePlumes" };
         inline constexpr std::array<loom::PassKey, k_MaxErosionSubsteps> ErodeReliefPasses
@@ -242,17 +234,15 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 86> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 78> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
             SwapToMajorityPass,
-            FillGapsPass,
             ClassifyBoundariesPass,
             SmoothBoundaryClassPass,
             ClassifyGapsPass,
             FillSpreadingGapsPass,
-            RemoveSubductedPass,
             SubductionFrontsPass,
             KillSubductedPass,
             DetectCollisionsPass,
@@ -283,11 +273,6 @@ namespace planet_loom
             CountLiveCellsPass,
             OffsetLiveCellsPass,
             ScatterLiveCellsPass,
-            CountFrontPointsPass,
-            OffsetFrontPointsPass,
-            ScatterFrontPointsPass,
-            SortFrontPointsPass,
-            BuildFrontTileCapsPass,
             JfaSeedFrontsPass,
             JfaCoarseSeedPass,
             JfaStepPasses[0],
@@ -304,7 +289,6 @@ namespace planet_loom
             JfaStepPasses[11],
             JfaTailPass,
             SumPullPass,
-            FrontDistanceAndUpliftPass,
             FrontUpliftFromJfaPass,
             ApplyMantlePlumesPass,
             ErodeReliefPasses[0],
@@ -332,7 +316,7 @@ namespace planet_loom
             MovePlatesAndClearCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 142> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 134> AllPassKeys
         {
             InitZeroCountersPass,
             InitTilePoolPass,
@@ -340,12 +324,10 @@ namespace planet_loom
             OwnersPass,
             CountVotesPass,
             SwapToMajorityPass,
-            FillGapsPass,
             ClassifyBoundariesPass,
             SmoothBoundaryClassPass,
             ClassifyGapsPass,
             FillSpreadingGapsPass,
-            RemoveSubductedPass,
             SubductionFrontsPass,
             KillSubductedPass,
             DetectCollisionsPass,
@@ -376,11 +358,6 @@ namespace planet_loom
             CountLiveCellsPass,
             OffsetLiveCellsPass,
             ScatterLiveCellsPass,
-            CountFrontPointsPass,
-            OffsetFrontPointsPass,
-            ScatterFrontPointsPass,
-            SortFrontPointsPass,
-            BuildFrontTileCapsPass,
             JfaSeedFrontsPass,
             JfaCoarseSeedPass,
             JfaStepPasses[0],
@@ -398,7 +375,6 @@ namespace planet_loom
             JfaTailPass,
             SumPullPass,
             TelemetryPreUpliftPass,
-            FrontDistanceAndUpliftPass,
             FrontUpliftFromJfaPass,
             TelemetryPostUpliftPass,
             ApplyMantlePlumesPass,
@@ -968,7 +944,7 @@ namespace planet_loom
         // Coarse-to-fine adds JfaCoarseSeedCS and JfaTailCS to the step passes.
         const int32_t jfaExtra = JfaUsesFusedTail(config.HealpixOrder) ? 2 : 0;
         const int32_t jfaSteps = static_cast<int32_t>(JfaStepCountForOrder(config.HealpixOrder)) + jfaExtra;
-        const int32_t corePasses = config.FrozenReferenceCrust ? 39 : (45 + jfaSteps);
+        const int32_t corePasses = 45 + jfaSteps;
         const int32_t telemetryPasses = config.EnableTelemetry ? 6 : 0;
         return corePasses + erosionPasses + telemetryPasses;
     }
@@ -980,7 +956,6 @@ namespace planet_loom
         const uint32_t pointCount = static_cast<uint32_t>(planet::HealpixPixelCount(config.HealpixOrder));
         const planet::StepSize size{ pointCount, config.PlateCount };
         const int32_t points = static_cast<int32_t>(pointCount);
-        const int32_t plates = static_cast<int32_t>(config.PlateCount);
         const int32_t liveThreads = static_cast<int32_t>(planet::LiveGroupCount(size) * planet::k_LiveGroupSize);
 
         graph.Pin("CRUST_FLAG_BYTES", loom::AxisValue::Boolean(config.UseByteCrustFlags));
@@ -1073,41 +1048,28 @@ namespace planet_loom
         DeclareBuffer(graph, SuturePoints, loom::ResourceLifetime::Frame, planet::BufferExtent::PointsTimes4, size);
         DeclareBuffer(graph, SutureDistance, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
 
-        if (!config.FrozenReferenceCrust)
-        {
-            DeclareBuffer(graph, GapSource, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, BoundaryClassRaw, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardPlateTotals, size);
-            DeclareBuffer(graph, ShardTargetPlate, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardJob, size);
-            DeclareBuffer(graph, ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardDispatch, size);
-        }
+        DeclareBuffer(graph, GapSource, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, BoundaryClassRaw, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardPlateTotals, size);
+        DeclareBuffer(graph, ShardTargetPlate, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardJob, size);
+        DeclareBuffer(graph, ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardDispatch, size);
         DeclareBuffer(graph, LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
         DeclareBuffer(graph, PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size, frontSnapshotCpu);
         DeclareBuffer(graph, LiveDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveDispatch, size);
         DeclareBuffer(graph, LiveCell, loom::ResourceLifetime::Frame, planet::BufferExtent::Cells, size, frontSnapshotCpu);
-        if (config.FrozenReferenceCrust)
-        {
-            DeclareBuffer(graph, PlateFrontPointOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size, loom::CpuAccess::Readback);
-            DeclareBuffer(graph, FrontTileDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
-            DeclareBuffer(graph, FrontPoints, loom::ResourceLifetime::Frame, planet::BufferExtent::PointsTimes4, size);
-            DeclareBuffer(graph, FrontTileCaps, loom::ResourceLifetime::Frame, planet::BufferExtent::FrontTilesTimes4, size);
-        }
-        else
-        {
-            DeclareBuffer(graph, FrontJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, FrontJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, PositionOct, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
-            DeclareBuffer(graph, JfaTileFlags, loom::ResourceLifetime::Frame, planet::BufferExtent::JfaTiles, size);
+        DeclareBuffer(graph, FrontJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, FrontJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, PositionOct, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
+        DeclareBuffer(graph, JfaTileFlags, loom::ResourceLifetime::Frame, planet::BufferExtent::JfaTiles, size);
 
-            if (JfaUsesFusedTail(config.HealpixOrder))
-            {
-                DeclareBuffer(graph, CoarseJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
-                DeclareBuffer(graph, CoarseJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
-            }
+        if (JfaUsesFusedTail(config.HealpixOrder))
+        {
+            DeclareBuffer(graph, CoarseJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
+            DeclareBuffer(graph, CoarseJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
         }
         DeclareBuffer(graph, CellFronts, displayLifetime, planet::BufferExtent::CellsTimes2, size, frontSnapshotCpu);
         DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, frontSnapshotCpu);
@@ -1282,18 +1244,15 @@ namespace planet_loom
             seq.AddDispatch(InitTilePoolPass, initPolicy, k_Queue, buildInitTilePool);
 
             // 0c. Octahedral pixel-centre positions for the JFA candidate tests (positions never change)
-            if (!config.FrozenReferenceCrust)
+            const auto buildPositionOct = [&](loom::DispatchBuilder& pass)
             {
-                const auto buildPositionOct = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::BuildPositionOctCS;
-                    pass.Shader(k_Module, "BuildPositionOctCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::PositionOct, PositionOct, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(points, 1, 1);
-                };
-                seq.AddDispatch(BuildPositionOctPass, initPolicy, k_Queue, buildPositionOct);
-            }
+                namespace ep = pl::BuildPositionOctCS;
+                pass.Shader(k_Module, "BuildPositionOctCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(ep::PositionOct, PositionOct, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(points, 1, 1);
+            };
+            seq.AddDispatch(BuildPositionOctPass, initPolicy, k_Queue, buildPositionOct);
 
             // The 1D HEALPix state dump (planet.dump_state): one pass at the end of the sequence, and one stage pass
             // after each pass that kills, creates or reassigns cells. All are OnTrigger and write the same buffer.
@@ -1354,103 +1313,68 @@ namespace planet_loom
 
             addStageDump(DumpAfterSwapToMajorityPass);
 
-            // 4. Gaps. The reference run gives every gap new crust. The other runs classify the gaps first, and give
-            // new crust only where the plates spread apart (ClassifyGapsCS, FillSpreadingGapsCS).
-            if (config.FrozenReferenceCrust)
+            // 4. Gaps: classify boundary motion (spreading, transform, closing), smooth, classify gaps, fill spreading gaps.
+            seq.AddDispatch(ClassifyBoundariesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
-                seq.AddDispatch(FillGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::FillGapsCS;
-                    pass.Shader(k_Module, "FillGapsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.DispatchThreads(points, 1, 1);
-                });
-            }
-            else
+                namespace ep = pl::ClassifyBoundariesCS;
+                pass.Shader(k_Module, "ClassifyBoundariesCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(SmoothBoundaryClassPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
-                // the boundary motion class of each world point (spreading, transform, closing), smoothed along the
-                // boundary; ClassifyGapsCS reads it
-                seq.AddDispatch(ClassifyBoundariesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::ClassifyBoundariesCS;
-                    pass.Shader(k_Module, "ClassifyBoundariesCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(points, 1, 1);
-                });
+                namespace ep = pl::SmoothBoundaryClassCS;
+                pass.Shader(k_Module, "SmoothBoundaryClassCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
 
-                seq.AddDispatch(SmoothBoundaryClassPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::SmoothBoundaryClassCS;
-                    pass.Shader(k_Module, "SmoothBoundaryClassCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(points, 1, 1);
-                });
+            seq.AddDispatch(ClassifyGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ClassifyGapsCS;
+                pass.Shader(k_Module, "ClassifyGapsCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                pass.DispatchThreads(points, 1, 1);
+            });
 
-                seq.AddDispatch(ClassifyGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::ClassifyGapsCS;
-                    pass.Shader(k_Module, "ClassifyGapsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.DispatchThreads(points, 1, 1);
-                });
-
-                seq.AddDispatch(FillSpreadingGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::FillSpreadingGapsCS;
-                    pass.Shader(k_Module, "FillSpreadingGapsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.DispatchThreads(points, 1, 1);
-                });
-            }
+            seq.AddDispatch(FillSpreadingGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::FillSpreadingGapsCS;
+                pass.Shader(k_Module, "FillSpreadingGapsCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.DispatchThreads(points, 1, 1);
+            });
 
             addStageDump(DumpAfterFillGapsPass);
 
-            // 5. Subduction. The reference runs kill per world point, as the frozen reference does. The other runs
-            // write the fronts first, then kill per lattice cell (KillSubductedCS), which reaches every cell.
-            if (config.FrozenReferenceCrust)
+            // 5. Subduction: write fronts first, then kill subducted ocean crust per lattice cell.
+            seq.AddDispatch(SubductionFrontsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
-                seq.AddDispatch(RemoveSubductedPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::RemoveSubductedCS;
-                    pass.Shader(k_Module, "RemoveSubductedCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::FrontTypes, FrontTypes, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(points, 1, 1);
-                });
-            }
-            else
-            {
-                seq.AddDispatch(SubductionFrontsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::SubductionFrontsCS;
-                    pass.Shader(k_Module, "SubductionFrontsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::FrontTypes, FrontTypes, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(points, 1, 1);
-                });
+                namespace ep = pl::SubductionFrontsCS;
+                pass.Shader(k_Module, "SubductionFrontsCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlags, CrustFlags, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::FrontTypes, FrontTypes, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(points, 1, 1);
+            });
 
-                seq.AddDispatch(KillSubductedPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::KillSubductedCS;
-                    pass.Shader(k_Module, "KillSubductedCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                    pass.DispatchThreads(liveThreads, 1, 1);
-                });
-            }
+            seq.AddDispatch(KillSubductedPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::KillSubductedCS;
+                pass.Shader(k_Module, "KillSubductedCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
+                pass.DispatchThreads(liveThreads, 1, 1);
+            });
 
             addStageDump(DumpAfterRemoveSubductedPass);
 
@@ -1652,7 +1576,6 @@ namespace planet_loom
 
             // 21a. Disconnected shard absorption and tiny-plate retirement (ShardAbsorb.slang).
             // Welds all non-conflicting eligible small shards and tiny plates per step in one O(PointCount) batch.
-            if (!config.FrozenReferenceCrust)
             {
                 seq.AddDispatch(ShardGatePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
                 {
@@ -1780,69 +1703,8 @@ namespace planet_loom
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
-            // 25-29. Front indexing (frozen --verify path) or world-grid HEALPix JFA+1 (active path)
+            // 25-29. World-grid HEALPix JFA+1 (coarse-to-fine at order >= 5, flat below)
             loom::ResourceKey<loom::Buffer> finalJfaBuffer = FrontJfaA;
-
-            if (config.FrozenReferenceCrust)
-            {
-                // 25. CountFrontPointsCS (after RefreshOwnersAfterCollisionCS so PlateFrontPointCount matches post-collision Owners)
-                const auto buildCountFrontPoints = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::CountFrontPointsCS;
-                    pass.Shader(k_Module, "CountFrontPointsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.DispatchThreads(points, 1, 1);
-                };
-                seq.AddDispatch(CountFrontPointsPass, simPolicy, k_Queue, buildCountFrontPoints);
-
-                // 26. OffsetFrontPointsCS
-                const auto buildOffsetFrontPoints = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::OffsetFrontPointsCS;
-                    pass.Shader(k_Module, "OffsetFrontPointsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(1, 1, 1);
-                };
-                seq.AddDispatch(OffsetFrontPointsPass, simPolicy, k_Queue, buildOffsetFrontPoints);
-
-                // 27. ScatterFrontPointsCS
-                const auto buildScatterFrontPoints = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::ScatterFrontPointsCS;
-                    pass.Shader(k_Module, "ScatterFrontPointsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
-                    pass.DispatchThreads(points, 1, 1);
-                };
-                seq.AddDispatch(ScatterFrontPointsPass, simPolicy, k_Queue, buildScatterFrontPoints);
-
-                // 28. SortFrontPointsCS
-                const auto buildSortFrontPoints = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::SortFrontPointsCS;
-                    pass.Shader(k_Module, "SortFrontPointsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
-                    pass.DispatchThreads(plates * static_cast<int32_t>(planet::k_SortGroupSize), 1, 1);
-                };
-                seq.AddDispatch(SortFrontPointsPass, simPolicy, k_Queue, buildSortFrontPoints);
-
-                // 29. BuildFrontTileCapsCS
-                const auto buildFrontTileCaps = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::BuildFrontTileCapsCS;
-                    pass.Shader(k_Module, "BuildFrontTileCapsCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::FrontTileCaps, FrontTileCaps, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
-                    pass.DispatchIndirect(FrontTileDispatch, 0);
-                };
-                seq.AddDispatch(BuildFrontTileCapsPass, simPolicy, k_Queue, buildFrontTileCaps);
-            }
-            else
             {
                 // 25. JfaSeedFrontsCS: seeds FrontJfaA with packed (plateId << 26) | seedPixel
                 const auto buildJfaSeed = [&](loom::DispatchBuilder& pass)
@@ -1962,43 +1824,21 @@ namespace planet_loom
                 seq.AddDispatch(TelemetryPreUpliftPass, simPolicy, k_Queue, telemetryPreUplift);
             }
 
-            // 31. FrontDistanceAndUpliftCS (frozen --verify) or FrontUpliftFromJfaCS (active)
-            if (config.FrozenReferenceCrust)
+            // 31. FrontUpliftFromJfaCS
+            const auto buildFrontUpliftFromJfa = [&, finalJfaBuffer](loom::DispatchBuilder& pass)
             {
-                const auto buildFrontDistanceAndUplift = [&](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::FrontDistanceAndUpliftCS;
-                    pass.Shader(k_Module, "FrontDistanceAndUpliftCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::FrontPoints, FrontPoints, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::FrontTileCaps, FrontTileCaps, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateFrontPointOffset, PlateFrontPointOffset, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                    pass.DispatchIndirect(LiveDispatch, 0);
-                };
-                seq.AddDispatch(FrontDistanceAndUpliftPass, simPolicy, k_Queue, buildFrontDistanceAndUplift);
-            }
-            else
-            {
-                const auto buildFrontUpliftFromJfa = [&, finalJfaBuffer](loom::DispatchBuilder& pass)
-                {
-                    namespace ep = pl::FrontUpliftFromJfaCS;
-                    pass.Shader(k_Module, "FrontUpliftFromJfaCS");
-                    pass.BindByName(ep::Bindings);
-                    pass.BindByName(ep::SomeVariantsBindings);
-                    pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                    pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::FrontJfaIn, finalJfaBuffer, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                    pass.DispatchIndirect(LiveDispatch, 0);
-                };
-                seq.AddDispatch(FrontUpliftFromJfaPass, simPolicy, k_Queue, buildFrontUpliftFromJfa);
-            }
+                namespace ep = pl::FrontUpliftFromJfaCS;
+                pass.Shader(k_Module, "FrontUpliftFromJfaCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::FrontJfaIn, finalJfaBuffer, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
+                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
+                pass.DispatchIndirect(LiveDispatch, 0);
+            };
+            seq.AddDispatch(FrontUpliftFromJfaPass, simPolicy, k_Queue, buildFrontUpliftFromJfa);
 
             if (telemetryEnabled)
             {
@@ -2394,11 +2234,7 @@ namespace planet_loom
         if (supplied)
         {
             SetErosionSubstepParams(graph, order);
-
-            if (UseJfa)
-            {
-                SetJfaStepParams(graph, order);
-            }
+            SetJfaStepParams(graph, order);
         }
 
         return supplied;

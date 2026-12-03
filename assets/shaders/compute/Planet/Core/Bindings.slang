@@ -58,7 +58,6 @@ SignedCounters TileAllocator;
 Words FreeTiles;
 Words ReturnedTiles;
 
-Points LatticePoints;
 Counters PlateLiveCursor;
 Words PlateLiveOffset;
 Words LiveCell;

@@ -106,9 +106,6 @@ namespace planet_loom
         bool SparseTilePool{ true };
         bool EnableStateDump{ false };
         bool EnableFrontSnapshot{ false };
-        // The verify run sets it: the crust passes then do what the frozen reference does (subduction kills
-        // per world point, and every gap gets new crust).
-        bool FrozenReferenceCrust{ false };
         PlanetRecordGraphConfig Record{};
     };
 
@@ -500,8 +497,6 @@ namespace planet_loom
 
         // DecideRiftCS splits plates only when this is set, and only into free plate slots (AddRiftSlots)
         bool RiftEnabled{ false };
-        // True when the graph uses the active JFA front-distance path (false for --verify FrozenReferenceCrust)
-        bool UseJfa{ true };
         // True for T12 Stage C (1.6 N sparse pool); false for Stage B (dense-sized pool with real allocation)
         bool SparseTilePool{ true };
         uint32_t InitialUsedTiles{ 0u };

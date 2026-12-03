@@ -320,7 +320,6 @@ namespace planet_loom
             .EnableCapturePass = false,
             .EnableTelemetry = false,
             .EnableStateDump = false,
-            .FrozenReferenceCrust = false,
             .Record = recordConfig,
         };
 
