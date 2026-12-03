@@ -87,7 +87,7 @@ _PNG_RE_SHORT = re.compile(
 _PNG_RE_BARE = re.compile(r"^(?P<layer>[a-zA-Z0-9]+)_(?P<idx>\d{3,6})\.png$")
 _PGHP_RE = re.compile(r"^state_(?P<idx>\d{3,6})\.pghp$")
 _MP4_RE = re.compile(
-    r"^(?P<prefix>.+?)_(?P<layer>atlas|plates|age|elevation|relief|fronts|plumes|voronoi|raw)(?:_(?P<res>\d+))?\.mp4$",
+    r"^(?P<prefix>.+?)_(?P<layer>atlas|plates|age|elevation|relief|fronts|boundaries|tiles|plumes|voronoi|raw)(?:_(?P<res>\d+))?\.mp4$",
     re.IGNORECASE,
 )
 
@@ -415,7 +415,7 @@ def scan_runs(root_dir: str) -> dict[str, dict[str, Any]]:
                 all_indices_set.update(idx_map.keys())
 
             proj_out: dict[str, Any] = {}
-            layer_order = ["atlas", "age", "plates", "elevation", "relief", "fronts", "plumes", "coherence", "isochron", "defects",
+            layer_order = ["atlas", "age", "plates", "elevation", "relief", "fronts", "boundaries", "tiles", "plumes", "coherence", "isochron", "defects",
                            "voronoi", "raw"]
             for proj, p_entry in sorted(projections.items()):
                 sorted_layers = sorted(

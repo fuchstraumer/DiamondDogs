@@ -59,6 +59,14 @@ internal static const uint FrontTypeCollision = 3u;
 internal static const uint k_CardinalNeighborIndices[4] = { 0u, 2u, 4u, 6u };
 
 
+// Plate id for boundary classification: falls back to PreviousPlate on unowned spreading gaps so wide
+// gaps (>= 2 cells at order 9) still expose a 1-ring seam and 5x5 normal between the diverging plates.
+int LoadBoundaryPlate(uint worldPoint)
+{
+    const int ownedPlate = LoadOwnersIn(worldPoint).GetBestPlate();
+    return (ownedPlate >= 0) ? ownedPlate : PreviousPlateIn.Load(worldPoint);
+}
+
 uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float deadBandSin)
 {
     const uint order = StepParams.HealpixOrder;
@@ -83,7 +91,7 @@ uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float 
                 continue;
             }
 
-            const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+            const int neighborPlate = LoadBoundaryPlate(uint(neighbor));
 
             if (neighborPlate == int(plate))
             {
@@ -161,7 +169,7 @@ int FindMajorityOtherPlate(uint point, int plate)
             continue;
         }
 
-        plates[direction] = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+        plates[direction] = LoadBoundaryPlate(uint(neighbor));
     }
 
     int bestPlate = -1;
@@ -204,7 +212,7 @@ void ClassifyBoundariesCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const int plate = LoadOwnersIn(point).GetBestPlate();
+    const int plate = LoadBoundaryPlate(point);
     const int otherPlate = (plate >= 0) ? FindMajorityOtherPlate(point, plate) : -1;
 
     if (otherPlate < 0)
@@ -282,7 +290,7 @@ void SmoothBoundaryClassCS(uint3 threadId : SV_DispatchThreadID)
                 continue;
             }
 
-            const int neighborPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+            const int neighborPlate = LoadBoundaryPlate(uint(neighbor));
             const int neighborOther = int((value >> k_BoundaryOtherPlateShift) & 31u);
 
             if (plate >= 0)

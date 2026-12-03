@@ -489,11 +489,21 @@ struct CellState
 
 internal CellState LoadCellState(uint where)
 {
+    if (where == NoCell)
+    {
+        return { int2(-1, asint(asfloat(0x7f800000))) };
+    }
+
     return { CellFronts.Load(where) };
 }
 
 internal void StoreCellState(uint where, int frontPoint, float distance)
 {
+    if (where == NoCell)
+    {
+        return;
+    }
+
     CellFronts.Store(where, int2(frontPoint, asint(distance)));
 }
 

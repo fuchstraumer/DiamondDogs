@@ -16,6 +16,10 @@ __pycache__/
 *.dylib
 *.db
 *.xls
+*.vcxproj
+*.vcxproj.filters
+*.png
+*.sln
 
 modules/ResourceContext/chat.md
 .github/skills/

@@ -298,9 +298,16 @@
   };
 
   // Off-thread decoded ImageBitmap LRU cache
-  const MAX_CACHE = 96;
+  const MAX_CACHE = 160;
   const bitmapCache = new Map(); // url -> { bitmap, w, h }
   const inflight = new Map();    // url -> Promise
+  let scrubAbort = null;
+  let prefetchToken = 0;
+  let settleTimer = null;
+  let scrubRaf = 0;
+  let pendingScrubVal = null;
+  let videoSeeking = false;
+  let pendingVideoSeek = null;
 
   function touchCache(url, entry) {
     bitmapCache.delete(url);
@@ -314,26 +321,29 @@
     $("cache-label").textContent = `cache: ${bitmapCache.size}`;
   }
 
-  function loadBitmap(url) {
+  function loadBitmap(url, signal = null) {
     if (!url) return Promise.resolve(null);
     if (bitmapCache.has(url)) {
       const entry = bitmapCache.get(url);
       touchCache(url, entry);
       return Promise.resolve(entry);
     }
-    if (inflight.has(url)) return inflight.get(url);
-    const p = fetch(url)
+    if (!signal && inflight.has(url)) return inflight.get(url);
+    const p = fetch(url, signal ? { signal } : undefined)
       .then((r) => (r.ok ? r.blob() : null))
       .then((b) => (b ? createImageBitmap(b) : null))
       .then((bmp) => {
-        inflight.delete(url);
+        if (inflight.get(url) === p) inflight.delete(url);
         if (!bmp) return null;
         const entry = { bitmap: bmp, w: bmp.width, h: bmp.height };
         touchCache(url, entry);
         return entry;
       })
-      .catch(() => { inflight.delete(url); return null; });
-    inflight.set(url, p);
+      .catch(() => {
+        if (inflight.get(url) === p) inflight.delete(url);
+        return null;
+      });
+    if (!signal) inflight.set(url, p);
     return p;
   }
 
@@ -360,23 +370,40 @@
     if (!state.run || state.run.kind !== "sequence") return;
     const pObj = state.run.projections[state.proj];
     if (!pObj) return;
-    // Prefetch all layers for current frame first
-    for (const lyr of pObj.layers) {
-      const f = currentFrameFile(lyr, state.framePos);
-      if (f) loadBitmap(fileUrl(state.run.id, f));
-    }
-    // Prefetch nearby frames for current + compare layer
-    const offsets = [1, 2, 3, -1, 4, 5, -2, 6, 7, 8, -3];
+    const token = ++prefetchToken;
+    const queue = [];
+    const seen = new Set();
+    const enqueue = (fname) => {
+      if (!fname) return;
+      const url = fileUrl(state.run.id, fname);
+      if (seen.has(url) || bitmapCache.has(url) || inflight.has(url)) return;
+      seen.add(url);
+      queue.push(url);
+    };
+
+    // Prioritize nearby frames of the active + compare layers, then sibling layers on current frame
+    const offsets = [1, -1, 2, -2, 3, 4, -3, 5, 6];
     for (const d of offsets) {
       const p = state.framePos + d;
       if (p < 0 || p >= state.indices.length) continue;
-      const f1 = currentFrameFile(state.layer, p);
-      if (f1) loadBitmap(fileUrl(state.run.id, f1));
-      if (state.compareLayer) {
-        const f2 = currentFrameFile(state.compareLayer, p);
-        if (f2) loadBitmap(fileUrl(state.run.id, f2));
-      }
+      enqueue(currentFrameFile(state.layer, p));
+      if (state.compareLayer) enqueue(currentFrameFile(state.compareLayer, p));
     }
+    for (const lyr of pObj.layers) {
+      if (lyr !== state.layer) enqueue(currentFrameFile(lyr, state.framePos));
+    }
+
+    // Keep background prefetch bounded to 3 workers so interactive loads stay snappy
+    const MAX_PREFETCH_WORKERS = 3;
+    let cursor = 0;
+    const worker = async () => {
+      while (token === prefetchToken && cursor < queue.length) {
+        const url = queue[cursor++];
+        if (!bitmapCache.has(url)) await loadBitmap(url);
+      }
+    };
+    const count = Math.min(MAX_PREFETCH_WORKERS, queue.length);
+    for (let i = 0; i < count; ++i) worker();
   }
 
   function resizeCanvas() {
@@ -423,11 +450,23 @@
   let activePrimaryEntry = null;
   let activeCompareEntry = null;
 
-  async function syncFrameDisplay(fitIfFirst = false) {
+  function schedulePostScrubWork() {
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = null;
+      refreshLayerLegend(false);
+      prefetchNeighborhood();
+      if (state.pin) runProbe(state.pin.px, state.pin.py, true);
+      if (state.roi) runProbeBox();
+      updateQueryText();
+    }, 120);
+  }
+
+  async function syncFrameDisplay(fitIfFirst = false, isScrub = false) {
     if (!state.run) return;
     if (state.run.kind === "video") {
       render();
-      updateHud();
+      updateHud(isScrub);
       updateQueryText();
       return;
     }
@@ -437,25 +476,50 @@
     const u1 = f1 ? fileUrl(state.run.id, f1) : null;
     const u2 = f2 ? fileUrl(state.run.id, f2) : null;
 
+    if (isScrub) {
+      // Cancel pending background prefetches and stale uncached scrub fetches so active frame wins immediately
+      ++prefetchToken;
+      if (scrubAbort) scrubAbort.abort();
+      scrubAbort = new AbortController();
+    }
+
+    const has1 = !!(u1 && bitmapCache.has(u1));
+    const has2 = !u2 || bitmapCache.has(u2);
+
     // Draw cached immediately if available
-    if (u1 && bitmapCache.has(u1)) activePrimaryEntry = bitmapCache.get(u1);
+    if (has1) activePrimaryEntry = bitmapCache.get(u1);
     if (u2 && bitmapCache.has(u2)) activeCompareEntry = bitmapCache.get(u2);
     else if (!u2) activeCompareEntry = null;
     render();
+    updateHud(isScrub);
 
-    const [e1, e2] = await Promise.all([loadBitmap(u1), loadBitmap(u2)]);
-    // Verify user hasn't scrubbed away
-    if (currentFrameFile(state.layer) !== f1) return;
-    if (e1) {
-      const sizeChanged = (e1.w !== state.imgW || e1.h !== state.imgH);
-      activePrimaryEntry = e1;
-      state.imgW = e1.w;
-      state.imgH = e1.h;
-      if (fitIfFirst || sizeChanged) fitView();
+    if (!has1 || !has2) {
+      const sig = isScrub && scrubAbort ? scrubAbort.signal : null;
+      const [e1, e2] = await Promise.all([loadBitmap(u1, sig), loadBitmap(u2, sig)]);
+      // Verify user hasn't scrubbed away
+      if (currentFrameFile(state.layer) !== f1) return;
+      if (e1) {
+        const sizeChanged = (e1.w !== state.imgW || e1.h !== state.imgH);
+        activePrimaryEntry = e1;
+        state.imgW = e1.w;
+        state.imgH = e1.h;
+        if (fitIfFirst || sizeChanged) fitView();
+      }
+      activeCompareEntry = e2 || null;
+      render();
+      updateHud(isScrub);
+    } else if (fitIfFirst && activePrimaryEntry) {
+      state.imgW = activePrimaryEntry.w;
+      state.imgH = activePrimaryEntry.h;
+      fitView();
     }
-    activeCompareEntry = e2 || null;
-    render();
-    updateHud();
+
+    if (isScrub) {
+      schedulePostScrubWork();
+      return;
+    }
+
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
     prefetchNeighborhood();
 
     // Refresh pinned probe / ROI for the new timestamp!
@@ -628,6 +692,27 @@
       ],
       statKey: "defects",
     },
+    boundaries: {
+      title: "Plate Boundaries (Smoothed Motion)",
+      desc: "Smoothed boundary motion classification used for subduction, spreading, and transform zones.",
+      swatches: [
+        ["rgb(242,38,38)", "Closing / convergent boundary"],
+        ["rgb(26,199,235)", "Spreading / divergent ridge"],
+        ["rgb(245,217,38)", "Transform / strike-slip fault"],
+        ["rgb(61,66,61)", "Continental interior"],
+        ["rgb(20,26,36)", "Oceanic interior"],
+      ],
+    },
+    tiles: {
+      title: "Sparse Crust Pool Tiles (8×8 HEALPix)",
+      desc: "Each allocated 8×8 Morton tile in the sparse crust pool gets a distinct golden-ratio hue with dark tile borders.",
+      swatches: [
+        ["rgb(112,214,160)", "Brighter tile = continental crust"],
+        ["rgb(42,130,96)", "Darker tile = oceanic crust"],
+        ["rgb(22,30,36)", "Dark 1-cell border = 8×8 Morton tile edge"],
+        ["rgb(255,0,255)", "Magenta = unmapped NoTile (overflow / bug sentinel)"],
+      ],
+    },
     plates: {
       title: "Tectonic Plates",
       desc: "Golden-ratio hue per plate ID; bright = continental, darker = oceanic, white tint = overlap, dark 1px seam = plate boundary.",
@@ -726,22 +811,28 @@
     body.innerHTML = html;
   }
 
-  async function refreshLayerLegend() {
+  async function refreshLayerLegend(deferFetch = false) {
     if (!state.run) return;
     const idx = state.run.kind === "sequence" ? String(currentIdx()) : "";
     const key = `${state.run.id}|${idx}|${state.layer}`;
     if (key === lastLegendKey) return;
-    lastLegendKey = key;
 
     if (state.run.kind !== "sequence" || !state.run.pghps || !state.run.pghps[idx]) {
+      lastLegendKey = key;
       renderLayerLegend(null);
       return;
     }
     const cacheKey = `${state.run.id}|${idx}`;
     if (frameStatsCache.has(cacheKey)) {
+      lastLegendKey = key;
       renderLayerLegend(frameStatsCache.get(cacheKey));
       return;
     }
+    if (deferFetch) {
+      renderLayerLegend(null);
+      return;
+    }
+    lastLegendKey = key;
     renderLayerLegend(null);
     try {
       const res = await fetch(`/api/frame_stats?run=${encodeURIComponent(state.run.id)}&idx=${encodeURIComponent(idx)}`);
@@ -752,9 +843,9 @@
     } catch (_) {}
   }
 
-  function updateHud() {
+  function updateHud(isScrub = false) {
     if (!state.run) return;
-    refreshLayerLegend();
+    refreshLayerLegend(isScrub);
     if (state.run.kind === "video") {
       const t = vidPrimary.currentTime || 0;
       const dur = state.videoDuration || 0;
@@ -1042,11 +1133,25 @@
     }
   }
 
+  function requestVideoSeek(t) {
+    const clamped = Math.max(0, Math.min(state.videoDuration || t, t));
+    if (videoSeeking) {
+      pendingVideoSeek = clamped;
+      return;
+    }
+    videoSeeking = true;
+    pendingVideoSeek = null;
+    vidPrimary.currentTime = clamped;
+    if (state.compareLayer) vidCompare.currentTime = clamped;
+  }
+
   function loadVideoSources(fitFirst) {
     if (!state.run || state.run.kind !== "video") return;
     const files = state.run.resolutions[state.proj] || {};
     const curT = vidPrimary.currentTime || 0;
     const f1 = files[state.layer];
+    videoSeeking = false;
+    pendingVideoSeek = null;
     if (f1) {
       vidPrimary.src = fileUrl(state.run.id, f1);
       vidPrimary.onloadedmetadata = () => {
@@ -1057,7 +1162,17 @@
         vidPrimary.currentTime = Math.min(curT, state.videoDuration);
         if (fitFirst) fitView();
       };
-      vidPrimary.onseeked = () => { render(); updateHud(); updateQueryText(); };
+      vidPrimary.onseeked = () => {
+        videoSeeking = false;
+        render();
+        updateHud();
+        updateQueryText();
+        if (pendingVideoSeek !== null) {
+          const nextT = pendingVideoSeek;
+          pendingVideoSeek = null;
+          requestVideoSeek(nextT);
+        }
+      };
     }
     if (state.compareLayer && files[state.compareLayer]) {
       vidCompare.src = fileUrl(state.run.id, files[state.compareLayer]);
@@ -1188,15 +1303,30 @@
   };
   $("query-note").oninput = updateQueryText;
   $("scrubber").oninput = (e) => {
-    const val = Number(e.target.value);
-    if (state.run && state.run.kind === "video") {
-      stopPlayback();
-      const t = val / 30.0;
-      vidPrimary.currentTime = t;
-      if (state.compareLayer) vidCompare.currentTime = t;
-    } else {
-      state.framePos = val;
-      syncFrameDisplay(false);
+    pendingScrubVal = Number(e.target.value);
+    if (scrubRaf) return;
+    scrubRaf = requestAnimationFrame(() => {
+      scrubRaf = 0;
+      const val = pendingScrubVal;
+      if (val === null) return;
+      if (state.run && state.run.kind === "video") {
+        stopPlayback();
+        requestVideoSeek(val / 30.0);
+      } else {
+        if (state.framePos !== val) {
+          state.framePos = val;
+          syncFrameDisplay(false, true);
+        }
+      }
+    });
+  };
+  $("scrubber").onchange = () => {
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    if (state.run && state.run.kind === "sequence") {
+      syncFrameDisplay(false, false);
     }
   };
 

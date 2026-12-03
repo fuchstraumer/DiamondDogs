@@ -71,70 +71,58 @@ uint LoadPacked4Flags(uint plate, uint cellBase)
 // on 256 threads than the wait does.
 groupshared uint GroupCulled;
 
-// True when the group's 32 x 32 tile lies outside its plate's bounding cap, so the tile holds no live cell of that
-// plate. The cap comes from the last CountLiveCellsCS, in the plate frame.
-internal bool IsLiveGroupOutsideCap(in LiveGroup liveGroup)
+// True when all 16 sparse 8x8 tiles (1024 cells) in this live group are unmapped in TilePageTableIn.
+// Must be called uniformly by all 256 threads in the group; uses GroupCulled as scratch.
+internal bool IsLiveGroupUnmapped(in LiveGroup liveGroup, in uint lane)
 {
-    if (StepParams.HealpixOrder < 5u)
+    if (lane == 0u)
     {
-        return false;
+        GroupCulled = 1u;
     }
 
-    const float4 cap = PlateCapCenters.Load(liveGroup.Plate);
-    if (cap.w == PlateCapEmpty)
+    GroupMemoryBarrierWithGroupSync();
+
+    if (lane < (CellsPerGroup >> TileCellShift))
     {
-        return true;
+        const uint tileFirstCell = liveGroup.FirstCell + (lane << TileCellShift);
+        if (tileFirstCell < StepParams.PointCount)
+        {
+            const uint entry = TilePageEntry(liveGroup.Plate, tileFirstCell, StepParams.PointCount);
+            if (TilePageTableIn.Load(entry) != NoTile)
+            {
+                InterlockedMin(GroupCulled, 0u);
+            }
+        }
     }
 
-    if (cap.w != PlateCapValid)
-    {
-        return false;
-    }
+    GroupMemoryBarrierWithGroupSync();
 
-    const uint coarseOrder = StepParams.HealpixOrder - 5u;
-    const uint coarseTileIdx = liveGroup.FirstCell >> 10u;
-    const float3 tileCenter = HealpixPixToVec(coarseTileIdx, coarseOrder);
-    const float capSpread = asfloat(PlateCapSpreadIn.Load(liveGroup.Plate));
-    const float capCos = clamp(1.0f - capSpread, -1.0f, 1.0f);
-    const float capSin = sqrt(max(0.0f, 1.0f - capCos * capCos));
-    const float tileRadiusAngle = 2.0f * sqrt(4.0f * 3.14159265f / float(12u << (2u * coarseOrder)));
-
-    float tileSin = 0.0f;
-    float tileCos = 0.0f;
-    sincos(tileRadiusAngle, tileSin, tileCos);
-    const bool wrapsPi = (capCos < 0.0f) && (capSin < tileSin);
-    const float minCos = wrapsPi ? -1.0f : (capCos * tileCos - capSin * tileSin);
-    return dot(tileCenter, cap.xyz) < minCos;
+    return GroupCulled != 0u;
 }
 
 [shader("compute")][numthreads(256,1,1)]
 void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const LiveGroup liveGroup = FindLiveGroup(groupID.x);
-    if (laneInGroup.x == 0u)
+    if (IsLiveGroupUnmapped(liveGroup, laneInGroup.x))
     {
-        const uint culled = IsLiveGroupOutsideCap(liveGroup) ? 1u : 0u;
-        GroupCulled = culled;
-        if (culled != 0u)
+        if (laneInGroup.x == 0u)
         {
             LiveGroupCounts.Store(groupID.x, 0u);
         }
-        else
-        {
-            GroupLive = 0u;
-            GroupContinental = 0u;
-            GroupPosition[0] = 0;
-            GroupPosition[1] = 0;
-            GroupPosition[2] = 0;
-        }
+        return;
+    }
+
+    if (laneInGroup.x == 0u)
+    {
+        GroupLive = 0u;
+        GroupContinental = 0u;
+        GroupPosition[0] = 0;
+        GroupPosition[1] = 0;
+        GroupPosition[2] = 0;
     }
 
     GroupMemoryBarrierWithGroupSync();
-
-    if (GroupCulled != 0u)
-    {
-        return;
-    }
 
     uint live = 0u;
     uint continental = 0u;

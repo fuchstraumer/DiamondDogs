@@ -159,20 +159,21 @@ namespace
 
     [[nodiscard]] bool ParseMode(std::string_view text, uint32_t& mode)
     {
-        if (ParseUint(text, mode) && mode <= 9u)
+        if (ParseUint(text, mode) && mode <= 10u)
         {
             return true;
         }
-        if (text == "elevation") { mode = 0u; return true; }
-        if (text == "plates")    { mode = 1u; return true; }
-        if (text == "age")       { mode = 2u; return true; }
-        if (text == "relief")    { mode = 3u; return true; }
-        if (text == "fronts")    { mode = 4u; return true; }
-        if (text == "voronoi")   { mode = 5u; return true; }
-        if (text == "plumes")    { mode = 6u; return true; }
-        if (text == "atlas")     { mode = 7u; return true; }
-        if (text == "raw")       { mode = 8u; return true; }
+        if (text == "elevation")  { mode = 0u; return true; }
+        if (text == "plates")     { mode = 1u; return true; }
+        if (text == "age")        { mode = 2u; return true; }
+        if (text == "relief")     { mode = 3u; return true; }
+        if (text == "fronts")     { mode = 4u; return true; }
+        if (text == "voronoi")    { mode = 5u; return true; }
+        if (text == "plumes")     { mode = 6u; return true; }
+        if (text == "atlas")      { mode = 7u; return true; }
+        if (text == "raw")        { mode = 8u; return true; }
         if (text == "boundaries") { mode = 9u; return true; }
+        if (text == "tiles")      { mode = 10u; return true; }
         return false;
     }
 
@@ -998,10 +999,11 @@ namespace
 
         if (!options.FrontSnapshotDir.empty())
         {
+            const planet::TilePoolSize snapPool = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, imports.SparseTilePool);
+            const size_t snapPoolCells = static_cast<size_t>(snapPool.PoolTiles) * planet::k_TileCells;
             const size_t ownersBytes = static_cast<size_t>(initial.PointCount) * planet::k_OwnerWordsPerPoint * sizeof(uint32_t);
             const size_t frontBytes = static_cast<size_t>(initial.PointCount) * sizeof(math::Float4);
-            const size_t cellFrontsBytes = static_cast<size_t>(initial.PointCount) *
-                                           static_cast<size_t>(initial.PlateCount) * 2u * sizeof(int32_t);
+            const size_t cellFrontsBytes = snapPoolCells * 2u * sizeof(int32_t);
             const size_t flagsBytes = initial.CrustFlags.size();
             const size_t stateBytes = initial.CrustState.size() * sizeof(math::Float4);
             const size_t liveOffsetsBytes = (static_cast<size_t>(initial.PlateCount) + 1u) * sizeof(uint32_t);
@@ -1022,8 +1024,7 @@ namespace
             {
                 std::memcpy(&liveCount, snapLiveOffsets.data() + static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t), sizeof(uint32_t));
             }
-            const size_t liveCellFullBytes = static_cast<size_t>(initial.PointCount) *
-                                             static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t);
+            const size_t liveCellFullBytes = snapPoolCells * sizeof(uint32_t);
             const size_t liveCellBytes = static_cast<size_t>(liveCount) * sizeof(uint32_t);
             const std::vector<std::byte> snapLiveCell = ReadBack(resources, *graph, graph->BufferOf(planet_loom::LiveCell), liveCellFullBytes);
 

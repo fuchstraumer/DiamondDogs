@@ -471,20 +471,29 @@ namespace planet_loom
 
         void DestroyHandle(ResourceContext& resources, GraphicsResource& handle);
 
-        void DeclarePersistentBytes(loom::GraphBuilder& graph,
-                                    loom::ResourceKey<loom::Buffer> key,
-                                    int64_t bytes,
-                                    loom::CpuAccess cpu)
+        void DeclareBytes(loom::GraphBuilder& graph,
+                          loom::ResourceKey<loom::Buffer> key,
+                          loom::ResourceLifetime lifetime,
+                          int64_t bytes,
+                          loom::CpuAccess cpu)
         {
             graph.Declare(loom::BufferDeclaration
             {
                 .Key = key,
-                .Lifetime = loom::ResourceLifetime::Persistent,
+                .Lifetime = lifetime,
                 .Size = loom::SizeSource::Bytes(bytes),
                 .Cpu = cpu,
                 .HistoryDepth = 0,
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
+        }
+
+        void DeclarePersistentBytes(loom::GraphBuilder& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    int64_t bytes,
+                                    loom::CpuAccess cpu)
+        {
+            DeclareBytes(graph, key, loom::ResourceLifetime::Persistent, bytes, cpu);
         }
 
         void DeclareBuffer(loom::GraphBuilder& graph,
@@ -1060,7 +1069,7 @@ namespace planet_loom
         DeclareBuffer(graph, LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
         DeclareBuffer(graph, PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size, frontSnapshotCpu);
         DeclareBuffer(graph, LiveDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveDispatch, size);
-        DeclareBuffer(graph, LiveCell, loom::ResourceLifetime::Frame, planet::BufferExtent::Cells, size, frontSnapshotCpu);
+        DeclareBytes(graph, LiveCell, loom::ResourceLifetime::Frame, poolCells * 4, frontSnapshotCpu);
         DeclareBuffer(graph, FrontJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, FrontJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, PositionOct, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
@@ -1071,9 +1080,9 @@ namespace planet_loom
             DeclareBuffer(graph, CoarseJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
             DeclareBuffer(graph, CoarseJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
         }
-        DeclareBuffer(graph, CellFronts, displayLifetime, planet::BufferExtent::CellsTimes2, size, frontSnapshotCpu);
+        DeclareBytes(graph, CellFronts, displayLifetime, poolCells * 8, frontSnapshotCpu);
         DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, frontSnapshotCpu);
-        DeclareBuffer(graph, ErodedRelief, loom::ResourceLifetime::Frame, planet::BufferExtent::Cells, size);
+        DeclareBytes(graph, ErodedRelief, loom::ResourceLifetime::Frame, poolCells * 4, loom::CpuAccess::None);
         DeclareBuffer(graph, RiftDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
 
         const bool telemetryEnabled = config.EnableTelemetry;
@@ -1372,7 +1381,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
@@ -1674,7 +1682,6 @@ namespace planet_loom
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::LiveGroupCounts, LiveGroupCounts, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 

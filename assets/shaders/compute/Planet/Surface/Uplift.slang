@@ -192,7 +192,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     bool wasVolcanic = false;
     float relief = 0.0f;
 
-    const CellState cellState = LoadCellState(flattenedPt);
+    const CellState cellState = LoadCellState(crustAddress);
     const int frontPoint = cellState.GetFrontPoint();
     if (frontPoint >= 0)
     {
@@ -282,7 +282,7 @@ internal float MaxReachKmForCell(bool isContinental)
 internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFlagBits crustFlags, int bestFrontIndex, float distanceKm)
 {
     const bool isContinental = crustFlags.IsContinental();
-    StoreCellState(flattenedPoint, bestFrontIndex, distanceKm);
+    StoreCellState(crustAddress, bestFrontIndex, distanceKm);
 
     if (bestFrontIndex < 0 && !isContinental)
     {
@@ -740,7 +740,8 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
         distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
     }
 
-    StoreCellState(flattenedPoint, bestIndex, distance);
+    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPoint, StepParams.PointCount);
+    StoreCellState(crustAddress, bestIndex, distance);
 }
 
 [shader("compute")][numthreads(64, 1, 1)]

@@ -146,21 +146,14 @@ bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPla
 }
 
 // Removes subducted ocean crust by gather over the lattice cells of every plate, in the live-group layout of
-// CountLiveCellsCS: a group holds one 32 x 32 tile of one plate, and skips the tile when it is outside the plate's
-// cap. The only cells outside the cap are this step's FillGaps crust, which is on top and so never killed.
+// CountLiveCellsCS: a group holds one 32 x 32 tile (16 sparse 8 x 8 tiles) of one plate, and skips the group
+// immediately when none of those 16 tiles are mapped in TilePageTableIn.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void KillSubductedCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const LiveGroup liveGroup = FindLiveGroup(groupID.x);
-    if (laneInGroup.x == 0u)
-    {
-        GroupCulled = IsLiveGroupOutsideCap(liveGroup) ? 1u : 0u;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (GroupCulled != 0u)
+    if (IsLiveGroupUnmapped(liveGroup, laneInGroup.x))
     {
         return;
     }

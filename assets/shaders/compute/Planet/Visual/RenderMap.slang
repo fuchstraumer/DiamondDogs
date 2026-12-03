@@ -290,6 +290,30 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
             const float cellShade = 0.75f + 0.25f * Hash01(uint(cell) ^ (uint(plate) * 2654435761u));
             rgb = HsvToRgb(plateHue, isContinental ? 0.35f : 0.75f, worldShade * cellShade);
         }
+        else if (mode == RenderModeTiles)
+        {
+            const uint entry = TilePageEntry(uint(plate), uint(cell), StepParams.PointCount);
+            const uint poolTile = TilePageTableIn.Load(entry);
+            if (poolTile == NoTile)
+            {
+                rgb = float3(1.0f, 0.0f, 1.0f);
+            }
+            else
+            {
+                const float tileHue = frac(float(poolTile) * 0.61803398875f);
+                const float tileSat = isContinental ? 0.55f : 0.78f;
+                const float tileVal = (isContinental ? 0.88f : 0.62f) * (0.78f + 0.22f * Hash01(poolTile));
+                rgb = HsvToRgb(tileHue, tileSat, tileVal);
+
+                const uint cellInTile = uint(cell) & TileCellMask;
+                const uint tx = CompactBits16(cellInTile);
+                const uint ty = CompactBits16(cellInTile >> 1u);
+                if (tx == 0u || ty == 0u)
+                {
+                    rgb *= 0.35f;
+                }
+            }
+        }
         else if (mode == RenderModePlumes)
         {
             rgb = isContinental ? float3(0.15f, 0.16f, 0.18f) : float3(0.03f, 0.05f, 0.11f);
