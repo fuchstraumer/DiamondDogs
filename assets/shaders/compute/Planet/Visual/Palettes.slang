@@ -144,11 +144,11 @@ float4 SampleElevationCorner(int pt, in float time)
     const uint frontType = front.GetSubduction();
     const bool isSubduction = (frontType == 1u || frontType == 2u);
 
-    const float baseElev = BaseCrustElevationKm(isContinental, state.GetBirth(), time);
-    const float reliefKm = state.GetRelief();
+    const float elevKm = TectonicCellElevationKm(flags, state, time);
+    const float reliefKm = CrustExcessElevationKm(flags, state, time);
     const float3 cellWorldPos = HealpixPixToVec(uint(pt), StepParams.HealpixOrder);
     const float swellKm = EvaluatePlumeSwellKm(cellWorldPos, time);
-    return float4(baseElev + reliefKm + swellKm, isContinental ? 1.0f : 0.0f, isSubduction ? 1.0f : 0.0f, reliefKm);
+    return float4(elevKm + swellKm, isContinental ? 1.0f : 0.0f, isSubduction ? 1.0f : 0.0f, reliefKm);
 }
 
 internal float4 SampleBilinearElevationAtPoint(in float3 dir, in float time, out float dEdU, out float dEdV, out float3 tU, out float3 tV)

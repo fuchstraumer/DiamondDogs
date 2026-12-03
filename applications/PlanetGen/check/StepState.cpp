@@ -138,6 +138,19 @@ namespace planet
             shaping.ProfileLut[i] = math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
         }
 
+        shaping.MantleDensity = 3300.0f;
+        shaping.ContinentalDensity = 2800.0f;
+        shaping.OceanicDensity = 2950.0f;
+        shaping.WaterDensity = 1030.0f;
+        shaping.SedimentDensity = 2000.0f;
+        shaping.ContinentalSeaLevelThicknessKm = 30.0f;
+        shaping.CratonThicknessKm = 33.3f;
+        shaping.OceanicRefThicknessKm = 7.0f;
+        shaping.MinCrustThicknessKm = 2.0f;
+        shaping.MaxCrustThicknessKm = 90.0f;
+        shaping.MaxOceanicCrustThicknessKm = 55.0f;
+        shaping.CrustPhysicsPad = 0.0f;
+
         return buffers.AddUniform("ShapingConstants", std::as_bytes(std::span{ &shaping, 1u })) == PlanetGpuError::Success;
     }
 

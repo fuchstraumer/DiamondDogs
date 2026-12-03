@@ -236,6 +236,19 @@ namespace planet_loom
             };
         }
 
+        packed.MantleDensity = state.MantleDensity;
+        packed.ContinentalDensity = state.ContinentalDensity;
+        packed.OceanicDensity = state.OceanicDensity;
+        packed.WaterDensity = state.WaterDensity;
+        packed.SedimentDensity = state.SedimentDensity;
+        packed.ContinentalSeaLevelThicknessKm = state.ContinentalSeaLevelThicknessKm;
+        packed.CratonThicknessKm = state.CratonThicknessKm;
+        packed.OceanicRefThicknessKm = state.OceanicRefThicknessKm;
+        packed.MinCrustThicknessKm = state.MinCrustThicknessKm;
+        packed.MaxCrustThicknessKm = state.MaxCrustThicknessKm;
+        packed.MaxOceanicCrustThicknessKm = state.MaxOceanicCrustThicknessKm;
+        packed.CrustPhysicsPad = 0.0f;
+
         return packed;
     }
 
@@ -390,6 +403,12 @@ namespace planet_loom
         state.CrustState.resize(totalCells, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
 
         const double baseContThresh = (preset == PlanetPreset::Atoll) ? 0.315 : 0.535;
+        const ShapingState initShaping = ShapingStateForPreset(
+            preset == PlanetPreset::Atoll ? ShapingPreset::Atoll : ShapingPreset::Earth,
+            static_cast<uint32_t>(seed));
+        const double contLandFactor =
+            std::max(static_cast<double>(initShaping.MantleDensity - initShaping.ContinentalDensity), 1.0) /
+            std::max(static_cast<double>(initShaping.MantleDensity), 1.0);
 
         for (int32_t cell = 0; cell < points; ++cell)
         {
@@ -486,14 +505,16 @@ namespace planet_loom
 
             if (isCont)
             {
-                const float initialRelief = static_cast<float>(0.15 + 0.85 * mountainSeed);
-                state.CrustState[flat] = math::Float4{ initialRelief, -100.0f, -100.0f, std::bit_cast<float>(int32_t{ 0 }) };
+                const double initialReliefKm = 0.15 + 0.85 * mountainSeed;
+                const float initialThicknessKm = static_cast<float>(
+                    static_cast<double>(initShaping.CratonThicknessKm) + initialReliefKm / contLandFactor);
+                state.CrustState[flat] = math::Float4{ initialThicknessKm, -100.0f, -100.0f, std::bit_cast<float>(int32_t{ 0 }) };
             }
             else
             {
                 // Seafloor age increases from ~5 My near plate boundaries to ~110 My in plate interiors.
                 const double ageMy = 5.0 + 105.0 * interiorFactor;
-                state.CrustState[flat] = math::Float4{ 0.0f, static_cast<float>(-ageMy), 0.0f, std::bit_cast<float>(int32_t{ 0 }) };
+                state.CrustState[flat] = math::Float4{ initShaping.OceanicRefThicknessKm, static_cast<float>(-ageMy), 0.0f, std::bit_cast<float>(int32_t{ 0 }) };
             }
         }
 

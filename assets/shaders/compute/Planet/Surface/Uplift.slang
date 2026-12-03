@@ -14,66 +14,6 @@ internal static const uint ShapingFlagCoastalNoiseEnabled = 1u << 1u;
 internal static const uint ShapingFlagAtollShapingEnabled = 1u << 2u;
 internal static const uint ShapingFlagCustomProfileLut    = 1u << 3u;
 
-struct ShapingParams
-{
-    float BaseUplift;
-    float ContinentErosion;
-    float AccretionRelief;
-    float AccretionStartRelief;
-
-    float ContinentalReachKm;
-    float IslandArcReachKm;
-    float ArcDistanceKm;
-    float CollisionReachKm;
-
-    float CollisionUpliftScale;
-    float SlabDipAgeWeight;
-    float SlabDipSpeedWeight;
-    float TrenchDepthKm;
-
-    float CoastalWarpAmplitude;
-    float CoastalDetailKm;
-    float AtollLagoonStrength;
-    float NoiseFrequency;
-
-    uint Flags;
-    uint NoiseSeed;
-    float AtollLandBias;
-    // the decay of ocean relief, in the units of ContinentErosion (0 = none)
-    float OceanErosion;
-
-    // Erosion.slang: diffusion of land height (km^2/My), and the orogenic collapse above an elevation
-    float ErosionDiffusivity;
-    float CollapseElevationKm;
-    float CollapseTimeMy;
-    float ErosionPad;
-
-    // The age-depth curve of the ocean floor (OceanFloorElevationKm), depths below sea level in km. Below
-    // OceanPlateModelAgeMy (or at all ages when OceanPlateDepthKm <= 0): OceanRidgeDepthKm + OceanSubsidenceKm *
-    // sqrt(age), at most OceanMaxDepthKm. From OceanPlateModelAgeMy when OceanPlateDepthKm > 0: OceanPlateDepthKm -
-    // OceanPlateRelaxKm * exp(-age * OceanPlateRelaxPerMy). Sediment, up to OceanSedimentMaxKm with the time constant
-    // OceanSedimentTimeMy, then lifts the floor by its isostatic share.
-    float OceanRidgeDepthKm;
-    float OceanSubsidenceKm;
-    float OceanMaxDepthKm;
-    float OceanPlateModelAgeMy;
-
-    float OceanPlateDepthKm;
-    float OceanPlateRelaxKm;
-    float OceanPlateRelaxPerMy;
-    float OceanSedimentMaxKm;
-
-    float OceanSedimentTimeMy;
-    // Age (My) above which dense oceanic lithosphere initiates subduction at sliding boundaries and
-    // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
-    float SubductionInitAgeMy;
-    float OceanDepthPad1;
-    float OceanDepthPad2;
-
-    float4 ProfileLut[4];
-};
-
-
 struct NearestCandidate
 {
     float Cosine;
@@ -188,12 +128,20 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPt, StepParams.PointCount);
     const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
     const bool isContinental = crustFlags.IsContinental();
-    CrustStateData crustState = ZeroCrustState();
-    bool wasVolcanic = false;
-    float relief = 0.0f;
-
     const CellState cellState = LoadCellState(crustAddress);
     const int frontPoint = cellState.GetFrontPoint();
+
+    if (frontPoint < 0 && !isContinental)
+    {
+        return;
+    }
+
+    CrustStateData crustState = LoadCrustState(crustAddress);
+    const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
+    float thicknessKm = crustState.GetThickness();
+    const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
+    const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+
     if (frontPoint >= 0)
     {
         const FrontState frontState = LoadFrontStateIn(frontPoint);
@@ -205,9 +153,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
         const float shape = SubductionProfile(cellState.GetDistance(), reach, peakKm);
         const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
         const float dt = StepParams.TimeStepMy;
-        crustState = LoadCrustState(crustAddress);
-        wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
-        relief = crustState.GetRelief() + (rate * dt);
+        thicknessKm += (rate / (isContinental ? contLandFactor : oceanSubFactor)) * dt;
 
         if (rate > ActiveUplift && (isContinental || !wasVolcanic))
         {
@@ -219,49 +165,57 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
 
     if (isContinental)
     {
-        relief *= 1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation;
+        const float cratonThickness = ShapingConstants.CratonThicknessKm;
+        const float excessKm = max(thicknessKm - cratonThickness, 0.0f);
+        if (excessKm > 0.0f)
+        {
+            const float decay = saturate(1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation);
+            thicknessKm = cratonThickness + excessKm * decay;
+        }
     }
 
-    relief = min(relief, PeakElevation);
+    const float maxThickness = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
+    thicknessKm = clamp(thicknessKm, ShapingConstants.MinCrustThicknessKm, maxThickness);
 
     // a tall ocean island arc is upgraded to a continent at this point (volcanic hotspot chains stay oceanic)
-    if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
+    const float oceanExcessElevationKm = max(thicknessKm - ShapingConstants.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
+    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > ShapingConstants.AccretionRelief))
     {
-        uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
+        const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
         StoreCrustFlags(crustAddress, flagBits);
-        relief = ShapingConstants.AccretionStartRelief;
+        const float accretedMinThicknessKm = ShapingConstants.ContinentalSeaLevelThicknessKm +
+                                             (ShapingConstants.AccretionStartRelief / contLandFactor);
+        thicknessKm = max(thicknessKm, accretedMinThicknessKm);
     }
 
-    if (frontPoint >= 0 || isContinental)
-    {
-        crustState.SetRelief(relief);
-        StoreCrustState(crustAddress, crustState);
-    }
+    crustState.SetThickness(thicknessKm);
+    StoreCrustState(crustAddress, crustState);
 }
+
 float OceanReliefDecayFactor()
 {
     return saturate(1.0f - max(ShapingConstants.OceanErosion, 0.0f) * StepParams.TimeStepMy / PeakElevation);
 }
 
-// The decay alone, for an ocean cell that no front reaches. Skips the read/write when decay is off, and skips the
-// write when relief is already zero.
-void DecayOceanRelief(uint flattenedPoint)
+void DecayOceanThickness(uint cellAddress)
 {
     if (ShapingConstants.OceanErosion <= 0.0f)
     {
         return;
     }
 
-    CrustStateData crustState = LoadCrustState(flattenedPoint);
-    const float relief = crustState.GetRelief();
+    CrustStateData crustState = LoadCrustState(cellAddress);
+    const float thicknessKm = crustState.GetThickness();
+    const float referenceThicknessKm = ShapingConstants.OceanicRefThicknessKm;
+    const float excessKm = thicknessKm - referenceThicknessKm;
 
-    if (relief == 0.0f)
+    if (excessKm <= 0.0f)
     {
         return;
     }
 
-    crustState.SetRelief(relief * OceanReliefDecayFactor());
-    StoreCrustState(flattenedPoint, crustState);
+    crustState.SetThickness(referenceThicknessKm + excessKm * OceanReliefDecayFactor());
+    StoreCrustState(cellAddress, crustState);
 }
 
 internal float MaxReachKmForCell(bool isContinental)
@@ -281,18 +235,27 @@ internal float MaxReachKmForCell(bool isContinental)
 
 internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFlagBits crustFlags, int bestFrontIndex, float distanceKm)
 {
-    const bool isContinental = crustFlags.IsContinental();
     StoreCellState(crustAddress, bestFrontIndex, distanceKm);
+
+    if (!crustFlags.IsAlive())
+    {
+        return;
+    }
+
+    const bool isContinental = crustFlags.IsContinental();
 
     if (bestFrontIndex < 0 && !isContinental)
     {
-        DecayOceanRelief(crustAddress);
+        DecayOceanThickness(crustAddress);
         return;
     }
 
     CrustStateData crustState = LoadCrustState(crustAddress);
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
-    float relief = crustState.GetRelief();
+
+    float thicknessKm = crustState.GetThickness();
+    const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
+    const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
 
     if (bestFrontIndex >= 0)
     {
@@ -308,7 +271,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
                 const float u = clamp(distanceKm / max(collisionReachKm, 1.0f), 0.0f, 1.0f);
                 const float foldProfile = (1.0f - u * u) * (1.0f - u * u);
                 const float rate = ShapingConstants.CollisionUpliftScale * ShapingConstants.BaseUplift * foldProfile * frontState.GetStrength();
-                relief += rate * dt;
+                thicknessKm += (rate / contLandFactor) * dt;
 
                 if (rate > ActiveUplift)
                 {
@@ -326,7 +289,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
 
             const float shape = SubductionProfile(distanceKm, reach, peakKm);
             const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
-            relief += rate * dt;
+            thicknessKm += (rate / (isContinental ? contLandFactor : oceanSubFactor)) * dt;
 
             if (rate > ActiveUplift)
             {
@@ -339,27 +302,42 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
             }
         }
     }
-
+    
     if (isContinental)
     {
-        relief *= 1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation;
+        const float cratonThickness = ShapingConstants.CratonThicknessKm;
+        const float excessKm = max(thicknessKm - cratonThickness, 0.0f);
+        if (excessKm > 0.0f)
+        {
+            const float decay = saturate(1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation);
+            thicknessKm = cratonThickness + excessKm * decay;
+        }
     }
     else
     {
-        relief *= OceanReliefDecayFactor();
+        const float oceanicRef = ShapingConstants.OceanicRefThicknessKm;
+        const float excessKm = max(thicknessKm - oceanicRef, 0.0f);
+        if (excessKm > 0.0f)
+        {
+            thicknessKm = oceanicRef + excessKm * OceanReliefDecayFactor();
+        }
     }
 
-    relief = min(relief, PeakElevation);
+    const float maxThickness = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
+    thicknessKm = clamp(thicknessKm, ShapingConstants.MinCrustThicknessKm, maxThickness);
 
     // volcanic hotspot chains stay oceanic and do not accrete into continents at trenches
-    if (!isContinental && !wasVolcanic && (relief > ShapingConstants.AccretionRelief))
+    const float oceanExcessElevationKm = max(thicknessKm - ShapingConstants.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
+    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > ShapingConstants.AccretionRelief))
     {
         const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
         StoreCrustFlags(crustAddress, flagBits);
-        relief = ShapingConstants.AccretionStartRelief;
+        const float accretedMinThicknessKm = ShapingConstants.ContinentalSeaLevelThicknessKm +
+                                             (ShapingConstants.AccretionStartRelief / contLandFactor);
+        thicknessKm = max(thicknessKm, accretedMinThicknessKm);
     }
 
-    crustState.SetRelief(relief);
+    crustState.SetThickness(thicknessKm);
     StoreCrustState(crustAddress, crustState);
 }
 

@@ -415,14 +415,14 @@ namespace planet
                 if (is0)
                 {
                     packedFlags[p] = 3u;
-                    crustState[p] = math::Float4{ 0.5f, 0.0f, 0.0f, 0.0f };
+                    crustState[p] = math::Float4{ 36.6f, 0.0f, 0.0f, 0.0f };
                 }
 
                 if (is1)
                 {
                     const size_t flat1 = static_cast<size_t>(k_PointCount) + p;
                     packedFlags[flat1] = 3u;
-                    crustState[flat1] = math::Float4{ 0.5f, 0.0f, 0.0f, 0.0f };
+                    crustState[flat1] = math::Float4{ 36.6f, 0.0f, 0.0f, 0.0f };
                     ++initialCont1;
                 }
 
@@ -450,6 +450,7 @@ namespace planet
 
             if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
                 !AddTimeUniform(buffers, **shaders, "ApplyEscapeAndSurgeCS", "Pass3Constants", k_TimeMy) ||
+                !AddDefaultShapingUniform(buffers) ||
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, true) ||
                 buffers.AddStorage("CrustState", std::as_bytes(std::span{ crustState }), true) != PlanetGpuError::Success ||
@@ -588,7 +589,7 @@ namespace planet
                     ++finalCont1;
                     const math::Float4& state = (*finalState)[flat1];
 
-                    if (state.x > 0.5f && std::bit_cast<int32_t>(state.w) == 2 && state.z == k_TimeMy)
+                    if (state.x > 36.6f && std::bit_cast<int32_t>(state.w) == 2 && state.z == k_TimeMy)
                     {
                         ++surgeCells;
                     }
@@ -767,6 +768,7 @@ namespace planet
         plumes.Plumes[0].SwellAndFlux = math::Float4{ 400.0f, 1.2f, 5.0f, 2.5f };
         plumes.Plumes[0].TimingAndPulse = math::Float4{ 0.0f, 0.0f, 15.0f, 0.35f };
 
+        const std::vector<math::Float4> initialCrustState(k_PointCount, math::Float4{ 7.0f, 0.0f, 0.0f, 0.0f });
         GpuBuffers buffers(context.Session.Resources());
         const std::string_view flagBuffer = CrustFlagBufferNames(storage);
 
@@ -776,7 +778,7 @@ namespace planet
             buffers.AddUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
             !AddDefaultShapingUniform(buffers) ||
             buffers.AddStorage(flagBuffer, std::as_bytes(std::span{ packedFlags }), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("CrustState", static_cast<size_t>(k_PointCount) * sizeof(math::Float4), true) != PlanetGpuError::Success ||
+            buffers.AddStorage("CrustState", std::as_bytes(std::span{ initialCrustState }), true) != PlanetGpuError::Success ||
             buffers.AddStorage("LiveCell", std::as_bytes(std::span{ liveCells }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateLiveOffset", std::as_bytes(std::span{ liveOffset }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("Rotations", std::as_bytes(std::span{ rotations }), true) != PlanetGpuError::Success ||
@@ -874,7 +876,9 @@ namespace planet
 
             if (lonDeg >= -3.0 && lonDeg <= 3.0)
             {
-                hotspotMaxRelief = std::max(hotspotMaxRelief, cs.x);
+                constexpr float k_OceanSubFactor = (3300.0f - 2950.0f) / (3300.0f - 1030.0f);
+                const float excessElevKm = std::max(cs.x - 7.0f, 0.0f) * k_OceanSubFactor;
+                hotspotMaxRelief = std::max(hotspotMaxRelief, excessElevKm);
                 hotspotMaxTime = std::max(hotspotMaxTime, cs.z);
             }
             else if (lonDeg < -5.0 && lonDeg >= -25.0)

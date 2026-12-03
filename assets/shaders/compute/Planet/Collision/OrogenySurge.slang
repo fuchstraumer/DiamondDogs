@@ -282,7 +282,7 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
     {
         targetFlat = PlateCellWriteAddress(targetPlate, targetCell, StepParams.PointCount);
         StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
-        StoreCrustState(targetFlat, 0.0f, Pass3Constants.Time, Pass3Constants.Time, 0);
+        StoreCrustState(targetFlat, ShapingConstants.CratonThicknessKm, Pass3Constants.Time, Pass3Constants.Time, 0);
         isContinental = true;
     }
 
@@ -293,7 +293,8 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
         const float surgeKm = surgeAmplitudeKm * oneMinusRatioSquared * oneMinusRatioSquared;
 
         CrustStateData crustState = LoadCrustState(targetFlat);
-        crustState.SetRelief(min(crustState.GetRelief() + surgeKm, PeakElevation));
+        const float surgeThicknessKm = surgeKm / AiryLandFactor(ShapingConstants.ContinentalDensity);
+        crustState.SetThickness(min(crustState.GetThickness() + surgeThicknessKm, ShapingConstants.MaxCrustThicknessKm));
         if (surgeKm > HimalayanSurgeThresholdKm)
         {
             crustState.SetOrogenyType(OrogenyHimalayan);

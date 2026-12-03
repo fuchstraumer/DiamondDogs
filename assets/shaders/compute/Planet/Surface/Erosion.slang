@@ -131,19 +131,28 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
         flux += neighbourHeight - elevation;
     }
 
-    float change = kappa * flux;
+    float changeZ = kappa * flux;
 
     // orogenic collapse of the part above the collapse elevation
-    const float excess = elevation + change - ShapingConstants.CollapseElevationKm;
-
+    const float excess = elevation + changeZ - ShapingConstants.CollapseElevationKm;
     if (excess > 0.0f && ShapingConstants.CollapseTimeMy > 0.0f)
     {
-        change -= excess * (1.0f - exp(-dt / ShapingConstants.CollapseTimeMy));
+        changeZ -= excess * (1.0f - exp(-dt / ShapingConstants.CollapseTimeMy));
     }
 
-    // land wears down to sea level at most: erosion does not dig below the sea
-    change = max(change, -elevation);
-    ErodedRelief.Store(slot, state.GetRelief() + change);
+    // erosion goes to sea level at most: it cannot dig below the ocean surface
+    changeZ = max(changeZ, -elevation);
+
+    // current conversion for thickness changes: convert changeZ to crustal thickness so things 
+    // stay the same
+    const float landFactor = flags.IsContinental() ?
+                             AiryLandFactor(ShapingConstants.ContinentalDensity) :
+                             AiryLandFactor(ShapingConstants.OceanicDensity);
+    const float floorThickness = flags.IsContinental() ?
+                                 ShapingConstants.ContinentalSeaLevelThicknessKm :
+                                 ShapingConstants.OceanicRefThicknessKm;
+    const float newThickness = max(state.GetThickness() + (changeZ / landFactor), floorThickness);
+    ErodedRelief.Store(slot, newThickness);
 }
 
 [shader("compute")]
@@ -171,9 +180,9 @@ void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, 
         return;
     }
 
-    const float relief = ErodedReliefIn.Load(slot);
+    const float thickness = ErodedReliefIn.Load(slot);
 
-    if (relief == ErosionUnchanged)
+    if (thickness == ErosionUnchanged)
     {
         return;
     }
@@ -184,6 +193,6 @@ void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, 
     const uint cell = flattened - plate * pointCount;
     const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);
     CrustStateData state = LoadCrustState(cellAddress);
-    state.SetRelief(relief);
+    state.SetThickness(thickness);
     StoreCrustState(cellAddress, state);
 }

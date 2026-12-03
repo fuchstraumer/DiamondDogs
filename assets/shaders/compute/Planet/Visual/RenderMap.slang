@@ -233,7 +233,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         }
         else if (mode == RenderModeRelief)
         {
-            const float relief = state.GetRelief();
+            const float relief = CrustExcessElevationKm(flags, state, view.Time);
             if (relief <= 0.001f)
             {
                 rgb = isContinental ? float3(0.16f, 0.18f, 0.20f) : float3(0.04f, 0.06f, 0.12f);
@@ -314,6 +314,11 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
                 }
             }
         }
+        else if (mode == RenderModeThickness)
+        {
+            const float maxScale = max(ShapingConstants.MaxCrustThicknessKm, 1.0f);
+            rgb = Heatmap(saturate(state.GetThickness() / maxScale));
+        }
         else if (mode == RenderModePlumes)
         {
             rgb = isContinental ? float3(0.15f, 0.16f, 0.18f) : float3(0.03f, 0.05f, 0.11f);
@@ -323,7 +328,8 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
                 rgb = lerp(rgb, float3(0.06f, 0.34f, 0.50f), saturate(swellKm / 1.8f));
             }
 
-            if (state.GetOrogenyType() == OrogenyVolcanic && state.GetRelief() > 0.05f)
+            const float excessKm = CrustExcessElevationKm(flags, state, view.Time);
+            if (state.GetOrogenyType() == OrogenyVolcanic && excessKm > 0.05f)
             {
                 const float volcanicAge = max(view.Time - state.GetOrogenyTime(), 0.0f);
                 const float freshness = 1.0f - saturate(volcanicAge / 80.0f);
@@ -333,7 +339,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
                 const float3 trackColor = (freshness > 0.75f)
                     ? lerp(warmChainColor, activeCoreColor, (freshness - 0.75f) * 4.0f)
                     : lerp(oldSeamountColor, warmChainColor, freshness / 0.75f);
-                rgb = lerp(rgb, trackColor, saturate(0.45f + state.GetRelief() / 3.0f));
+                rgb = lerp(rgb, trackColor, saturate(0.45f + excessKm / 3.0f));
             }
 
             if ((PlumeConstants.Flags & PlumeFlagEnabled) != 0u && PlumeConstants.PlumeCount > 0u)

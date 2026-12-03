@@ -381,16 +381,9 @@ FrontState ComputeFrontValues(in CrustFlagBits crustFlagsUnder,
                               in uint subduction)
 {
     const CrustStateData crustState = LoadCrustStateIn(underFlat);
-    const float age = Pass3Constants.Time - crustState.GetBirth();
-    float base = 0.5f;
-    if (!crustFlagsUnder.IsContinental())
-    {
-        // the reference curve, not OceanFloorElevationKm: this only scales the front strength, and the verify run
-        // compares it against the frozen reference
-        base = max(-(2.6f + 0.345f * sqrt(age)), -6.0f);
-    }
-
-    const float height = (base + crustState.GetRelief() - TrenchElevation) / (PeakElevation - TrenchElevation);
+    const float age = max(Pass3Constants.Time - crustState.GetBirth(), 0.0f);
+    const float elevationKm = TectonicCellElevationKm(crustFlagsUnder, crustState, Pass3Constants.Time);
+    const float height = (elevationKm - TrenchElevation) / (PeakElevation - TrenchElevation);
     const float transferBase = clamp(height, 0.0f, 1.0f);
     const float transfer = transferBase * transferBase;
     const float4 poleRatesTop = LoadPoleRates(uint(topPlate));

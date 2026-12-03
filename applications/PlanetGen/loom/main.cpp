@@ -159,7 +159,7 @@ namespace
 
     [[nodiscard]] bool ParseMode(std::string_view text, uint32_t& mode)
     {
-        if (ParseUint(text, mode) && mode <= 10u)
+        if (ParseUint(text, mode) && mode <= 11u)
         {
             return true;
         }
@@ -174,6 +174,7 @@ namespace
         if (text == "raw")        { mode = 8u; return true; }
         if (text == "boundaries") { mode = 9u; return true; }
         if (text == "tiles")      { mode = 10u; return true; }
+        if (text == "thickness")  { mode = 11u; return true; }
         return false;
     }
 

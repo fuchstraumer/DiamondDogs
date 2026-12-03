@@ -14,7 +14,7 @@ EXE, OUT, PRESET = sys.argv[1], sys.argv[2], sys.argv[3]
 SEED, ORDER = int(sys.argv[4]), int(sys.argv[5])
 DT, FRAME_MY, END_MY = float(sys.argv[6]), float(sys.argv[7]), float(sys.argv[8])
 W, H = 4096, 2048
-EE_LAYERS = {"atlas": 7, "plates": 1, "age": 2, "elevation": 0, "relief": 3, "fronts": 4, "plumes": 6, "boundaries": 9, "tiles": 10}
+EE_LAYERS = {"atlas": 7, "plates": 1, "age": 2, "elevation": 0, "relief": 3, "thickness": 11, "fronts": 4, "plumes": 6, "boundaries": 9, "tiles": 10}
 POLAR_LAYERS = ("atlas", "plates", "age", "fronts")
 EQUAL_EARTH, POLAR_NORTH, POLAR_SOUTH = 1, 4, 5
 

@@ -239,7 +239,7 @@ struct foundation::reflect::Describe<planet_loom::PlanetSimState>
     {
         Field<State, bool>{ "Paused", &State::Paused, { .Doc = "Pause or resume continuous live stepping." } },
         Field<State, float>{ "TimeStepMy", &State::TimeStepMy, { .Unit = "My", .Range = FieldRange{ 1.0e-4, 20.0 } } },
-        Field<State, int32_t>{ "RenderMode", &State::RenderMode, { .Range = FieldRange{ 0.0, 10.0 }, .Doc = "0=elevation, 1=plates, 2=age, 3=relief, 4=fronts, 5=voronoi, 6=plumes, 7=atlas, 8=raw, 9=boundaries, 10=tiles." } },
+        Field<State, int32_t>{ "RenderMode", &State::RenderMode, { .Range = FieldRange{ 0.0, 11.0 }, .Doc = "0=elevation, 1=plates, 2=age, 3=relief, 4=fronts, 5=voronoi, 6=plumes, 7=atlas, 8=raw, 9=boundaries, 10=tiles, 11=thickness." } },
         Field<State, int32_t>{ "RenderProjection", &State::RenderProjection, { .Range = FieldRange{ 0.0, 5.0 }, .Doc = "0=equirectangular, 1=equal_earth, 2=mollweide, 3=orthographic, 4=polar_north, 5=polar_south." } },
         Field<State, float>{ "ProjectionCenterLonDeg", &State::ProjectionCenterLonDeg, { .Unit = "deg", .Range = FieldRange{ -360.0, 360.0 } } },
         Field<State, float>{ "ProjectionCenterLatDeg", &State::ProjectionCenterLatDeg, { .Unit = "deg", .Range = FieldRange{ -90.0, 90.0 } } },
@@ -310,7 +310,7 @@ struct foundation::reflect::Describe<planet_loom::SetLayerParams>
     static constexpr std::string_view Name{ "planet.SetLayerParams" };
     static constexpr std::tuple Fields
     {
-        Field<Params, std::string>{ "Layer", &Params::Layer, { .Doc = "elevation|plates|age|relief|fronts|voronoi|plumes|atlas|raw|boundaries|tiles or 0..10.", .Required = true } },
+        Field<Params, std::string>{ "Layer", &Params::Layer, { .Doc = "elevation|plates|age|relief|fronts|voronoi|plumes|atlas|raw|boundaries|tiles|thickness or 0..11.", .Required = true } },
     };
 };
 
@@ -447,7 +447,7 @@ struct foundation::reflect::Describe<planet_loom::CaptureParams>
     static constexpr std::tuple Fields
     {
         Field<Params, int32_t>{ "Downsample", &Params::Downsample, { .Range = FieldRange{ 1.0, 64.0 } } },
-        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 10.0 } } },
+        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 11.0 } } },
         Field<Params, int32_t>{ "Projection", &Params::Projection, { .Range = FieldRange{ -1.0, 5.0 } } },
         Field<Params, std::string>{ "Name", &Params::Name },
     };
@@ -464,7 +464,7 @@ struct foundation::reflect::Describe<planet_loom::CaptureRegionParams>
         Field<Params, int32_t>{ "Y", &Params::Y, { .Unit = "px" } },
         Field<Params, int32_t>{ "Width", &Params::Width, { .Unit = "px" } },
         Field<Params, int32_t>{ "Height", &Params::Height, { .Unit = "px" } },
-        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 10.0 } } },
+        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 11.0 } } },
         Field<Params, int32_t>{ "Projection", &Params::Projection, { .Range = FieldRange{ -1.0, 5.0 } } },
         Field<Params, std::string>{ "Name", &Params::Name },
     };
@@ -733,10 +733,10 @@ namespace
 {
     constexpr size_t k_MaxCaptureNameLength = 64u;
     constexpr int32_t k_MaxToolRequestsPerPump = 16;
-    constexpr std::string_view k_LayerChoices{ "elevation, plates, age, relief, fronts, voronoi, plumes, atlas, raw, boundaries, tiles" };
+    constexpr std::string_view k_LayerChoices{ "elevation, plates, age, relief, fronts, voronoi, plumes, atlas, raw, boundaries, tiles, thickness" };
     constexpr std::string_view k_ProjectionChoices{ "equirectangular, equal_earth, mollweide, orthographic, polar_north, polar_south" };
 
-    constexpr std::array<std::string_view, 11> k_LayerNames
+    constexpr std::array<std::string_view, 12> k_LayerNames
     {
         "elevation",
         "plates",
@@ -749,6 +749,7 @@ namespace
         "raw",
         "boundaries",
         "tiles",
+        "thickness",
     };
 
     [[nodiscard]] bool IsSafeCaptureName(std::string_view name) noexcept;
@@ -1502,7 +1503,7 @@ namespace planet_loom
         int32_t numeric = -1;
         const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), numeric);
 
-        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && numeric >= 0 && numeric <= 10)
+        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && numeric >= 0 && numeric <= 11)
         {
             return numeric;
         }

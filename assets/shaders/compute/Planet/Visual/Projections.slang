@@ -18,6 +18,7 @@ __include Core.HEALPix;
 //   8 = Raw       (for scripts: elevation in R (high byte) and G (low byte), km = 22 * (R*256+G)/65535 - 11)
 //   9 = Boundaries (the smoothed boundary motion class: closing red, spreading cyan, transform yellow)
 //  10 = Tiles      (8x8 sparse crust pool tile IDs with Morton tile borders)
+//  11 = Thickness  (crustal thickness T heatmap in km, normalized to ShapingConstants.MaxCrustThicknessKm)
 
 // RenderMapConstants.Projection:
 //   0 = Equirectangular (default)
@@ -64,6 +65,7 @@ internal static const uint RenderModeAtlas     = 7u;
 internal static const uint RenderModeRaw       = 8u;
 internal static const uint RenderModeBoundaries = 9u;
 internal static const uint RenderModeTiles      = 10u;
+internal static const uint RenderModeThickness  = 11u;
 
 internal static const uint RenderProjectionEquirectangular = 0u;
 internal static const uint RenderProjectionEqualEarth      = 1u;

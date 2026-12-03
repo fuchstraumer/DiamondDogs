@@ -524,15 +524,16 @@ namespace planet
             const int32_t jfaFront = jfaCellFronts[static_cast<size_t>(flat) * 2u];
             const float jfaDist = std::bit_cast<float>(jfaCellFronts[static_cast<size_t>(flat) * 2u + 1u]);
 
-            const float bfRelief = bfCrustState[flat].x;
-            const float jfaRelief = jfaCrustState[flat].x;
-            if (!std::isfinite(bfRelief) || !std::isfinite(jfaRelief))
+            const float bfThickness = bfCrustState[flat].x;
+            const float jfaThickness = jfaCrustState[flat].x;
+            if (!std::isfinite(bfThickness) || !std::isfinite(jfaThickness))
             {
                 ++nonFiniteCount;
                 continue;
             }
 
-            const double upliftDiff = std::fabs(static_cast<double>(jfaRelief) - static_cast<double>(bfRelief));
+            const double airyScale = isCont ? (500.0 / 3300.0) : (350.0 / 2270.0);
+            const double upliftDiff = std::fabs(static_cast<double>(jfaThickness) - static_cast<double>(bfThickness)) * airyScale;
 
             if (upliftDiff > maxUpliftDiffKm)
             {

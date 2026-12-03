@@ -335,13 +335,16 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
     }
 
     CrustStateData crustState = LoadCrustState(cellAddress);
-    float relief = crustState.GetRelief();
+    float thicknessKm = crustState.GetThickness();
     const float dt = StepParams.TimeStepMy;
+    const float airyFactor = isContinental ? 
+                             AiryLandFactor(ShapingConstants.ContinentalDensity) :
+                             AirySubmergedFactor(ShapingConstants.OceanicDensity);
     bool modified = false;
 
     if (totalUpliftRate > 0.0f)
     {
-        relief += totalUpliftRate * dt;
+        thicknessKm += (totalUpliftRate / airyFactor) * dt;
         modified = true;
 
         if (totalUpliftRate > 0.05f)
@@ -354,27 +357,28 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
     // Two-stage oceanic edifice evolution once clear of the active vent:
     // tall basalt volcanoes bevel rapidly through wave erosion, linger near sea level as coral atolls,
     // and then subside slowly down to submerged seamounts/guyots.
+    const float oceanicRef = ShapingConstants.OceanicRefThicknessKm;
     if (!isContinental &&
         crustState.GetOrogenyType() == OrogenyVolcanic &&
         totalUpliftRate < 0.05f &&
-        relief > 0.0f &&
+        thicknessKm > oceanicRef &&
         PlumeConstants.OceanicErosionRate > 0.0f)
     {
-        const float oceanAge = max(timeMy - crustState.GetBirth(), 0.0f);
-        const float baseOceanElev = OceanFloorElevationKm(oceanAge);
-        const float currentElev = baseOceanElev + relief;
+        const float currentElevKm = TectonicCellElevationKm(crustFlags, crustState, timeMy);
 
         float erosionMultiplier = 1.0f;
-        if (currentElev > 0.15f)
+        if (currentElevKm > 0.15f)
         {
             erosionMultiplier = 4.5f;
         }
-        else if (currentElev >= -0.35f)
+        else if (currentElevKm >= -0.35f)
         {
             erosionMultiplier = 0.65f;
         }
 
-        relief = max(0.0f, relief - PlumeConstants.OceanicErosionRate * erosionMultiplier * dt);
+        // very tempting to call this dT (thickness) but too easy to mix up with dt (time) lol
+        const float dThickness = ((PlumeConstants.OceanicErosionRate * erosionMultiplier) / airyFactor) * dt;
+        thicknessKm = max(oceanicRef, thicknessKm - dThickness);
         modified = true;
     }
 
@@ -383,16 +387,17 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         return;
     }
 
-    const float reliefCap = isContinental ? PeakElevation : min(PeakElevation, 8.5f);
-    relief = min(relief, reliefCap);
+    const float thicknessCap = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
+    thicknessKm = min(thicknessKm, thicknessCap);
 
     if (!isContinental &&
         PlumeConstants.AccretionThresholdKm > 0.0f &&
-        relief > PlumeConstants.AccretionThresholdKm)
+        (thicknessKm - oceanicRef) * airyFactor > PlumeConstants.AccretionThresholdKm)
     {
         StoreCrustFlags(cellAddress, PackCrustFlags(crustFlags.IsAlive(), true));
+        thicknessKm = max(thicknessKm, ShapingConstants.ContinentalSeaLevelThicknessKm);
     }
 
-    crustState.SetRelief(relief);
+    crustState.SetThickness(thicknessKm);
     StoreCrustState(cellAddress, crustState);
 }

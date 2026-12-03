@@ -713,6 +713,13 @@
         ["rgb(255,0,255)", "Magenta = unmapped NoTile (overflow / bug sentinel)"],
       ],
     },
+    thickness: {
+      title: "Crustal Thickness T (km)",
+      desc: "Volumetric crustal thickness normalized to the planet preset's MaxCrustThicknessKm (Earth: 0–90 km).",
+      gradient: "linear-gradient(90deg, rgb(13,15,61) 0%, rgb(15,115,184) 25%, rgb(46,199,107) 50%, rgb(242,214,46) 75%, rgb(235,56,36) 100%)",
+      min: 0, max: 90.0, unit: "km",
+      ticks: ["0 km", "22.5", "45", "67.5", "90 km"],
+    },
     plates: {
       title: "Tectonic Plates",
       desc: "Golden-ratio hue per plate ID; bright = continental, darker = oceanic, white tint = overlap, dark 1px seam = plate boundary.",

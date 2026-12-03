@@ -340,6 +340,6 @@ void WriteNewOceanCrust(uint flat)
 {
     const uint newFlagBits = PackCrustFlags(true, false);
     StoreCrustFlags(flat, newFlagBits);
-    StoreCrustState(flat, 0.0f, Pass3Constants.Time, Pass3Constants.Time, 0);
+    StoreCrustState(flat, ShapingConstants.OceanicRefThicknessKm, Pass3Constants.Time, Pass3Constants.Time, 0);
 }
 

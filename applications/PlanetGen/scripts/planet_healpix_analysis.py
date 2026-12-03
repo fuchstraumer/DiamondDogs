@@ -297,12 +297,26 @@ def analyze_pghp(path: str, l_max: int = 32) -> dict[str, Any]:
     orogeny = cells["orogeny"]
     front = cells["front"]
     elev = cells["elevation_km"].astype(np.float64)
-    relief = cells["relief_km"].astype(np.float64)
+    swell = cells["swell_km"].astype(np.float64)
+    raw_word2 = cells["relief_km"].astype(np.float64)
     crust_age = cells["crust_age_my"].astype(np.float64)
 
     is_cont = (flags & 2) != 0
     is_ocean = ~is_cont
     is_volcanic = orogeny == 4
+
+    # Post-Slice-T1 .pghp dumps store crustal thickness T (km) in word 2 (ocean ~7 km, craton ~33 km)
+    # instead of legacy relief_km (ocean ~0 km). Convert to equivalent excess relief above baseline
+    # so hypsometry and arc-relief checks work uniformly on both pre-T1 and post-T1 dumps.
+    ocean_med_w2 = float(np.median(raw_word2[is_ocean])) if np.any(is_ocean) else 0.0
+    if ocean_med_w2 >= 4.0:
+        relief = np.where(
+            is_cont,
+            np.maximum((elev - swell) - 0.5, 0.0),
+            np.maximum(raw_word2 - ocean_med_w2, 0.0) * (350.0 / 2270.0),
+        )
+    else:
+        relief = raw_word2
 
     # 1. Plate ecology & plate fragmentation
     valid_owner = owner < plate_count

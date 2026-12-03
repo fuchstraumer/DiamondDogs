@@ -86,6 +86,19 @@ namespace planet_loom
         // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
         float SubductionInitAgeMy{ 0.0f };
         std::array<float, 16> ProfileLut{};
+        // Data-driven Airy isostasy densities (kg/m^3) and reference thicknesses (km).
+        // Defaults are Earth-like; override per preset for dry, icy, or exotic worlds.
+        float MantleDensity{ 3300.0f };
+        float ContinentalDensity{ 2800.0f };
+        float OceanicDensity{ 2950.0f };
+        float WaterDensity{ 1030.0f };
+        float SedimentDensity{ 2000.0f };
+        float ContinentalSeaLevelThicknessKm{ 30.0f };
+        float CratonThicknessKm{ 33.3f };
+        float OceanicRefThicknessKm{ 7.0f };
+        float MinCrustThicknessKm{ 2.0f };
+        float MaxCrustThicknessKm{ 90.0f };
+        float MaxOceanicCrustThicknessKm{ 55.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

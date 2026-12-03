@@ -211,7 +211,8 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
     const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
-    StoreTelemetrySnap(slot, flags.IsContinental(), state.GetOrogenyType(), state.GetRelief());
+    StoreTelemetrySnap(slot, flags.IsContinental(), state.GetOrogenyType(),
+                       CrustExcessElevationKm(flags, state, UpliftConstants.Time));
 }
 
 // Runs right after FrontDistanceAndUpliftCS: counts crust/provenance flips and uplift/erosion height changes.
@@ -239,7 +240,7 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
-    const float newRelief = state.GetRelief();
+    const float newRelief = CrustExcessElevationKm(flags, state, UpliftConstants.Time);
 
     const bool oceanToCont = !oldCont && newCont;
     const bool volcanicToCont = !oldCont && (oldOrog == OrogenyVolcanic) && newCont;
@@ -289,7 +290,7 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
-    const float newRelief = state.GetRelief();
+    const float newRelief = CrustExcessElevationKm(flags, state, UpliftConstants.Time);
 
     const bool plumeAccreted = !oldCont && newCont;
     const float delta = newRelief - oldRelief;
@@ -329,8 +330,8 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool isContinental = flags.IsContinental();
-    const float relief = state.GetRelief();
     const float timeMy = UpliftConstants.Time;
+    const float relief = CrustExcessElevationKm(flags, state, timeMy);
 
     const float delta = relief - oldRelief;
     const uint addedMeters = uint(round(max(delta, 0.0f) * 1000.0f));
@@ -425,8 +426,8 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
         const CrustStateData state = LoadCrustStateIn(flat);
         isContinental = flags.IsContinental();
         orogenyType = state.GetOrogenyType();
-        relief = state.GetRelief();
         const float timeMy = UpliftConstants.Time;
+        relief = CrustExcessElevationKm(flags, state, timeMy);
         const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
         const float swellKm = EvaluatePlumeSwellKm(worldPoint, timeMy);
         elevKm = TectonicCellElevationKm(flags, state, timeMy) + swellKm;
@@ -541,7 +542,7 @@ void TelemetryTileOccupancyCS(uint3 threadId : SV_DispatchThreadID)
 // Layout per cell (6 uint words):
 //   word0 = owner_plate(u8, 255=none) | flags(u8)<<8 | orogeny_type(u8)<<16 | front_type(u8)<<24
 //   word1 = asuint(elevation_km)   (base + relief + swell; matches mode 8 raw without shaping noise)
-//   word2 = asuint(relief_km)
+//   word2 = asuint(thickness_km)   (crustal thickness T in km)
 //   word3 = asuint(swell_km)
 //   word4 = asuint(crust_age_my)   (time - birth, always crust age for both ocean and continent)
 //   word5 = asuint(orogeny_age_my) (time - orogeny_time, always time since last orogeny)
@@ -579,7 +580,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
 
         flagByte = flags.Bits & 0x3u;
         orogenyByte = uint(clamp(state.GetOrogenyType(), 0, 255)) & 0xffu;
-        reliefKm = state.GetRelief();
+        reliefKm = state.GetThickness();
         crustAgeMy = max(RenderMapConstants.Time - state.GetBirth(), 0.0f);
         orogenyAgeMy = max(RenderMapConstants.Time - state.GetOrogenyTime(), 0.0f);
 
