@@ -526,6 +526,39 @@ internal float OceanicElevationFromThicknessKm(in float thicknessKm, in float oc
     }
 }
 
+// The inverse of OceanicElevationFromThicknessKm.
+internal float OceanicThicknessFromElevationKm(in float elevationKm, in float oceanAgeMy)
+{
+    const float baseDepthKm = OceanFloorElevationKm(oceanAgeMy);
+    const float subFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float excessToSeaLevelKm = max(-baseDepthKm, 0.0f) / subFactor;
+
+    if (elevationKm <= 0.0f && baseDepthKm < 0.0f)
+    {
+        return ShapingConstants.OceanicRefThicknessKm + (elevationKm - baseDepthKm) / subFactor;
+    }
+
+    return ShapingConstants.OceanicRefThicknessKm + excessToSeaLevelKm +
+           max(elevationKm, 0.0f) / AiryLandFactor(ShapingConstants.OceanicDensity);
+}
+
+// The thickness after a surface elevation change of `elevationChangeKm`. The Airy factor changes at sea level,
+// so the change goes through the elevation curve: a single factor would move a cell that crosses sea level, or
+// sits on the other side of it, at the wrong rate (an emerged ocean island, a drowned continental shelf).
+internal float ThicknessAfterElevationChangeKm(in bool isContinental,
+                                               in float thicknessKm,
+                                               in float oceanAgeMy,
+                                               in float elevationChangeKm)
+{
+    if (isContinental)
+    {
+        return ContinentalThicknessFromElevationKm(ContinentalElevationFromThicknessKm(thicknessKm) + elevationChangeKm);
+    }
+
+    const float elevationKm = OceanicElevationFromThicknessKm(thicknessKm, oceanAgeMy);
+    return OceanicThicknessFromElevationKm(elevationKm + elevationChangeKm, oceanAgeMy);
+}
+
 internal float BaseCrustElevationKm(in bool isContinental, in float birthTimeMy, in float timeMy)
 {
     if (isContinental)

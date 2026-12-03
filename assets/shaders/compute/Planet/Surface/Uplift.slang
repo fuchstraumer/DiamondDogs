@@ -139,6 +139,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     CrustStateData crustState = LoadCrustState(crustAddress);
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
     float thicknessKm = crustState.GetThickness();
+    const float oceanAgeMy = max(UpliftConstants.Time - crustState.GetBirth(), 0.0f);
     const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
     const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
 
@@ -153,7 +154,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
         const float shape = SubductionProfile(cellState.GetDistance(), reach, peakKm);
         const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
         const float dt = StepParams.TimeStepMy;
-        thicknessKm += (rate / (isContinental ? contLandFactor : oceanSubFactor)) * dt;
+        thicknessKm = ThicknessAfterElevationChangeKm(isContinental, thicknessKm, oceanAgeMy, rate * dt);
 
         if (rate > ActiveUplift && (isContinental || !wasVolcanic))
         {
@@ -254,6 +255,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
 
     float thicknessKm = crustState.GetThickness();
+    const float oceanAgeMy = max(UpliftConstants.Time - crustState.GetBirth(), 0.0f);
     const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
     const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
 
@@ -271,7 +273,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
                 const float u = clamp(distanceKm / max(collisionReachKm, 1.0f), 0.0f, 1.0f);
                 const float foldProfile = (1.0f - u * u) * (1.0f - u * u);
                 const float rate = ShapingConstants.CollisionUpliftScale * ShapingConstants.BaseUplift * foldProfile * frontState.GetStrength();
-                thicknessKm += (rate / contLandFactor) * dt;
+                thicknessKm = ThicknessAfterElevationChangeKm(true, thicknessKm, oceanAgeMy, rate * dt);
 
                 if (rate > ActiveUplift)
                 {
@@ -289,7 +291,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
 
             const float shape = SubductionProfile(distanceKm, reach, peakKm);
             const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
-            thicknessKm += (rate / (isContinental ? contLandFactor : oceanSubFactor)) * dt;
+            thicknessKm = ThicknessAfterElevationChangeKm(isContinental, thicknessKm, oceanAgeMy, rate * dt);
 
             if (rate > ActiveUplift)
             {

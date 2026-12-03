@@ -340,11 +340,12 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
     const float airyFactor = isContinental ? 
                              AiryLandFactor(ShapingConstants.ContinentalDensity) :
                              AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float oceanAgeMy = max(timeMy - crustState.GetBirth(), 0.0f);
     bool modified = false;
 
     if (totalUpliftRate > 0.0f)
     {
-        thicknessKm += (totalUpliftRate / airyFactor) * dt;
+        thicknessKm = ThicknessAfterElevationChangeKm(isContinental, thicknessKm, oceanAgeMy, totalUpliftRate * dt);
         modified = true;
 
         if (totalUpliftRate > 0.05f)
@@ -364,7 +365,8 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         thicknessKm > oceanicRef &&
         PlumeConstants.OceanicErosionRate > 0.0f)
     {
-        const float currentElevKm = TectonicCellElevationKm(crustFlags, crustState, timeMy);
+        // from thicknessKm, so the uplift of this step counts
+        const float currentElevKm = OceanicElevationFromThicknessKm(thicknessKm, oceanAgeMy);
 
         float erosionMultiplier = 1.0f;
         if (currentElevKm > 0.15f)
@@ -376,9 +378,8 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
             erosionMultiplier = 0.65f;
         }
 
-        // very tempting to call this dT (thickness) but too easy to mix up with dt (time) lol
-        const float dThickness = ((PlumeConstants.OceanicErosionRate * erosionMultiplier) / airyFactor) * dt;
-        thicknessKm = max(oceanicRef, thicknessKm - dThickness);
+        const float elevationChangeKm = -PlumeConstants.OceanicErosionRate * erosionMultiplier * dt;
+        thicknessKm = max(oceanicRef, ThicknessAfterElevationChangeKm(false, thicknessKm, oceanAgeMy, elevationChangeKm));
         modified = true;
     }
 
