@@ -501,5 +501,3 @@ above, the shared rules now win, and the difference is listed under "Superseded"
   Multi-Config in `build/ninja-msvc` (see `CLAUDE.md`).
 - Slang: the earlier file described a runtime Slang compiler and `.slang-module` rebuilds. Both are gone; Lodestone
   cooks every shader.
-## PR Review Behavior
-When reviewing a PR, apply the /caveman skill from skills/caveman to provide terse, technical feedback. Focus on the substance of the code and avoid any filler or pleasantries. Use the project's domain glossary vocabulary to maintain consistency. Be terse and accurate - respond like a senior engineer who has built a rapport with me and can cut to the chase without worrying about tone. 
