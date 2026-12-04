@@ -63,6 +63,7 @@ bool IsTopCellAtNeighbor(uint worldPoint, int plate, int cell)
 }
 
 void KillIfSubducted(uint plate, uint cell);
+void AddSlabFlux(uint plate, float3 localPos, float cellAgeMy);
 bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint targetPlate, out float3 outNormal);
 bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPlate, uint underPlate, float minClosingSpeed);
 
@@ -186,7 +187,8 @@ void KillIfSubducted(uint plate, uint cell)
     const float3 localPos = HealpixPixToVec(cell, StepParams.HealpixOrder);
     const float3 worldPos = PlateToWorld(localPos, LoadRotation(plate));
     const uint worldPoint = HealpixVecToPix(worldPos, StepParams.HealpixOrder);
-    const int topPlate = LoadOwnersIn(worldPoint).GetBestPlate();
+    const OwnersData topOwners = LoadOwnersIn(worldPoint);
+    const int topPlate = topOwners.GetBestPlate();
     if (topPlate < 0 || topPlate == int(plate))
     {
         return;
@@ -206,7 +208,102 @@ void KillIfSubducted(uint plate, uint cell)
                                    minClosingSpeed))
     {
         StoreCrustFlags(flat, PackCrustFlags(false, false));
+
+        if (ShapingConstants.SlabSinkTimeMy > 0.0f)
+        {
+            AddSlabFlux(plate, localPos, cellAgeMy);
+        }
+
+        const uint ageBin = min(uint(cellAgeMy / DiagKillAgeBinMy), DiagKillAgeBins - 1u);
+        const uint diagBase = plate * DiagCellLossWords;
+        DiagCellLoss.Add(diagBase + ageBin, 1u);
+
+        // diagnostics only: the boundary class at the kill point (0 none, 1 closing, 2 spreading, 3 transform) for young
+        // and older cells, the kill under a continent, and the kill by the buried rule (no closing test ran)
+        const uint boundaryClass = uint(BoundaryClassIn.Load(worldPoint)) & 3u;
+        const uint youngOffset = (cellAgeMy < DiagYoungKillMy) ? 0u : 4u;
+        DiagCellLoss.Add(diagBase + DiagKillBoundaryClassBase + youngOffset + boundaryClass, 1u);
+
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(topOwners.GetBestCell()), StepParams.PointCount);
+        float3 unusedNormal;
+
+        if (LoadCrustFlags(topFlat).IsContinental())
+        {
+            DiagCellLoss.Add(diagBase + DiagKillUnderContinentBase + ageBin, 1u);
+        }
+        else if (cellAgeMy < DiagYoungKillMy)
+        {
+            // a young cell under ocean: bin the age of the ocean on top
+            const float topAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
+            const uint topBin = min(uint(topAgeMy / DiagKillAgeBinMy), DiagKillAgeBins - 1u);
+            DiagCellLoss.Add(diagBase + DiagYoungKillTopAgeBase + topBin, 1u);
+
+            if (topAgeMy < DiagYoungKillMy)
+            {
+                DiagKillMap.Add(worldPoint, 1u);
+            }
+        }
+
+        // the closing speed that the kill test saw, binned; the young-under-young kills apart from the rest
+        {
+            const float3 killWorldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
+            float3 killNormal;
+            uint speedBin = DiagClosingBins - 1u;
+
+            if (EstimateBoundaryNormalTowardPlate(killWorldPos, worldPoint, plate, killNormal))
+            {
+                const float4 poleTop = LoadPoleRates(uint(topPlate));
+                const float4 poleUnder = LoadPoleRates(plate);
+                const float3 velocityTop = cross(poleTop.xyz * poleTop.w, killWorldPos) * PlanetRadiusKm;
+                const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, killWorldPos) * PlanetRadiusKm;
+                const float closing = dot(velocityTop - velocityUnder, killNormal);
+                speedBin = min(uint(max(closing, 0.0f) / DiagClosingBinKmMy), DiagClosingBins - 2u);
+            }
+
+            const float topAgeForClass = LoadCrustFlags(topFlat).IsContinental()
+                ? DiagYoungKillMy
+                : max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
+            const bool youngUnderYoung = (cellAgeMy < DiagYoungKillMy) && (topAgeForClass < DiagYoungKillMy);
+            const uint classBase = youngUnderYoung ? DiagClosingYoungBase : DiagClosingOtherBase;
+            DiagCellLoss.Add(diagBase + classBase + speedBin, 1u);
+        }
+
+        if (!EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, StepParams.HealpixOrder), worldPoint, plate, unusedNormal))
+        {
+            DiagCellLoss.Add(diagBase + DiagKillBuriedBase + ageBin, 1u);
+        }
     }
+}
+
+// The slab that one trench kill sends down. Its mass is the cell area times the lithosphere thickness, which grows as
+// sqrt(age) until the plate model stops thickening (PlateThickeningAgeMy). One unit is a full-length slab
+// (SlabFullLengthKm) under one km of trench, the PlatePull unit. It pulls the plate toward the kill point: the axis
+// cross(centre, point) that SumPullCS uses, here in the plate frame, so the memory moves with the plate.
+void AddSlabFlux(uint plate, float3 localPos, float cellAgeMy)
+{
+    const float4 cap = PlateCapCenters.Load(plate);
+
+    if (cap.w != PlateCapValid)
+    {
+        return;
+    }
+
+    const float3 axis = cross(cap.xyz, localPos);
+    const float axisLength = length(axis);
+
+    if (axisLength < 1.0e-6f)
+    {
+        return;
+    }
+
+    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+    const float thickness = sqrt(clamp(cellAgeMy / max(ShapingConstants.PlateThickeningAgeMy, 1.0f), 0.0f, 1.0f));
+    const float weight = cellArea * thickness / max(ShapingConstants.SlabFullLengthKm, 1.0f);
+    const int3 flux = int3(round(axis * (weight * SlabFluxScale / axisLength)));
+    const uint base = plate * 3u;
+    PlateSlabFlux.Add(base + 0u, flux.x);
+    PlateSlabFlux.Add(base + 1u, flux.y);
+    PlateSlabFlux.Add(base + 2u, flux.z);
 }
 
 void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAgeMy)

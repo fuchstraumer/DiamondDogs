@@ -136,6 +136,7 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
         {
             const uint sourceFlat = PlateCellReadAddress(sourcePlate, sourceCell, StepParams.PointCount);
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
+            DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionTerrane, 1u);
         }
     }
     else if (absorbSourceOcean != 0u)
@@ -145,6 +146,7 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
         if (sourceFlags.IsAlive() && !sourceFlags.IsContinental())
         {
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
+            DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionOcean, 1u);
         }
     }
 

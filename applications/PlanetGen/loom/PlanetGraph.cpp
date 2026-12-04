@@ -57,7 +57,7 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 20> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 24> PersistentCounters
         {
             BoundaryClass,
             DockCooldown,
@@ -77,8 +77,12 @@ namespace planet_loom
             PlatePositionHigh,
             PlatePull,
             PlateBrake,
+            PlateSlabFlux,
+            PlateSlabMemory,
             PlateIncubation,
             PlateRiftMode,
+            DiagCellLoss,
+            DiagKillMap,
         };
 
         inline constexpr loom::PassKey CountVotesPass{ "Planet.Pass.CountVotes" };
@@ -1027,6 +1031,8 @@ namespace planet_loom
         DeclareBuffer(graph, PlatePositionHigh, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
         DeclareBuffer(graph, PlateBrake, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes12, size);
+        DeclareBuffer(graph, PlateSlabFlux, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
+        DeclareBuffer(graph, PlateSlabMemory, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, PlateRiftMode, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         // kept across steps for the hysteresis of the transform dead band; the reference run does not write it
@@ -1086,6 +1092,13 @@ namespace planet_loom
         DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, frontSnapshotCpu);
         DeclareBytes(graph, ErodedRelief, loom::ResourceLifetime::Frame, poolCells * 4, loom::CpuAccess::None);
         DeclareBuffer(graph, RiftDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
+
+        // diagnostics only: KillSubductedCS and MovePlatesAndClearCountersCS write them, and the batch loop reads them
+        const int64_t diagLossBytes = static_cast<int64_t>(config.PlateCount) * k_DiagCellLossWords * 4;
+        const int64_t diagForceBytes = static_cast<int64_t>(config.PlateCount) * k_DiagPlateForceRows * 16;
+        DeclareBytes(graph, DiagCellLoss, loom::ResourceLifetime::Persistent, diagLossBytes, loom::CpuAccess::Readback);
+        DeclareBytes(graph, DiagPlateForces, loom::ResourceLifetime::Persistent, diagForceBytes, loom::CpuAccess::Readback);
+        DeclareBytes(graph, DiagKillMap, loom::ResourceLifetime::Persistent, static_cast<int64_t>(pointCount) * 4, loom::CpuAccess::Readback);
 
         const bool telemetryEnabled = config.EnableTelemetry;
 
@@ -1383,6 +1396,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
@@ -1812,6 +1826,8 @@ namespace planet_loom
                 namespace ep = pl::SumPullCS;
                 pass.Shader(k_Module, "SumPullCS");
                 pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.DispatchThreads(points, 1, 1);
             });
 

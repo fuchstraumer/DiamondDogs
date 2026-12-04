@@ -235,7 +235,11 @@ namespace planet
                 }
             }
 
-            return true;
+            // the old-ocean diagnostics count the cleared cells here (Bindings.slang, DiagCellLoss); this check does
+            // not read them, so a size above DiagCellLossWords words per plate is enough
+            constexpr size_t k_DiagCellLossWordsCeiling = 256u;
+            const size_t diagBytes = static_cast<size_t>(size.PlateCount) * k_DiagCellLossWordsCeiling * sizeof(uint32_t);
+            return buffers.AddZeroedStorage("DiagCellLoss", diagBytes, false) == PlanetGpuError::Success;
         }
 
         [[nodiscard]] bool AddCollideCrustFlags(GpuBuffers& buffers,
@@ -789,6 +793,9 @@ namespace planet
             buffers.AddZeroedStorage("PlateContinentalCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlatePull", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateBrake", 12u * sizeof(int32_t), false) != PlanetGpuError::Success ||
+            buffers.AddZeroedStorage("PlateSlabFlux", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
+            buffers.AddZeroedStorage("PlateSlabMemory", 4u * sizeof(float), false) != PlanetGpuError::Success ||
+            buffers.AddZeroedStorage("DiagPlateForces", 16u * sizeof(float), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateLiveCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateFrontPointCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateFrontPointCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||

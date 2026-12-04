@@ -84,6 +84,14 @@ SignedCounters PlateBrake;
 [ls_resource_tags("SameAs:PlateBrake")]
 IntPoints PlateBrakeRW;
 
+// Slab memory: a slab keeps pulling after it goes down, while it sinks through the upper mantle. Both are in the
+// plate frame, so they move with the plate. PlateSlabFlux: the slab that this step's trench kills sent down, 3
+// fixed-point ints per plate (an axis sum at SlabFluxScale, in PlatePull units), written by KillSubductedCS and
+// cleared by MovePlatesAndClearCountersCS. PlateSlabMemory: the decayed sum of past flux, float4 per plate (xyz).
+static const float SlabFluxScale = 4096.0f;
+SignedCounters PlateSlabFlux;
+Points PlateSlabMemory;
+
 Counters PlateContinentalCount;
 // stores per-plate rotations as float4x3s, so we only need 3 loads
 PointsIn Rotations;
@@ -252,6 +260,38 @@ Words ShardDispatch;
 SignedCounters PassiveMarginStats;
 [ls_resource_tags("SameAs:PassiveMarginStats")]
 IntsIn PassiveMarginStatsIn;
+
+// Diagnostics for the old-ocean study. The sim never reads these buffers, so they cannot change a result.
+// DiagCellLoss: DiagCellLossWords cumulative words per plate. Words 0 to DiagKillAgeBins - 1: the ocean cells that
+// KillSubductedCS removed, by crust age. Then the cells that other passes cleared, one word per cause. Then two more
+// age-binned blocks of the same kills: those under a continent, and those by the buried rule. Then the kills of
+// ocean younger than DiagYoungKillMy under ocean, binned by the age of the ocean on top. Then 8 words: the kills by
+// the boundary class at the kill point (none, closing, spreading, transform), young cells first, then older ones.
+// Then two closing-speed histograms (DiagClosingBins of DiagClosingBinKmMy; the last bin is "no boundary normal",
+// the buried rule): young-under-young kills, then all other kills. DiagKillMap: one cumulative word per world point,
+// the young-under-young kills there.
+// DiagPlateForces: DiagPlateForceRows float4 per plate, written by MovePlatesAndClearCountersCS every step.
+static const uint DiagKillAgeBins = 32u;
+static const float DiagKillAgeBinMy = 10.0f;
+static const uint DiagLossShardRetired = DiagKillAgeBins + 0u;
+static const uint DiagLossShardAbsorbed = DiagKillAgeBins + 1u;
+static const uint DiagLossCollisionTerrane = DiagKillAgeBins + 2u;
+static const uint DiagLossCollisionOcean = DiagKillAgeBins + 3u;
+static const uint DiagKillUnderContinentBase = DiagKillAgeBins + 4u;
+static const uint DiagKillBuriedBase = DiagKillUnderContinentBase + DiagKillAgeBins;
+static const uint DiagYoungKillTopAgeBase = DiagKillBuriedBase + DiagKillAgeBins;
+static const float DiagYoungKillMy = 30.0f;
+static const uint DiagKillBoundaryClassBase = DiagYoungKillTopAgeBase + DiagKillAgeBins;
+static const uint DiagClosingBins = 18u;
+static const float DiagClosingBinKmMy = 5.0f;
+static const uint DiagClosingYoungBase = DiagKillBoundaryClassBase + 8u;
+static const uint DiagClosingOtherBase = DiagClosingYoungBase + DiagClosingBins;
+static const uint DiagCellLossWords = DiagClosingOtherBase + DiagClosingBins;
+static const uint DiagPlateForceRows = 4u;
+Counters DiagCellLoss;
+Counters DiagKillMap;
+[ls_resource_tags("Access:WriteOnly")]
+Points DiagPlateForces;
 
 // Strip-able GPU telemetry and native 1D HEALPix state dump (Telemetry.slang).
 // Bound only when PlanetGraphConfig::EnableTelemetry (or EnableStateDump for the dump) is true.

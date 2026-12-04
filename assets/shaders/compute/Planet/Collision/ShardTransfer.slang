@@ -100,6 +100,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         if (LoadCrustFlags(retiredFlat).IsAlive())
         {
             StoreCrustFlags(retiredFlat, 0u);
+            DiagCellLoss.Add(retiredPlate * DiagCellLossWords + DiagLossShardRetired, 1u);
         }
     }
 
@@ -137,6 +138,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         StoreCrustFlags(sourceFlat, 0u);
+        DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossShardAbsorbed, 1u);
     }
 }
 

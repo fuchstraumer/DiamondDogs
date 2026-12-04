@@ -144,6 +144,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> PlatePositionHigh{ "Planet.PlatePositionHigh" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlatePull{ "Planet.PlatePull" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateBrake{ "Planet.PlateBrake" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateSlabFlux{ "Planet.PlateSlabFlux" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateSlabMemory{ "Planet.PlateSlabMemory" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateIncubation{ "Planet.PlateIncubation" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateRiftMode{ "Planet.PlateRiftMode" };
     inline constexpr loom::ResourceKey<loom::Buffer> PassiveMarginStats{ "Planet.PassiveMarginStats" };
@@ -200,6 +202,50 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> HealpixStateDump{ "Planet.HealpixStateDump" };
     inline constexpr uint32_t k_TelemetryCounterWordCount = 160u;
     inline constexpr uint32_t k_HealpixDumpWordsPerCell = 6u;
+
+    // The header of a .pghp file (the state dump): 64 bytes, then k_HealpixDumpWordsPerCell words per world cell.
+    struct HealpixDumpHeader
+    {
+        char Magic[4]{ 'P', 'G', 'H', 'P' };
+        uint32_t Version{ 1u };
+        uint32_t HealpixOrder{ 0u };
+        uint32_t PointCount{ 0u };
+        uint32_t PlateSlotCount{ 0u };
+        int32_t Step{ 0 };
+        float TimeMy{ 0.0f };
+        uint32_t RecordStrideBytes{ 24u };
+        uint32_t ActivePlateCount{ 0u };
+        uint32_t Flags{ 0u };
+        uint32_t Reserved[6]{};
+    };
+    static_assert(sizeof(HealpixDumpHeader) == 64u);
+
+    // Diagnostics for the old-ocean study (Bindings.slang). The sim never reads them. The counts match the shader.
+    inline constexpr loom::ResourceKey<loom::Buffer> DiagCellLoss{ "Planet.DiagCellLoss" };
+    inline constexpr loom::ResourceKey<loom::Buffer> DiagPlateForces{ "Planet.DiagPlateForces" };
+    inline constexpr uint32_t k_DiagKillAgeBins = 32u;
+    inline constexpr float k_DiagKillAgeBinMy = 10.0f;
+    // after the age bins: shard retired, shard absorbed, collision terrane, collision ocean
+    inline constexpr std::array<std::string_view, 4> k_DiagLossCauses{ "shard_retired", "shard_absorbed",
+                                                                       "collision_terrane", "collision_ocean" };
+    // then age-binned blocks of the trench kills: under a continent, by the buried rule, and (for ocean younger than
+    // 30 My under ocean) binned by the age of the ocean on top
+    inline constexpr std::array<std::string_view, 3> k_DiagKillSplits{ "cont", "buried", "youngtop" };
+    // then the kills by boundary class at the kill point, young (< 30 My) then older
+    inline constexpr std::array<std::string_view, 8> k_DiagKillClasses{ "young_none", "young_closing", "young_spreading",
+                                                                        "young_transform", "old_none", "old_closing",
+                                                                        "old_spreading", "old_transform" };
+    // then two closing-speed histograms of 5 km/My bins (the last bin: no boundary normal): young under young, other
+    inline constexpr uint32_t k_DiagClosingBins = 18u;
+    inline constexpr float k_DiagClosingBinKmMy = 5.0f;
+    inline constexpr std::array<std::string_view, 2> k_DiagClosingSplits{ "closing_yy", "closing_other" };
+    inline constexpr uint32_t k_DiagCellLossWords = k_DiagKillAgeBins + static_cast<uint32_t>(k_DiagLossCauses.size()) +
+                                                    k_DiagKillAgeBins * static_cast<uint32_t>(k_DiagKillSplits.size()) +
+                                                    static_cast<uint32_t>(k_DiagKillClasses.size()) +
+                                                    k_DiagClosingBins * static_cast<uint32_t>(k_DiagClosingSplits.size());
+    // one cumulative word per world point: the young-under-young kills there
+    inline constexpr loom::ResourceKey<loom::Buffer> DiagKillMap{ "Planet.DiagKillMap" };
+    inline constexpr uint32_t k_DiagPlateForceRows = 4u;
 
     inline constexpr loom::ResourceKey<loom::Buffer> TilePageTable{ "Planet.TilePageTable" };
     inline constexpr loom::ResourceKey<loom::Buffer> TileAllocator{ "Planet.TileAllocator" };

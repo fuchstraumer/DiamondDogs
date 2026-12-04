@@ -452,6 +452,11 @@ struct ShapingParams
     float SubductionBorderPullWeight;  // Earth: 0.5, pull weight for 1-cell subduction fronts. 0 = off
     float KeelDragScale;               // Earth: 1.5, scaling factor for simulating keel drag of cratons
     float MaxPlateSpeedKmPerMy;        // Default 10.0km/My for max checks
+
+    float RidgePushRatio;              // Earth: 0.2, ridge push at saturation age over full slab pull. 0 = off
+    float PlateThickeningAgeMy;        // Earth: 100, where the plate model stops thickening (ridge push and slab mass)
+    float SlabSinkTimeMy;              // Earth: 20, time a slab takes to sink through the upper mantle. 0 = no memory
+    float SlabFullLengthKm;            // Earth: 800, slab length down to the base of the upper mantle (full pull)
 };
 
 // surface elevation change per km of crustal thickness for a given rock density

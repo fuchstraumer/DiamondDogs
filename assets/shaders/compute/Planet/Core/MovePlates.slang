@@ -101,11 +101,34 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         const uint pullBase = plate * 3u;
         const int cellCount = PlateCounters.Load(counterBase + 3u);
         const uint continentalCount = PlateContinentalCount.Load(plate);
-        const float3 pull = float3(
+        float3 pull = float3(
             float(PlatePull.Load(pullBase + 0u)),
             float(PlatePull.Load(pullBase + 1u)),
             float(PlatePull.Load(pullBase + 2u))
         ) * PullScaleInv;
+
+        // Slab memory: the slabs of the last few SlabSinkTimeMy still pull. The memory decays as they sink, takes this
+        // step's flux, and is kept in the plate frame; an empty slot forgets it, so a reused slot starts clean.
+        const float3x3 frameBefore = float3x3(
+            RotationsRW.Load(plate * 3u + 0u).xyz,
+            RotationsRW.Load(plate * 3u + 1u).xyz,
+            RotationsRW.Load(plate * 3u + 2u).xyz
+        );
+        float3 slabMemory = 0.0f.xxx;
+
+        if (ShapingConstants.SlabSinkTimeMy > 0.0f && cellCount > 0)
+        {
+            const float3 flux = float3(
+                float(PlateSlabFlux.Load(pullBase + 0u)),
+                float(PlateSlabFlux.Load(pullBase + 1u)),
+                float(PlateSlabFlux.Load(pullBase + 2u))
+            ) * (1.0f / SlabFluxScale);
+            const float keep = exp(-dt * MantleVigor / ShapingConstants.SlabSinkTimeMy);
+            slabMemory = PlateSlabMemory.Load(plate).xyz * keep + flux;
+            pull += mul(frameBefore, slabMemory);
+        }
+
+        PlateSlabMemory.Store(plate, float4(slabMemory, 0.0f));
 
         // 2. Torque balance: drive (slab pull + rift push) vs area-scaled basal/keel drag + 3x3 collision brake.
         const float areaCells = max(float(cellCount), 1.0f);
@@ -154,6 +177,14 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
             balance = SolveSymmetric3x3(mDiag, mOffDiag, rhsKmMy) / PlanetRadiusKm;
         }
 
+        // Diagnostics only (DiagPlateForces in Bindings.slang). Each vector is a rotation vector times the radius, in
+        // km/My: the slab and rift terms of the legacy balance, and the balance that the solve found.
+        const uint diagBase = plate * DiagPlateForceRows;
+        DiagPlateForces.Store(diagBase + 0u, float4(pull * (SlabPullSpeedOLD * MantleVigor / basalDrag), basalDrag));
+        DiagPlateForces.Store(diagBase + 1u, float4(plateRift.xyz * (riftPush * MantleVigor), brakeWeight));
+        DiagPlateForces.Store(diagBase + 2u, float4(balance * PlanetRadiusKm, float(cellCount)));
+        DiagPlateForces.Store(diagBase + 3u, float4(continentalShare, riftAge, areaScale, 0.0f));
+
         const float4 poleRate = PoleRatesRW.Load(plate);
         float3 spin = poleRate.xyz * poleRate.w;
         // clamp jacobi relaxation <= 0.5 when collision braking is active so strongly coupled pairs don't oscillate!
@@ -198,6 +229,9 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         PlatePull.Store(pullBase + 0u, 0);
         PlatePull.Store(pullBase + 1u, 0);
         PlatePull.Store(pullBase + 2u, 0);
+        PlateSlabFlux.Store(pullBase + 0u, 0);
+        PlateSlabFlux.Store(pullBase + 1u, 0);
+        PlateSlabFlux.Store(pullBase + 2u, 0);
 
         const uint brakeRowBase = plate * PlateBrakeRowStride;
         for (uint slot = 0u; slot < PlateBrakeRowStride; ++slot)

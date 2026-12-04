@@ -108,6 +108,12 @@ namespace planet_loom
         float SubductionBorderPullWeight{ 0.0f };
         float KeelDragScale{ 1.5f };
         float MaxPlateSpeedKmPerMy{ 10.0f };
+        // Ridge push (TorqueSums.slang): 0 turns it off, as in the legacy preset
+        float RidgePushRatio{ 0.0f };
+        float PlateThickeningAgeMy{ 100.0f };
+        // Slab memory (Subduction.slang, MovePlates.slang): 0 sink time keeps the instantaneous slab pull
+        float SlabSinkTimeMy{ 0.0f };
+        float SlabFullLengthKm{ 800.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

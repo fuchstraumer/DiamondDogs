@@ -221,9 +221,6 @@ What eight sessions of working with her showed (2026-10-21):
 - **The chat UI can hide text.** In the desktop app's next-step box, a recap and question can be all she sees. Put
   every answer, finding and decision in the message text itself. Never write "below" about content that is only in
   the box.
-- **Practical context:** the RTX 4080 desktop is shared with her games, so check that the GPU is idle before you
-  benchmark. Her husband sometimes runs a packaged demo (`OceanFft_package`, DLLs bundled). That is an occasional
-  build, not a constraint on every change.
 
 ### Code spacing
 
@@ -242,11 +239,9 @@ She reads and audits every line, so code must not look dense. Whitespace is free
 - **Private member functions are camelCase**, like private member variables (`applyButtonDown`). The style file has
   the rule.
 - **Comments:** a comment line can take the place of a blank line.
-- **Reference files:** `applications/OceanFft/OceanScene.cpp` and `SceneCommands.cpp`.
 - **Scope:** apply this to new code and to code being edited. Don't reformat files that aren't otherwise being
   touched.
 
 ## Documents
 
-`docs/` is not tracked. Code comments must not point into it; state the fact in the comment instead. `docs/audit.md`
-is the running note. Add to its log at the end of each work session.
+`docs/` is not tracked. Code comments must not point into it; state the fact in the comment instead.

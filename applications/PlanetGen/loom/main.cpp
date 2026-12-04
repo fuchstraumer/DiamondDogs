@@ -102,6 +102,19 @@ namespace
         bool Explain{ false };
         std::filesystem::path ExplainOrderPath;
         std::filesystem::path FrontSnapshotDir;
+        // Debug: per-plate speed and size every PlateLogEvery steps (CSV), and two T11 preset overrides for A/B runs.
+        std::filesystem::path PlateLogPath;
+        uint32_t PlateLogEvery{ 10u };
+        // Diagnostics (the old-ocean study): per-plate force terms and trench kills by age every step, and a .pghp
+        // state dump every DiagDumpEvery steps (0: no dumps), all in DiagDir.
+        std::filesystem::path DiagDir;
+        uint32_t DiagDumpEvery{ 0u };
+        std::optional<float> CollisionBrakingOverride;
+        std::optional<float> MinPlateSpeedOverride;
+        std::optional<float> DragAreaExponentOverride;
+        std::optional<float> BorderPullOverride;
+        std::optional<float> RidgePushOverride;
+        std::optional<float> SlabSinkTimeOverride;
         bool PlumesEnabled{ false };
         bool PlumesExplicit{ false };
         bool Rift{ true };
@@ -338,6 +351,58 @@ namespace
             else if (text.starts_with("--dump-front-snapshot="))
             {
                 options.FrontSnapshotDir = text.substr(22u);
+            }
+            else if (text.starts_with("--plate-log="))
+            {
+                options.PlateLogPath = text.substr(12u);
+            }
+            else if (text.starts_with("--plate-log-every="))
+            {
+                valid = ParseUint(text.substr(18u), options.PlateLogEvery) && options.PlateLogEvery > 0u;
+            }
+            else if (text.starts_with("--diag-dir="))
+            {
+                options.DiagDir = text.substr(11u);
+            }
+            else if (text.starts_with("--diag-dump-every="))
+            {
+                valid = ParseUint(text.substr(18u), options.DiagDumpEvery);
+            }
+            else if (text.starts_with("--collision-braking="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(20u), value) && value >= 0.0f;
+                options.CollisionBrakingOverride = value;
+            }
+            else if (text.starts_with("--min-plate-speed="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(18u), value) && value >= 0.0f;
+                options.MinPlateSpeedOverride = value;
+            }
+            else if (text.starts_with("--drag-area-exponent="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(21u), value) && value >= 0.0f;
+                options.DragAreaExponentOverride = value;
+            }
+            else if (text.starts_with("--slab-sink-time="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(17u), value) && value >= 0.0f;
+                options.SlabSinkTimeOverride = value;
+            }
+            else if (text.starts_with("--ridge-push="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(13u), value) && value >= 0.0f;
+                options.RidgePushOverride = value;
+            }
+            else if (text.starts_with("--border-pull="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(14u), value) && value >= 0.0f;
+                options.BorderPullOverride = value;
             }
             else if (text == "--plumes=default")
             {
@@ -637,6 +702,218 @@ namespace
         return static_cast<bool>(file);
     }
 
+    // The old-ocean diagnostics (--diag-dir). The two CSV files get one block of rows per step.
+    struct DiagLog
+    {
+        std::ofstream Plates;
+        std::ofstream Kills;
+        // the cumulative DiagCellLoss counts of the step before, so that kills.csv holds the losses of each step
+        std::vector<uint32_t> PreviousKills;
+    };
+
+    [[nodiscard]] bool OpenDiagLog(const std::filesystem::path& dir, uint32_t plateCount, DiagLog& log)
+    {
+        std::error_code error;
+        std::filesystem::create_directories(dir, error);
+
+        if (error)
+        {
+            std::println(stderr, "PlanetGenLoom: cannot create the diagnostics folder '{}'", dir.string());
+            return false;
+        }
+
+        log.Plates.open(dir / "plates.csv", std::ios::trunc);
+        log.Kills.open(dir / "kills.csv", std::ios::trunc);
+
+        if (!log.Plates || !log.Kills)
+        {
+            std::println(stderr, "PlanetGenLoom: cannot open the diagnostics files in '{}'", dir.string());
+            return false;
+        }
+
+        log.Plates << "step,time_my,plate,cells,speed_km_my,pole_x,pole_y,pole_z,"
+                      "slab_x,slab_y,slab_z,basal_drag,rift_x,rift_y,rift_z,brake_weight,"
+                      "target_x,target_y,target_z,cont_share,rift_age_my,area_scale\n";
+        log.Kills << "step,time_my,plate";
+
+        for (uint32_t bin = 0u; bin < planet_loom::k_DiagKillAgeBins; ++bin)
+        {
+            log.Kills << std::format(",age{}", static_cast<uint32_t>(static_cast<float>(bin) * planet_loom::k_DiagKillAgeBinMy));
+        }
+
+        for (const std::string_view cause : planet_loom::k_DiagLossCauses)
+        {
+            log.Kills << "," << cause;
+        }
+
+        for (const std::string_view split : planet_loom::k_DiagKillSplits)
+        {
+            for (uint32_t bin = 0u; bin < planet_loom::k_DiagKillAgeBins; ++bin)
+            {
+                log.Kills << std::format(",{}_age{}", split, static_cast<uint32_t>(static_cast<float>(bin) * planet_loom::k_DiagKillAgeBinMy));
+            }
+        }
+
+        for (const std::string_view boundaryClass : planet_loom::k_DiagKillClasses)
+        {
+            log.Kills << ",class_" << boundaryClass;
+        }
+
+        for (const std::string_view split : planet_loom::k_DiagClosingSplits)
+        {
+            for (uint32_t bin = 0u; bin < planet_loom::k_DiagClosingBins; ++bin)
+            {
+                log.Kills << std::format(",{}_{}", split, static_cast<uint32_t>(static_cast<float>(bin) * planet_loom::k_DiagClosingBinKmMy));
+            }
+        }
+
+        log.Kills << "\n";
+        log.PreviousKills.assign(static_cast<size_t>(plateCount) * planet_loom::k_DiagCellLossWords, 0u);
+        return true;
+    }
+
+    // Reads the diagnostics of the step that was just submitted. The pole rates are the ones that step wrote.
+    [[nodiscard]] bool WriteDiagStep(ResourceContext& resources,
+                                     loom::Graph& graph,
+                                     GraphicsResource poleRates,
+                                     uint32_t plateCount,
+                                     uint32_t step,
+                                     float timeMy,
+                                     DiagLog& log)
+    {
+        // the radius the shaders use (PlanetRadiusKm)
+        constexpr float k_RadiusKm = 6370.0f;
+        const size_t forceCount = static_cast<size_t>(plateCount) * planet_loom::k_DiagPlateForceRows;
+        const size_t killCount = static_cast<size_t>(plateCount) * planet_loom::k_DiagCellLossWords;
+        const std::vector<std::byte> forceBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagPlateForces),
+                                                           forceCount * sizeof(math::Float4));
+        const std::vector<std::byte> killBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagCellLoss),
+                                                          killCount * sizeof(uint32_t));
+        const std::vector<std::byte> poleBytes = ReadBack(resources, graph, poleRates, plateCount * sizeof(math::Float4));
+
+        if (forceBytes.empty() || killBytes.empty() || poleBytes.empty())
+        {
+            std::println(stderr, "PlanetGenLoom: the diagnostics readback failed after step {}", step);
+            return false;
+        }
+
+        std::vector<math::Float4> forces(forceCount);
+        std::vector<uint32_t> kills(killCount);
+        std::vector<math::Float4> poles(plateCount);
+        std::memcpy(forces.data(), forceBytes.data(), forceBytes.size());
+        std::memcpy(kills.data(), killBytes.data(), killBytes.size());
+        std::memcpy(poles.data(), poleBytes.data(), poleBytes.size());
+
+        for (uint32_t plate = 0u; plate < plateCount; ++plate)
+        {
+            const math::Float4* rows = forces.data() + static_cast<size_t>(plate) * planet_loom::k_DiagPlateForceRows;
+            const math::Float4& pole = poles[plate];
+            log.Plates << std::format("{},{:.2f},{},{},{:.4f},{:.6f},{:.6f},{:.6f},",
+                                      step, timeMy, plate, static_cast<uint32_t>(rows[2].w), pole.w * k_RadiusKm,
+                                      pole.x, pole.y, pole.z);
+            log.Plates << std::format("{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},",
+                                      rows[0].x, rows[0].y, rows[0].z, rows[0].w, rows[1].x, rows[1].y, rows[1].z, rows[1].w);
+            log.Plates << std::format("{:.5f},{:.5f},{:.5f},{:.5f},{:.3f},{:.5f}\n",
+                                      rows[2].x, rows[2].y, rows[2].z, rows[3].x, rows[3].y, rows[3].z);
+
+            const size_t base = static_cast<size_t>(plate) * planet_loom::k_DiagCellLossWords;
+            std::string row;
+            uint32_t stepKills = 0u;
+
+            for (uint32_t bin = 0u; bin < planet_loom::k_DiagCellLossWords; ++bin)
+            {
+                const uint32_t delta = kills[base + bin] - log.PreviousKills[base + bin];
+                stepKills += delta;
+                row += std::format(",{}", delta);
+            }
+
+            if (stepKills > 0u)
+            {
+                log.Kills << std::format("{},{:.2f},{}", step, timeMy, plate) << row << "\n";
+            }
+        }
+
+        log.PreviousKills = std::move(kills);
+        return static_cast<bool>(log.Plates) && static_cast<bool>(log.Kills);
+    }
+
+    // Writes the state dump of the step that was just submitted (the dump pass ran at its end) as a .pghp file.
+    [[nodiscard]] bool WriteDiagDump(ResourceContext& resources,
+                                     loom::Graph& graph,
+                                     const std::filesystem::path& dir,
+                                     const planet::HealpixInitialState& initial,
+                                     uint32_t order,
+                                     uint32_t step,
+                                     float timeMy)
+    {
+        const uint32_t strideBytes = planet_loom::k_HealpixDumpWordsPerCell * static_cast<uint32_t>(sizeof(uint32_t));
+        const size_t payloadBytes = static_cast<size_t>(initial.PointCount) * strideBytes;
+        const std::vector<std::byte> payload = ReadBack(resources, graph, graph.BufferOf(planet_loom::HealpixStateDump),
+                                                        payloadBytes);
+
+        if (payload.size() != payloadBytes)
+        {
+            std::println(stderr, "PlanetGenLoom: the state dump readback failed after step {}", step);
+            return false;
+        }
+
+        std::array<uint8_t, 256> seenPlates{};
+
+        for (uint32_t point = 0u; point < initial.PointCount; ++point)
+        {
+            seenPlates[std::to_integer<uint8_t>(payload[static_cast<size_t>(point) * strideBytes])] = 1u;
+        }
+
+        // 255 is "no plate"
+        seenPlates[255] = 0u;
+        uint32_t activePlates = 0u;
+
+        for (const uint8_t seen : seenPlates)
+        {
+            activePlates += seen;
+        }
+
+        const planet_loom::HealpixDumpHeader header
+        {
+            .Magic = { 'P', 'G', 'H', 'P' },
+            .Version = 1u,
+            .HealpixOrder = order,
+            .PointCount = initial.PointCount,
+            .PlateSlotCount = initial.PlateCount,
+            .Step = static_cast<int32_t>(step),
+            .TimeMy = timeMy,
+            .RecordStrideBytes = strideBytes,
+            .ActivePlateCount = activePlates,
+            .Flags = 0u,
+        };
+
+        std::vector<std::byte> fileBytes(sizeof(planet_loom::HealpixDumpHeader) + payloadBytes);
+        std::memcpy(fileBytes.data(), &header, sizeof(planet_loom::HealpixDumpHeader));
+        std::memcpy(fileBytes.data() + sizeof(planet_loom::HealpixDumpHeader), payload.data(), payloadBytes);
+
+        const uint32_t wholeMy = static_cast<uint32_t>(std::lround(timeMy));
+        const std::filesystem::path path = dir / std::format("state_{:04}.pghp", wholeMy);
+
+        if (!WriteBinaryFile(path, fileBytes))
+        {
+            std::println(stderr, "PlanetGenLoom: cannot write '{}'", path.string());
+            return false;
+        }
+
+        // the cumulative young-under-young kill count per world point, raw uint32 in nested HEALPix order
+        const size_t mapBytes = static_cast<size_t>(initial.PointCount) * sizeof(uint32_t);
+        const std::vector<std::byte> killMap = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagKillMap), mapBytes);
+        const std::filesystem::path mapPath = dir / std::format("youngkills_{:04}.bin", wholeMy);
+
+        if (killMap.size() != mapBytes || !WriteBinaryFile(mapPath, killMap))
+        {
+            std::println(stderr, "PlanetGenLoom: cannot write '{}'", mapPath.string());
+            return false;
+        }
+
+        return true;
+    }
+
     [[nodiscard]] bool RunLoomSimulation(std::span<char* const> arguments,
                                          const LoomOptions& options,
                                          const planet::HealpixInitialState& initial,
@@ -670,6 +947,8 @@ namespace
         const rhi::Device& device = *boot.Device.Rhi().GetDevice();
         const bootstrap::DeviceFilter filter = boot.Device.Filter();
 
+        const bool diagEnabled = !options.DiagDir.empty();
+        const bool diagDumps = diagEnabled && options.DiagDumpEvery > 0u;
         const planet_loom::PlanetGraphConfig graphConfig
         {
             .HealpixOrder = options.Order,
@@ -682,6 +961,7 @@ namespace
             .InteractiveControl = false,
             .LiveMode = false,
             .EnableCapturePass = false,
+            .EnableStateDump = diagDumps,
             .EnableFrontSnapshot = !options.FrontSnapshotDir.empty(),
         };
 
@@ -745,6 +1025,52 @@ namespace
             static_cast<uint32_t>(options.Seed));
         shapingState.ErosionEnabled = ErosionWanted(options);
 
+        if (options.CollisionBrakingOverride.has_value())
+        {
+            shapingState.CollisionBrakingStrength = *options.CollisionBrakingOverride;
+        }
+
+        if (options.MinPlateSpeedOverride.has_value())
+        {
+            shapingState.MinPlateSpeedKmPerMy = *options.MinPlateSpeedOverride;
+        }
+
+        if (options.DragAreaExponentOverride.has_value())
+        {
+            shapingState.BasalDragAreaExponent = *options.DragAreaExponentOverride;
+        }
+
+        if (options.BorderPullOverride.has_value())
+        {
+            shapingState.SubductionBorderPullWeight = *options.BorderPullOverride;
+        }
+
+        if (options.RidgePushOverride.has_value())
+        {
+            shapingState.RidgePushRatio = *options.RidgePushOverride;
+        }
+
+        if (options.SlabSinkTimeOverride.has_value())
+        {
+            shapingState.SlabSinkTimeMy = *options.SlabSinkTimeOverride;
+        }
+
+        DiagLog diagLog;
+
+        if (diagEnabled && !OpenDiagLog(options.DiagDir, initial.PlateCount, diagLog))
+        {
+            graph.reset();
+            return false;
+        }
+
+        std::ofstream plateLog;
+
+        if (!options.PlateLogPath.empty())
+        {
+            plateLog.open(options.PlateLogPath, std::ios::trunc);
+            plateLog << "step,time_my,plate,speed_km_my\n";
+        }
+
         imports.RiftEnabled = RiftWanted(options);
 
         const planet_loom::RenderMapView mapView
@@ -765,10 +1091,10 @@ namespace
                      initial.PointCount, options.Order, initial.PlateCount, options.Steps, options.Dt,
                      useBytes ? "bytes" : "words", options.PlumesEnabled ? "default" : "none");
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
 
         // a Tick before every row and pipeline exists skips the passes that need them, and that is not a whole step
-        while (!graph->Ready() && std::chrono::steady_clock::now() < deadline)
+        while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
         {
             const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
@@ -795,6 +1121,23 @@ namespace
                 return false;
             }
 
+            // the state after the previous step: pole rate (rad/My) as km/My at the surface
+            if (plateLog.is_open() && step % options.PlateLogEvery == 0u)
+            {
+                // the radius the shaders use (PlanetRadiusKm)
+                constexpr float k_PlateLogRadiusKm = 6370.0f;
+                const size_t slots = initial.PoleRates.size();
+                const std::vector<std::byte> poleBytes = ReadBack(resources, *graph, imports.PoleRates, slots * sizeof(math::Float4));
+                const float timeMy = initial.InitialTime + static_cast<float>(step) * options.Dt;
+
+                for (size_t plate = 0u; plate < slots && !poleBytes.empty(); ++plate)
+                {
+                    math::Float4 pole{};
+                    std::memcpy(&pole, poleBytes.data() + plate * sizeof(math::Float4), sizeof(math::Float4));
+                    plateLog << std::format("{},{:.2f},{},{:.4f}\n", step, timeMy, plate, pole.w * k_PlateLogRadiusKm);
+                }
+            }
+
             if (!options.FrontSnapshotDir.empty() && step + 1u == options.Steps)
             {
                 const size_t rotBytes = initial.Rotations.size() * sizeof(math::Float4);
@@ -816,6 +1159,13 @@ namespace
                 graph->Trigger(planet_loom::RenderMapPass);
             }
 
+            const bool dumpThisStep = diagDumps && (step + 1u) % options.DiagDumpEvery == 0u;
+
+            if (dumpThisStep)
+            {
+                graph->Trigger(planet_loom::DumpHealpixStatePass);
+            }
+
             if (!imports.UpdateUniforms(resources, stepTime, options.Width, options.Height, mapView, plumeState, shapingState))
             {
                 graph.reset();
@@ -823,9 +1173,12 @@ namespace
                 return false;
             }
 
+            // each step gets the whole timeout: one deadline for the run failed long runs (a run of 800 steps at
+            // order 8 takes ~8 s, and diagnostics or a cold start pushed it past 10 s)
             bool submitted = false;
+            const auto stepDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
 
-            while (!submitted && std::chrono::steady_clock::now() < deadline)
+            while (!submitted && std::chrono::steady_clock::now() < stepDeadline)
             {
                 const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
                 resources.Tick(std::span{ &pending, 1u });
@@ -864,6 +1217,18 @@ namespace
             {
                 std::println(stderr, "PlanetGenLoom: timed out waiting for step {} submission\n{}",
                              step, graph->ExplainLastTick());
+                graph.reset();
+                imports.Destroy(resources);
+                return false;
+            }
+
+            const bool diagWritten = !diagEnabled ||
+                WriteDiagStep(resources, *graph, imports.PoleRates, initial.PlateCount, step + 1u, stepTime, diagLog);
+            const bool dumpWritten = !dumpThisStep ||
+                WriteDiagDump(resources, *graph, options.DiagDir, initial, options.Order, step + 1u, stepTime);
+
+            if (!diagWritten || !dumpWritten)
+            {
                 graph.reset();
                 imports.Destroy(resources);
                 return false;

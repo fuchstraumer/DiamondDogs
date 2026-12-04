@@ -2,6 +2,7 @@ implementing PlanetLab;
 __include Core.Bindings;
 __include Core.Types;
 __include Core.HEALPix;
+__include Boundaries.Classify;
 
 /*
     TorqueSums treats each plate as a rigid body and computes the torque balance needs to be to move the
@@ -90,6 +91,104 @@ internal void WaveAddPlateBrake(in uint targetPlate, in int3 intCoupledSpin, in 
     }
 }
 
+// Ridge push: oceanic lithosphere thickens and subsides as it ages, so it slides away from the ridge under its own
+// weight (Turcotte & Schubert, Geodynamics, section 6-20). The force per km of ridge grows linearly with the age at
+// the far end, up to the age where the plate model stops thickening (PlateThickeningAgeMy). As a body force that is
+// uniform per area along the age gradient: f = RidgePushRatio * |grad age| / saturation age. The unit is the slab pull
+// unit (a full slab pulls 1 per km of trench), so RidgePushRatio is ridge push at saturation over full slab pull.
+// Each visible ocean cell adds the rotation axis p x f, which moves p along f.
+internal void AddRidgePush(in uint pointID)
+{
+    const OwnersData owners = LoadOwnersIn(pointID);
+    const int plate = owners.GetBestPlate();
+
+    if (plate < 0 || uint(plate) >= StepParams.PlateCount)
+    {
+        return;
+    }
+
+    const uint flat = PlateCellReadAddress(uint(plate), uint(owners.GetBestCell()), StepParams.PointCount);
+
+    if (LoadCrustFlagsIn(flat).IsContinental())
+    {
+        return;
+    }
+
+    const float birth = LoadCrustStateIn(flat).GetBirth();
+    const float saturationAgeMy = max(ShapingConstants.PlateThickeningAgeMy, 1.0f);
+
+    if (Pass3Constants.Time - birth >= saturationAgeMy)
+    {
+        return;
+    }
+
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(pointID, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    const float3 worldPoint = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+
+    // least squares age gradient on the tangent plane, from the neighbours on the same plate (other plates and
+    // continents are left out, so the gradient does not jump across a boundary)
+    float3 gradientSum = 0.0f.xxx;
+    float offsetSquaredSum = 0.0f;
+    uint used = 0u;
+
+    for (uint direction = 0u; direction < 8u; ++direction)
+    {
+        const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
+                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+
+        if (neighbor < 0)
+        {
+            continue;
+        }
+
+        const OwnersData neighborOwners = LoadOwnersIn(uint(neighbor));
+
+        if (neighborOwners.GetBestPlate() != plate)
+        {
+            continue;
+        }
+
+        const uint neighborFlat = PlateCellReadAddress(uint(plate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
+
+        if (LoadCrustFlagsIn(neighborFlat).IsContinental())
+        {
+            continue;
+        }
+
+        const float3 rawOffset = HealpixPixToVec(uint(neighbor), StepParams.HealpixOrder) - worldPoint;
+        const float3 offsetKm = (rawOffset - worldPoint * dot(rawOffset, worldPoint)) * PlanetRadiusKm;
+        // age grows where birth falls
+        const float ageStep = birth - LoadCrustStateIn(neighborFlat).GetBirth();
+        gradientSum += offsetKm * ageStep;
+        offsetSquaredSum += dot(offsetKm, offsetKm);
+        used += 1u;
+    }
+
+    if (used < 4u || offsetSquaredSum <= 0.0f)
+    {
+        return;
+    }
+
+    // on a plane, sum(d d^T) is close to (sum |d|^2 / 2) I for a symmetric stencil
+    const float3 ageGradient = gradientSum * (2.0f / offsetSquaredSum);
+    const float gradientLength = length(ageGradient);
+
+    if (gradientLength <= 1.0e-6f)
+    {
+        return;
+    }
+
+    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+    const float pushWeight = ShapingConstants.RidgePushRatio * gradientLength / saturationAgeMy * cellArea;
+    const float3 axis = cross(worldPoint, ageGradient / gradientLength);
+    const int3 intPush = int3(round(axis * (pushWeight * PullScale)));
+
+    WaveAddPlatePull(uint(plate), intPush);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void SumPullCS(uint3 threadID : SV_DispatchThreadID)
@@ -102,10 +201,21 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         return;
     }
 
+    if (ShapingConstants.RidgePushRatio > 0.0f)
+    {
+        AddRidgePush(pointID);
+    }
+
     // FrontTypes is 4 bytes per point; the 16-byte FrontState loads only for the few subduction points
     const uint frontType = FrontTypesIn.Load(pointID);
     if (frontType > 0u && frontType < 3u)
     {
+        // with slab memory, the trench kills feed the slab pull (KillSubductedCS, MovePlatesAndClearCountersCS)
+        if (ShapingConstants.SlabSinkTimeMy > 0.0f)
+        {
+            return;
+        }
+
         // handle subduction points (frontType 1 or 2)
         const OwnersData owners = LoadOwnersIn(pointID);
         int underPlateInt = -1;

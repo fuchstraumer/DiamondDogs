@@ -158,6 +158,10 @@ namespace planet
         shaping.SubductionBorderPullWeight = 0.0f;
         shaping.KeelDragScale = 1.5f;
         shaping.MaxPlateSpeedKmPerMy = 10.0f;
+        shaping.RidgePushRatio = 0.0f;
+        shaping.PlateThickeningAgeMy = 100.0f;
+        shaping.SlabSinkTimeMy = 0.0f;
+        shaping.SlabFullLengthKm = 800.0f;
 
         return buffers.AddUniform("ShapingConstants", std::as_bytes(std::span{ &shaping, 1u })) == PlanetGpuError::Success;
     }

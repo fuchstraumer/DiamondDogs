@@ -83,22 +83,6 @@ namespace planet_loom
             std::string Name;
         };
 
-        struct HealpixDumpHeader
-        {
-            char Magic[4]{ 'P', 'G', 'H', 'P' };
-            uint32_t Version{ 1u };
-            uint32_t HealpixOrder{ 0u };
-            uint32_t PointCount{ 0u };
-            uint32_t PlateSlotCount{ 0u };
-            int32_t Step{ 0 };
-            float TimeMy{ 0.0f };
-            uint32_t RecordStrideBytes{ 24u };
-            uint32_t ActivePlateCount{ 0u };
-            uint32_t Flags{ 0u };
-            uint32_t Reserved[6]{};
-        };
-        static_assert(sizeof(HealpixDumpHeader) == 64u);
-
         // the UI combo index is the shader index (PlanetProjections.hpp asserts the table order)
         [[nodiscard]] consteval std::array<const char*, k_Projections.size()> MakeProjectionLabels()
         {

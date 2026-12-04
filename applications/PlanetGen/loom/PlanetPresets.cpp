@@ -145,6 +145,11 @@ namespace planet_loom
         state.SubductionBorderPullWeight = 0.5f;
         state.KeelDragScale = 1.5f;
         state.MaxPlateSpeedKmPerMy = 10.0f;
+        state.RidgePushRatio = 0.2f;
+        state.PlateThickeningAgeMy = 100.0f;
+        // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
+        state.SlabSinkTimeMy = 0.0f;
+        state.SlabFullLengthKm = 800.0f;
         return state;
     }
 
@@ -181,6 +186,11 @@ namespace planet_loom
         state.SubductionBorderPullWeight = 0.5f;
         state.KeelDragScale = 1.5f;
         state.MaxPlateSpeedKmPerMy = 10.0f;
+        state.RidgePushRatio = 0.2f;
+        state.PlateThickeningAgeMy = 100.0f;
+        // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
+        state.SlabSinkTimeMy = 0.0f;
+        state.SlabFullLengthKm = 800.0f;
         return state;
     }
 
@@ -272,6 +282,10 @@ namespace planet_loom
         packed.SubductionBorderPullWeight = state.SubductionBorderPullWeight;
         packed.KeelDragScale = state.KeelDragScale;
         packed.MaxPlateSpeedKmPerMy = state.MaxPlateSpeedKmPerMy;
+        packed.RidgePushRatio = state.RidgePushRatio;
+        packed.PlateThickeningAgeMy = state.PlateThickeningAgeMy;
+        packed.SlabSinkTimeMy = state.SlabSinkTimeMy;
+        packed.SlabFullLengthKm = state.SlabFullLengthKm;
 
         return packed;
     }
