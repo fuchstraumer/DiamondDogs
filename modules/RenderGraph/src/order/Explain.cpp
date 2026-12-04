@@ -67,6 +67,39 @@ namespace loom
                 return ResourceOfSlot(frozen, slot).Name;
             }
 
+            std::string_view BindSourceName(BindSource source)
+            {
+                switch (source)
+                {
+                case BindSource::Bind:
+                    return "Bind";
+                case BindSource::ByName:
+                    return "BindByName";
+                case BindSource::SameAsRootBind:
+                    return "SameAs root bind";
+                case BindSource::SameAsRootKey:
+                    return "SameAs root key";
+                default:
+                    std::unreachable();
+                }
+            }
+
+            // The key the bind names: a view's own key, or the resource's
+            std::string_view BindKeyName(const FrozenGraph& frozen, const FrozenBind& bind)
+            {
+                if (bind.View >= 0)
+                {
+                    return frozen.Views[bind.View].Key.Name;
+                }
+
+                if (bind.Resource.Value < 0)
+                {
+                    return {};
+                }
+
+                return frozen.Resources[bind.Resource.Value].Key.Name;
+            }
+
             // The diagnostics' form, file(line), so an IDE can jump to it. Empty when there is no location.
             std::string FormatWhere(const std::source_location& where)
             {
@@ -314,6 +347,12 @@ namespace loom
             AppendTextEdge(out, frozen, "  ", "before", edge);
         }
 
+        for (const FrozenBind& bind : frozenPass.Binds)
+        {
+            std::format_to(std::back_inserter(out), "  bind {} -> {} ({})  {}\n", bind.BindingName,
+                           BindKeyName(frozen, bind), BindSourceName(bind.Source), FormatWhere(bind.Where));
+        }
+
         return out;
     }
 
@@ -338,6 +377,20 @@ namespace loom
             WriteJsonWhere(writer, "where", pass.Where);
             WriteJsonEdges(writer, frozen, "incoming", explained.Incoming);
             WriteJsonEdges(writer, frozen, "outgoing", explained.Outgoing);
+            writer.Key("binds");
+            writer.BeginArray();
+
+            for (const FrozenBind& bind : pass.Binds)
+            {
+                writer.BeginObject();
+                writer.KeyString("binding", bind.BindingName);
+                writer.KeyString("key", BindKeyName(frozen, bind));
+                writer.KeyString("source", BindSourceName(bind.Source));
+                WriteJsonWhere(writer, "where", bind.Where);
+                writer.EndObject();
+            }
+
+            writer.EndArray();
             writer.EndObject();
         }
 

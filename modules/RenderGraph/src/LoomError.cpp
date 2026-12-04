@@ -120,7 +120,7 @@ namespace loom
             CatalogEntry{ LM505, "LM505", k_Warning,
                                "A pass has no path to a root output." },
             CatalogEntry{ LM506, "LM506", k_Error,
-                               "BindFrameStart reads a resource that has no contents at frame start: it needs an import, an upload, or a writer that is not EveryFrame, and not a Frame lifetime." },
+                               "BindFrameStart reads a resource that has no contents at frame start: it needs an import, an upload, a writer that is not EveryFrame, or a NoHistoryAction (Clear or Skip), and not a Frame lifetime." },
 
             CatalogEntry{ LM601, "LM601", k_Error,
                                "A device limit is exceeded." },

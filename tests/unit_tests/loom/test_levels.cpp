@@ -395,6 +395,27 @@ TEST(FrameStart, EveryFrameWritersOnlyIsLM506)
     EXPECT_TRUE(HasCode(sink, loom::DiagnosticCode::LM506));
 }
 
+// The same graph with a NoHistoryAction: the first frame's read is cleared first (Clear) or skipped (Skip)
+TEST(FrameStart, ANoContentsActionIsASource)
+{
+    for (const loom::OnNoHistory action : { loom::OnNoHistory::Clear, loom::OnNoHistory::Skip })
+    {
+        loom::BufferDeclaration declaration = PersistentData();
+        declaration.NoHistoryAction = action;
+
+        loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+        graph.Declare(declaration);
+        graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, ReadDataAtFrameStart);
+        graph.AddDispatch(k_Second, k_EveryFrame, k_Graphics, BindData);
+
+        loom::CollectingSink sink;
+        const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { { k_Read }, { k_Write } });
+
+        ASSERT_TRUE(ordered.has_value()) << sink.Diagnostics().size() << " diagnostics";
+        EXPECT_FALSE(HasCode(sink, loom::DiagnosticCode::LM506));
+    }
+}
+
 TEST(FrameStart, PersistentWriterIsASource)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };

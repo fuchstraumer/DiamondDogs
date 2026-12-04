@@ -114,7 +114,7 @@ namespace loom
         int32_t AttachmentCount{ 0 };
         int32_t Params{ -1 };               // an index into CompiledData::Params, or -1
         RunPolicy Policy{ RunPolicy::Invalid };
-        bool ReadsHistory{ false };         // a BindPrevious; history rings come in step 6
+        bool ReadsHistory{ false };         // a BindPrevious or a BindFrameStart: a read that can find no contents yet
     };
 
     // An imported frame target. Its row follows the resource rows. Fallback is the Output declaration's; a target with

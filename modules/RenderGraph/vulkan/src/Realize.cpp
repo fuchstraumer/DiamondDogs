@@ -188,7 +188,7 @@ namespace
         }
 
         // OnNoHistory::Clear clears the copy with vkCmdClearColorImage
-        if (declaration.HistoryDepth > 0 && declaration.NoHistoryAction == OnNoHistory::Clear)
+        if (declaration.NoHistoryAction == OnNoHistory::Clear)
         {
             usage |= ImageUsageBits::TransferDestination;
         }
@@ -469,7 +469,7 @@ namespace
         // OnNoHistory::Clear fills the copy with vkCmdFillBuffer
         const BufferDeclaration& declaration = data.Frozen.Buffers[data.Frozen.Resources[row].DeclarationIndex];
 
-        if (declaration.HistoryDepth > 0 && declaration.NoHistoryAction == OnNoHistory::Clear)
+        if (declaration.NoHistoryAction == OnNoHistory::Clear)
         {
             usage |= BufferUsageBits::TransferDestination;
         }

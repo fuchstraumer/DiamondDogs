@@ -692,12 +692,13 @@ namespace
                 use.Initializes = use.Access == ResourceAccess::Write && !use.Previous;
             }
 
-            const auto previous = [](const FrozenBind& bind)
+            // a BindPrevious or BindFrameStart read can find a copy with no contents yet (OnNoHistory)
+            const auto readsEarly = [](const FrozenBind& bind)
             {
-                return bind.Previous;
+                return bind.Previous || bind.FrameStart;
             };
 
-            pass.ReadsHistory = std::ranges::any_of(frozenPass.Binds, previous);
+            pass.ReadsHistory = std::ranges::any_of(frozenPass.Binds, readsEarly);
             pass.Policy = frozenPass.Policy;
 
             if (pass.Policy == RunPolicy::WhenInputsChange)

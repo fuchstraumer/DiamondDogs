@@ -394,6 +394,48 @@ TEST(Runtime, CompileCopiesThePipelinesAndTheUses)
     EXPECT_EQ(data.Spans[output2].FirstLevel, 1);
 }
 
+// The shader tags Output2 Access:WriteOnly. A plain Bind (no AccessModifier) takes the tag: Order sees one write that
+// initializes the Frame buffer, not a read-write (a read before any write would be LM503).
+TEST(Runtime, AnAccessTagNarrowsAPlainBind)
+{
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Output, .ByteSize = k_Bytes });
+    graph.Declare(loom::BufferDeclaration
+    {
+        .Key = k_Output2,
+        .Lifetime = loom::ResourceLifetime::Frame,
+        .Size = loom::SizeSource::Bytes(k_Bytes),
+        .Cpu = loom::CpuAccess::Readback,
+        .HistoryDepth = 0,
+        .NoHistoryAction = loom::OnNoHistory::Invalid
+    });
+
+    const auto again = [](loom::DispatchBuilder& pass)
+    {
+        pass.Shader("LoomHashFill", "HashAgainCS");
+        pass.Bind("Hashed", k_Output);
+        pass.Bind("Output2", k_Output2);
+        pass.Params(k_AgainParams);
+        pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+    };
+
+    graph.AddDispatch(k_Again, k_EveryFrame, k_Graphics, again);
+
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = loom::Compile(graph, Inputs(), sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    EXPECT_EQ(sink.ErrorCount(), 0);
+
+    const int32_t againPass = compiled->PassIndexOf(k_Again);
+    const int32_t output2 = compiled->ResourceIndexOf(k_Output2.ToRef());
+    const loom::PassUse* againWrite = UseOf(compiled->Data(), againPass, output2);
+
+    ASSERT_NE(againWrite, nullptr);
+    EXPECT_TRUE(againWrite->Initializes);
+    EXPECT_EQ(againWrite->Scope, k_ComputeWrite) << "a write only, from the tag";
+}
+
 // The public ExplainOrder and ExplainOrderJson read a CompiledGraph, as a client with only Graph::Compiled() can
 TEST(Runtime, ACompiledGraphExplainsItsOrder)
 {
@@ -496,6 +538,15 @@ TEST(Runtime, BindByNameFindsKeysByTheSequencePrefix)
     EXPECT_NE(UseOf(data, namedFill, output), nullptr) << "Output: found by name";
     EXPECT_NE(UseOf(data, namedAgain, output), nullptr) << "Hashed: the explicit Bind";
     EXPECT_NE(UseOf(data, namedAgain, output2), nullptr) << "Output2: the explicit Bind won";
+
+    // explain names where each key came from
+    const foundation::content::JsonResult<std::string> json =
+        loom::ExplainOrderJson(*compiled, foundation::content::JsonStyle::Compact);
+    ASSERT_TRUE(json.has_value());
+    EXPECT_NE(json->find("\"binding\":\"Hashed\",\"key\":\"Runtime.Output\",\"source\":\"Bind\""), std::string::npos);
+    EXPECT_NE(json->find("\"binding\":\"Output2\",\"key\":\"Runtime.Output2\",\"source\":\"Bind\""), std::string::npos);
+    EXPECT_NE(json->find("\"binding\":\"Output\",\"key\":\"Runtime.Output\",\"source\":\"Bind\""), std::string::npos)
+        << "Fill's explicit Bind of Output wins over its BindByName";
 
     loom::CollectingSink badSink;
     loom::GraphBuilder badGraph{ "Runtime.Graph", "Runtime.Library" };
@@ -1141,6 +1192,124 @@ TEST(Runtime, AnEmptyHistoryCopyIsClearedFirst)
     loom::CommitRuns(*compiled, plan, controls);
     loom::DecideRuns(*compiled, resources, ReadyPipelines(*compiled), controls, sync, 1, plan);
     EXPECT_TRUE(plan.Clears.empty());
+}
+
+namespace
+{
+
+    // Again reads Output with BindFrameStart before Fill writes it. Output is a Persistent declared buffer whose only
+    // writer is EveryFrame, so frame 0 has nothing to read: the NoHistoryAction says what happens.
+    std::optional<loom::CompiledGraph> CompileFrameStartGraph(loom::OnNoHistory action, loom::CollectingSink& sink)
+    {
+        loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = k_Output,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Size = loom::SizeSource::Bytes(k_Bytes),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = action
+        });
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = k_Output2,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(k_Bytes),
+            .Cpu = loom::CpuAccess::Readback,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        });
+
+        const auto fill = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.Bind("Output", k_Output, loom::AccessModifier::WriteOnly);
+            pass.Params(k_FillParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        const auto again = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.BindFrameStart("Hashed", k_Output);
+            pass.Bind("Output2", k_Output2);
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        graph.AddDispatch(k_Fill, k_EveryFrame, k_Graphics, fill);
+        graph.AddDispatch(k_Again, k_EveryFrame, k_Graphics, again);
+        return loom::Compile(graph, Inputs(), sink);
+    }
+
+}
+
+// OnNoHistory::Clear on a BindFrameStart read: frame 0 clears the buffer before every run; frame 1 reads frame 0's
+// write, with no clear. With no action the same graph is LM506.
+TEST(Runtime, AnEmptyFrameStartReadIsClearedFirst)
+{
+    loom::CollectingSink invalidSink;
+    EXPECT_FALSE(CompileFrameStartGraph(loom::OnNoHistory::Invalid, invalidSink).has_value());
+    const auto isLM506 = [](const loom::Diagnostic& diag)
+    {
+        return diag.Code == loom::DiagnosticCode::LM506;
+    };
+
+    EXPECT_TRUE(std::ranges::any_of(invalidSink.Diagnostics(), isLM506));
+
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileFrameStartGraph(loom::OnNoHistory::Clear, sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    const loom::CompiledData& data = compiled->Data();
+
+    const int32_t output = compiled->ResourceIndexOf(k_Output.ToRef());
+    const int32_t againPass = compiled->PassIndexOf(k_Again);
+    loom::FramePlan plan;
+    loom::PrepareFramePlan(*compiled, plan);
+    const std::vector<loom::ResourceState> resources = AllComplete(*compiled);
+    std::vector<loom::PassControl> controls(compiled->PassCount());
+    std::vector<loom::ResourceSync> sync(data.CopyRows.size());
+
+    loom::DecideRuns(*compiled, resources, ReadyPipelines(*compiled), controls, sync, 0, plan);
+    EXPECT_EQ(plan.Decisions[againPass].Reason, loom::SkipReason::Ran);
+    EXPECT_EQ(plan.Clears, (std::vector<int32_t>{ output }));
+
+    loom::PlanBarriers(*compiled, resources, sync, k_NoAliasing, 0, plan);
+    ASSERT_FALSE(plan.Batches.empty());
+    EXPECT_EQ(plan.Batches.front().BeforeRun, loom::k_BeforeClears);
+
+    loom::CommitRuns(*compiled, plan, controls);
+    loom::DecideRuns(*compiled, resources, ReadyPipelines(*compiled), controls, sync, 1, plan);
+    EXPECT_TRUE(plan.Clears.empty());
+}
+
+// OnNoHistory::Skip on a BindFrameStart read: frame 0 skips the reader with NoHistory; frame 1 runs it.
+TEST(Runtime, AnEmptyFrameStartReadSkipsWithNoHistory)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileFrameStartGraph(loom::OnNoHistory::Skip, sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    const loom::CompiledData& data = compiled->Data();
+
+    const int32_t output = compiled->ResourceIndexOf(k_Output.ToRef());
+    const int32_t againPass = compiled->PassIndexOf(k_Again);
+    loom::FramePlan plan;
+    loom::PrepareFramePlan(*compiled, plan);
+    const std::vector<loom::ResourceState> resources = AllComplete(*compiled);
+    std::vector<loom::PassControl> controls(compiled->PassCount());
+    std::vector<loom::ResourceSync> sync(data.CopyRows.size());
+
+    loom::DecideRuns(*compiled, resources, ReadyPipelines(*compiled), controls, sync, 0, plan);
+    EXPECT_EQ(plan.Decisions[againPass].Reason, loom::SkipReason::NoHistory);
+    EXPECT_EQ(plan.Decisions[againPass].Cause, output);
+    EXPECT_TRUE(plan.Clears.empty());
+
+    loom::PlanBarriers(*compiled, resources, sync, k_NoAliasing, 0, plan);
+    loom::CommitRuns(*compiled, plan, controls);
+    loom::DecideRuns(*compiled, resources, ReadyPipelines(*compiled), controls, sync, 1, plan);
+    EXPECT_EQ(plan.Decisions[againPass].Reason, loom::SkipReason::Ran);
 }
 
 // OnNoHistory::Skip: a BindPrevious read of an empty copy skips the pass with NoHistory, and names the row. Once the

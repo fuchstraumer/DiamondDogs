@@ -240,7 +240,9 @@ namespace loom::order
 
             const ResourceSlot slot{ slotIdx };
             const bool hasContents = !IsFrameLifetime(context, slot) &&
-                                     (HasSource(context, slot) || HasPersistentWriter(context, collated, slot));
+                                     (HasSource(context, slot) ||
+                                      HasPersistentWriter(context, collated, slot) ||
+                                      HasNoContentsAction(context, slot));
 
             if (hasContents)
             {
@@ -261,6 +263,38 @@ namespace loom::order
                 context.Sink.Report(diagnostic);
             }
         }
+    }
+
+    bool HasNoContentsAction(const OrderContext& context, ResourceSlot slot)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        if (slot.Value >= resourceCount)
+        {
+            return false;
+        }
+
+        const FrozenResource& resource = context.Frozen.Resources[slot.Value];
+
+        // Before the Kind switch: an import's DeclarationIndex points into the imports
+        if (resource.Origin == ResourceOrigin::Imported)
+        {
+            return false;
+        }
+
+        switch (resource.Kind)
+        {
+        case ResourceKind::Buffer:
+            return context.Frozen.Buffers[resource.DeclarationIndex].NoHistoryAction != OnNoHistory::Invalid;
+        case ResourceKind::Image:
+            return context.Frozen.Images[resource.DeclarationIndex].Declaration.NoHistoryAction != OnNoHistory::Invalid;
+        case ResourceKind::Sampler:
+            return false;
+        case ResourceKind::Invalid:
+            std::unreachable();
+        }
+
+        return false;
     }
 
     bool IsFrameLifetime(const OrderContext& context, ResourceSlot slot)

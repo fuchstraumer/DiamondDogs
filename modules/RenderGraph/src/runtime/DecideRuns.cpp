@@ -140,29 +140,57 @@ namespace
     {
         const FrozenResource& resource = frozen.Resources[row];
 
+        // an import's DeclarationIndex points into the imports, and an import states no action
+        if (resource.Origin != ResourceOrigin::Declared)
+        {
+            return OnNoHistory::Invalid;
+        }
+
         if (resource.Kind == ResourceKind::Image)
         {
             return frozen.Images[resource.DeclarationIndex].Declaration.NoHistoryAction;
         }
 
-        return frozen.Buffers[resource.DeclarationIndex].NoHistoryAction;
+        if (resource.Kind == ResourceKind::Buffer)
+        {
+            return frozen.Buffers[resource.DeclarationIndex].NoHistoryAction;
+        }
+
+        return OnNoHistory::Invalid;
     }
 
-    // A BindPrevious read of a copy that holds nothing yet: Skip gives NoHistory; Clear runs, and the copy is cleared
-    // first (PushClears, once the pass is known to run).
+    // The copy that a BindPrevious or BindFrameStart use reads before this frame writes it; -1 for any other use
+    int32_t EarlyReadCopy(const CompiledData& data, const PassUse& use, int64_t frame_index)
+    {
+        if (use.Previous)
+        {
+            return CopyOf(data, use.Resource, frame_index, true);
+        }
+
+        if (use.FrameStart)
+        {
+            return CopyOf(data, use.Resource, frame_index, false);
+        }
+
+        return -1;
+    }
+
+    // A BindPrevious or BindFrameStart read of a copy that holds nothing yet: Skip gives NoHistory; Clear runs, and the
+    // copy is cleared first (PushClears, once the pass is known to run).
     PassDecision HistoryOf(const CompiledData& data, const CompiledPass& pass, std::span<const ResourceSync> sync,
                            int64_t frame_index)
     {
         for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
         {
             const PassUse& use = data.Uses[useIndex];
+            const int32_t copy = EarlyReadCopy(data, use, frame_index);
 
-            if (!use.Previous)
+            if (copy < 0)
             {
                 continue;
             }
 
-            const bool empty = !sync[CopyOf(data, use.Resource, frame_index, true)].HasContents;
+            const bool empty = !sync[copy].HasContents;
 
             if (empty && NoHistoryActionOf(data.Frozen, use.Resource) == OnNoHistory::Skip)
             {
@@ -179,13 +207,13 @@ namespace
         for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
         {
             const PassUse& use = data.Uses[useIndex];
+            const int32_t copy = EarlyReadCopy(data, use, frame_index);
 
-            if (!use.Previous)
+            if (copy < 0 || NoHistoryActionOf(data.Frozen, use.Resource) != OnNoHistory::Clear)
             {
                 continue;
             }
 
-            const int32_t copy = CopyOf(data, use.Resource, frame_index, true);
             const bool needed = !sync[copy].HasContents && std::ranges::find(plan.Clears, copy) == plan.Clears.end();
 
             if (needed)

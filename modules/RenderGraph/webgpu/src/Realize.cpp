@@ -363,7 +363,7 @@ namespace
         // OnNoHistory::Clear writes zeroes into the copy with a queue write, which is a copy destination
         const ImageDeclaration& declaration = data.Frozen.Images[data.Frozen.Resources[row].DeclarationIndex].Declaration;
 
-        if (declaration.HistoryDepth > 0 && declaration.NoHistoryAction == OnNoHistory::Clear)
+        if (declaration.NoHistoryAction == OnNoHistory::Clear)
         {
             usage |= ImageUsageBits::TransferDestination;
         }
@@ -573,7 +573,7 @@ namespace
         // OnNoHistory::Clear clears the copy with a command encoder, which needs a copy destination
         const BufferDeclaration& declaration = data.Frozen.Buffers[data.Frozen.Resources[row].DeclarationIndex];
 
-        if (declaration.HistoryDepth > 0 && declaration.NoHistoryAction == OnNoHistory::Clear)
+        if (declaration.NoHistoryAction == OnNoHistory::Clear)
         {
             usage |= BufferUsageBits::TransferDestination;
         }

@@ -75,6 +75,7 @@ namespace
         uint32_t OrderAnchors = 0;
         uint32_t FirstPass = 0;
         uint32_t FirstBefore = 0;
+        uint32_t FirstBind = 0;
         uint32_t SecondPass = 0;
         uint32_t SecondAfter = 0;
         uint32_t SecondRead = 0;
@@ -98,6 +99,7 @@ namespace
         {
             pass.Shader("Test", "MainCS");
             pass.DispatchThreads(8, 8, 1);
+            lines.FirstBind = std::source_location::current().line() + 1;
             pass.Bind("Data", k_Data);
             lines.FirstBefore = std::source_location::current().line() + 1;
             pass.Before(k_AnchorA);
@@ -230,7 +232,8 @@ TEST(Explain, PassTextShowsUpstreamAndDownstream)
     const std::string expected =
         std::format("Test.First: position 0 of 2  {}\n", Where(lines.FirstPass)) +
         std::format("  before Test.AnchorA: Before  {}\n", Where(lines.FirstBefore)) +
-        std::format("  before Test.Second: DataFlow Test.Data  {}\n", Where(lines.SecondRead));
+        std::format("  before Test.Second: DataFlow Test.Data  {}\n", Where(lines.SecondRead)) +
+        std::format("  bind Data -> Test.Data (Bind)  {}\n", Where(lines.FirstBind));
 
     EXPECT_EQ(loom::ExplainPass(compiled->Frozen, compiled->Ordered, loom::PassIndex{ 0 }), expected);
     EXPECT_TRUE(loom::ExplainPass(compiled->Frozen, compiled->Ordered, loom::PassIndex{ 7 }).empty()) << "no such pass";

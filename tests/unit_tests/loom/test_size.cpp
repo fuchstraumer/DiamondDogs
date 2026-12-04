@@ -494,6 +494,8 @@ TEST(BindSameAs, BindByNameGivesASameAsBindingItsRootsKey)
     const std::vector<loom::FrozenBind>& binds = run.Frozen->Passes[0].Binds;
     ASSERT_EQ(binds.size(), 3u);
     EXPECT_EQ(binds[0].Resource, binds[1].Resource) << "CountersIn takes Counters' key";
+    EXPECT_EQ(binds[0].Source, loom::BindSource::ByName);
+    EXPECT_EQ(binds[1].Source, loom::BindSource::SameAsRootBind);
 }
 
 // ReadCS reads CountersIn and not its root. BindByName gives CountersIn the key "<prefix>Counters".
@@ -528,6 +530,8 @@ TEST(BindSameAs, BindByNameGivesARootlessSameAsBindingThePrefixedRootKey)
     const std::vector<loom::FrozenBind>& binds = run.Frozen->Passes[0].Binds;
     ASSERT_EQ(binds.size(), 2u);
     EXPECT_EQ(run.Frozen->Resources[binds[0].Resource.Value].Key, k_Counters.ToRef());
+    EXPECT_EQ(binds[0].Source, loom::BindSource::SameAsRootKey);
+    EXPECT_EQ(binds[1].Source, loom::BindSource::ByName);
 }
 
 // The same pass with no key "<prefix>Counters": LM103.

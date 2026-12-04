@@ -221,7 +221,9 @@ read before any write), LM504 (dead write), LM505 (orphan pass) and LM506 (a fra
 frame start). `Explain` and `ExplainPass` print the order and
 the reason for each edge. A client has only the compiled graph, so `ExplainOrder(compiled)` and
 `ExplainOrderJson(compiled, style)` (`Compile.hpp`) give the same text and JSON from it; for a running graph, pass
-`Graph::Compiled()`. The JSON is meant for tools and graph visualizations.
+`Graph::Compiled()`. The JSON is meant for tools and graph visualizations. `ExplainPass` and the JSON also list each
+bind with its key and where the key came from: `Bind`, `BindByName`, `SameAs root bind` (the root's bind in the same
+pass) or `SameAs root key` (the key `<prefix><root>`, when the pass does not bind the root).
 
 - **Levels.** Each pass gets a Kahn level: the longest path to it, counted in passes. An anchor orders passes but
   adds no level of its own. `OrderedGraph::Levels[pass]` and `LevelCount` hold them.
@@ -434,9 +436,11 @@ Each pass, in run order:
    (`PipelinePending`), with the pipeline as `Cause`. Then the rows: a `Failed` row stops the pass for good
    (`Failed`). A `Pending` row stops it this Tick (`NotCreated`). `Created` is enough to run: the submit waits for the
    transfer.
-4. **History:** a `BindPrevious` read of a copy with no contents yet (`ResourceSync::HasContents`): `OnNoHistory::Skip`
-   skips the pass (`NoHistory`, with the row as `Cause`); `OnNoHistory::Clear` runs it, and puts the copy in
-   `FramePlan::Clears`.
+4. **History:** a `BindPrevious` or `BindFrameStart` read of a copy with no contents yet (`ResourceSync::HasContents`):
+   `OnNoHistory::Skip` skips the pass (`NoHistory`, with the row as `Cause`); `OnNoHistory::Clear` runs it, and puts
+   the copy in `FramePlan::Clears`. A declared resource with no history ring can state a `NoHistoryAction` for its
+   `BindFrameStart` reads: a `Persistent` resource whose only writers are EveryFrame has nothing on the first frame,
+   and with no action that is LM506.
 5. **Propagation (Q3g):** if an initializing writer of a row skipped earlier in this Tick, a pass that reads the row
    skips too (`Propagated`, with the writer as `Cause`). A `Policy` skip does not propagate: the pass left valid
    contents behind. A `BindPrevious` or `BindFrameStart` read does not propagate either: it reads what was there

@@ -15,6 +15,9 @@ extern static const bool HASH_TWICE = false;
 
 RWStructuredBuffer<uint> Output;
 StructuredBuffer<uint> Hashed;
+
+// HashAgainCS only writes Output2: the tag narrows it for every Bind (loom_tests proves it with a plain Bind)
+[ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<uint> Output2;
 
 // PCG hash, from Jarzynski and Olano, "Hash Functions for GPU Rendering" (JCGT, 2020)

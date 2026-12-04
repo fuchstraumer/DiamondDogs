@@ -107,6 +107,7 @@ namespace loom::freeze
                     .Narrowing = bind.Narrowing,
                     .Deferred = true,
                     .DeferredKey = bind.KeyName,
+                    .Source = BindSource::ByName,
                     .Where = bind.Where
                 };
             }
@@ -132,6 +133,7 @@ namespace loom::freeze
                 .View = ViewOfKey(context, key),
                 .Previous = false,
                 .FrameStart = false,
+                .Source = BindSource::ByName,
                 .Where = bind.Where
             };
         }

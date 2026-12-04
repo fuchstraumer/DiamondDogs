@@ -179,6 +179,7 @@ namespace
             resolvedBind.Resource = ResourceIndex{ static_cast<int32_t>(index) };
             resolvedBind.Kind = frozen.Resources[index].Kind;
             resolvedBind.Deferred = false;
+            resolvedBind.Source = BindSource::SameAsRootKey;
             return resolvedBind;
         }
 
@@ -195,6 +196,7 @@ namespace
             resolvedBind.Kind = frozen.Resources[parent.Value].Kind;
             resolvedBind.View = static_cast<int32_t>(index);
             resolvedBind.Deferred = false;
+            resolvedBind.Source = BindSource::SameAsRootKey;
             return resolvedBind;
         }
 
@@ -281,6 +283,7 @@ bool ResolveDeferredBinds(BindContext& context,
         resolvedBind.Kind = rootBind->Kind;
         resolvedBind.View = rootBind->View;
         resolvedBind.Deferred = false;
+        resolvedBind.Source = BindSource::SameAsRootBind;
         kept.push_back(std::move(resolvedBind));
     }
 

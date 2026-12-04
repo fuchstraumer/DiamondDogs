@@ -41,6 +41,8 @@ namespace loom::order
     bool HasSource(const OrderContext& context, ResourceSlot slot);
     // LM506: a BindFrameStart read of a resource that has no contents when the frame starts
     void CheckFrameStartSources(OrderContext& context, const CollatedAccesses& collated);
+    // A declared resource with a NoHistoryAction: a read of it with no contents is cleared first (Clear) or skipped (Skip)
+    bool HasNoContentsAction(const OrderContext& context, ResourceSlot slot);
     // A declared resource with ResourceLifetime::Frame. Imports and frame targets are not.
     bool IsFrameLifetime(const OrderContext& context, ResourceSlot slot);
     // A writer whose run policy is not EveryFrame keeps its contents across frames, so they exist at frame start.

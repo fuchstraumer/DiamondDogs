@@ -135,6 +135,15 @@ namespace loom
 
     // Passes
 
+    // Where a bind's key came from, for explain
+    enum class BindSource : uint8_t
+    {
+        Bind = 0,           // an explicit Bind
+        ByName,             // BindByName: the key "<prefix><binding name>"
+        SameAsRootBind,     // BindByName of a SameAs binding: the key of its root's bind in the same pass
+        SameAsRootKey       // BindByName of a SameAs binding with no root bind in the pass: the key "<prefix><root>"
+    };
+
     struct FrozenBind
     {
         std::string BindingName;
@@ -148,6 +157,7 @@ namespace loom
         // has no such binding, the root's key for a SameAs binding, LM103 otherwise. Resource is invalid until then.
         bool Deferred{ false };
         std::string DeferredKey;            // prefix + binding name, for the LM103 text
+        BindSource Source{ BindSource::Bind };
         std::source_location Where;
     };
 
