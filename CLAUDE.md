@@ -37,7 +37,7 @@ cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_syst
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
-for sampling profilers; it does not build until Lodestone request D1 is done.
+for sampling profilers (`scripts/profiler` README, "CPU profiles").
 
 For a build that runs on another machine, build `OceanFft_package` in Release on `ninja-msvc`. It writes
 `package/OceanFft-Release` with every DLL the exe needs, the VC++ runtime DLLs included (app-local deployment). There

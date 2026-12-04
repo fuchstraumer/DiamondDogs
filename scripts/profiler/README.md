@@ -49,7 +49,7 @@ it spends) and **steady state** (CPU per step or frame).
 
 1. Profile a run. Everything after `--` goes to the app:
    ```powershell
-   python -m scripts.profiler.cpu_runner collect --exe build/ninja-msvc/applications/PlanetGen/RelWithDebInfo/PlanetGenLoom.exe --label baseline --work-units 8000 --steady-after loom.create_pipelines --warmup-runs 1 --keep-sessions 10 -- --preset=earth --steps=8000 --validation=none
+   python -m scripts.profiler.cpu_runner collect --exe build/ninja-msvc/applications/PlanetGen/Profile/PlanetGenLoom.exe --label baseline --work-units 8000 --steady-after loom.create_pipelines --warmup-runs 1 --keep-sessions 10 -- --preset=earth --steps=8000 --validation=none
    ```
    This stores two linked runs: `whole` (launch to exit, with the startup milestones) and `steady` (from the first
    whole second after the shader objects are done, to the end).
@@ -120,9 +120,9 @@ work on an area. Old runs do not get the new group: ingest the session again, or
 - **Build configuration.** RelWithDebInfo has `/JMC` (a Just My Code check in every function prologue) and CMake's
   `/Ob1` (little inlining): `_CheckForDebuggerJustMyCode` was 3 to 10 % of the samples in PlanetGenLoom. The numbers
   compare from run to run, but they are high in absolute terms. Release has no PDB (it compiles with `/Zi` but links
-  with no `/DEBUG`), so uProf cannot name its functions. The `Profile` configuration (Release code, a PDB, no `/JMC`,
-  GPU timers and boot timings on) is for this. It does not build yet: Lodestone's SPIRV-Tools step does not know the
-  configuration name (request D1 in `Lodestone/docs/diamonddogs-requests.md`).
+  with no `/DEBUG`), so uProf cannot name its functions. **Profile CPU with the `Profile` configuration**: Release
+  code, a PDB, no `/JMC`, GPU timers and boot timings on (`cmake --build build/ninja-msvc --config Profile --target
+  <app>`; the exe is in `<app folder>/Profile/`).
 - **Turn validation off** (`--validation=none` on the Loom apps). The layers cost more CPU than the engine.
 - **Stay inside the app's normal range.** PlanetGenLoom `--preset=earth` overflows its sparse tile pool at about
   12000 steps (it prints `FAIL - sparse tile pool overflowed` and exits 1). Use 8000 steps.
@@ -141,8 +141,8 @@ work on an area. Old runs do not get the new group: ingest the session again, or
 ### The uProf GUI
 The GUI (`AMDuProf.exe`) shows the same data with a call graph, a timeline and source views. Settings for a Loom app
 (PlanetGenLoom here):
-- **Profile target:** Application. Path: `build\ninja-msvc\applications\PlanetGen\RelWithDebInfo\PlanetGenLoom.exe`
-  (Profile when it builds). Working directory: the same folder (the app finds its shader bundle there). Arguments:
+- **Profile target:** Application. Path: `build\ninja-msvc\applications\PlanetGen\Profile\PlanetGenLoom.exe`.
+  Working directory: the same folder (the app finds its shader bundle there). Arguments:
   `--preset=earth --steps=8000 --validation=none`.
 - **Profile type:** CPU Profile, "Time-based Sampling" (uProf 6 also calls it Hotspots), interval 1 ms.
 - **Call stack:** on, user space, depth 128, with FPO / unwind information (MSVC x64 code has no frame pointers; the
