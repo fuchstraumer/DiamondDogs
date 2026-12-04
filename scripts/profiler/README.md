@@ -41,6 +41,126 @@ warp, shared-memory bank conflicts, load latency and top stalls. The shader of a
 very short dispatch can show "?" or a neighbour's name. Remember that a hot line is where warps wait (the first use
 of a load), not the load itself.
 
+## CPU profiles (AMD uProf: `cpu_runner.py`, `cpu_query.py`)
+The CPU side uses timer sampling from AMD uProf (`AMDuProfCLI`, on PATH, version 6.0). Every 1 ms each core records
+which function runs, and the call stack. A sample profile shows where the time goes in every function, not only the
+scopes that have a `Stopwatch`. One profile gives two numbers to follow: **startup** (time to steady state, and what
+it spends) and **steady state** (CPU per step or frame).
+
+1. Profile a run. Everything after `--` goes to the app:
+   ```powershell
+   python -m scripts.profiler.cpu_runner collect --exe build/ninja-msvc/applications/PlanetGen/RelWithDebInfo/PlanetGenLoom.exe --label baseline --work-units 8000 --steady-after loom.create_pipelines --warmup-runs 1 --keep-sessions 10 -- --preset=earth --steps=8000 --validation=none
+   ```
+   This stores two linked runs: `whole` (launch to exit, with the startup milestones) and `steady` (from the first
+   whole second after the shader objects are done, to the end).
+2. Read the runs, one run, two runs side by side, or one watch group over time:
+   ```powershell
+   python -m scripts.profiler.cpu_query --runs
+   python -m scripts.profiler.cpu_query --show 14
+   python -m scripts.profiler.cpu_query --compare 14 20
+   python -m scripts.profiler.cpu_query --trend loom.tick
+   ```
+3. For a flame graph, open `build/profiler_captures/cpu_folded/run_NNNN.folded` in https://www.speedscope.app
+   (drag the file onto the page; the file stays in the browser) or give it to `flamegraph.pl`.
+
+**What `collect` does.** It runs the app `--warmup-runs` times with no profiler. Then it runs
+`AMDuProfCLI collect -e event=timer,interval=1 --call-graph 1:128:user:fpo <exe>` into
+`build/profiler_captures/cpu_sessions/<time>_<exe>_<label>/`, then `AMDuProfCLI report --db sqlite`. The report writes
+`cpu.db` (every sample row: time window, thread, core, function, call stack) and `report.csv`. `cpu_store.py` reads
+`cpu.db` and stores a summary in `build/profiler_captures/cpu_profiles.db`. `ingest --session <folder>` stores a
+session that was collected another way, for example in the uProf GUI (below).
+
+**Startup.** uProf's `windowId` is milliseconds from the launch, so the tool stores, for each watch group, the time of
+its first and last sample (`first_ms`, `last_ms`), and a timeline of samples per 250 ms bucket (`cpu_timeline`).
+`--show` prints the groups in time order as milestones; `--compare` prints each group's end time for both runs. For
+PlanetGenLoom the startup groups are `planetgen.procedural_state`, `startup.bootstrap` and `startup.device_stage`,
+`loom.compile`, `loom.realize`, `loom.create_pipelines` (the shader objects), and `driver.shader_compiler` (NVIDIA's
+`nvgpucomp64.dll`). The steady state starts after `loom.create_pipelines` ends.
+
+**Warm and cold starts.** The NVIDIA driver caches compiled shader objects on disk. PlanetGenLoom on 2026-12-04
+(RelWithDebInfo): cold, `loom.create_pipelines` ends at 6.4 s (4.8 s CPU in `nvgpucomp64.dll`, on Loom's compile
+thread); warm, at 0.57 s. The first run after a re-cook of the shader bundle was cold each time we saw it, also when
+the exe did not change. `--warmup-runs 1` (the default) makes the profiled start warm. `--warmup-runs 0` takes the
+cache as it is: use it to measure a cold start, right after a cook. `cpu_runs.warmup_runs` records the choice.
+
+**Options that matter.**
+- `--steady-after GROUP`: store the whole run, then a linked `steady` run (`parent_run_id`) that starts
+  `--steady-margin-ms` (default 500) after the last sample of GROUP. uProf's `--time-filter` works in whole seconds and
+  rounds the start down, so the tool rounds the start up.
+- `--work-units N`: the steps or frames that the run did. A `steady` run gets an estimate of the units in its window:
+  N times the window's share of the span from the first to the last sample of `--units-group` (default
+  `loom.record_dispatch`, the first real work; `loom.tick` starts earlier, while Tick skips frames for pending
+  pipelines). The estimate assumes a constant rate, and the run's notes say so. The `whole` run stores no units.
+- `--time-filter T1:T2`: one window by hand, in whole seconds, instead of `--steady-after`.
+- `--keep-sessions N`: delete all but the newest N raw session folders after the run. The summary rows and the folded
+  stacks stay. A 20 s session with call stacks is a few MB; the summary is a few thousand rows.
+- `--no-call-stacks`: self times only, smaller sessions (no inclusive times, no milestones for callers).
+- `--groups <json>`: the watch groups (default `cpu_watch_groups.json`). `--bucket-ms`: the timeline bucket width.
+
+**Watch groups.** A group is a regex on function names and/or module file names. Its self share counts the samples
+whose leaf function matches; its inclusive share counts the samples with a match anywhere on the stack. The groups
+are the numbers to follow over time: startup (above), Loom's Tick and its parts (`WriteDescriptors`,
+`BindPassResources`, `RecordDispatch`, `PlanBarriers`, `RecordBatch`, submit), the `rhi::` calls that carry the driver
+time (`BindDescriptorSets`, `Barrier`, `BindShaders`, `QueueSubmit`), the ResourceContext worker, the NVIDIA driver,
+the loader, the validation layers, mimalloc, and the OS. The Vulkan entry points have no symbols (the driver resolves
+them), so a `vk*` name never matches: match the `rhi::` wrapper instead. Add a group to the JSON when you start to
+work on an area. Old runs do not get the new group: ingest the session again, or profile again.
+
+**Tables** (`cpu_profiles.db`):
+- `cpu_runs`: one row per run: what ran (exe, hash, build config, arguments), the code (git commit, dirty flag, diff
+  hash), `phase` (`whole`, `steady` or `window`), `parent_run_id`, `warmup_runs`, the duration, process CPU seconds,
+  `avg_busy_cores` (process CPU time / wall time), `cpu_ms_per_unit`, and the first and last sample time.
+- `cpu_threads`: samples per thread, `busy_fraction` of wall time, and its hottest leaf function.
+- `cpu_modules`: self samples per module (the exe, the driver, ntdll, and so on).
+- `cpu_functions`: the top functions (default 300, by self or inclusive rank), self and inclusive.
+- `cpu_groups`: each watch group, self and inclusive, inclusive milliseconds per work unit, `first_ms` and `last_ms`.
+- `cpu_timeline`: samples per bucket for the process (`_process`) and for each group (inclusive).
+
+**Rules for a CPU profile.**
+- **Build configuration.** RelWithDebInfo has `/JMC` (a Just My Code check in every function prologue) and CMake's
+  `/Ob1` (little inlining): `_CheckForDebuggerJustMyCode` was 3 to 10 % of the samples in PlanetGenLoom. The numbers
+  compare from run to run, but they are high in absolute terms. Release has no PDB (it compiles with `/Zi` but links
+  with no `/DEBUG`), so uProf cannot name its functions. The `Profile` configuration (Release code, a PDB, no `/JMC`,
+  GPU timers and boot timings on) is for this. It does not build yet: Lodestone's SPIRV-Tools step does not know the
+  configuration name (request D1 in `Lodestone/docs/diamonddogs-requests.md`).
+- **Turn validation off** (`--validation=none` on the Loom apps). The layers cost more CPU than the engine.
+- **Stay inside the app's normal range.** PlanetGenLoom `--preset=earth` overflows its sparse tile pool at about
+  12000 steps (it prints `FAIL - sparse tile pool overflowed` and exits 1). Use 8000 steps.
+- Samples in a module with no symbols (the NVIDIA driver `nvoglv64.dll`, `ntdll.dll`) show as `[module.dll]`. The
+  driver time is still real: it is the cost of our Vulkan calls. `[unresolved caller]` is a stack frame that uProf
+  could not name, usually the thread start in ntdll.
+- The machine runs Hyper-V (uProf reports "Virtual Machine: Yes"). Timer sampling works under it; IBS and the core
+  PMU events may not. Only timer sampling is tested.
+- uProf reuses an earlier translation of a session and then ignores a new `--time-filter`. The runner deletes
+  `cpu.db`, `callstack.db` and `report.csv` before it reports again.
+- `AMDuProfCLI <command> --help` pages its output and waits for a key press on the console, not on stdin, so it hangs
+  in a pipe. Run it in a real terminal.
+- The tests (`test_cpu_store.py`) use a small `cpu.db` in uProf's schema, made by hand. The reader checks uProf's
+  database version (`UserInfo.dbVersion`, 2 for uProf 6.0) and warns when it changes.
+
+### The uProf GUI
+The GUI (`AMDuProf.exe`) shows the same data with a call graph, a timeline and source views. Settings for a Loom app
+(PlanetGenLoom here):
+- **Profile target:** Application. Path: `build\ninja-msvc\applications\PlanetGen\RelWithDebInfo\PlanetGenLoom.exe`
+  (Profile when it builds). Working directory: the same folder (the app finds its shader bundle there). Arguments:
+  `--preset=earth --steps=8000 --validation=none`.
+- **Profile type:** CPU Profile, "Time-based Sampling" (uProf 6 also calls it Hotspots), interval 1 ms.
+- **Call stack:** on, user space, depth 128, with FPO / unwind information (MSVC x64 code has no frame pointers; the
+  frame-pointer mode gives broken stacks).
+- **Symbols:** add the exe folder to the symbol paths. Optional: the Microsoft symbol server for `ntdll.dll` and
+  `kernelbase.dll`. The NVIDIA driver has no public symbols.
+- Run the app once outside uProf first, so the driver's shader cache is warm (or do not, to see a cold start).
+
+The GUI has no watch groups. To get them for a GUI session, store it with the runner (it reads the same session
+format; not yet tried with a GUI session):
+```powershell
+python -m scripts.profiler.cpu_runner ingest --report --session <the GUI session folder> --exe <the exe> --label gui --work-units 8000 --steady-after loom.create_pipelines -- --preset=earth --steps=8000 --validation=none
+```
+In the GUI itself, to cut the noise: on the hotspot and call graph views, filter to the process `PlanetGenLoom.exe`,
+and search for `loom::` (Tick, `RecordDispatch`, `BindPassResources`, `PlanBarriers`, `RecordBatch`) and for
+`rhi::CommandBuffer::` (`BindDescriptorSets`, `Barrier`). Use the timeline to select the steady part (after the
+`nvgpucomp64.dll` activity ends) before you read the hotspots.
+
 ## What these scripts do not do
 - Nsight Compute (NCU) is not installed on this machine.
   NCU profiles CUDA kernels. It does not profile Vulkan dispatches.

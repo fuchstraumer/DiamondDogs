@@ -22,6 +22,9 @@
             "toolset": {
                 "value": "host=x64",
                 "strategy": "external"
+            },
+            "cacheVariables": {
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo;Profile"
             }
         },
         {
@@ -76,6 +79,13 @@
             "configuration": "Release"
         },
         {
+            "name": "windows-ninja-msvc-profile",
+            "displayName": "Win64 MSVC Profile",
+            "description": "Release code with a PDB and no /JMC, for sampling profilers",
+            "configurePreset": "ninja-msvc",
+            "configuration": "Profile"
+        },
+        {
             "name": "windows-ninja-clang-debug",
             "displayName": "Win64 Clang Debug",
             "description": "Builds the project using the Windows x64 Clang configure preset",
@@ -95,6 +105,13 @@
             "description": "Builds the project using the Windows x64 Clang configure preset",
             "configurePreset": "ninja-clang-cl",
             "configuration": "Release"
+        },
+        {
+            "name": "windows-ninja-clang-profile",
+            "displayName": "Win64 Clang Profile",
+            "description": "Release code with a PDB and no /JMC, for sampling profilers",
+            "configurePreset": "ninja-clang-cl",
+            "configuration": "Profile"
         },
         {
             "name": "emscripten-build-debug",

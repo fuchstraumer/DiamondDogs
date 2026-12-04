@@ -36,6 +36,9 @@ cmake --preset ninja-msvc
 cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest video_encode_tests VideoEncodeTest
 ```
 
+The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
+for sampling profilers; it does not build until Lodestone request D1 is done.
+
 For a build that runs on another machine, build `OceanFft_package` in Release on `ninja-msvc`. It writes
 `package/OceanFft-Release` with every DLL the exe needs, the VC++ runtime DLLs included (app-local deployment). There
 is no static-runtime preset: the author removed it on 2026-11-02, because she ships the bundled-DLL package.
@@ -162,7 +165,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `applications/ContentCooker/` | The offline cooker console. A stub today: it boots the launch and core stages, and its CMake file proves that it links no RHI. `--boot-timings` prints the table. |
 | `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `OceanSceneTools.cpp` holds the scene's tools. |
 | `scripts/agent_sidecar/` | The MCP sidecar between an agent and the tool server, its tests, and `check_engine.py`. The README lists the tools. |
-| `scripts/profiler/` | GPU profiling into SQLite: benchmark times, Nsight GPU Trace scopes and counters, and the shader profiler (stall reasons per shader and per source line, through Nsight's `ngfx-mcp`). Use it to find a shader's bottleneck; the README has the loop and a stall reason guide. |
+| `scripts/profiler/` | GPU profiling into SQLite: benchmark times, Nsight GPU Trace scopes and counters, and the shader profiler (stall reasons per shader and per source line, through Nsight's `ngfx-mcp`). Use it to find a shader's bottleneck; the README has the loop and a stall reason guide. Also CPU profiling (`cpu_runner.py`, AMD uProf timer sampling): startup milestones, steady-state CPU per step, and watch groups, into `cpu_profiles.db`. |
 | `cmake/ConfigureLodestone.cmake` | Adds Lodestone, and works around its embedding issues (each one is listed in the Lodestone requests file). |
 | `tests/unit_tests/`, `tests/integration_tests/` | Google Test suites, and executables with their own `main`. |
 | `docs/audit.md` | The running notes: state, fixes, open findings, decisions, next steps, log. |
