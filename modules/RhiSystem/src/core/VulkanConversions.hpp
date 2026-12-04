@@ -151,7 +151,16 @@ namespace rhi::vk
 
     [[nodiscard]] constexpr VkAttachmentStoreOp ToVulkan(StoreOp op) noexcept
     {
-        return static_cast<VkAttachmentStoreOp>(op);
+        switch (op)
+        {
+        case StoreOp::Store:
+            return VK_ATTACHMENT_STORE_OP_STORE;
+        case StoreOp::DontCare:
+            return VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        case StoreOp::None:
+            return VK_ATTACHMENT_STORE_OP_NONE;
+        }
+        return VK_ATTACHMENT_STORE_OP_MAX_ENUM;
     }
 
     [[nodiscard]] constexpr VkPipelineBindPoint ToVulkan(PipelineBindPoint bind_point) noexcept

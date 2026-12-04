@@ -68,7 +68,8 @@ namespace rhi
     enum class StoreOp : uint8_t
     {
         Store,      // VK_ATTACHMENT_STORE_OP_STORE / keep contents
-        DontCare    // VK_ATTACHMENT_STORE_OP_DONT_CARE / discard contents
+        DontCare,   // VK_ATTACHMENT_STORE_OP_DONT_CARE / discard contents (counts as a write)
+        None        // VK_ATTACHMENT_STORE_OP_NONE / no store, no write: for an attachment the pass only reads
     };
 
     enum class DynamicState : uint32_t

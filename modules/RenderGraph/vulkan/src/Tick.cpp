@@ -1333,7 +1333,10 @@ namespace
                 target.Layout = layout;
                 target.HasStencil = stencil;
                 target.DepthLoadOp = ToLoadOp(attachment.Load);
-                target.DepthStoreOp = store;
+                // a read-only depth use must not store: STORE and DONT_CARE are both writes, with no barrier for them
+                const bool readOnly = layout == rhi::ImageLayout::DepthReadOnly;
+                target.DepthStoreOp = readOnly ? rhi::StoreOp::None : store;
+                target.StencilStoreOp = readOnly ? rhi::StoreOp::None : rhi::StoreOp::DontCare;
                 target.ClearValue = rhi::ClearDepthStencilValue{ attachment.ClearValue.x, 0u };
                 depth = target;
                 break;

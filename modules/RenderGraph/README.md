@@ -744,11 +744,24 @@ The layer's synchronization validation does not check the descriptor accesses of
 of the planted barrier faults, so Loom has no pipeline mode for it (removed 2026-11-21). The barrier rules are proven
 in `loom_tests` instead.
 
-Image layouts have the same gap on this machine. With the image barriers removed, or with every descriptor naming
-`General`, LoomImageTest still matches the CPU and the layer prints nothing (2026-11-21): the NVIDIA driver ignores
-layouts, and the layer does not check a descriptor's layout against the image's for these dispatches. So the layout
-plan is proven in `loom_tests`, and the backend's image barriers and descriptor layouts are not proven by any test.
-A clear that is not recorded is not caught either, because new memory is zero.
+A plant on 2026-12-04 (SDK 1.4.357, ninja-msvc Debug) confirmed this: with every memory-only barrier dropped,
+LoomComputeTest, LoomImageTest and LoomDrawTest printed no hazard for any dispatch. Syncval reported only the
+poison fills (`vkCmdFillBuffer`, WRITE_AFTER_WRITE), and only the `OnPoisoned` aliasing check failed on the data. The
+other results matched the CPU by luck. So a missing barrier between dispatches is caught only by a data check.
+
+Image layouts are checked. The NVIDIA driver ignores layouts, so a wrong layout still gives correct output, but the
+layer reports it. The 2026-12-04 plants in LoomImageTest, each removed after:
+- a sampled descriptor naming `General` for a `ShaderReadOnly` image: `VUID-vkCmdDispatch-imageLayout-00344`, and
+  `VUID-vkCmdDraw-None-09600` for the sampling pass;
+- a barrier with the wrong old layout: `VUID-VkImageMemoryBarrier2-oldLayout-01197`;
+- the transition to `ShaderReadOnly` left out: `-00344` and `-09600`;
+- that transition with no source dependency on the write: `SYNC-HAZARD-WRITE-AFTER-WRITE` (the layout transition is
+  a write).
+
+An earlier run (2026-11-21) of the descriptor plant printed nothing, on the same SDK. Between the two runs the NVIDIA
+driver changed (now 621.47, dated 2026-11-27), and Loom changed. Which one made the difference is not proven. Every
+plant gave the same result again on SDK 1.4.363.1 (2026-12-04, clean rebuild), so the SDK was not the cause. A clear
+that is not recorded is not caught, because new memory is zero.
 
 Draw passes are better covered: the layer checks each attachment's layout at `vkCmdBeginRendering`, and the image
 accesses of each draw. The step 7 GPU plants (2026-11-23, ninja-msvc, each restored byte for byte) all failed the run:
