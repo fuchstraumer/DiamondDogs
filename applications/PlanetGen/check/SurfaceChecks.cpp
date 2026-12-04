@@ -788,6 +788,7 @@ namespace planet
             buffers.AddZeroedStorage("PlatePositionHigh", 4u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateContinentalCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlatePull", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
+            buffers.AddZeroedStorage("PlateBrake", 12u * sizeof(int32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateLiveCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateFrontPointCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateFrontPointCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||

@@ -150,6 +150,14 @@ namespace planet
         shaping.MaxCrustThicknessKm = 90.0f;
         shaping.MaxOceanicCrustThicknessKm = 55.0f;
         shaping.CrustPhysicsPad = 0.0f;
+        shaping.BasalDragAreaExponent = 0.0f;
+        shaping.DragReferenceAreaFraction = 1.0f / 12.0f;
+        shaping.MinDragAreaFraction = 0.015f;
+        shaping.MinPlateSpeedKmPerMy = 10.0f;
+        shaping.CollisionBrakingStrength = 0.0f;
+        shaping.SubductionBorderPullWeight = 0.0f;
+        shaping.KeelDragScale = 1.5f;
+        shaping.MaxPlateSpeedKmPerMy = 10.0f;
 
         return buffers.AddUniform("ShapingConstants", std::as_bytes(std::span{ &shaping, 1u })) == PlanetGpuError::Success;
     }

@@ -441,6 +441,17 @@ struct ShapingParams
     float MaxOceanicCrustThicknessKm;
     float CrustPhysicsPad;
     
+    // torque balance and plate dynamics quantities: designed to use presets,
+    // to avoid baked in earthlike assumptions just like the rest of the model
+    float BasalDragAreaExponent;       // Earth: 1.0 (0.0 = legacy area-independent drag for regressions)
+    float DragReferenceAreaFraction;   // Earth: 0.08333333 (1/12 of the sphere)
+    float MinDragAreaFraction;         // Earth: 0.015, chosen floor for microplates
+    float MinPlateSpeedKmPerMy;        // Earth: 1.0 (replacing hardcoded 10km/My floor)
+
+    float CollisionBrakingStrength;    // Earth: 1.5, dimensionless stokes coupling at collisions. 0 = off
+    float SubductionBorderPullWeight;  // Earth: 0.5, pull weight for 1-cell subduction fronts. 0 = off
+    float KeelDragScale;               // Earth: 1.5, scaling factor for simulating keel drag of cratons
+    float MaxPlateSpeedKmPerMy;        // Default 10.0km/My for max checks
 };
 
 // surface elevation change per km of crustal thickness for a given rock density

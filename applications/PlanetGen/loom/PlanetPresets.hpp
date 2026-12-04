@@ -99,6 +99,15 @@ namespace planet_loom
         float MinCrustThicknessKm{ 2.0f };
         float MaxCrustThicknessKm{ 90.0f };
         float MaxOceanicCrustThicknessKm{ 55.0f };
+        // Torque balance and plate dynamics (legacy defaults disable area scaling, collision braking, and border pull).
+        float BasalDragAreaExponent{ 0.0f };
+        float DragReferenceAreaFraction{ 1.0f / 12.0f };
+        float MinDragAreaFraction{ 0.015f };
+        float MinPlateSpeedKmPerMy{ 10.0f };
+        float CollisionBrakingStrength{ 0.0f };
+        float SubductionBorderPullWeight{ 0.0f };
+        float KeelDragScale{ 1.5f };
+        float MaxPlateSpeedKmPerMy{ 10.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

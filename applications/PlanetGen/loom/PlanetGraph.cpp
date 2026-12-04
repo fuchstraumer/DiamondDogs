@@ -57,7 +57,7 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 19> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 20> PersistentCounters
         {
             BoundaryClass,
             DockCooldown,
@@ -76,6 +76,7 @@ namespace planet_loom
             PlateCounters,
             PlatePositionHigh,
             PlatePull,
+            PlateBrake,
             PlateIncubation,
             PlateRiftMode,
         };
@@ -1025,6 +1026,7 @@ namespace planet_loom
         DeclareBuffer(graph, PlateCounters, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, PlatePositionHigh, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
         DeclareBuffer(graph, PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
+        DeclareBuffer(graph, PlateBrake, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes12, size);
         DeclareBuffer(graph, PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         DeclareBuffer(graph, PlateRiftMode, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         // kept across steps for the hysteresis of the transform dead band; the reference run does not write it

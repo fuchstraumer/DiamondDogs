@@ -17,9 +17,10 @@ struct MovePlatesParams
 ConstantBuffer<MovePlatesParams> MovePlatesConstants;
 
 static const uint MovePlatesGroupSize = 32u;
-
-static const float KeelDrag = 1.5f;
-static const float SlabPullSpeed = 0.010f;
+// remove constants below asap
+static const float KeelDragOLD = 1.5f;
+static const float SlabPullSpeedOLD = 0.010f;
+// many of these should also be moved to uniforms!
 static const float PlateDragTime = 10.0f;
 static const float SlabFreeSpeed = 10.0f;
 static const float RiftSlowSpeed = 5.0f;
@@ -27,6 +28,21 @@ static const float RiftFastSpeed = 20.0f;
 static const float RiftSlowTime = 20.0f;
 static const float RiftPushTime = 100.0f;
 static const float PullScaleInv = 1.0f / 4096.0f;
+static const float BrakeWeightScaleInv = 1.0f / BrakeWeightScale;
+static const float BrakeSpinScaleInv = 1.0f / BrakeSpinScale;
+static const uint PlateBrakeRowStride = 3u;
+static const uint PlateBrakeSpinRowOffset = 0u;
+static const uint PlateBrakeDiagRowOffset = 1u;
+static const uint PlateBrakeOffDiagRowOffset = 2u;
+
+void LoadPlateBrakeRows(in uint plate, out int4 spinRow, out int4 diagRow, out int4 offDiagRow)
+{
+    // *ROW* stride here, as MovePlates.slang is seeing PlateBrakesRW in 4x3 layout compared to TorqueSums.slang!
+    const uint base = plate * PlateBrakeRowStride;
+    spinRow = PlateBrakeRW.Load(base + PlateBrakeSpinRowOffset);
+    diagRow = PlateBrakeRW.Load(base + PlateBrakeDiagRowOffset);
+    offDiagRow = PlateBrakeRW.Load(base + PlateBrakeOffDiagRowOffset);
+}
 
 float3x3 RodriguesRotation(in float3 pole, in float angle)
 {
@@ -49,6 +65,28 @@ float3x3 Reorthogonalize(in float3x3 mat)
     return float3x3(r0, r1, r2);
 }
 
+// Solves symmetric positive-definite M * x = b, where M = [[m00, m01, m02], [m01, m11, m12], [m02, m12, m22]]
+// aka, my head hurts
+internal float3 SolveSymmetric3x3(in float3 diag, in float3 off, in float3 b)
+{
+    // diag = m00, m11, m22 : off = (m01, m02, m12)
+    const float c00 = diag.y * diag.z - off.z * off.z;
+    const float c01 = off.y * off.z - off.x * diag.z;
+    const float c02 = off.x * off.z - diag.y * off.y;
+    const float c11 = diag.x * diag.z - off.y * off.y;
+    const float c12 = off.x * off.y - diag.x * off.z;
+    const float c22 = diag.x * diag.y - off.x * off.x;
+
+    const float determinant = diag.x * c00 + off.x * c01 + off.y * c02;
+    const float invDet = 1.0f / max(determinant, 1.0e-12f);
+
+    return float3(
+        c00 * b.x + c01 * b.y + c02 * b.z,
+        c01 * b.x + c11 * b.y + c12 * b.z,
+        c02 * b.x + c12 * b.y + c22 * b.z
+    ) * invDet;
+}
+
 [shader("compute")]
 [numthreads(MovePlatesGroupSize, 1, 1)]
 void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
@@ -69,27 +107,65 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
             float(PlatePull.Load(pullBase + 2u))
         ) * PullScaleInv;
 
-        // 2. Torque balance: drive (slab pull + rift push) vs basal + continental keel drag
-        const float area = max(float(cellCount), 1.0f);
-        const float continentalShare = float(continentalCount) / area;
-        const float drag = 1.0f + KeelDrag * continentalShare;
+        // 2. Torque balance: drive (slab pull + rift push) vs area-scaled basal/keel drag + 3x3 collision brake.
+        const float areaCells = max(float(cellCount), 1.0f);
+        const float areaFraction = areaCells / max(float(StepParams.PointCount), 1.0f);
+        const float clampedArea = max(areaFraction, max(ShapingConstants.MinDragAreaFraction, 1.0e-4f));
+        const float referenceArea = max(ShapingConstants.DragReferenceAreaFraction, 1.0e-4f);
+        const float areaScale = (ShapingConstants.BasalDragAreaExponent > 0.0f) ?
+                                pow(clampedArea / referenceArea, ShapingConstants.BasalDragAreaExponent) :
+                                1.0f;
+
+        const float continentalShare = float(continentalCount) / areaCells;
+        const float basalDrag = areaScale * (1.0f + ShapingConstants.KeelDragScale * continentalShare);
 
         const float4 plateRift = PlateRiftIn.Load(plate);
         const float riftAge = (MovePlatesConstants.Time - plateRift.w) * MantleVigor;
-        const float riftPush = (riftAge < RiftSlowTime)
-            ? RiftSlowSpeed
-            : ((riftAge < RiftPushTime) ? RiftFastSpeed : 0.0f);
+        const float riftPush = (riftAge < RiftSlowTime) ?
+                                RiftSlowSpeed :
+                                ((riftAge < RiftPushTime) ? RiftFastSpeed : 0.0f);
+        
+        int4 spinRow;
+        int4 diagRow;
+        int4 offDiagRow;
+        // right now, the old path pays for the 4x3 load but that's fine: it's the fallback path, and will be removed
+        LoadPlateBrakeRows(plate, spinRow, diagRow, offDiagRow);
+        const float brakeWeight = max(float(spinRow.w) * BrakeWeightScaleInv, 0.0f);
+        
+        float3 balance = 0.0f.xxx;
+        if (brakeWeight <= 0.0f)
+        {
+            // bit exact legacy expression when collision braking disabled
+            balance = (pull * SlabPullSpeedOLD / basalDrag + plateRift.xyz * riftPush) * (MantleVigor / PlanetRadiusKm);
+        }
+        else
+        {
+            const float3 brakeSpinKmMy = float3(spinRow.xyz) * BrakeSpinScaleInv;
+            const float3 p0 = float3(diagRow.xyz) * BrakeWeightScaleInv;
+            const float3 p1 = float3(offDiagRow.xyz) * BrakeWeightScaleInv;
 
-        const float3 balance = (pull * SlabPullSpeed / drag + plateRift.xyz * riftPush) * (MantleVigor / PlanetRadiusKm);
+            // M = (basalDrag + brakeWeight) * I - sum(c_i * p_i, p_i^T)
+            const float diagBase = basalDrag + brakeWeight;
+            const float3 mDiag = float3(diagBase - p0.x, diagBase.xx - p1.xz);
+            const float3 mOffDiag = float3(-p0.yz, -p1.y);
+
+            // MantleVigor applies only to slab pull and rift push, brakeSpinKmMy from PoleRatesIn already has it
+            const float3 rhsKmMy = (pull * SlabPullSpeedOLD + plateRift.xyz * (riftPush * basalDrag)) * MantleVigor + brakeSpinKmMy;
+            balance = SolveSymmetric3x3(mDiag, mOffDiag, rhsKmMy) / PlanetRadiusKm;
+        }
+
         const float4 poleRate = PoleRatesRW.Load(plate);
         float3 spin = poleRate.xyz * poleRate.w;
-        spin += (balance - spin) * min(dt * MantleVigor / PlateDragTime, 1.0f);
+        // clamp jacobi relaxation <= 0.5 when collision braking is active so strongly coupled pairs don't oscillate!
+        const float maxAlpha = (brakeWeight > 0.0f) ? 0.5f : 1.0f;
+        spin += (balance - spin) * min(dt * MantleVigor / PlateDragTime, maxAlpha);
 
         const float rawRate = length(spin);
-        const float lowRate = SlabFreeSpeed * MantleVigor / PlanetRadiusKm;
-        const float highRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
+        const float normMantleVigor = MantleVigor / PlanetRadiusKm;
+        const float lowRate = ShapingConstants.MinPlateSpeedKmPerMy * normMantleVigor;
+        const float highRate = MaximumPlateSpeed * normMantleVigor;
 
-        const float3 newPole = (rawRate > 1.0e-12f) ? (spin / rawRate) : poleRate.xyz;
+        const float3 newPole = (rawRate > 1.0e-12f) ? spin / rawRate.xxx : poleRate.xyz;
         const float newRate = clamp(rawRate, lowRate, highRate);
         PoleRatesRW.Store(plate, float4(newPole, newRate));
 
@@ -122,6 +198,13 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         PlatePull.Store(pullBase + 0u, 0);
         PlatePull.Store(pullBase + 1u, 0);
         PlatePull.Store(pullBase + 2u, 0);
+
+        const uint brakeRowBase = plate * PlateBrakeRowStride;
+        for (uint slot = 0u; slot < PlateBrakeRowStride; ++slot)
+        {
+            // zero all rows of the PlateBrakeRW buffer for the current plate (int4x3 block)
+            PlateBrakeRW.Store(brakeRowBase + slot, 0.xxxx);
+        }
     }
 
     // 5. Clear P * P ocean-overlap and continental-collision pair counters for the next tick

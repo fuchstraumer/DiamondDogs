@@ -75,6 +75,15 @@ SignedCounters PlatePositionHigh;
 [ls_resource_tags("SameAs:PlatePositionHigh")]
 IntPointsIn PlatePositionHighIn;
 SignedCounters PlatePull;
+
+// 12 * PlateCount ints. Stored as int4x3:
+// [0..2] : RHS coupled braking spin, [3] : brakeWeight sum
+// [4..6] : sum(c_i * (px*px, px*py, px*pz)), [7] : padding for alignment
+// [8..10]: sum(c_i * (py*py, py*pz, pz*pz)), [11]: padding for alignment
+SignedCounters PlateBrake;
+[ls_resource_tags("SameAs:PlateBrake")]
+IntPoints PlateBrakeRW;
+
 Counters PlateContinentalCount;
 // stores per-plate rotations as float4x3s, so we only need 3 loads
 PointsIn Rotations;

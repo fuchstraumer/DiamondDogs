@@ -29,6 +29,7 @@ namespace planet
         PlatesSquared,
         PlatesTimes3,
         PlatesTimes4,
+        PlatesTimes12,
         Cells,
         CellsTimes2,
         LiveGroups,
@@ -82,6 +83,8 @@ namespace planet
             return plates * 3u;
         case BufferExtent::PlatesTimes4:
             return plates * 4u;
+        case BufferExtent::PlatesTimes12:
+            return plates * 12u;
         case BufferExtent::Cells:
             return plates * points;
         case BufferExtent::CellsTimes2:

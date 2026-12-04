@@ -543,6 +543,14 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "OceanSedimentMaxKm", &State::OceanSedimentMaxKm, { .Unit = "km", .Range = FieldRange{ 0.0, 5.0 } } },
         Field<State, float>{ "OceanSedimentTimeMy", &State::OceanSedimentTimeMy, { .Unit = "My", .Range = FieldRange{ 0.001, 1000.0 } } },
         Field<State, float>{ "SubductionInitAgeMy", &State::SubductionInitAgeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 500.0 } } },
+        Field<State, float>{ "BasalDragAreaExponent", &State::BasalDragAreaExponent, { .Range = FieldRange{ 0.0, 3.0 } } },
+        Field<State, float>{ "DragReferenceAreaFraction", &State::DragReferenceAreaFraction, { .Range = FieldRange{ 0.0001, 1.0 } } },
+        Field<State, float>{ "MinDragAreaFraction", &State::MinDragAreaFraction, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<State, float>{ "MinPlateSpeedKmPerMy", &State::MinPlateSpeedKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "CollisionBrakingStrength", &State::CollisionBrakingStrength, { .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "SubductionBorderPullWeight", &State::SubductionBorderPullWeight, { .Range = FieldRange{ 0.0, 10.0 } } },
+        Field<State, float>{ "KeelDragScale", &State::KeelDragScale, { .Range = FieldRange{ 0.0, 20.0 } } },
+        Field<State, float>{ "MaxPlateSpeedKmPerMy", &State::MaxPlateSpeedKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
     };
 };
 

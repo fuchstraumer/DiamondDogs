@@ -143,6 +143,7 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> PlateCounters{ "Planet.PlateCounters" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlatePositionHigh{ "Planet.PlatePositionHigh" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlatePull{ "Planet.PlatePull" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateBrake{ "Planet.PlateBrake" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateIncubation{ "Planet.PlateIncubation" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateRiftMode{ "Planet.PlateRiftMode" };
     inline constexpr loom::ResourceKey<loom::Buffer> PassiveMarginStats{ "Planet.PassiveMarginStats" };

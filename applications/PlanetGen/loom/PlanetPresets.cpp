@@ -137,6 +137,14 @@ namespace planet_loom
         state.NoiseFrequency = 6.0f;
         state.NoiseSeed = seed;
         state.AtollLandBias = 0.0f;
+        state.BasalDragAreaExponent = 1.0f;
+        state.DragReferenceAreaFraction = 1.0f / 12.0f;
+        state.MinDragAreaFraction = 0.015f;
+        state.MinPlateSpeedKmPerMy = 1.0f;
+        state.CollisionBrakingStrength = 1.5f;
+        state.SubductionBorderPullWeight = 0.5f;
+        state.KeelDragScale = 1.5f;
+        state.MaxPlateSpeedKmPerMy = 10.0f;
         return state;
     }
 
@@ -165,6 +173,14 @@ namespace planet_loom
         state.NoiseSeed = seed;
         state.AtollLandBias = -0.36f;
         state.SubductionInitAgeMy = 150.0f;
+        state.BasalDragAreaExponent = 1.0f;
+        state.DragReferenceAreaFraction = 1.0f / 12.0f;
+        state.MinDragAreaFraction = 0.015f;
+        state.MinPlateSpeedKmPerMy = 1.0f;
+        state.CollisionBrakingStrength = 1.5f;
+        state.SubductionBorderPullWeight = 0.5f;
+        state.KeelDragScale = 1.5f;
+        state.MaxPlateSpeedKmPerMy = 10.0f;
         return state;
     }
 
@@ -248,6 +264,14 @@ namespace planet_loom
         packed.MaxCrustThicknessKm = state.MaxCrustThicknessKm;
         packed.MaxOceanicCrustThicknessKm = state.MaxOceanicCrustThicknessKm;
         packed.CrustPhysicsPad = 0.0f;
+        packed.BasalDragAreaExponent = state.BasalDragAreaExponent;
+        packed.DragReferenceAreaFraction = state.DragReferenceAreaFraction;
+        packed.MinDragAreaFraction = state.MinDragAreaFraction;
+        packed.MinPlateSpeedKmPerMy = state.MinPlateSpeedKmPerMy;
+        packed.CollisionBrakingStrength = state.CollisionBrakingStrength;
+        packed.SubductionBorderPullWeight = state.SubductionBorderPullWeight;
+        packed.KeelDragScale = state.KeelDragScale;
+        packed.MaxPlateSpeedKmPerMy = state.MaxPlateSpeedKmPerMy;
 
         return packed;
     }
