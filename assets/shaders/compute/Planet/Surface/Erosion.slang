@@ -25,12 +25,6 @@ static const uint ShapingFlagErosionEnabled = 1u << 4u;
 static const float ErosionKappaLimit = 0.24f;      // explicit 4-neighbour diffusion is stable below 0.25
 static const float ErosionUnchanged = -3.402823466e+38f;
 
-// the new relief of each live cell, by its slot in LiveCell, or ErosionUnchanged
-[ls_resource_tags("Access:WriteOnly")]
-Floats ErodedRelief;
-[ls_resource_tags("SameAs:ErodedRelief")]
-FloatsIn ErodedReliefIn;
-
 internal float CellElevationKm(in CrustFlagBits flags, in CrustStateData state, in float timeMy)
 {
     return TectonicCellElevationKm(flags, state, timeMy);
@@ -80,7 +74,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
 
     ErodedRelief.Store(slot, ErosionUnchanged);
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint plate = PlateOfFlatCell(flattened, pointCount);
     const uint cell = flattened - plate * pointCount;
     const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);
@@ -187,7 +181,7 @@ void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, 
         return;
     }
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint pointCount = StepParams.PointCount;
     const uint plate = PlateOfFlatCell(flattened, pointCount);
     const uint cell = flattened - plate * pointCount;

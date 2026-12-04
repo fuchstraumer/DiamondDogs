@@ -106,7 +106,7 @@ uint FindRootGlobal(uint globalBlock)
     uint current = globalBlock;
     while (true)
     {
-        const uint parent = BkeParent.Load(current);
+        const uint parent = BkeState.Load(current * BkeSlotStride + BkeSlotParent);
         if (parent == current)
         {
             return current;
@@ -124,7 +124,7 @@ void UnionGlobal(uint blockA, uint blockB)
     {
         if (rootA < rootB)
         {
-            const uint previous = BkeParent.Min(rootB, rootA);
+            const uint previous = BkeState.Min(rootB * BkeSlotStride + BkeSlotParent, rootA);
             if (previous == rootB)
             {
                 break;
@@ -133,7 +133,7 @@ void UnionGlobal(uint blockA, uint blockB)
         }
         else
         {
-            const uint previous = BkeParent.Min(rootA, rootB);
+            const uint previous = BkeState.Min(rootA * BkeSlotStride + BkeSlotParent, rootB);
             if (previous == rootA)
             {
                 break;
@@ -158,7 +158,7 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
     const uint tilesPerPlate = StepParams.PointCount >> 8u;
     const uint slot = groupId.x / tilesPerPlate;
     const uint tileIndex = groupId.x % tilesPerPlate;
-    const uint plate = CollisionJobIn.Load(slot == 0u ? JobSlotPlateA : JobSlotPlateB);
+    const uint plate = CollisionState.Load(slot == 0u ? JobSlotPlateA : JobSlotPlateB);
 
     const uint localBlockX = localId.x;
     const uint localBlockY = localId.y;
@@ -177,11 +177,11 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
     {
         if (waveCont > 0u)
         {
-            CollideScratchCounters.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, waveCont);
+            CollisionState.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, waveCont);
         }
         if (waveOcean > 0u)
         {
-            CollideScratchCounters.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, waveOcean);
+            CollisionState.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, waveOcean);
         }
     }
 
@@ -235,19 +235,20 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
     const uint slotBase = slot * blocksPerPlate;
     const uint globalBlock = slotBase + blockInPlate;
+    const uint bkeBase = globalBlock * BkeSlotStride;
 
-    BkeMask.Store(globalBlock, blockMask);
-    BkeSeedFlag.Store(globalBlock, 0u);
+    BkeState.Store(bkeBase + BkeSlotMask, blockMask);
+    BkeState.Store(bkeBase + BkeSlotSeedFlag, 0u);
 
     if (blockMask != 0u)
     {
         const uint localRootMorton = FindRootShared(localMorton);
         const uint globalRootBlock = slotBase + ((tileIndex << 6u) | localRootMorton);
-        BkeParent.Store(globalBlock, globalRootBlock);
+        BkeState.Store(bkeBase + BkeSlotParent, globalRootBlock);
     }
     else
     {
-        BkeParent.Store(globalBlock, NoCollisionPair);
+        BkeState.Store(bkeBase + BkeSlotParent, NoCollisionPair);
     }
 }
 
@@ -271,7 +272,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     const uint localMorton = LocalBlockMorton(localBlockX, localBlockY);
     const uint blockInPlate = (tileIndex << 6u) | localMorton;
     const uint globalBlock = slotBase + blockInPlate;
-    const uint blockMask = BkeMask.Load(globalBlock);
+    const uint blockMask = BkeState.Load(globalBlock * BkeSlotStride + BkeSlotMask);
     if (blockMask == 0u)
     {
         return;
@@ -294,7 +295,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     if (localBlockX == 0u && blockX > 0u)
     {
         const uint westBlock = HealpixEncode(baseFace, (blockX - 1u) << 1u, blockY << 1u, order) >> 2u;
-        const uint westMask = BkeMask.Load(slotBase + westBlock);
+        const uint westMask = BkeState.Load((slotBase + westBlock) * BkeSlotStride + BkeSlotMask);
         if (((blockMask & 5u) != 0u) && ((westMask & 10u) != 0u))
         {
             UnionGlobal(globalBlock, slotBase + westBlock);
@@ -304,7 +305,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     if (localBlockY == 0u && blockY > 0u)
     {
         const uint southBlock = HealpixEncode(baseFace, blockX << 1u, (blockY - 1u) << 1u, order) >> 2u;
-        const uint southMask = BkeMask.Load(slotBase + southBlock);
+        const uint southMask = BkeState.Load((slotBase + southBlock) * BkeSlotStride + BkeSlotMask);
         if (((blockMask & 3u) != 0u) && ((southMask & 12u) != 0u))
         {
             UnionGlobal(globalBlock, slotBase + southBlock);
@@ -314,7 +315,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     if ((localBlockX == 0u || localBlockY == 0u) && blockX > 0u && blockY > 0u)
     {
         const uint southWestBlock = HealpixEncode(baseFace, (blockX - 1u) << 1u, (blockY - 1u) << 1u, order) >> 2u;
-        const uint southWestMask = BkeMask.Load(slotBase + southWestBlock);
+        const uint southWestMask = BkeState.Load((slotBase + southWestBlock) * BkeSlotStride + BkeSlotMask);
         if (((blockMask & 1u) != 0u) && ((southWestMask & 8u) != 0u))
         {
             UnionGlobal(globalBlock, slotBase + southWestBlock);
@@ -324,7 +325,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     if ((localBlockX == 0u || localBlockY == 7u) && blockX > 0u && (blockY + 1u) < blocksPerSide)
     {
         const uint northWestBlock = HealpixEncode(baseFace, (blockX - 1u) << 1u, (blockY + 1u) << 1u, order) >> 2u;
-        const uint northWestMask = BkeMask.Load(slotBase + northWestBlock);
+        const uint northWestMask = BkeState.Load((slotBase + northWestBlock) * BkeSlotStride + BkeSlotMask);
         if (((blockMask & 4u) != 0u) && ((northWestMask & 2u) != 0u))
         {
             UnionGlobal(globalBlock, slotBase + northWestBlock);
@@ -382,7 +383,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
 
             const uint neighborBlock = uint(neighborPixel) >> 2u;
             const uint neighborBit = uint(neighborPixel) & 3u;
-            const uint neighborMask = BkeMask.Load(slotBase + neighborBlock);
+            const uint neighborMask = BkeState.Load((slotBase + neighborBlock) * BkeSlotStride + BkeSlotMask);
             if ((neighborMask & (1u << neighborBit)) != 0u)
             {
                 UnionGlobal(globalBlock, slotBase + neighborBlock);
@@ -402,13 +403,14 @@ void BkeFlattenCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    if (BkeMask.Load(globalBlock) == 0u)
+    const uint bkeBase = globalBlock * BkeSlotStride;
+    if (BkeState.Load(bkeBase + BkeSlotMask) == 0u)
     {
         return;
     }
 
     const uint root = FindRootGlobal(globalBlock);
-    BkeParent.Store(globalBlock, root);
+    BkeState.Store(bkeBase + BkeSlotParent, root);
 }
 
 // -----------------------------------------------------------------------------
@@ -425,8 +427,8 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint plateA = CollisionJobIn.Load(JobSlotPlateA);
-    const uint plateB = CollisionJobIn.Load(JobSlotPlateB);
+    const uint plateA = CollisionStateIn.Load(JobSlotPlateA);
+    const uint plateB = CollisionStateIn.Load(JobSlotPlateB);
     const OwnersData owners = LoadOwnersIn(worldPointIndex);
 
     uint lowPlate;
@@ -448,11 +450,11 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
         const bool continentIsBest = uint(owners.GetBestPlate()) == continentPlate;
         const uint continentCell = uint(continentIsBest ? owners.GetBestCell() : owners.GetSecondCell());
         const uint continentSlotBase = (continentPlate == plateA) ? 0u : (StepParams.PointCount >> 2u);
-        const uint continentRoot = BkeParent.Load(continentSlotBase + (continentCell >> 2u));
+        const uint continentRoot = BkeState.Load((continentSlotBase + (continentCell >> 2u)) * BkeSlotStride + BkeSlotParent);
 
         if (continentRoot != NoCollisionPair)
         {
-            BkeSeedFlag.Store(continentRoot, 1u);
+            BkeState.Store(continentRoot * BkeSlotStride + BkeSlotSeedFlag, 1u);
         }
 
         return;
@@ -463,17 +465,17 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
     const uint cellB = uint(bestIsPlateA ? owners.GetSecondCell() : owners.GetBestCell());
 
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
-    const uint rootA = BkeParent.Load(cellA >> 2u);
-    const uint rootB = BkeParent.Load(blocksPerPlate + (cellB >> 2u));
+    const uint rootA = BkeState.Load((cellA >> 2u) * BkeSlotStride + BkeSlotParent);
+    const uint rootB = BkeState.Load((blocksPerPlate + (cellB >> 2u)) * BkeSlotStride + BkeSlotParent);
 
     if (rootA != NoCollisionPair)
     {
-        BkeSeedFlag.Store(rootA, 1u);
+        BkeState.Store(rootA * BkeSlotStride + BkeSlotSeedFlag, 1u);
     }
 
     if (rootB != NoCollisionPair)
     {
-        BkeSeedFlag.Store(rootB, 1u);
+        BkeState.Store(rootB * BkeSlotStride + BkeSlotSeedFlag, 1u);
     }
 }
 
@@ -488,11 +490,12 @@ void CountTerraneCS(uint3 threadId : SV_DispatchThreadID)
     uint localTerraneCells = 0u;
     if (globalBlock < totalBlocks)
     {
-        const uint blockMask = BkeMask.Load(globalBlock);
+        const uint bkeBase = globalBlock * BkeSlotStride;
+        const uint blockMask = BkeStateIn.Load(bkeBase + BkeSlotMask);
         if (blockMask != 0u)
         {
-            const uint root = BkeParent.Load(globalBlock);
-            if (root != NoCollisionPair && BkeSeedFlag.Load(root) != 0u)
+            const uint root = BkeStateIn.Load(bkeBase + BkeSlotParent);
+            if (root != NoCollisionPair && BkeStateIn.Load(root * BkeSlotStride + BkeSlotSeedFlag) != 0u)
             {
                 localTerraneCells = countbits(blockMask);
             }
@@ -504,7 +507,7 @@ void CountTerraneCS(uint3 threadId : SV_DispatchThreadID)
     const uint waveTotal = WaveActiveSum(localTerraneCells);
     if (WaveIsFirstLane() && waveTotal > 0u)
     {
-        CollideScratchCounters.Add(slot, waveTotal);
+        CollisionState.Add(slot, waveTotal);
     }
 }
 
@@ -517,11 +520,11 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
         return;
     }
 
-    const uint plateA = CollisionJob.Load(JobSlotPlateA);
-    const uint plateB = CollisionJob.Load(JobSlotPlateB);
-    const float averageSpeed = asfloat(CollisionJob.Load(JobSlotAverageSpeedBits));
-    const uint terraneCountA = CollideScratchCounters.Load(ScratchSlotTerraneCountA);
-    const uint terraneCountB = CollideScratchCounters.Load(ScratchSlotTerraneCountB);
+    const uint plateA = CollisionState.Load(JobSlotPlateA);
+    const uint plateB = CollisionState.Load(JobSlotPlateB);
+    const float averageSpeed = asfloat(CollisionState.Load(JobSlotAverageSpeedBits));
+    const uint terraneCountA = CollisionState.Load(ScratchSlotTerraneCountA);
+    const uint terraneCountB = CollisionState.Load(ScratchSlotTerraneCountB);
 
     // A docking-only job seeds one plate: that plate is the source. A collision moves the smaller terrane.
     const bool isDockingOnly = (terraneCountA == 0u) != (terraneCountB == 0u);
@@ -550,11 +553,11 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     const float surgeRadiusKm = clamp(rawSurgeRadius, 1.0f, SurgeRadiusLimitKm);
     const float surgeAmplitudeKm = min(CollisionCoefficient * terraneAreaKm2, SurgeLimitKm);
 
-    CollisionJob.Store(JobSlotSourcePlate, sourcePlate);
-    CollisionJob.Store(JobSlotTargetPlate, targetPlate);
-    CollisionJob.Store(JobSlotSourceSlot, sourceSlot);
-    CollisionJob.Store(JobSlotSurgeRadiusBits, asuint(surgeRadiusKm));
-    CollisionJob.Store(JobSlotSurgeAmplitudeBits, asuint(surgeAmplitudeKm));
-    CollisionJob.Store(JobSlotSourceTerraneCount, sourceTerraneCount);
+    CollisionState.Store(JobSlotSourcePlate, sourcePlate);
+    CollisionState.Store(JobSlotTargetPlate, targetPlate);
+    CollisionState.Store(JobSlotSourceSlot, sourceSlot);
+    CollisionState.Store(JobSlotSurgeRadiusBits, asuint(surgeRadiusKm));
+    CollisionState.Store(JobSlotSurgeAmplitudeBits, asuint(surgeAmplitudeKm));
+    CollisionState.Store(JobSlotSourceTerraneCount, sourceTerraneCount);
 }
 

@@ -789,7 +789,8 @@ namespace
     // Reads the diagnostics of the step that was just submitted. The pole rates are the ones that step wrote.
     [[nodiscard]] bool WriteDiagStep(ResourceContext& resources,
                                      loom::Graph& graph,
-                                     GraphicsResource poleRates,
+                                     GraphicsResource plateMotion,
+                                     uint32_t pointCount,
                                      uint32_t plateCount,
                                      uint32_t step,
                                      float timeMy,
@@ -799,13 +800,15 @@ namespace
         constexpr float k_RadiusKm = 6370.0f;
         const size_t forceCount = static_cast<size_t>(plateCount) * planet_loom::k_DiagPlateForceRows;
         const size_t killCount = static_cast<size_t>(plateCount) * planet_loom::k_DiagCellLossWords;
+        const size_t killStatsBytes = (killCount + static_cast<size_t>(pointCount)) * sizeof(uint32_t);
+        const size_t motionBytes = static_cast<size_t>(plateCount) * 5u * sizeof(math::Float4);
         const std::vector<std::byte> forceBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagPlateForces),
                                                            forceCount * sizeof(math::Float4));
-        const std::vector<std::byte> killBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagCellLoss),
-                                                          killCount * sizeof(uint32_t));
-        const std::vector<std::byte> poleBytes = ReadBack(resources, graph, poleRates, plateCount * sizeof(math::Float4));
+        const std::vector<std::byte> killBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagKillStats),
+                                                          killStatsBytes);
+        const std::vector<std::byte> motionReadback = ReadBack(resources, graph, plateMotion, motionBytes);
 
-        if (forceBytes.empty() || killBytes.empty() || poleBytes.empty())
+        if (forceBytes.empty() || killBytes.size() != killStatsBytes || motionReadback.size() != motionBytes)
         {
             std::println(stderr, "PlanetGenLoom: the diagnostics readback failed after step {}", step);
             return false;
@@ -815,8 +818,9 @@ namespace
         std::vector<uint32_t> kills(killCount);
         std::vector<math::Float4> poles(plateCount);
         std::memcpy(forces.data(), forceBytes.data(), forceBytes.size());
-        std::memcpy(kills.data(), killBytes.data(), killBytes.size());
-        std::memcpy(poles.data(), poleBytes.data(), poleBytes.size());
+        std::memcpy(kills.data(), killBytes.data(), killCount * sizeof(uint32_t));
+        std::memcpy(poles.data(), motionReadback.data() + static_cast<size_t>(plateCount) * 3u * sizeof(math::Float4),
+                    static_cast<size_t>(plateCount) * sizeof(math::Float4));
 
         for (uint32_t plate = 0u; plate < plateCount; ++plate)
         {
@@ -915,11 +919,13 @@ namespace
         }
 
         // the cumulative young-under-young kill count per world point, raw uint32 in nested HEALPix order
+        const size_t lossBytes = static_cast<size_t>(initial.PlateCount) * planet_loom::k_DiagCellLossWords * sizeof(uint32_t);
         const size_t mapBytes = static_cast<size_t>(initial.PointCount) * sizeof(uint32_t);
-        const std::vector<std::byte> killMap = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagKillMap), mapBytes);
+        const std::vector<std::byte> killStats = ReadBack(resources, graph, graph.BufferOf(planet_loom::DiagKillStats), lossBytes + mapBytes);
         const std::filesystem::path mapPath = dir / std::format("youngkills_{:04}.bin", wholeMy);
 
-        if (killMap.size() != mapBytes || !WriteBinaryFile(mapPath, killMap))
+        if (killStats.size() != lossBytes + mapBytes ||
+            !WriteBinaryFile(mapPath, std::span{ killStats }.subspan(lossBytes, mapBytes)))
         {
             std::println(stderr, "PlanetGenLoom: cannot write '{}'", mapPath.string());
             return false;
@@ -1151,13 +1157,15 @@ namespace
                 // the radius the shaders use (PlanetRadiusKm)
                 constexpr float k_PlateLogRadiusKm = 6370.0f;
                 const size_t slots = initial.PoleRates.size();
-                const std::vector<std::byte> poleBytes = ReadBack(resources, *graph, imports.PoleRates, slots * sizeof(math::Float4));
+                const size_t motionBytes = slots * 5u * sizeof(math::Float4);
+                const std::vector<std::byte> motionBytesReadback = ReadBack(resources, *graph, imports.PlateMotion, motionBytes);
                 const float timeMy = initial.InitialTime + static_cast<float>(step) * options.Dt;
+                const size_t poleOffset = slots * 3u * sizeof(math::Float4);
 
-                for (size_t plate = 0u; plate < slots && !poleBytes.empty(); ++plate)
+                for (size_t plate = 0u; plate < slots && motionBytesReadback.size() == motionBytes; ++plate)
                 {
                     math::Float4 pole{};
-                    std::memcpy(&pole, poleBytes.data() + plate * sizeof(math::Float4), sizeof(math::Float4));
+                    std::memcpy(&pole, motionBytesReadback.data() + poleOffset + plate * sizeof(math::Float4), sizeof(math::Float4));
                     plateLog << std::format("{},{:.2f},{},{:.4f}\n", step, timeMy, plate, pole.w * k_PlateLogRadiusKm);
                 }
             }
@@ -1172,7 +1180,13 @@ namespace
                 }
                 else
                 {
-                    preFinalStepRotations = ReadBack(resources, *graph, imports.Rotations, rotBytes);
+                    const size_t motionBytes = static_cast<size_t>(initial.PlateCount) * 5u * sizeof(math::Float4);
+                    const std::vector<std::byte> motionBytesReadback = ReadBack(resources, *graph, imports.PlateMotion, motionBytes);
+                    if (motionBytesReadback.size() >= rotBytes)
+                    {
+                        preFinalStepRotations.assign(motionBytesReadback.begin(),
+                                                     motionBytesReadback.begin() + static_cast<ptrdiff_t>(rotBytes));
+                    }
                 }
             }
 
@@ -1247,7 +1261,7 @@ namespace
             }
 
             const bool diagWritten = !diagEnabled ||
-                WriteDiagStep(resources, *graph, imports.PoleRates, initial.PlateCount, step + 1u, stepTime, diagLog);
+                WriteDiagStep(resources, *graph, imports.PlateMotion, initial.PointCount, initial.PlateCount, step + 1u, stepTime, diagLog);
             const bool dumpWritten = !dumpThisStep ||
                 WriteDiagDump(resources, *graph, options.DiagDir, initial, options.Order, step + 1u, stepTime);
 
@@ -1318,9 +1332,13 @@ namespace
         bool ok = true;
 
         {
+            const planet::TilePoolSize allocPool =
+                planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, imports.SparseTilePool);
+            const size_t allocFullBytes =
+                (static_cast<size_t>(planet::k_TileAllocatorWords) + static_cast<size_t>(allocPool.PoolTiles) * 2u) * sizeof(uint32_t);
             const std::vector<std::byte> allocBytes =
-                ReadBack(resources, *graph, graph->BufferOf(planet_loom::TileAllocator), planet::k_TileAllocatorWords * sizeof(int32_t));
-            if (allocBytes.size() == planet::k_TileAllocatorWords * sizeof(int32_t))
+                ReadBack(resources, *graph, graph->BufferOf(planet_loom::TileAllocator), allocFullBytes);
+            if (allocBytes.size() == allocFullBytes)
             {
                 int32_t allocWords[planet::k_TileAllocatorWords]{};
                 std::memcpy(allocWords, allocBytes.data(), sizeof(allocWords));
@@ -1369,11 +1387,19 @@ namespace
             const size_t stateBytes = initial.CrustState.size() * sizeof(math::Float4);
             const size_t rotBytes = initial.Rotations.size() * sizeof(math::Float4);
             const size_t poleBytes = initial.PoleRates.size() * sizeof(math::Float4);
+            const size_t motionBytes = static_cast<size_t>(initial.PlateCount) * 5u * sizeof(math::Float4);
 
             out_snapshot->Owners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
             const bool unpackedCrust = readDenseCrust(out_snapshot->CrustFlags, out_snapshot->CrustState);
-            out_snapshot->Rotations = ReadBack(resources, *graph, imports.Rotations, rotBytes);
-            out_snapshot->PoleRates = ReadBack(resources, *graph, imports.PoleRates, poleBytes);
+            const std::vector<std::byte> motionReadback = ReadBack(resources, *graph, imports.PlateMotion, motionBytes);
+
+            if (motionReadback.size() == motionBytes)
+            {
+                out_snapshot->Rotations.assign(motionReadback.begin(),
+                                               motionReadback.begin() + static_cast<ptrdiff_t>(rotBytes));
+                out_snapshot->PoleRates.assign(motionReadback.begin() + static_cast<ptrdiff_t>(rotBytes),
+                                               motionReadback.begin() + static_cast<ptrdiff_t>(rotBytes + poleBytes));
+            }
 
             if (!unpackedCrust ||
                 out_snapshot->Owners.size() != ownersBytes ||
@@ -1396,8 +1422,9 @@ namespace
             const size_t cellFrontsBytes = snapPoolCells * 2u * sizeof(int32_t);
             const size_t flagsBytes = initial.CrustFlags.size();
             const size_t stateBytes = initial.CrustState.size() * sizeof(math::Float4);
+            const size_t liveHeaderBytes = static_cast<size_t>(planet::k_LiveOffsetHeaderWords) * sizeof(uint32_t);
             const size_t liveOffsetsBytes = (static_cast<size_t>(initial.PlateCount) + 1u) * sizeof(uint32_t);
-            const size_t riftJobBytes = 16u * sizeof(uint32_t);
+            const size_t riftJobBytes = static_cast<size_t>(planet::k_RiftJobWords) * sizeof(uint32_t);
 
             const std::vector<std::byte> snapOwners = ReadBack(resources, *graph, graph->BufferOf(planet_loom::Owners), ownersBytes);
             const std::vector<std::byte> snapFrontData = ReadBack(resources, *graph, graph->BufferOf(planet_loom::FrontData), frontBytes);
@@ -1406,17 +1433,16 @@ namespace
             std::vector<std::byte> snapState;
             const bool unpackedSnapCrust = readDenseCrust(snapFlags, snapState);
             (void)unpackedSnapCrust;
-            const std::vector<std::byte> snapLiveOffsets = ReadBack(resources, *graph, graph->BufferOf(planet_loom::PlateLiveOffset), liveOffsetsBytes);
+            const size_t liveCellFullBytes = liveHeaderBytes + snapPoolCells * sizeof(uint32_t);
+            const std::vector<std::byte> snapLiveBuffer = ReadBack(resources, *graph, graph->BufferOf(planet_loom::LiveCell), liveCellFullBytes);
             const std::vector<std::byte> snapRiftJob = ReadBack(resources, *graph, graph->BufferOf(planet_loom::RiftJob), riftJobBytes);
 
             uint32_t liveCount = 0u;
-            if (snapLiveOffsets.size() == liveOffsetsBytes)
+            if (snapLiveBuffer.size() >= liveOffsetsBytes)
             {
-                std::memcpy(&liveCount, snapLiveOffsets.data() + static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t), sizeof(uint32_t));
+                std::memcpy(&liveCount, snapLiveBuffer.data() + static_cast<size_t>(initial.PlateCount) * sizeof(uint32_t), sizeof(uint32_t));
             }
-            const size_t liveCellFullBytes = snapPoolCells * sizeof(uint32_t);
             const size_t liveCellBytes = static_cast<size_t>(liveCount) * sizeof(uint32_t);
-            const std::vector<std::byte> snapLiveCell = ReadBack(resources, *graph, graph->BufferOf(planet_loom::LiveCell), liveCellFullBytes);
 
             uint32_t riftActive = 0u;
             if (snapRiftJob.size() >= sizeof(uint32_t))
@@ -1438,17 +1464,16 @@ namespace
                 snapCellFronts.size() == cellFrontsBytes &&
                 snapFlags.size() == flagsBytes &&
                 snapState.size() == stateBytes &&
-                snapLiveOffsets.size() == liveOffsetsBytes &&
-                snapLiveCell.size() == liveCellFullBytes &&
-                liveCellBytes <= snapLiveCell.size() &&
+                snapLiveBuffer.size() == liveCellFullBytes &&
+                liveHeaderBytes + liveCellBytes <= snapLiveBuffer.size() &&
                 WriteBinaryFile(options.FrontSnapshotDir / "rotations.bin", preFinalStepRotations) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "owners.bin", snapOwners) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "front_data.bin", snapFrontData) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "cell_fronts.bin", snapCellFronts) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "crust_flags.bin", snapFlags) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "crust_state.bin", snapState) &&
-                WriteBinaryFile(options.FrontSnapshotDir / "plate_live_offset.bin", snapLiveOffsets) &&
-                WriteBinaryFile(options.FrontSnapshotDir / "live_cell.bin", std::span{ snapLiveCell }.first(liveCellBytes)) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "plate_live_offset.bin", std::span{ snapLiveBuffer }.first(liveOffsetsBytes)) &&
+                WriteBinaryFile(options.FrontSnapshotDir / "live_cell.bin", std::span{ snapLiveBuffer }.subspan(liveHeaderBytes, liveCellBytes)) &&
                 WriteBinaryFile(options.FrontSnapshotDir / "shaping_params.bin", std::as_bytes(std::span{ &packedShaping, 1u }));
 
             if (wroteFiles)
@@ -1470,7 +1495,7 @@ namespace
             else
             {
                 std::println(stderr,
-                             "PlanetGenLoom: failed to write front snapshot to {} (dirErr={} rot={}/{} owners={}/{} front={}/{} cellFronts={}/{} flags={}/{} state={}/{} offsets={}/{} live={}/{})",
+                             "PlanetGenLoom: failed to write front snapshot to {} (dirErr={} rot={}/{} owners={}/{} front={}/{} cellFronts={}/{} flags={}/{} state={}/{} liveBuf={}/{})",
                              options.FrontSnapshotDir.string(), dirError.message(),
                              preFinalStepRotations.size(), initial.Rotations.size() * sizeof(math::Float4),
                              snapOwners.size(), ownersBytes,
@@ -1478,8 +1503,7 @@ namespace
                              snapCellFronts.size(), cellFrontsBytes,
                              snapFlags.size(), flagsBytes,
                              snapState.size(), stateBytes,
-                             snapLiveOffsets.size(), liveOffsetsBytes,
-                             snapLiveCell.size(), liveCellBytes);
+                             snapLiveBuffer.size(), liveHeaderBytes + liveCellBytes);
                 ok = false;
             }
         }

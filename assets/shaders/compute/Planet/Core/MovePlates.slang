@@ -3,7 +3,7 @@ __include Core.Bindings;
 __include Core.Types;
 
 // Advances plate Euler poles, angular rates, and plate-to-world rotation matrices on the GPU
-// from Pass 6 torque sums, then clears all per-plate and per-pair atomic counters for the next tick.
+// from Pass 6 torque sums. ClearStepCountersCS clears per-step plate/pair/tile-return counters for the next tick.
 // Reference: tectonics.MovePlates + tectonics.RotationMatrix (applications/PlanetLab/planetlab/tectonics.py).
 // Dispatch: 1 workgroup (thread count = 1, or >= PlateCount). Uses no wave ops, so it is wave-size agnostic.
 
@@ -17,6 +17,7 @@ struct MovePlatesParams
 ConstantBuffer<MovePlatesParams> MovePlatesConstants;
 
 static const uint MovePlatesGroupSize = 32u;
+static const uint ClearCountersGroupSize = 64u;
 // remove constants below asap
 static const float KeelDragOLD = 1.5f;
 static const float SlabPullSpeedOLD = 0.010f;
@@ -30,18 +31,23 @@ static const float RiftPushTime = 100.0f;
 static const float PullScaleInv = 1.0f / 4096.0f;
 static const float BrakeWeightScaleInv = 1.0f / BrakeWeightScale;
 static const float BrakeSpinScaleInv = 1.0f / BrakeSpinScale;
-static const uint PlateBrakeRowStride = 3u;
-static const uint PlateBrakeSpinRowOffset = 0u;
-static const uint PlateBrakeDiagRowOffset = 1u;
-static const uint PlateBrakeOffDiagRowOffset = 2u;
 
-void LoadPlateBrakeRows(in uint plate, out int4 spinRow, out int4 diagRow, out int4 offDiagRow)
+void LoadPlateBrakeStats(in uint plate, out int4 spinRow, out int3 diagRow, out int3 offDiagRow)
 {
-    // *ROW* stride here, as MovePlates.slang is seeing PlateBrakesRW in 4x3 layout compared to TorqueSums.slang!
-    const uint base = plate * PlateBrakeRowStride;
-    spinRow = PlateBrakeRW.Load(base + PlateBrakeSpinRowOffset);
-    diagRow = PlateBrakeRW.Load(base + PlateBrakeDiagRowOffset);
-    offDiagRow = PlateBrakeRW.Load(base + PlateBrakeOffDiagRowOffset);
+    const uint base = plate * PlateStatStepStride;
+    spinRow = int4(
+        PlateStatsIn.Load(base + PlateStatBrakeSpinX),
+        PlateStatsIn.Load(base + PlateStatBrakeSpinY),
+        PlateStatsIn.Load(base + PlateStatBrakeSpinZ),
+        PlateStatsIn.Load(base + PlateStatBrakeWeight));
+    diagRow = int3(
+        PlateStatsIn.Load(base + PlateStatBrakeP0X),
+        PlateStatsIn.Load(base + PlateStatBrakeP0Y),
+        PlateStatsIn.Load(base + PlateStatBrakeP0Z));
+    offDiagRow = int3(
+        PlateStatsIn.Load(base + PlateStatBrakeP1X),
+        PlateStatsIn.Load(base + PlateStatBrakeP1Y),
+        PlateStatsIn.Load(base + PlateStatBrakeP1Z));
 }
 
 float3x3 RodriguesRotation(in float3 pole, in float angle)
@@ -89,7 +95,7 @@ internal float3 SolveSymmetric3x3(in float3 diag, in float3 off, in float3 b)
 
 [shader("compute")]
 [numthreads(MovePlatesGroupSize, 1, 1)]
-void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
+void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint plateCount = StepParams.PlateCount;
     const float dt = StepParams.TimeStepMy;
@@ -97,31 +103,27 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
     for (uint plate = threadId.x; plate < plateCount; plate += MovePlatesGroupSize)
     {
         // 1. Read Pass 6 torque sums and plate cell counts
-        const uint counterBase = plate * 4u;
-        const uint pullBase = plate * 3u;
-        const int cellCount = PlateCounters.Load(counterBase + 3u);
-        const uint continentalCount = PlateContinentalCount.Load(plate);
+        const uint statBase = plate * PlateStatStepStride;
+        const int cellCount = PlateStatsIn.Load(statBase + PlateStatCellCount);
+        const uint continentalCount = uint(PlateStatsIn.Load(statBase + PlateStatContinentalCount));
         float3 pull = float3(
-            float(PlatePull.Load(pullBase + 0u)),
-            float(PlatePull.Load(pullBase + 1u)),
-            float(PlatePull.Load(pullBase + 2u))
+            float(PlateStatsIn.Load(statBase + PlateStatPullX)),
+            float(PlateStatsIn.Load(statBase + PlateStatPullY)),
+            float(PlateStatsIn.Load(statBase + PlateStatPullZ))
         ) * PullScaleInv;
 
         // Slab memory: the slabs of the last few SlabSinkTimeMy still pull. The memory decays as they sink, takes this
         // step's flux, and is kept in the plate frame; an empty slot forgets it, so a reused slot starts clean.
-        const float3x3 frameBefore = float3x3(
-            RotationsRW.Load(plate * 3u + 0u).xyz,
-            RotationsRW.Load(plate * 3u + 1u).xyz,
-            RotationsRW.Load(plate * 3u + 2u).xyz
-        );
+        const float3x4 rotBefore4 = LoadRotationRW(plate);
+        const float3x3 frameBefore = float3x3(rotBefore4[0].xyz, rotBefore4[1].xyz, rotBefore4[2].xyz);
         float3 slabMemory = 0.0f.xxx;
 
         if (ShapingConstants.SlabSinkTimeMy > 0.0f && cellCount > 0)
         {
             const float3 flux = float3(
-                float(PlateSlabFlux.Load(pullBase + 0u)),
-                float(PlateSlabFlux.Load(pullBase + 1u)),
-                float(PlateSlabFlux.Load(pullBase + 2u))
+                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxX)),
+                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxY)),
+                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxZ))
             ) * (1.0f / SlabFluxScale);
             const float keep = exp(-dt * MantleVigor / ShapingConstants.SlabSinkTimeMy);
             slabMemory = PlateSlabMemory.Load(plate).xyz * keep + flux;
@@ -147,14 +149,13 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         const float riftPush = (riftAge < RiftSlowTime) ?
                                 RiftSlowSpeed :
                                 ((riftAge < RiftPushTime) ? RiftFastSpeed : 0.0f);
-        
+
         int4 spinRow;
-        int4 diagRow;
-        int4 offDiagRow;
-        // right now, the old path pays for the 4x3 load but that's fine: it's the fallback path, and will be removed
-        LoadPlateBrakeRows(plate, spinRow, diagRow, offDiagRow);
+        int3 diagRow;
+        int3 offDiagRow;
+        LoadPlateBrakeStats(plate, spinRow, diagRow, offDiagRow);
         const float brakeWeight = max(float(spinRow.w) * BrakeWeightScaleInv, 0.0f);
-        
+
         float3 balance = 0.0f.xxx;
         if (brakeWeight <= 0.0f)
         {
@@ -185,7 +186,7 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
         DiagPlateForces.Store(diagBase + 2u, float4(balance * PlanetRadiusKm, float(cellCount)));
         DiagPlateForces.Store(diagBase + 3u, float4(continentalShare, riftAge, areaScale, 0.0f));
 
-        const float4 poleRate = PoleRatesRW.Load(plate);
+        const float4 poleRate = LoadPoleRatesRW(plate);
         float3 spin = poleRate.xyz * poleRate.w;
         // clamp jacobi relaxation <= 0.5 when collision braking is active so strongly coupled pairs don't oscillate!
         const float maxAlpha = (brakeWeight > 0.0f) ? 0.5f : 1.0f;
@@ -198,58 +199,36 @@ void MovePlatesAndClearCountersCS(uint3 threadId : SV_DispatchThreadID)
 
         const float3 newPole = (rawRate > 1.0e-12f) ? spin / rawRate.xxx : poleRate.xyz;
         const float newRate = clamp(rawRate, lowRate, highRate);
-        PoleRatesRW.Store(plate, float4(newPole, newRate));
+        StorePoleRates(plate, float4(newPole, newRate));
 
         // 3. Advance plate-to-world rotation matrix: R_next = R(newPole, newRate * dt) * R
-        const uint rotBase = plate * 3u;
-        const float3x3 currentRot = float3x3(
-            RotationsRW.Load(rotBase + 0u).xyz,
-            RotationsRW.Load(rotBase + 1u).xyz,
-            RotationsRW.Load(rotBase + 2u).xyz
-        );
         const float3x3 deltaRot = RodriguesRotation(newPole, newRate * dt);
-        const float3x3 nextRot = Reorthogonalize(mul(deltaRot, currentRot));
+        const float3x3 nextRot = Reorthogonalize(mul(deltaRot, frameBefore));
 
-        RotationsRW.Store(rotBase + 0u, float4(nextRot[0], 0.0f));
-        RotationsRW.Store(rotBase + 1u, float4(nextRot[1], 0.0f));
-        RotationsRW.Store(rotBase + 2u, float4(nextRot[2], 0.0f));
+        StoreRotation(plate,
+                      float4(nextRot[0], 0.0f),
+                      float4(nextRot[1], 0.0f),
+                      float4(nextRot[2], 0.0f));
+    }
+}
 
-        // 4. Clear per-plate atomic counters for the next tick
-        PlateLiveCursor.Store(plate, 0u);
-        PlateFrontPointCount.Store(plate, 0u);
-        PlateFrontPointCursor.Store(plate, 0u);
-        PlateContinentalCount.Store(plate, 0u);
-        PlateCounters.Store(counterBase + 0u, 0);
-        PlateCounters.Store(counterBase + 1u, 0);
-        PlateCounters.Store(counterBase + 2u, 0);
-        PlateCounters.Store(counterBase + 3u, 0);
-        PlatePositionHigh.Store(counterBase + 0u, 0);
-        PlatePositionHigh.Store(counterBase + 1u, 0);
-        PlatePositionHigh.Store(counterBase + 2u, 0);
-        PlatePull.Store(pullBase + 0u, 0);
-        PlatePull.Store(pullBase + 1u, 0);
-        PlatePull.Store(pullBase + 2u, 0);
-        PlateSlabFlux.Store(pullBase + 0u, 0);
-        PlateSlabFlux.Store(pullBase + 1u, 0);
-        PlateSlabFlux.Store(pullBase + 2u, 0);
+[shader("compute")]
+[numthreads(ClearCountersGroupSize, 1, 1)]
+void ClearStepCountersCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint plateCount = StepParams.PlateCount;
+    const uint plateStatWords = plateCount * PlateStatStepStride;
 
-        const uint brakeRowBase = plate * PlateBrakeRowStride;
-        for (uint slot = 0u; slot < PlateBrakeRowStride; ++slot)
-        {
-            // zero all rows of the PlateBrakeRW buffer for the current plate (int4x3 block)
-            PlateBrakeRW.Store(brakeRowBase + slot, 0.xxxx);
-        }
+    for (uint word = threadId.x; word < plateStatWords; word += ClearCountersGroupSize)
+    {
+        PlateStats.Store(word, 0);
     }
 
-    // 5. Clear P * P ocean-overlap and continental-collision pair counters for the next tick
-    const uint pairCount = plateCount * plateCount;
-    for (uint pair = threadId.x; pair < pairCount; pair += MovePlatesGroupSize)
+    const uint pairStatWords = plateCount * plateCount * PairStatStride;
+
+    for (uint word = threadId.x; word < pairStatWords; word += ClearCountersGroupSize)
     {
-        PairVotes.Store(pair, 0u);
-        LowVotes.Store(pair, 0u);
-        CollisionPairCount.Store(pair, 0u);
-        CollisionPairSpeedSum.Store(pair, 0u);
-        CollisionPairDeepCount.Store(pair, 0u);
+        PairStats.Store(word, 0u);
     }
 
     if (threadId.x == 0u)

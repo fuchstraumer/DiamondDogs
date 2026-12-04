@@ -154,7 +154,7 @@ internal void LoadTelemetrySnap(uint slot, out bool isContinental, out int oroge
 void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
     const uint snapCap = StepParams.PointCount * 2u;
 
     if (slot == 0u)
@@ -187,17 +187,17 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
             TelemetryCounters.Add(TelemetrySlotSnapOverflowCells, liveLimit - snapCap);
         }
 
-        const bool collisionFired = CollisionJobIn.Load(JobSlotPlateA) != NoCollisionPair;
-        TelemetryCounters.Store(TelemetrySlotLastJobPlateA, CollisionJobIn.Load(JobSlotPlateA));
-        TelemetryCounters.Store(TelemetrySlotLastJobPlateB, collisionFired ? CollisionJobIn.Load(JobSlotPlateB) : NoCollisionPair);
-        TelemetryCounters.Store(TelemetrySlotLastJobSeededA, collisionFired ? CollideScratchCounters.Load(ScratchSlotTerraneCountA) : 0u);
-        TelemetryCounters.Store(TelemetrySlotLastJobSeededB, collisionFired ? CollideScratchCounters.Load(ScratchSlotTerraneCountB) : 0u);
-        TelemetryCounters.Store(TelemetrySlotLastJobSourceCells, collisionFired ? CollisionJobIn.Load(JobSlotSourceTerraneCount) : 0u);
+        const bool collisionFired = CollisionStateIn.Load(JobSlotPlateA) != NoCollisionPair;
+        TelemetryCounters.Store(TelemetrySlotLastJobPlateA, CollisionStateIn.Load(JobSlotPlateA));
+        TelemetryCounters.Store(TelemetrySlotLastJobPlateB, collisionFired ? CollisionStateIn.Load(JobSlotPlateB) : NoCollisionPair);
+        TelemetryCounters.Store(TelemetrySlotLastJobSeededA, collisionFired ? CollisionStateIn.Load(ScratchSlotTerraneCountA) : 0u);
+        TelemetryCounters.Store(TelemetrySlotLastJobSeededB, collisionFired ? CollisionStateIn.Load(ScratchSlotTerraneCountB) : 0u);
+        TelemetryCounters.Store(TelemetrySlotLastJobSourceCells, collisionFired ? CollisionStateIn.Load(JobSlotSourceTerraneCount) : 0u);
 
         if (collisionFired)
         {
             TelemetryCounters.Add(TelemetrySlotCollisionsTriggered, 1u);
-            TelemetryCounters.Add(TelemetrySlotTerraneCellsTransferred, CollideScratchCounters.Load(ScratchSlotReceivedCount));
+            TelemetryCounters.Add(TelemetrySlotTerraneCellsTransferred, CollisionStateIn.Load(ScratchSlotReceivedCount));
             TelemetryCounters.Store(TelemetrySlotLastStepCollisionFired, 1u);
         }
     }
@@ -207,7 +207,7 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
@@ -221,7 +221,7 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
     const uint snapCap = StepParams.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
@@ -234,7 +234,7 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
     float oldRelief;
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
@@ -271,7 +271,7 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
     const uint snapCap = StepParams.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
@@ -284,7 +284,7 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
     float oldRelief;
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
@@ -312,7 +312,7 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = PlateLiveOffset.Load(StepParams.PlateCount);
+    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
     const uint snapCap = StepParams.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
@@ -325,7 +325,7 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
     float oldRelief;
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
-    const uint flattened = LiveCell.Load(slot);
+    const uint flattened = LoadLiveCell(slot);
     const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
@@ -361,7 +361,7 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
     if (point < 32u)
     {
         const uint cellCount = (point < plateCount) ? uint(max(LoadPlateCountersIn(point).w, 0)) : 0u;
-        const uint contCount = (point < plateCount) ? PlateContinentalCount.Load(point) : 0u;
+        const uint contCount = (point < plateCount) ? uint(PlateStatsIn.Load(point * PlateStatStepStride + PlateStatContinentalCount)) : 0u;
         TelemetryCounters.Store(TelemetrySlotPlateCellCountBase + point, cellCount);
         TelemetryCounters.Store(TelemetrySlotPlateContCountBase + point, contCount);
     }

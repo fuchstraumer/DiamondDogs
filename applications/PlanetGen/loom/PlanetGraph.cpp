@@ -55,34 +55,17 @@ namespace planet_loom
         using MovePlatesParamsHost = shaders::MovePlatesParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
         using RenderMapParamsHost = shaders::RenderMapParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
 
-        // Zeroed by the init pass. The tile allocator words, free stack and returned list start empty; the page table
+        // Zeroed by the init pass. The tile allocator header + free/returned stacks start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 24> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 7> PersistentCounters
         {
             BoundaryClass,
             DockCooldown,
             TileAllocator,
-            FreeTiles,
-            ReturnedTiles,
-            PairVotes,
-            LowVotes,
-            CollisionPairCount,
-            CollisionPairSpeedSum,
-            CollisionPairDeepCount,
-            PlateLiveCursor,
-            PlateFrontPointCount,
-            PlateFrontPointCursor,
-            PlateContinentalCount,
-            PlateCounters,
-            PlatePositionHigh,
-            PlatePull,
-            PlateBrake,
-            PlateSlabFlux,
+            PairStats,
+            PlateStats,
             PlateSlabMemory,
-            PlateIncubation,
-            PlateRiftMode,
-            DiagCellLoss,
-            DiagKillMap,
+            DiagKillStats,
         };
 
         inline constexpr loom::PassKey CountVotesPass{ "Planet.Pass.CountVotes" };
@@ -221,7 +204,8 @@ namespace planet_loom
         inline constexpr loom::PassKey DecideRiftPass{ "Planet.Pass.DecideRift" };
         inline constexpr loom::PassKey SplitPlatePass{ "Planet.Pass.SplitPlate" };
         inline constexpr loom::PassKey RefreshOwnersAfterRiftPass{ "Planet.Pass.RefreshOwnersAfterRift" };
-        inline constexpr loom::PassKey MovePlatesAndClearCountersPass{ "Planet.Pass.MovePlatesAndClearCounters" };
+        inline constexpr loom::PassKey MovePlatesPass{ "Planet.Pass.MovePlates" };
+        inline constexpr loom::PassKey ClearStepCountersPass{ "Planet.Pass.ClearStepCounters" };
         inline constexpr loom::PassKey TelemetryPreUpliftPass{ "Planet.Telemetry.PreUplift" };
         inline constexpr loom::PassKey TelemetryPostUpliftPass{ "Planet.Telemetry.PostUplift" };
         inline constexpr loom::PassKey TelemetryPostPlumesPass{ "Planet.Telemetry.PostPlumes" };
@@ -239,7 +223,7 @@ namespace planet_loom
             TelemetryTileOccupancyPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 78> SimulationPassKeys
+        inline constexpr std::array<loom::PassKey, 79> SimulationPassKeys
         {
             OwnersPass,
             CountVotesPass,
@@ -318,10 +302,11 @@ namespace planet_loom
             SplitPlatePass,
             RefreshOwnersAfterRiftPass,
             ReleaseEmptyTilesPass,
-            MovePlatesAndClearCountersPass,
+            MovePlatesPass,
+            ClearStepCountersPass,
         };
 
-        inline constexpr std::array<loom::PassKey, 134> AllPassKeys
+        inline constexpr std::array<loom::PassKey, 135> AllPassKeys
         {
             InitZeroCountersPass,
             InitTilePoolPass,
@@ -409,7 +394,8 @@ namespace planet_loom
             TelemetryPostRiftPass,
             TelemetryTileOccupancyPass,
             ReleaseEmptyTilesPass,
-            MovePlatesAndClearCountersPass,
+            MovePlatesPass,
+            ClearStepCountersPass,
             RenderMapPass,
             RecordPanelPasses[0], RecordPanelPasses[1], RecordPanelPasses[2],
             RecordPanelPasses[3], RecordPanelPasses[4], RecordPanelPasses[5],
@@ -958,7 +944,7 @@ namespace planet_loom
         // Coarse-to-fine adds JfaCoarseSeedCS and JfaTailCS to the step passes.
         const int32_t jfaExtra = JfaUsesFusedTail(config.HealpixOrder) ? 2 : 0;
         const int32_t jfaSteps = static_cast<int32_t>(JfaStepCountForOrder(config.HealpixOrder)) + jfaExtra;
-        const int32_t corePasses = 45 + jfaSteps;
+        const int32_t corePasses = 46 + jfaSteps;
         const int32_t telemetryPasses = config.EnableTelemetry ? 6 : 0;
         return corePasses + erosionPasses + telemetryPasses;
     }
@@ -992,10 +978,10 @@ namespace planet_loom
         const planet::TilePoolSize tilePool = planet::ComputeTilePoolSize(pointCount, config.PlateCount, config.SparseTilePool);
         const int64_t poolCells = static_cast<int64_t>(tilePool.PoolTiles) * static_cast<int64_t>(k_TileCells);
 
-        // 9 imported persistent state buffers (including host-packed TilePageTable)
+        // 7 imported persistent state buffers (including host-packed TilePageTable and PlateMotion)
         const int64_t flagBytes = poolCells * (config.UseByteCrustFlags ? 1 : 4);
         const int64_t stateBytes = poolCells * 16;
-        const int64_t rotBytes = static_cast<int64_t>(config.PlateCount) * 3 * 16;
+        const int64_t motionBytes = static_cast<int64_t>(config.PlateCount) * 5 * 16;
         const int64_t plateVec4Bytes = static_cast<int64_t>(config.PlateCount) * 16;
         const int64_t plateWordBytes = static_cast<int64_t>(config.PlateCount) * 4;
         const int64_t pointIntBytes = static_cast<int64_t>(pointCount) * 4;
@@ -1004,40 +990,22 @@ namespace planet_loom
         graph.Import(loom::BufferImportDeclaration{ .Key = CrustFlags, .ByteSize = flagBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = CrustState, .ByteSize = stateBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = TilePageTable, .ByteSize = static_cast<int64_t>(tilePool.PageEntries) * wordBytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Rotations, .ByteSize = rotBytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = PoleRates, .ByteSize = plateVec4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = PlateMotion, .ByteSize = motionBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateRift, .ByteSize = plateVec4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = PlateCapCenters, .ByteSize = plateVec4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PlateCapSpread, .ByteSize = plateWordBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PreviousPlate, .ByteSize = pointIntBytes });
 
-        // Tile allocator buffers: Loom owns them, and InitTilePoolCS fills them at startup
-        DeclarePersistentBytes(graph, TileAllocator, static_cast<int64_t>(k_TileAllocatorWords) * wordBytes, loom::CpuAccess::Readback);
-        DeclarePersistentBytes(graph, FreeTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes, loom::CpuAccess::None);
-        DeclarePersistentBytes(graph, ReturnedTiles, static_cast<int64_t>(tilePool.PoolTiles) * wordBytes, loom::CpuAccess::None);
+        // Tile allocator buffer (4-word header + free stack + returned list): Loom owns it, and InitTilePoolCS fills it at startup
+        const int64_t allocatorWords = static_cast<int64_t>(k_TileAllocatorWords) + static_cast<int64_t>(tilePool.PoolTiles) * 2;
+        DeclarePersistentBytes(graph, TileAllocator, allocatorWords * wordBytes, loom::CpuAccess::Readback);
 
-        // 11 declared persistent counter buffers
-        DeclareBuffer(graph, PairVotes, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
-        DeclareBuffer(graph, LowVotes, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
-        DeclareBuffer(graph, CollisionPairCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
-        DeclareBuffer(graph, CollisionPairSpeedSum, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
-        DeclareBuffer(graph, CollisionPairDeepCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
+        // Declared persistent counter buffers
+        DeclareBuffer(graph, PairStats, loom::ResourceLifetime::Persistent, planet::BufferExtent::PairStats, size);
         DeclareBuffer(graph, DockCooldown, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesSquared, size);
-        DeclareBuffer(graph, PlateLiveCursor, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
-        DeclareBuffer(graph, PlateFrontPointCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
-        DeclareBuffer(graph, PlateFrontPointCursor, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
-        DeclareBuffer(graph, PlateContinentalCount, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
-        DeclareBuffer(graph, PlateCounters, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
-        DeclareBuffer(graph, PlatePositionHigh, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
-        DeclareBuffer(graph, PlatePull, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
-        DeclareBuffer(graph, PlateBrake, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes12, size);
-        DeclareBuffer(graph, PlateSlabFlux, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes3, size);
+        DeclareBuffer(graph, PlateStats, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlateStats, size);
         DeclareBuffer(graph, PlateSlabMemory, loom::ResourceLifetime::Persistent, planet::BufferExtent::PlatesTimes4, size);
-        DeclareBuffer(graph, PlateIncubation, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
-        DeclareBuffer(graph, PlateRiftMode, loom::ResourceLifetime::Persistent, planet::BufferExtent::Plates, size);
         // kept across steps for the hysteresis of the transform dead band; the reference run does not write it
         DeclareBuffer(graph, BoundaryClass, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, PassiveMarginStats, loom::ResourceLifetime::Frame, planet::BufferExtent::PassiveMarginStats, size);
 
         const bool interactive = config.LiveMode || config.InteractiveControl;
         const bool persistDisplayBuffers = interactive || config.EnableStateDump || config.Record.Enabled;
@@ -1048,36 +1016,27 @@ namespace planet_loom
         const loom::ResourceLifetime displayLifetime =
             persistDisplayBuffers ? loom::ResourceLifetime::Persistent : loom::ResourceLifetime::Frame;
 
-        // 21 declared scratch / live-persistent buffers
+        // Declared scratch / live-persistent buffers
         const loom::CpuAccess frontSnapshotCpu =
             config.EnableFrontSnapshot ? loom::CpuAccess::Readback : loom::CpuAccess::None;
         DeclareBuffer(graph, Owners, displayLifetime, planet::BufferExtent::PointsTimes2, size, loom::CpuAccess::Readback);
         DeclareBuffer(graph, FrontData, displayLifetime, planet::BufferExtent::PointsTimes4, size, frontSnapshotCpu);
         DeclareBuffer(graph, FrontTypes, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, CollisionJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, loom::CpuAccess::Readback);
+        DeclareBuffer(graph, CollisionState, loom::ResourceLifetime::Frame, planet::BufferExtent::CollisionState, size, loom::CpuAccess::Readback);
         DeclareBuffer(graph, CollideDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideDispatch, size);
-        DeclareBuffer(graph, CollideScratchCounters, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideCounters, size);
-        DeclareBuffer(graph, SuturePositionSum, loom::ResourceLifetime::Frame, planet::BufferExtent::SignedVec3, size);
-        DeclareBuffer(graph, EscapeHistogram, loom::ResourceLifetime::Frame, planet::BufferExtent::EscapeHistogram, size);
-        DeclareBuffer(graph, BkeParent, loom::ResourceLifetime::Frame, planet::BufferExtent::HalfPoints, size);
-        DeclareBuffer(graph, BkeMask, loom::ResourceLifetime::Frame, planet::BufferExtent::HalfPoints, size);
-        DeclareBuffer(graph, BkeSeedFlag, loom::ResourceLifetime::Frame, planet::BufferExtent::HalfPoints, size);
+        DeclareBuffer(graph, BkeState, loom::ResourceLifetime::Frame, planet::BufferExtent::BkeState, size);
         DeclareBuffer(graph, SuturePoints, loom::ResourceLifetime::Frame, planet::BufferExtent::PointsTimes4, size);
         DeclareBuffer(graph, SutureDistance, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
 
         DeclareBuffer(graph, GapSource, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, BoundaryClassRaw, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, ShardParent, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, ShardSize, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, ShardContCount, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, ShardPlateTotals, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardPlateTotals, size);
-        DeclareBuffer(graph, ShardTargetPlate, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
-        DeclareBuffer(graph, ShardJob, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardJob, size);
+        DeclareBuffer(graph, ShardCells, loom::ResourceLifetime::Frame, planet::BufferExtent::PointsTimes4, size);
+        DeclareBuffer(graph, ShardState, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardState, size);
         DeclareBuffer(graph, ShardDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::ShardDispatch, size);
         DeclareBuffer(graph, LiveGroupCounts, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveGroups, size);
-        DeclareBuffer(graph, PlateLiveOffset, loom::ResourceLifetime::Frame, planet::BufferExtent::PlatesPlusOne, size, frontSnapshotCpu);
         DeclareBuffer(graph, LiveDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::LiveDispatch, size);
-        DeclareBytes(graph, LiveCell, loom::ResourceLifetime::Frame, poolCells * 4, frontSnapshotCpu);
+        const int64_t liveCellWords = static_cast<int64_t>(planet::k_LiveOffsetHeaderWords) + poolCells;
+        DeclareBytes(graph, LiveCell, loom::ResourceLifetime::Frame, liveCellWords * 4, frontSnapshotCpu);
         DeclareBuffer(graph, FrontJfaA, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, FrontJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::Points, size);
         DeclareBuffer(graph, PositionOct, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
@@ -1089,16 +1048,15 @@ namespace planet_loom
             DeclareBuffer(graph, CoarseJfaB, loom::ResourceLifetime::Frame, planet::BufferExtent::EighthPoints, size);
         }
         DeclareBytes(graph, CellFronts, displayLifetime, poolCells * 8, frontSnapshotCpu);
-        DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::CollideJob, size, frontSnapshotCpu);
+        DeclareBuffer(graph, RiftJob, loom::ResourceLifetime::Frame, planet::BufferExtent::RiftJob, size, frontSnapshotCpu);
         DeclareBytes(graph, ErodedRelief, loom::ResourceLifetime::Frame, poolCells * 4, loom::CpuAccess::None);
-        DeclareBuffer(graph, RiftDispatch, loom::ResourceLifetime::Frame, planet::BufferExtent::IndirectDispatch, size);
 
-        // diagnostics only: KillSubductedCS and MovePlatesAndClearCountersCS write them, and the batch loop reads them
-        const int64_t diagLossBytes = static_cast<int64_t>(config.PlateCount) * k_DiagCellLossWords * 4;
+        // diagnostics only: KillSubductedCS, ShardTransfer, TerraneTransfer and MovePlatesCS write them, and the batch loop reads them
+        const int64_t diagKillBytes = static_cast<int64_t>(config.PlateCount) * k_DiagCellLossWords * 4 +
+                                      static_cast<int64_t>(pointCount) * 4;
         const int64_t diagForceBytes = static_cast<int64_t>(config.PlateCount) * k_DiagPlateForceRows * 16;
-        DeclareBytes(graph, DiagCellLoss, loom::ResourceLifetime::Persistent, diagLossBytes, loom::CpuAccess::Readback);
+        DeclareBytes(graph, DiagKillStats, loom::ResourceLifetime::Persistent, diagKillBytes, loom::CpuAccess::Readback);
         DeclareBytes(graph, DiagPlateForces, loom::ResourceLifetime::Persistent, diagForceBytes, loom::CpuAccess::Readback);
-        DeclareBytes(graph, DiagKillMap, loom::ResourceLifetime::Persistent, static_cast<int64_t>(pointCount) * 4, loom::CpuAccess::Readback);
 
         const bool telemetryEnabled = config.EnableTelemetry;
 
@@ -1255,14 +1213,13 @@ namespace planet_loom
             };
             seq.AddRecord(InitZeroCountersPass, initPolicy, k_Queue, initPass);
 
-            // 0b. Push unused pool tiles [InitialUsedTiles .. PoolTiles) onto FreeTiles
+            // 0b. Push unused pool tiles [InitialUsedTiles .. PoolTiles) onto TileAllocator free stack
             const auto buildInitTilePool = [k_Module, tilePool](loom::DispatchBuilder& pass)
             {
                 namespace ep = pl::InitTilePoolCS;
                 pass.Shader(k_Module, "InitTilePoolCS");
                 pass.BindByName(ep::Bindings);
                 pass.Bind(ep::TileAllocator, TileAllocator, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::FreeTiles, FreeTiles, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(std::max<int32_t>(1, static_cast<int32_t>(tilePool.PoolTiles)), 1, 1);
             };
             seq.AddDispatch(InitTilePoolPass, initPolicy, k_Queue, buildInitTilePool);
@@ -1309,7 +1266,6 @@ namespace planet_loom
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
                 pass.Bind(ep::Owners, Owners, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(points, 1, 1);
             });
 
@@ -1396,7 +1352,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
@@ -1419,10 +1374,7 @@ namespace planet_loom
                 namespace ep = pl::SelectCollisionPairCS;
                 pass.Shader(k_Module, "SelectCollisionPairCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::CollisionJob, CollisionJob, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::EscapeHistogram, EscapeHistogram, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::SuturePositionSum, SuturePositionSum, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::CollisionState, CollisionState, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(1, 1, 1);
             });
 
@@ -1434,9 +1386,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::BkeState, BkeState, loom::AccessModifier::WriteOnly);
                 pass.DispatchIndirect(CollideDispatch, 0);
             });
 
@@ -1446,7 +1396,6 @@ namespace planet_loom
                 namespace ep = pl::BkeStitchSeamsCS;
                 pass.Shader(k_Module, "BkeStitchSeamsCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 0);
             });
 
@@ -1456,7 +1405,6 @@ namespace planet_loom
                 namespace ep = pl::BkeFlattenCS;
                 pass.Shader(k_Module, "BkeFlattenCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 12);
             });
 
@@ -1468,7 +1416,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
@@ -1478,9 +1425,6 @@ namespace planet_loom
                 namespace ep = pl::CountTerraneCS;
                 pass.Shader(k_Module, "CountTerraneCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 12);
             });
 
@@ -1490,7 +1434,6 @@ namespace planet_loom
                 namespace ep = pl::DecideTransferCS;
                 pass.Shader(k_Module, "DecideTransferCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
 
@@ -1502,9 +1445,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::WriteOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1517,11 +1457,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::BkeMask, BkeMask, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeParent, BkeParent, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::BkeSeedFlag, BkeSeedFlag, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::SuturePositionSum, SuturePositionSum, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
@@ -1531,7 +1466,6 @@ namespace planet_loom
                 namespace ep = pl::ComputeSutureCapSpreadCS;
                 pass.Shader(k_Module, "ComputeSutureCapSpreadCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
@@ -1542,7 +1476,6 @@ namespace planet_loom
                 namespace ep = pl::NearestSuturePointCS;
                 pass.Shader(k_Module, "NearestSuturePointCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::SuturePoints, SuturePoints, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
@@ -1556,7 +1489,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1567,8 +1499,6 @@ namespace planet_loom
                 namespace ep = pl::EscapePrefixSumCS;
                 pass.Shader(k_Module, "EscapePrefixSumCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::EscapeHistogram, EscapeHistogram, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 36);
             });
 
@@ -1580,7 +1510,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
                 pass.Bind(ep::SutureDistance, SutureDistance, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
@@ -1615,13 +1544,9 @@ namespace planet_loom
                     namespace ep = pl::ShardTileUnionCS;
                     pass.Shader(k_Module, "ShardTileUnionCS");
                     pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::ShardTargetPlate, ShardTargetPlate, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardContCount, ShardContCount, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardJob, ShardJob, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardParent, ShardParent, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardPlateTotals, ShardPlateTotals, loom::AccessModifier::WriteOnly);
-                    pass.Bind(ep::ShardSize, ShardSize, loom::AccessModifier::WriteOnly);
-                    pass.DispatchIndirect(ShardDispatch, 16);
+                    pass.Bind(ep::ShardCells, ShardCells, loom::AccessModifier::WriteOnly);
+                    pass.Bind(ep::ShardState, ShardState, loom::AccessModifier::WriteOnly);
+                    pass.DispatchIndirect(ShardDispatch, 12);
                 });
 
                 seq.AddDispatch(ShardStitchSeamsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1629,7 +1554,7 @@ namespace planet_loom
                     namespace ep = pl::ShardStitchSeamsCS;
                     pass.Shader(k_Module, "ShardStitchSeamsCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchIndirect(ShardDispatch, 16);
+                    pass.DispatchIndirect(ShardDispatch, 12);
                 });
 
                 seq.AddDispatch(ShardFlattenAndCountPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1639,7 +1564,7 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.DispatchIndirect(ShardDispatch, 32);
+                    pass.DispatchIndirect(ShardDispatch, 24);
                 });
 
                 seq.AddDispatch(ShardPickHostsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1647,7 +1572,7 @@ namespace planet_loom
                     namespace ep = pl::ShardPickHostsCS;
                     pass.Shader(k_Module, "ShardPickHostsCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchIndirect(ShardDispatch, 32);
+                    pass.DispatchIndirect(ShardDispatch, 24);
                 });
 
                 seq.AddDispatch(ShardFinalizeBatchPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1655,7 +1580,7 @@ namespace planet_loom
                     namespace ep = pl::ShardFinalizeBatchCS;
                     pass.Shader(k_Module, "ShardFinalizeBatchCS");
                     pass.BindByName(ep::Bindings);
-                    pass.DispatchIndirect(ShardDispatch, 48);
+                    pass.DispatchIndirect(ShardDispatch, 36);
                 });
 
                 seq.AddDispatch(TransferAbsorbedShardPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1707,7 +1632,7 @@ namespace planet_loom
                 namespace ep = pl::OffsetLiveCellsCS;
                 pass.Shader(k_Module, "OffsetLiveCellsCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(1, 1, 1);
             });
 
@@ -1719,10 +1644,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::LiveGroupCounts, LiveGroupCounts, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateCapCenters, PlateCapCenters, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
@@ -1840,9 +1762,6 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::CollideScratchCounters, CollideScratchCounters, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap, loom::AccessModifier::WriteOnly);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
@@ -1859,8 +1778,6 @@ namespace planet_loom
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
                 pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::WriteOnly);
                 pass.Bind(ep::FrontJfaIn, finalJfaBuffer, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(LiveDispatch, 0);
             };
             seq.AddDispatch(FrontUpliftFromJfaPass, simPolicy, k_Queue, buildFrontUpliftFromJfa);
@@ -1874,14 +1791,12 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPostUpliftPass, simPolicy, k_Queue, telemetryPostUplift);
             }
 
-            // 32. ApplyMantlePlumesCS (after FrontDistanceAndUpliftCS, before MovePlatesAndClearCountersCS)
+            // 32. ApplyMantlePlumesCS (after FrontDistanceAndUpliftCS, before MovePlatesCS)
             seq.AddDispatch(ApplyMantlePlumesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
                 namespace ep = pl::ApplyMantlePlumesCS;
@@ -1889,8 +1804,6 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                 pass.DispatchIndirect(LiveDispatch, 0);
             });
 
@@ -1903,8 +1816,6 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
                 seq.AddDispatch(TelemetryPostPlumesPass, simPolicy, k_Queue, telemetryPostPlumes);
@@ -1924,8 +1835,6 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Params(erodeParamsKey);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
@@ -1937,8 +1846,6 @@ namespace planet_loom
                     namespace ep = pl::ApplyErosionCS;
                     pass.Shader(k_Module, "ApplyErosionCS");
                     pass.BindByName(ep::Bindings);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Params(applyParamsKey);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
@@ -1954,8 +1861,6 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                    pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap, loom::AccessModifier::ReadOnly);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };
@@ -1964,13 +1869,12 @@ namespace planet_loom
 
             addStageDump(DumpAfterErosionPass);
 
-            // 34a. ClearPassiveMarginsCS: zeroes the 256-word per-plate scratch buffer
+            // 34a. ClearPassiveMarginsCS: zeroes the 1152-word passive-margin scratch region of PlateStats
             seq.AddDispatch(ClearPassiveMarginsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
                 namespace ep = pl::ClearPassiveMarginsCS;
                 pass.Shader(k_Module, "ClearPassiveMarginsCS");
                 pass.BindByName(ep::Bindings);
-                pass.Bind(ep::PassiveMarginStats, PassiveMarginStats, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(64, 1, 1);
             });
 
@@ -1982,9 +1886,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.Bind(ep::LiveCell, LiveCell, loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::PlateLiveOffset, PlateLiveOffset, loom::AccessModifier::ReadOnly);
-                pass.DispatchIndirect(LiveDispatch, 16);
+                pass.DispatchIndirect(LiveDispatch, 12);
             });
 
             // 35. DecideRiftCS: one wave picks at most one plate to split (or passive-margin collapse), and a free slot
@@ -2006,7 +1908,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
-                pass.DispatchIndirect(RiftDispatch, 0);
+                pass.DispatchIndirect(RiftJob, 48);
             });
 
             // 37. RefreshOwnersAfterRiftCS: points that showed a moved cell show the new plate
@@ -2017,7 +1919,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.DispatchIndirect(RiftDispatch, 0);
+                pass.DispatchIndirect(RiftJob, 48);
             });
 
             if (telemetryEnabled)
@@ -2029,7 +1931,6 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                    pass.Bind(ep::PlateContinentalCount, PlateContinentalCount, loom::AccessModifier::ReadOnly);
                     pass.DispatchThreads(points, 1, 1);
                 };
                 seq.AddDispatch(TelemetryPostRiftPass, simPolicy, k_Queue, telemetryPostRift);
@@ -2049,7 +1950,7 @@ namespace planet_loom
 
             addStageDump(DumpAfterRiftPass);
 
-            // 37b. ReleaseEmptyTilesCS: unmap empty tiles, clear their flags, and push empty + returned tiles to FreeTiles
+            // 37b. ReleaseEmptyTilesCS: unmap empty tiles, clear their flags, and push empty + returned tiles to TileAllocator
             const int32_t releaseThreads = static_cast<int32_t>(std::max(tilePool.PageEntries, tilePool.PoolTiles));
             const auto buildReleaseEmptyTiles = [k_Module, releaseThreads](loom::DispatchBuilder& pass)
             {
@@ -2062,13 +1963,22 @@ namespace planet_loom
             };
             seq.AddDispatch(ReleaseEmptyTilesPass, simPolicy, k_Queue, buildReleaseEmptyTiles);
 
-            // 38. MovePlatesAndClearCountersCS
-            seq.AddDispatch(MovePlatesAndClearCountersPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            // 38. MovePlatesCS
+            seq.AddDispatch(MovePlatesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
-                namespace ep = pl::MovePlatesAndClearCountersCS;
-                pass.Shader(k_Module, "MovePlatesAndClearCountersCS");
+                namespace ep = pl::MovePlatesCS;
+                pass.Shader(k_Module, "MovePlatesCS");
                 pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(1, 1, 1);
+            });
+
+            // 39. ClearStepCountersCS
+            seq.AddDispatch(ClearStepCountersPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ClearStepCountersCS;
+                pass.Shader(k_Module, "ClearStepCountersCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(64, 1, 1);
             });
 
             // 34. RenderMapCS (always EveryFrame when interactive so debug layers update while paused;
@@ -2237,6 +2147,8 @@ namespace planet_loom
         const RenderMapParamsHost renderMapParams = PackRenderMapUniform(width, height, initial.InitialTime, view);
 
         const std::vector<math::Float4> zeroRift(initial.PlateCount, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
+        const std::vector<math::Float4> plateMotion = planet::PackPlateMotion(
+            initial.Rotations, initial.PoleRates, initial.Caps.Centres, initial.PlateCount);
 
         const bool supplied =
                CreateAndSupplyUniform(graph, resources, planet_loom::StepParams, BufferUsageBits::ComputeShaderUBO, stepParams, StepParams) &&
@@ -2249,10 +2161,8 @@ namespace planet_loom
                CreateAndSupplyStorage(graph, resources, planet_loom::CrustFlags, packed.CrustFlags, CrustFlags) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::CrustState, std::as_bytes(std::span{ packed.CrustState }), CrustState) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::TilePageTable, std::as_bytes(std::span{ packed.PageTable }), TilePageTable) &&
-               CreateAndSupplyStorage(graph, resources, planet_loom::Rotations, std::as_bytes(std::span{ initial.Rotations }), Rotations) &&
-               CreateAndSupplyStorage(graph, resources, planet_loom::PoleRates, std::as_bytes(std::span{ initial.PoleRates }), PoleRates) &&
+               CreateAndSupplyStorage(graph, resources, planet_loom::PlateMotion, std::as_bytes(std::span{ plateMotion }), PlateMotion) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::PlateRift, std::as_bytes(std::span{ zeroRift }), PlateRift) &&
-               CreateAndSupplyStorage(graph, resources, planet_loom::PlateCapCenters, std::as_bytes(std::span{ initial.Caps.Centres }), PlateCapCenters) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::PlateCapSpread, std::as_bytes(std::span{ initial.Caps.Spreads }), PlateCapSpread) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::PreviousPlate, std::as_bytes(std::span{ initial.PreviousPlate }), PreviousPlate);
 
@@ -2355,16 +2265,16 @@ namespace planet_loom
         const rhi::GpuWait last = graph.LastSubmit();
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
         const std::vector<math::Float4> zeroRift(initial.PlateCount, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
+        const std::vector<math::Float4> plateMotion = planet::PackPlateMotion(
+            initial.Rotations, initial.PoleRates, initial.Caps.Centres, initial.PlateCount);
 
         return UpdateStepDt(resources, initial, dt, order) &&
                UpdateUniforms(resources, initial.InitialTime, width, height, view, plumes, shaping) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustFlags, planet_loom::CrustFlags.Name, packed.CrustFlags) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, CrustState, planet_loom::CrustState.Name, std::as_bytes(std::span{ packed.CrustState })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, TilePageTable, planet_loom::TilePageTable.Name, std::as_bytes(std::span{ packed.PageTable })) &&
-               ResetStorageBuffer(resources, afterGraph, last.Submitted, Rotations, planet_loom::Rotations.Name, std::as_bytes(std::span{ initial.Rotations })) &&
-               ResetStorageBuffer(resources, afterGraph, last.Submitted, PoleRates, planet_loom::PoleRates.Name, std::as_bytes(std::span{ initial.PoleRates })) &&
+               ResetStorageBuffer(resources, afterGraph, last.Submitted, PlateMotion, planet_loom::PlateMotion.Name, std::as_bytes(std::span{ plateMotion })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, PlateRift, planet_loom::PlateRift.Name, std::as_bytes(std::span{ zeroRift })) &&
-               ResetStorageBuffer(resources, afterGraph, last.Submitted, PlateCapCenters, planet_loom::PlateCapCenters.Name, std::as_bytes(std::span{ initial.Caps.Centres })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, PlateCapSpread, planet_loom::PlateCapSpread.Name, std::as_bytes(std::span{ initial.Caps.Spreads })) &&
                ResetStorageBuffer(resources, afterGraph, last.Submitted, PreviousPlate, planet_loom::PreviousPlate.Name, std::as_bytes(std::span{ initial.PreviousPlate }));
     }
@@ -2382,10 +2292,8 @@ namespace planet_loom
         DestroyHandle(resources, CrustFlags);
         DestroyHandle(resources, CrustState);
         DestroyHandle(resources, TilePageTable);
-        DestroyHandle(resources, Rotations);
-        DestroyHandle(resources, PoleRates);
+        DestroyHandle(resources, PlateMotion);
         DestroyHandle(resources, PlateRift);
-        DestroyHandle(resources, PlateCapCenters);
         DestroyHandle(resources, PlateCapSpread);
         DestroyHandle(resources, PreviousPlate);
     }

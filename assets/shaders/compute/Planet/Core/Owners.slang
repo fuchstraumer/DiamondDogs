@@ -57,7 +57,7 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
         SharedRotationR1[plate] = rotation[1].xyz;
         SharedRotationR2[plate] = rotation[2].xyz;
 
-        const float4 capCenter = PlateCapCenters.Load(plate);
+        const float4 capCenter = LoadPlateCapCenter(plate);
         
         float3 worldCenter = 0.0f.xxx;
         float cosLimit = -2.0f; // PlateCapNone: always pass

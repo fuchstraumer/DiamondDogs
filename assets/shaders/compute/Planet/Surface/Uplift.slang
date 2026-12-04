@@ -124,7 +124,7 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
         return;
     }
 
-    const uint flattenedPt = LiveCell.Load(threadID.x);
+    const uint flattenedPt = LoadLiveCell(threadID.x);
     const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPt, StepParams.PointCount);
     const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
     const bool isContinental = crustFlags.IsContinental();
@@ -354,9 +354,9 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
 
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = PlateOfFlatCell(LiveCell.Load(groupFirstCell), StepParams.PointCount);
+    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), StepParams.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = PlateOfFlatCell(LiveCell.Load(groupLastCell), StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), StepParams.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -369,7 +369,7 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
 
     if (isLive)
     {
-        flattenedPoint = LiveCell.Load(threadId.x);
+        flattenedPoint = LoadLiveCell(threadId.x);
         const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
         const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
         crustAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
@@ -530,9 +530,9 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
     // first and last cells bound one contiguous range of slots, even if the group spans multiple plates
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = PlateOfFlatCell(LiveCell.Load(groupFirstCell), StepParams.PointCount);
+    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), StepParams.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = PlateOfFlatCell(LiveCell.Load(groupLastCell), StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), StepParams.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -542,7 +542,7 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
 
     if (isLive)
     {
-        flattenedPoint = LiveCell.Load(threadId.x);
+        flattenedPoint = LoadLiveCell(threadId.x);
         const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
         const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
         const float3x4 plateTransform = LoadRotation(plateIdx);
@@ -733,7 +733,7 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
         return;
     }
 
-    const uint flattenedPoint = LiveCell.Load(threadID.x);
+    const uint flattenedPoint = LoadLiveCell(threadID.x);
     const uint plateIndex = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
     const uint plateCell = flattenedPoint - plateIndex * StepParams.PointCount;
     const uint crustAddress = PlateCellReadAddress(plateIndex, plateCell, StepParams.PointCount);

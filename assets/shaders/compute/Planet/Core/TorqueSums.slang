@@ -48,7 +48,7 @@ internal void WaveAddPlatePull(in uint targetPlate, in int3 intPull)
         // (isn't wave-divergent control flow fun?)
         if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
         {
-            AddPlatePull(targetPlate * 3u, waveSum);
+            AddPlatePull(targetPlate, waveSum);
         }
 
         if (plateMatch)
@@ -71,17 +71,17 @@ internal void WaveAddPlateBrake(in uint targetPlate, in int3 intCoupledSpin, in 
 
         if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
         {
-            const uint base = targetPlate * PlateBrakeByteStride;
-            PlateBrake.Add(base + PlateBrakeSpinXOffset, waveSpin.x);
-            PlateBrake.Add(base + PlateBrakeSpinYOffset, waveSpin.y);
-            PlateBrake.Add(base + PlateBrakeSpinZOffset, waveSpin.z);
-            PlateBrake.Add(base + PlateBrakeWeightOffset, waveWeight);
-            PlateBrake.Add(base + PlateBrakeP0XOffset, waveP0.x);
-            PlateBrake.Add(base + PlateBrakeP0YOffset, waveP0.y);
-            PlateBrake.Add(base + PlateBrakeP0ZOffset, waveP0.z);
-            PlateBrake.Add(base + PlateBrakeP1XOffset, waveP1.x);
-            PlateBrake.Add(base + PlateBrakeP1YOffset, waveP1.y);
-            PlateBrake.Add(base + PlateBrakeP1ZOffset, waveP1.z);
+            const uint base = targetPlate * PlateStatStepStride;
+            PlateStats.Add(base + PlateStatBrakeSpinX, waveSpin.x);
+            PlateStats.Add(base + PlateStatBrakeSpinY, waveSpin.y);
+            PlateStats.Add(base + PlateStatBrakeSpinZ, waveSpin.z);
+            PlateStats.Add(base + PlateStatBrakeWeight, waveWeight);
+            PlateStats.Add(base + PlateStatBrakeP0X, waveP0.x);
+            PlateStats.Add(base + PlateStatBrakeP0Y, waveP0.y);
+            PlateStats.Add(base + PlateStatBrakeP0Z, waveP0.z);
+            PlateStats.Add(base + PlateStatBrakeP1X, waveP1.x);
+            PlateStats.Add(base + PlateStatBrakeP1Y, waveP1.y);
+            PlateStats.Add(base + PlateStatBrakeP1Z, waveP1.z);
         }
 
         if (plateMatch)
@@ -132,7 +132,7 @@ internal void AddTrenchAnchor(in uint pointID, in uint frontType)
     }
 
     // one-sided: only where the top plate moved toward the under plate last step (PoleRatesIn has MantleVigor)
-    const float4 poleTop = PoleRatesIn.Load(uint(topPlate));
+    const float4 poleTop = LoadPoleRates(uint(topPlate));
     const float3 velocityTop = cross(poleTop.xyz * poleTop.w, cellPos);
 
     if (dot(velocityTop, normal) <= 0.0f)
@@ -283,8 +283,8 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         AddRidgePush(pointID);
     }
 
-    // FrontTypes is 4 bytes per point; the 16-byte FrontState loads only for the few subduction points
-    const uint frontType = FrontTypesIn.Load(pointID);
+    // FrontData.w holds frontType (reads FrontDataIn directly so SumPullCS avoids binding FrontTypesIn too).
+    const uint frontType = asuint(FrontDataIn.Load(pointID).w);
     if (frontType > 0u && frontType < 3u)
     {
         if (ShapingConstants.TrenchAnchorStrength > 0.0f)
@@ -292,7 +292,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
             AddTrenchAnchor(pointID, frontType);
         }
 
-        // with slab memory, the trench kills feed the slab pull (KillSubductedCS, MovePlatesAndClearCountersCS)
+        // with slab memory, the trench kills feed the slab pull (KillSubductedCS, MovePlatesCS)
         if (ShapingConstants.SlabSinkTimeMy > 0.0f)
         {
             return;
@@ -325,15 +325,20 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         }
 
         const uint underPlate = uint(underPlateInt);
-        const int4 plateCounters = LoadPlateCountersIn(underPlate);
-        const uint cellCount = uint(plateCounters.w);
+        const uint statBase = underPlate * PlateStatStepStride;
+        const int cellCountInt = PlateStats.Load(statBase + PlateStatCellCount);
+        const uint cellCount = uint(max(cellCountInt, 0));
         if (cellCount == 0u)
         {
             return;
         }
 
         const FrontState front = LoadFrontStateIn(pointID);
-        const float3 positionSum = LoadPlatePositionSumIn(underPlate) * PositionSumScaleInv;
+        const float3 positionSum = float3(
+            WideSumToFloat(PlateStats.Load(statBase + PlateStatPosLowX), PlateStats.Load(statBase + PlateStatPosHighX)),
+            WideSumToFloat(PlateStats.Load(statBase + PlateStatPosLowY), PlateStats.Load(statBase + PlateStatPosHighY)),
+            WideSumToFloat(PlateStats.Load(statBase + PlateStatPosLowZ), PlateStats.Load(statBase + PlateStatPosHighZ))
+        ) * PositionSumScaleInv;
         const float3 centroidLocal = positionSum / float(cellCount);
         const float3x4 plateFrame = LoadRotation(underPlate);
         const float3 centroidWorld = PlateToWorld(centroidLocal, plateFrame);
@@ -412,8 +417,8 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
             ShapingConstants.CollisionBrakingStrength * thicknessWeight * (contactLengthKm / PlanetRadiusKm);
         
         const float3 cellPos = HealpixPixToVec(pointID, StepParams.HealpixOrder);
-        const float4 poleA = PoleRatesIn.Load(uint(plateA));
-        const float4 poleB = PoleRatesIn.Load(uint(plateB));
+        const float4 poleA = LoadPoleRates(uint(plateA));
+        const float4 poleB = LoadPoleRates(uint(plateB));
 
         // tangential spin vectors in km/My (mantlevigor already included in polerates)
         const float3 spinA = poleA.xyz * (poleA.w * PlanetRadiusKm);

@@ -122,59 +122,32 @@ namespace planet_loom
     // Imported persistent simulation state buffers
     inline constexpr loom::ResourceKey<loom::Buffer> CrustFlags{ "Planet.CrustFlags" };
     inline constexpr loom::ResourceKey<loom::Buffer> CrustState{ "Planet.CrustState" };
-    inline constexpr loom::ResourceKey<loom::Buffer> Rotations{ "Planet.Rotations" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PoleRates{ "Planet.PoleRates" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateMotion{ "Planet.PlateMotion" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateRift{ "Planet.PlateRift" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateCapCenters{ "Planet.PlateCapCenters" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateCapSpread{ "Planet.PlateCapSpread" };
     inline constexpr loom::ResourceKey<loom::Buffer> PreviousPlate{ "Planet.PreviousPlate" };
 
-    // Declared persistent counter buffers (zeroed once before frame 0, cleared every step by MovePlatesAndClearCountersCS)
-    inline constexpr loom::ResourceKey<loom::Buffer> PairVotes{ "Planet.PairVotes" };
-    inline constexpr loom::ResourceKey<loom::Buffer> LowVotes{ "Planet.LowVotes" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairCount{ "Planet.CollisionPairCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairSpeedSum{ "Planet.CollisionPairSpeedSum" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CollisionPairDeepCount{ "Planet.CollisionPairDeepCount" };
+    // Declared persistent counter buffers (zeroed once before frame 0, cleared every step by ClearStepCountersCS)
+    inline constexpr loom::ResourceKey<loom::Buffer> PairStats{ "Planet.PairStats" };
     inline constexpr loom::ResourceKey<loom::Buffer> DockCooldown{ "Planet.DockCooldown" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateLiveCursor{ "Planet.PlateLiveCursor" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCount{ "Planet.PlateFrontPointCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointCursor{ "Planet.PlateFrontPointCursor" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateContinentalCount{ "Planet.PlateContinentalCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateCounters{ "Planet.PlateCounters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlatePositionHigh{ "Planet.PlatePositionHigh" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlatePull{ "Planet.PlatePull" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateBrake{ "Planet.PlateBrake" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateSlabFlux{ "Planet.PlateSlabFlux" };
+    inline constexpr loom::ResourceKey<loom::Buffer> PlateStats{ "Planet.PlateStats" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateSlabMemory{ "Planet.PlateSlabMemory" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateIncubation{ "Planet.PlateIncubation" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateRiftMode{ "Planet.PlateRiftMode" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PassiveMarginStats{ "Planet.PassiveMarginStats" };
 
     // Declared scratch (headless) / persistent-in-live-mode buffers
     inline constexpr loom::ResourceKey<loom::Buffer> Owners{ "Planet.Owners" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontData{ "Planet.FrontData" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CollisionJob{ "Planet.CollisionJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CollisionState{ "Planet.CollisionState" };
     inline constexpr loom::ResourceKey<loom::Buffer> CollideDispatch{ "Planet.CollideDispatch" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CollideScratchCounters{ "Planet.CollideScratchCounters" };
-    inline constexpr loom::ResourceKey<loom::Buffer> SuturePositionSum{ "Planet.SuturePositionSum" };
-    inline constexpr loom::ResourceKey<loom::Buffer> EscapeHistogram{ "Planet.EscapeHistogram" };
-    inline constexpr loom::ResourceKey<loom::Buffer> BkeParent{ "Planet.BkeParent" };
-    inline constexpr loom::ResourceKey<loom::Buffer> BkeMask{ "Planet.BkeMask" };
-    inline constexpr loom::ResourceKey<loom::Buffer> BkeSeedFlag{ "Planet.BkeSeedFlag" };
+    inline constexpr loom::ResourceKey<loom::Buffer> BkeState{ "Planet.BkeState" };
     inline constexpr loom::ResourceKey<loom::Buffer> SuturePoints{ "Planet.SuturePoints" };
     inline constexpr loom::ResourceKey<loom::Buffer> SutureDistance{ "Planet.SutureDistance" };
     inline constexpr loom::ResourceKey<loom::Buffer> GapSource{ "Planet.GapSource" };
     inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClass{ "Planet.BoundaryClass" };
     inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClassRaw{ "Planet.BoundaryClassRaw" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardParent{ "Planet.ShardParent" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardSize{ "Planet.ShardSize" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardContCount{ "Planet.ShardContCount" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardPlateTotals{ "Planet.ShardPlateTotals" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardTargetPlate{ "Planet.ShardTargetPlate" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShardJob{ "Planet.ShardJob" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardCells{ "Planet.ShardCells" };
+    inline constexpr loom::ResourceKey<loom::Buffer> ShardState{ "Planet.ShardState" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardDispatch{ "Planet.ShardDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> LiveGroupCounts{ "Planet.LiveGroupCounts" };
-    inline constexpr loom::ResourceKey<loom::Buffer> PlateLiveOffset{ "Planet.PlateLiveOffset" };
     inline constexpr loom::ResourceKey<loom::Buffer> LiveDispatch{ "Planet.LiveDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> LiveCell{ "Planet.LiveCell" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateFrontPointOffset{ "Planet.PlateFrontPointOffset" };
@@ -191,7 +164,6 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
     inline constexpr loom::ResourceKey<loom::Buffer> RiftJob{ "Planet.RiftJob" };
     inline constexpr loom::ResourceKey<loom::Buffer> ErodedRelief{ "Planet.ErodedRelief" };
-    inline constexpr loom::ResourceKey<loom::Buffer> RiftDispatch{ "Planet.RiftDispatch" };
 
     // Optional GPU telemetry and native 1D HEALPix state dump buffers
     inline constexpr loom::ResourceKey<loom::Buffer> TelemetryCounters{ "Planet.TelemetryCounters" };
@@ -221,7 +193,8 @@ namespace planet_loom
     static_assert(sizeof(HealpixDumpHeader) == 64u);
 
     // Diagnostics for the old-ocean study (Bindings.slang). The sim never reads them. The counts match the shader.
-    inline constexpr loom::ResourceKey<loom::Buffer> DiagCellLoss{ "Planet.DiagCellLoss" };
+    // Layout: P * k_DiagCellLossWords per-plate loss words, followed by PointCount per-point young-under-young kill words.
+    inline constexpr loom::ResourceKey<loom::Buffer> DiagKillStats{ "Planet.DiagKillStats" };
     inline constexpr loom::ResourceKey<loom::Buffer> DiagPlateForces{ "Planet.DiagPlateForces" };
     inline constexpr uint32_t k_DiagKillAgeBins = 32u;
     inline constexpr float k_DiagKillAgeBinMy = 10.0f;
@@ -243,14 +216,10 @@ namespace planet_loom
                                                     k_DiagKillAgeBins * static_cast<uint32_t>(k_DiagKillSplits.size()) +
                                                     static_cast<uint32_t>(k_DiagKillClasses.size()) +
                                                     k_DiagClosingBins * static_cast<uint32_t>(k_DiagClosingSplits.size());
-    // one cumulative word per world point: the young-under-young kills there
-    inline constexpr loom::ResourceKey<loom::Buffer> DiagKillMap{ "Planet.DiagKillMap" };
     inline constexpr uint32_t k_DiagPlateForceRows = 4u;
 
     inline constexpr loom::ResourceKey<loom::Buffer> TilePageTable{ "Planet.TilePageTable" };
     inline constexpr loom::ResourceKey<loom::Buffer> TileAllocator{ "Planet.TileAllocator" };
-    inline constexpr loom::ResourceKey<loom::Buffer> FreeTiles{ "Planet.FreeTiles" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ReturnedTiles{ "Planet.ReturnedTiles" };
     inline constexpr uint32_t k_TileCells = 64u;
     inline constexpr uint32_t k_TileAllocatorWords = 4u;
 
@@ -485,7 +454,7 @@ namespace planet_loom
                              const PlanetGraphConfig& config,
                              const PlanetGraphCallbacks& callbacks);
 
-    /** Triggers all simulation passes (OwnersCS .. MovePlatesAndClearCountersCS) for a single OnTrigger live step. */
+    /** Triggers all simulation passes (OwnersCS .. ClearStepCountersCS) for a single OnTrigger live step. */
     void TriggerSimulationStep(loom::Graph& graph);
 
     /** Triggers the optional strip-able GPU telemetry passes for one OnTrigger live step. */
@@ -535,10 +504,8 @@ namespace planet_loom
         GraphicsResource CrustFlags;
         GraphicsResource CrustState;
         GraphicsResource TilePageTable;
-        GraphicsResource Rotations;
-        GraphicsResource PoleRates;
+        GraphicsResource PlateMotion;
         GraphicsResource PlateRift;
-        GraphicsResource PlateCapCenters;
         GraphicsResource PlateCapSpread;
         GraphicsResource PreviousPlate;
 

@@ -22,13 +22,16 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     float incubation = 0.0f;
     uint riftMode = RiftModeContinental;
 
+    const uint riftStateBase = PlateRiftStateBase();
+
     if (isPlate)
     {
-        cellCount = LoadPlateCountersIn(plate).w;
-        continentalCount = PlateContinentalCount.Load(plate);
-        rift = PlateRiftRW.Load(plate);
-        incubation = PlateIncubation.Load(plate);
-        riftMode = PlateRiftMode.Load(plate);
+        const uint statBase = plate * PlateStatStepStride;
+        cellCount = PlateStats.Load(statBase + PlateStatCellCount);
+        continentalCount = uint(PlateStats.Load(statBase + PlateStatContinentalCount));
+        rift = PlateRift.Load(plate);
+        incubation = asfloat(uint(PlateStats.Load(riftStateBase + plate)));
+        riftMode = uint(PlateStats.Load(riftStateBase + plateCount + plate));
     }
 
     // the mantle warms under continental crust and intraplate tensile stress builds on oversized plates
@@ -83,30 +86,32 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     float slowRate = RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm;
     bool splits = false;
 
+    const uint marginBase = PassiveMarginStatsBase();
+
     if (plate == 0u && sourcePlate != NoPlate)
     {
         const uint base = sourcePlate * PassiveMarginStride;
-        const int contN = PassiveMarginStatsIn.Load(base + 3u);
+        const int contN = PlateStats.Load(marginBase + base + 3u);
 
         if (contN >= 8)
         {
             const float invScaleN = 1.0f / (PassiveMarginScale * float(contN));
             const float3 mean = float3(
-                LoadPassiveMarginSumIn(base + 0u),
-                LoadPassiveMarginSumIn(base + 1u),
-                LoadPassiveMarginSumIn(base + 2u)
+                LoadPassiveMarginSumFromStats(base + 0u),
+                LoadPassiveMarginSumFromStats(base + 1u),
+                LoadPassiveMarginSumFromStats(base + 2u)
             ) * invScaleN;
             const float meanLen = length(mean);
 
             if (meanLen > 1.0e-4f)
             {
                 const float3 c = mean / meanLen;
-                const float sxx = LoadPassiveMarginSumIn(base + 12u) * invScaleN;
-                const float syy = LoadPassiveMarginSumIn(base + 13u) * invScaleN;
-                const float szz = LoadPassiveMarginSumIn(base + 14u) * invScaleN;
-                const float sxy = LoadPassiveMarginSumIn(base + 15u) * invScaleN;
-                const float sxz = LoadPassiveMarginSumIn(base + 16u) * invScaleN;
-                const float syz = LoadPassiveMarginSumIn(base + 17u) * invScaleN;
+                const float sxx = LoadPassiveMarginSumFromStats(base + 12u) * invScaleN;
+                const float syy = LoadPassiveMarginSumFromStats(base + 13u) * invScaleN;
+                const float szz = LoadPassiveMarginSumFromStats(base + 14u) * invScaleN;
+                const float sxy = LoadPassiveMarginSumFromStats(base + 15u) * invScaleN;
+                const float sxz = LoadPassiveMarginSumFromStats(base + 16u) * invScaleN;
+                const float syz = LoadPassiveMarginSumFromStats(base + 17u) * invScaleN;
 
                 const float m00 = sxx - mean.x * mean.x;
                 const float m11 = syy - mean.y * mean.y;
@@ -185,7 +190,8 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                     const float phi = clamp(tipAngle + 0.35f, 0.55f, 1.35f);
                     // axisLocal x c = +sin(phi) * cutNormal for both hingeSign values, so targetPlate (dot > 0) opens away from sourcePlate.
                     const float3 axisLocal = normalize(hingeSign * cos(phi) * c + sin(phi) * uWaist);
-                    const float3x3 sourceRotation = LoadRotationRW(sourcePlate);
+                    const float3x4 sourceRot4 = LoadRotationRW(sourcePlate);
+                    const float3x3 sourceRotation = float3x3(sourceRot4[0].xyz, sourceRot4[1].xyz, sourceRot4[2].xyz);
                     axis = normalize(mul(sourceRotation, axisLocal));
                     const float maxRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
                     slowRate = min((RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm) / max(sin(phi), 0.45f), maxRate);
@@ -216,9 +222,9 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         if (isPlate)
         {
             const uint base = plate * PassiveMarginStride;
-            const int contN = PassiveMarginStatsIn.Load(base + 3u);
-            const int oldN = PassiveMarginStatsIn.Load(base + 7u);
-            const int coastEdges = PassiveMarginStatsIn.Load(base + 11u);
+            const int contN = PlateStats.Load(marginBase + base + 3u);
+            const int oldN = PlateStats.Load(marginBase + base + 7u);
+            const int coastEdges = PlateStats.Load(marginBase + base + 11u);
             const int totalOceanN = max(cellCount - contN, 0);
             const int minCont = max(int(PassiveCollapseMinContFrac * float(pointCount)), 16);
             const int minOld = max(int(PassiveCollapseMinOceanFrac * float(pointCount)), 32);
@@ -229,19 +235,19 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                 coastEdges >= minCoastEdges)
             {
                 const float3 cSum = float3(
-                    LoadPassiveMarginSumIn(base + 0u),
-                    LoadPassiveMarginSumIn(base + 1u),
-                    LoadPassiveMarginSumIn(base + 2u)
+                    LoadPassiveMarginSumFromStats(base + 0u),
+                    LoadPassiveMarginSumFromStats(base + 1u),
+                    LoadPassiveMarginSumFromStats(base + 2u)
                 );
                 const float3 oSum = float3(
-                    LoadPassiveMarginSumIn(base + 4u),
-                    LoadPassiveMarginSumIn(base + 5u),
-                    LoadPassiveMarginSumIn(base + 6u)
+                    LoadPassiveMarginSumFromStats(base + 4u),
+                    LoadPassiveMarginSumFromStats(base + 5u),
+                    LoadPassiveMarginSumFromStats(base + 6u)
                 );
                 const float3 coastSum = float3(
-                    LoadPassiveMarginSumIn(base + 8u),
-                    LoadPassiveMarginSumIn(base + 9u),
-                    LoadPassiveMarginSumIn(base + 10u)
+                    LoadPassiveMarginSumFromStats(base + 8u),
+                    LoadPassiveMarginSumFromStats(base + 9u),
+                    LoadPassiveMarginSumFromStats(base + 10u)
                 );
                 const float coherence = length(coastSum) / (PassiveMarginScale * float(coastEdges));
 
@@ -262,26 +268,27 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             {
                 const uint base = collapseSource * PassiveMarginStride;
                 collapseContDir = normalize(float3(
-                    LoadPassiveMarginSumIn(base + 0u),
-                    LoadPassiveMarginSumIn(base + 1u),
-                    LoadPassiveMarginSumIn(base + 2u)
+                    LoadPassiveMarginSumFromStats(base + 0u),
+                    LoadPassiveMarginSumFromStats(base + 1u),
+                    LoadPassiveMarginSumFromStats(base + 2u)
                 ));
                 collapseOceanDir = normalize(float3(
-                    LoadPassiveMarginSumIn(base + 4u),
-                    LoadPassiveMarginSumIn(base + 5u),
-                    LoadPassiveMarginSumIn(base + 6u)
+                    LoadPassiveMarginSumFromStats(base + 4u),
+                    LoadPassiveMarginSumFromStats(base + 5u),
+                    LoadPassiveMarginSumFromStats(base + 6u)
                 ));
                 const float3 coastAxisSum = float3(
-                    LoadPassiveMarginSumIn(base + 8u),
-                    LoadPassiveMarginSumIn(base + 9u),
-                    LoadPassiveMarginSumIn(base + 10u)
+                    LoadPassiveMarginSumFromStats(base + 8u),
+                    LoadPassiveMarginSumFromStats(base + 9u),
+                    LoadPassiveMarginSumFromStats(base + 10u)
                 );
                 const float coastAxisLen = length(coastAxisSum);
                 const float3 rawTangent = collapseOceanDir - dot(collapseOceanDir, collapseContDir) * collapseContDir;
 
                 if (coastAxisLen > 1.0e-5f && length(rawTangent) > 1.0e-5f)
                 {
-                    const float3x3 sourceRotation = LoadRotationRW(collapseSource);
+                    const float3x4 sourceRot4 = LoadRotationRW(collapseSource);
+                    const float3x3 sourceRotation = float3x3(sourceRot4[0].xyz, sourceRot4[1].xyz, sourceRot4[2].xyz);
                     collapseAxis = normalize(mul(sourceRotation, coastAxisSum / coastAxisLen));
                     collapses = true;
                 }
@@ -294,7 +301,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     if (isPlate)
     {
         const bool reset = splits && (plate == sourcePlate || plate == targetPlate);
-        PlateIncubation.Store(plate, reset ? 0.0f : incubation);
+        PlateStats.Store(riftStateBase + plate, int(asuint(reset ? 0.0f : incubation)));
     }
 
     if (plate != 0u)
@@ -338,22 +345,21 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     {
         // Keep the continental plate's motion intact; detach the old-ocean plate with an initial convergent
         // velocity toward the continent so overlap fronts and real slab pull engage on the very next step.
-        const float4 sourcePoleRate = PoleRatesRW.Load(collapseSource);
+        const float4 sourcePoleRate = LoadPoleRatesRW(collapseSource);
         const float3 sourceSpin = sourcePoleRate.xyz * sourcePoleRate.w;
         const float3 collapseSpin = sourceSpin + collapseAxis * (PassiveCollapseSpeedKmPerMy * MantleVigor / PlanetRadiusKm);
         const float collapseRate = length(collapseSpin);
         const float maxRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
         const float3 targetPole = (collapseRate > 1.0e-12f) ? (collapseSpin / collapseRate) : collapseAxis;
-        PoleRatesRW.Store(targetPlate, float4(targetPole, min(collapseRate, maxRate)));
-        PlateRiftRW.Store(targetPlate, float4(collapseAxis, timeMy - PassiveCollapsePushOffsetMy));
-        PlateRiftMode.Store(targetPlate, RiftModePassiveCollapse);
+        StorePoleRates(targetPlate, float4(targetPole, min(collapseRate, maxRate)));
+        PlateRift.Store(targetPlate, float4(collapseAxis, timeMy - PassiveCollapsePushOffsetMy));
+        PlateStats.Store(riftStateBase + plateCount + targetPlate, int(RiftModePassiveCollapse));
 
-        RotationsRW.Store(targetPlate * 3u + 0u, RotationsRW.Load(collapseSource * 3u + 0u));
-        RotationsRW.Store(targetPlate * 3u + 1u, RotationsRW.Load(collapseSource * 3u + 1u));
-        RotationsRW.Store(targetPlate * 3u + 2u, RotationsRW.Load(collapseSource * 3u + 2u));
+        const float3x4 collapseRot = LoadRotationRW(collapseSource);
+        StoreRotation(targetPlate, collapseRot[0], collapseRot[1], collapseRot[2]);
 
-        PlateCapCenters.Store(collapseSource, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
-        PlateCapCenters.Store(targetPlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+        StorePlateCapCenter(collapseSource, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+        StorePlateCapCenter(targetPlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
 
         RiftJob.Store(RiftJobActive, 1u);
         RiftJob.Store(RiftJobSource, collapseSource);
@@ -364,26 +370,25 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         RiftJob.Store(RiftJobOutcome, RiftOutcomePassiveCollapse);
         RiftJob.Store(RiftJobMode, RiftModePassiveCollapse);
 
-        RiftDispatch.Store(0u, (pointCount + 63u) / 64u);
-        RiftDispatch.Store(1u, 1u);
-        RiftDispatch.Store(2u, 1u);
+        RiftJob.Store(RiftJobDispatchBase + 0u, (pointCount + 63u) / 64u);
+        RiftJob.Store(RiftJobDispatchBase + 1u, 1u);
+        RiftJob.Store(RiftJobDispatchBase + 2u, 1u);
         return;
     }
 
-    PoleRatesRW.Store(targetPlate, float4(axis, slowRate));
-    PoleRatesRW.Store(sourcePlate, float4(-axis, slowRate));
-    PlateRiftRW.Store(targetPlate, float4(axis, timeMy));
-    PlateRiftRW.Store(sourcePlate, float4(-axis, timeMy));
-    PlateRiftMode.Store(targetPlate, RiftModeContinental);
+    StorePoleRates(targetPlate, float4(axis, slowRate));
+    StorePoleRates(sourcePlate, float4(-axis, slowRate));
+    PlateRift.Store(targetPlate, float4(axis, timeMy));
+    PlateRift.Store(sourcePlate, float4(-axis, timeMy));
+    PlateStats.Store(riftStateBase + plateCount + targetPlate, int(RiftModeContinental));
 
     // the new half starts in the frame of the old plate, so each moved cell keeps its index
-    RotationsRW.Store(targetPlate * 3u + 0u, RotationsRW.Load(sourcePlate * 3u + 0u));
-    RotationsRW.Store(targetPlate * 3u + 1u, RotationsRW.Load(sourcePlate * 3u + 1u));
-    RotationsRW.Store(targetPlate * 3u + 2u, RotationsRW.Load(sourcePlate * 3u + 2u));
+    const float3x4 sourceRot = LoadRotationRW(sourcePlate);
+    StoreRotation(targetPlate, sourceRot[0], sourceRot[1], sourceRot[2]);
 
     // both caps are stale: CountLiveCellsCS scans both plates in full next step
-    PlateCapCenters.Store(sourcePlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
-    PlateCapCenters.Store(targetPlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+    StorePlateCapCenter(sourcePlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+    StorePlateCapCenter(targetPlate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
 
     RiftJob.Store(RiftJobActive, 1u);
     RiftJob.Store(RiftJobSource, sourcePlate);
@@ -394,9 +399,9 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     RiftJob.Store(RiftJobOutcome, RiftOutcomeCompleted);
     RiftJob.Store(RiftJobMode, RiftModeContinental);
 
-    RiftDispatch.Store(0u, (pointCount + 63u) / 64u);
-    RiftDispatch.Store(1u, 1u);
-    RiftDispatch.Store(2u, 1u);
+    RiftJob.Store(RiftJobDispatchBase + 0u, (pointCount + 63u) / 64u);
+    RiftJob.Store(RiftJobDispatchBase + 1u, 1u);
+    RiftJob.Store(RiftJobDispatchBase + 2u, 1u);
 }
 
 // one thread for each cell of the source plate

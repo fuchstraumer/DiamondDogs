@@ -52,7 +52,13 @@ namespace planet
 
     [[nodiscard]] size_t FlagElementSize(CrustFlagStorage storage) noexcept;
 
-    /** @brief Binds an identity TilePageTable and zeroed TileAllocator/FreeTiles/ReturnedTiles for dense checks. */
+    /** @brief Packs Rotations (3*P), PoleRates (P), and PlateCapCenters (P) into one PlateMotion array (5*P Float4s). */
+    [[nodiscard]] std::vector<math::Float4> PackPlateMotion(std::span<const math::Float4> rotations,
+                                                            std::span<const math::Float4> pole_rates,
+                                                            std::span<const math::Float4> cap_centers,
+                                                            uint32_t plate_count);
+
+    /** @brief Binds an identity TilePageTable and zeroed TileAllocator for dense checks. */
     [[nodiscard]] bool AddIdentityTileBuffers(GpuBuffers& buffers, StepSize size);
 
     [[nodiscard]] bool AddParamsUniform(GpuBuffers& buffers,

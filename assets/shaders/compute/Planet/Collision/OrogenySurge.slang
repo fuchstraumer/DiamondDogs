@@ -23,16 +23,16 @@ void ComputeSutureCapSpreadCS(uint3 laneInGroup : SV_GroupThreadID)
 
     GroupMemoryBarrierWithGroupSync();
 
-    const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
-    const uint capValid = CollisionJob.Load(JobSlotSutureCapValid);
+    const uint sutureCount = CollisionState.Load(ScratchSlotSutureCount);
+    const uint capValid = CollisionState.Load(JobSlotSutureCapValid);
     float localMaxSpread = 0.0f;
 
     if (sutureCount > 0u && capValid != 0u)
     {
         const float3 capCenter = float3(
-            asfloat(CollisionJob.Load(JobSlotSutureCapCenterXBits)),
-            asfloat(CollisionJob.Load(JobSlotSutureCapCenterYBits)),
-            asfloat(CollisionJob.Load(JobSlotSutureCapCenterZBits)));
+            asfloat(CollisionState.Load(JobSlotSutureCapCenterXBits)),
+            asfloat(CollisionState.Load(JobSlotSutureCapCenterYBits)),
+            asfloat(CollisionState.Load(JobSlotSutureCapCenterZBits)));
 
         for (uint anchorIndex = lane; anchorIndex < sutureCount; anchorIndex += 256u)
         {
@@ -51,7 +51,7 @@ void ComputeSutureCapSpreadCS(uint3 laneInGroup : SV_GroupThreadID)
 
     if (lane == 0u)
     {
-        CollisionJob.Store(JobSlotSutureCapSpreadBits, SharedSutureCapSpread);
+        CollisionState.Store(JobSlotSutureCapSpreadBits, SharedSutureCapSpread);
     }
 }
 
@@ -63,7 +63,7 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
     const uint lane = laneInGroup.x;
     const bool inRange = targetCell < StepParams.PointCount;
 
-    const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
+    const uint sutureCount = CollisionStateIn.Load(ScratchSlotSutureCount);
     if (sutureCount == 0u)
     {
         if (inRange)
@@ -73,19 +73,19 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
         return;
     }
 
-    const float surgeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotSurgeRadiusBits));
+    const float surgeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotSurgeRadiusBits));
     const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
     const float3 targetPos = inRange ? HealpixPixToVec(targetCell, StepParams.HealpixOrder) : float3(0.0f, 0.0f, 1.0f);
 
     bool cellInRange = inRange;
-    const uint capValid = CollisionJobIn.Load(JobSlotSutureCapValid);
+    const uint capValid = CollisionStateIn.Load(JobSlotSutureCapValid);
     if (inRange && capValid != 0u)
     {
         const float3 capCenter = float3(
-            asfloat(CollisionJobIn.Load(JobSlotSutureCapCenterXBits)),
-            asfloat(CollisionJobIn.Load(JobSlotSutureCapCenterYBits)),
-            asfloat(CollisionJobIn.Load(JobSlotSutureCapCenterZBits)));
-        const float capSpread = asfloat(CollisionJobIn.Load(JobSlotSutureCapSpreadBits));
+            asfloat(CollisionStateIn.Load(JobSlotSutureCapCenterXBits)),
+            asfloat(CollisionStateIn.Load(JobSlotSutureCapCenterYBits)),
+            asfloat(CollisionStateIn.Load(JobSlotSutureCapCenterZBits)));
+        const float capSpread = asfloat(CollisionStateIn.Load(JobSlotSutureCapSpreadBits));
         const float capCos = clamp(1.0f - capSpread, -1.0f, 1.0f);
         const float capSin = sqrt(max(0.0f, 1.0f - capCos * capCos));
 
@@ -158,9 +158,9 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
 void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint lane = laneInGroup.x;
-    const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
-    const uint sourceTerraneCount = CollisionJobIn.Load(JobSlotSourceTerraneCount);
-    const uint receivedCount = CollideScratchCounters.Load(ScratchSlotReceivedCount);
+    const uint sutureCount = CollisionState.Load(ScratchSlotSutureCount);
+    const uint sourceTerraneCount = CollisionState.Load(JobSlotSourceTerraneCount);
+    const uint receivedCount = CollisionState.Load(ScratchSlotReceivedCount);
     const int rawDeficit = int(sourceTerraneCount) - int(receivedCount);
 
     if (sutureCount == 0u || rawDeficit <= 0)
@@ -174,13 +174,13 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
     const uint targetCell = threadId.x;
     if (targetCell < StepParams.PointCount)
     {
-        const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
+        const uint targetPlate = CollisionState.Load(JobSlotTargetPlate);
         const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, StepParams.PointCount));
         const bool isFree = !(targetFlags.IsAlive() && targetFlags.IsContinental());
 
         if (isFree)
         {
-            const float surgeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotSurgeRadiusBits));
+            const float surgeRadiusKm = asfloat(CollisionState.Load(JobSlotSurgeRadiusBits));
             const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
             const float distanceKm = SutureDistance.Load(targetCell);
             if (distanceKm < searchRadiusKm)
@@ -197,7 +197,7 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
     const uint binCount = SharedEscapeBins[lane];
     if (binCount > 0u)
     {
-        EscapeHistogram.Add(lane, binCount);
+        CollisionState.Add(CollisionEscapeHistBase + lane, binCount);
     }
 }
 
@@ -206,7 +206,7 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
 void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint lane = laneInGroup.x;
-    SharedEscapeBins[lane] = EscapeHistogram.Load(lane);
+    SharedEscapeBins[lane] = CollisionState.Load(CollisionEscapeHistBase + lane);
     GroupMemoryBarrierWithGroupSync();
 
     if (lane != 0u)
@@ -214,9 +214,9 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
         return;
     }
 
-    const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
-    const uint sourceTerraneCount = CollisionJob.Load(JobSlotSourceTerraneCount);
-    const uint receivedCount = CollideScratchCounters.Load(ScratchSlotReceivedCount);
+    const uint sutureCount = CollisionState.Load(ScratchSlotSutureCount);
+    const uint sourceTerraneCount = CollisionState.Load(JobSlotSourceTerraneCount);
+    const uint receivedCount = CollisionState.Load(ScratchSlotReceivedCount);
     const int rawDeficit = int(sourceTerraneCount) - int(receivedCount);
     const uint deficit = (sutureCount > 0u && rawDeficit > 0)
         ? uint(round(CollisionAreaKept * float(rawDeficit)))
@@ -224,11 +224,11 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
 
     if (deficit == 0u)
     {
-        CollisionJob.Store(JobSlotEscapeRadiusBits, asuint(-1.0f));
+        CollisionState.Store(JobSlotEscapeRadiusBits, asuint(-1.0f));
         return;
     }
 
-    const float surgeRadiusKm = asfloat(CollisionJob.Load(JobSlotSurgeRadiusBits));
+    const float surgeRadiusKm = asfloat(CollisionState.Load(JobSlotSurgeRadiusBits));
     const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
     const float binWidthKm = searchRadiusKm / float(EscapeHistogramBins);
 
@@ -249,7 +249,7 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
         cumulative = nextCumulative;
     }
 
-    CollisionJob.Store(JobSlotEscapeRadiusBits, asuint(escapeRadiusKm));
+    CollisionState.Store(JobSlotEscapeRadiusBits, asuint(escapeRadiusKm));
 }
 
 [shader("compute")]
@@ -262,18 +262,18 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
+    const uint sutureCount = CollisionStateIn.Load(ScratchSlotSutureCount);
     if (sutureCount == 0u)
     {
         return;
     }
 
-    const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
+    const uint targetPlate = CollisionStateIn.Load(JobSlotTargetPlate);
     uint targetFlat = PlateCellReadWriteAddress(targetPlate, targetCell, StepParams.PointCount);
     const float distanceKm = SutureDistance.Load(targetCell);
-    const float escapeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotEscapeRadiusBits));
-    const float surgeRadiusKm = asfloat(CollisionJobIn.Load(JobSlotSurgeRadiusBits));
-    const float surgeAmplitudeKm = asfloat(CollisionJobIn.Load(JobSlotSurgeAmplitudeBits));
+    const float escapeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotEscapeRadiusBits));
+    const float surgeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotSurgeRadiusBits));
+    const float surgeAmplitudeKm = asfloat(CollisionStateIn.Load(JobSlotSurgeAmplitudeBits));
 
     const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
     bool isContinental = targetFlags.IsAlive() && targetFlags.IsContinental();

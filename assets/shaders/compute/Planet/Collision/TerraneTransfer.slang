@@ -15,10 +15,10 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
     const uint targetCell = threadId.x;
     const bool inRange = targetCell < StepParams.PointCount;
 
-    const uint sourcePlate = CollisionJobIn.Load(JobSlotSourcePlate);
-    const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
-    const uint sourceSlot = CollisionJobIn.Load(JobSlotSourceSlot);
-    const bool hasSourceTerrane = CollisionJobIn.Load(JobSlotSourceTerraneCount) > 0u;
+    const uint sourcePlate = CollisionState.Load(JobSlotSourcePlate);
+    const uint targetPlate = CollisionState.Load(JobSlotTargetPlate);
+    const uint sourceSlot = CollisionState.Load(JobSlotSourceSlot);
+    const bool hasSourceTerrane = CollisionState.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     uint didTransfer = 0u;
@@ -34,14 +34,16 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
         const uint sourceCell = HealpixVecToPix(sourceLocalPos, StepParams.HealpixOrder);
 
         const uint sourceBlock = sourceSlot * blocksPerPlate + (sourceCell >> 2u);
-        const uint sourceMask = BkeMask.Load(sourceBlock);
+        const uint sourceBkeBase = sourceBlock * BkeSlotStride;
+        const uint sourceMask = BkeStateIn.Load(sourceBkeBase + BkeSlotMask);
         const bool isSourceContinental = (sourceMask & (1u << (sourceCell & 3u))) != 0u;
 
         bool inSourceTerrane = false;
         if (hasSourceTerrane && isSourceContinental)
         {
-            const uint sourceRoot = BkeParent.Load(sourceBlock);
-            inSourceTerrane = (sourceRoot != NoCollisionPair) && (BkeSeedFlag.Load(sourceRoot) != 0u);
+            const uint sourceRoot = BkeStateIn.Load(sourceBkeBase + BkeSlotParent);
+            inSourceTerrane = (sourceRoot != NoCollisionPair) &&
+                              (BkeStateIn.Load(sourceRoot * BkeSlotStride + BkeSlotSeedFlag) != 0u);
         }
 
         if (inSourceTerrane)
@@ -50,7 +52,7 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
             const CrustFlagBits targetFlags = LoadCrustFlags(targetRead);
             if (targetFlags.IsAlive() && targetFlags.IsContinental())
             {
-                const uint anchorSlot = CollideScratchCounters.Add(ScratchSlotSutureCount, 1u);
+                const uint anchorSlot = CollisionState.Add(ScratchSlotSutureCount, 1u);
                 SuturePoints.Store(anchorSlot, float4(targetLocalPos, 0.0f));
                 anchorPositionFixed = int3(round(targetLocalPos * SuturePositionFixedScale));
             }
@@ -74,22 +76,22 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
     {
         if (waveTransferred > 0u)
         {
-            CollideScratchCounters.Add(ScratchSlotReceivedCount, waveTransferred);
+            CollisionState.Add(ScratchSlotReceivedCount, waveTransferred);
         }
 
         if (waveSumX != 0)
         {
-            SuturePositionSum.Add(0u, waveSumX);
+            CollisionState.Add(CollisionSuturePosSumBase + 0u, uint(waveSumX));
         }
 
         if (waveSumY != 0)
         {
-            SuturePositionSum.Add(1u, waveSumY);
+            CollisionState.Add(CollisionSuturePosSumBase + 1u, uint(waveSumY));
         }
 
         if (waveSumZ != 0)
         {
-            SuturePositionSum.Add(2u, waveSumZ);
+            CollisionState.Add(CollisionSuturePosSumBase + 2u, uint(waveSumZ));
         }
     }
 }
@@ -104,51 +106,52 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint sourcePlate = CollisionJob.Load(JobSlotSourcePlate);
-    const uint sourceSlot = CollisionJob.Load(JobSlotSourceSlot);
-    const bool hasSourceTerrane = CollisionJob.Load(JobSlotSourceTerraneCount) > 0u;
+    const uint sourcePlate = CollisionState.Load(JobSlotSourcePlate);
+    const uint sourceSlot = CollisionState.Load(JobSlotSourceSlot);
+    const bool hasSourceTerrane = CollisionState.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
     const uint sourceBlock = sourceSlot * blocksPerPlate + (sourceCell >> 2u);
-    const uint sourceMask = BkeMask.Load(sourceBlock);
+    const uint sourceBkeBase = sourceBlock * BkeSlotStride;
+    const uint sourceMask = BkeStateIn.Load(sourceBkeBase + BkeSlotMask);
     if (hasSourceTerrane && (sourceMask & (1u << (sourceCell & 3u))) != 0u)
     {
-        const uint sourceRoot = BkeParent.Load(sourceBlock);
-        if (sourceRoot != NoCollisionPair && BkeSeedFlag.Load(sourceRoot) != 0u)
+        const uint sourceRoot = BkeStateIn.Load(sourceBkeBase + BkeSlotParent);
+        if (sourceRoot != NoCollisionPair && BkeStateIn.Load(sourceRoot * BkeSlotStride + BkeSlotSeedFlag) != 0u)
         {
             const uint sourceFlat = PlateCellReadAddress(sourcePlate, sourceCell, StepParams.PointCount);
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
-            DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionTerrane, 1u);
+            DiagKillStats.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionTerrane, 1u);
         }
     }
 
     // Thread 0 normalizes the suture anchor centroid for cap-culling NearestSuturePointCS.
     if (sourceCell == 0u)
     {
-        const uint sutureCount = CollideScratchCounters.Load(ScratchSlotSutureCount);
+        const uint sutureCount = CollisionState.Load(ScratchSlotSutureCount);
         if (sutureCount > 0u)
         {
             const float3 positionSum = float3(
-                float(SuturePositionSum.Load(0u)),
-                float(SuturePositionSum.Load(1u)),
-                float(SuturePositionSum.Load(2u)));
+                float(int(CollisionState.Load(CollisionSuturePosSumBase + 0u))),
+                float(int(CollisionState.Load(CollisionSuturePosSumBase + 1u))),
+                float(int(CollisionState.Load(CollisionSuturePosSumBase + 2u))));
             const float sumLength = length(positionSum);
             if (sumLength >= 1.0e-3f * SuturePositionFixedScale * float(sutureCount))
             {
                 const float3 capCenter = positionSum / sumLength;
-                CollisionJob.Store(JobSlotSutureCapCenterXBits, asuint(capCenter.x));
-                CollisionJob.Store(JobSlotSutureCapCenterYBits, asuint(capCenter.y));
-                CollisionJob.Store(JobSlotSutureCapCenterZBits, asuint(capCenter.z));
-                CollisionJob.Store(JobSlotSutureCapValid, 1u);
+                CollisionState.Store(JobSlotSutureCapCenterXBits, asuint(capCenter.x));
+                CollisionState.Store(JobSlotSutureCapCenterYBits, asuint(capCenter.y));
+                CollisionState.Store(JobSlotSutureCapCenterZBits, asuint(capCenter.z));
+                CollisionState.Store(JobSlotSutureCapValid, 1u);
             }
             else
             {
-                CollisionJob.Store(JobSlotSutureCapValid, 0u);
+                CollisionState.Store(JobSlotSutureCapValid, 0u);
             }
         }
         else
         {
-            CollisionJob.Store(JobSlotSutureCapValid, 0u);
+            CollisionState.Store(JobSlotSutureCapValid, 0u);
         }
     }
 }
@@ -164,15 +167,15 @@ void RefreshOwnersAfterCollisionCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const int sourcePlate = int(CollisionJobIn.Load(JobSlotSourcePlate));
-    const int targetPlate = int(CollisionJobIn.Load(JobSlotTargetPlate));
+    const int sourcePlate = int(CollisionStateIn.Load(JobSlotSourcePlate));
+    const int targetPlate = int(CollisionStateIn.Load(JobSlotTargetPlate));
 
     if (worldPointIndex == 0u)
     {
         // Invalidate both colliding plates' bounding caps so CountLiveCellsCS scans them in full
         // and rebuilds tight caps covering the newly transferred terrane and escape crust.
-        PlateCapCenters.Store(uint(sourcePlate), float4(0.0f, 0.0f, 0.0f, PlateCapNone));
-        PlateCapCenters.Store(uint(targetPlate), float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+        StorePlateCapCenter(uint(sourcePlate), float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+        StorePlateCapCenter(uint(targetPlate), float4(0.0f, 0.0f, 0.0f, PlateCapNone));
     }
 
     const OwnersData owners = LoadOwners(worldPointIndex);
@@ -184,7 +187,7 @@ void RefreshOwnersAfterCollisionCS(uint3 threadId : SV_DispatchThreadID)
     bool changed = false;
 
     const float3 worldPos = HealpixPixToVec(worldPointIndex, StepParams.HealpixOrder);
-    const float3x4 targetRotation = LoadRotation(uint(targetPlate));
+    const float3x4 targetRotation = LoadRotationRW(uint(targetPlate));
     const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
     const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellReadAddress(uint(targetPlate), targetCell, StepParams.PointCount));
     const bool targetAlive = targetFlags.IsAlive();

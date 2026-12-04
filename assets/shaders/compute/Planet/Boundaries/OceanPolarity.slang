@@ -26,12 +26,12 @@ void CountVotesCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint pair = uint(low) * StepParams.PlateCount + uint(high);
-    PairVotes.Add(pair, 1u);
+    const uint pairBase = (uint(low) * StepParams.PlateCount + uint(high)) * PairStatStride;
+    PairStats.Add(pairBase + PairStatVotes, 1u);
 
     if (owners.GetBestPlate() == low)
     {
-        LowVotes.Add(pair, 1u);
+        PairStats.Add(pairBase + PairStatLowVotes, 1u);
     }
 }
 
@@ -53,8 +53,8 @@ void SwapToMajorityCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint pair = uint(low) * StepParams.PlateCount + uint(high);
-    const bool lowWins = 2u * LowVotesIn.Load(pair) >= PairVotesIn.Load(pair);
+    const uint pairBase = (uint(low) * StepParams.PlateCount + uint(high)) * PairStatStride;
+    const bool lowWins = 2u * PairStatsIn.Load(pairBase + PairStatLowVotes) >= PairStatsIn.Load(pairBase + PairStatVotes);
     const bool lowIsOnTop = owners.GetBestPlate() == low;
     if (lowIsOnTop == lowWins)
     {

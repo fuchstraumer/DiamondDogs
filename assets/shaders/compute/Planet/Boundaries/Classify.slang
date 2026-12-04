@@ -331,11 +331,6 @@ void SmoothBoundaryClassCS(uint3 threadId : SV_DispatchThreadID)
 }
 
 
-float4 LoadPoleRates(uint plate)
-{
-    return PoleRatesIn.Load(plate);
-}
-
 void WriteNewOceanCrust(uint flat)
 {
     const uint newFlagBits = PackCrustFlags(true, false);

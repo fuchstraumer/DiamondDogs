@@ -55,15 +55,15 @@ internal static const uint JobSlotSutureCapCenterZBits = 12u;
 internal static const uint JobSlotSutureCapValid = 13u;
 internal static const uint JobSlotSutureCapSpreadBits = 14u;
 
-// CollideScratchCounters word indices (8 uints total).
-internal static const uint ScratchSlotTerraneCountA = 0u;
-internal static const uint ScratchSlotTerraneCountB = 1u;
-internal static const uint ScratchSlotSutureCount = 2u;
-internal static const uint ScratchSlotReceivedCount = 3u;
-internal static const uint ScratchSlotTotalContA = 4u;
-internal static const uint ScratchSlotTotalContB = 5u;
-internal static const uint ScratchSlotTotalOceanA = 6u;
-internal static const uint ScratchSlotTotalOceanB = 7u;
+// CollideScratchCounters word indices inside CollisionState (8 uints starting at CollisionScratchBase = 16).
+internal static const uint ScratchSlotTerraneCountA = CollisionScratchBase + 0u;
+internal static const uint ScratchSlotTerraneCountB = CollisionScratchBase + 1u;
+internal static const uint ScratchSlotSutureCount = CollisionScratchBase + 2u;
+internal static const uint ScratchSlotReceivedCount = CollisionScratchBase + 3u;
+internal static const uint ScratchSlotTotalContA = CollisionScratchBase + 4u;
+internal static const uint ScratchSlotTotalContB = CollisionScratchBase + 5u;
+internal static const uint ScratchSlotTotalOceanA = CollisionScratchBase + 6u;
+internal static const uint ScratchSlotTotalOceanB = CollisionScratchBase + 7u;
 
 internal static const float2 k_ProbeCompass[8] =
 {
@@ -135,15 +135,15 @@ bool FindDockingOverlap(in OwnersData owners, out uint lowPlate, out uint highPl
 
     const uint low = uint(min(bestPlate, secondPlate));
     const uint high = uint(max(bestPlate, secondPlate));
-    const uint pair = low * StepParams.PlateCount + high;
-    const uint pairVotes = PairVotesIn.Load(pair);
+    const uint pairBase = (low * StepParams.PlateCount + high) * PairStatStride;
+    const uint pairVotes = PairStats.Load(pairBase + PairStatVotes);
     if (pairVotes < MinDockPolarityVotes)
     {
         return false;
     }
 
     // the plate that more ocean-overlap points put on top overrides; the other plate goes down
-    const bool lowOverrides = 2u * LowVotesIn.Load(pair) >= pairVotes;
+    const bool lowOverrides = 2u * PairStats.Load(pairBase + PairStatLowVotes) >= pairVotes;
     const uint downgoingPlate = lowOverrides ? high : low;
     const uint continentalPlate = uint(bestFlags.IsContinental() ? bestPlate : secondPlate);
     if (continentalPlate != downgoingPlate)
@@ -261,19 +261,20 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
     const uint pairIndex = isDocking
         ? highPlate * StepParams.PlateCount + lowPlate
         : lowPlate * StepParams.PlateCount + highPlate;
+    const uint pairBase = pairIndex * PairStatStride;
     const float4 poleRatesLow = LoadPoleRates(lowPlate);
     const float4 poleRatesHigh = LoadPoleRates(highPlate);
     const float3 relativeSpin = (poleRatesLow.xyz * poleRatesLow.w) - (poleRatesHigh.xyz * poleRatesHigh.w);
     const float3 worldPoint = HealpixPixToVec(worldPointIndex, StepParams.HealpixOrder);
     const float convergenceSpeed = length(cross(relativeSpin, worldPoint)) * PlanetRadiusKm;
 
-    CollisionPairCount.Add(pairIndex, 1u);
-    CollisionPairSpeedSum.Add(pairIndex, uint(round(convergenceSpeed * CollisionSpeedFixedScale)));
+    PairStats.Add(pairBase + PairStatCollisionCount, 1u);
+    PairStats.Add(pairBase + PairStatCollisionSpeedSum, uint(round(convergenceSpeed * CollisionSpeedFixedScale)));
 
     // a terrane docks at first contact, so a dock needs no depth test and no deep count
     if (!isDocking && IsOverlapDeepEnough(worldPoint, lowPlate, highPlate, uint(owners.GetSecondPlate())))
     {
-        CollisionPairDeepCount.Add(pairIndex, 1u);
+        PairStats.Add(pairBase + PairStatCollisionDeepCount, 1u);
     }
 }
 
@@ -301,7 +302,7 @@ uint SelectDockPair(uint lane, uint totalPairs)
 
         const uint dockIndex = plateB * StepParams.PlateCount + plateA;
         const bool coolingDown = stepIndex < DockCooldownIn.Load(pairIndex);
-        if (!coolingDown && CollisionPairCountIn.Load(dockIndex) >= MinCollisionCells)
+        if (!coolingDown && PairStatsIn.Load(dockIndex * PairStatStride + PairStatCollisionCount) >= MinCollisionCells)
         {
             localBestKey = min(localBestKey, (pairIndex + totalPairs - startPair) % totalPairs);
         }
@@ -321,8 +322,9 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
     uint localBestPair = NoCollisionPair;
     for (uint pairIndex = lane; pairIndex < totalPairs; pairIndex += 32u)
     {
-        const uint overlapCount = CollisionPairCountIn.Load(pairIndex);
-        const uint deepCount = CollisionPairDeepCountIn.Load(pairIndex);
+        const uint pairBase = pairIndex * PairStatStride;
+        const uint overlapCount = PairStatsIn.Load(pairBase + PairStatCollisionCount);
+        const uint deepCount = PairStatsIn.Load(pairBase + PairStatCollisionDeepCount);
         if (overlapCount >= MinCollisionCells && deepCount > 0u)
         {
             localBestPair = min(localBestPair, pairIndex);
@@ -340,7 +342,7 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
     {
         for (uint bin = lane; bin < EscapeHistogramBins; bin += 32u)
         {
-            EscapeHistogram.Store(bin, 0u);
+            CollisionState.Store(CollisionEscapeHistBase + bin, 0u);
         }
     }
 
@@ -351,8 +353,8 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
 
     if (winningPair == NoCollisionPair)
     {
-        CollisionJob.Store(JobSlotPlateA, NoCollisionPair);
-        CollisionJob.Store(JobSlotPlateB, NoCollisionPair);
+        CollisionState.Store(JobSlotPlateA, NoCollisionPair);
+        CollisionState.Store(JobSlotPlateB, NoCollisionPair);
         [unroll]
         for (uint slot = 0u; slot < 4u; ++slot)
         {
@@ -366,25 +368,26 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint plateA = winningPair / StepParams.PlateCount;
     const uint plateB = winningPair % StepParams.PlateCount;
     const uint countIndex = isDockJob ? (plateB * StepParams.PlateCount + plateA) : winningPair;
-    const uint overlapCount = max(CollisionPairCountIn.Load(countIndex), 1u);
-    const float averageSpeed = (float(CollisionPairSpeedSumIn.Load(countIndex)) / CollisionSpeedFixedScale)
+    const uint countBase = countIndex * PairStatStride;
+    const uint overlapCount = max(PairStatsIn.Load(countBase + PairStatCollisionCount), 1u);
+    const float averageSpeed = (float(PairStatsIn.Load(countBase + PairStatCollisionSpeedSum)) / CollisionSpeedFixedScale)
                              / float(overlapCount);
 
-    CollisionJob.Store(JobSlotPlateA, plateA);
-    CollisionJob.Store(JobSlotPlateB, plateB);
-    CollisionJob.Store(JobSlotAverageSpeedBits, asuint(averageSpeed));
-    CollisionJob.Store(JobSlotSutureCapValid, 0u);
-    CollisionJob.Store(JobSlotEscapeRadiusBits, asuint(-1.0f));
+    CollisionState.Store(JobSlotPlateA, plateA);
+    CollisionState.Store(JobSlotPlateB, plateB);
+    CollisionState.Store(JobSlotAverageSpeedBits, asuint(averageSpeed));
+    CollisionState.Store(JobSlotSutureCapValid, 0u);
+    CollisionState.Store(JobSlotEscapeRadiusBits, asuint(-1.0f));
 
     [unroll]
     for (uint counterIndex = 0u; counterIndex < 8u; ++counterIndex)
     {
-        CollideScratchCounters.Store(counterIndex, 0u);
+        CollisionState.Store(CollisionScratchBase + counterIndex, 0u);
     }
 
-    SuturePositionSum.Store(0u, 0);
-    SuturePositionSum.Store(1u, 0);
-    SuturePositionSum.Store(2u, 0);
+    CollisionState.Store(CollisionSuturePosSumBase + 0u, 0u);
+    CollisionState.Store(CollisionSuturePosSumBase + 1u, 0u);
+    CollisionState.Store(CollisionSuturePosSumBase + 2u, 0u);
 
     const uint tilesPerPlate = StepParams.PointCount >> 8u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;

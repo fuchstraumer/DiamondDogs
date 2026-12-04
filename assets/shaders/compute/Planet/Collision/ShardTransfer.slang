@@ -16,8 +16,8 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
-    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
+    const uint acceptedSourceMask = ShardStateIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardStateIn.Load(ShardJobAcceptedTargetMask);
     const uint order = StepParams.HealpixOrder;
     const float3 cellPlatePos = HealpixPixToVec(targetCell, order);
     uint targetMask = acceptedTargetMask;
@@ -83,9 +83,9 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
-    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
-    const uint acceptedRetiredMask = ShardJobIn.Load(ShardJobAcceptedRetiredMask);
+    const uint acceptedSourceMask = ShardStateIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardStateIn.Load(ShardJobAcceptedTargetMask);
+    const uint acceptedRetiredMask = ShardStateIn.Load(ShardJobAcceptedRetiredMask);
 
     // Whole-plate retirements clear every live cell on each retired plate, including hidden overlapped cells.
     uint retiredMask = acceptedRetiredMask;
@@ -100,7 +100,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         if (LoadCrustFlags(retiredFlat).IsAlive())
         {
             StoreCrustFlags(retiredFlat, 0u);
-            DiagCellLoss.Add(retiredPlate * DiagCellLossWords + DiagLossShardRetired, 1u);
+            DiagKillStats.Add(retiredPlate * DiagCellLossWords + DiagLossShardRetired, 1u);
         }
     }
 
@@ -138,7 +138,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         StoreCrustFlags(sourceFlat, 0u);
-        DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossShardAbsorbed, 1u);
+        DiagKillStats.Add(sourcePlate * DiagCellLossWords + DiagLossShardAbsorbed, 1u);
     }
 }
 
@@ -155,8 +155,8 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint acceptedSourceMask = ShardJobIn.Load(ShardJobAcceptedSourceMask);
-    const uint acceptedTargetMask = ShardJobIn.Load(ShardJobAcceptedTargetMask);
+    const uint acceptedSourceMask = ShardStateIn.Load(ShardJobAcceptedSourceMask);
+    const uint acceptedTargetMask = ShardStateIn.Load(ShardJobAcceptedTargetMask);
 
     const OwnersData owners = LoadOwners(worldPoint);
     int bestPlate = owners.GetBestPlate();

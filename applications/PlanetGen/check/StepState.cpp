@@ -175,13 +175,39 @@ namespace planet
         return storage == CrustFlagStorage::Bytes ? sizeof(uint8_t) : sizeof(uint32_t);
     }
 
+    std::vector<math::Float4> PackPlateMotion(std::span<const math::Float4> rotations,
+                                              std::span<const math::Float4> pole_rates,
+                                              std::span<const math::Float4> cap_centers,
+                                              uint32_t plate_count)
+    {
+        const size_t rotCount = static_cast<size_t>(plate_count) * 3u;
+        const size_t poleCount = static_cast<size_t>(plate_count);
+        std::vector<math::Float4> motion(static_cast<size_t>(plate_count) * 5u,
+                                         math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
+
+        for (size_t i = 0u; i < std::min(rotations.size(), rotCount); ++i)
+        {
+            motion[i] = rotations[i];
+        }
+
+        for (size_t i = 0u; i < std::min(pole_rates.size(), poleCount); ++i)
+        {
+            motion[rotCount + i] = pole_rates[i];
+        }
+
+        for (size_t i = 0u; i < std::min(cap_centers.size(), poleCount); ++i)
+        {
+            motion[rotCount + poleCount + i] = cap_centers[i];
+        }
+
+        return motion;
+    }
+
     bool AddIdentityTileBuffers(GpuBuffers& buffers, StepSize size)
     {
         const std::vector<uint32_t> identityTable = MakeIdentityTilePageTable(size.PointCount, size.PlateCount);
         return buffers.AddStorage("TilePageTable", std::as_bytes(std::span{ identityTable }), false) == PlanetGpuError::Success &&
-               buffers.AddZeroedStorage("TileAllocator", k_TileAllocatorWords * sizeof(uint32_t), false) == PlanetGpuError::Success &&
-               buffers.AddZeroedStorage("FreeTiles", sizeof(uint32_t), false) == PlanetGpuError::Success &&
-               buffers.AddZeroedStorage("ReturnedTiles", sizeof(uint32_t), false) == PlanetGpuError::Success;
+               buffers.AddZeroedStorage("TileAllocator", (k_TileAllocatorWords + 2u) * sizeof(uint32_t), false) == PlanetGpuError::Success;
     }
 
     bool AddParamsUniform(GpuBuffers& buffers,

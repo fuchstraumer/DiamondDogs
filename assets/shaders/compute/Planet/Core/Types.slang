@@ -138,51 +138,97 @@ internal float WideSumToFloat(int low, int high)
     return Wide64.Make(uint(low), uint(high)).ToFloat();
 }
 
-internal void AddPlateCounters(uint where, int4 counters)
+internal void AddPlateCounters(uint plate, int4 counters)
 {
-    AddWideSum(PlateCounters, where + 0u, PlatePositionHigh, where + 0u, counters.x);
-    AddWideSum(PlateCounters, where + 1u, PlatePositionHigh, where + 1u, counters.y);
-    AddWideSum(PlateCounters, where + 2u, PlatePositionHigh, where + 2u, counters.z);
-    PlateCounters.Add(where + 3u, counters.w);
+    const uint base = plate * PlateStatStepStride;
+    AddWideSum(PlateStats, base + PlateStatPosLowX, PlateStats, base + PlateStatPosHighX, counters.x);
+    AddWideSum(PlateStats, base + PlateStatPosLowY, PlateStats, base + PlateStatPosHighY, counters.y);
+    AddWideSum(PlateStats, base + PlateStatPosLowZ, PlateStats, base + PlateStatPosHighZ, counters.z);
+    PlateStats.Add(base + PlateStatCellCount, counters.w);
 }
 
-internal int4 LoadPlateCountersIn(uint where)
+internal int4 LoadPlateCountersIn(uint plate)
 {
-    return PlateCountersIn.Load(where);
+    const uint base = plate * PlateStatStepStride;
+    return int4(PlateStatsIn.Load(base + PlateStatPosLowX),
+                PlateStatsIn.Load(base + PlateStatPosLowY),
+                PlateStatsIn.Load(base + PlateStatPosLowZ),
+                PlateStatsIn.Load(base + PlateStatCellCount));
 }
 
 // the position sum of a plate in PositionSumScale units, from both words
 internal float3 LoadPlatePositionSumIn(uint plate)
 {
-    const int4 low = PlateCountersIn.Load(plate);
-    const int4 high = PlatePositionHighIn.Load(plate);
+    const uint base = plate * PlateStatStepStride;
+    const int4 low = LoadPlateCountersIn(plate);
+    const int3 high = int3(PlateStatsIn.Load(base + PlateStatPosHighX),
+                           PlateStatsIn.Load(base + PlateStatPosHighY),
+                           PlateStatsIn.Load(base + PlateStatPosHighZ));
 
     return float3(WideSumToFloat(low.x, high.x), WideSumToFloat(low.y, high.y), WideSumToFloat(low.z, high.z));
 }
 
-internal void AddPlatePull(uint where, int3 pull)
+internal void AddPlatePull(uint plate, int3 pull)
 {
-    PlatePull.Add(where, pull.x);
-    PlatePull.Add(where + 1u, pull.y);
-    PlatePull.Add(where + 2u, pull.z);
-}
-
-internal int3 LoadPlatePull(uint where)
-{
-    int3 pull;
-    pull.x = PlatePull.Load(where);
-    pull.y = PlatePull.Load(where + 1u);
-    pull.z = PlatePull.Load(where + 2u);
-    return pull;
+    const uint base = plate * PlateStatStepStride;
+    PlateStats.Add(base + PlateStatPullX, pull.x);
+    PlateStats.Add(base + PlateStatPullY, pull.y);
+    PlateStats.Add(base + PlateStatPullZ, pull.z);
 }
 
 internal float3x4 LoadRotation(uint plate)
 {
     float3x4 rotation;
-    rotation[0] = Rotations.Load(plate * 3u + 0u);
-    rotation[1] = Rotations.Load(plate * 3u + 1u);
-    rotation[2] = Rotations.Load(plate * 3u + 2u);
+    rotation[0] = PlateMotionIn.Load(plate * 3u + 0u);
+    rotation[1] = PlateMotionIn.Load(plate * 3u + 1u);
+    rotation[2] = PlateMotionIn.Load(plate * 3u + 2u);
     return rotation;
+}
+
+internal float3x4 LoadRotationRW(uint plate)
+{
+    float3x4 rotation;
+    rotation[0] = PlateMotion.Load(plate * 3u + 0u);
+    rotation[1] = PlateMotion.Load(plate * 3u + 1u);
+    rotation[2] = PlateMotion.Load(plate * 3u + 2u);
+    return rotation;
+}
+
+internal void StoreRotation(uint plate, float4 r0, float4 r1, float4 r2)
+{
+    PlateMotion.Store(plate * 3u + 0u, r0);
+    PlateMotion.Store(plate * 3u + 1u, r1);
+    PlateMotion.Store(plate * 3u + 2u, r2);
+}
+
+internal float4 LoadPoleRates(uint plate)
+{
+    return PlateMotionIn.Load(3u * StepParams.PlateCount + plate);
+}
+
+internal float4 LoadPoleRatesRW(uint plate)
+{
+    return PlateMotion.Load(3u * StepParams.PlateCount + plate);
+}
+
+internal void StorePoleRates(uint plate, float4 value)
+{
+    PlateMotion.Store(3u * StepParams.PlateCount + plate, value);
+}
+
+internal float4 LoadPlateCapCenter(uint plate)
+{
+    return PlateMotionIn.Load(4u * StepParams.PlateCount + plate);
+}
+
+internal float4 LoadPlateCapCenterRW(uint plate)
+{
+    return PlateMotion.Load(4u * StepParams.PlateCount + plate);
+}
+
+internal void StorePlateCapCenter(uint plate, float4 value)
+{
+    PlateMotion.Store(4u * StepParams.PlateCount + plate, value);
 }
 
 internal float3 WorldToPlate(in float3 worldPos, in float3x4 rotation)
@@ -738,7 +784,7 @@ internal uint PopFreeTile()
         return NoTile;
     }
 
-    return FreeTiles.Load(uint(previousTop - 1));
+    return uint(TileAllocator.Load(TileFreeBase + uint(previousTop - 1)));
 }
 
 internal uint ClaimTile(in uint entry)
@@ -780,7 +826,7 @@ internal uint ClaimTile(in uint entry)
                         {
                             // another wave claimed the tile before us, release pass pushes the free tile back onto the stack
                             const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
-                            ReturnedTiles.Store(uint(returnSlot), freeTile);
+                            TileAllocator.Store(TileFreeBase + StepParams.PoolTiles + uint(returnSlot), int(freeTile));
                             claimed = winnerTile;
                         }
                     }
@@ -848,5 +894,10 @@ internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCo
 // wave perform the load, since this doesn't seem to be scalarizing as expected
 internal uint LoadPlateLiveOffset(uniform uint plate_count)
 {
-    return WaveReadLaneFirst(PlateLiveOffset.Load(plate_count));
+    return WaveReadLaneFirst(LiveCellIn.Load(plate_count));
+}
+
+internal uint LoadLiveCell(uint slot)
+{
+    return LiveCellIn.Load(LiveOffsetHeaderWords + slot);
 }

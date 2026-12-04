@@ -229,31 +229,31 @@ void KillIfSubducted(uint plate, uint cell)
 
         const uint ageBin = min(uint(cellAgeMy / DiagKillAgeBinMy), DiagKillAgeBins - 1u);
         const uint diagBase = plate * DiagCellLossWords;
-        DiagCellLoss.Add(diagBase + ageBin, 1u);
+        DiagKillStats.Add(diagBase + ageBin, 1u);
 
         // diagnostics only: the boundary class at the kill point (0 none, 1 closing, 2 spreading, 3 transform) for young
         // and older cells, the kill under a continent, and the kill by the buried rule (no closing test ran)
         const uint boundaryClass = uint(BoundaryClassIn.Load(worldPoint)) & 3u;
         const uint youngOffset = (cellAgeMy < DiagYoungKillMy) ? 0u : 4u;
-        DiagCellLoss.Add(diagBase + DiagKillBoundaryClassBase + youngOffset + boundaryClass, 1u);
+        DiagKillStats.Add(diagBase + DiagKillBoundaryClassBase + youngOffset + boundaryClass, 1u);
 
         const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(topOwners.GetBestCell()), StepParams.PointCount);
         float3 unusedNormal;
 
         if (LoadCrustFlags(topFlat).IsContinental())
         {
-            DiagCellLoss.Add(diagBase + DiagKillUnderContinentBase + ageBin, 1u);
+            DiagKillStats.Add(diagBase + DiagKillUnderContinentBase + ageBin, 1u);
         }
         else if (cellAgeMy < DiagYoungKillMy)
         {
             // a young cell under ocean: bin the age of the ocean on top
             const float topAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
             const uint topBin = min(uint(topAgeMy / DiagKillAgeBinMy), DiagKillAgeBins - 1u);
-            DiagCellLoss.Add(diagBase + DiagYoungKillTopAgeBase + topBin, 1u);
+            DiagKillStats.Add(diagBase + DiagYoungKillTopAgeBase + topBin, 1u);
 
             if (topAgeMy < DiagYoungKillMy)
             {
-                DiagKillMap.Add(worldPoint, 1u);
+                DiagKillStats.Add(StepParams.PlateCount * DiagCellLossWords + worldPoint, 1u);
             }
         }
 
@@ -278,12 +278,12 @@ void KillIfSubducted(uint plate, uint cell)
                 : max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
             const bool youngUnderYoung = (cellAgeMy < DiagYoungKillMy) && (topAgeForClass < DiagYoungKillMy);
             const uint classBase = youngUnderYoung ? DiagClosingYoungBase : DiagClosingOtherBase;
-            DiagCellLoss.Add(diagBase + classBase + speedBin, 1u);
+            DiagKillStats.Add(diagBase + classBase + speedBin, 1u);
         }
 
         if (!EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, StepParams.HealpixOrder), worldPoint, plate, unusedNormal))
         {
-            DiagCellLoss.Add(diagBase + DiagKillBuriedBase + ageBin, 1u);
+            DiagKillStats.Add(diagBase + DiagKillBuriedBase + ageBin, 1u);
         }
     }
 }
@@ -294,7 +294,7 @@ void KillIfSubducted(uint plate, uint cell)
 // cross(centre, point) that SumPullCS uses, here in the plate frame, so the memory moves with the plate.
 void AddSlabFlux(uint plate, float3 localPos, float cellAgeMy)
 {
-    const float4 cap = PlateCapCenters.Load(plate);
+    const float4 cap = LoadPlateCapCenter(plate);
 
     if (cap.w != PlateCapValid)
     {
@@ -313,10 +313,10 @@ void AddSlabFlux(uint plate, float3 localPos, float cellAgeMy)
     const float thickness = sqrt(clamp(cellAgeMy / max(ShapingConstants.PlateThickeningAgeMy, 1.0f), 0.0f, 1.0f));
     const float weight = cellArea * thickness / max(ShapingConstants.SlabFullLengthKm, 1.0f);
     const int3 flux = int3(round(axis * (weight * SlabFluxScale / axisLength)));
-    const uint base = plate * 3u;
-    PlateSlabFlux.Add(base + 0u, flux.x);
-    PlateSlabFlux.Add(base + 1u, flux.y);
-    PlateSlabFlux.Add(base + 2u, flux.z);
+    const uint base = plate * PlateStatStepStride;
+    PlateStats.Add(base + PlateStatSlabFluxX, flux.x);
+    PlateStats.Add(base + PlateStatSlabFluxY, flux.y);
+    PlateStats.Add(base + PlateStatSlabFluxZ, flux.z);
 }
 
 void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAgeMy)

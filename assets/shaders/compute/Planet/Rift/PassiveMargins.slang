@@ -35,6 +35,7 @@ internal static const uint RiftJobFirst = 4u;   // 3 words: cut plane normal (co
 internal static const uint RiftJobSecond = 7u;  // 3 words: unused (continental) or old-ocean centroid (collapse)
 internal static const uint RiftJobOutcome = 10u; // telemetry outcome code (RiftOutcome*)
 internal static const uint RiftJobMode = 11u;   // 0 = continental rift, 1 = passive-margin collapse
+internal static const uint RiftJobDispatchBase = 12u; // 3 words: indirect dispatch {groupCountX, 1, 1}
 internal static const uint NoPlate = 0xffffffffu;
 
 internal static const uint RiftModeContinental = 0u;
@@ -88,20 +89,15 @@ internal static const uint PassiveCollapseMinFreeSlots = 4u;
 internal static const float PassiveCollapseSpeedKmPerMy = 35.0f;
 internal static const float PassiveCollapsePushOffsetMy = 20.0f;
 
-// incubation time of each plate, in My of warm mantle
-Floats PlateIncubation;
-// the mode of the split that last filled each plate slot (RiftModeContinental or RiftModePassiveCollapse). At most one
-// collapse plate is alive at a time, so that collapse plates do not take every free slot from the continental rifts
-Words PlateRiftMode;
-[ls_resource_tags("SameAs:PlateRift")]
-Points PlateRiftRW;
-[ls_resource_tags("Access:WriteOnly")]
-Words RiftJob;
-[ls_resource_tags("SameAs:RiftJob")]
-WordsIn RiftJobIn;
-// 3 words: the group count of SplitPlateCS and RefreshOwnersAfterRiftCS (0 when no plate rifts)
-[ls_resource_tags("Access:WriteOnly")]
-Words RiftDispatch;
+internal uint PassiveMarginStatsBase()
+{
+    return StepParams.PlateCount * PlateStatStepStride;
+}
+
+internal uint PlateRiftStateBase()
+{
+    return PassiveMarginStatsBase() + PassiveMarginStatsWords;
+}
 
 internal uint RiftHash(uint value)
 {
@@ -155,42 +151,40 @@ internal void StoreRiftVector(uint slot, float3 value)
     RiftJob.Store(slot + 2u, asuint(value.z));
 }
 
-internal float3x3 LoadRotationRW(uint plate)
-{
-    return float3x3(RotationsRW.Load(plate * 3u + 0u).xyz,
-                    RotationsRW.Load(plate * 3u + 1u).xyz,
-                    RotationsRW.Load(plate * 3u + 2u).xyz);
-}
-
 internal void ClearRiftJob(uint outcome)
 {
     RiftJob.Store(RiftJobActive, 0u);
     RiftJob.Store(RiftJobOutcome, outcome);
     RiftJob.Store(RiftJobMode, RiftModeContinental);
-    RiftDispatch.Store(0u, 0u);
-    RiftDispatch.Store(1u, 1u);
-    RiftDispatch.Store(2u, 1u);
+    RiftJob.Store(RiftJobDispatchBase + 0u, 0u);
+    RiftJob.Store(RiftJobDispatchBase + 1u, 1u);
+    RiftJob.Store(RiftJobDispatchBase + 2u, 1u);
 }
 
-// Clears the 1152-word PassiveMarginStats scratch buffer (low and high words) before ScanPassiveMarginsCS.
+// Clears the 1152-word PassiveMarginStats slice inside PlateStats (low and high words) before ScanPassiveMarginsCS.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ClearPassiveMarginsCS(uint3 threadId : SV_DispatchThreadID)
 {
+    const uint marginBase = PassiveMarginStatsBase();
+
     for (uint word = threadId.x; word < PassiveMarginWords; word += 64u)
     {
-        PassiveMarginStats.Store(word, 0);
+        PlateStats.Store(marginBase + word, 0);
     }
 }
 
 internal void AddPassiveMarginSum(uint index, int value)
 {
-    AddWideSum(PassiveMarginStats, index, PassiveMarginStats, PassiveMarginHighBase + index, value);
+    const uint marginBase = PassiveMarginStatsBase();
+    AddWideSum(PlateStats, marginBase + index, PlateStats, marginBase + PassiveMarginHighBase + index, value);
 }
 
-internal float LoadPassiveMarginSumIn(uint index)
+internal float LoadPassiveMarginSumFromStats(uint index)
 {
-    return WideSumToFloat(PassiveMarginStatsIn.Load(index), PassiveMarginStatsIn.Load(PassiveMarginHighBase + index));
+    const uint marginBase = PassiveMarginStatsBase();
+    return WideSumToFloat(PlateStats.Load(marginBase + index),
+                          PlateStats.Load(marginBase + PassiveMarginHighBase + index));
 }
 
 
@@ -243,7 +237,7 @@ internal void FlushPassiveMarginStats(uint plate, in AccumulateMarginCellOutputS
         AddPassiveMarginSum(base + PassiveMarginContSumX, stats.continentPos.x);
         AddPassiveMarginSum(base + PassiveMarginContSumY, stats.continentPos.y);
         AddPassiveMarginSum(base + PassiveMarginContSumZ, stats.continentPos.z);
-        PassiveMarginStats.Add(base + PassiveMarginContCount, stats.continentCount);
+        PlateStats.Add(PassiveMarginStatsBase() + base + PassiveMarginContCount, stats.continentCount);
         AddPassiveMarginSum(base + PassiveMarginContSqSumXX, stats.continentSq.x);
         AddPassiveMarginSum(base + PassiveMarginContSqSumYY, stats.continentSq.y);
         AddPassiveMarginSum(base + PassiveMarginContSqSumZZ, stats.continentSq.z);
@@ -257,7 +251,7 @@ internal void FlushPassiveMarginStats(uint plate, in AccumulateMarginCellOutputS
         AddPassiveMarginSum(base + PassiveMarginOldOceanSumX, stats.oldOceanPos.x);
         AddPassiveMarginSum(base + PassiveMarginOldOceanSumY, stats.oldOceanPos.y);
         AddPassiveMarginSum(base + PassiveMarginOldOceanSumZ, stats.oldOceanPos.z);
-        PassiveMarginStats.Add(base + PassiveMarginOldOceanCount, stats.oldOceanCount);
+        PlateStats.Add(PassiveMarginStatsBase() + base + PassiveMarginOldOceanCount, stats.oldOceanCount);
     }
 
     if (stats.coastEdges > 0)
@@ -265,7 +259,7 @@ internal void FlushPassiveMarginStats(uint plate, in AccumulateMarginCellOutputS
         AddPassiveMarginSum(base + PassiveMarginCoastAxisSumX, stats.coastAxis.x);
         AddPassiveMarginSum(base + PassiveMarginCoastAxisSumY, stats.coastAxis.y);
         AddPassiveMarginSum(base + PassiveMarginCoastAxisSumZ, stats.coastAxis.z);
-        PassiveMarginStats.Add(base + PassiveMarginCoastEdgeCount, stats.coastEdges);
+        PlateStats.Add(PassiveMarginStatsBase() + base + PassiveMarginCoastEdgeCount, stats.coastEdges);
     }
 }
 
@@ -402,9 +396,9 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
 
     if (laneID.x == 0u)
     {
-        const uint firstPlate = PlateOfFlatCell(LiveCell.Load(chunkBase), StepParams.PointCount);
+        const uint firstPlate = PlateOfFlatCell(LoadLiveCell(chunkBase), StepParams.PointCount);
         const uint lastSlot = min(chunkBase + PassiveMarginChunkCells - 1u, totalLive - 1u);
-        const uint lastPlate = PlateOfFlatCell(LiveCell.Load(lastSlot), StepParams.PointCount);
+        const uint lastPlate = PlateOfFlatCell(LoadLiveCell(lastSlot), StepParams.PointCount);
         SharedGroupPlate = (firstPlate == lastPlate) ? firstPlate : NoPlate;
     }
 
@@ -428,7 +422,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
             if (slot < totalLive)
             {
                 AccumulateMarginCellInputState input = {};
-                input.flat = LiveCell.Load(slot);
+                input.flat = LoadLiveCell(slot);
                 input.plate = groupPlate;
                 input.cell = input.flat - input.plate * StepParams.PointCount;
                 AccumulatePassiveMarginCell(input, output);
@@ -449,7 +443,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
                     laneID.x == PassiveMarginCoastEdgeCount)
                 {
                     // these are the counters that won't overflow, directly add to the stats
-                    PassiveMarginStats.Add(dstOffset, laneSum);
+                    PlateStats.Add(PassiveMarginStatsBase() + dstOffset, laneSum);
                 }
                 else
                 {
@@ -472,7 +466,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
             }
 
             AccumulateMarginCellInputState input = {};
-            input.flat = LiveCell.Load(slot);
+            input.flat = LoadLiveCell(slot);
             input.plate = PlateOfFlatCell(input.flat, pointCount);
             input.cell = input.flat - input.plate * pointCount;
 

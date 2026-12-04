@@ -202,25 +202,16 @@ namespace planet
             "ComputeSutureCapSpreadCS", "NearestSuturePointCS", "EscapeHistogramCS", "EscapePrefixSumCS", "ApplyEscapeAndSurgeCS",
         };
 
-        // PairVotes and LowVotes stay zero: with no ocean-overlap polarity, no pair docks
-        constexpr std::array<StepBufferSpec, 16> k_CollideZeroedBuffers
+        // PairVotes and LowVotes in PairStats stay zero: with no ocean-overlap polarity, no pair docks
+        constexpr std::array<StepBufferSpec, 7> k_CollideZeroedBuffers
         {
-            StepBufferSpec{ "PairVotes", BufferExtent::PlatesSquared },
-            StepBufferSpec{ "LowVotes", BufferExtent::PlatesSquared },
+            StepBufferSpec{ "PairStats", BufferExtent::PairStats },
             StepBufferSpec{ "DockCooldown", BufferExtent::PlatesSquared },
-            StepBufferSpec{ "CollisionPairCount", BufferExtent::PlatesSquared },
-            StepBufferSpec{ "CollisionPairSpeedSum", BufferExtent::PlatesSquared },
-            StepBufferSpec{ "CollisionPairDeepCount", BufferExtent::PlatesSquared },
-            StepBufferSpec{ "CollisionJob", BufferExtent::CollideJob },
+            StepBufferSpec{ "CollisionState", BufferExtent::CollisionState },
             StepBufferSpec{ "CollideDispatch", BufferExtent::CollideDispatch },
-            StepBufferSpec{ "BkeParent", BufferExtent::HalfPoints },
-            StepBufferSpec{ "BkeMask", BufferExtent::HalfPoints },
-            StepBufferSpec{ "BkeSeedFlag", BufferExtent::HalfPoints },
-            StepBufferSpec{ "CollideScratchCounters", BufferExtent::CollideCounters },
-            StepBufferSpec{ "SuturePositionSum", BufferExtent::SignedVec3 },
+            StepBufferSpec{ "BkeState", BufferExtent::BkeState },
             StepBufferSpec{ "SuturePoints", BufferExtent::PointsTimes4 },
             StepBufferSpec{ "SutureDistance", BufferExtent::Points },
-            StepBufferSpec{ "EscapeHistogram", BufferExtent::EscapeHistogram },
         };
 
         [[nodiscard]] bool AddCollideZeroedBuffers(GpuBuffers& buffers, StepSize size)
@@ -235,11 +226,11 @@ namespace planet
                 }
             }
 
-            // the old-ocean diagnostics count the cleared cells here (Bindings.slang, DiagCellLoss); this check does
+            // the old-ocean diagnostics count the cleared cells here (Bindings.slang, DiagKillStats); this check does
             // not read them, so a size above DiagCellLossWords words per plate is enough
             constexpr size_t k_DiagCellLossWordsCeiling = 256u;
             const size_t diagBytes = static_cast<size_t>(size.PlateCount) * k_DiagCellLossWordsCeiling * sizeof(uint32_t);
-            return buffers.AddZeroedStorage("DiagCellLoss", diagBytes, false) == PlanetGpuError::Success;
+            return buffers.AddZeroedStorage("DiagKillStats", diagBytes, false) == PlanetGpuError::Success;
         }
 
         [[nodiscard]] bool AddCollideCrustFlags(GpuBuffers& buffers,
@@ -324,8 +315,8 @@ namespace planet
                 math::Float4{ 0.0f, 0.0f, 1.0f, 0.001f },
             };
 
-            return buffers.AddStorage("Rotations", std::as_bytes(std::span{ rotations }), false) == PlanetGpuError::Success &&
-                   buffers.AddStorage("PoleRates", std::as_bytes(std::span{ poleRates }), false) == PlanetGpuError::Success;
+            const std::vector<math::Float4> plateMotion = PackPlateMotion(rotations, poleRates, {}, plate_count);
+            return buffers.AddStorage("PlateMotion", std::as_bytes(std::span{ plateMotion }), false) == PlanetGpuError::Success;
         }
 
         [[nodiscard]] std::vector<uint8_t> ComputeBfsTerrane(std::span<const uint8_t> continental,
@@ -519,17 +510,13 @@ namespace planet
                 return false;
             }
 
-            const PlanetGpuResult<std::vector<uint32_t>> collisionJob = buffers.ReadWords("CollisionJob");
-            const PlanetGpuResult<std::vector<uint32_t>> counters = buffers.ReadWords("CollideScratchCounters");
-            const PlanetGpuResult<std::vector<uint32_t>> bkeParent = buffers.ReadWords("BkeParent");
-            const PlanetGpuResult<std::vector<uint32_t>> bkeMask = buffers.ReadWords("BkeMask");
-            const PlanetGpuResult<std::vector<uint32_t>> bkeSeedFlag = buffers.ReadWords("BkeSeedFlag");
+            const PlanetGpuResult<std::vector<uint32_t>> collisionState = buffers.ReadWords("CollisionState");
+            const PlanetGpuResult<std::vector<uint32_t>> bkeState = buffers.ReadWords("BkeState");
             const std::optional<std::vector<uint8_t>> finalFlags = ReadCollideCrustFlags(buffers, storage);
             const PlanetGpuResult<std::vector<math::Float4>> finalState = buffers.ReadFloat4s("CrustState");
 
-            if (!collisionJob.has_value() || collisionJob->size() < 5u ||
-                !counters.has_value() || counters->size() < 4u ||
-                !bkeParent.has_value() || !bkeMask.has_value() || !bkeSeedFlag.has_value() ||
+            if (!collisionState.has_value() || collisionState->size() < 24u ||
+                !bkeState.has_value() ||
                 !finalFlags.has_value() || finalFlags->size() != totalCells ||
                 !finalState.has_value() || finalState->size() != totalCells)
             {
@@ -553,11 +540,12 @@ namespace planet
                 for (uint32_t p = 0u; p < k_PointCount; ++p)
                 {
                     const uint32_t block = slot * blocksPerPlate + (p >> 2u);
-                    const uint32_t mask = (*bkeMask)[block];
-                    const uint32_t parent = (*bkeParent)[block];
+                    const uint32_t parent = (*bkeState)[static_cast<size_t>(block) * k_BkeSlotStride + 0u];
+                    const uint32_t mask = (*bkeState)[static_cast<size_t>(block) * k_BkeSlotStride + 1u];
+                    const size_t seedIndex = static_cast<size_t>(parent) * k_BkeSlotStride + 2u;
                     const bool gpuInTerrane = ((mask & (1u << (p & 3u))) != 0u) &&
-                                              (parent < bkeSeedFlag->size()) &&
-                                              ((*bkeSeedFlag)[parent] != 0u);
+                                              (seedIndex < bkeState->size()) &&
+                                              ((*bkeState)[seedIndex] != 0u);
 
                     if (gpuInTerrane != (cpuTerrane[p] != 0u))
                     {
@@ -600,20 +588,20 @@ namespace planet
                 }
             }
 
-            const bool pairOk = (*collisionJob)[0] == 0u && (*collisionJob)[1] == 1u;
-            const bool countsOk = (*counters)[0] == cpuTerraneCount0 && (*counters)[1] == cpuTerraneCount1;
+            const bool pairOk = (*collisionState)[0] == 0u && (*collisionState)[1] == 1u;
+            const bool countsOk = (*collisionState)[16] == cpuTerraneCount0 && (*collisionState)[17] == cpuTerraneCount1;
             const bool bkeOk = bkeMismatches == 0;
-            const bool sourceTargetOk = (*collisionJob)[3] == 0u && (*collisionJob)[4] == 1u;
+            const bool sourceTargetOk = (*collisionState)[3] == 0u && (*collisionState)[4] == 1u;
             const bool clearedOk = continent0ARemaining == 0 && island0BLost == 0;
-            const bool sutureOk = (*counters)[2] > 0u && (*counters)[3] > 0u;
+            const bool sutureOk = (*collisionState)[18] > 0u && (*collisionState)[19] > 0u;
             const uint32_t gained1 = finalCont1 >= initialCont1 ? (finalCont1 - initialCont1) : 0u;
             const bool growthOk = finalCont1 >= initialCont1 && (gained1 * 100u) >= (85u * cpuTerraneCount0);
             const bool surgeOk = surgeCells >= 10;
 
             std::println("collide A (order {}): pair=({},{}) src->dst={}->{} terrane=({}/{} vs cpu {}/{}) bke_err={} 0A_rem={} 0B_lost={} suture={} recv={} plate1_gain={}/{} surge_cells={}",
-                         k_Order, (*collisionJob)[0], (*collisionJob)[1], (*collisionJob)[3], (*collisionJob)[4],
-                         (*counters)[0], (*counters)[1], cpuTerraneCount0, cpuTerraneCount1, bkeMismatches,
-                         continent0ARemaining, island0BLost, (*counters)[2], (*counters)[3],
+                         k_Order, (*collisionState)[0], (*collisionState)[1], (*collisionState)[3], (*collisionState)[4],
+                         (*collisionState)[16], (*collisionState)[17], cpuTerraneCount0, cpuTerraneCount1, bkeMismatches,
+                         continent0ARemaining, island0BLost, (*collisionState)[18], (*collisionState)[19],
                          gained1, cpuTerraneCount0, surgeCells);
 
             return pairOk && countsOk && bkeOk && sourceTargetOk && clearedOk && sutureOk && growthOk && surgeOk;
@@ -670,23 +658,23 @@ namespace planet
                 return false;
             }
 
-            const PlanetGpuResult<std::vector<uint32_t>> collisionJob = buffers.ReadWords("CollisionJob");
+            const PlanetGpuResult<std::vector<uint32_t>> collisionState = buffers.ReadWords("CollisionState");
             const PlanetGpuResult<std::vector<uint32_t>> collideDispatch = buffers.ReadWords("CollideDispatch");
 
-            if (!collisionJob.has_value() || collisionJob->empty() ||
+            if (!collisionState.has_value() || collisionState->empty() ||
                 !collideDispatch.has_value() || collideDispatch->size() < 12u)
             {
                 return false;
             }
 
-            const bool passed = (*collisionJob)[0] == 0xFFFFFFFFu &&
+            const bool passed = (*collisionState)[0] == 0xFFFFFFFFu &&
                                 (*collideDispatch)[0] == 0u &&
                                 (*collideDispatch)[3] == 0u &&
                                 (*collideDispatch)[6] == 0u &&
                                 (*collideDispatch)[9] == 0u;
 
             std::println("collide B (no overlap): job[0]={:#010x} dispatch=({}, {}, {}, {})",
-                         (*collisionJob)[0], (*collideDispatch)[0], (*collideDispatch)[3],
+                         (*collisionState)[0], (*collideDispatch)[0], (*collideDispatch)[3],
                          (*collideDispatch)[6], (*collideDispatch)[9]);
             return passed;
         }
@@ -705,7 +693,7 @@ namespace planet
         constexpr float k_Dt = 1.0f;
         constexpr uint32_t k_Steps = 45u;
         constexpr float k_RadToDeg = 57.2957795f;
-        constexpr std::array<std::string_view, 2> k_EntryPoints{ "ApplyMantlePlumesCS", "MovePlatesAndClearCountersCS" };
+        constexpr std::array<std::string_view, 3> k_EntryPoints{ "ApplyMantlePlumesCS", "MovePlatesCS", "ClearStepCountersCS" };
 
         const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
             context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
@@ -731,13 +719,14 @@ namespace planet
             }
         }
 
-        std::vector<uint32_t> liveCells(k_PointCount);
+        std::vector<uint32_t> liveCell(k_LiveOffsetHeaderWords + k_PointCount, 0u);
+        liveCell[0] = 0u;
+        liveCell[1] = k_PointCount;
         for (uint32_t i = 0u; i < k_PointCount; ++i)
         {
-            liveCells[i] = i;
+            liveCell[k_LiveOffsetHeaderWords + i] = i;
         }
 
-        const std::array<uint32_t, 2> liveOffset{ 0u, k_PointCount };
         const std::array<math::Float4, 3> rotations
         {
             math::Float4{ 1.0f, 0.0f, 0.0f, 0.0f },
@@ -745,8 +734,10 @@ namespace planet
             math::Float4{ 0.0f, 0.0f, 1.0f, 0.0f },
         };
         const std::array<math::Float4, 1> poleRates{ math::Float4{ 0.0f, 0.0f, 1.0f, 80.0f / 6370.0f } };
+        const std::vector<math::Float4> plateMotion = PackPlateMotion(rotations, poleRates, {}, k_PlateCount);
         const std::array<math::Float4, 1> plateRift{ math::Float4{ 0.0f, 0.0f, 1.0f, 0.0f } };
-        const std::array<math::Int4, 1> plateCounters{ math::Int4{ 0, 0, 0, static_cast<int32_t>(k_PointCount) } };
+        std::vector<int32_t> plateStats(StepBufferWordCount(BufferExtent::PlateStats, { k_PointCount, k_PlateCount }), 0);
+        plateStats[k_PlateStatCellCount] = static_cast<int32_t>(k_PointCount);
         const std::array<UniformValue, 4> paramsValues
         {
             UniformUint("PointCount", k_PointCount),
@@ -778,32 +769,18 @@ namespace planet
 
         if (buffers.AddUniformFrom(**shaders, "ApplyMantlePlumesCS", "StepParams", paramsValues) != PlanetGpuError::Success ||
             !AddIdentityTileBuffers(buffers, StepSize{ k_PointCount, k_PlateCount }) ||
-            buffers.AddUniformFrom(**shaders, "MovePlatesAndClearCountersCS", "MovePlatesConstants", movePlatesValues) != PlanetGpuError::Success ||
+            buffers.AddUniformFrom(**shaders, "MovePlatesCS", "MovePlatesConstants", movePlatesValues) != PlanetGpuError::Success ||
             buffers.AddUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
             !AddDefaultShapingUniform(buffers) ||
             buffers.AddStorage(flagBuffer, std::as_bytes(std::span{ packedFlags }), false) != PlanetGpuError::Success ||
             buffers.AddStorage("CrustState", std::as_bytes(std::span{ initialCrustState }), true) != PlanetGpuError::Success ||
-            buffers.AddStorage("LiveCell", std::as_bytes(std::span{ liveCells }), false) != PlanetGpuError::Success ||
-            buffers.AddStorage("PlateLiveOffset", std::as_bytes(std::span{ liveOffset }), false) != PlanetGpuError::Success ||
-            buffers.AddStorage("Rotations", std::as_bytes(std::span{ rotations }), true) != PlanetGpuError::Success ||
-            buffers.AddStorage("PoleRates", std::as_bytes(std::span{ poleRates }), false) != PlanetGpuError::Success ||
+            buffers.AddStorage("LiveCell", std::as_bytes(std::span{ liveCell }), false) != PlanetGpuError::Success ||
+            buffers.AddStorage("PlateMotion", std::as_bytes(std::span{ plateMotion }), true) != PlanetGpuError::Success ||
             buffers.AddStorage("PlateRift", std::as_bytes(std::span{ plateRift }), false) != PlanetGpuError::Success ||
-            buffers.AddStorage("PlateCounters", std::as_bytes(std::span{ plateCounters }), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlatePositionHigh", 4u * sizeof(int32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateContinentalCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlatePull", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateBrake", 12u * sizeof(int32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateSlabFlux", 3u * sizeof(int32_t), false) != PlanetGpuError::Success ||
+            buffers.AddStorage("PlateStats", std::as_bytes(std::span{ plateStats }), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("PlateSlabMemory", 4u * sizeof(float), false) != PlanetGpuError::Success ||
             buffers.AddZeroedStorage("DiagPlateForces", 16u * sizeof(float), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateLiveCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateFrontPointCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PlateFrontPointCursor", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("PairVotes", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("LowVotes", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("CollisionPairCount", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("CollisionPairSpeedSum", sizeof(uint32_t), false) != PlanetGpuError::Success ||
-            buffers.AddZeroedStorage("CollisionPairDeepCount", sizeof(uint32_t), false) != PlanetGpuError::Success)
+            buffers.AddZeroedStorage("PairStats", StepBufferWordCount(BufferExtent::PairStats, { k_PointCount, k_PlateCount }) * sizeof(uint32_t), false) != PlanetGpuError::Success)
         {
             return false;
         }
@@ -821,7 +798,7 @@ namespace planet
             const std::array<UniformValue, 1> timeVal{ UniformFloat("Time", time) };
 
             if (buffers.UpdateUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
-                buffers.UpdateUniformFrom(**shaders, "MovePlatesAndClearCountersCS", "MovePlatesConstants", timeVal) != PlanetGpuError::Success)
+                buffers.UpdateUniformFrom(**shaders, "MovePlatesCS", "MovePlatesConstants", timeVal) != PlanetGpuError::Success)
             {
                 return false;
             }
@@ -829,7 +806,9 @@ namespace planet
             rhi::CommandBuffer cmd = context.Session.BeginCommands();
             (*shaders)->RecordDispatch(cmd, **bindings, "ApplyMantlePlumesCS", k_PointCount);
             RecordComputeBarrier(cmd);
-            (*shaders)->RecordDispatch(cmd, **bindings, "MovePlatesAndClearCountersCS", 1u);
+            (*shaders)->RecordDispatch(cmd, **bindings, "MovePlatesCS", 1u);
+            RecordComputeBarrier(cmd);
+            (*shaders)->RecordDispatch(cmd, **bindings, "ClearStepCountersCS", 1u);
 
             if (step + 1u == k_Steps)
             {
@@ -843,17 +822,17 @@ namespace planet
         }
 
         const PlanetGpuResult<std::vector<math::Float4>> statesAfterChain = buffers.ReadFloat4s("CrustState");
-        const PlanetGpuResult<std::vector<math::Float4>> finalRot = buffers.ReadFloat4s("Rotations");
+        const PlanetGpuResult<std::vector<math::Float4>> finalMotion = buffers.ReadFloat4s("PlateMotion");
 
-        if (!statesAfterChain.has_value() || !finalRot.has_value() ||
-            statesAfterChain->size() != k_PointCount || finalRot->size() < 3u)
+        if (!statesAfterChain.has_value() || !finalMotion.has_value() ||
+            statesAfterChain->size() != k_PointCount || finalMotion->size() < 3u)
         {
             return false;
         }
 
-        const math::Float4& r0 = (*finalRot)[0];
-        const math::Float4& r1 = (*finalRot)[1];
-        const math::Float4& r2 = (*finalRot)[2];
+        const math::Float4& r0 = (*finalMotion)[0];
+        const math::Float4& r1 = (*finalMotion)[1];
+        const math::Float4& r2 = (*finalMotion)[2];
 
         float hotspotMaxRelief = 0.0f;
         float hotspotMaxTime = 0.0f;

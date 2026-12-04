@@ -215,9 +215,9 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
         LiveGroupCounts.Store(groupID.x, GroupLive);
         if (GroupLive > 0u)
         {
-            PlateContinentalCount.Add(liveGroup.Plate, GroupContinental);
+            PlateStats.Add(liveGroup.Plate * PlateStatStepStride + PlateStatContinentalCount, int(GroupContinental));
             const int4 plateCounters = int4(GroupPosition[0], GroupPosition[1], GroupPosition[2], GroupLive);
-            AddPlateCounters(liveGroup.Plate * 4u, plateCounters);
+            AddPlateCounters(liveGroup.Plate, plateCounters);
         }
     }
 }
@@ -237,11 +237,11 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
 
     if (isActive)
     {
-        PlateLiveOffset.Store(plate, waveOffset);
+        LiveCell.Store(plate, waveOffset);
         PlateCapSpread.Store(plate, 0u);
         if (count == 0u)
         {
-            PlateCapCenters.Store(plate, float4(0.0f, 0.0f, 0.0f, PlateCapEmpty));
+            StorePlateCapCenter(plate, float4(0.0f, 0.0f, 0.0f, PlateCapEmpty));
         }
         else
         {
@@ -249,27 +249,25 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
             const float posLength = length(positionSum);
             if (posLength < 1.0e-3f * PositionSumScale * float(count))
             {
-                PlateCapCenters.Store(plate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+                StorePlateCapCenter(plate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
             }
             else
             {
-                PlateCapCenters.Store(plate, float4(positionSum / posLength.xxx, PlateCapValid));
+                StorePlateCapCenter(plate, float4(positionSum / posLength.xxx, PlateCapValid));
             }
         }
     }
 
     if (WaveIsFirstLane())
     {
-        PlateLiveOffset.Store(StepParams.PlateCount, total);
+        LiveCell.Store(StepParams.PlateCount, total);
         LiveDispatch.Store(0u, (total + ListGroupSize - 1u) / ListGroupSize);
         LiveDispatch.Store(1u, 1u);
         LiveDispatch.Store(2u, 1u);
-        LiveDispatch.Store(3u, 0u);
-        // 2048-cell groups for the updated PassiveMarginsCS, which reads arguments starting at offset 16b
-        LiveDispatch.Store(4u, (total + 2047u) / 2048u);
+        // 2048-cell groups for PassiveMarginsCS, reading arguments starting at byte offset 12
+        LiveDispatch.Store(3u, (total + 2047u) / 2048u);
+        LiveDispatch.Store(4u, 1u);
         LiveDispatch.Store(5u, 1u);
-        LiveDispatch.Store(6u, 1u);
-        LiveDispatch.Store(7u, 0u);
     }
 
 }
@@ -346,7 +344,7 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
     // unfortunately need to barrier again so we can set GroupBase to finish this up
     if (laneInGroup.x == 0u)
     {
-        GroupBase = PlateLiveOffset.Load(liveGroup.Plate) + PlateLiveCursor.Add(liveGroup.Plate, GroupCursor);
+        GroupBase = LiveCell.Load(liveGroup.Plate) + uint(PlateStats.Add(liveGroup.Plate * PlateStatStepStride + PlateStatLiveCursor, int(GroupCursor)));
     }
 
     // last barrier!
@@ -354,7 +352,7 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
 
     // get the final index for this thread
     uint resultIdx = GroupBase + waveOffset + laneOffset;
-    const float4 plateCap = PlateCapCenters.Load(liveGroup.Plate);
+    const float4 plateCap = LoadPlateCapCenter(liveGroup.Plate);
     float spread = 0.0f;
 
     if (liveMask != 0u)
@@ -372,7 +370,7 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
                     ? (cellBase + step)
                     : (liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x);
                 const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, StepParams.PointCount);
-                LiveCell.Store(resultIdx, flattenedIndex);
+                LiveCell.Store(LiveOffsetHeaderWords + resultIdx, flattenedIndex);
                 resultIdx += 1u;
 
                 const float3 latticePoint = HealpixPixToVec(uint(cellIndex), StepParams.HealpixOrder);

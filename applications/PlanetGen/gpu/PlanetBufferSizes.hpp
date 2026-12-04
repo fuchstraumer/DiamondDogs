@@ -12,6 +12,17 @@ namespace planet
     inline constexpr uint32_t k_LiveGroupCells = k_LiveGroupSize * 4u;
     inline constexpr uint32_t k_SortGroupSize = 256u;
 
+    inline constexpr uint32_t k_PlateStatCellCount = 3u;
+    inline constexpr uint32_t k_PlateStatStepStride = 27u;
+    inline constexpr uint32_t k_PassiveMarginStatsWords = 1152u;
+    inline constexpr uint32_t k_LiveOffsetHeaderWords = 64u;
+    inline constexpr uint32_t k_PairStatStride = 5u;
+    inline constexpr uint32_t k_CollisionStateWords = 91u;
+    inline constexpr uint32_t k_BkeSlotStride = 3u;
+    inline constexpr uint32_t k_ShardCellStride = 4u;
+    inline constexpr uint32_t k_ShardStateWords = 80u;
+    inline constexpr uint32_t k_RiftJobWords = 15u;
+
     struct StepSize
     {
         uint32_t PointCount{ 0u };
@@ -27,24 +38,21 @@ namespace planet
         Plates,
         PlatesPlusOne,
         PlatesSquared,
-        PlatesTimes3,
         PlatesTimes4,
-        PlatesTimes12,
+        PlateMotion,
+        PlateStats,
+        PairStats,
         Cells,
         CellsTimes2,
         LiveGroups,
         IndirectDispatch,
-        HalfPoints,
         EighthPoints,
         JfaTiles,
-        CollideJob,
+        CollisionState,
         CollideDispatch,
-        CollideCounters,
-        SignedVec3,
-        EscapeHistogram,
-        ShardPlateTotals,
-        ShardJob,
-        PassiveMarginStats,
+        BkeState,
+        ShardState,
+        RiftJob,
         LiveDispatch,
         ShardDispatch,
     };
@@ -79,12 +87,14 @@ namespace planet
             return plates + 1u;
         case BufferExtent::PlatesSquared:
             return plates * plates;
-        case BufferExtent::PlatesTimes3:
-            return plates * 3u;
         case BufferExtent::PlatesTimes4:
             return plates * 4u;
-        case BufferExtent::PlatesTimes12:
-            return plates * 12u;
+        case BufferExtent::PlateMotion:
+            return plates * 20u;
+        case BufferExtent::PlateStats:
+            return plates * (k_PlateStatStepStride + 2u) + k_PassiveMarginStatsWords;
+        case BufferExtent::PairStats:
+            return plates * plates * k_PairStatStride;
         case BufferExtent::Cells:
             return plates * points;
         case BufferExtent::CellsTimes2:
@@ -93,32 +103,24 @@ namespace planet
             return static_cast<size_t>(LiveGroupCount(size));
         case BufferExtent::IndirectDispatch:
             return 3u;
-        case BufferExtent::HalfPoints:
-            return points / 2u;
         case BufferExtent::EighthPoints:
             return points / 8u;
         case BufferExtent::JfaTiles:
             return std::max<size_t>(1u, (points + 255u) / 256u);
-        case BufferExtent::CollideJob:
-            return 16u;
+        case BufferExtent::CollisionState:
+            return k_CollisionStateWords;
         case BufferExtent::CollideDispatch:
             return 12u;
-        case BufferExtent::CollideCounters:
-            return 8u;
-        case BufferExtent::SignedVec3:
-            return 3u;
-        case BufferExtent::EscapeHistogram:
-            return 64u;
-        case BufferExtent::ShardPlateTotals:
-            return 64u;
-        case BufferExtent::ShardJob:
-            return 16u;
-        case BufferExtent::PassiveMarginStats:
-            return 1152u;
+        case BufferExtent::BkeState:
+            return (points / 2u) * k_BkeSlotStride;
+        case BufferExtent::ShardState:
+            return k_ShardStateWords;
+        case BufferExtent::RiftJob:
+            return k_RiftJobWords;
         case BufferExtent::LiveDispatch:
-            return 8u;
+            return 6u;
         case BufferExtent::ShardDispatch:
-            return 16u;
+            return 12u;
         default:
             return 0u;
         }

@@ -14,6 +14,7 @@ namespace planet
     inline constexpr uint32_t k_TileCells = 64u;
     inline constexpr uint32_t k_NoTile = 0xFFFFFFFFu;
     inline constexpr uint32_t k_TileAllocatorWords = 4u;
+    inline constexpr uint32_t k_TileFreeBase = 4u;
     inline constexpr uint32_t k_TileSlotTop = 0u;
     inline constexpr uint32_t k_TileSlotOverflow = 1u;
     inline constexpr uint32_t k_TileSlotReturned = 2u;

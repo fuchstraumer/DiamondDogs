@@ -19,15 +19,15 @@ internal static const uint NoShardRoot = 0xFFFFFFFFu;
 internal static const uint NoShardHost = 0u;
 internal static const uint ShardHostSizeCap = 0x07FFFFFFu;
 
-// ShardJob word indices (16 uints total).
-internal static const uint ShardJobSourceMask = 0u;
-internal static const uint ShardJobTargetMask = 1u;
-internal static const uint ShardJobRetiredMask = 2u;
-internal static const uint ShardJobAcceptedSourceMask = 3u;
-internal static const uint ShardJobAcceptedTargetMask = 4u;
-internal static const uint ShardJobAcceptedRetiredMask = 5u;
+// ShardJob word indices inside ShardState (16 uints starting at ShardJobBase = 64).
+internal static const uint ShardJobSourceMask = ShardJobBase + 0u;
+internal static const uint ShardJobTargetMask = ShardJobBase + 1u;
+internal static const uint ShardJobRetiredMask = ShardJobBase + 2u;
+internal static const uint ShardJobAcceptedSourceMask = ShardJobBase + 3u;
+internal static const uint ShardJobAcceptedTargetMask = ShardJobBase + 4u;
+internal static const uint ShardJobAcceptedRetiredMask = ShardJobBase + 5u;
 // Every plate that a whole-plate (retiring) component voted for as its host.
-internal static const uint ShardJobRetireHostMask = 6u;
+internal static const uint ShardJobRetireHostMask = ShardJobBase + 6u;
 
 // Groupshared storage for 16x16 world-grid tile union-find (256 Morton entries).
 groupshared int SharedShardPlate[256];
@@ -107,18 +107,18 @@ internal uint FindShardRootGlobal(uint pixelIndex)
 
     while (true)
     {
-        const uint parent = ShardParent.Load(current);
+        const uint parent = ShardCells.Load(current * ShardCellStride + ShardCellParent);
 
         if (parent == current)
         {
             return current;
         }
 
-        const uint grandParent = ShardParent.Load(parent);
+        const uint grandParent = ShardCells.Load(parent * ShardCellStride + ShardCellParent);
         if (grandParent < parent)
         {
             // atomic will be skipped once parent is already a root
-            ShardParent.Min(current, grandParent);
+            ShardCells.Min(current * ShardCellStride + ShardCellParent, grandParent);
         }
 
         current = grandParent;
@@ -131,7 +131,7 @@ internal uint FindShardRootReadOnly(uint pixelIndex)
     uint current = pixelIndex;
     while (true)
     {
-        const uint parent = ShardParent.Load(current);
+        const uint parent = ShardCells.Load(current * ShardCellStride + ShardCellParent);
 
         if (parent == current)
         {
@@ -151,7 +151,7 @@ internal void UnionShardGlobal(uint pixelA, uint pixelB)
     {
         if (rootA < rootB)
         {
-            const uint previous = ShardParent.Min(rootB, rootA);
+            const uint previous = ShardCells.Min(rootB * ShardCellStride + ShardCellParent, rootA);
 
             if (previous == rootB)
             {
@@ -162,7 +162,7 @@ internal void UnionShardGlobal(uint pixelA, uint pixelB)
         }
         else
         {
-            const uint previous = ShardParent.Min(rootA, rootB);
+            const uint previous = ShardCells.Min(rootA * ShardCellStride + ShardCellParent, rootB);
 
             if (previous == rootA)
             {
@@ -252,14 +252,14 @@ internal bool RootIsAcceptedTransfer(uint worldPoint,
         return false;
     }
 
-    const uint root = ShardParentIn.Load(worldPoint);
+    const uint root = ShardCellsIn.Load(worldPoint * ShardCellStride + ShardCellParent);
 
     if (root == NoShardRoot)
     {
         return false;
     }
 
-    const uint packedHost = ShardTargetPlateIn.Load(root);
+    const uint packedHost = ShardCellsIn.Load(root * ShardCellStride + ShardCellTargetPlate);
 
     if (packedHost == NoShardHost)
     {
@@ -296,17 +296,17 @@ internal static const uint ShardCadenceSteps = 1u;
 internal static const uint NoShardCollisionPair = 0xFFFFFFFFu;
 
 // Stage 0: gate the 8-pass shard absorption chain on cadence or a collision step.
-// Writes 4 x 16-byte aligned indirect dispatch slots into ShardDispatch (16 uints):
-//   offset  0 (words  0.. 3): Stages 6-8 (Transfer/Clear/Refresh, 64-thread groups; overwritten by ShardFinalizeBatchCS)
-//   offset 16 (words  4.. 7): Stages 1-2 (ShardTileUnionCS/ShardStitchSeamsCS, 256-thread groups)
-//   offset 32 (words  8..11): Stages 3-4 (ShardFlattenAndCountCS/ShardPickHostsCS, 64-thread groups)
-//   offset 48 (words 12..15): Stage 5    (ShardFinalizeBatchCS, 1 group)
+// Writes 4 x 12-byte indirect dispatch slots into ShardDispatch (12 uints):
+//   offset  0 (words 0.. 2): Stages 6-8 (Transfer/Clear/Refresh, 64-thread groups; overwritten by ShardFinalizeBatchCS)
+//   offset 12 (words 3.. 5): Stages 1-2 (ShardTileUnionCS/ShardStitchSeamsCS, 256-thread groups)
+//   offset 24 (words 6.. 8): Stages 3-4 (ShardFlattenAndCountCS/ShardPickHostsCS, 64-thread groups)
+//   offset 36 (words 9..11): Stage 5    (ShardFinalizeBatchCS, 1 group)
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void ShardGateCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint stepIndex = uint(round(MovePlatesConstants.Time / max(StepParams.TimeStepMy, 1.0e-6f)));
-    const bool collisionRan = CollisionJobIn.Load(0u) != NoShardCollisionPair;
+    const bool collisionRan = CollisionStateIn.Load(0u) != NoShardCollisionPair;
     const bool shouldRun = ((stepIndex % ShardCadenceSteps) == 0u) || collisionRan;
 
     const uint pointCount = StepParams.PointCount;
@@ -317,22 +317,18 @@ void ShardGateCS(uint3 threadId : SV_DispatchThreadID)
     ShardDispatch.Store(0u, 0u);
     ShardDispatch.Store(1u, 1u);
     ShardDispatch.Store(2u, 1u);
-    ShardDispatch.Store(3u, 0u);
 
-    ShardDispatch.Store(4u, groups256);
+    ShardDispatch.Store(3u, groups256);
+    ShardDispatch.Store(4u, 1u);
     ShardDispatch.Store(5u, 1u);
-    ShardDispatch.Store(6u, 1u);
-    ShardDispatch.Store(7u, 0u);
 
-    ShardDispatch.Store(8u, groups64);
-    ShardDispatch.Store(9u, 1u);
+    ShardDispatch.Store(6u, groups64);
+    ShardDispatch.Store(7u, 1u);
+    ShardDispatch.Store(8u, 1u);
+
+    ShardDispatch.Store(9u, groups1);
     ShardDispatch.Store(10u, 1u);
-    ShardDispatch.Store(11u, 0u);
-
-    ShardDispatch.Store(12u, groups1);
-    ShardDispatch.Store(13u, 1u);
-    ShardDispatch.Store(14u, 1u);
-    ShardDispatch.Store(15u, 0u);
+    ShardDispatch.Store(11u, 1u);
 }
 
 // Stage 1: 16x16 tile-local 8-connected union-find on world Owners and scratch buffer initialization.
@@ -351,18 +347,14 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     if (inBounds)
     {
         // Clear per-step scratch buffers in place so no separate transfer fill pass is needed.
-        ShardSize.Store(pixel, 0u);
-        ShardContCount.Store(pixel, 0u);
-        ShardTargetPlate.Store(pixel, NoShardHost);
+        const uint shardBase = pixel * ShardCellStride;
+        ShardCells.Store(shardBase + ShardCellSize, 0u);
+        ShardCells.Store(shardBase + ShardCellContCount, 0u);
+        ShardCells.Store(shardBase + ShardCellTargetPlate, NoShardHost);
 
-        if (pixel < 64u)
+        if (pixel < ShardStateWords)
         {
-            ShardPlateTotals.Store(pixel, 0u);
-        }
-
-        if (pixel < 16u)
-        {
-            ShardJob.Store(pixel, 0u);
+            ShardState.Store(pixel, 0u);
         }
     }
 
@@ -389,7 +381,7 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     {
         if (inBounds)
         {
-            ShardParent.Store(pixel, groupId.x << 8u);
+            ShardCells.Store(pixel * ShardCellStride + ShardCellParent, groupId.x << 8u);
         }
 
         return;
@@ -449,11 +441,11 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
         if (plate >= 0)
         {
             const uint localRoot = FindShardRootShared(localMorton);
-            ShardParent.Store(pixel, (groupId.x << 8u) | localRoot);
+            ShardCells.Store(pixel * ShardCellStride + ShardCellParent, (groupId.x << 8u) | localRoot);
         }
         else
         {
-            ShardParent.Store(pixel, NoShardRoot);
+            ShardCells.Store(pixel * ShardCellStride + ShardCellParent, NoShardRoot);
         }
     }
 }
@@ -654,7 +646,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint initialParent = ShardParent.Load(pixel);
+    const uint initialParent = ShardCells.Load(pixel * ShardCellStride + ShardCellParent);
     uint root = 0u;
 
     if (WaveActiveAllEqual(initialParent))
@@ -669,11 +661,12 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 
     if (root != initialParent)
     {
-        ShardParent.Store(pixel, root);
+        ShardCells.Store(pixel * ShardCellStride + ShardCellParent, root);
     }
 
     const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount));
     const uint isCont = flags.IsContinental() ? 1u : 0u;
+    const uint rootBase = root * ShardCellStride;
 
     if (WaveActiveAllEqual(root))
     {
@@ -682,21 +675,21 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 
         if (WaveIsFirstLane())
         {
-            ShardSize.Add(root, waveCount);
+            ShardCells.Add(rootBase + ShardCellSize, waveCount);
 
             if (waveCont > 0u)
             {
-                ShardContCount.Add(root, waveCont);
+                ShardCells.Add(rootBase + ShardCellContCount, waveCont);
             }
         }
     }
     else
     {
-        ShardSize.Add(root, 1u);
+        ShardCells.Add(rootBase + ShardCellSize, 1u);
 
         if (isCont != 0u)
         {
-            ShardContCount.Add(root, 1u);
+            ShardCells.Add(rootBase + ShardCellContCount, 1u);
         }
     }
 
@@ -709,27 +702,28 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 
         if (WaveIsFirstLane())
         {
-            ShardPlateTotals.Add(plateUint, waveCount);
+            ShardState.Add(plateUint, waveCount);
 
             if (waveCont > 0u)
             {
-                ShardPlateTotals.Add(32u + plateUint, waveCont);
+                ShardState.Add(32u + plateUint, waveCont);
             }
         }
     }
     else
     {
-        ShardPlateTotals.Add(plateUint, 1u);
+        ShardState.Add(plateUint, 1u);
 
         if (isCont != 0u)
         {
-            ShardPlateTotals.Add(32u + plateUint, 1u);
+            ShardState.Add(32u + plateUint, 1u);
         }
     }
 }
 
 // Stage 4: for every eligible shard or tiny plate simultaneously, pick the largest adjacent stable host plate
-// deterministically via ShardTargetPlate[root] and record participating source/target/retired plate masks.
+// deterministically via ShardCells[root * ShardCellStride + ShardCellTargetPlate] and record participating
+// source/target/retired plate masks.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
@@ -747,11 +741,12 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
 
         if (plate >= 0)
         {
-            const uint root = ShardParentIn.Load(pixel);
-            const uint compSize = ShardSizeIn.Load(root);
-            const uint compCont = ShardContCountIn.Load(root);
-            const uint plateTotal = ShardPlateTotalsIn.Load(uint(plate));
-            const uint plateCont = ShardPlateTotalsIn.Load(32u + uint(plate));
+            const uint root = ShardCells.Load(pixel * ShardCellStride + ShardCellParent);
+            const uint rootBase = root * ShardCellStride;
+            const uint compSize = ShardCells.Load(rootBase + ShardCellSize);
+            const uint compCont = ShardCells.Load(rootBase + ShardCellContCount);
+            const uint plateTotal = ShardState.Load(uint(plate));
+            const uint plateCont = ShardState.Load(32u + uint(plate));
 
             bool isWholePlate = false;
 
@@ -789,17 +784,18 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
                         continue;
                     }
 
-                    const uint nbRoot = ShardParentIn.Load(uint(nbPixel));
-                    const uint nbSize = ShardSizeIn.Load(nbRoot);
+                    const uint nbRoot = ShardCells.Load(uint(nbPixel) * ShardCellStride + ShardCellParent);
+                    const uint nbRootBase = nbRoot * ShardCellStride;
+                    const uint nbSize = ShardCells.Load(nbRootBase + ShardCellSize);
 
                     if (nbSize <= compSize || nbSize < smallLimit)
                     {
                         continue;
                     }
 
-                    const uint nbCont = ShardContCountIn.Load(nbRoot);
-                    const uint nbPlateTotal = ShardPlateTotalsIn.Load(uint(nbPlate));
-                    const uint nbPlateCont = ShardPlateTotalsIn.Load(32u + uint(nbPlate));
+                    const uint nbCont = ShardCells.Load(nbRootBase + ShardCellContCount);
+                    const uint nbPlateTotal = ShardState.Load(uint(nbPlate));
+                    const uint nbPlateCont = ShardState.Load(32u + uint(nbPlate));
                     bool nbWholePlate = false;
 
                     if (IsEligibleShardComponent(nbSize, nbCont, nbPlateTotal, nbPlateCont, pointCount, nbWholePlate))
@@ -815,7 +811,7 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
 
                 if (bestPackedHost != NoShardHost)
                 {
-                    ShardTargetPlate.Max(root, bestPackedHost);
+                    ShardCells.Max(rootBase + ShardCellTargetPlate, bestPackedHost);
                     localSourceMask = 1u << uint(plate);
 
                     if (isWholePlate)
@@ -837,22 +833,22 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
     {
         if (waveSource != 0u)
         {
-            ShardJob.Or(ShardJobSourceMask, waveSource);
+            ShardState.Or(ShardJobSourceMask, waveSource);
         }
 
         if (waveTarget != 0u)
         {
-            ShardJob.Or(ShardJobTargetMask, waveTarget);
+            ShardState.Or(ShardJobTargetMask, waveTarget);
         }
 
         if (waveRetired != 0u)
         {
-            ShardJob.Or(ShardJobRetiredMask, waveRetired);
+            ShardState.Or(ShardJobRetiredMask, waveRetired);
         }
 
         if (waveRetireHost != 0u)
         {
-            ShardJob.Or(ShardJobRetireHostMask, waveRetireHost);
+            ShardState.Or(ShardJobRetireHostMask, waveRetireHost);
         }
     }
 }
@@ -867,10 +863,10 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint plateCount = StepParams.PlateCount;
     const bool isPlate = plate < plateCount;
 
-    const uint sourceMask = ShardJob.Load(ShardJobSourceMask);
-    const uint targetMask = ShardJob.Load(ShardJobTargetMask);
-    const uint retiredMask = ShardJob.Load(ShardJobRetiredMask);
-    const uint retireHostMask = ShardJob.Load(ShardJobRetireHostMask);
+    const uint sourceMask = ShardState.Load(ShardJobSourceMask);
+    const uint targetMask = ShardState.Load(ShardJobTargetMask);
+    const uint retiredMask = ShardState.Load(ShardJobRetiredMask);
+    const uint retireHostMask = ShardState.Load(ShardJobRetireHostMask);
 
     const uint bit = isPlate ? (1u << plate) : 0u;
     const bool wantsSource = (sourceMask & bit) != 0u;
@@ -925,7 +921,7 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
 
     if (hasWork && isPlate && (((acceptedSourceMask | acceptedTargetMask) & bit) != 0u))
     {
-        PlateCapCenters.Store(plate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
+        StorePlateCapCenter(plate, float4(0.0f, 0.0f, 0.0f, PlateCapNone));
     }
 
     if (plate != 0u)
@@ -933,9 +929,9 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
         return;
     }
 
-    ShardJob.Store(ShardJobAcceptedSourceMask, hasWork ? acceptedSourceMask : 0u);
-    ShardJob.Store(ShardJobAcceptedTargetMask, hasWork ? acceptedTargetMask : 0u);
-    ShardJob.Store(ShardJobAcceptedRetiredMask, hasWork ? acceptedRetiredMask : 0u);
+    ShardState.Store(ShardJobAcceptedSourceMask, hasWork ? acceptedSourceMask : 0u);
+    ShardState.Store(ShardJobAcceptedTargetMask, hasWork ? acceptedTargetMask : 0u);
+    ShardState.Store(ShardJobAcceptedRetiredMask, hasWork ? acceptedRetiredMask : 0u);
 
     ShardDispatch.Store(0u, hasWork ? ((StepParams.PointCount + 63u) / 64u) : 0u);
     ShardDispatch.Store(1u, 1u);

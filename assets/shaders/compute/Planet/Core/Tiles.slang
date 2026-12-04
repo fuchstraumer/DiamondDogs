@@ -42,7 +42,7 @@ void InitTilePoolCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    FreeTiles.Store(index, poolTiles - 1u - index);
+    TileAllocator.Store(TileFreeBase + index, int(poolTiles - 1u - index));
 }
 
 /// end of each step, after last crust write. one thread per page entry takes a mapped tile
@@ -58,7 +58,8 @@ void ReleaseEmptyTilesCS(uint3 threadId : SV_DispatchThreadID)
     if (entry < returnedCount)
     {
         const int slot = TileAllocator.Add(TileSlotTop, 1);
-        FreeTiles.Store(uint(slot), ReturnedTiles.Load(entry));
+        const int returnedTile = TileAllocator.Load(TileFreeBase + StepParams.PoolTiles + entry);
+        TileAllocator.Store(TileFreeBase + uint(slot), returnedTile);
     }
 
     if (entry >= entryCount)
@@ -90,5 +91,5 @@ void ReleaseEmptyTilesCS(uint3 threadId : SV_DispatchThreadID)
 
     TilePageTable.Store(entry, NoTile);
     const int slot = TileAllocator.Add(TileSlotTop, 1);
-    FreeTiles.Store(uint(slot), tile);
+    TileAllocator.Store(TileFreeBase + uint(slot), int(tile));
 }

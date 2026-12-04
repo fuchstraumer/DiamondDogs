@@ -30,14 +30,14 @@ namespace planet
 {
     namespace
     {
-        constexpr std::array<std::string_view, 32> k_AllEntryPoints
+        constexpr std::array<std::string_view, 33> k_AllEntryPoints
         {
             "HealpixProbeCS",
             "DetectCollisionsCS", "SelectCollisionPairCS", "BkeTileInitAndLocalUnionCS", "BkeStitchSeamsCS", "BkeFlattenCS",
             "MarkTerraneSeedsCS", "CountTerraneCS", "DecideTransferCS", "TransferTerraneDirectCS", "ClearSourceTerraneCS",
             "ComputeSutureCapSpreadCS", "NearestSuturePointCS", "EscapeHistogramCS", "EscapePrefixSumCS", "ApplyEscapeAndSurgeCS",
             "RefreshOwnersAfterCollisionCS",
-            "ApplyMantlePlumesCS", "MovePlatesAndClearCountersCS",
+            "ApplyMantlePlumesCS", "MovePlatesCS", "ClearStepCountersCS",
             "CountFrontPointsCS", "OffsetFrontPointsCS", "ScatterFrontPointsCS", "SortFrontPointsCS",
             "BuildFrontTileCapsCS", "FrontDistanceAndUpliftCS",
             "BuildPositionOctCS", "JfaSeedFrontsCS", "JfaStepCS", "JfaCoarseSeedCS", "JfaCoarseStepCS",
@@ -272,15 +272,23 @@ namespace planet
         };
         const std::array<UniformValue, 1> upliftTime{ UniformFloat("Time", meta->Time) };
 
+        std::vector<math::Float4> rotFloat4s(rotations->size() / sizeof(math::Float4));
+        std::memcpy(rotFloat4s.data(), rotations->data(), rotFloat4s.size() * sizeof(math::Float4));
+        const std::vector<math::Float4> packedPlateMotion = PackPlateMotion(rotFloat4s, {}, {}, plateCount);
+
+        std::vector<uint32_t> packedLiveCell(k_LiveOffsetHeaderWords + liveCells->size() / sizeof(uint32_t), 0u);
+        std::memcpy(packedLiveCell.data(), liveOffsets->data(),
+                    std::min(liveOffsets->size(), static_cast<size_t>(k_LiveOffsetHeaderWords) * sizeof(uint32_t)));
+        std::memcpy(packedLiveCell.data() + k_LiveOffsetHeaderWords, liveCells->data(), liveCells->size());
+
         // ---- Path A: Frozen Brute-Force (FrontIndex.slang + FrontDistanceAndUpliftCS) ----
         std::vector<int32_t> bfCellFronts;
         std::vector<math::Float4> bfCrustState;
         {
             GpuBuffers bfBuffers(context.Session.Resources());
-            const std::array<ZeroBufferSpec, 7> bfZeroed
+            const std::array<ZeroBufferSpec, 6> bfZeroed
             {
-                ZeroBufferSpec{ "PlateFrontPointCount", static_cast<size_t>(plateCount) * sizeof(uint32_t), false },
-                ZeroBufferSpec{ "PlateFrontPointCursor", static_cast<size_t>(plateCount) * sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateStats", StepBufferWordCount(BufferExtent::PlateStats, { pointCount, plateCount }) * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "PlateFrontPointOffset", (static_cast<size_t>(plateCount) + 1u) * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "FrontTileDispatch", 3u * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "FrontPoints", static_cast<size_t>(pointCount) * 4u * sizeof(uint32_t), false },
@@ -291,14 +299,13 @@ namespace planet
             if (bfBuffers.AddUniformFrom(**shaders, "CountFrontPointsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
                 bfBuffers.AddUniformFrom(**shaders, "FrontDistanceAndUpliftCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
                 bfBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
-                bfBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("PlateMotion", std::as_bytes(std::span{ packedPlateMotion }), false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("FrontTypes", frontTypeBytes, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
-                bfBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
-                bfBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
+                bfBuffers.AddStorage("LiveCell", std::as_bytes(std::span{ packedLiveCell }), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("FrontJfaIn", sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("FrontJfaOut", sizeof(uint32_t), false) != PlanetGpuError::Success ||
                 bfBuffers.AddZeroedStorage("PositionOct", sizeof(uint32_t), false) != PlanetGpuError::Success ||
@@ -357,14 +364,13 @@ namespace planet
             GpuBuffers jfaBuffers(context.Session.Resources());
             const size_t jfaBytes = static_cast<size_t>(pointCount) * sizeof(uint32_t);
             const size_t coarseBytes = (static_cast<size_t>(pointCount) / 16u) * 2u * sizeof(uint32_t);
-            const std::array<ZeroBufferSpec, 13> jfaZeroed
+            const std::array<ZeroBufferSpec, 12> jfaZeroed
             {
                 ZeroBufferSpec{ "PositionOct", jfaBytes, false },
                 ZeroBufferSpec{ "JfaTileFlags", (static_cast<size_t>(pointCount) / 256u) * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "CoarseJfaA", coarseBytes, false },
                 ZeroBufferSpec{ "CoarseJfaB", coarseBytes, false },
-                ZeroBufferSpec{ "PlateFrontPointCount", sizeof(uint32_t), false },
-                ZeroBufferSpec{ "PlateFrontPointCursor", sizeof(uint32_t), false },
+                ZeroBufferSpec{ "PlateStats", StepBufferWordCount(BufferExtent::PlateStats, { pointCount, plateCount }) * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "PlateFrontPointOffset", sizeof(uint32_t), false },
                 ZeroBufferSpec{ "FrontTileDispatch", 3u * sizeof(uint32_t), false },
                 ZeroBufferSpec{ "FrontPoints", 4u * sizeof(uint32_t), false },
@@ -377,14 +383,13 @@ namespace planet
             if (jfaBuffers.AddUniformFrom(**shaders, "JfaSeedFrontsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
                 jfaBuffers.AddUniformFrom(**shaders, "FrontUpliftFromJfaCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
                 jfaBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
-                jfaBuffers.AddStorage("Rotations", *rotations, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("PlateMotion", std::as_bytes(std::span{ packedPlateMotion }), false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("FrontTypes", frontTypeBytes, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage(flagBufferName, packedFlags, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("CrustState", *crustState, true) != PlanetGpuError::Success ||
-                jfaBuffers.AddStorage("PlateLiveOffset", *liveOffsets, false) != PlanetGpuError::Success ||
-                jfaBuffers.AddStorage("LiveCell", *liveCells, false) != PlanetGpuError::Success ||
+                jfaBuffers.AddStorage("LiveCell", std::as_bytes(std::span{ packedLiveCell }), false) != PlanetGpuError::Success ||
                 !AddIdentityTileBuffers(jfaBuffers, StepSize{ pointCount, plateCount }) ||
                 !AddZeroedBuffers(jfaBuffers, jfaZeroed))
             {

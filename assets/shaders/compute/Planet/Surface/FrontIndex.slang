@@ -37,10 +37,10 @@ void CountFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    PlateFrontPointCount.Add(uint(plate), 1u);
+    PlateStats.Add(uint(plate) * PlateStatStepStride + PlateStatFrontPointCount, 1);
     if (frontType == FrontTypeCollision && owners.GetSecondPlate() >= 0)
     {
-        PlateFrontPointCount.Add(uint(owners.GetSecondPlate()), 1u);
+        PlateStats.Add(uint(owners.GetSecondPlate()) * PlateStatStepStride + PlateStatFrontPointCount, 1);
     }
 }
 
@@ -50,7 +50,7 @@ void OffsetFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint plate = threadId.x;
     const bool isActive = plate < StepParams.PlateCount;
-    const uint count = isActive ? PlateFrontPointCountIn.Load(plate) : 0u;
+    const uint count = isActive ? uint(PlateStatsIn.Load(plate * PlateStatStepStride + PlateStatFrontPointCount)) : 0u;
     const uint waveOffset = WavePrefixSum(count);
     const uint waveTotal = WaveActiveSum(count);
 
@@ -97,16 +97,18 @@ void ScatterFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint plate = uint(bestPlate);
-    // `PlateFrontPointCursor` is an atomic counter, so multiple threads can increment it concurrently
+    // `PlateStatFrontPointCursor` is an atomic counter, so multiple threads can increment it concurrently
     // to write to the same plate's front point slots without causing race conditions.
-    const uint slot = PlateFrontPointOffset.Load(plate) + PlateFrontPointCursor.Add(plate, 1u);
+    const uint slot = PlateFrontPointOffset.Load(plate) +
+                      uint(PlateStats.Add(plate * PlateStatStepStride + PlateStatFrontPointCursor, 1));
     const float3 position = HealpixPixToVec(uint(point), StepParams.HealpixOrder);
     StoreFrontPointData(slot, position, point);
 
     if (frontType == FrontTypeCollision && owners.GetSecondPlate() >= 0)
     {
         const uint secondPlate = uint(owners.GetSecondPlate());
-        const uint secondSlot = PlateFrontPointOffset.Load(secondPlate) + PlateFrontPointCursor.Add(secondPlate, 1u);
+        const uint secondSlot = PlateFrontPointOffset.Load(secondPlate) +
+                                uint(PlateStats.Add(secondPlate * PlateStatStepStride + PlateStatFrontPointCursor, 1));
         StoreFrontPointData(secondSlot, position, point);
     }
 }

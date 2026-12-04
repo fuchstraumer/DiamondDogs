@@ -297,7 +297,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         return;
     }
 
-    const uint flattenedPoint = LiveCell.Load(threadId.x);
+    const uint flattenedPoint = LoadLiveCell(threadId.x);
     const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
     const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
     const uint cellAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
