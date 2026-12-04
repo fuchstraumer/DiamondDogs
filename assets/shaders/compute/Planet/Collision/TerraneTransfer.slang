@@ -18,7 +18,6 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
     const uint sourcePlate = CollisionJobIn.Load(JobSlotSourcePlate);
     const uint targetPlate = CollisionJobIn.Load(JobSlotTargetPlate);
     const uint sourceSlot = CollisionJobIn.Load(JobSlotSourceSlot);
-    const uint absorbSourceOcean = CollisionJobIn.Load(JobSlotAbsorbSourceOcean);
     const bool hasSourceTerrane = CollisionJobIn.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
@@ -64,22 +63,6 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
                 didTransfer = 1u;
             }
         }
-        else if (absorbSourceOcean != 0u)
-        {
-            const uint sourceFlat = PlateCellReadWriteAddress(sourcePlate, sourceCell, StepParams.PointCount);
-            const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
-            if (sourceFlags.IsAlive() && !sourceFlags.IsContinental())
-            {
-                const uint targetRead = PlateCellReadWriteAddress(targetPlate, targetCell, StepParams.PointCount);
-                const CrustFlagBits targetFlags = LoadCrustFlags(targetRead);
-                if (!targetFlags.IsAlive())
-                {
-                    const uint targetWrite = PlateCellWriteAddress(targetPlate, targetCell, StepParams.PointCount);
-                    StoreCrustFlags(targetWrite, sourceFlags.Bits);
-                    StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
-                }
-            }
-        }
     }
 
     const uint waveTransferred = WaveActiveSum(didTransfer);
@@ -123,7 +106,6 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint sourcePlate = CollisionJob.Load(JobSlotSourcePlate);
     const uint sourceSlot = CollisionJob.Load(JobSlotSourceSlot);
-    const uint absorbSourceOcean = CollisionJob.Load(JobSlotAbsorbSourceOcean);
     const bool hasSourceTerrane = CollisionJob.Load(JobSlotSourceTerraneCount) > 0u;
     const uint blocksPerPlate = StepParams.PointCount >> 2u;
 
@@ -137,16 +119,6 @@ void ClearSourceTerraneCS(uint3 threadId : SV_DispatchThreadID)
             const uint sourceFlat = PlateCellReadAddress(sourcePlate, sourceCell, StepParams.PointCount);
             StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
             DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionTerrane, 1u);
-        }
-    }
-    else if (absorbSourceOcean != 0u)
-    {
-        const uint sourceFlat = PlateCellReadAddress(sourcePlate, sourceCell, StepParams.PointCount);
-        const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
-        if (sourceFlags.IsAlive() && !sourceFlags.IsContinental())
-        {
-            StoreCrustFlags(sourceFlat, PackCrustFlags(false, false));
-            DiagCellLoss.Add(sourcePlate * DiagCellLossWords + DiagLossCollisionOcean, 1u);
         }
     }
 

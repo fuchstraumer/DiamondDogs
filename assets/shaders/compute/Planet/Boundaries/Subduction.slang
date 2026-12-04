@@ -200,6 +200,19 @@ void KillIfSubducted(uint plate, uint cell)
     const float cellAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(flat).GetBirth(), 0.0f);
     const float minClosingSpeed = ConvergenceThresholdForAge(cellAgeMy, ShapingConstants.SubductionInitAgeMy);
 
+    // probe only (0 in every preset): keep young ocean that still touches its own plate's exposed crust; buried cells
+    // still die. It tests how much of the young-under-young kill comes from the rift hinge.
+    if (ShapingConstants.SubductionGuardAgeMy > 0.0f && cellAgeMy < ShapingConstants.SubductionGuardAgeMy)
+    {
+        float3 unusedGuardNormal;
+
+        if (EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, StepParams.HealpixOrder), worldPoint, plate,
+                                              unusedGuardNormal))
+        {
+            return;
+        }
+    }
+
     if (!IsTopCellAtNeighbor(worldPoint, int(plate), int(cell)) &&
         IsOverlapClosingFasterThan(HealpixPixToVec(worldPoint, StepParams.HealpixOrder),
                                    worldPoint,

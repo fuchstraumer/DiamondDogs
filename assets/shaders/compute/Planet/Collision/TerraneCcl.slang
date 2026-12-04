@@ -539,22 +539,8 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     {
         DockCooldown.Store(plateA * StepParams.PlateCount + plateB, CurrentStepIndex() + DockCooldownSteps);
     }
-    const uint sourceTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContA : ScratchSlotTotalContB);
-    const uint sourceTotalOcean = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB);
-    const uint targetTotalCont = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalContB : ScratchSlotTotalContA);
-    const uint targetTotalOcean = CollideScratchCounters.Load(transferPlateA ? ScratchSlotTotalOceanB : ScratchSlotTotalOceanA);
-    const uint targetTotalCells = targetTotalCont + targetTotalOcean;
-
-    // When a plate loses >= 90% of its continental crust in a collision, absorb its oceanic skirt onto targetPlate
-    // and retire sourcePlate cleanly if the skirt is tiny (<= 4% of sphere) or <= 10% and targetPlate stays <= 25%.
-    const bool tinyOceanSkirt = (sourceTotalOcean * 25u <= StepParams.PointCount);
-    const bool moderateFit = (sourceTotalOcean * 10u <= StepParams.PointCount) &&
-                             ((targetTotalCells + sourceTotalOcean) * 4u <= StepParams.PointCount);
-    // A dock never absorbs the skirt: the source is the downgoing ocean plate, which keeps subducting.
-    const bool absorbSourceOcean = !isDockingOnly &&
-                                   (sourceTotalCont > 0u) &&
-                                   (sourceTerraneCount * 10u >= sourceTotalCont * 9u) &&
-                                   (tinyOceanSkirt || moderateFit);
+    // A collision moves only the continental terrane. The source plate keeps its ocean and goes on subducting: two
+    // plates weld only when the ridge between them dies, never because one lost its continent.
 
     const float planetSurfaceAreaKm2 = 2.0f * HealpixTwoPi * PlanetRadiusKm * PlanetRadiusKm;
     const float terraneAreaKm2 = float(sourceTerraneCount) * planetSurfaceAreaKm2 / float(StepParams.PointCount);
@@ -570,6 +556,5 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     CollisionJob.Store(JobSlotSurgeRadiusBits, asuint(surgeRadiusKm));
     CollisionJob.Store(JobSlotSurgeAmplitudeBits, asuint(surgeAmplitudeKm));
     CollisionJob.Store(JobSlotSourceTerraneCount, sourceTerraneCount);
-    CollisionJob.Store(JobSlotAbsorbSourceOcean, absorbSourceOcean ? 1u : 0u);
 }
 

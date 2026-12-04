@@ -150,6 +150,9 @@ namespace planet_loom
         // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
         state.SlabSinkTimeMy = 0.0f;
         state.SlabFullLengthKm = 800.0f;
+        // one-sided trench anchor; provisional (board T11, C2 sweep 2026-12-03: 3, 5, 10 trade plowing for speed)
+        state.TrenchAnchorStrength = 5.0f;
+        state.SubductionGuardAgeMy = 0.0f;
         return state;
     }
 
@@ -191,6 +194,9 @@ namespace planet_loom
         // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
         state.SlabSinkTimeMy = 0.0f;
         state.SlabFullLengthKm = 800.0f;
+        // one-sided trench anchor; provisional (board T11, C2 sweep 2026-12-03: 3, 5, 10 trade plowing for speed)
+        state.TrenchAnchorStrength = 5.0f;
+        state.SubductionGuardAgeMy = 0.0f;
         return state;
     }
 
@@ -286,6 +292,10 @@ namespace planet_loom
         packed.PlateThickeningAgeMy = state.PlateThickeningAgeMy;
         packed.SlabSinkTimeMy = state.SlabSinkTimeMy;
         packed.SlabFullLengthKm = state.SlabFullLengthKm;
+        packed.TrenchAnchorStrength = state.TrenchAnchorStrength;
+        packed.SubductionGuardAgeMy = state.SubductionGuardAgeMy;
+        packed.TrenchPad0 = 0.0f;
+        packed.TrenchPad1 = 0.0f;
 
         return packed;
     }

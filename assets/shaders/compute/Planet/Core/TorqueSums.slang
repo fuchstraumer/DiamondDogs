@@ -91,6 +91,83 @@ internal void WaveAddPlateBrake(in uint targetPlate, in int3 intCoupledSpin, in 
     }
 }
 
+// Trench anchor: a slab anchored in the mantle stops the overriding plate from moving across the trench faster than
+// the trench itself moves (Scholz and Campos 1995). Without it the top plate feels nothing at a trench and plows over
+// the ocean in front of it. The term couples the top plate to the mantle frame (spin 0), for the trench-normal
+// velocity only, in the same 3x3 system as the collision brake. It is one-sided: a trench rolls back freely and the
+// top plate may follow it, so the term acts only where the top plate advanced toward the under plate last step. Velocity along n at p is spin . (p x n), so the term
+// is w a a^T with a = p x n, which is w (I - p p^T - n n^T): add w to the weight and w (p p^T + n n^T) to the sum.
+internal void AddTrenchAnchor(in uint pointID, in uint frontType)
+{
+    const OwnersData owners = LoadOwnersIn(pointID);
+    const int topPlate = owners.GetBestPlate();
+    int underPlate = -1;
+
+    if (frontType == 1u)
+    {
+        underPlate = owners.GetSecondPlate();
+    }
+    else
+    {
+        const uint boundaryRaw = uint(BoundaryClassIn.Load(pointID));
+        if ((boundaryRaw & 3u) != 0u)
+        {
+            underPlate = int((boundaryRaw >> 8u) & 31u);
+        }
+    }
+
+    if (topPlate < 0 || underPlate < 0 || topPlate == underPlate ||
+        (uint(topPlate) >= StepParams.PlateCount) || (uint(underPlate) >= StepParams.PlateCount))
+    {
+        return;
+    }
+
+    // the normal points from the top plate toward the exposed under plate; a point buried in the overlap has none
+    const float3 cellPos = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+    float3 normal;
+
+    if (!EstimateBoundaryNormalTowardPlate(cellPos, pointID, uint(underPlate), normal))
+    {
+        return;
+    }
+
+    // one-sided: only where the top plate moved toward the under plate last step (PoleRatesIn has MantleVigor)
+    const float4 poleTop = PoleRatesIn.Load(uint(topPlate));
+    const float3 velocityTop = cross(poleTop.xyz * poleTop.w, cellPos);
+
+    if (dot(velocityTop, normal) <= 0.0f)
+    {
+        return;
+    }
+
+    // a young slab is short and holds little: weight by the slab age, as the slab pull does
+    const FrontState front = LoadFrontStateIn(pointID);
+    const float slabFactor = sqrt(clamp(front.GetSlabAge() / SlabFullAgeMy, 0.0f, 1.0f));
+    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+    const float contactLengthKm = sqrt(cellArea);
+    const float anchorWeight =
+        ShapingConstants.TrenchAnchorStrength * slabFactor * (contactLengthKm / PlanetRadiusKm);
+
+    if (anchorWeight <= 0.0f)
+    {
+        return;
+    }
+
+    const float anchorWeightScaled = anchorWeight * BrakeWeightScale;
+    const int intWeight = int(round(anchorWeightScaled));
+
+    const float3 sumP0 = float3(cellPos.x * cellPos.x + normal.x * normal.x,
+                                cellPos.x * cellPos.y + normal.x * normal.y,
+                                cellPos.x * cellPos.z + normal.x * normal.z);
+    const float3 sumP1 = float3(cellPos.y * cellPos.y + normal.y * normal.y,
+                                cellPos.y * cellPos.z + normal.y * normal.z,
+                                cellPos.z * cellPos.z + normal.z * normal.z);
+    const int3 intP0 = int3(round(sumP0 * anchorWeightScaled));
+    const int3 intP1 = int3(round(sumP1 * anchorWeightScaled));
+
+    WaveAddPlateBrake(uint(topPlate), 0.xxx, intWeight, intP0, intP1);
+}
+
 // Ridge push: oceanic lithosphere thickens and subsides as it ages, so it slides away from the ridge under its own
 // weight (Turcotte & Schubert, Geodynamics, section 6-20). The force per km of ridge grows linearly with the age at
 // the far end, up to the age where the plate model stops thickening (PlateThickeningAgeMy). As a body force that is
@@ -210,6 +287,11 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     const uint frontType = FrontTypesIn.Load(pointID);
     if (frontType > 0u && frontType < 3u)
     {
+        if (ShapingConstants.TrenchAnchorStrength > 0.0f)
+        {
+            AddTrenchAnchor(pointID, frontType);
+        }
+
         // with slab memory, the trench kills feed the slab pull (KillSubductedCS, MovePlatesAndClearCountersCS)
         if (ShapingConstants.SlabSinkTimeMy > 0.0f)
         {

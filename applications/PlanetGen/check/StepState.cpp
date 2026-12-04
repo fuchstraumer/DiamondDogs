@@ -162,6 +162,10 @@ namespace planet
         shaping.PlateThickeningAgeMy = 100.0f;
         shaping.SlabSinkTimeMy = 0.0f;
         shaping.SlabFullLengthKm = 800.0f;
+        shaping.TrenchAnchorStrength = 0.0f;
+        shaping.SubductionGuardAgeMy = 0.0f;
+        shaping.TrenchPad0 = 0.0f;
+        shaping.TrenchPad1 = 0.0f;
 
         return buffers.AddUniform("ShapingConstants", std::as_bytes(std::span{ &shaping, 1u })) == PlanetGpuError::Success;
     }

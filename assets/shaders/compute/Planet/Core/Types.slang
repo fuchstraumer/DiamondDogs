@@ -457,6 +457,11 @@ struct ShapingParams
     float PlateThickeningAgeMy;        // Earth: 100, where the plate model stops thickening (ridge push and slab mass)
     float SlabSinkTimeMy;              // Earth: 20, time a slab takes to sink through the upper mantle. 0 = no memory
     float SlabFullLengthKm;            // Earth: 800, slab length down to the base of the upper mantle (full pull)
+
+    float TrenchAnchorStrength;        // coupling of the overriding plate to the mantle across a trench. 0 = off
+    float SubductionGuardAgeMy;        // probe only, 0 in every preset: younger ocean is not killed unless buried
+    float TrenchPad0;
+    float TrenchPad1;
 };
 
 // surface elevation change per km of crustal thickness for a given rock density

@@ -114,6 +114,10 @@ namespace planet_loom
         // Slab memory (Subduction.slang, MovePlates.slang): 0 sink time keeps the instantaneous slab pull
         float SlabSinkTimeMy{ 0.0f };
         float SlabFullLengthKm{ 800.0f };
+        // Trench anchor (TorqueSums.slang): 0 leaves the overriding plate free at a trench
+        float TrenchAnchorStrength{ 0.0f };
+        // Probe only (Subduction.slang): 0 kills ocean of any age at a trench
+        float SubductionGuardAgeMy{ 0.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

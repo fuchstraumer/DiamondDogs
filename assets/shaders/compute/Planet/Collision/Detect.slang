@@ -54,7 +54,6 @@ internal static const uint JobSlotSutureCapCenterYBits = 11u;
 internal static const uint JobSlotSutureCapCenterZBits = 12u;
 internal static const uint JobSlotSutureCapValid = 13u;
 internal static const uint JobSlotSutureCapSpreadBits = 14u;
-internal static const uint JobSlotAbsorbSourceOcean = 15u;
 
 // CollideScratchCounters word indices (8 uints total).
 internal static const uint ScratchSlotTerraneCountA = 0u;

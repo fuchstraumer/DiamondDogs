@@ -555,6 +555,8 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "PlateThickeningAgeMy", &State::PlateThickeningAgeMy, { .Unit = "My", .Range = FieldRange{ 1.0, 500.0 } } },
         Field<State, float>{ "SlabSinkTimeMy", &State::SlabSinkTimeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 200.0 } } },
         Field<State, float>{ "SlabFullLengthKm", &State::SlabFullLengthKm, { .Unit = "km", .Range = FieldRange{ 1.0, 5000.0 } } },
+        Field<State, float>{ "TrenchAnchorStrength", &State::TrenchAnchorStrength, { .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "SubductionGuardAgeMy", &State::SubductionGuardAgeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 100.0 } } },
     };
 };
 

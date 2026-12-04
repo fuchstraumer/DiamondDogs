@@ -115,6 +115,8 @@ namespace
         std::optional<float> BorderPullOverride;
         std::optional<float> RidgePushOverride;
         std::optional<float> SlabSinkTimeOverride;
+        std::optional<float> TrenchAnchorOverride;
+        std::optional<float> SubductionGuardOverride;
         bool PlumesEnabled{ false };
         bool PlumesExplicit{ false };
         bool Rift{ true };
@@ -391,6 +393,18 @@ namespace
                 float value = 0.0f;
                 valid = ParseFloat(text.substr(17u), value) && value >= 0.0f;
                 options.SlabSinkTimeOverride = value;
+            }
+            else if (text.starts_with("--trench-anchor="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(16u), value) && value >= 0.0f;
+                options.TrenchAnchorOverride = value;
+            }
+            else if (text.starts_with("--subduction-guard="))
+            {
+                float value = 0.0f;
+                valid = ParseFloat(text.substr(19u), value) && value >= 0.0f;
+                options.SubductionGuardOverride = value;
             }
             else if (text.starts_with("--ridge-push="))
             {
@@ -1053,6 +1067,16 @@ namespace
         if (options.SlabSinkTimeOverride.has_value())
         {
             shapingState.SlabSinkTimeMy = *options.SlabSinkTimeOverride;
+        }
+
+        if (options.TrenchAnchorOverride.has_value())
+        {
+            shapingState.TrenchAnchorStrength = *options.TrenchAnchorOverride;
+        }
+
+        if (options.SubductionGuardOverride.has_value())
+        {
+            shapingState.SubductionGuardAgeMy = *options.SubductionGuardOverride;
         }
 
         DiagLog diagLog;
