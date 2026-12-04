@@ -28,6 +28,185 @@ extern struct WordPairs : IReadWriteBuffer<uint2>;
 extern struct WordPairsIn : IReadBuffer<uint2>;
 
 // =============================================================================
+// 0. Global Uniforms (ParameterBlock -> Set 1; per-pass storage buffers -> Set 0)
+// =============================================================================
+
+struct StepFrameParams
+{
+    uint PointCount;
+    uint PlateCount;
+    float TimeStepMy;
+    uint HealpixOrder;
+
+    uint PoolTiles;
+    uint InitialUsedTiles;
+    float Time;
+    uint RiftEnabled;
+};
+
+struct PlanetConfigParams
+{
+    // Uplift, erosion, and accretion shaping
+    float BaseUplift;
+    float ContinentErosion;
+    float AccretionRelief;
+    float AccretionStartRelief;
+
+    float ContinentalReachKm;
+    float IslandArcReachKm;
+    float ArcDistanceKm;
+    float CollisionReachKm;
+
+    float CollisionUpliftScale;
+    float SlabDipAgeWeight;
+    float SlabDipSpeedWeight;
+    float TrenchDepthKm;
+
+    float CoastalWarpAmplitude;
+    float CoastalDetailKm;
+    float AtollLagoonStrength;
+    float NoiseFrequency;
+
+    uint Flags;
+    uint NoiseSeed;
+    float AtollLandBias;
+    float OceanErosion;
+
+    float ErosionDiffusivity;
+    float CollapseElevationKm;
+    float CollapseTimeMy;
+    float ActiveUplift;
+
+    // Ocean floor age-depth curve and sediment
+    float OceanRidgeDepthKm;
+    float OceanSubsidenceKm;
+    float OceanMaxDepthKm;
+    float OceanPlateModelAgeMy;
+
+    float OceanPlateDepthKm;
+    float OceanPlateRelaxKm;
+    float OceanPlateRelaxPerMy;
+    float OceanSedimentMaxKm;
+
+    float OceanSedimentTimeMy;
+    float SubductionInitAgeMy;
+    float PlanetRadiusKm;
+    float MaximumPlateSpeed;
+
+    float4 ProfileLut[4];
+
+    // Airy isostasy densities (kg/m^3) and reference thicknesses (km)
+    float MantleDensity;
+    float ContinentalDensity;
+    float OceanicDensity;
+    float WaterDensity;
+
+    float SedimentDensity;
+    float ContinentalSeaLevelThicknessKm;
+    float CratonThicknessKm;
+    float OceanicRefThicknessKm;
+
+    float MinCrustThicknessKm;
+    float MaxCrustThicknessKm;
+    float MaxOceanicCrustThicknessKm;
+    float MantleVigor;
+
+    // Torque balance and plate dynamics
+    float BasalDragAreaExponent;
+    float DragReferenceAreaFraction;
+    float MinDragAreaFraction;
+    float MinPlateSpeedKmPerMy;
+
+    float CollisionBrakingStrength;
+    float SubductionBorderPullWeight;
+    float KeelDragScale;
+    float MinTrenchSpeedKmPerMy;
+
+    float RidgePushRatio;
+    float PlateThickeningAgeMy;
+    float SlabSinkTimeMy;
+    float SlabFullLengthKm;
+
+    float TrenchAnchorStrength;
+    float SubductionGuardAgeMy;
+    float TrenchElevation;
+    float PeakElevation;
+
+    // Boundary classification and torque timescales
+    float ConvergentBoundarySpeedThreshold;
+    float DivergentBoundarySpeedThreshold;
+    float TransformDeadBandSin;
+    float TransformKeepSin;
+
+    float SpreadingKeepSin;
+    float PlateDragTime;
+    float SlabPullSpeedLegacy;
+    float SlabFullAgeMy;
+
+    // Rift push speeds and timing
+    float RiftSlowSpeed;
+    float RiftFastSpeed;
+    float RiftSlowTime;
+    float RiftPushTime;
+
+    // Continental collision, surge, and terrane docking
+    float TerranePenetrationKm;
+    float CollisionDistanceKm;
+    float CollisionCoefficient;
+    float SurgeLimitKm;
+
+    float SurgeRadiusLimitKm;
+    float CollisionAreaKept;
+    float HimalayanSurgeThresholdKm;
+    float MinEscapeSearchRadiusKm;
+
+    uint MinCollisionCells;
+    uint MinDockPolarityVotes;
+    uint DockMaxTerraneDivisor;
+    uint DockCooldownSteps;
+
+    // Plate rifting and passive-margin collapse
+    float RiftIncubationTimeMy;
+    float RiftWaitMy;
+    float RiftMinimumArea;
+    float RiftMinContinentalArea;
+
+    float RiftPlateStressArea;
+    float RiftWarp;
+    float SupercontinentArea;
+    float RiftMaxWarmRate;
+
+    float PassiveCollapseMinOceanFrac;
+    float PassiveCollapseMinTotalOceanFrac;
+    float PassiveCollapseMinContFrac;
+    float PassiveCollapseMinCoherence;
+
+    float PassiveCollapseConeCos;
+    float PassiveCollapseSpeedKmPerMy;
+    float PassiveCollapsePushOffsetMy;
+    uint RiftPickAttempts;
+
+    int PassiveCollapseMinCoastEdges;
+    uint PassiveCollapseMinFreeSlots;
+    uint ShardCadenceSteps;
+    uint ConfigPad0;
+
+    // Atlas view elevation ramp and shading exaggeration
+    float AtlasLowestKm;
+    float AtlasHighestKm;
+    float AtlasLandExaggeration;
+    float AtlasSeaExaggeration;
+};
+
+struct PlanetGlobals
+{
+    ConstantBuffer<PlanetConfigParams> PlanetConfig;
+    ConstantBuffer<StepFrameParams> StepFrame;
+};
+
+ParameterBlock<PlanetGlobals> Globals;
+
+// =============================================================================
 // 1. Sparse Tile Pool & Crust Storage
 // =============================================================================
 

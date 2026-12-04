@@ -13,7 +13,7 @@ float ConvergenceThresholdForAge(float underAgeMy, float subductionInitAgeMy)
         return 0.0f;
     }
 
-    return ConvergentBoundarySpeedThreshold;
+    return Globals.PlanetConfig.ConvergentBoundarySpeedThreshold;
 }
 
 // The reference port: each world point kills the lattice cell of its second plate, then writes the front values.
@@ -25,12 +25,12 @@ float ConvergenceThresholdForAge(float underAgeMy, float subductionInitAgeMy)
 void SubductionFrontsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
 
-    RunSubductionFronts(point, false, ShapingConstants.SubductionInitAgeMy);
+    RunSubductionFronts(point, false, Globals.PlanetConfig.SubductionInitAgeMy);
 }
 
 // True when Owners shows this cell on top at one of the 8 neighbours of worldPoint. Callers check worldPoint first.
@@ -42,12 +42,12 @@ bool IsTopCellAtNeighbor(uint worldPoint, int plate, int cell)
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    HealpixDecode(worldPoint, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
         if (neighbor < 0)
         {
             continue;
@@ -75,7 +75,7 @@ bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    HealpixDecode(worldPoint, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     float3 towardTarget = float3(0.0f, 0.0f, 0.0f);
     uint targetNeighbors = 0u;
@@ -83,7 +83,7 @@ bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
         if (neighbor < 0)
         {
             continue;
@@ -95,7 +95,7 @@ bool EstimateBoundaryNormalTowardPlate(in float3 worldPos, uint worldPoint, uint
             continue;
         }
 
-        const float3 offset = HealpixPixToVec(uint(neighbor), StepParams.HealpixOrder) - worldPos;
+        const float3 offset = HealpixPixToVec(uint(neighbor), Globals.StepFrame.HealpixOrder) - worldPos;
         const float offsetLength = length(offset);
 
         if (offsetLength > 1.0e-6f)
@@ -140,8 +140,8 @@ bool IsOverlapClosingFasterThan(in float3 worldPos, uint worldPoint, uint topPla
 
     const float4 poleTop = LoadPoleRates(topPlate);
     const float4 poleUnder = LoadPoleRates(underPlate);
-    const float3 velocityTop = cross(poleTop.xyz * poleTop.w, worldPos) * PlanetRadiusKm;
-    const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, worldPos) * PlanetRadiusKm;
+    const float3 velocityTop = cross(poleTop.xyz * poleTop.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
+    const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
     const float closingSpeed = dot(velocityTop - velocityUnder, boundaryNormal);
     return closingSpeed > minClosingSpeed;
 }
@@ -163,7 +163,7 @@ void KillSubductedCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThr
     for (uint step = 0u; step < CellsPerThread; ++step)
     {
         const uint cell = liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x;
-        if (cell >= StepParams.PointCount)
+        if (cell >= Globals.StepFrame.PointCount)
         {
             break;
         }
@@ -177,16 +177,16 @@ void KillSubductedCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThr
 // cells do not subduct: collision handles them.
 void KillIfSubducted(uint plate, uint cell)
 {
-    const uint flat = PlateCellReadAddress(plate, cell, StepParams.PointCount);
+    const uint flat = PlateCellReadAddress(plate, cell, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlags(flat);
     if (!flags.IsAlive() || flags.IsContinental())
     {
         return;
     }
 
-    const float3 localPos = HealpixPixToVec(cell, StepParams.HealpixOrder);
+    const float3 localPos = HealpixPixToVec(cell, Globals.StepFrame.HealpixOrder);
     const float3 worldPos = PlateToWorld(localPos, LoadRotation(plate));
-    const uint worldPoint = HealpixVecToPix(worldPos, StepParams.HealpixOrder);
+    const uint worldPoint = HealpixVecToPix(worldPos, Globals.StepFrame.HealpixOrder);
     const OwnersData topOwners = LoadOwnersIn(worldPoint);
     const int topPlate = topOwners.GetBestPlate();
     if (topPlate < 0 || topPlate == int(plate))
@@ -197,16 +197,16 @@ void KillIfSubducted(uint plate, uint cell)
     // Kill covered ocean crust where plates converge faster than the age-dependent threshold (+5 km/My for young
     // ocean, relaxing to 0 km/My above SubductionInitAgeMy so old dense lithosphere initiates subduction at sliding
     // boundaries), or where the cell is buried >= 2 cells deep with no exposed underPlate neighbor in the 8-ring.
-    const float cellAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(flat).GetBirth(), 0.0f);
-    const float minClosingSpeed = ConvergenceThresholdForAge(cellAgeMy, ShapingConstants.SubductionInitAgeMy);
+    const float cellAgeMy = max(Globals.StepFrame.Time - LoadCrustStateIn(flat).GetBirth(), 0.0f);
+    const float minClosingSpeed = ConvergenceThresholdForAge(cellAgeMy, Globals.PlanetConfig.SubductionInitAgeMy);
 
     // probe only (0 in every preset): keep young ocean that still touches its own plate's exposed crust; buried cells
     // still die. It tests how much of the young-under-young kill comes from the rift hinge.
-    if (ShapingConstants.SubductionGuardAgeMy > 0.0f && cellAgeMy < ShapingConstants.SubductionGuardAgeMy)
+    if (Globals.PlanetConfig.SubductionGuardAgeMy > 0.0f && cellAgeMy < Globals.PlanetConfig.SubductionGuardAgeMy)
     {
         float3 unusedGuardNormal;
 
-        if (EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, StepParams.HealpixOrder), worldPoint, plate,
+        if (EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder), worldPoint, plate,
                                               unusedGuardNormal))
         {
             return;
@@ -214,7 +214,7 @@ void KillIfSubducted(uint plate, uint cell)
     }
 
     if (!IsTopCellAtNeighbor(worldPoint, int(plate), int(cell)) &&
-        IsOverlapClosingFasterThan(HealpixPixToVec(worldPoint, StepParams.HealpixOrder),
+        IsOverlapClosingFasterThan(HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder),
                                    worldPoint,
                                    uint(topPlate),
                                    plate,
@@ -222,7 +222,7 @@ void KillIfSubducted(uint plate, uint cell)
     {
         StoreCrustFlags(flat, PackCrustFlags(false, false));
 
-        if (ShapingConstants.SlabSinkTimeMy > 0.0f)
+        if (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f)
         {
             AddSlabFlux(plate, localPos, cellAgeMy);
         }
@@ -237,7 +237,7 @@ void KillIfSubducted(uint plate, uint cell)
         const uint youngOffset = (cellAgeMy < DiagYoungKillMy) ? 0u : 4u;
         DiagKillStats.Add(diagBase + DiagKillBoundaryClassBase + youngOffset + boundaryClass, 1u);
 
-        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(topOwners.GetBestCell()), StepParams.PointCount);
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(topOwners.GetBestCell()), Globals.StepFrame.PointCount);
         float3 unusedNormal;
 
         if (LoadCrustFlags(topFlat).IsContinental())
@@ -247,19 +247,19 @@ void KillIfSubducted(uint plate, uint cell)
         else if (cellAgeMy < DiagYoungKillMy)
         {
             // a young cell under ocean: bin the age of the ocean on top
-            const float topAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
+            const float topAgeMy = max(Globals.StepFrame.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
             const uint topBin = min(uint(topAgeMy / DiagKillAgeBinMy), DiagKillAgeBins - 1u);
             DiagKillStats.Add(diagBase + DiagYoungKillTopAgeBase + topBin, 1u);
 
             if (topAgeMy < DiagYoungKillMy)
             {
-                DiagKillStats.Add(StepParams.PlateCount * DiagCellLossWords + worldPoint, 1u);
+                DiagKillStats.Add(Globals.StepFrame.PlateCount * DiagCellLossWords + worldPoint, 1u);
             }
         }
 
         // the closing speed that the kill test saw, binned; the young-under-young kills apart from the rest
         {
-            const float3 killWorldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
+            const float3 killWorldPos = HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder);
             float3 killNormal;
             uint speedBin = DiagClosingBins - 1u;
 
@@ -267,21 +267,21 @@ void KillIfSubducted(uint plate, uint cell)
             {
                 const float4 poleTop = LoadPoleRates(uint(topPlate));
                 const float4 poleUnder = LoadPoleRates(plate);
-                const float3 velocityTop = cross(poleTop.xyz * poleTop.w, killWorldPos) * PlanetRadiusKm;
-                const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, killWorldPos) * PlanetRadiusKm;
+                const float3 velocityTop = cross(poleTop.xyz * poleTop.w, killWorldPos) * Globals.PlanetConfig.PlanetRadiusKm;
+                const float3 velocityUnder = cross(poleUnder.xyz * poleUnder.w, killWorldPos) * Globals.PlanetConfig.PlanetRadiusKm;
                 const float closing = dot(velocityTop - velocityUnder, killNormal);
                 speedBin = min(uint(max(closing, 0.0f) / DiagClosingBinKmMy), DiagClosingBins - 2u);
             }
 
             const float topAgeForClass = LoadCrustFlags(topFlat).IsContinental()
                 ? DiagYoungKillMy
-                : max(Pass3Constants.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
+                : max(Globals.StepFrame.Time - LoadCrustStateIn(topFlat).GetBirth(), 0.0f);
             const bool youngUnderYoung = (cellAgeMy < DiagYoungKillMy) && (topAgeForClass < DiagYoungKillMy);
             const uint classBase = youngUnderYoung ? DiagClosingYoungBase : DiagClosingOtherBase;
             DiagKillStats.Add(diagBase + classBase + speedBin, 1u);
         }
 
-        if (!EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, StepParams.HealpixOrder), worldPoint, plate, unusedNormal))
+        if (!EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder), worldPoint, plate, unusedNormal))
         {
             DiagKillStats.Add(diagBase + DiagKillBuriedBase + ageBin, 1u);
         }
@@ -309,9 +309,9 @@ void AddSlabFlux(uint plate, float3 localPos, float cellAgeMy)
         return;
     }
 
-    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
-    const float thickness = sqrt(clamp(cellAgeMy / max(ShapingConstants.PlateThickeningAgeMy, 1.0f), 0.0f, 1.0f));
-    const float weight = cellArea * thickness / max(ShapingConstants.SlabFullLengthKm, 1.0f);
+    const float cellArea = 4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
+    const float thickness = sqrt(clamp(cellAgeMy / max(Globals.PlanetConfig.PlateThickeningAgeMy, 1.0f), 0.0f, 1.0f));
+    const float weight = cellArea * thickness / max(Globals.PlanetConfig.SlabFullLengthKm, 1.0f);
     const int3 flux = int3(round(axis * (weight * SlabFluxScale / axisLength)));
     const uint base = plate * PlateStatStepStride;
     PlateStats.Add(base + PlateStatSlabFluxX, flux.x);
@@ -329,14 +329,14 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
     const int underPlate = owners.GetSecondPlate();
     if (underPlate >= 0)
     {
-        const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
-        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
-        const uint underFlat = PlateCellReadAddress(uint(underPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+        const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
+        const uint underFlat = PlateCellReadAddress(uint(underPlate), uint(owners.GetSecondCell()), Globals.StepFrame.PointCount);
         const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
         const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
-        const float underAgeMy = max(Pass3Constants.Time - LoadCrustStateIn(underFlat).GetBirth(), 0.0f);
+        const float underAgeMy = max(Globals.StepFrame.Time - LoadCrustStateIn(underFlat).GetBirth(), 0.0f);
         const float minClosingSpeed = crustFlagsUnder.IsContinental()
-            ? ConvergentBoundarySpeedThreshold
+            ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
             : ConvergenceThresholdForAge(underAgeMy, subductionInitAgeMy);
         const bool convergent = killUnderCell ||
             IsOverlapClosingFasterThan(worldPoint,
@@ -372,7 +372,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         uint baseFace;
         uint faceX;
         uint faceY;
-        HealpixDecode(point, StepParams.HealpixOrder, baseFace, faceX, faceY);
+        HealpixDecode(point, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
         int bestNeighborPlate = -1;
         uint bestNeighborFlat = 0u;
@@ -380,8 +380,8 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         uint bestFrontType = FrontTypeNone;
         float bestClosingSpeed = -1.0e9f;
 
-        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), StepParams.PointCount);
-        const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
+        const uint topFlat = PlateCellReadAddress(uint(topPlate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
+        const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
         bool loadedTopState = false;
         CrustFlagBits topFlags = { 0u };
         float topBirth = 0.0f;
@@ -393,7 +393,7 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             const uint dirIndex = k_CardinalNeighborIndices[cardinal];
             const int neighborPoint = HealpixNeighbor(baseFace, int(faceX), int(faceY),
                                                       k_NeighborDeltaX[dirIndex], k_NeighborDeltaY[dirIndex],
-                                                      StepParams.HealpixOrder);
+                                                      Globals.StepFrame.HealpixOrder);
             if (neighborPoint < 0)
             {
                 continue;
@@ -411,13 +411,13 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
                 topFlags = LoadCrustFlags(topFlat);
                 topBirth = LoadCrustStateIn(topFlat).GetBirth();
                 const float4 poleRatesTop = LoadPoleRates(uint(topPlate));
-                topVelocity = cross(poleRatesTop.xyz * poleRatesTop.w, worldPoint) * PlanetRadiusKm;
+                topVelocity = cross(poleRatesTop.xyz * poleRatesTop.w, worldPoint) * Globals.PlanetConfig.PlanetRadiusKm;
                 loadedTopState = true;
             }
 
             const float4 poleRatesNeighbor = LoadPoleRates(uint(neighborPlate));
-            const float3 neighborVelocity = cross(poleRatesNeighbor.xyz * poleRatesNeighbor.w, worldPoint) * PlanetRadiusKm;
-            const float3 neighborPos = HealpixPixToVec(uint(neighborPoint), StepParams.HealpixOrder);
+            const float3 neighborVelocity = cross(poleRatesNeighbor.xyz * poleRatesNeighbor.w, worldPoint) * Globals.PlanetConfig.PlanetRadiusKm;
+            const float3 neighborPos = HealpixPixToVec(uint(neighborPoint), Globals.StepFrame.HealpixOrder);
             float3 towardNeighbor;
 
             if (killUnderCell || !EstimateBoundaryNormalTowardPlate(worldPoint, point, uint(neighborPlate), towardNeighbor))
@@ -426,12 +426,12 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             }
 
             const float closingSpeed = dot(topVelocity - neighborVelocity, towardNeighbor);
-            const uint neighborFlat = PlateCellReadAddress(uint(neighborPlate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
+            const uint neighborFlat = PlateCellReadAddress(uint(neighborPlate), uint(neighborOwners.GetBestCell()), Globals.StepFrame.PointCount);
             const CrustFlagBits neighborFlags = LoadCrustFlags(neighborFlat);
             const float neighborBirth = LoadCrustStateIn(neighborFlat).GetBirth();
-            const float neighborAgeMy = max(Pass3Constants.Time - neighborBirth, 0.0f);
+            const float neighborAgeMy = max(Globals.StepFrame.Time - neighborBirth, 0.0f);
             const float minClosingSpeed = (killUnderCell || neighborFlags.IsContinental())
-                ? ConvergentBoundarySpeedThreshold
+                ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
                 : ConvergenceThresholdForAge(neighborAgeMy, subductionInitAgeMy);
 
             if (closingSpeed <= minClosingSpeed || closingSpeed <= bestClosingSpeed)
@@ -491,15 +491,15 @@ FrontState ComputeFrontValues(in CrustFlagBits crustFlagsUnder,
                               in uint subduction)
 {
     const CrustStateData crustState = LoadCrustStateIn(underFlat);
-    const float age = max(Pass3Constants.Time - crustState.GetBirth(), 0.0f);
-    const float elevationKm = TectonicCellElevationKm(crustFlagsUnder, crustState, Pass3Constants.Time);
-    const float height = (elevationKm - TrenchElevation) / (PeakElevation - TrenchElevation);
+    const float age = max(Globals.StepFrame.Time - crustState.GetBirth(), 0.0f);
+    const float elevationKm = TectonicCellElevationKm(crustFlagsUnder, crustState, Globals.StepFrame.Time);
+    const float height = (elevationKm - Globals.PlanetConfig.TrenchElevation) / (Globals.PlanetConfig.PeakElevation - Globals.PlanetConfig.TrenchElevation);
     const float transferBase = clamp(height, 0.0f, 1.0f);
     const float transfer = transferBase * transferBase;
     const float4 poleRatesTop = LoadPoleRates(uint(topPlate));
     const float4 poleRatesUnder = LoadPoleRates(uint(underPlate));
     const float3 spin = (poleRatesTop.xyz * poleRatesTop.w) - (poleRatesUnder.xyz * poleRatesUnder.w);
-    const float speed = length(cross(spin, worldPoint)) * PlanetRadiusKm;
-    const float strength = clamp(speed / MaximumPlateSpeed, 0.0f, MantleVigor) * transfer;
+    const float speed = length(cross(spin, worldPoint)) * Globals.PlanetConfig.PlanetRadiusKm;
+    const float strength = clamp(speed / Globals.PlanetConfig.MaximumPlateSpeed, 0.0f, Globals.PlanetConfig.MantleVigor) * transfer;
     return { float4(strength, speed, age, asfloat(subduction)) };
 }

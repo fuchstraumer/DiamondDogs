@@ -34,9 +34,9 @@ internal float CellElevationKm(in CrustFlagBits flags, in CrustStateData state, 
 internal float ErosionStepKappa(in uint point_count)
 {
     // the cell spacing of the HEALPix grid
-    const float spacingKm = PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(point_count));
+    const float spacingKm = Globals.PlanetConfig.PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(point_count));
 
-    return ShapingConstants.ErosionDiffusivity * StepParams.TimeStepMy / (spacingKm * spacingKm);
+    return Globals.PlanetConfig.ErosionDiffusivity * Globals.StepFrame.TimeStepMy / (spacingKm * spacingKm);
 }
 
 internal uint ErosionSubstepCount(in float step_kappa, in uint substep_slots)
@@ -51,19 +51,19 @@ internal uint ErosionSubstepCount(in float step_kappa, in uint substep_slots)
 void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
-    const uint maxPoints = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint maxPoints = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
 
     if (slot >= maxPoints)
     {
         return;
     }
 
-    if ((ShapingConstants.Flags & ShapingFlagErosionEnabled) == 0u)
+    if ((Globals.PlanetConfig.Flags & ShapingFlagErosionEnabled) == 0u)
     {
         return;
     }
 
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
     const float stepKappa = ErosionStepKappa(pointCount);
     const uint substepCount = ErosionSubstepCount(stepKappa, substepSlots);
 
@@ -80,7 +80,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
-    const float timeMy = UpliftConstants.Time;
+    const float timeMy = Globals.StepFrame.Time;
     const float elevation = CellElevationKm(flags, state, timeMy);
 
     if (elevation <= 0.0f || state.GetOrogenyType() == OrogenyVolcanic)
@@ -89,13 +89,13 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     }
 
     // the time and the diffusion number of this sub-step
-    const float dt = StepParams.TimeStepMy / float(substepCount);
+    const float dt = Globals.StepFrame.TimeStepMy / float(substepCount);
     const float kappa = min(stepKappa / float(substepCount), ErosionKappaLimit);
 
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(cell, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    HealpixDecode(cell, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     float flux = 0.0f;
 
@@ -105,7 +105,7 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
         const uint direction = cardinal * 2u;
         const int neighbour = HealpixNeighbor(baseFace, faceX, faceY,
                                               k_NeighborDeltaX[direction], k_NeighborDeltaY[direction],
-                                              StepParams.HealpixOrder);
+                                              Globals.StepFrame.HealpixOrder);
 
         if (neighbour < 0)
         {
@@ -128,10 +128,10 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     float changeZ = kappa * flux;
 
     // orogenic collapse of the part above the collapse elevation
-    const float excess = elevation + changeZ - ShapingConstants.CollapseElevationKm;
-    if (excess > 0.0f && ShapingConstants.CollapseTimeMy > 0.0f)
+    const float excess = elevation + changeZ - Globals.PlanetConfig.CollapseElevationKm;
+    if (excess > 0.0f && Globals.PlanetConfig.CollapseTimeMy > 0.0f)
     {
-        changeZ -= excess * (1.0f - exp(-dt / ShapingConstants.CollapseTimeMy));
+        changeZ -= excess * (1.0f - exp(-dt / Globals.PlanetConfig.CollapseTimeMy));
     }
 
     // erosion goes to sea level at most: it cannot dig below the ocean surface
@@ -140,11 +140,11 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
     // current conversion for thickness changes: convert changeZ to crustal thickness so things 
     // stay the same
     const float landFactor = flags.IsContinental() ?
-                             AiryLandFactor(ShapingConstants.ContinentalDensity) :
-                             AiryLandFactor(ShapingConstants.OceanicDensity);
+                             AiryLandFactor(Globals.PlanetConfig.ContinentalDensity) :
+                             AiryLandFactor(Globals.PlanetConfig.OceanicDensity);
     const float floorThickness = flags.IsContinental() ?
-                                 ShapingConstants.ContinentalSeaLevelThicknessKm :
-                                 ShapingConstants.OceanicRefThicknessKm;
+                                 Globals.PlanetConfig.ContinentalSeaLevelThicknessKm :
+                                 Globals.PlanetConfig.OceanicRefThicknessKm;
     const float newThickness = max(state.GetThickness() + (changeZ / landFactor), floorThickness);
     ErodedRelief.Store(slot, newThickness);
 }
@@ -154,19 +154,19 @@ void ErodeReliefCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, u
 void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, uniform uint substepSlots)
 {
     const uint slot = threadId.x;
-    const uint maxPoints = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint maxPoints = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
 
     if (slot >= maxPoints)
     {
         return;
     }
 
-    if ((ShapingConstants.Flags & ShapingFlagErosionEnabled) == 0u)
+    if ((Globals.PlanetConfig.Flags & ShapingFlagErosionEnabled) == 0u)
     {
         return;
     }
 
-    const float stepKappa = ErosionStepKappa(StepParams.PointCount);
+    const float stepKappa = ErosionStepKappa(Globals.StepFrame.PointCount);
     const uint substepCount = ErosionSubstepCount(stepKappa, substepSlots);
 
     if (substep >= substepCount)
@@ -182,7 +182,7 @@ void ApplyErosionCS(uint3 threadId : SV_DispatchThreadID, uniform uint substep, 
     }
 
     const uint flattened = LoadLiveCell(slot);
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
     const uint plate = PlateOfFlatCell(flattened, pointCount);
     const uint cell = flattened - plate * pointCount;
     const uint cellAddress = PlateCellReadAddress(plate, cell, pointCount);

@@ -154,8 +154,8 @@ internal void LoadTelemetrySnap(uint slot, out bool isContinental, out int oroge
 void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
-    const uint snapCap = StepParams.PointCount * 2u;
+    const uint liveLimit = LiveCellIn.Load(Globals.StepFrame.PlateCount);
+    const uint snapCap = Globals.StepFrame.PointCount * 2u;
 
     if (slot == 0u)
     {
@@ -180,7 +180,7 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         TelemetryCounters.Store(TelemetrySlotPlateFrameLiveCells, liveLimit);
-        TelemetryCounters.Store(TelemetrySlotWorldCells, StepParams.PointCount);
+        TelemetryCounters.Store(TelemetrySlotWorldCells, Globals.StepFrame.PointCount);
 
         if (liveLimit > snapCap)
         {
@@ -208,11 +208,11 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint flattened = LoadLiveCell(slot);
-    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     StoreTelemetrySnap(slot, flags.IsContinental(), state.GetOrogenyType(),
-                       CrustExcessElevationKm(flags, state, UpliftConstants.Time));
+                       CrustExcessElevationKm(flags, state, Globals.StepFrame.Time));
 }
 
 // Runs right after FrontDistanceAndUpliftCS: counts crust/provenance flips and uplift/erosion height changes.
@@ -221,8 +221,8 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
-    const uint snapCap = StepParams.PointCount * 2u;
+    const uint liveLimit = LiveCellIn.Load(Globals.StepFrame.PlateCount);
+    const uint snapCap = Globals.StepFrame.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
     {
@@ -235,12 +235,12 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LoadLiveCell(slot);
-    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
-    const float newRelief = CrustExcessElevationKm(flags, state, UpliftConstants.Time);
+    const float newRelief = CrustExcessElevationKm(flags, state, Globals.StepFrame.Time);
 
     const bool oceanToCont = !oldCont && newCont;
     const bool volcanicToCont = !oldCont && (oldOrog == OrogenyVolcanic) && newCont;
@@ -271,8 +271,8 @@ void TelemetryPostUpliftCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
-    const uint snapCap = StepParams.PointCount * 2u;
+    const uint liveLimit = LiveCellIn.Load(Globals.StepFrame.PlateCount);
+    const uint snapCap = Globals.StepFrame.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
     {
@@ -285,12 +285,12 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LoadLiveCell(slot);
-    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool newCont = flags.IsContinental();
     const int newOrog = state.GetOrogenyType();
-    const float newRelief = CrustExcessElevationKm(flags, state, UpliftConstants.Time);
+    const float newRelief = CrustExcessElevationKm(flags, state, Globals.StepFrame.Time);
 
     const bool plumeAccreted = !oldCont && newCont;
     const float delta = newRelief - oldRelief;
@@ -312,8 +312,8 @@ void TelemetryPostPlumesCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint slot = threadId.x;
-    const uint liveLimit = LiveCellIn.Load(StepParams.PlateCount);
-    const uint snapCap = StepParams.PointCount * 2u;
+    const uint liveLimit = LiveCellIn.Load(Globals.StepFrame.PlateCount);
+    const uint snapCap = Globals.StepFrame.PointCount * 2u;
 
     if (slot >= liveLimit || slot >= snapCap)
     {
@@ -326,11 +326,11 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
     LoadTelemetrySnap(slot, oldCont, oldOrog, oldRelief);
 
     const uint flattened = LoadLiveCell(slot);
-    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, StepParams.PointCount);
+    const uint cellAddress = PlateCellReadAddressFromFlat(flattened, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     const CrustStateData state = LoadCrustStateIn(cellAddress);
     const bool isContinental = flags.IsContinental();
-    const float timeMy = UpliftConstants.Time;
+    const float timeMy = Globals.StepFrame.Time;
     const float relief = CrustExcessElevationKm(flags, state, timeMy);
 
     const float delta = relief - oldRelief;
@@ -338,7 +338,7 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
     const uint removedMeters = uint(round(max(-delta, 0.0f) * 1000.0f));
 
     const float preElevKm = BaseCrustElevationKm(isContinental, state.GetBirth(), timeMy) + oldRelief;
-    const bool collapseHit = (preElevKm > ShapingConstants.CollapseElevationKm) && (delta < -1.0e-5f);
+    const bool collapseHit = (preElevKm > Globals.PlanetConfig.CollapseElevationKm) && (delta < -1.0e-5f);
     const bool oceanBornNow = !isContinental && (abs(state.GetBirth() - timeMy) <= 1.0e-3f);
 
     TelemetryWaveAdd(TelemetrySlotOceanCellsBorn, oceanBornNow ? 1u : 0u);
@@ -355,8 +355,8 @@ void TelemetryPostErosionCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    const uint pointCount = StepParams.PointCount;
-    const uint plateCount = StepParams.PlateCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
+    const uint plateCount = Globals.StepFrame.PlateCount;
 
     if (point < 32u)
     {
@@ -426,9 +426,9 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
         const CrustStateData state = LoadCrustStateIn(flat);
         isContinental = flags.IsContinental();
         orogenyType = state.GetOrogenyType();
-        const float timeMy = UpliftConstants.Time;
+        const float timeMy = Globals.StepFrame.Time;
         relief = CrustExcessElevationKm(flags, state, timeMy);
-        const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
+        const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
         const float swellKm = EvaluatePlumeSwellKm(worldPoint, timeMy);
         elevKm = TectonicCellElevationKm(flags, state, timeMy) + swellKm;
 
@@ -479,9 +479,9 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
 void TelemetryTileOccupancyCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint tile = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
     const uint tilesPerPlate = pointCount / TelemetryTileCells16;
-    const uint tileCount = StepParams.PlateCount * tilesPerPlate;
+    const uint tileCount = Globals.StepFrame.PlateCount * tilesPerPlate;
 
     if (tile >= tileCount)
     {
@@ -552,7 +552,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
 
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -574,7 +574,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
     if (plate >= 0 && cell >= 0)
     {
         plateByte = uint(plate) & 0xffu;
-        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
+        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), Globals.StepFrame.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
 
@@ -584,7 +584,7 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
         crustAgeMy = max(RenderMapConstants.Time - state.GetBirth(), 0.0f);
         orogenyAgeMy = max(RenderMapConstants.Time - state.GetOrogenyTime(), 0.0f);
 
-        const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
+        const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
         swellKm = EvaluatePlumeSwellKm(worldPoint, RenderMapConstants.Time);
         elevKm = TectonicCellElevationKm(flags, state, RenderMapConstants.Time) + swellKm;
     }

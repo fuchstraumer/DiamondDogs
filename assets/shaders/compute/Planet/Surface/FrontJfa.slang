@@ -33,7 +33,7 @@ internal bool IsOwnerCellContinental(in int plate, in int cell)
         return false;
     }
 
-    return LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount)).IsContinental();
+    return LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), Globals.StepFrame.PointCount)).IsContinental();
 }
 
 // Seeds world-grid JFA buffer from OwnersIn + FrontDatain. Stamps every owned pixels plateId into
@@ -53,7 +53,7 @@ void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_Gr
     GroupMemoryBarrierWithGroupSync();
 
     // Below order 3 the grid has fewer than 256 pixels, so part of the one group is out of range.
-    if (pixel < StepParams.PointCount)
+    if (pixel < Globals.StepFrame.PointCount)
     {
         const OwnersData owners = LoadOwnersIn(pixel);
         const int bestPlate = owners.GetBestPlate();
@@ -89,12 +89,12 @@ void JfaSeedFrontsCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_Gr
 void BuildPositionOctCS(uint3 threadID : SV_DispatchThreadID)
 {
     const uint pixel = threadID.x;
-    if (pixel >= StepParams.PointCount)
+    if (pixel >= Globals.StepFrame.PointCount)
     {
         return;
     }
 
-    PositionOct.Store(pixel, OctEncodeUnit(HealpixPixToVec(pixel, StepParams.HealpixOrder)));
+    PositionOct.Store(pixel, OctEncodeUnit(HealpixPixToVec(pixel, Globals.StepFrame.HealpixOrder)));
 }
 
 internal float3 LoadJfaPosition(in uint pixel)
@@ -139,7 +139,7 @@ internal void TestJfaCandidate(in uint neighborPacked,
 void JfaStepCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uniform uint jumpStep)
 {
     const uint pixel = threadID.x;
-    if (pixel >= StepParams.PointCount)
+    if (pixel >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -155,7 +155,7 @@ void JfaStepCS(uint3 threadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID,
         return;
     }
 
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const int sideLength = int(1u << order);
     const int stepSigned = int(jumpStep);
 
@@ -276,7 +276,7 @@ internal uint PickCoarseRepresentative(in uint firstChild, in uint plate, in flo
 void JfaCoarseSeedCS(uint3 threadID : SV_DispatchThreadID)
 {
     const uint coarseCell = threadID.x;
-    if (coarseCell >= (StepParams.PointCount >> JfaChildShift))
+    if (coarseCell >= (Globals.StepFrame.PointCount >> JfaChildShift))
     {
         return;
     }
@@ -321,7 +321,7 @@ void JfaCoarseSeedCS(uint3 threadID : SV_DispatchThreadID)
         }
     }
 
-    const float3 parentCentre = HealpixPixToVec(coarseCell, StepParams.HealpixOrder - 2u);
+    const float3 parentCentre = HealpixPixToVec(coarseCell, Globals.StepFrame.HealpixOrder - 2u);
     uint slot0 = JfaEmptyWord;
     uint slot1 = JfaEmptyWord;
 
@@ -372,7 +372,7 @@ internal void TestCoarseCandidate(in uint neighborPacked,
 void JfaCoarseStepCS(uint3 threadID : SV_DispatchThreadID, uniform uint jumpStep)
 {
     const uint coarseCell = threadID.x;
-    if (coarseCell >= (StepParams.PointCount >> JfaChildShift))
+    if (coarseCell >= (Globals.StepFrame.PointCount >> JfaChildShift))
     {
         return;
     }
@@ -387,7 +387,7 @@ void JfaCoarseStepCS(uint3 threadID : SV_DispatchThreadID, uniform uint jumpStep
         return;
     }
 
-    const uint coarseOrder = StepParams.HealpixOrder - 2u;
+    const uint coarseOrder = Globals.StepFrame.HealpixOrder - 2u;
     const int stepSigned = int(jumpStep);
     uint baseFace;
     int faceX;
@@ -615,8 +615,8 @@ internal bool IsJfaTileOutOfReach(in uint tileIndex)
 
     // chord = sqrt(2 (1 - cos)); arc = 2 asin(chord / 2)
     const float chord = sqrt(2.0f * asfloat(nearestKey));
-    const float nearestKm = PlanetRadiusKm * 2.0f * asin(clamp(0.5f * chord, 0.0f, 1.0f));
-    const float cellKm = PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(StepParams.PointCount));
+    const float nearestKm = Globals.PlanetConfig.PlanetRadiusKm * 2.0f * asin(clamp(0.5f * chord, 0.0f, 1.0f));
+    const float cellKm = Globals.PlanetConfig.PlanetRadiusKm * sqrt(4.0f * 3.14159265f / float(Globals.StepFrame.PointCount));
     const bool continental = JfaTileFlagsIn.Load(tileIndex) != 0u;
     const float reachKm = MaxReachKmForCell(continental) + JfaCullMarginCells * cellKm;
     return nearestKm > reachKm;
@@ -703,7 +703,7 @@ internal uint FindNearestListSeed(in uint plate, in float3 worldPos, in uint lis
 [shader("compute")][numthreads(JfaGroupSize, 1, 1)]
 void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
 {
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const int sideLength = int(1u << order);
     const uint tileFirstPixel = groupID.x << 8u;
 

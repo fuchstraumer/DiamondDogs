@@ -109,12 +109,9 @@ namespace planet_loom
         PlanetRecordGraphConfig Record{};
     };
 
-    // Imported uniform buffers
-    inline constexpr loom::ResourceKey<loom::Buffer> StepParams{ "Planet.StepParams" };
-    inline constexpr loom::ResourceKey<loom::Buffer> Pass3Constants{ "Planet.Pass3Constants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> UpliftConstants{ "Planet.UpliftConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> ShapingConstants{ "Planet.ShapingConstants" };
-    inline constexpr loom::ResourceKey<loom::Buffer> MovePlatesConstants{ "Planet.MovePlatesConstants" };
+    // Imported uniform buffers (Globals ParameterBlock: PlanetConfig + StepFrame -> Set 1)
+    inline constexpr loom::ResourceKey<loom::Buffer> PlanetConfig{ "Planet.PlanetConfig" };
+    inline constexpr loom::ResourceKey<loom::Buffer> StepFrame{ "Planet.StepFrame" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlumeConstants{ "Planet.PlumeConstants" };
     inline constexpr loom::ResourceKey<loom::Buffer> RenderMapConstants{ "Planet.RenderMapConstants" };
     inline constexpr loom::ResourceKey<loom::Buffer> PresentConstants{ "Planet.PresentConstants" };
@@ -492,11 +489,8 @@ namespace planet_loom
     /** Owns the imported host/GPU buffer handles supplied to a realized PlanetGen Loom graph. */
     struct PlanetGraphImports
     {
-        GraphicsResource StepParams;
-        GraphicsResource Pass3Constants;
-        GraphicsResource UpliftConstants;
-        GraphicsResource ShapingConstants;
-        GraphicsResource MovePlatesConstants;
+        GraphicsResource PlanetConfig;
+        GraphicsResource StepFrame;
         GraphicsResource PlumeConstants;
         GraphicsResource RenderMapConstants;
         GraphicsResource PresentConstants;
@@ -514,6 +508,10 @@ namespace planet_loom
         // True for T12 Stage C (1.6 N sparse pool); false for Stage B (dense-sized pool with real allocation)
         bool SparseTilePool{ true };
         uint32_t InitialUsedTiles{ 0u };
+        planet_gen_shaders::StepFrameParams<
+            planet_gen_shaders::CookProfile::Spirv,
+            ::lodestone::LayoutRule::Std140>
+            CachedStepFrame{};
 
         [[nodiscard]] bool SupplyAll(loom::Graph& graph,
                                      ResourceContext& resources,

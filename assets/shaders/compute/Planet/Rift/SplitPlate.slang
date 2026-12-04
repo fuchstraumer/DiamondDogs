@@ -9,7 +9,7 @@ __include Rift.PassiveMargins;
 void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint cell = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
 
     if (cell >= pointCount || RiftJobIn.Load(RiftJobActive) == 0u)
     {
@@ -25,7 +25,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const float3 direction = HealpixPixToVec(cell, StepParams.HealpixOrder);
+    const float3 direction = HealpixPixToVec(cell, Globals.StepFrame.HealpixOrder);
     bool moves = false;
 
     if (RiftJobIn.Load(RiftJobMode) == RiftModePassiveCollapse)
@@ -45,7 +45,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
         if (tangentLen > 1.0e-5f)
         {
             const float3 tangent = rawTangent / tangentLen;
-            moves = (dot(direction, tangent) > 0.0f) && (dot(direction, oceanDir) > PassiveCollapseConeCos);
+            moves = (dot(direction, tangent) > 0.0f) && (dot(direction, oceanDir) > Globals.PlanetConfig.PassiveCollapseConeCos);
         }
     }
     else
@@ -54,7 +54,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
         const float3 warp = float3(RiftWaveNoise(direction, seed),
                                    RiftWaveNoise(direction, seed ^ 0xa511e9b3u),
                                    RiftWaveNoise(direction, seed ^ 0x63d83595u));
-        const float3 warped = normalize(direction + RiftWarp * warp);
+        const float3 warped = normalize(direction + Globals.PlanetConfig.RiftWarp * warp);
         moves = dot(warped, LoadRiftVector(RiftJobFirst)) > 0.0f;
     }
 
@@ -75,7 +75,7 @@ void SplitPlateCS(uint3 threadId : SV_DispatchThreadID)
 void RefreshOwnersAfterRiftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
 
     if (point >= pointCount || RiftJobIn.Load(RiftJobActive) == 0u)
     {

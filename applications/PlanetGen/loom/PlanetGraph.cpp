@@ -49,10 +49,7 @@ namespace planet_loom
 
         constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
 
-        using StepParamsHost = shaders::OwnersParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
-        using Pass3ParamsHost = shaders::Pass3Params<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
-        using UpliftParamsHost = shaders::UpliftParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
-        using MovePlatesParamsHost = shaders::MovePlatesParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
+        using StepFrameParamsHost = shaders::StepFrameParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
         using RenderMapParamsHost = shaders::RenderMapParams<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
 
         // Zeroed by the init pass. The tile allocator header + free/returned stacks start empty; the page table
@@ -961,11 +958,8 @@ namespace planet_loom
         graph.Pin("CRUST_FLAG_BYTES", loom::AxisValue::Boolean(config.UseByteCrustFlags));
 
         // Imported uniform buffers
-        graph.Import(loom::BufferImportDeclaration{ .Key = StepParams, .ByteSize = static_cast<int64_t>(sizeof(StepParamsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Pass3Constants, .ByteSize = static_cast<int64_t>(sizeof(Pass3ParamsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = UpliftConstants, .ByteSize = static_cast<int64_t>(sizeof(UpliftParamsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = ShapingConstants, .ByteSize = static_cast<int64_t>(sizeof(ShapingParamsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = MovePlatesConstants, .ByteSize = static_cast<int64_t>(sizeof(MovePlatesParamsHost)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = PlanetConfig, .ByteSize = static_cast<int64_t>(sizeof(PlanetConfigParamsHost)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = StepFrame, .ByteSize = static_cast<int64_t>(sizeof(StepFrameParamsHost)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = PlumeConstants, .ByteSize = static_cast<int64_t>(sizeof(PlumeParamsHost)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = RenderMapConstants, .ByteSize = static_cast<int64_t>(sizeof(RenderMapParamsHost)) });
 
@@ -2130,7 +2124,7 @@ namespace planet_loom
 
         InitialUsedTiles = packed.UsedTiles;
 
-        const StepParamsHost stepParams
+        CachedStepFrame = StepFrameParamsHost
         {
             .PointCount = initial.PointCount,
             .PlateCount = initial.PlateCount,
@@ -2138,11 +2132,10 @@ namespace planet_loom
             .HealpixOrder = order,
             .PoolTiles = tilePool.PoolTiles,
             .InitialUsedTiles = packed.UsedTiles,
+            .Time = initial.InitialTime,
+            .RiftEnabled = RiftEnabled ? 1u : 0u,
         };
-        const Pass3ParamsHost pass3Params{ .Time = initial.InitialTime };
-        const UpliftParamsHost upliftParams{ .Time = initial.InitialTime };
-        const ShapingParamsHost shapingParams = PackShapingUniform(shaping);
-        const MovePlatesParamsHost movePlatesParams{ .Time = initial.InitialTime, .RiftEnabled = RiftEnabled ? 1u : 0u };
+        const PlanetConfigParamsHost planetConfigParams = PackShapingUniform(shaping);
         const PlumeParamsHost plumeParams = PackPlumeUniform(plumes, initial.InitialTime);
         const RenderMapParamsHost renderMapParams = PackRenderMapUniform(width, height, initial.InitialTime, view);
 
@@ -2151,11 +2144,8 @@ namespace planet_loom
             initial.Rotations, initial.PoleRates, initial.Caps.Centres, initial.PlateCount);
 
         const bool supplied =
-               CreateAndSupplyUniform(graph, resources, planet_loom::StepParams, BufferUsageBits::ComputeShaderUBO, stepParams, StepParams) &&
-               CreateAndSupplyUniform(graph, resources, planet_loom::Pass3Constants, BufferUsageBits::ComputeShaderUBO, pass3Params, Pass3Constants) &&
-               CreateAndSupplyUniform(graph, resources, planet_loom::UpliftConstants, BufferUsageBits::ComputeShaderUBO, upliftParams, UpliftConstants) &&
-               CreateAndSupplyUniform(graph, resources, planet_loom::ShapingConstants, BufferUsageBits::ComputeShaderUBO, shapingParams, ShapingConstants) &&
-               CreateAndSupplyUniform(graph, resources, planet_loom::MovePlatesConstants, BufferUsageBits::ComputeShaderUBO, movePlatesParams, MovePlatesConstants) &&
+               CreateAndSupplyUniform(graph, resources, planet_loom::PlanetConfig, BufferUsageBits::ComputeShaderUBO, planetConfigParams, PlanetConfig) &&
+               CreateAndSupplyUniform(graph, resources, planet_loom::StepFrame, BufferUsageBits::ComputeShaderUBO, CachedStepFrame, StepFrame) &&
                CreateAndSupplyUniform(graph, resources, planet_loom::PlumeConstants, BufferUsageBits::ComputeShaderUBO, plumeParams, PlumeConstants) &&
                CreateAndSupplyUniform(graph, resources, planet_loom::RenderMapConstants, BufferUsageBits::ComputeShaderUBO, renderMapParams, RenderMapConstants) &&
                CreateAndSupplyStorage(graph, resources, planet_loom::CrustFlags, packed.CrustFlags, CrustFlags) &&
@@ -2192,17 +2182,14 @@ namespace planet_loom
                                             const PlumeSystemState& plumes,
                                             const ShapingState& shaping)
     {
-        const Pass3ParamsHost pass3Params{ .Time = time };
-        const UpliftParamsHost upliftParams{ .Time = time };
-        const ShapingParamsHost shapingParams = PackShapingUniform(shaping);
-        const MovePlatesParamsHost movePlatesParams{ .Time = time, .RiftEnabled = RiftEnabled ? 1u : 0u };
+        CachedStepFrame.Time = time;
+        CachedStepFrame.RiftEnabled = RiftEnabled ? 1u : 0u;
+        const PlanetConfigParamsHost planetConfigParams = PackShapingUniform(shaping);
         const PlumeParamsHost plumeParams = PackPlumeUniform(plumes, time);
         const RenderMapParamsHost renderMapParams = PackRenderMapUniform(width, height, time, view);
 
-        return UpdateUniformBuffer(resources, Pass3Constants, planet_loom::Pass3Constants.Name, pass3Params) &&
-               UpdateUniformBuffer(resources, UpliftConstants, planet_loom::UpliftConstants.Name, upliftParams) &&
-               UpdateUniformBuffer(resources, ShapingConstants, planet_loom::ShapingConstants.Name, shapingParams) &&
-               UpdateUniformBuffer(resources, MovePlatesConstants, planet_loom::MovePlatesConstants.Name, movePlatesParams) &&
+        return UpdateUniformBuffer(resources, PlanetConfig, planet_loom::PlanetConfig.Name, planetConfigParams) &&
+               UpdateUniformBuffer(resources, StepFrame, planet_loom::StepFrame.Name, CachedStepFrame) &&
                UpdateUniformBuffer(resources, PlumeConstants, planet_loom::PlumeConstants.Name, plumeParams) &&
                UpdateUniformBuffer(resources, RenderMapConstants, planet_loom::RenderMapConstants.Name, renderMapParams);
     }
@@ -2218,16 +2205,13 @@ namespace planet_loom
                                           float dt,
                                           uint32_t order)
     {
-        const StepParamsHost stepParams
-        {
-            .PointCount = initial.PointCount,
-            .PlateCount = initial.PlateCount,
-            .TimeStepMy = dt,
-            .HealpixOrder = order,
-            .PoolTiles = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, SparseTilePool).PoolTiles,
-            .InitialUsedTiles = InitialUsedTiles,
-        };
-        return UpdateUniformBuffer(resources, StepParams, planet_loom::StepParams.Name, stepParams);
+        CachedStepFrame.PointCount = initial.PointCount;
+        CachedStepFrame.PlateCount = initial.PlateCount;
+        CachedStepFrame.TimeStepMy = dt;
+        CachedStepFrame.HealpixOrder = order;
+        CachedStepFrame.PoolTiles = planet::ComputeTilePoolSize(initial.PointCount, initial.PlateCount, SparseTilePool).PoolTiles;
+        CachedStepFrame.InitialUsedTiles = InitialUsedTiles;
+        return UpdateUniformBuffer(resources, StepFrame, planet_loom::StepFrame.Name, CachedStepFrame);
     }
 
     bool PlanetGraphImports::ResetSimulationState(loom::Graph& graph,
@@ -2281,11 +2265,8 @@ namespace planet_loom
 
     void PlanetGraphImports::Destroy(ResourceContext& resources)
     {
-        DestroyHandle(resources, StepParams);
-        DestroyHandle(resources, Pass3Constants);
-        DestroyHandle(resources, UpliftConstants);
-        DestroyHandle(resources, ShapingConstants);
-        DestroyHandle(resources, MovePlatesConstants);
+        DestroyHandle(resources, PlanetConfig);
+        DestroyHandle(resources, StepFrame);
         DestroyHandle(resources, PlumeConstants);
         DestroyHandle(resources, RenderMapConstants);
         DestroyHandle(resources, PresentConstants);

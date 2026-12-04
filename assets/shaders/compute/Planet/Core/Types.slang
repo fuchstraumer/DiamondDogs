@@ -203,32 +203,32 @@ internal void StoreRotation(uint plate, float4 r0, float4 r1, float4 r2)
 
 internal float4 LoadPoleRates(uint plate)
 {
-    return PlateMotionIn.Load(3u * StepParams.PlateCount + plate);
+    return PlateMotionIn.Load(3u * Globals.StepFrame.PlateCount + plate);
 }
 
 internal float4 LoadPoleRatesRW(uint plate)
 {
-    return PlateMotion.Load(3u * StepParams.PlateCount + plate);
+    return PlateMotion.Load(3u * Globals.StepFrame.PlateCount + plate);
 }
 
 internal void StorePoleRates(uint plate, float4 value)
 {
-    PlateMotion.Store(3u * StepParams.PlateCount + plate, value);
+    PlateMotion.Store(3u * Globals.StepFrame.PlateCount + plate, value);
 }
 
 internal float4 LoadPlateCapCenter(uint plate)
 {
-    return PlateMotionIn.Load(4u * StepParams.PlateCount + plate);
+    return PlateMotionIn.Load(4u * Globals.StepFrame.PlateCount + plate);
 }
 
 internal float4 LoadPlateCapCenterRW(uint plate)
 {
-    return PlateMotion.Load(4u * StepParams.PlateCount + plate);
+    return PlateMotion.Load(4u * Globals.StepFrame.PlateCount + plate);
 }
 
 internal void StorePlateCapCenter(uint plate, float4 value)
 {
-    PlateMotion.Store(4u * StepParams.PlateCount + plate, value);
+    PlateMotion.Store(4u * Globals.StepFrame.PlateCount + plate, value);
 }
 
 internal float3 WorldToPlate(in float3 worldPos, in float3x4 rotation)
@@ -410,124 +410,24 @@ internal void StoreCrustState(uint where, CrustStateData crustState)
     CrustState.Store(where, crustState.Data);
 }
 
-// Used primarily by Uplift.slang
-struct ShapingParams
-{
-    float BaseUplift;
-    float ContinentErosion;
-    float AccretionRelief;
-    float AccretionStartRelief;
-
-    float ContinentalReachKm;
-    float IslandArcReachKm;
-    float ArcDistanceKm;
-    float CollisionReachKm;
-
-    float CollisionUpliftScale;
-    float SlabDipAgeWeight;
-    float SlabDipSpeedWeight;
-    float TrenchDepthKm;
-
-    float CoastalWarpAmplitude;
-    float CoastalDetailKm;
-    float AtollLagoonStrength;
-    float NoiseFrequency;
-
-    uint Flags;
-    uint NoiseSeed;
-    float AtollLandBias;
-    // the decay of ocean relief, in the units of ContinentErosion (0 = none)
-    float OceanErosion;
-
-    // Erosion.slang: diffusion of land height (km^2/My), and the orogenic collapse above an elevation
-    float ErosionDiffusivity;
-    float CollapseElevationKm;
-    float CollapseTimeMy;
-    float ErosionPad;
-
-    // The age-depth curve of the ocean floor (OceanFloorElevationKm), depths below sea level in km. Below
-    // OceanPlateModelAgeMy (or at all ages when OceanPlateDepthKm <= 0): OceanRidgeDepthKm + OceanSubsidenceKm *
-    // sqrt(age), at most OceanMaxDepthKm. From OceanPlateModelAgeMy when OceanPlateDepthKm > 0: OceanPlateDepthKm -
-    // OceanPlateRelaxKm * exp(-age * OceanPlateRelaxPerMy). Sediment, up to OceanSedimentMaxKm with the time constant
-    // OceanSedimentTimeMy, then lifts the floor by its isostatic share.
-    float OceanRidgeDepthKm;
-    float OceanSubsidenceKm;
-    float OceanMaxDepthKm;
-    float OceanPlateModelAgeMy;
-
-    float OceanPlateDepthKm;
-    float OceanPlateRelaxKm;
-    float OceanPlateRelaxPerMy;
-    float OceanSedimentMaxKm;
-
-    float OceanSedimentTimeMy;
-    // Age (My) above which dense oceanic lithosphere initiates subduction at sliding boundaries and
-    // passive continental margins (<= 0 disables initiation, keeping legacy/verify behavior).
-    float SubductionInitAgeMy;
-    float OceanDepthPad1;
-    float OceanDepthPad2;
-
-    float4 ProfileLut[4];
-
-    // bulk material densities, populated from planet preset/lithology tables
-    float MantleDensity;
-    float ContinentalDensity;
-    float OceanicDensity;
-    float WaterDensity;
-
-    // sediment density (where applicable), and reference crustal thickness
-    float SedimentDensity;
-    float ContinentalSeaLevelThicknessKm;
-    float CratonThicknessKm;
-    float OceanicRefThicknessKm;
-    
-    // bounds to constrain thickness
-    float MinCrustThicknessKm;
-    float MaxCrustThicknessKm;
-    float MaxOceanicCrustThicknessKm;
-    float CrustPhysicsPad;
-    
-    // torque balance and plate dynamics quantities: designed to use presets,
-    // to avoid baked in earthlike assumptions just like the rest of the model
-    float BasalDragAreaExponent;       // Earth: 1.0 (0.0 = legacy area-independent drag for regressions)
-    float DragReferenceAreaFraction;   // Earth: 0.08333333 (1/12 of the sphere)
-    float MinDragAreaFraction;         // Earth: 0.015, chosen floor for microplates
-    float MinPlateSpeedKmPerMy;        // Earth: 1.0 (replacing hardcoded 10km/My floor)
-
-    float CollisionBrakingStrength;    // Earth: 1.5, dimensionless stokes coupling at collisions. 0 = off
-    float SubductionBorderPullWeight;  // Earth: 0.5, pull weight for 1-cell subduction fronts. 0 = off
-    float KeelDragScale;               // Earth: 1.5, scaling factor for simulating keel drag of cratons
-    float MaxPlateSpeedKmPerMy;        // Default 10.0km/My for max checks
-
-    float RidgePushRatio;              // Earth: 0.2, ridge push at saturation age over full slab pull. 0 = off
-    float PlateThickeningAgeMy;        // Earth: 100, where the plate model stops thickening (ridge push and slab mass)
-    float SlabSinkTimeMy;              // Earth: 20, time a slab takes to sink through the upper mantle. 0 = no memory
-    float SlabFullLengthKm;            // Earth: 800, slab length down to the base of the upper mantle (full pull)
-
-    float TrenchAnchorStrength;        // coupling of the overriding plate to the mantle across a trench. 0 = off
-    float SubductionGuardAgeMy;        // probe only, 0 in every preset: younger ocean is not killed unless buried
-    float TrenchPad0;
-    float TrenchPad1;
-};
-
 // surface elevation change per km of crustal thickness for a given rock density
 // parameterized on density so future per-cell lithology LUTs Just Work
 internal float AiryLandFactor(in float crustDensity)
 {
-    const float mantle = max(ShapingConstants.MantleDensity, 1.0f);
+    const float mantle = max(Globals.PlanetConfig.MantleDensity, 1.0f);
     return max(mantle - crustDensity, 1.0f) / mantle;
 }
 
 internal float AirySubmergedFactor(in float crustDensity)
 {
-    const float denominator = max(ShapingConstants.MantleDensity - ShapingConstants.WaterDensity, 1.0f);
-    return max(ShapingConstants.MantleDensity - crustDensity, 1.0f) / denominator;
+    const float denominator = max(Globals.PlanetConfig.MantleDensity - Globals.PlanetConfig.WaterDensity, 1.0f);
+    return max(Globals.PlanetConfig.MantleDensity - crustDensity, 1.0f) / denominator;
 }
 
 internal float SedimentIsostasyFactor()
 {
-    const float denominator = max(ShapingConstants.MantleDensity - ShapingConstants.WaterDensity, 1.0f);
-    return max(ShapingConstants.MantleDensity - ShapingConstants.SedimentDensity, 1.0f) / denominator;
+    const float denominator = max(Globals.PlanetConfig.MantleDensity - Globals.PlanetConfig.WaterDensity, 1.0f);
+    return max(Globals.PlanetConfig.MantleDensity - Globals.PlanetConfig.SedimentDensity, 1.0f) / denominator;
 }
 
 // The elevation of bare ocean floor of an age, from the curve in ShapingConstants. The legacy preset gives
@@ -535,30 +435,30 @@ internal float SedimentIsostasyFactor()
 internal float OceanFloorElevationKm(in float oceanAgeMy)
 {
     // todo: parametrize this more based on the literature and what we can find in reference docs
-    float depthKm = min(ShapingConstants.OceanRidgeDepthKm + ShapingConstants.OceanSubsidenceKm * sqrt(oceanAgeMy),
-                        ShapingConstants.OceanMaxDepthKm);
+    float depthKm = min(Globals.PlanetConfig.OceanRidgeDepthKm + Globals.PlanetConfig.OceanSubsidenceKm * sqrt(oceanAgeMy),
+                        Globals.PlanetConfig.OceanMaxDepthKm);
 
-    if (ShapingConstants.OceanPlateDepthKm > 0.0f && oceanAgeMy >= ShapingConstants.OceanPlateModelAgeMy)
+    if (Globals.PlanetConfig.OceanPlateDepthKm > 0.0f && oceanAgeMy >= Globals.PlanetConfig.OceanPlateModelAgeMy)
     {
-        depthKm = ShapingConstants.OceanPlateDepthKm -
-                  ShapingConstants.OceanPlateRelaxKm * exp(-oceanAgeMy * ShapingConstants.OceanPlateRelaxPerMy);
+        depthKm = Globals.PlanetConfig.OceanPlateDepthKm -
+                  Globals.PlanetConfig.OceanPlateRelaxKm * exp(-oceanAgeMy * Globals.PlanetConfig.OceanPlateRelaxPerMy);
     }
 
-    const float sedimentTimeMy = max(ShapingConstants.OceanSedimentTimeMy, 1.0e-3f);
-    const float sedimentKm = ShapingConstants.OceanSedimentMaxKm * (1.0f - exp(-oceanAgeMy / sedimentTimeMy));
+    const float sedimentTimeMy = max(Globals.PlanetConfig.OceanSedimentTimeMy, 1.0e-3f);
+    const float sedimentKm = Globals.PlanetConfig.OceanSedimentMaxKm * (1.0f - exp(-oceanAgeMy / sedimentTimeMy));
     return SedimentIsostasyFactor() * sedimentKm - depthKm;
 }
 
 internal float ContinentalElevationFromThicknessKm(in float thicknessKm)
 {
-    const float deltaThickness = thicknessKm - ShapingConstants.ContinentalSeaLevelThicknessKm;
+    const float deltaThickness = thicknessKm - Globals.PlanetConfig.ContinentalSeaLevelThicknessKm;
     if (deltaThickness >= 0.0f)
     {
-        return deltaThickness * AiryLandFactor(ShapingConstants.ContinentalDensity);
+        return deltaThickness * AiryLandFactor(Globals.PlanetConfig.ContinentalDensity);
     }
     else
     {
-        return deltaThickness * AirySubmergedFactor(ShapingConstants.ContinentalDensity);
+        return deltaThickness * AirySubmergedFactor(Globals.PlanetConfig.ContinentalDensity);
     }
 }
 
@@ -566,21 +466,21 @@ internal float ContinentalThicknessFromElevationKm(in float elevationKm)
 {
     if (elevationKm >= 0.0f)
     {
-        return ShapingConstants.ContinentalSeaLevelThicknessKm +
-               (elevationKm / AiryLandFactor(ShapingConstants.ContinentalDensity));
+        return Globals.PlanetConfig.ContinentalSeaLevelThicknessKm +
+               (elevationKm / AiryLandFactor(Globals.PlanetConfig.ContinentalDensity));
     }
     else
     {
-        return ShapingConstants.ContinentalSeaLevelThicknessKm +
-               (elevationKm / AirySubmergedFactor(ShapingConstants.ContinentalDensity));
+        return Globals.PlanetConfig.ContinentalSeaLevelThicknessKm +
+               (elevationKm / AirySubmergedFactor(Globals.PlanetConfig.ContinentalDensity));
     }
 }
 
 internal float OceanicElevationFromThicknessKm(in float thicknessKm, in float oceanAgeMy)
 {
     const float baseDepthKm = OceanFloorElevationKm(oceanAgeMy);
-    const float excessThicknessKm = thicknessKm - ShapingConstants.OceanicRefThicknessKm;
-    const float subFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float excessThicknessKm = thicknessKm - Globals.PlanetConfig.OceanicRefThicknessKm;
+    const float subFactor = AirySubmergedFactor(Globals.PlanetConfig.OceanicDensity);
     const float excessToSeaLevelKm = max(-baseDepthKm, 0.0f) / subFactor;
 
     if (excessThicknessKm <= excessToSeaLevelKm)
@@ -589,7 +489,7 @@ internal float OceanicElevationFromThicknessKm(in float thicknessKm, in float oc
     }
     else
     {
-        return (excessThicknessKm - excessToSeaLevelKm) * AiryLandFactor(ShapingConstants.OceanicDensity);
+        return (excessThicknessKm - excessToSeaLevelKm) * AiryLandFactor(Globals.PlanetConfig.OceanicDensity);
     }
 }
 
@@ -597,16 +497,16 @@ internal float OceanicElevationFromThicknessKm(in float thicknessKm, in float oc
 internal float OceanicThicknessFromElevationKm(in float elevationKm, in float oceanAgeMy)
 {
     const float baseDepthKm = OceanFloorElevationKm(oceanAgeMy);
-    const float subFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float subFactor = AirySubmergedFactor(Globals.PlanetConfig.OceanicDensity);
     const float excessToSeaLevelKm = max(-baseDepthKm, 0.0f) / subFactor;
 
     if (elevationKm <= 0.0f && baseDepthKm < 0.0f)
     {
-        return ShapingConstants.OceanicRefThicknessKm + (elevationKm - baseDepthKm) / subFactor;
+        return Globals.PlanetConfig.OceanicRefThicknessKm + (elevationKm - baseDepthKm) / subFactor;
     }
 
-    return ShapingConstants.OceanicRefThicknessKm + excessToSeaLevelKm +
-           max(elevationKm, 0.0f) / AiryLandFactor(ShapingConstants.OceanicDensity);
+    return Globals.PlanetConfig.OceanicRefThicknessKm + excessToSeaLevelKm +
+           max(elevationKm, 0.0f) / AiryLandFactor(Globals.PlanetConfig.OceanicDensity);
 }
 
 // The thickness after a surface elevation change of `elevationChangeKm`. The Airy factor changes at sea level,
@@ -630,7 +530,7 @@ internal float BaseCrustElevationKm(in bool isContinental, in float birthTimeMy,
 {
     if (isContinental)
     {
-        return ContinentalElevationFromThicknessKm(ShapingConstants.CratonThicknessKm);
+        return ContinentalElevationFromThicknessKm(Globals.PlanetConfig.CratonThicknessKm);
     }
 
     return OceanFloorElevationKm(max(timeMy - birthTimeMy, 0.0f));
@@ -826,7 +726,7 @@ internal uint ClaimTile(in uint entry)
                         {
                             // another wave claimed the tile before us, release pass pushes the free tile back onto the stack
                             const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
-                            TileAllocator.Store(TileFreeBase + StepParams.PoolTiles + uint(returnSlot), int(freeTile));
+                            TileAllocator.Store(TileFreeBase + Globals.StepFrame.PoolTiles + uint(returnSlot), int(freeTile));
                             claimed = winnerTile;
                         }
                     }

@@ -73,9 +73,9 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
     if (mode == RenderModeElevation)
     {
         const bool shapingNoiseActive =
-            (ShapingConstants.Flags & (ShapingFlagCoastalNoiseEnabled | ShapingFlagAtollShapingEnabled)) != 0u;
+            (Globals.PlanetConfig.Flags & (ShapingFlagCoastalNoiseEnabled | ShapingFlagAtollShapingEnabled)) != 0u;
 
-        if (!shapingNoiseActive && ShapingConstants.TrenchDepthKm <= 0.0f)
+        if (!shapingNoiseActive && Globals.PlanetConfig.TrenchDepthKm <= 0.0f)
         {
             float dEdU, dEdV;
             float3 tU, tV;
@@ -95,7 +95,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
             if (abs(det) > 1e-12f)
             {
                 const float3 gradWorld = (dEdU * perpB - dEdV * perpA) / det;
-                const float cellScale = sqrt(4.0f * Pi / float(StepParams.PointCount));
+                const float cellScale = sqrt(4.0f * Pi / float(Globals.StepFrame.PointCount));
                 const float3 sunDir = normalize(float3(0.6f, 0.4f, 0.7f));
                 shade = clamp(1.0f - 0.14f * dot(gradWorld * cellScale, sunDir), 0.78f, 1.22f);
             }
@@ -106,16 +106,16 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         }
 
         const float3 warpedPoint = shapingNoiseActive
-            ? WarpSphereDirection(worldPoint, ShapingConstants.CoastalWarpAmplitude,
-                                  ShapingConstants.NoiseFrequency, ShapingConstants.NoiseSeed)
+            ? WarpSphereDirection(worldPoint, Globals.PlanetConfig.CoastalWarpAmplitude,
+                                  Globals.PlanetConfig.NoiseFrequency, Globals.PlanetConfig.NoiseSeed)
             : worldPoint;
 
         float dEdU, dEdV;
         float3 tU, tV;
         const float4 s = SampleBilinearElevationAtPoint(warpedPoint, view.Time, dEdU, dEdV, tU, tV);
         const bool isSubduction = s.z >= 0.35f;
-        const float trenchDepress = ShapingConstants.TrenchDepthKm * saturate((s.z - 0.25f) / 0.75f);
-        const float rawElev = s.x + ShapingConstants.AtollLandBias - trenchDepress;
+        const float trenchDepress = Globals.PlanetConfig.TrenchDepthKm * saturate((s.z - 0.25f) / 0.75f);
+        const float rawElev = s.x + Globals.PlanetConfig.AtollLandBias - trenchDepress;
         const float detailDelta = EvaluateSculptedDetailKm(warpedPoint, rawElev, s.w);
         const float sculptedElev = rawElev + detailDelta;
         const bool isContCrust = s.y >= 0.5f;
@@ -138,7 +138,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
             gradWorld = (dEdU * perpB - dEdV * perpA) / det;
         }
 
-        const float cellScale = sqrt(4.0f * Pi / float(StepParams.PointCount));
+        const float cellScale = sqrt(4.0f * Pi / float(Globals.StepFrame.PointCount));
         if (shapingNoiseActive && (rawElev > -2.8f || s.w > 0.25f))
         {
             const float3 refUp = (abs(warpedPoint.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
@@ -159,7 +159,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         return;
     }
 
-    const int pt = int(HealpixVecToPix(worldPoint, StepParams.HealpixOrder));
+    const int pt = int(HealpixVecToPix(worldPoint, Globals.StepFrame.HealpixOrder));
     const OwnersData owners = LoadOwnersIn(uint(pt));
     const int plate = owners.GetBestPlate();
     const int cell = owners.GetBestCell();
@@ -167,7 +167,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
     float3 rgb = float3(0.02f, 0.04f, 0.10f);
     if (plate >= 0 && cell >= 0)
     {
-        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
+        const uint flat = PlateCellReadAddress(uint(plate), uint(cell), Globals.StepFrame.PointCount);
         const CrustFlagBits flags = LoadCrustFlagsIn(flat);
         const CrustStateData state = LoadCrustStateIn(flat);
         const FrontState front = LoadFrontStateIn(uint(pt));
@@ -204,7 +204,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
                     float nLon;
                     if (ProjectUvToSphere(view, nu, nv, nWorld, nLat, nLon))
                     {
-                        const int nPt = int(HealpixVecToPix(nWorld, StepParams.HealpixOrder));
+                        const int nPt = int(HealpixVecToPix(nWorld, Globals.StepFrame.HealpixOrder));
                         const int nPlate = LoadOwnersIn(uint(nPt)).GetBestPlate();
                         if (nPlate >= 0 && nPlate != plate)
                         {
@@ -292,7 +292,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         }
         else if (mode == RenderModeTiles)
         {
-            const uint entry = TilePageEntry(uint(plate), uint(cell), StepParams.PointCount);
+            const uint entry = TilePageEntry(uint(plate), uint(cell), Globals.StepFrame.PointCount);
             const uint poolTile = TilePageTableIn.Load(entry);
             if (poolTile == NoTile)
             {
@@ -316,7 +316,7 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         }
         else if (mode == RenderModeThickness)
         {
-            const float maxScale = max(ShapingConstants.MaxCrustThicknessKm, 1.0f);
+            const float maxScale = max(Globals.PlanetConfig.MaxCrustThicknessKm, 1.0f);
             rgb = Heatmap(saturate(state.GetThickness() / maxScale));
         }
         else if (mode == RenderModePlumes)

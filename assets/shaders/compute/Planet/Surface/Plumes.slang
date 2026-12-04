@@ -111,14 +111,14 @@ internal float3 EvaluatePlumePosition(in MantlePlumeGpu plume, in float timeMy, 
     }
 
     const float elapsed = max(0.0f, timeMy - plume.TimingAndPulse.x);
-    const float angleRad = elapsed * (driftSpeed / PlanetRadiusKm);
+    const float angleRad = elapsed * (driftSpeed / Globals.PlanetConfig.PlanetRadiusKm);
     return normalize(RotatePlumePosition(originPos, plume.DriftAndSpeed.xyz / axisLen, angleRad));
 }
 
 internal float GeodesicKm(in float3 unitA, in float3 unitB)
 {
     const float chord = length(unitA - unitB);
-    return PlanetRadiusKm * 2.0f * asin(clamp(0.5f * chord, 0.0f, 1.0f));
+    return Globals.PlanetConfig.PlanetRadiusKm * 2.0f * asin(clamp(0.5f * chord, 0.0f, 1.0f));
 }
 
 internal float SampleVolcanicShieldNoise(in float3 platePoint, in uint plumeIdx)
@@ -168,7 +168,7 @@ internal float EvaluatePlumeSwellKm(in float3 worldPoint, in float timeMy)
             continue;
         }
 
-        const float maxAngleRad = min(3.14159265f, (3.5f * swellRadiusKm) / PlanetRadiusKm);
+        const float maxAngleRad = min(3.14159265f, (3.5f * swellRadiusKm) / Globals.PlanetConfig.PlanetRadiusKm);
         const float3 plumePos = EvaluatePlumePosition(plume, timeMy, driftEnabled);
         if (dot(worldPoint, plumePos) < cos(maxAngleRad))
         {
@@ -244,8 +244,8 @@ internal PlumeEvaluation EvaluatePlumeForStep(in uint plumeIdx, in float timeMy,
             const float shiftEastKm = conduitRadiusKm * 0.70f * episodicMix * PlumeHashSigned(episodeHash ^ 0x517cc1b7u);
             const float shiftNorthKm = conduitRadiusKm * 0.70f * episodicMix * PlumeHashSigned(episodeHash ^ 0x27220a95u);
             plumePos = normalize(plumePos +
-                                 tangentEast * (shiftEastKm / PlanetRadiusKm) +
-                                 tangentNorth * (shiftNorthKm / PlanetRadiusKm));
+                                 tangentEast * (shiftEastKm / Globals.PlanetConfig.PlanetRadiusKm) +
+                                 tangentNorth * (shiftNorthKm / Globals.PlanetConfig.PlanetRadiusKm));
         }
 
         const float cosineWave = 0.5f * (1.0f - cos(6.2831853f * episodePhase));
@@ -255,7 +255,7 @@ internal PlumeEvaluation EvaluatePlumeForStep(in uint plumeIdx, in float timeMy,
         pulseFactor = baseFloor + (1.0f - baseFloor) * burst * strengthJitter;
     }
 
-    const float maxAngleRad = min(3.14159265f, (3.6f * conduitRadiusKm) / PlanetRadiusKm);
+    const float maxAngleRad = min(3.14159265f, (3.6f * conduitRadiusKm) / Globals.PlanetConfig.PlanetRadiusKm);
     const float fluxFactor = max(buoyancyFlux, 0.0f) / 5.0f;
 
     result.Position = plumePos;
@@ -291,21 +291,21 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
 
     GroupMemoryBarrierWithGroupSync();
 
-    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     if (threadId.x >= idxLimit)
     {
         return;
     }
 
     const uint flattenedPoint = LoadLiveCell(threadId.x);
-    const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
-    const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
-    const uint cellAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
+    const uint plateIdx = PlateOfFlatCell(flattenedPoint, Globals.StepFrame.PointCount);
+    const uint plateCell = flattenedPoint - plateIdx * Globals.StepFrame.PointCount;
+    const uint cellAddress = PlateCellReadAddress(plateIdx, plateCell, Globals.StepFrame.PointCount);
     const CrustFlagBits crustFlags = LoadCrustFlags(cellAddress);
     const bool isContinental = crustFlags.IsContinental();
 
     const float3x4 plateTransform = LoadRotation(plateIdx);
-    const float3 latticePoint = HealpixPixToVec(plateCell, StepParams.HealpixOrder);
+    const float3 latticePoint = HealpixPixToVec(plateCell, Globals.StepFrame.HealpixOrder);
     const float3 worldPoint = PlateToWorld(latticePoint, plateTransform);
 
     const float crustFactor = isContinental ? 0.45f : 1.0f;
@@ -336,10 +336,10 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
 
     CrustStateData crustState = LoadCrustState(cellAddress);
     float thicknessKm = crustState.GetThickness();
-    const float dt = StepParams.TimeStepMy;
+    const float dt = Globals.StepFrame.TimeStepMy;
     const float airyFactor = isContinental ? 
-                             AiryLandFactor(ShapingConstants.ContinentalDensity) :
-                             AirySubmergedFactor(ShapingConstants.OceanicDensity);
+                             AiryLandFactor(Globals.PlanetConfig.ContinentalDensity) :
+                             AirySubmergedFactor(Globals.PlanetConfig.OceanicDensity);
     const float oceanAgeMy = max(timeMy - crustState.GetBirth(), 0.0f);
     bool modified = false;
 
@@ -358,7 +358,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
     // Two-stage oceanic edifice evolution once clear of the active vent:
     // tall basalt volcanoes bevel rapidly through wave erosion, linger near sea level as coral atolls,
     // and then subside slowly down to submerged seamounts/guyots.
-    const float oceanicRef = ShapingConstants.OceanicRefThicknessKm;
+    const float oceanicRef = Globals.PlanetConfig.OceanicRefThicknessKm;
     if (!isContinental &&
         crustState.GetOrogenyType() == OrogenyVolcanic &&
         totalUpliftRate < 0.05f &&
@@ -388,7 +388,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         return;
     }
 
-    const float thicknessCap = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
+    const float thicknessCap = isContinental ? Globals.PlanetConfig.MaxCrustThicknessKm : Globals.PlanetConfig.MaxOceanicCrustThicknessKm;
     thicknessKm = min(thicknessKm, thicknessCap);
 
     if (!isContinental &&
@@ -396,7 +396,7 @@ void ApplyMantlePlumesCS(uint3 threadId : SV_DispatchThreadID, uint groupIndex :
         (thicknessKm - oceanicRef) * airyFactor > PlumeConstants.AccretionThresholdKm)
     {
         StoreCrustFlags(cellAddress, PackCrustFlags(crustFlags.IsAlive(), true));
-        thicknessKm = max(thicknessKm, ShapingConstants.ContinentalSeaLevelThicknessKm);
+        thicknessKm = max(thicknessKm, Globals.PlanetConfig.ContinentalSeaLevelThicknessKm);
     }
 
     crustState.SetThickness(thicknessKm);

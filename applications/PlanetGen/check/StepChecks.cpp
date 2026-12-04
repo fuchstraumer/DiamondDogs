@@ -262,15 +262,16 @@ namespace planet
         }
         const size_t cellCount = static_cast<size_t>(pointCount) * static_cast<size_t>(plateCount);
 
-        const std::array<UniformValue, 5> stepValues
+        const std::array<UniformValue, 7> stepValues
         {
             UniformUint("PointCount", pointCount),
             UniformUint("PlateCount", plateCount),
             UniformFloat("TimeStepMy", meta->Dt),
             UniformUint("HealpixOrder", meta->Order),
             UniformUint("PoolTiles", (pointCount / 64u) * plateCount),
+            UniformFloat("Time", meta->Time),
+            UniformUint("RiftEnabled", 0u),
         };
-        const std::array<UniformValue, 1> upliftTime{ UniformFloat("Time", meta->Time) };
 
         std::vector<math::Float4> rotFloat4s(rotations->size() / sizeof(math::Float4));
         std::memcpy(rotFloat4s.data(), rotations->data(), rotFloat4s.size() * sizeof(math::Float4));
@@ -296,9 +297,8 @@ namespace planet
                 ZeroBufferSpec{ "CellFronts", cellCount * 2u * sizeof(int32_t), true },
             };
 
-            if (bfBuffers.AddUniformFrom(**shaders, "CountFrontPointsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
-                bfBuffers.AddUniformFrom(**shaders, "FrontDistanceAndUpliftCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
-                bfBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
+            if (bfBuffers.AddUniformFrom(**shaders, "CountFrontPointsCS", "StepFrame", stepValues) != PlanetGpuError::Success ||
+                bfBuffers.AddUniform("PlanetConfig", *shapingBytes) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("PlateMotion", std::as_bytes(std::span{ packedPlateMotion }), false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 bfBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||
@@ -380,9 +380,8 @@ namespace planet
                 ZeroBufferSpec{ "CellFronts", cellCount * 2u * sizeof(int32_t), true },
             };
 
-            if (jfaBuffers.AddUniformFrom(**shaders, "JfaSeedFrontsCS", "StepParams", stepValues) != PlanetGpuError::Success ||
-                jfaBuffers.AddUniformFrom(**shaders, "FrontUpliftFromJfaCS", "UpliftConstants", upliftTime) != PlanetGpuError::Success ||
-                jfaBuffers.AddUniform("ShapingConstants", *shapingBytes) != PlanetGpuError::Success ||
+            if (jfaBuffers.AddUniformFrom(**shaders, "JfaSeedFrontsCS", "StepFrame", stepValues) != PlanetGpuError::Success ||
+                jfaBuffers.AddUniform("PlanetConfig", *shapingBytes) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("PlateMotion", std::as_bytes(std::span{ packedPlateMotion }), false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("Owners", ownersBytes, false) != PlanetGpuError::Success ||
                 jfaBuffers.AddStorage("FrontData", *frontData, false) != PlanetGpuError::Success ||

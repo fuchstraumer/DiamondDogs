@@ -24,7 +24,7 @@ struct LiveGroup
 
 LiveGroup FindLiveGroup(uint group)
 {
-    const uint groupsPerPlate = (StepParams.PointCount + CellsPerGroup - 1u) / CellsPerGroup;
+    const uint groupsPerPlate = (Globals.StepFrame.PointCount + CellsPerGroup - 1u) / CellsPerGroup;
     LiveGroup result;
     result.Plate = DivideByUniform(group, groupsPerPlate);
     result.FirstCell = (group - result.Plate * groupsPerPlate) * CellsPerGroup;
@@ -33,14 +33,14 @@ LiveGroup FindLiveGroup(uint group)
 
 uint LoadPacked4Flags(uint plate, uint cellBase)
 {
-    if ((StepParams.PointCount & 3u) == 0u)
+    if ((Globals.StepFrame.PointCount & 3u) == 0u)
     {
-        if (cellBase >= StepParams.PointCount)
+        if (cellBase >= Globals.StepFrame.PointCount)
         {
             return 0u;
         }
 
-        const uint addrBase = PlateCellReadAddress(plate, cellBase, StepParams.PointCount);
+        const uint addrBase = PlateCellReadAddress(plate, cellBase, Globals.StepFrame.PointCount);
         return (addrBase == NoCell) ? 0u : CrustFlagsPackedIn.Load(addrBase >> 2u);
     }
 
@@ -49,12 +49,12 @@ uint LoadPacked4Flags(uint plate, uint cellBase)
     for (uint step = 0u; step < CellsPerThread; ++step)
     {
         const uint cellIndex = cellBase + step;
-        if (cellIndex >= StepParams.PointCount)
+        if (cellIndex >= Globals.StepFrame.PointCount)
         {
             break;
         }
 
-        const uint addr = PlateCellReadAddress(plate, cellIndex, StepParams.PointCount);
+        const uint addr = PlateCellReadAddress(plate, cellIndex, Globals.StepFrame.PointCount);
         if (addr == NoCell)
         {
             continue;
@@ -85,9 +85,9 @@ internal bool IsLiveGroupUnmapped(in LiveGroup liveGroup, in uint lane)
     if (lane < (CellsPerGroup >> TileCellShift))
     {
         const uint tileFirstCell = liveGroup.FirstCell + (lane << TileCellShift);
-        if (tileFirstCell < StepParams.PointCount)
+        if (tileFirstCell < Globals.StepFrame.PointCount)
         {
-            const uint entry = TilePageEntry(liveGroup.Plate, tileFirstCell, StepParams.PointCount);
+            const uint entry = TilePageEntry(liveGroup.Plate, tileFirstCell, Globals.StepFrame.PointCount);
             if (TilePageTableIn.Load(entry) != NoTile)
             {
                 InterlockedMin(GroupCulled, 0u);
@@ -145,7 +145,7 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
 
                 live += 1u;
                 continental += (stepFlags & 0x2u) != 0u ? 1u : 0u;
-                const float3 latticePoint = HealpixPixToVec(uint(cellBase + step), StepParams.HealpixOrder);
+                const float3 latticePoint = HealpixPixToVec(uint(cellBase + step), Globals.StepFrame.HealpixOrder);
                 position += int3(round(latticePoint * PositionSumScale));
             }
         }
@@ -159,12 +159,12 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
         for (uint step = 0u; step < CellsPerThread; ++step)
         {
             const uint cellIndex = liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x;
-            if (cellIndex >= StepParams.PointCount)
+            if (cellIndex >= Globals.StepFrame.PointCount)
             {
                 break;
             }
 
-            const uint cellAddress = PlateCellReadAddress(liveGroup.Plate, cellIndex, StepParams.PointCount);
+            const uint cellAddress = PlateCellReadAddress(liveGroup.Plate, cellIndex, Globals.StepFrame.PointCount);
             const CrustFlagBits crustFlags = LoadCrustFlagsIn(cellAddress);
             liveMask |= (crustFlags.Bits & 0x3u) << (step * 2u);
         }
@@ -176,7 +176,7 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
             for (uint step = 0u; step < CellsPerThread; ++step)
             {
                 const uint cellIndex = liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x;
-                if (cellIndex >= StepParams.PointCount)
+                if (cellIndex >= Globals.StepFrame.PointCount)
                 {
                     break;
                 }
@@ -189,7 +189,7 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
 
                 live += 1u;
                 continental += (stepMask & 0x2u) != 0u ? 1u : 0u;
-                const float3 latticePoint = HealpixPixToVec(uint(cellIndex), StepParams.HealpixOrder);
+                const float3 latticePoint = HealpixPixToVec(uint(cellIndex), Globals.StepFrame.HealpixOrder);
                 position += int3(round(latticePoint * PositionSumScale));
             }
         }
@@ -228,7 +228,7 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
     // this runs one dispatch, the dispatch thread is the lane ID
     const uint plate = threadID.x;
     // non-active threads here just won't do any work
-    const bool isActive = plate < StepParams.PlateCount;
+    const bool isActive = plate < Globals.StepFrame.PlateCount;
 
     const int4 plateCounters = isActive ? LoadPlateCountersIn(plate) : 0.xxxx;
     const uint count = isActive ? uint(plateCounters.w) : 0u;
@@ -260,7 +260,7 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
 
     if (WaveIsFirstLane())
     {
-        LiveCell.Store(StepParams.PlateCount, total);
+        LiveCell.Store(Globals.StepFrame.PlateCount, total);
         LiveDispatch.Store(0u, (total + ListGroupSize - 1u) / ListGroupSize);
         LiveDispatch.Store(1u, 1u);
         LiveDispatch.Store(2u, 1u);
@@ -306,12 +306,12 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
         for (uint step = 0u; step < CellsPerThread; ++step)
         {
             const uint cellIndex = liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x;
-            if (cellIndex >= StepParams.PointCount)
+            if (cellIndex >= Globals.StepFrame.PointCount)
             {
                 break;
             }
 
-            const uint cellAddress = PlateCellReadAddress(liveGroup.Plate, cellIndex, StepParams.PointCount);
+            const uint cellAddress = PlateCellReadAddress(liveGroup.Plate, cellIndex, Globals.StepFrame.PointCount);
             const CrustFlagBits crustFlags = LoadCrustFlagsIn(cellAddress);
             if (crustFlags.IsAlive())
             {
@@ -369,11 +369,11 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
                 const uint cellIndex = CRUST_FLAG_BYTES
                     ? (cellBase + step)
                     : (liveGroup.FirstCell + step * LiveGroupSize + laneInGroup.x);
-                const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, StepParams.PointCount);
+                const uint flattenedIndex = PlateCellIndex(liveGroup.Plate, cellIndex, Globals.StepFrame.PointCount);
                 LiveCell.Store(LiveOffsetHeaderWords + resultIdx, flattenedIndex);
                 resultIdx += 1u;
 
-                const float3 latticePoint = HealpixPixToVec(uint(cellIndex), StepParams.HealpixOrder);
+                const float3 latticePoint = HealpixPixToVec(uint(cellIndex), Globals.StepFrame.HealpixOrder);
                 spread = max(spread, 1.0f - dot(latticePoint, plateCap.xyz));
             }
         }

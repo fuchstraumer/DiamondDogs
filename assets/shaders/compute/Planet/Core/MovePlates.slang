@@ -7,27 +7,8 @@ __include Core.Types;
 // Reference: tectonics.MovePlates + tectonics.RotationMatrix (applications/PlanetLab/planetlab/tectonics.py).
 // Dispatch: 1 workgroup (thread count = 1, or >= PlateCount). Uses no wave ops, so it is wave-size agnostic.
 
-struct MovePlatesParams
-{
-    float Time;
-    // DecideRiftCS (Rift.slang) splits plates only when this is not zero
-    uint RiftEnabled;
-};
-
-ConstantBuffer<MovePlatesParams> MovePlatesConstants;
-
 static const uint MovePlatesGroupSize = 32u;
 static const uint ClearCountersGroupSize = 64u;
-// remove constants below asap
-static const float KeelDragOLD = 1.5f;
-static const float SlabPullSpeedOLD = 0.010f;
-// many of these should also be moved to uniforms!
-static const float PlateDragTime = 10.0f;
-static const float SlabFreeSpeed = 10.0f;
-static const float RiftSlowSpeed = 5.0f;
-static const float RiftFastSpeed = 20.0f;
-static const float RiftSlowTime = 20.0f;
-static const float RiftPushTime = 100.0f;
 static const float PullScaleInv = 1.0f / 4096.0f;
 static const float BrakeWeightScaleInv = 1.0f / BrakeWeightScale;
 static const float BrakeSpinScaleInv = 1.0f / BrakeSpinScale;
@@ -97,8 +78,8 @@ internal float3 SolveSymmetric3x3(in float3 diag, in float3 off, in float3 b)
 [numthreads(MovePlatesGroupSize, 1, 1)]
 void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint plateCount = StepParams.PlateCount;
-    const float dt = StepParams.TimeStepMy;
+    const uint plateCount = Globals.StepFrame.PlateCount;
+    const float dt = Globals.StepFrame.TimeStepMy;
 
     for (uint plate = threadId.x; plate < plateCount; plate += MovePlatesGroupSize)
     {
@@ -118,14 +99,14 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
         const float3x3 frameBefore = float3x3(rotBefore4[0].xyz, rotBefore4[1].xyz, rotBefore4[2].xyz);
         float3 slabMemory = 0.0f.xxx;
 
-        if (ShapingConstants.SlabSinkTimeMy > 0.0f && cellCount > 0)
+        if (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f && cellCount > 0)
         {
             const float3 flux = float3(
                 float(PlateStatsIn.Load(statBase + PlateStatSlabFluxX)),
                 float(PlateStatsIn.Load(statBase + PlateStatSlabFluxY)),
                 float(PlateStatsIn.Load(statBase + PlateStatSlabFluxZ))
             ) * (1.0f / SlabFluxScale);
-            const float keep = exp(-dt * MantleVigor / ShapingConstants.SlabSinkTimeMy);
+            const float keep = exp(-dt * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.SlabSinkTimeMy);
             slabMemory = PlateSlabMemory.Load(plate).xyz * keep + flux;
             pull += mul(frameBefore, slabMemory);
         }
@@ -134,21 +115,21 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
 
         // 2. Torque balance: drive (slab pull + rift push) vs area-scaled basal/keel drag + 3x3 collision brake.
         const float areaCells = max(float(cellCount), 1.0f);
-        const float areaFraction = areaCells / max(float(StepParams.PointCount), 1.0f);
-        const float clampedArea = max(areaFraction, max(ShapingConstants.MinDragAreaFraction, 1.0e-4f));
-        const float referenceArea = max(ShapingConstants.DragReferenceAreaFraction, 1.0e-4f);
-        const float areaScale = (ShapingConstants.BasalDragAreaExponent > 0.0f) ?
-                                pow(clampedArea / referenceArea, ShapingConstants.BasalDragAreaExponent) :
+        const float areaFraction = areaCells / max(float(Globals.StepFrame.PointCount), 1.0f);
+        const float clampedArea = max(areaFraction, max(Globals.PlanetConfig.MinDragAreaFraction, 1.0e-4f));
+        const float referenceArea = max(Globals.PlanetConfig.DragReferenceAreaFraction, 1.0e-4f);
+        const float areaScale = (Globals.PlanetConfig.BasalDragAreaExponent > 0.0f) ?
+                                pow(clampedArea / referenceArea, Globals.PlanetConfig.BasalDragAreaExponent) :
                                 1.0f;
 
         const float continentalShare = float(continentalCount) / areaCells;
-        const float basalDrag = areaScale * (1.0f + ShapingConstants.KeelDragScale * continentalShare);
+        const float basalDrag = areaScale * (1.0f + Globals.PlanetConfig.KeelDragScale * continentalShare);
 
         const float4 plateRift = PlateRiftIn.Load(plate);
-        const float riftAge = (MovePlatesConstants.Time - plateRift.w) * MantleVigor;
-        const float riftPush = (riftAge < RiftSlowTime) ?
-                                RiftSlowSpeed :
-                                ((riftAge < RiftPushTime) ? RiftFastSpeed : 0.0f);
+        const float riftAge = (Globals.StepFrame.Time - plateRift.w) * Globals.PlanetConfig.MantleVigor;
+        const float riftPush = (riftAge < Globals.PlanetConfig.RiftSlowTime) ?
+                                Globals.PlanetConfig.RiftSlowSpeed :
+                                ((riftAge < Globals.PlanetConfig.RiftPushTime) ? Globals.PlanetConfig.RiftFastSpeed : 0.0f);
 
         int4 spinRow;
         int3 diagRow;
@@ -160,7 +141,7 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
         if (brakeWeight <= 0.0f)
         {
             // bit exact legacy expression when collision braking disabled
-            balance = (pull * SlabPullSpeedOLD / basalDrag + plateRift.xyz * riftPush) * (MantleVigor / PlanetRadiusKm);
+            balance = (pull * Globals.PlanetConfig.SlabPullSpeedLegacy / basalDrag + plateRift.xyz * riftPush) * (Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm);
         }
         else
         {
@@ -174,28 +155,28 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
             const float3 mOffDiag = float3(-p0.yz, -p1.y);
 
             // MantleVigor applies only to slab pull and rift push, brakeSpinKmMy from PoleRatesIn already has it
-            const float3 rhsKmMy = (pull * SlabPullSpeedOLD + plateRift.xyz * (riftPush * basalDrag)) * MantleVigor + brakeSpinKmMy;
-            balance = SolveSymmetric3x3(mDiag, mOffDiag, rhsKmMy) / PlanetRadiusKm;
+            const float3 rhsKmMy = (pull * Globals.PlanetConfig.SlabPullSpeedLegacy + plateRift.xyz * (riftPush * basalDrag)) * Globals.PlanetConfig.MantleVigor + brakeSpinKmMy;
+            balance = SolveSymmetric3x3(mDiag, mOffDiag, rhsKmMy) / Globals.PlanetConfig.PlanetRadiusKm;
         }
 
         // Diagnostics only (DiagPlateForces in Bindings.slang). Each vector is a rotation vector times the radius, in
         // km/My: the slab and rift terms of the legacy balance, and the balance that the solve found.
         const uint diagBase = plate * DiagPlateForceRows;
-        DiagPlateForces.Store(diagBase + 0u, float4(pull * (SlabPullSpeedOLD * MantleVigor / basalDrag), basalDrag));
-        DiagPlateForces.Store(diagBase + 1u, float4(plateRift.xyz * (riftPush * MantleVigor), brakeWeight));
-        DiagPlateForces.Store(diagBase + 2u, float4(balance * PlanetRadiusKm, float(cellCount)));
+        DiagPlateForces.Store(diagBase + 0u, float4(pull * (Globals.PlanetConfig.SlabPullSpeedLegacy * Globals.PlanetConfig.MantleVigor / basalDrag), basalDrag));
+        DiagPlateForces.Store(diagBase + 1u, float4(plateRift.xyz * (riftPush * Globals.PlanetConfig.MantleVigor), brakeWeight));
+        DiagPlateForces.Store(diagBase + 2u, float4(balance * Globals.PlanetConfig.PlanetRadiusKm, float(cellCount)));
         DiagPlateForces.Store(diagBase + 3u, float4(continentalShare, riftAge, areaScale, 0.0f));
 
         const float4 poleRate = LoadPoleRatesRW(plate);
         float3 spin = poleRate.xyz * poleRate.w;
         // clamp jacobi relaxation <= 0.5 when collision braking is active so strongly coupled pairs don't oscillate!
         const float maxAlpha = (brakeWeight > 0.0f) ? 0.5f : 1.0f;
-        spin += (balance - spin) * min(dt * MantleVigor / PlateDragTime, maxAlpha);
+        spin += (balance - spin) * min(dt * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlateDragTime, maxAlpha);
 
         const float rawRate = length(spin);
-        const float normMantleVigor = MantleVigor / PlanetRadiusKm;
-        const float lowRate = ShapingConstants.MinPlateSpeedKmPerMy * normMantleVigor;
-        const float highRate = MaximumPlateSpeed * normMantleVigor;
+        const float normMantleVigor = Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm;
+        const float lowRate = Globals.PlanetConfig.MinPlateSpeedKmPerMy * normMantleVigor;
+        const float highRate = Globals.PlanetConfig.MaximumPlateSpeed * normMantleVigor;
 
         const float3 newPole = (rawRate > 1.0e-12f) ? spin / rawRate.xxx : poleRate.xyz;
         const float newRate = clamp(rawRate, lowRate, highRate);
@@ -216,7 +197,7 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
 [numthreads(ClearCountersGroupSize, 1, 1)]
 void ClearStepCountersCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint plateCount = StepParams.PlateCount;
+    const uint plateCount = Globals.StepFrame.PlateCount;
     const uint plateStatWords = plateCount * PlateStatStepStride;
 
     for (uint word = threadId.x; word < plateStatWords; word += ClearCountersGroupSize)

@@ -13,7 +13,7 @@ bool FindOceanOverlap(in OwnersData owners, out int low, out int high);
 void CountVotesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -26,7 +26,7 @@ void CountVotesCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint pairBase = (uint(low) * StepParams.PlateCount + uint(high)) * PairStatStride;
+    const uint pairBase = (uint(low) * Globals.StepFrame.PlateCount + uint(high)) * PairStatStride;
     PairStats.Add(pairBase + PairStatVotes, 1u);
 
     if (owners.GetBestPlate() == low)
@@ -40,7 +40,7 @@ void CountVotesCS(uint3 threadId : SV_DispatchThreadID)
 void SwapToMajorityCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -53,7 +53,7 @@ void SwapToMajorityCS(uint3 threadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint pairBase = (uint(low) * StepParams.PlateCount + uint(high)) * PairStatStride;
+    const uint pairBase = (uint(low) * Globals.StepFrame.PlateCount + uint(high)) * PairStatStride;
     const bool lowWins = 2u * PairStatsIn.Load(pairBase + PairStatLowVotes) >= PairStatsIn.Load(pairBase + PairStatVotes);
     const bool lowIsOnTop = owners.GetBestPlate() == low;
     if (lowIsOnTop == lowWins)
@@ -78,9 +78,9 @@ bool FindOceanOverlap(in OwnersData owners, out int low, out int high)
         return false;
     }
 
-    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
+    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
     const CrustFlagBits crustFlagsBest = LoadCrustFlagsIn(bestFlat);
-    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), Globals.StepFrame.PointCount);
     const CrustFlagBits crustFlagsSecond = LoadCrustFlagsIn(secondFlat);
     if (crustFlagsBest.IsContinental() || crustFlagsSecond.IsContinental())
     {

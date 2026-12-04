@@ -5,20 +5,6 @@ implementing PlanetLab;
 // read the crust flags after the gap writes of the first dispatch. The crust flags and CrustBirth are the arrays
 // that passes 1 and 2 read (Buffers.slang).
 
-struct Pass3Params
-{
-    float Time;
-};
-
-ConstantBuffer<Pass3Params> Pass3Constants;
-
-internal static const float PlanetRadiusKm = 6370.0f;
-internal static const float MaximumPlateSpeed = 100.0f;
-internal static const float MantleVigor = 1.0f;
-internal static const float TrenchElevation = -10.0f;
-internal static const float PeakElevation = 10.0f;
-internal static const float ConvergentBoundarySpeedThreshold = 5.0f;
-internal static const float DivergentBoundarySpeedThreshold = 5.0f;
 // ClassifyGap's marker for "no copy source found". It is never written to GapSource
 internal static const int k_NoCopySource = -1;
 // Bit set in GapSource when a cell fills an interior lattice hole (6+ live neighbors), which does not set
@@ -35,19 +21,14 @@ internal static const uint GapEncodedKeepTag = 0xC0000000u;
 internal static const uint HoleLiveNeighbors = 6u;
 internal static const uint k_MaxBoundaryOtherPlates = 3u;
 
-// Boundary motion classes. A boundary is a transform when the relative velocity is within k_TransformDeadBandSin
-// (sin 20 deg) of the boundary tangent: there, gaps continue the existing crust instead of making 0 My crust.
+// Boundary motion classes. A boundary is a transform when the relative velocity is within TransformDeadBandSin
+// (default sin 20 deg) of the boundary tangent: there, gaps continue the existing crust instead of making 0 My crust.
 internal static const uint k_BoundaryClosing = 1u;
 internal static const uint k_BoundarySpreading = 2u;
 internal static const uint k_BoundaryTransform = 3u;
 internal static const uint k_BoundaryNone = 0u;
 internal static const uint k_BoundaryClassMask = 3u;
 internal static const uint k_BoundaryOtherPlateShift = 8u;
-// sin 20 deg; with hysteresis, a transform stays one up to 25 deg, and a spreading boundary becomes a transform only
-// below 15 deg
-internal static const float k_TransformDeadBandSin = 0.34202f;
-internal static const float k_TransformKeepSin = 0.42262f;
-internal static const float k_SpreadingKeepSin = 0.25882f;
 // the boundary normal comes from the centroids of the two plates over this square radius of world points (5 x 5)
 internal static const int k_BoundaryNormalRadius = 2;
 
@@ -69,7 +50,7 @@ int LoadBoundaryPlate(uint worldPoint)
 
 uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float deadBandSin)
 {
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const float3 position = HealpixPixToVec(worldPoint, order);
     uint baseFace;
     int faceX;
@@ -126,13 +107,13 @@ uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float 
     const float3 boundaryNormal = tangent / tangentLength;
     const float4 polePlate = LoadPoleRates(plate);
     const float4 poleOther = LoadPoleRates(otherPlate);
-    const float3 velocityPlate = cross(polePlate.xyz * polePlate.w, position) * PlanetRadiusKm;
-    const float3 velocityOther = cross(poleOther.xyz * poleOther.w, position) * PlanetRadiusKm;
+    const float3 velocityPlate = cross(polePlate.xyz * polePlate.w, position) * Globals.PlanetConfig.PlanetRadiusKm;
+    const float3 velocityOther = cross(poleOther.xyz * poleOther.w, position) * Globals.PlanetConfig.PlanetRadiusKm;
     const float3 relativeVelocity = velocityOther - velocityPlate;
     const float openingSpeed = dot(relativeVelocity, boundaryNormal);
     const float deadBandSpeed = deadBandSin * length(relativeVelocity);
 
-    if (openingSpeed > DivergentBoundarySpeedThreshold && openingSpeed > deadBandSpeed)
+    if (openingSpeed > Globals.PlanetConfig.DivergentBoundarySpeedThreshold && openingSpeed > deadBandSpeed)
     {
         return k_BoundarySpreading;
     }
@@ -156,14 +137,14 @@ int FindMajorityOtherPlate(uint point, int plate)
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(point, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    HealpixDecode(point, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     int plates[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
         if (neighbor < 0)
         {
             continue;
@@ -207,7 +188,7 @@ int FindMajorityOtherPlate(uint point, int plate)
 void ClassifyBoundariesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -224,15 +205,15 @@ void ClassifyBoundariesCS(uint3 threadId : SV_DispatchThreadID)
     const uint previous = uint(BoundaryClassIn.Load(point));
     const bool samePair = ((previous >> k_BoundaryOtherPlateShift) & 31u) == uint(otherPlate);
     const uint previousMotion = samePair ? (previous & k_BoundaryClassMask) : k_BoundaryNone;
-    float deadBandSin = k_TransformDeadBandSin;
+    float deadBandSin = Globals.PlanetConfig.TransformDeadBandSin;
 
     if (previousMotion == k_BoundaryTransform)
     {
-        deadBandSin = k_TransformKeepSin;
+        deadBandSin = Globals.PlanetConfig.TransformKeepSin;
     }
     else if (previousMotion == k_BoundarySpreading)
     {
-        deadBandSin = k_SpreadingKeepSin;
+        deadBandSin = Globals.PlanetConfig.SpreadingKeepSin;
     }
 
     const uint motion = ClassifyBoundaryMotion(point, uint(plate), uint(otherPlate), deadBandSin);
@@ -247,12 +228,12 @@ void ClassifyBoundariesCS(uint3 threadId : SV_DispatchThreadID)
 void SmoothBoundaryClassCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
 
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const int plate = LoadOwnersIn(point).GetBestPlate();
     const uint own = uint(BoundaryClassRawIn.Load(point));
     const uint ownMotion = own & k_BoundaryClassMask;
@@ -335,6 +316,6 @@ void WriteNewOceanCrust(uint flat)
 {
     const uint newFlagBits = PackCrustFlags(true, false);
     StoreCrustFlags(flat, newFlagBits);
-    StoreCrustState(flat, ShapingConstants.OceanicRefThicknessKm, Pass3Constants.Time, Pass3Constants.Time, 0);
+    StoreCrustState(flat, Globals.PlanetConfig.OceanicRefThicknessKm, Globals.StepFrame.Time, Globals.StepFrame.Time, 0);
 }
 

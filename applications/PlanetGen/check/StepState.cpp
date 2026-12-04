@@ -98,76 +98,131 @@ namespace planet
 
     bool AddDefaultShapingUniform(GpuBuffers& buffers)
     {
-        using ShapingParamsHost = planet_gen_shaders::ShapingParams<
+        using PlanetConfigParamsHost = planet_gen_shaders::PlanetConfigParams<
             planet_gen_shaders::CookProfile::Spirv,
             ::lodestone::LayoutRule::Std140>;
 
-        ShapingParamsHost shaping{};
-        shaping.BaseUplift = 0.6f;
-        shaping.ContinentErosion = 0.06f;
-        shaping.AccretionRelief = 1.5f;
-        shaping.AccretionStartRelief = 0.3f;
-        shaping.ContinentalReachKm = 1800.0f;
-        shaping.IslandArcReachKm = 450.0f;
-        shaping.ArcDistanceKm = 250.0f;
-        shaping.CollisionReachKm = 900.0f;
-        shaping.CollisionUpliftScale = 0.65f;
-        shaping.SlabDipAgeWeight = 0.0f;
-        shaping.SlabDipSpeedWeight = 0.0f;
-        shaping.TrenchDepthKm = 0.0f;
-        shaping.CoastalWarpAmplitude = 0.0f;
-        shaping.CoastalDetailKm = 0.0f;
-        shaping.AtollLagoonStrength = 0.0f;
-        shaping.NoiseFrequency = 6.0f;
-        shaping.Flags = 0u;
-        shaping.NoiseSeed = 1337u;
-        shaping.AtollLandBias = 0.0f;
-        shaping.OceanErosion = 0.0f;
-        shaping.OceanRidgeDepthKm = 2.6f;
-        shaping.OceanSubsidenceKm = 0.345f;
-        shaping.OceanMaxDepthKm = 6.0f;
-        shaping.OceanPlateModelAgeMy = 0.0f;
-        shaping.OceanPlateDepthKm = 0.0f;
-        shaping.OceanPlateRelaxKm = 0.0f;
-        shaping.OceanPlateRelaxPerMy = 0.0f;
-        shaping.OceanSedimentMaxKm = 0.0f;
-        shaping.OceanSedimentTimeMy = 1.0f;
+        PlanetConfigParamsHost config{};
+        config.BaseUplift = 0.6f;
+        config.ContinentErosion = 0.06f;
+        config.AccretionRelief = 1.5f;
+        config.AccretionStartRelief = 0.3f;
+        config.ContinentalReachKm = 1800.0f;
+        config.IslandArcReachKm = 450.0f;
+        config.ArcDistanceKm = 250.0f;
+        config.CollisionReachKm = 900.0f;
+        config.CollisionUpliftScale = 0.65f;
+        config.SlabDipAgeWeight = 0.0f;
+        config.SlabDipSpeedWeight = 0.0f;
+        config.TrenchDepthKm = 0.0f;
+        config.CoastalWarpAmplitude = 0.0f;
+        config.CoastalDetailKm = 0.0f;
+        config.AtollLagoonStrength = 0.0f;
+        config.NoiseFrequency = 6.0f;
+        config.Flags = 0u;
+        config.NoiseSeed = 1337u;
+        config.AtollLandBias = 0.0f;
+        config.OceanErosion = 0.0f;
+        config.ErosionDiffusivity = 500.0f;
+        config.CollapseElevationKm = 5.0f;
+        config.CollapseTimeMy = 2.0f;
+        config.ActiveUplift = 0.002f;
+        config.OceanRidgeDepthKm = 2.6f;
+        config.OceanSubsidenceKm = 0.345f;
+        config.OceanMaxDepthKm = 6.0f;
+        config.OceanPlateModelAgeMy = 0.0f;
+        config.OceanPlateDepthKm = 0.0f;
+        config.OceanPlateRelaxKm = 0.0f;
+        config.OceanPlateRelaxPerMy = 0.0f;
+        config.OceanSedimentMaxKm = 0.0f;
+        config.OceanSedimentTimeMy = 1.0f;
+        config.SubductionInitAgeMy = 0.0f;
+        config.PlanetRadiusKm = 6370.0f;
+        config.MaximumPlateSpeed = 100.0f;
 
         for (uint32_t i = 0u; i < 4u; ++i)
         {
-            shaping.ProfileLut[i] = math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
+            config.ProfileLut[i] = math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
         }
 
-        shaping.MantleDensity = 3300.0f;
-        shaping.ContinentalDensity = 2800.0f;
-        shaping.OceanicDensity = 2950.0f;
-        shaping.WaterDensity = 1030.0f;
-        shaping.SedimentDensity = 2000.0f;
-        shaping.ContinentalSeaLevelThicknessKm = 30.0f;
-        shaping.CratonThicknessKm = 33.3f;
-        shaping.OceanicRefThicknessKm = 7.0f;
-        shaping.MinCrustThicknessKm = 2.0f;
-        shaping.MaxCrustThicknessKm = 90.0f;
-        shaping.MaxOceanicCrustThicknessKm = 55.0f;
-        shaping.CrustPhysicsPad = 0.0f;
-        shaping.BasalDragAreaExponent = 0.0f;
-        shaping.DragReferenceAreaFraction = 1.0f / 12.0f;
-        shaping.MinDragAreaFraction = 0.015f;
-        shaping.MinPlateSpeedKmPerMy = 10.0f;
-        shaping.CollisionBrakingStrength = 0.0f;
-        shaping.SubductionBorderPullWeight = 0.0f;
-        shaping.KeelDragScale = 1.5f;
-        shaping.MaxPlateSpeedKmPerMy = 10.0f;
-        shaping.RidgePushRatio = 0.0f;
-        shaping.PlateThickeningAgeMy = 100.0f;
-        shaping.SlabSinkTimeMy = 0.0f;
-        shaping.SlabFullLengthKm = 800.0f;
-        shaping.TrenchAnchorStrength = 0.0f;
-        shaping.SubductionGuardAgeMy = 0.0f;
-        shaping.TrenchPad0 = 0.0f;
-        shaping.TrenchPad1 = 0.0f;
+        config.MantleDensity = 3300.0f;
+        config.ContinentalDensity = 2800.0f;
+        config.OceanicDensity = 2950.0f;
+        config.WaterDensity = 1030.0f;
+        config.SedimentDensity = 2000.0f;
+        config.ContinentalSeaLevelThicknessKm = 30.0f;
+        config.CratonThicknessKm = 33.3f;
+        config.OceanicRefThicknessKm = 7.0f;
+        config.MinCrustThicknessKm = 2.0f;
+        config.MaxCrustThicknessKm = 90.0f;
+        config.MaxOceanicCrustThicknessKm = 55.0f;
+        config.MantleVigor = 1.0f;
+        config.BasalDragAreaExponent = 0.0f;
+        config.DragReferenceAreaFraction = 1.0f / 12.0f;
+        config.MinDragAreaFraction = 0.015f;
+        config.MinPlateSpeedKmPerMy = 10.0f;
+        config.CollisionBrakingStrength = 0.0f;
+        config.SubductionBorderPullWeight = 0.0f;
+        config.KeelDragScale = 1.5f;
+        config.MinTrenchSpeedKmPerMy = 10.0f;
+        config.RidgePushRatio = 0.0f;
+        config.PlateThickeningAgeMy = 100.0f;
+        config.SlabSinkTimeMy = 0.0f;
+        config.SlabFullLengthKm = 800.0f;
+        config.TrenchAnchorStrength = 0.0f;
+        config.SubductionGuardAgeMy = 0.0f;
+        config.TrenchElevation = -10.0f;
+        config.PeakElevation = 10.0f;
+        config.ConvergentBoundarySpeedThreshold = 5.0f;
+        config.DivergentBoundarySpeedThreshold = 5.0f;
+        config.TransformDeadBandSin = 0.34202f;
+        config.TransformKeepSin = 0.42262f;
+        config.SpreadingKeepSin = 0.25882f;
+        config.PlateDragTime = 10.0f;
+        config.SlabPullSpeedLegacy = 0.010f;
+        config.SlabFullAgeMy = 80.0f;
+        config.RiftSlowSpeed = 5.0f;
+        config.RiftFastSpeed = 20.0f;
+        config.RiftSlowTime = 20.0f;
+        config.RiftPushTime = 100.0f;
+        config.TerranePenetrationKm = 300.0f;
+        config.CollisionDistanceKm = 4200.0f;
+        config.CollisionCoefficient = 1.3e-5f;
+        config.SurgeLimitKm = 4.0f;
+        config.SurgeRadiusLimitKm = 1500.0f;
+        config.CollisionAreaKept = 1.0f;
+        config.HimalayanSurgeThresholdKm = 0.1f;
+        config.MinEscapeSearchRadiusKm = 2500.0f;
+        config.MinCollisionCells = 3u;
+        config.MinDockPolarityVotes = 0xFFFFFFFFu;
+        config.DockMaxTerraneDivisor = 400u;
+        config.DockCooldownSteps = 200u;
+        config.RiftIncubationTimeMy = 100.0f;
+        config.RiftWaitMy = 40.0f;
+        config.RiftMinimumArea = 0.04f;
+        config.RiftMinContinentalArea = 0.015f;
+        config.RiftPlateStressArea = 0.12f;
+        config.RiftWarp = 0.05f;
+        config.SupercontinentArea = 0.10018f;
+        config.RiftMaxWarmRate = 5.0f;
+        config.PassiveCollapseMinOceanFrac = 0.008f;
+        config.PassiveCollapseMinTotalOceanFrac = 0.015f;
+        config.PassiveCollapseMinContFrac = 0.002f;
+        config.PassiveCollapseMinCoherence = 0.45f;
+        config.PassiveCollapseConeCos = 0.5f;
+        config.PassiveCollapseSpeedKmPerMy = 35.0f;
+        config.PassiveCollapsePushOffsetMy = 20.0f;
+        config.RiftPickAttempts = 512u;
+        config.PassiveCollapseMinCoastEdges = 8;
+        config.PassiveCollapseMinFreeSlots = 4u;
+        config.ShardCadenceSteps = 1u;
+        config.ConfigPad0 = 0u;
+        config.AtlasLowestKm = -6.5f;
+        config.AtlasHighestKm = 8.0f;
+        config.AtlasLandExaggeration = 25.0f;
+        config.AtlasSeaExaggeration = 8.0f;
 
-        return buffers.AddUniform("ShapingConstants", std::as_bytes(std::span{ &shaping, 1u })) == PlanetGpuError::Success;
+        return buffers.AddUniform("PlanetConfig", std::as_bytes(std::span{ &config, 1u })) == PlanetGpuError::Success;
     }
 
     size_t FlagElementSize(CrustFlagStorage storage) noexcept
@@ -215,26 +270,19 @@ namespace planet
                           std::string_view entry_point,
                           StepSize size,
                           float time_step_my,
-                          uint32_t healpix_order)
+                          uint32_t healpix_order,
+                          float time)
     {
-        const std::array<UniformValue, 4> values
+        const std::array<UniformValue, 6> values
         {
             UniformUint("PointCount", size.PointCount),
             UniformUint("PlateCount", size.PlateCount),
             UniformFloat("TimeStepMy", time_step_my),
             UniformUint("HealpixOrder", healpix_order),
+            UniformFloat("Time", time),
+            UniformUint("RiftEnabled", 0u),
         };
-        return buffers.AddUniformFrom(shaders, entry_point, "StepParams", values) == PlanetGpuError::Success &&
+        return buffers.AddUniformFrom(shaders, entry_point, "StepFrame", values) == PlanetGpuError::Success &&
                AddIdentityTileBuffers(buffers, size);
-    }
-
-    bool AddTimeUniform(GpuBuffers& buffers,
-                        const PlanetShaders& shaders,
-                        std::string_view entry_point,
-                        std::string_view resource,
-                        float time)
-    {
-        const std::array<UniformValue, 1> values{ UniformFloat("Time", time) };
-        return buffers.AddUniformFrom(shaders, entry_point, resource, values) == PlanetGpuError::Success;
     }
 }

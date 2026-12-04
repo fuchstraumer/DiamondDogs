@@ -18,7 +18,7 @@ internal static const uint SearchUnrollDepth = 4u;
 void CountFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -49,7 +49,7 @@ void CountFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 void OffsetFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint plate = threadId.x;
-    const bool isActive = plate < StepParams.PlateCount;
+    const bool isActive = plate < Globals.StepFrame.PlateCount;
     const uint count = isActive ? uint(PlateStatsIn.Load(plate * PlateStatStepStride + PlateStatFrontPointCount)) : 0u;
     const uint waveOffset = WavePrefixSum(count);
     const uint waveTotal = WaveActiveSum(count);
@@ -61,7 +61,7 @@ void OffsetFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 
     if (WaveIsFirstLane())
     {
-        PlateFrontPointOffset.Store(StepParams.PlateCount, waveTotal);
+        PlateFrontPointOffset.Store(Globals.StepFrame.PlateCount, waveTotal);
         FrontTileDispatch.Store(0u, (waveTotal + 63u) / 64u);
         FrontTileDispatch.Store(1u, 1u);
         FrontTileDispatch.Store(2u, 1u);
@@ -74,7 +74,7 @@ void ScatterFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
     // skip points out of range or not on a subduction front
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -101,7 +101,7 @@ void ScatterFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
     // to write to the same plate's front point slots without causing race conditions.
     const uint slot = PlateFrontPointOffset.Load(plate) +
                       uint(PlateStats.Add(plate * PlateStatStepStride + PlateStatFrontPointCursor, 1));
-    const float3 position = HealpixPixToVec(uint(point), StepParams.HealpixOrder);
+    const float3 position = HealpixPixToVec(uint(point), Globals.StepFrame.HealpixOrder);
     StoreFrontPointData(slot, position, point);
 
     if (frontType == FrontTypeCollision && owners.GetSecondPlate() >= 0)
@@ -123,7 +123,7 @@ groupshared uint SharedSortPixels[MaxSortableFrontsPerPlate];
 void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint plate = groupID.x;
-    if (plate >= StepParams.PlateCount)
+    if (plate >= Globals.StepFrame.PlateCount)
     {
         return;
     }
@@ -360,14 +360,13 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
     for (uint i = thisLaneGlobal; i < count; i += SortGroupSize)
     {
         const uint pixelIndex = SharedSortPixels[i];
-        const float3 position = HealpixPixToVec(pixelIndex, StepParams.HealpixOrder);
+        const float3 position = HealpixPixToVec(pixelIndex, Globals.StepFrame.HealpixOrder);
         StoreFrontPointData(begin + i, position, pixelIndex);
     }
 }
 
 internal static const uint SearchBlockSize = 64u;
 internal static const uint MaxWavesPerGroup = 4u;
-internal static const float MaxFrontAngleRad = 1850.0f / 6370.0f;
 groupshared float4 SharedFrontPoints[SearchBlockSize];
 groupshared float3 SharedGroupCenterSum[MaxWavesPerGroup];
 groupshared float SharedGroupMinCos[MaxWavesPerGroup];
@@ -384,7 +383,7 @@ groupshared uint SharedGroupHasContinent;
 [numthreads(64, 1, 1)]
 void BuildFrontTileCapsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupThreadID)
 {
-    const uint totalFronts = PlateFrontPointOffset.Load(StepParams.PlateCount);
+    const uint totalFronts = PlateFrontPointOffset.Load(Globals.StepFrame.PlateCount);
     const uint slot = groupID.x * SearchBlockSize + laneInGroup.x;
     const bool valid = slot < totalFronts;
     const float3 pt = valid ? FrontPoints.Load(slot).xyz : float3(0.0f, 0.0f, 0.0f);

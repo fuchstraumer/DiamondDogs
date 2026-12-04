@@ -33,7 +33,7 @@ uint GapSourcePlate(int source)
         return uint(source) & 31u;
     }
 
-    return PlateOfFlatCell(uint(source & ~GapHoleCopyBit), StepParams.PointCount);
+    return PlateOfFlatCell(uint(source & ~GapHoleCopyBit), Globals.StepFrame.PointCount);
 }
 
 uint GapTargetCell(uint point, uint plate);
@@ -52,7 +52,7 @@ void CopyCrust(uint sourceFlat, uint targetFlat, bool markCopied);
 void ClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -74,7 +74,7 @@ void ClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
 void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint point = threadId.x;
-    if (point >= StepParams.PointCount)
+    if (point >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -92,17 +92,17 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
 
         if (IsEncodedNewOceanGap(source))
         {
-            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, StepParams.PointCount);
+            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, Globals.StepFrame.PointCount);
             WriteNewOceanCrust(targetAddr);
         }
         else if (!IsEncodedKeepExistingGap(source))
         {
             const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
             const uint sourceFlat = uint(source & ~GapHoleCopyBit);
-            const uint sourcePlate = PlateOfFlatCell(sourceFlat, StepParams.PointCount);
-            const uint sourceCell = sourceFlat - sourcePlate * StepParams.PointCount;
-            const uint sourceAddr = PlateCellReadWriteAddress(sourcePlate, sourceCell, StepParams.PointCount);
-            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, StepParams.PointCount);
+            const uint sourcePlate = PlateOfFlatCell(sourceFlat, Globals.StepFrame.PointCount);
+            const uint sourceCell = sourceFlat - sourcePlate * Globals.StepFrame.PointCount;
+            const uint sourceAddr = PlateCellReadWriteAddress(sourcePlate, sourceCell, Globals.StepFrame.PointCount);
+            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, Globals.StepFrame.PointCount);
             CopyCrust(sourceAddr, targetAddr, !isHoleCopy);
         }
 
@@ -115,9 +115,9 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
 // The lattice cell of the plate that a gap point fills: the cell nearest to the point in the plate frame.
 uint GapTargetCell(uint point, uint plate)
 {
-    const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
+    const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
     const float3 localPoint = WorldToPlate(worldPoint, LoadRotation(plate));
-    return HealpixVecToPix(localPoint, StepParams.HealpixOrder);
+    return HealpixVecToPix(localPoint, Globals.StepFrame.HealpixOrder);
 }
 
 // For a spreading world gap, assigns the gap to whichever diverging plate has its nearest live crust cell
@@ -126,12 +126,12 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 {
     const uint prevCell = GapTargetCell(point, prevPlate);
 
-    if (LoadCrustFlagsIn(PlateCellReadAddress(prevPlate, prevCell, StepParams.PointCount)).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellReadAddress(prevPlate, prevCell, Globals.StepFrame.PointCount)).IsAlive())
     {
         return prevPlate;
     }
 
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const float3 worldPos = HealpixPixToVec(point, order);
     const float3x4 rotPrev = LoadRotation(prevPlate);
     uint baseFace;
@@ -220,7 +220,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         const uint candidateCell = GapTargetCell(point, candidatePlate);
 
-        if (LoadCrustFlagsIn(PlateCellReadAddress(candidatePlate, candidateCell, StepParams.PointCount)).IsAlive())
+        if (LoadCrustFlagsIn(PlateCellReadAddress(candidatePlate, candidateCell, Globals.StepFrame.PointCount)).IsAlive())
         {
             continue;
         }
@@ -237,7 +237,7 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 // untouched so no live cell is overwritten or concurrently read by CopyCrust.
 int ClassifyGap(uint plate, uint cell)
 {
-    if (LoadCrustFlagsIn(PlateCellReadAddress(plate, cell, StepParams.PointCount)).IsAlive())
+    if (LoadCrustFlagsIn(PlateCellReadAddress(plate, cell, Globals.StepFrame.PointCount)).IsAlive())
     {
         return EncodeKeepExistingGap(plate);
     }
@@ -247,7 +247,7 @@ int ClassifyGap(uint plate, uint cell)
     int faceY;
     int uncopiedOceanSource = k_NoCopySource;
 
-    HealpixDecode(cell, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    HealpixDecode(cell, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     uint liveNeighbors = 0u;
     uint continentalNeighbors = 0u;
@@ -260,14 +260,14 @@ int ClassifyGap(uint plate, uint cell)
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
         if (neighbor < 0)
         {
             continue;
         }
 
-        const uint neighborFlat = PlateCellIndex(plate, uint(neighbor), StepParams.PointCount);
-        const CrustFlagBits neighborFlags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(neighbor), StepParams.PointCount));
+        const uint neighborFlat = PlateCellIndex(plate, uint(neighbor), Globals.StepFrame.PointCount);
+        const CrustFlagBits neighborFlags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(neighbor), Globals.StepFrame.PointCount));
         if (!neighborFlags.IsAlive())
         {
             continue;
@@ -312,9 +312,9 @@ int ClassifyGap(uint plate, uint cell)
         return (holeSource >= 0) ? (holeSource | GapHoleCopyBit) : EncodeNewOceanGap(plate);
     }
 
-    const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, StepParams.HealpixOrder), LoadRotation(plate));
-    const uint worldPoint = HealpixVecToPix(cellWorld, StepParams.HealpixOrder);
-    HealpixDecode(worldPoint, StepParams.HealpixOrder, baseFace, faceX, faceY);
+    const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, Globals.StepFrame.HealpixOrder), LoadRotation(plate));
+    const uint worldPoint = HealpixVecToPix(cellWorld, Globals.StepFrame.HealpixOrder);
+    HealpixDecode(worldPoint, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
     int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
     uint otherPlateCount = 0u;
@@ -322,7 +322,7 @@ int ClassifyGap(uint plate, uint cell)
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
         if (neighbor < 0)
         {
             continue;

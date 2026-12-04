@@ -13,10 +13,8 @@ __include Boundaries.Classify;
 static const float PositionSumScale = 16384.0f;
 static const float PositionSumScaleInv = 1.0f / PositionSumScale;
 static const float PullScale = 4096.0f;
-static const float SlabFullAgeMy = 80.0f;
-static const float TimeStepMy = 2.0f;
 static const uint RowGroupSize = 64u;
-static const uint PlateBrakeByteStride = 12u;
+static const uint PlateBrakeIntStride = 12u;
 static const float BrakeSpinScale = 4096.0f;
 static const float BrakeWeightScale = 16384.0f;
 
@@ -117,13 +115,13 @@ internal void AddTrenchAnchor(in uint pointID, in uint frontType)
     }
 
     if (topPlate < 0 || underPlate < 0 || topPlate == underPlate ||
-        (uint(topPlate) >= StepParams.PlateCount) || (uint(underPlate) >= StepParams.PlateCount))
+        (uint(topPlate) >= Globals.StepFrame.PlateCount) || (uint(underPlate) >= Globals.StepFrame.PlateCount))
     {
         return;
     }
 
     // the normal points from the top plate toward the exposed under plate; a point buried in the overlap has none
-    const float3 cellPos = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+    const float3 cellPos = HealpixPixToVec(pointID, Globals.StepFrame.HealpixOrder);
     float3 normal;
 
     if (!EstimateBoundaryNormalTowardPlate(cellPos, pointID, uint(underPlate), normal))
@@ -142,11 +140,11 @@ internal void AddTrenchAnchor(in uint pointID, in uint frontType)
 
     // a young slab is short and holds little: weight by the slab age, as the slab pull does
     const FrontState front = LoadFrontStateIn(pointID);
-    const float slabFactor = sqrt(clamp(front.GetSlabAge() / SlabFullAgeMy, 0.0f, 1.0f));
-    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+    const float slabFactor = sqrt(clamp(front.GetSlabAge() / Globals.PlanetConfig.SlabFullAgeMy, 0.0f, 1.0f));
+    const float cellArea = 4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
     const float contactLengthKm = sqrt(cellArea);
     const float anchorWeight =
-        ShapingConstants.TrenchAnchorStrength * slabFactor * (contactLengthKm / PlanetRadiusKm);
+        Globals.PlanetConfig.TrenchAnchorStrength * slabFactor * (contactLengthKm / Globals.PlanetConfig.PlanetRadiusKm);
 
     if (anchorWeight <= 0.0f)
     {
@@ -179,12 +177,12 @@ internal void AddRidgePush(in uint pointID)
     const OwnersData owners = LoadOwnersIn(pointID);
     const int plate = owners.GetBestPlate();
 
-    if (plate < 0 || uint(plate) >= StepParams.PlateCount)
+    if (plate < 0 || uint(plate) >= Globals.StepFrame.PlateCount)
     {
         return;
     }
 
-    const uint flat = PlateCellReadAddress(uint(plate), uint(owners.GetBestCell()), StepParams.PointCount);
+    const uint flat = PlateCellReadAddress(uint(plate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
 
     if (LoadCrustFlagsIn(flat).IsContinental())
     {
@@ -192,9 +190,9 @@ internal void AddRidgePush(in uint pointID)
     }
 
     const float birth = LoadCrustStateIn(flat).GetBirth();
-    const float saturationAgeMy = max(ShapingConstants.PlateThickeningAgeMy, 1.0f);
+    const float saturationAgeMy = max(Globals.PlanetConfig.PlateThickeningAgeMy, 1.0f);
 
-    if (Pass3Constants.Time - birth >= saturationAgeMy)
+    if (Globals.StepFrame.Time - birth >= saturationAgeMy)
     {
         return;
     }
@@ -202,8 +200,8 @@ internal void AddRidgePush(in uint pointID)
     uint baseFace;
     int faceX;
     int faceY;
-    HealpixDecode(pointID, StepParams.HealpixOrder, baseFace, faceX, faceY);
-    const float3 worldPoint = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+    HealpixDecode(pointID, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
+    const float3 worldPoint = HealpixPixToVec(pointID, Globals.StepFrame.HealpixOrder);
 
     // least squares age gradient on the tangent plane, from the neighbours on the same plate (other plates and
     // continents are left out, so the gradient does not jump across a boundary)
@@ -214,7 +212,7 @@ internal void AddRidgePush(in uint pointID)
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], StepParams.HealpixOrder);
+                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
 
         if (neighbor < 0)
         {
@@ -228,15 +226,15 @@ internal void AddRidgePush(in uint pointID)
             continue;
         }
 
-        const uint neighborFlat = PlateCellReadAddress(uint(plate), uint(neighborOwners.GetBestCell()), StepParams.PointCount);
+        const uint neighborFlat = PlateCellReadAddress(uint(plate), uint(neighborOwners.GetBestCell()), Globals.StepFrame.PointCount);
 
         if (LoadCrustFlagsIn(neighborFlat).IsContinental())
         {
             continue;
         }
 
-        const float3 rawOffset = HealpixPixToVec(uint(neighbor), StepParams.HealpixOrder) - worldPoint;
-        const float3 offsetKm = (rawOffset - worldPoint * dot(rawOffset, worldPoint)) * PlanetRadiusKm;
+        const float3 rawOffset = HealpixPixToVec(uint(neighbor), Globals.StepFrame.HealpixOrder) - worldPoint;
+        const float3 offsetKm = (rawOffset - worldPoint * dot(rawOffset, worldPoint)) * Globals.PlanetConfig.PlanetRadiusKm;
         // age grows where birth falls
         const float ageStep = birth - LoadCrustStateIn(neighborFlat).GetBirth();
         gradientSum += offsetKm * ageStep;
@@ -258,8 +256,8 @@ internal void AddRidgePush(in uint pointID)
         return;
     }
 
-    const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
-    const float pushWeight = ShapingConstants.RidgePushRatio * gradientLength / saturationAgeMy * cellArea;
+    const float cellArea = 4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
+    const float pushWeight = Globals.PlanetConfig.RidgePushRatio * gradientLength / saturationAgeMy * cellArea;
     const float3 axis = cross(worldPoint, ageGradient / gradientLength);
     const int3 intPush = int3(round(axis * (pushWeight * PullScale)));
 
@@ -273,12 +271,12 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     // this only has to run once per front points, so those are what make the "pull" forces
     // for each plates torque balance
     const uint pointID = threadID.x;
-    if (pointID >= StepParams.PointCount)
+    if (pointID >= Globals.StepFrame.PointCount)
     {
         return;
     }
 
-    if (ShapingConstants.RidgePushRatio > 0.0f)
+    if (Globals.PlanetConfig.RidgePushRatio > 0.0f)
     {
         AddRidgePush(pointID);
     }
@@ -287,13 +285,13 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     const uint frontType = asuint(FrontDataIn.Load(pointID).w);
     if (frontType > 0u && frontType < 3u)
     {
-        if (ShapingConstants.TrenchAnchorStrength > 0.0f)
+        if (Globals.PlanetConfig.TrenchAnchorStrength > 0.0f)
         {
             AddTrenchAnchor(pointID, frontType);
         }
 
         // with slab memory, the trench kills feed the slab pull (KillSubductedCS, MovePlatesCS)
-        if (ShapingConstants.SlabSinkTimeMy > 0.0f)
+        if (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f)
         {
             return;
         }
@@ -306,7 +304,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         {
             underPlateInt = owners.GetSecondPlate();
         }
-        else if (ShapingConstants.SubductionBorderPullWeight > 0.0f)
+        else if (Globals.PlanetConfig.SubductionBorderPullWeight > 0.0f)
         {
             const uint boundaryRaw = uint(BoundaryClassIn.Load(pointID));
             if ((boundaryRaw & 3u) != 0u)
@@ -319,7 +317,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
             }
         }
 
-        if (underPlateInt < 0 || (uint(underPlateInt) >= StepParams.PlateCount))
+        if (underPlateInt < 0 || (uint(underPlateInt) >= Globals.StepFrame.PlateCount))
         {
             return;
         }
@@ -343,21 +341,21 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         const float3x4 plateFrame = LoadRotation(underPlate);
         const float3 centroidWorld = PlateToWorld(centroidLocal, plateFrame);
 
-        const float cellArea = 4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+        const float cellArea = 4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
         float trenchAmount = 0.0f;
 
         if (frontType == 1u)
         {
-            const float effectiveTravel = max(front.GetSpeed(), ShapingConstants.MaxPlateSpeedKmPerMy) * StepParams.TimeStepMy;
+            const float effectiveTravel = max(front.GetSpeed(), Globals.PlanetConfig.MinTrenchSpeedKmPerMy) * Globals.StepFrame.TimeStepMy;
             trenchAmount = cellArea / max(effectiveTravel, 1.0f);
         }
         else
         {
-            trenchAmount = sqrt(cellArea) * ShapingConstants.SubductionBorderPullWeight;
+            trenchAmount = sqrt(cellArea) * Globals.PlanetConfig.SubductionBorderPullWeight;
         }
 
-        const float slabWeight = trenchAmount * sqrt(clamp(front.GetSlabAge() / SlabFullAgeMy, 0.0f, 1.0f));
-        const float3 worldPoint = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+        const float slabWeight = trenchAmount * sqrt(clamp(front.GetSlabAge() / Globals.PlanetConfig.SlabFullAgeMy, 0.0f, 1.0f));
+        const float3 worldPoint = HealpixPixToVec(pointID, Globals.StepFrame.HealpixOrder);
         const float3 axis = cross(centroidWorld, worldPoint);
         const float3 pullForce = (axis / max(length(axis), 1.0e-6f)) * slabWeight;
         const int3 intPull = int3(round(pullForce * PullScale));
@@ -366,7 +364,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     }
     else if (frontType == 3u)
     {
-        if (ShapingConstants.CollisionBrakingStrength <= 0.0f)
+        if (Globals.PlanetConfig.CollisionBrakingStrength <= 0.0f)
         {
             return;
         }
@@ -386,24 +384,24 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         }
 
         if (plateA < 0 || plateB < 0 || plateA == plateB ||
-            (uint(plateA) >= StepParams.PlateCount) || (uint(plateB) >= StepParams.PlateCount))
+            (uint(plateA) >= Globals.StepFrame.PlateCount) || (uint(plateB) >= Globals.StepFrame.PlateCount))
         {
             return;
         }
 
-        const uint addressA = PlateCellReadAddress(uint(plateA), uint(owners.GetBestCell()), StepParams.PointCount);
+        const uint addressA = PlateCellReadAddress(uint(plateA), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
         float limitingThickness = LoadCrustStateIn(addressA).GetThickness();
 
         if (cellB >= 0)
         {
-            const uint addressB = PlateCellReadAddress(uint(plateB), uint(cellB), StepParams.PointCount);
+            const uint addressB = PlateCellReadAddress(uint(plateB), uint(cellB), Globals.StepFrame.PointCount);
             limitingThickness = min(limitingThickness, LoadCrustStateIn(addressB).GetThickness());
         }
 
         const float thicknessDenominator =
-            max(ShapingConstants.CratonThicknessKm - ShapingConstants.OceanicRefThicknessKm, 1.0f);
+            max(Globals.PlanetConfig.CratonThicknessKm - Globals.PlanetConfig.OceanicRefThicknessKm, 1.0f);
         const float thicknessWeight =
-            clamp((limitingThickness - ShapingConstants.OceanicRefThicknessKm) / thicknessDenominator, 0.0f, 3.0f);
+            clamp((limitingThickness - Globals.PlanetConfig.OceanicRefThicknessKm) / thicknessDenominator, 0.0f, 3.0f);
 
         if (thicknessWeight <= 0.0f)
         {
@@ -411,18 +409,18 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         }
 
         const float cellArea =
-            4.0f * 3.14159265f * PlanetRadiusKm * (PlanetRadiusKm / float(StepParams.PointCount));
+            4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
         const float contactLengthKm = sqrt(cellArea);
         const float brakeWeight =
-            ShapingConstants.CollisionBrakingStrength * thicknessWeight * (contactLengthKm / PlanetRadiusKm);
+            Globals.PlanetConfig.CollisionBrakingStrength * thicknessWeight * (contactLengthKm / Globals.PlanetConfig.PlanetRadiusKm);
         
-        const float3 cellPos = HealpixPixToVec(pointID, StepParams.HealpixOrder);
+        const float3 cellPos = HealpixPixToVec(pointID, Globals.StepFrame.HealpixOrder);
         const float4 poleA = LoadPoleRates(uint(plateA));
         const float4 poleB = LoadPoleRates(uint(plateB));
 
         // tangential spin vectors in km/My (mantlevigor already included in polerates)
-        const float3 spinA = poleA.xyz * (poleA.w * PlanetRadiusKm);
-        const float3 spinB = poleB.xyz * (poleB.w * PlanetRadiusKm);
+        const float3 spinA = poleA.xyz * (poleA.w * Globals.PlanetConfig.PlanetRadiusKm);
+        const float3 spinB = poleB.xyz * (poleB.w * Globals.PlanetConfig.PlanetRadiusKm);
         const float3 spinA_perp = spinA - (cellPos * dot(spinA, cellPos));
         const float3 spinB_perp = spinB - (cellPos * dot(spinB, cellPos));
         

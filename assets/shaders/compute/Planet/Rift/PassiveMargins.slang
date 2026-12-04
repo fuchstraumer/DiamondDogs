@@ -13,18 +13,6 @@ __include Core.HEALPix;
 //   SplitPlateCS               indirect: moves the cells on one side of the cut line to the free slot.
 //   RefreshOwnersAfterRiftCS   indirect: points that showed a moved cell now show the new plate.
 
-internal static const float RiftIncubationTimeMy = 100.0f;   // the mantle under a supercontinent warms (Phillips and Coltice 2010)
-internal static const float RiftWaitMy = 40.0f;              // mean time from a warm mantle to the rift
-internal static const float RiftMinimumArea = 0.04f;         // a plate below this fraction of the sphere does not rift
-internal static const float RiftMinContinentalArea = 0.015f; // minimum continental share to split a plate
-internal static const float RiftPlateStressArea = 0.12f;     // total plate area fraction above which intraplate stress accelerates rifting
-internal static const float RiftWarp = 0.05f;                // how irregular the cut line is
-internal static const float RiftSlowSpeedKmPerMy = 5.0f;     // speed of each half in the slow phase (Brune 2016)
-// 0.5 * (1 - cos(1.42 * 0.4537)): the cap of a supercontinent, as a fraction of the sphere (tectonics.SupercontinentArea)
-internal static const float SupercontinentArea = 0.10018f;
-internal static const float RiftMaxWarmRate = 5.0f;          // upper cap on warming acceleration for oversized plates/supercontinents
-// a plate rifts only with continental crust, but that crust can be a few percent of its grid: 512 tries
-internal static const uint RiftPickAttempts = 512u;
 internal static const uint RiftGroupSize = 32u;
 
 internal static const uint RiftJobActive = 0u;
@@ -79,19 +67,10 @@ internal static const uint PassiveMarginStride = 18u;
 
 internal static const uint PassiveMarginHighBase = 576u;
 internal static const uint PassiveMarginWords = 1152u;
-internal static const float PassiveCollapseMinOceanFrac = 0.008f;
-internal static const float PassiveCollapseMinTotalOceanFrac = 0.015f;
-internal static const float PassiveCollapseMinContFrac = 0.002f;
-internal static const int PassiveCollapseMinCoastEdges = 8;
-internal static const float PassiveCollapseMinCoherence = 0.45f;
-internal static const float PassiveCollapseConeCos = 0.5f; // ~60 deg cone around the old-ocean centroid
-internal static const uint PassiveCollapseMinFreeSlots = 4u;
-internal static const float PassiveCollapseSpeedKmPerMy = 35.0f;
-internal static const float PassiveCollapsePushOffsetMy = 20.0f;
 
 internal uint PassiveMarginStatsBase()
 {
-    return StepParams.PlateCount * PlateStatStepStride;
+    return Globals.StepFrame.PlateCount * PlateStatStepStride;
 }
 
 internal uint PlateRiftStateBase()
@@ -304,7 +283,7 @@ internal void AccumulateSharedMarginSums(in AccumulateMarginCellOutputState accu
 internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
                                           inout AccumulateMarginCellOutputState output)
 {
-    const uint cellAddress = PlateCellReadAddress(input.plate, input.cell, StepParams.PointCount);
+    const uint cellAddress = PlateCellReadAddress(input.plate, input.cell, Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(cellAddress);
     
     if (!flags.IsAlive())
@@ -313,9 +292,9 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
     }
 
     
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const float3 localPos = HealpixPixToVec(input.cell, order);
-    const float initAgeMy = ShapingConstants.SubductionInitAgeMy;
+    const float initAgeMy = Globals.PlanetConfig.SubductionInitAgeMy;
 
     if (flags.IsContinental())
     {
@@ -326,7 +305,7 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
     }
     else if (initAgeMy > 0.0f)
     {
-        const float ageMy = MovePlatesConstants.Time - LoadCrustStateIn(cellAddress).GetBirth();
+        const float ageMy = Globals.StepFrame.Time - LoadCrustStateIn(cellAddress).GetBirth();
 
         if (ageMy >= initAgeMy)
         {
@@ -354,7 +333,7 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
                     continue;
                 }
 
-                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellReadAddress(input.plate, uint(nbCell), StepParams.PointCount));
+                const CrustFlagBits nbFlags = LoadCrustFlagsIn(PlateCellReadAddress(input.plate, uint(nbCell), Globals.StepFrame.PointCount));
 
                 if (!nbFlags.IsAlive() || !nbFlags.IsContinental())
                 {
@@ -381,12 +360,12 @@ internal void AccumulatePassiveMarginCell(AccumulateMarginCellInputState input,
 [numthreads(PassiveMarginGroupSize, 1, 1)]
 void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThreadID)
 {
-    if (MovePlatesConstants.RiftEnabled == 0u)
+    if (Globals.StepFrame.RiftEnabled == 0u)
     {
         return;
     }
 
-    const uint totalLive = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint totalLive = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     const uint chunkBase = groupID.x * PassiveMarginChunkCells;
 
     if (chunkBase >= totalLive)
@@ -396,9 +375,9 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
 
     if (laneID.x == 0u)
     {
-        const uint firstPlate = PlateOfFlatCell(LoadLiveCell(chunkBase), StepParams.PointCount);
+        const uint firstPlate = PlateOfFlatCell(LoadLiveCell(chunkBase), Globals.StepFrame.PointCount);
         const uint lastSlot = min(chunkBase + PassiveMarginChunkCells - 1u, totalLive - 1u);
-        const uint lastPlate = PlateOfFlatCell(LoadLiveCell(lastSlot), StepParams.PointCount);
+        const uint lastPlate = PlateOfFlatCell(LoadLiveCell(lastSlot), Globals.StepFrame.PointCount);
         SharedGroupPlate = (firstPlate == lastPlate) ? firstPlate : NoPlate;
     }
 
@@ -424,7 +403,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
                 AccumulateMarginCellInputState input = {};
                 input.flat = LoadLiveCell(slot);
                 input.plate = groupPlate;
-                input.cell = input.flat - input.plate * StepParams.PointCount;
+                input.cell = input.flat - input.plate * Globals.StepFrame.PointCount;
                 AccumulatePassiveMarginCell(input, output);
             }
 
@@ -454,7 +433,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
     }
     else
     {
-        const uint pointCount = StepParams.PointCount;
+        const uint pointCount = Globals.StepFrame.PointCount;
 
         for (uint k = 0u; k < PassiveMarginCellsPerThread; ++k)
         {

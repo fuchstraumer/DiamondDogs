@@ -61,7 +61,7 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
 {
     const uint targetCell = threadId.x;
     const uint lane = laneInGroup.x;
-    const bool inRange = targetCell < StepParams.PointCount;
+    const bool inRange = targetCell < Globals.StepFrame.PointCount;
 
     const uint sutureCount = CollisionStateIn.Load(ScratchSlotSutureCount);
     if (sutureCount == 0u)
@@ -74,8 +74,8 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
     }
 
     const float surgeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotSurgeRadiusBits));
-    const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
-    const float3 targetPos = inRange ? HealpixPixToVec(targetCell, StepParams.HealpixOrder) : float3(0.0f, 0.0f, 1.0f);
+    const float searchRadiusKm = max(surgeRadiusKm, Globals.PlanetConfig.MinEscapeSearchRadiusKm);
+    const float3 targetPos = inRange ? HealpixPixToVec(targetCell, Globals.StepFrame.HealpixOrder) : float3(0.0f, 0.0f, 1.0f);
 
     bool cellInRange = inRange;
     const uint capValid = CollisionStateIn.Load(JobSlotSutureCapValid);
@@ -91,7 +91,7 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
 
         float searchSin = 0.0f;
         float searchCos = 0.0f;
-        sincos(searchRadiusKm / PlanetRadiusKm, searchSin, searchCos);
+        sincos(searchRadiusKm / Globals.PlanetConfig.PlanetRadiusKm, searchSin, searchCos);
 
         const bool wrapsPi = (capCos < 0.0f) && (capSin < searchSin);
         const float minCos = wrapsPi ? -1.0f : (capCos * searchCos - capSin * searchSin);
@@ -147,7 +147,7 @@ void NearestSuturePointCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGrou
     if (inRange)
     {
         const float distanceKm = cellInRange
-            ? (PlanetRadiusKm * acos(clamp(bestDot, -1.0f, 1.0f)))
+            ? (Globals.PlanetConfig.PlanetRadiusKm * acos(clamp(bestDot, -1.0f, 1.0f)))
             : 1.0e9f;
         SutureDistance.Store(targetCell, distanceKm);
     }
@@ -172,16 +172,16 @@ void EscapeHistogramCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup :
     GroupMemoryBarrierWithGroupSync();
 
     const uint targetCell = threadId.x;
-    if (targetCell < StepParams.PointCount)
+    if (targetCell < Globals.StepFrame.PointCount)
     {
         const uint targetPlate = CollisionState.Load(JobSlotTargetPlate);
-        const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, StepParams.PointCount));
+        const CrustFlagBits targetFlags = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, Globals.StepFrame.PointCount));
         const bool isFree = !(targetFlags.IsAlive() && targetFlags.IsContinental());
 
         if (isFree)
         {
             const float surgeRadiusKm = asfloat(CollisionState.Load(JobSlotSurgeRadiusBits));
-            const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
+            const float searchRadiusKm = max(surgeRadiusKm, Globals.PlanetConfig.MinEscapeSearchRadiusKm);
             const float distanceKm = SutureDistance.Load(targetCell);
             if (distanceKm < searchRadiusKm)
             {
@@ -219,7 +219,7 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint receivedCount = CollisionState.Load(ScratchSlotReceivedCount);
     const int rawDeficit = int(sourceTerraneCount) - int(receivedCount);
     const uint deficit = (sutureCount > 0u && rawDeficit > 0)
-        ? uint(round(CollisionAreaKept * float(rawDeficit)))
+        ? uint(round(Globals.PlanetConfig.CollisionAreaKept * float(rawDeficit)))
         : 0u;
 
     if (deficit == 0u)
@@ -229,7 +229,7 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
     }
 
     const float surgeRadiusKm = asfloat(CollisionState.Load(JobSlotSurgeRadiusBits));
-    const float searchRadiusKm = max(surgeRadiusKm, MinEscapeSearchRadiusKm);
+    const float searchRadiusKm = max(surgeRadiusKm, Globals.PlanetConfig.MinEscapeSearchRadiusKm);
     const float binWidthKm = searchRadiusKm / float(EscapeHistogramBins);
 
     uint cumulative = 0u;
@@ -257,7 +257,7 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
 void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint targetCell = threadId.x;
-    if (targetCell >= StepParams.PointCount)
+    if (targetCell >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -269,7 +269,7 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint targetPlate = CollisionStateIn.Load(JobSlotTargetPlate);
-    uint targetFlat = PlateCellReadWriteAddress(targetPlate, targetCell, StepParams.PointCount);
+    uint targetFlat = PlateCellReadWriteAddress(targetPlate, targetCell, Globals.StepFrame.PointCount);
     const float distanceKm = SutureDistance.Load(targetCell);
     const float escapeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotEscapeRadiusBits));
     const float surgeRadiusKm = asfloat(CollisionStateIn.Load(JobSlotSurgeRadiusBits));
@@ -280,9 +280,9 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
 
     if (!isContinental && escapeRadiusKm >= 0.0f && distanceKm <= escapeRadiusKm)
     {
-        targetFlat = PlateCellWriteAddress(targetPlate, targetCell, StepParams.PointCount);
+        targetFlat = PlateCellWriteAddress(targetPlate, targetCell, Globals.StepFrame.PointCount);
         StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
-        StoreCrustState(targetFlat, ShapingConstants.CratonThicknessKm, Pass3Constants.Time, Pass3Constants.Time, 0);
+        StoreCrustState(targetFlat, Globals.PlanetConfig.CratonThicknessKm, Globals.StepFrame.Time, Globals.StepFrame.Time, 0);
         isContinental = true;
     }
 
@@ -293,12 +293,12 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
         const float surgeKm = surgeAmplitudeKm * oneMinusRatioSquared * oneMinusRatioSquared;
 
         CrustStateData crustState = LoadCrustState(targetFlat);
-        const float surgeThicknessKm = surgeKm / AiryLandFactor(ShapingConstants.ContinentalDensity);
-        crustState.SetThickness(min(crustState.GetThickness() + surgeThicknessKm, ShapingConstants.MaxCrustThicknessKm));
-        if (surgeKm > HimalayanSurgeThresholdKm)
+        const float surgeThicknessKm = surgeKm / AiryLandFactor(Globals.PlanetConfig.ContinentalDensity);
+        crustState.SetThickness(min(crustState.GetThickness() + surgeThicknessKm, Globals.PlanetConfig.MaxCrustThicknessKm));
+        if (surgeKm > Globals.PlanetConfig.HimalayanSurgeThresholdKm)
         {
             crustState.SetOrogenyType(OrogenyHimalayan);
-            crustState.SetOrogenyTime(Pass3Constants.Time);
+            crustState.SetOrogenyTime(Globals.StepFrame.Time);
         }
         StoreCrustState(targetFlat, crustState);
     }

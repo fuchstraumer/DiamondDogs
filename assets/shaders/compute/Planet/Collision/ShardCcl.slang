@@ -292,7 +292,6 @@ internal bool PixelIsAcceptedTransfer(uint worldPoint,
                                   outTargetPlate);
 }
 
-internal static const uint ShardCadenceSteps = 1u;
 internal static const uint NoShardCollisionPair = 0xFFFFFFFFu;
 
 // Stage 0: gate the 8-pass shard absorption chain on cadence or a collision step.
@@ -305,11 +304,11 @@ internal static const uint NoShardCollisionPair = 0xFFFFFFFFu;
 [numthreads(1, 1, 1)]
 void ShardGateCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint stepIndex = uint(round(MovePlatesConstants.Time / max(StepParams.TimeStepMy, 1.0e-6f)));
+    const uint stepIndex = uint(round(Globals.StepFrame.Time / max(Globals.StepFrame.TimeStepMy, 1.0e-6f)));
     const bool collisionRan = CollisionStateIn.Load(0u) != NoShardCollisionPair;
-    const bool shouldRun = ((stepIndex % ShardCadenceSteps) == 0u) || collisionRan;
+    const bool shouldRun = ((stepIndex % Globals.PlanetConfig.ShardCadenceSteps) == 0u) || collisionRan;
 
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
     const uint groups256 = shouldRun ? ((pointCount + 255u) / 256u) : 0u;
     const uint groups64  = shouldRun ? ((pointCount + 63u) / 64u) : 0u;
     const uint groups1   = shouldRun ? 1u : 0u;
@@ -340,7 +339,7 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     const uint localX = CompactBits16(localMorton);
     const uint localY = CompactBits16(localMorton >> 1u);
     const uint pixel = (groupId.x << 8u) | localMorton;
-    const bool inBounds = pixel < StepParams.PointCount;
+    const bool inBounds = pixel < Globals.StepFrame.PointCount;
     const int plate = inBounds ? LoadOwnersIn(pixel).GetBestPlate() : -1;
     SharedShardPlate[localMorton] = plate;
 
@@ -467,9 +466,9 @@ void ShardStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThre
     const uint localY = (edge == 1u) ? 0u : ((edge == 3u) ? 15u : laneInEdge);
     const uint pixel = (groupId.x << 8u) | ShardLocalMorton(localX, localY);
     
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const uint sideLength = 1u << order;
-    const bool inBounds = pixel < StepParams.PointCount;
+    const bool inBounds = pixel < Globals.StepFrame.PointCount;
     const int plate = inBounds ? LoadOwnersIn(pixel).GetBestPlate() : -1;
 
     uint baseFace = 0u;
@@ -632,7 +631,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint pixel = threadId.x;
 
-    if (pixel >= StepParams.PointCount)
+    if (pixel >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -664,7 +663,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
         ShardCells.Store(pixel * ShardCellStride + ShardCellParent, root);
     }
 
-    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount));
+    const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(uint(plate), uint(cell), Globals.StepFrame.PointCount));
     const uint isCont = flags.IsContinental() ? 1u : 0u;
     const uint rootBase = root * ShardCellStride;
 
@@ -729,7 +728,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint pixel = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
     uint localSourceMask = 0u;
     uint localTargetMask = 0u;
     uint localRetiredMask = 0u;
@@ -756,7 +755,7 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
                 uint baseFace;
                 uint pixelX;
                 uint pixelY;
-                HealpixDecode(pixel, StepParams.HealpixOrder, baseFace, pixelX, pixelY);
+                HealpixDecode(pixel, Globals.StepFrame.HealpixOrder, baseFace, pixelX, pixelY);
 
                 uint bestPackedHost = NoShardHost;
                 uint pixelHostMask = 0u;
@@ -770,7 +769,7 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
                                                         int(pixelY),
                                                         k_NeighborDeltaX[dirIndex],
                                                         k_NeighborDeltaY[dirIndex],
-                                                        StepParams.HealpixOrder);
+                                                        Globals.StepFrame.HealpixOrder);
 
                     if (nbPixel < 0)
                     {
@@ -860,7 +859,7 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
 void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint plate = laneInGroup.x;
-    const uint plateCount = StepParams.PlateCount;
+    const uint plateCount = Globals.StepFrame.PlateCount;
     const bool isPlate = plate < plateCount;
 
     const uint sourceMask = ShardState.Load(ShardJobSourceMask);
@@ -887,7 +886,7 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
     {
         // Deterministic per-step split so a plate that is both losing and absorbing shards never aliases
         // CrustFlags/CrustState within one Transfer dispatch; the opposite direction runs on the next step.
-        const uint flip = ShardHash(asuint(MovePlatesConstants.Time) ^ (plate * 0x9e3779b9u) ^ 0x5bd1e995u);
+        const uint flip = ShardHash(asuint(Globals.StepFrame.Time) ^ (plate * 0x9e3779b9u) ^ 0x5bd1e995u);
         acceptSource = (flip & 1u) == 0u;
         acceptTarget = !acceptSource;
     }
@@ -933,7 +932,7 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
     ShardState.Store(ShardJobAcceptedTargetMask, hasWork ? acceptedTargetMask : 0u);
     ShardState.Store(ShardJobAcceptedRetiredMask, hasWork ? acceptedRetiredMask : 0u);
 
-    ShardDispatch.Store(0u, hasWork ? ((StepParams.PointCount + 63u) / 64u) : 0u);
+    ShardDispatch.Store(0u, hasWork ? ((Globals.StepFrame.PointCount + 63u) / 64u) : 0u);
     ShardDispatch.Store(1u, 1u);
     ShardDispatch.Store(2u, 1u);
 }

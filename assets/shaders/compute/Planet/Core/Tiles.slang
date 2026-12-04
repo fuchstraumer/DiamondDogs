@@ -10,7 +10,7 @@ __include Core.Types;
 void InitTilePageTableCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint entry = threadId.x;
-    const uint entryCount = StepParams.PlateCount * (StepParams.PointCount >> TileCellShift);
+    const uint entryCount = Globals.StepFrame.PlateCount * (Globals.StepFrame.PointCount >> TileCellShift);
 
     if (entry >= entryCount)
     {
@@ -26,8 +26,8 @@ void InitTilePageTableCS(uint3 threadId : SV_DispatchThreadID)
 void InitTilePoolCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint index = threadId.x;
-    const uint poolTiles = StepParams.PoolTiles;
-    const uint usedTiles = min(StepParams.InitialUsedTiles, poolTiles);
+    const uint poolTiles = Globals.StepFrame.PoolTiles;
+    const uint usedTiles = min(Globals.StepFrame.InitialUsedTiles, poolTiles);
     const uint freeTiles = poolTiles - usedTiles;
 
     if (index == 0u)
@@ -52,13 +52,13 @@ void InitTilePoolCS(uint3 threadId : SV_DispatchThreadID)
 void ReleaseEmptyTilesCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint entry = threadId.x;
-    const uint entryCount = StepParams.PlateCount * (StepParams.PointCount >> TileCellShift);
+    const uint entryCount = Globals.StepFrame.PlateCount * (Globals.StepFrame.PointCount >> TileCellShift);
     const uint returnedCount = uint(TileAllocator.Load(TileSlotReturned));
 
     if (entry < returnedCount)
     {
         const int slot = TileAllocator.Add(TileSlotTop, 1);
-        const int returnedTile = TileAllocator.Load(TileFreeBase + StepParams.PoolTiles + entry);
+        const int returnedTile = TileAllocator.Load(TileFreeBase + Globals.StepFrame.PoolTiles + entry);
         TileAllocator.Store(TileFreeBase + uint(slot), returnedTile);
     }
 

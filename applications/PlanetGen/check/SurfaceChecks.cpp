@@ -443,8 +443,7 @@ namespace planet
             const std::vector<uint32_t> packedOwners = PackOwners(owners);
             GpuBuffers buffers(context.Session.Resources());
 
-            if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
-                !AddTimeUniform(buffers, **shaders, "ApplyEscapeAndSurgeCS", "Pass3Constants", k_TimeMy) ||
+            if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order, k_TimeMy) ||
                 !AddDefaultShapingUniform(buffers) ||
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, true) ||
@@ -637,8 +636,8 @@ namespace planet
             const std::vector<uint32_t> packedOwners = PackOwners(owners);
             GpuBuffers buffers(context.Session.Resources());
 
-            if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order) ||
-                !AddTimeUniform(buffers, **shaders, "SelectCollisionPairCS", "Pass3Constants", k_TimeMy) ||
+            if (!AddParamsUniform(buffers, **shaders, "DetectCollisionsCS", size, 2.0f, k_Order, k_TimeMy) ||
+                !AddDefaultShapingUniform(buffers) ||
                 !AddCollideKinematics(buffers, k_PlateCount) ||
                 !AddCollideCrustFlags(buffers, storage, packedFlags, false) ||
                 buffers.AddStorage("Owners", std::as_bytes(std::span{ packedOwners }), false) != PlanetGpuError::Success ||
@@ -738,14 +737,15 @@ namespace planet
         const std::array<math::Float4, 1> plateRift{ math::Float4{ 0.0f, 0.0f, 1.0f, 0.0f } };
         std::vector<int32_t> plateStats(StepBufferWordCount(BufferExtent::PlateStats, { k_PointCount, k_PlateCount }), 0);
         plateStats[k_PlateStatCellCount] = static_cast<int32_t>(k_PointCount);
-        const std::array<UniformValue, 4> paramsValues
+        const std::array<UniformValue, 6> stepFrameValues
         {
             UniformUint("PointCount", k_PointCount),
             UniformUint("PlateCount", k_PlateCount),
             UniformFloat("TimeStepMy", k_Dt),
             UniformUint("HealpixOrder", k_Order),
+            UniformFloat("Time", 25.0f),
+            UniformUint("RiftEnabled", 0u),
         };
-        const std::array<UniformValue, 1> movePlatesValues{ UniformFloat("Time", 25.0f) };
 
         using PlumeParamsHost = planet_gen_shaders::PlumeParams<
             planet_gen_shaders::CookProfile::Spirv,
@@ -767,9 +767,8 @@ namespace planet
         GpuBuffers buffers(context.Session.Resources());
         const std::string_view flagBuffer = CrustFlagBufferNames(storage);
 
-        if (buffers.AddUniformFrom(**shaders, "ApplyMantlePlumesCS", "StepParams", paramsValues) != PlanetGpuError::Success ||
+        if (buffers.AddUniformFrom(**shaders, "ApplyMantlePlumesCS", "StepFrame", stepFrameValues) != PlanetGpuError::Success ||
             !AddIdentityTileBuffers(buffers, StepSize{ k_PointCount, k_PlateCount }) ||
-            buffers.AddUniformFrom(**shaders, "MovePlatesCS", "MovePlatesConstants", movePlatesValues) != PlanetGpuError::Success ||
             buffers.AddUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
             !AddDefaultShapingUniform(buffers) ||
             buffers.AddStorage(flagBuffer, std::as_bytes(std::span{ packedFlags }), false) != PlanetGpuError::Success ||
@@ -795,10 +794,18 @@ namespace planet
         {
             const float time = 25.0f + static_cast<float>(step + 1u) * k_Dt;
             plumes.Time = time;
-            const std::array<UniformValue, 1> timeVal{ UniformFloat("Time", time) };
+            const std::array<UniformValue, 6> updatedStepFrame
+            {
+                UniformUint("PointCount", k_PointCount),
+                UniformUint("PlateCount", k_PlateCount),
+                UniformFloat("TimeStepMy", k_Dt),
+                UniformUint("HealpixOrder", k_Order),
+                UniformFloat("Time", time),
+                UniformUint("RiftEnabled", 0u),
+            };
 
             if (buffers.UpdateUniform("PlumeConstants", std::as_bytes(std::span{ &plumes, 1u })) != PlanetGpuError::Success ||
-                buffers.UpdateUniformFrom(**shaders, "MovePlatesCS", "MovePlatesConstants", timeVal) != PlanetGpuError::Success)
+                buffers.UpdateUniformFrom(**shaders, "MovePlatesCS", "StepFrame", updatedStepFrame) != PlanetGpuError::Success)
             {
                 return false;
             }

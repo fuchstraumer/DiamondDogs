@@ -47,7 +47,7 @@ namespace planet
     /** @brief Computes tight spherical caps per plate from alive flags indexed on nested HEALPix `order`. */
     [[nodiscard]] PlateCaps ComputeHealpixPlateCaps(std::span<const uint8_t> alive, uint32_t order, int32_t plate_count);
 
-    /** @brief Binds the default `ShapingConstants` uniform buffer for unit checks. */
+    /** @brief Binds the default `PlanetConfig` uniform buffer for unit checks. */
     [[nodiscard]] bool AddDefaultShapingUniform(GpuBuffers& buffers);
 
     [[nodiscard]] size_t FlagElementSize(CrustFlagStorage storage) noexcept;
@@ -66,13 +66,8 @@ namespace planet
                                         std::string_view entry_point,
                                         StepSize size,
                                         float time_step_my,
-                                        uint32_t healpix_order);
-
-    [[nodiscard]] bool AddTimeUniform(GpuBuffers& buffers,
-                                      const PlanetShaders& shaders,
-                                      std::string_view entry_point,
-                                      std::string_view resource,
-                                      float time);
+                                        uint32_t healpix_order,
+                                        float time);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_STEP_STATE_HPP

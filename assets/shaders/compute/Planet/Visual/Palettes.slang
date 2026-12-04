@@ -136,7 +136,7 @@ float4 SampleElevationCorner(int pt, in float time)
         return float4(-6.0f, 0.0f, 0.0f, 0.0f);
     }
 
-    const uint flat = PlateCellReadAddress(uint(plate), uint(cell), StepParams.PointCount);
+    const uint flat = PlateCellReadAddress(uint(plate), uint(cell), Globals.StepFrame.PointCount);
     const CrustFlagBits flags = LoadCrustFlagsIn(flat);
     const CrustStateData state = LoadCrustStateIn(flat);
     const FrontState front = LoadFrontStateIn(uint(pt));
@@ -146,7 +146,7 @@ float4 SampleElevationCorner(int pt, in float time)
 
     const float elevKm = TectonicCellElevationKm(flags, state, time);
     const float reliefKm = CrustExcessElevationKm(flags, state, time);
-    const float3 cellWorldPos = HealpixPixToVec(uint(pt), StepParams.HealpixOrder);
+    const float3 cellWorldPos = HealpixPixToVec(uint(pt), Globals.StepFrame.HealpixOrder);
     const float swellKm = EvaluatePlumeSwellKm(cellWorldPos, time);
     return float4(elevKm + swellKm, isContinental ? 1.0f : 0.0f, isSubduction ? 1.0f : 0.0f, reliefKm);
 }
@@ -155,16 +155,16 @@ internal float4 SampleBilinearElevationAtPoint(in float3 dir, in float time, out
 {
     uint baseFace = 0u;
     float2 faceUV = float2(0.0f, 0.0f);
-    HealpixVecToFaceUV(dir, StepParams.HealpixOrder, baseFace, faceUV);
+    HealpixVecToFaceUV(dir, Globals.StepFrame.HealpixOrder, baseFace, faceUV);
 
     const float2 shifted = faceUV - 0.5f;
     const int2 baseXY = int2(floor(shifted));
     const float2 fracUV = shifted - float2(baseXY);
 
-    const int p00 = HealpixSampleIndex(baseFace, baseXY.x, baseXY.y, StepParams.HealpixOrder);
-    const int p10 = HealpixSampleIndex(baseFace, baseXY.x + 1, baseXY.y, StepParams.HealpixOrder);
-    const int p01 = HealpixSampleIndex(baseFace, baseXY.x, baseXY.y + 1, StepParams.HealpixOrder);
-    const int p11 = HealpixSampleIndex(baseFace, baseXY.x + 1, baseXY.y + 1, StepParams.HealpixOrder);
+    const int p00 = HealpixSampleIndex(baseFace, baseXY.x, baseXY.y, Globals.StepFrame.HealpixOrder);
+    const int p10 = HealpixSampleIndex(baseFace, baseXY.x + 1, baseXY.y, Globals.StepFrame.HealpixOrder);
+    const int p01 = HealpixSampleIndex(baseFace, baseXY.x, baseXY.y + 1, Globals.StepFrame.HealpixOrder);
+    const int p11 = HealpixSampleIndex(baseFace, baseXY.x + 1, baseXY.y + 1, Globals.StepFrame.HealpixOrder);
 
     float4 s00 = (p00 >= 0) ? SampleElevationCorner(p00, time) : float4(0.0f);
     float4 s10 = (p10 >= 0) ? SampleElevationCorner(p10, time) : float4(0.0f);
@@ -180,10 +180,10 @@ internal float4 SampleBilinearElevationAtPoint(in float3 dir, in float time, out
     dEdU = lerp(s10.x - s00.x, s11.x - s01.x, fracUV.y);
     dEdV = lerp(s01.x - s00.x, s11.x - s10.x, fracUV.x);
 
-    float3 v00 = (p00 >= 0) ? HealpixPixToVec(uint(p00), StepParams.HealpixOrder) : float3(0.0f);
-    float3 v10 = (p10 >= 0) ? HealpixPixToVec(uint(p10), StepParams.HealpixOrder) : float3(0.0f);
-    float3 v01 = (p01 >= 0) ? HealpixPixToVec(uint(p01), StepParams.HealpixOrder) : float3(0.0f);
-    float3 v11 = (p11 >= 0) ? HealpixPixToVec(uint(p11), StepParams.HealpixOrder) : float3(0.0f);
+    float3 v00 = (p00 >= 0) ? HealpixPixToVec(uint(p00), Globals.StepFrame.HealpixOrder) : float3(0.0f);
+    float3 v10 = (p10 >= 0) ? HealpixPixToVec(uint(p10), Globals.StepFrame.HealpixOrder) : float3(0.0f);
+    float3 v01 = (p01 >= 0) ? HealpixPixToVec(uint(p01), Globals.StepFrame.HealpixOrder) : float3(0.0f);
+    float3 v11 = (p11 >= 0) ? HealpixPixToVec(uint(p11), Globals.StepFrame.HealpixOrder) : float3(0.0f);
     if (p00 < 0) v00 = normalize(v10 + v01);
     if (p10 < 0) v10 = normalize(v00 + v11);
     if (p01 < 0) v01 = normalize(v00 + v11);
@@ -228,8 +228,8 @@ internal float3 WarpSphereDirection(in float3 unitDir, in float amplitude, in fl
 
 internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm, in float reliefKm)
 {
-    const bool coastalEnabled = (ShapingConstants.Flags & ShapingFlagCoastalNoiseEnabled) != 0u;
-    const bool atollEnabled = (ShapingConstants.Flags & ShapingFlagAtollShapingEnabled) != 0u;
+    const bool coastalEnabled = (Globals.PlanetConfig.Flags & ShapingFlagCoastalNoiseEnabled) != 0u;
+    const bool atollEnabled = (Globals.PlanetConfig.Flags & ShapingFlagAtollShapingEnabled) != 0u;
     if (!coastalEnabled && !atollEnabled)
     {
         return 0.0f;
@@ -241,11 +241,11 @@ internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm
     }
 
     float deltaKm = 0.0f;
-    const float freq = max(ShapingConstants.NoiseFrequency, 0.5f);
-    const uint seed = ShapingConstants.NoiseSeed;
+    const float freq = max(Globals.PlanetConfig.NoiseFrequency, 0.5f);
+    const uint seed = Globals.PlanetConfig.NoiseSeed;
 
     float swissVal = 0.0f;
-    if (coastalEnabled && ShapingConstants.CoastalDetailKm > 0.0f)
+    if (coastalEnabled && Globals.PlanetConfig.CoastalDetailKm > 0.0f)
     {
         Swiss swissRule;
         swissRule.gain = 0.52f;
@@ -266,7 +266,7 @@ internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm
         // Coastal fjords and fractal inlets peak near sea level; attenuate in deep ocean.
         const float coastProximity = exp(-0.30f * baseElevKm * baseElevKm);
         const float shelfWeight = max(coastProximity, smoothstep(-1.6f, 0.4f, baseElevKm) * 0.40f);
-        deltaKm += ShapingConstants.CoastalDetailKm * shelfWeight * (swissVal - 0.12f);
+        deltaKm += Globals.PlanetConfig.CoastalDetailKm * shelfWeight * (swissVal - 0.12f);
 
         if (reliefKm > 0.05f || baseElevKm > -0.25f)
         {
@@ -284,11 +284,11 @@ internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm
             ridgeField.rotateOctaves = 1;
             const float ridgeVal = ridgeField.eval(warpedDir);
             const float alpineWeight = saturate(reliefKm / 2.2f);
-            deltaKm += ShapingConstants.CoastalDetailKm * (0.28f + 0.85f * alpineWeight) * max(ridgeVal, -0.30f);
+            deltaKm += Globals.PlanetConfig.CoastalDetailKm * (0.28f + 0.85f * alpineWeight) * max(ridgeVal, -0.30f);
         }
     }
 
-    if (atollEnabled && ShapingConstants.AtollLagoonStrength > 0.0f &&
+    if (atollEnabled && Globals.PlanetConfig.AtollLagoonStrength > 0.0f &&
         baseElevKm > -0.85f && reliefKm < 2.2f)
     {
         Cellular3 cellField;
@@ -308,7 +308,7 @@ internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm
         const float rimWave = exp(-pow((f1 - 0.44f) / 0.13f, 2.0f));
         const float gapCarve = saturate(0.45f + 0.55f * swissVal);
 
-        deltaKm += ShapingConstants.AtollLagoonStrength * mountainMask * landMask *
+        deltaKm += Globals.PlanetConfig.AtollLagoonStrength * mountainMask * landMask *
                    (-1.45f * lagoonMask + 0.40f * rimWave * gapCarve);
     }
 
@@ -317,7 +317,7 @@ internal float EvaluateSculptedDetailKm(in float3 warpedDir, in float baseElevKm
 
 internal float3 SculptedAtollSurfaceColor(in float elevKm, in bool isContinental, in bool isSubduction, in float reliefKm)
 {
-    if ((ShapingConstants.Flags & ShapingFlagAtollShapingEnabled) == 0u)
+    if ((Globals.PlanetConfig.Flags & ShapingFlagAtollShapingEnabled) == 0u)
     {
         return BathymetryTopographyColor(elevKm, isContinental, isSubduction, reliefKm);
     }
@@ -388,12 +388,6 @@ internal float3 SculptedAtollSurfaceColor(in float elevKm, in bool isContinental
 
 // ---- Atlas view (mode 7): a map for people. Modes 0 to 6 keep their colours, because the diagnostics scripts read them.
 // The ramp is continuous in elevation (km): no band snaps, and the same colour always means the same height.
-static const float AtlasLowestKm = -6.5f;
-static const float AtlasHighestKm = 8.0f;
-static const float AtlasLandExaggeration = 25.0f;
-static const float AtlasSeaExaggeration = 8.0f;
-static const float AtlasPlanetRadiusKm = 6370.0f;
-
 internal float3 AtlasRamp(in float elevKm)
 {
     if (elevKm < 0.0f)
@@ -406,7 +400,7 @@ internal float3 AtlasRamp(in float elevKm)
 
         if (elevKm < -4.5f)
         {
-            return lerp(abyss, basin, saturate((elevKm - AtlasLowestKm) / 2.0f));
+            return lerp(abyss, basin, saturate((elevKm - Globals.PlanetConfig.AtlasLowestKm) / 2.0f));
         }
 
         if (elevKm < -1.5f)
@@ -478,8 +472,8 @@ internal bool AtlasScaleBar(in RenderMapParams view, in uint2 pixel, out float3 
         return true;
     }
 
-    const float kmPerPixel = (AtlasHighestKm - AtlasLowestKm) / float(barWidth);
-    const float elevKm = AtlasLowestKm + (float(pixel.x - left) + 0.5f) * kmPerPixel;
+    const float kmPerPixel = (Globals.PlanetConfig.AtlasHighestKm - Globals.PlanetConfig.AtlasLowestKm) / float(barWidth);
+    const float elevKm = Globals.PlanetConfig.AtlasLowestKm + (float(pixel.x - left) + 0.5f) * kmPerPixel;
 
     if (pixel.y >= barTop)
     {
@@ -533,8 +527,8 @@ internal float3 RenderAtlas(in RenderMapParams view, in uint2 pixel, in float3 w
     const float3 east = normalize(cross(refUp, worldPoint));
     const float3 north = cross(worldPoint, east);
     const float3 sun = normalize(-0.5f * east + 0.5f * north + 0.7071f * worldPoint);
-    const float exaggeration = isLand ? AtlasLandExaggeration : AtlasSeaExaggeration;
-    const float3 normal = normalize(worldPoint - exaggeration * gradWorld / AtlasPlanetRadiusKm);
+    const float exaggeration = isLand ? Globals.PlanetConfig.AtlasLandExaggeration : Globals.PlanetConfig.AtlasSeaExaggeration;
+    const float3 normal = normalize(worldPoint - exaggeration * gradWorld / Globals.PlanetConfig.PlanetRadiusKm);
     const float shade = clamp(dot(normal, sun) / dot(worldPoint, sun), 0.55f, 1.3f);
     float3 rgb = AtlasRamp(elevKm) * lerp(1.0f, shade, isLand ? 1.0f : 0.6f);
 

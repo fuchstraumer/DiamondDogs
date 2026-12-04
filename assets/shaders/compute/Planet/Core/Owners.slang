@@ -6,19 +6,6 @@ __include Core.Types;
 // Pass 1 of the plate port: for each world point, the best two plates that have crust there.
 // Reference: tectonics.FindOwners. Each thread reads shared buffers and writes only its own four values.
 
-struct OwnersParams
-{
-    uint PointCount;
-    uint PlateCount;
-    float TimeStepMy;
-    uint HealpixOrder;
-
-    uint PoolTiles;
-    uint InitialUsedTiles;
-};
-
-ConstantBuffer<OwnersParams> StepParams;
-
 static const float ContinentPriority = 1.0e6f;
 static const float NoScore = -3.402823466e+38f;
 
@@ -43,8 +30,8 @@ bool InsideCap(in float3 direction,
 void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint point = threadId.x;
-    const int count = int(StepParams.PointCount);
-    const int plateCount = StepParams.PlateCount;
+    const int count = int(Globals.StepFrame.PointCount);
+    const int plateCount = Globals.StepFrame.PlateCount;
 
     const float marginAmount = 2.0f * sqrt(4.0f * 3.141592653589793f / float(count));
     float sinMargin, cosMargin;
@@ -84,14 +71,14 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
     GroupMemoryBarrierWithGroupSync();
 
     // now we let the out-of-range lanes exit, since they're not helpers anymore
-    if (threadId.x >= StepParams.PointCount)
+    if (threadId.x >= Globals.StepFrame.PointCount)
     {
         return;
     }
 
     // todo-ship: store point indices in morton-order so all 32 lanes in a warp will be in a tight 2D patch,
     // as right now they're effectively covering a 360 degree ring
-    const float3 worldPoint = HealpixPixToVec(point, StepParams.HealpixOrder);
+    const float3 worldPoint = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
     const int previousPlate = PreviousPlateIn.Load(point);
 
     float bestScore = NoScore;
@@ -114,8 +101,8 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
             worldPoint.y * SharedRotationR1[plate] +
             worldPoint.z * SharedRotationR2[plate];
 
-        const int cell = int(HealpixVecToPix(frameDirection, StepParams.HealpixOrder));
-        const uint flattenedIdx = PlateCellReadAddress(plate, uint(cell), StepParams.PointCount);
+        const int cell = int(HealpixVecToPix(frameDirection, Globals.StepFrame.HealpixOrder));
+        const uint flattenedIdx = PlateCellReadAddress(plate, uint(cell), Globals.StepFrame.PointCount);
         CrustFlagBits crustFlags = LoadCrustFlagsIn(flattenedIdx);
         if (!crustFlags.IsAlive())
         {

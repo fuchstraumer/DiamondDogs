@@ -16,7 +16,7 @@ uint LocalBlockMorton(uint localBlockX, uint localBlockY)
 
 uint LoadBlockContinentalMask(uint plate, uint firstPixelInBlock, out uint oceanCount)
 {
-    const uint flatBase = PlateCellReadAddress(plate, firstPixelInBlock, StepParams.PointCount);
+    const uint flatBase = PlateCellReadAddress(plate, firstPixelInBlock, Globals.StepFrame.PointCount);
     if (flatBase == NoCell)
     {
         oceanCount = 0u;
@@ -155,7 +155,7 @@ void UnionGlobal(uint blockA, uint blockB)
 [numthreads(8, 8, 1)]
 void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
 {
-    const uint tilesPerPlate = StepParams.PointCount >> 8u;
+    const uint tilesPerPlate = Globals.StepFrame.PointCount >> 8u;
     const uint slot = groupId.x / tilesPerPlate;
     const uint tileIndex = groupId.x % tilesPerPlate;
     const uint plate = CollisionState.Load(slot == 0u ? JobSlotPlateA : JobSlotPlateB);
@@ -232,7 +232,7 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
 
     GroupMemoryBarrierWithGroupSync();
 
-    const uint blocksPerPlate = StepParams.PointCount >> 2u;
+    const uint blocksPerPlate = Globals.StepFrame.PointCount >> 2u;
     const uint slotBase = slot * blocksPerPlate;
     const uint globalBlock = slotBase + blockInPlate;
     const uint bkeBase = globalBlock * BkeSlotStride;
@@ -263,8 +263,8 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
         return;
     }
 
-    const uint tilesPerPlate = StepParams.PointCount >> 8u;
-    const uint blocksPerPlate = StepParams.PointCount >> 2u;
+    const uint tilesPerPlate = Globals.StepFrame.PointCount >> 8u;
+    const uint blocksPerPlate = Globals.StepFrame.PointCount >> 2u;
     const uint slot = groupId.x / tilesPerPlate;
     const uint tileIndex = groupId.x % tilesPerPlate;
     const uint slotBase = slot * blocksPerPlate;
@@ -278,7 +278,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
         return;
     }
 
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const uint sideLength = 1u << order;
     const uint blocksPerSide = sideLength >> 1u;
     const uint firstPixelInBlock = blockInPlate << 2u;
@@ -396,7 +396,7 @@ void BkeStitchSeamsCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
 [numthreads(64, 1, 1)]
 void BkeFlattenCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint totalBlocks = 2u * (StepParams.PointCount >> 2u);
+    const uint totalBlocks = 2u * (Globals.StepFrame.PointCount >> 2u);
     const uint globalBlock = threadId.x;
     if (globalBlock >= totalBlocks)
     {
@@ -422,7 +422,7 @@ void BkeFlattenCS(uint3 threadId : SV_DispatchThreadID)
 void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint worldPointIndex = threadId.x;
-    if (worldPointIndex >= StepParams.PointCount)
+    if (worldPointIndex >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -449,7 +449,7 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
 
         const bool continentIsBest = uint(owners.GetBestPlate()) == continentPlate;
         const uint continentCell = uint(continentIsBest ? owners.GetBestCell() : owners.GetSecondCell());
-        const uint continentSlotBase = (continentPlate == plateA) ? 0u : (StepParams.PointCount >> 2u);
+        const uint continentSlotBase = (continentPlate == plateA) ? 0u : (Globals.StepFrame.PointCount >> 2u);
         const uint continentRoot = BkeState.Load((continentSlotBase + (continentCell >> 2u)) * BkeSlotStride + BkeSlotParent);
 
         if (continentRoot != NoCollisionPair)
@@ -464,7 +464,7 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
     const uint cellA = uint(bestIsPlateA ? owners.GetBestCell() : owners.GetSecondCell());
     const uint cellB = uint(bestIsPlateA ? owners.GetSecondCell() : owners.GetBestCell());
 
-    const uint blocksPerPlate = StepParams.PointCount >> 2u;
+    const uint blocksPerPlate = Globals.StepFrame.PointCount >> 2u;
     const uint rootA = BkeState.Load((cellA >> 2u) * BkeSlotStride + BkeSlotParent);
     const uint rootB = BkeState.Load((blocksPerPlate + (cellB >> 2u)) * BkeSlotStride + BkeSlotParent);
 
@@ -483,7 +483,7 @@ void MarkTerraneSeedsCS(uint3 threadId : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void CountTerraneCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint blocksPerPlate = StepParams.PointCount >> 2u;
+    const uint blocksPerPlate = Globals.StepFrame.PointCount >> 2u;
     const uint totalBlocks = 2u * blocksPerPlate;
     const uint globalBlock = threadId.x;
 
@@ -535,23 +535,23 @@ void DecideTransferCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint seededSourceCount = transferPlateA ? terraneCountA : terraneCountB;
 
     // a large docking terrane stays: a source terrane count of 0 makes the transfer and clear passes do nothing
-    const bool dockTooLarge = isDockingOnly && (seededSourceCount * DockMaxTerraneDivisor > StepParams.PointCount);
+    const bool dockTooLarge = isDockingOnly && (seededSourceCount * Globals.PlanetConfig.DockMaxTerraneDivisor > Globals.StepFrame.PointCount);
     const uint sourceTerraneCount = dockTooLarge ? 0u : seededSourceCount;
 
     if (dockTooLarge)
     {
-        DockCooldown.Store(plateA * StepParams.PlateCount + plateB, CurrentStepIndex() + DockCooldownSteps);
+        DockCooldown.Store(plateA * Globals.StepFrame.PlateCount + plateB, CurrentStepIndex() + Globals.PlanetConfig.DockCooldownSteps);
     }
     // A collision moves only the continental terrane. The source plate keeps its ocean and goes on subducting: two
     // plates weld only when the ridge between them dies, never because one lost its continent.
 
-    const float planetSurfaceAreaKm2 = 2.0f * HealpixTwoPi * PlanetRadiusKm * PlanetRadiusKm;
-    const float terraneAreaKm2 = float(sourceTerraneCount) * planetSurfaceAreaKm2 / float(StepParams.PointCount);
-    const float areaOverMeanPlate = (float(sourceTerraneCount) * float(StepParams.PlateCount)) / float(StepParams.PointCount);
-    const float rawSurgeRadius = CollisionDistanceKm
-                               * sqrt(max(0.0f, (averageSpeed / MaximumPlateSpeed) * areaOverMeanPlate));
-    const float surgeRadiusKm = clamp(rawSurgeRadius, 1.0f, SurgeRadiusLimitKm);
-    const float surgeAmplitudeKm = min(CollisionCoefficient * terraneAreaKm2, SurgeLimitKm);
+    const float planetSurfaceAreaKm2 = 2.0f * HealpixTwoPi * Globals.PlanetConfig.PlanetRadiusKm * Globals.PlanetConfig.PlanetRadiusKm;
+    const float terraneAreaKm2 = float(sourceTerraneCount) * planetSurfaceAreaKm2 / float(Globals.StepFrame.PointCount);
+    const float areaOverMeanPlate = (float(sourceTerraneCount) * float(Globals.StepFrame.PlateCount)) / float(Globals.StepFrame.PointCount);
+    const float rawSurgeRadius = Globals.PlanetConfig.CollisionDistanceKm
+                               * sqrt(max(0.0f, (averageSpeed / Globals.PlanetConfig.MaximumPlateSpeed) * areaOverMeanPlate));
+    const float surgeRadiusKm = clamp(rawSurgeRadius, 1.0f, Globals.PlanetConfig.SurgeRadiusLimitKm);
+    const float surgeAmplitudeKm = min(Globals.PlanetConfig.CollisionCoefficient * terraneAreaKm2, Globals.PlanetConfig.SurgeLimitKm);
 
     CollisionState.Store(JobSlotSourcePlate, sourcePlate);
     CollisionState.Store(JobSlotTargetPlate, targetPlate);

@@ -19,9 +19,10 @@ namespace planet_loom
     inline constexpr uint32_t k_ShapingFlagCustomProfileLut    = 1u << 3u;
     inline constexpr uint32_t k_ShapingFlagErosionEnabled      = 1u << 4u;
 
-    using ShapingParamsHost = planet_gen_shaders::ShapingParams<
+    using PlanetConfigParamsHost = planet_gen_shaders::PlanetConfigParams<
         planet_gen_shaders::CookProfile::Spirv,
         ::lodestone::LayoutRule::Std140>;
+    using ShapingParamsHost = PlanetConfigParamsHost;
 
     enum class PlanetPreset : uint8_t
     {
@@ -107,7 +108,7 @@ namespace planet_loom
         float CollisionBrakingStrength{ 0.0f };
         float SubductionBorderPullWeight{ 0.0f };
         float KeelDragScale{ 1.5f };
-        float MaxPlateSpeedKmPerMy{ 10.0f };
+        float MinTrenchSpeedKmPerMy{ 10.0f };
         // Ridge push (TorqueSums.slang): 0 turns it off, as in the legacy preset
         float RidgePushRatio{ 0.0f };
         float PlateThickeningAgeMy{ 100.0f };
@@ -118,6 +119,63 @@ namespace planet_loom
         float TrenchAnchorStrength{ 0.0f };
         // Probe only (Subduction.slang): 0 kills ocean of any age at a trench
         float SubductionGuardAgeMy{ 0.0f };
+        // Planetary geometry, boundary classification, and torque timescales
+        float PlanetRadiusKm{ 6370.0f };
+        float MaximumPlateSpeed{ 100.0f };
+        float MantleVigor{ 1.0f };
+        float TrenchElevation{ -10.0f };
+        float PeakElevation{ 10.0f };
+        float ActiveUplift{ 0.002f };
+        float ConvergentBoundarySpeedThreshold{ 5.0f };
+        float DivergentBoundarySpeedThreshold{ 5.0f };
+        float TransformDeadBandSin{ 0.34202f };
+        float TransformKeepSin{ 0.42262f };
+        float SpreadingKeepSin{ 0.25882f };
+        float PlateDragTime{ 10.0f };
+        float SlabPullSpeedLegacy{ 0.010f };
+        float SlabFullAgeMy{ 80.0f };
+        float RiftSlowSpeed{ 5.0f };
+        float RiftFastSpeed{ 20.0f };
+        float RiftSlowTime{ 20.0f };
+        float RiftPushTime{ 100.0f };
+        // Continental collision, surge, and terrane docking
+        float TerranePenetrationKm{ 300.0f };
+        float CollisionDistanceKm{ 4200.0f };
+        float CollisionCoefficient{ 1.3e-5f };
+        float SurgeLimitKm{ 4.0f };
+        float SurgeRadiusLimitKm{ 1500.0f };
+        float CollisionAreaKept{ 1.0f };
+        float HimalayanSurgeThresholdKm{ 0.1f };
+        float MinEscapeSearchRadiusKm{ 2500.0f };
+        uint32_t MinCollisionCells{ 3u };
+        uint32_t MinDockPolarityVotes{ 0xFFFFFFFFu };
+        uint32_t DockMaxTerraneDivisor{ 400u };
+        uint32_t DockCooldownSteps{ 200u };
+        // Plate rifting and passive-margin collapse
+        float RiftIncubationTimeMy{ 100.0f };
+        float RiftWaitMy{ 40.0f };
+        float RiftMinimumArea{ 0.04f };
+        float RiftMinContinentalArea{ 0.015f };
+        float RiftPlateStressArea{ 0.12f };
+        float RiftWarp{ 0.05f };
+        float SupercontinentArea{ 0.10018f };
+        float RiftMaxWarmRate{ 5.0f };
+        uint32_t RiftPickAttempts{ 512u };
+        float PassiveCollapseMinOceanFrac{ 0.008f };
+        float PassiveCollapseMinTotalOceanFrac{ 0.015f };
+        float PassiveCollapseMinContFrac{ 0.002f };
+        int32_t PassiveCollapseMinCoastEdges{ 8 };
+        float PassiveCollapseMinCoherence{ 0.45f };
+        float PassiveCollapseConeCos{ 0.5f };
+        uint32_t PassiveCollapseMinFreeSlots{ 4u };
+        float PassiveCollapseSpeedKmPerMy{ 35.0f };
+        float PassiveCollapsePushOffsetMy{ 20.0f };
+        uint32_t ShardCadenceSteps{ 1u };
+        // Atlas view elevation ramp and shading exaggeration
+        float AtlasLowestKm{ -6.5f };
+        float AtlasHighestKm{ 8.0f };
+        float AtlasLandExaggeration{ 25.0f };
+        float AtlasSeaExaggeration{ 8.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

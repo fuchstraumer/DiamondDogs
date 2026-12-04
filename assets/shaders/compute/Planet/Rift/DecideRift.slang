@@ -9,10 +9,10 @@ __include Rift.PassiveMargins;
 void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint plate = threadId.x;
-    const uint plateCount = StepParams.PlateCount;
-    const uint pointCount = StepParams.PointCount;
-    const float dt = StepParams.TimeStepMy;
-    const float timeMy = MovePlatesConstants.Time;
+    const uint plateCount = Globals.StepFrame.PlateCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
+    const float dt = Globals.StepFrame.TimeStepMy;
+    const float timeMy = Globals.StepFrame.Time;
     const uint timeSeed = RiftHash(asuint(timeMy) ^ 0x5bd1e995u);
     const bool isPlate = plate < plateCount;
 
@@ -37,29 +37,29 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     // the mantle warms under continental crust and intraplate tensile stress builds on oversized plates
     const float plateArea = float(cellCount) / float(pointCount);
     const float continentalShare = float(continentalCount) / float(pointCount);
-    const float superRatio = continentalShare / SupercontinentArea;
-    const float areaRatio = plateArea / RiftPlateStressArea;
+    const float superRatio = continentalShare / Globals.PlanetConfig.SupercontinentArea;
+    const float areaRatio = plateArea / Globals.PlanetConfig.RiftPlateStressArea;
     const float drive = max(superRatio, areaRatio);
-    const float warmRate = (drive > 1.0f) ? min(drive * drive, RiftMaxWarmRate) : drive;
-    incubation += dt * MantleVigor * warmRate;
+    const float warmRate = (drive > 1.0f) ? min(drive * drive, Globals.PlanetConfig.RiftMaxWarmRate) : drive;
+    incubation += dt * Globals.PlanetConfig.MantleVigor * warmRate;
 
     // give only larger starter plates a moderate staggered head start (<= 50 My) so no artificial t=15 My straits fire
     const bool neverRifted = all(rift.xyz == 0.0f);
-    const float headStart = (neverRifted && (continentalShare >= SupercontinentArea || plateArea >= 0.055f))
-        ? RiftHash01(plate * 0x27d4eb2du + 0x3c6ef372u) * (0.5f * RiftIncubationTimeMy)
+    const float headStart = (neverRifted && (continentalShare >= Globals.PlanetConfig.SupercontinentArea || plateArea >= 0.055f))
+        ? RiftHash01(plate * 0x27d4eb2du + 0x3c6ef372u) * (0.5f * Globals.PlanetConfig.RiftIncubationTimeMy)
         : 0.0f;
-    const bool warm = incubation + headStart >= RiftIncubationTimeMy;
-    const bool large = plateArea > RiftMinimumArea;
-    const float effectiveWaitMy = (drive > 1.0f) ? max(RiftWaitMy / (drive * drive), 8.0f) : RiftWaitMy;
-    const bool trial = RiftHash01(timeSeed ^ (plate * 0x85ebca6bu)) < dt * MantleVigor / effectiveWaitMy;
-    const bool enabled = MovePlatesConstants.RiftEnabled != 0u;
-    const bool hasContinent = isPlate && continentalCount >= 2u && continentalShare >= RiftMinContinentalArea;
+    const bool warm = incubation + headStart >= Globals.PlanetConfig.RiftIncubationTimeMy;
+    const bool large = plateArea > Globals.PlanetConfig.RiftMinimumArea;
+    const float effectiveWaitMy = (drive > 1.0f) ? max(Globals.PlanetConfig.RiftWaitMy / (drive * drive), 8.0f) : Globals.PlanetConfig.RiftWaitMy;
+    const bool trial = RiftHash01(timeSeed ^ (plate * 0x85ebca6bu)) < dt * Globals.PlanetConfig.MantleVigor / effectiveWaitMy;
+    const bool enabled = Globals.StepFrame.RiftEnabled != 0u;
+    const bool hasContinent = isPlate && continentalCount >= 2u && continentalShare >= Globals.PlanetConfig.RiftMinContinentalArea;
     const bool warmAndLarge = enabled && hasContinent && warm && large;
     const bool eligible = warmAndLarge && trial;
     const bool isFree = isPlate && cellCount == 0 && continentalCount == 0u;
     // a collapse plate blocks the next collapse only while MovePlates still pushes it and it holds no continent, so a
     // stalled or welded collapse plate does not block collapses for the rest of the run
-    const bool collapsePushActive = (timeMy - rift.w) * MantleVigor < RiftPushTime;
+    const bool collapsePushActive = (timeMy - rift.w) * Globals.PlanetConfig.MantleVigor < Globals.PlanetConfig.RiftPushTime;
     const bool anyLiveCollapse = WaveActiveAnyTrue(isPlate && !isFree && riftMode == RiftModePassiveCollapse &&
                                                    continentalCount == 0u && collapsePushActive);
 
@@ -83,7 +83,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     const uint riftSeed = RiftHash(timeSeed ^ 0x1b873593u);
     float3 cutNormal = float3(0.0f, 0.0f, 0.0f);
     float3 axis = float3(0.0f, 0.0f, 0.0f);
-    float slowRate = RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm;
+    float slowRate = Globals.PlanetConfig.RiftSlowSpeed * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm;
     bool splits = false;
 
     const uint marginBase = PassiveMarginStatsBase();
@@ -151,7 +151,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                 uint negCont = 0u;
                 float maxWaistPos = 0.0f;
                 float maxWaistNeg = 0.0f;
-                for (uint attempt = 0u; attempt < RiftPickAttempts; ++attempt)
+                for (uint attempt = 0u; attempt < Globals.PlanetConfig.RiftPickAttempts; ++attempt)
                 {
                     const uint cell = RiftHash(timeSeed + attempt * 0x9e3779b9u + sourcePlate) % pointCount;
                     const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(sourcePlate, cell, pointCount));
@@ -161,7 +161,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                         continue;
                     }
 
-                    const float3 dir = HealpixPixToVec(cell, StepParams.HealpixOrder);
+                    const float3 dir = HealpixPixToVec(cell, Globals.StepFrame.HealpixOrder);
                     const float waistProj = dot(dir, uWaist);
                     maxWaistPos = max(maxWaistPos, waistProj);
                     maxWaistNeg = max(maxWaistNeg, -waistProj);
@@ -169,7 +169,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                     const float3 warp = float3(RiftWaveNoise(dir, riftSeed),
                                                RiftWaveNoise(dir, riftSeed ^ 0xa511e9b3u),
                                                RiftWaveNoise(dir, riftSeed ^ 0x63d83595u));
-                    const float3 warped = normalize(dir + RiftWarp * warp);
+                    const float3 warped = normalize(dir + Globals.PlanetConfig.RiftWarp * warp);
 
                     if (dot(warped, cutNormal) > 0.0f)
                     {
@@ -193,8 +193,8 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                     const float3x4 sourceRot4 = LoadRotationRW(sourcePlate);
                     const float3x3 sourceRotation = float3x3(sourceRot4[0].xyz, sourceRot4[1].xyz, sourceRot4[2].xyz);
                     axis = normalize(mul(sourceRotation, axisLocal));
-                    const float maxRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
-                    slowRate = min((RiftSlowSpeedKmPerMy * MantleVigor / PlanetRadiusKm) / max(sin(phi), 0.45f), maxRate);
+                    const float maxRate = Globals.PlanetConfig.MaximumPlateSpeed * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm;
+                    slowRate = min((Globals.PlanetConfig.RiftSlowSpeed * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm) / max(sin(phi), 0.45f), maxRate);
                     splits = true;
                 }
             }
@@ -215,7 +215,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     const uint freeSlotCount = WaveActiveCountBits(isFree);
 
     if (!splits && enabled && !anyLiveCollapse && targetPlate != NoPlate &&
-        freeSlotCount >= PassiveCollapseMinFreeSlots && ShapingConstants.SubductionInitAgeMy > 0.0f)
+        freeSlotCount >= Globals.PlanetConfig.PassiveCollapseMinFreeSlots && Globals.PlanetConfig.SubductionInitAgeMy > 0.0f)
     {
         uint passiveKey = 0u;
 
@@ -226,10 +226,10 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             const int oldN = PlateStats.Load(marginBase + base + 7u);
             const int coastEdges = PlateStats.Load(marginBase + base + 11u);
             const int totalOceanN = max(cellCount - contN, 0);
-            const int minCont = max(int(PassiveCollapseMinContFrac * float(pointCount)), 16);
-            const int minOld = max(int(PassiveCollapseMinOceanFrac * float(pointCount)), 32);
-            const int minTotalOcean = max(int(PassiveCollapseMinTotalOceanFrac * float(pointCount)), 64);
-            const int minCoastEdges = max(int(1u << StepParams.HealpixOrder) / 16, PassiveCollapseMinCoastEdges);
+            const int minCont = max(int(Globals.PlanetConfig.PassiveCollapseMinContFrac * float(pointCount)), 16);
+            const int minOld = max(int(Globals.PlanetConfig.PassiveCollapseMinOceanFrac * float(pointCount)), 32);
+            const int minTotalOcean = max(int(Globals.PlanetConfig.PassiveCollapseMinTotalOceanFrac * float(pointCount)), 64);
+            const int minCoastEdges = max(int(1u << Globals.StepFrame.HealpixOrder) / 16, Globals.PlanetConfig.PassiveCollapseMinCoastEdges);
 
             if (contN >= minCont && oldN >= minOld && totalOceanN >= minTotalOcean &&
                 coastEdges >= minCoastEdges)
@@ -251,7 +251,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                 );
                 const float coherence = length(coastSum) / (PassiveMarginScale * float(coastEdges));
 
-                if (length(cSum) > 1.0f && length(oSum) > 1.0f && coherence >= PassiveCollapseMinCoherence)
+                if (length(cSum) > 1.0f && length(oSum) > 1.0f && coherence >= Globals.PlanetConfig.PassiveCollapseMinCoherence)
                 {
                     passiveKey = (uint(oldN) << 5u) | (31u - plate);
                 }
@@ -347,12 +347,12 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         // velocity toward the continent so overlap fronts and real slab pull engage on the very next step.
         const float4 sourcePoleRate = LoadPoleRatesRW(collapseSource);
         const float3 sourceSpin = sourcePoleRate.xyz * sourcePoleRate.w;
-        const float3 collapseSpin = sourceSpin + collapseAxis * (PassiveCollapseSpeedKmPerMy * MantleVigor / PlanetRadiusKm);
+        const float3 collapseSpin = sourceSpin + collapseAxis * (Globals.PlanetConfig.PassiveCollapseSpeedKmPerMy * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm);
         const float collapseRate = length(collapseSpin);
-        const float maxRate = MaximumPlateSpeed * MantleVigor / PlanetRadiusKm;
+        const float maxRate = Globals.PlanetConfig.MaximumPlateSpeed * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.PlanetRadiusKm;
         const float3 targetPole = (collapseRate > 1.0e-12f) ? (collapseSpin / collapseRate) : collapseAxis;
         StorePoleRates(targetPlate, float4(targetPole, min(collapseRate, maxRate)));
-        PlateRift.Store(targetPlate, float4(collapseAxis, timeMy - PassiveCollapsePushOffsetMy));
+        PlateRift.Store(targetPlate, float4(collapseAxis, timeMy - Globals.PlanetConfig.PassiveCollapsePushOffsetMy));
         PlateStats.Store(riftStateBase + plateCount + targetPlate, int(RiftModePassiveCollapse));
 
         const float3x4 collapseRot = LoadRotationRW(collapseSource);

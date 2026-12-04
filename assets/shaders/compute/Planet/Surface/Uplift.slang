@@ -4,11 +4,6 @@ __include Core.Types;
 __include Core.HEALPix;
 __include Surface.FrontJfa;
 
-struct UpliftParams
-{
-    float Time;
-};
-
 internal static const uint ShapingFlagSlabDipEnabled      = 1u << 0u;
 internal static const uint ShapingFlagCoastalNoiseEnabled = 1u << 1u;
 internal static const uint ShapingFlagAtollShapingEnabled = 1u << 2u;
@@ -45,12 +40,6 @@ void StoreFrontPointData(uint where, float3 position, uint point)
 }
 
 
-ConstantBuffer<UpliftParams> UpliftConstants;
-ConstantBuffer<ShapingParams> ShapingConstants;
-
-// distances in km, rates are in km per million years (My)
-internal static const float TimeStepMy = 2.0f;
-internal static const float ActiveUplift = 0.002f;
 internal static const int OrogenyAndean = 1;
 internal static const int OrogenyIslandArc = 3;
 
@@ -60,8 +49,8 @@ internal float EvaluateShapingProfileLut(in float u)
     const uint idx0 = min(uint(floor(clamped)), 15u);
     const uint idx1 = min(idx0 + 1u, 15u);
     const float fracT = clamped - float(idx0);
-    const float v0 = ShapingConstants.ProfileLut[idx0 >> 2u][idx0 & 3u];
-    const float v1 = ShapingConstants.ProfileLut[idx1 >> 2u][idx1 & 3u];
+    const float v0 = Globals.PlanetConfig.ProfileLut[idx0 >> 2u][idx0 & 3u];
+    const float v1 = Globals.PlanetConfig.ProfileLut[idx1 >> 2u][idx1 & 3u];
     return saturate(lerp(v0, v1, fracT));
 }
 
@@ -71,10 +60,10 @@ internal void ComputeEffectiveSubductionReach(in float baseReach,
                                               out float effectiveReach,
                                               out float effectivePeakKm)
 {
-    if ((ShapingConstants.Flags & ShapingFlagSlabDipEnabled) == 0u)
+    if ((Globals.PlanetConfig.Flags & ShapingFlagSlabDipEnabled) == 0u)
     {
         effectiveReach = baseReach;
-        effectivePeakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+        effectivePeakKm = min(Globals.PlanetConfig.ArcDistanceKm, 0.4f * baseReach);
         return;
     }
 
@@ -83,7 +72,7 @@ internal void ComputeEffectiveSubductionReach(in float baseReach,
     const float ageNorm = clamp((slabAge - 60.0f) / 60.0f, -1.0f, 1.5f);
     const float speedNorm = clamp((speed - 50.0f) / 50.0f, -1.0f, 1.5f);
     const float dipDeg = clamp(
-        30.0f + 18.0f * ShapingConstants.SlabDipAgeWeight * ageNorm - 14.0f * ShapingConstants.SlabDipSpeedWeight * speedNorm,
+        30.0f + 18.0f * Globals.PlanetConfig.SlabDipAgeWeight * ageNorm - 14.0f * Globals.PlanetConfig.SlabDipSpeedWeight * speedNorm,
         8.0f, 65.0f);
     const float dipRad = dipDeg * (3.14159265f / 180.0f);
     const float dipArcKm = 100.0f / max(tan(dipRad), 0.12f);
@@ -100,7 +89,7 @@ internal float SubductionProfile(float distance, float reach, float peak)
         return 0.0f;
     }
 
-    if ((ShapingConstants.Flags & ShapingFlagCustomProfileLut) != 0u)
+    if ((Globals.PlanetConfig.Flags & ShapingFlagCustomProfileLut) != 0u)
     {
         return EvaluateShapingProfileLut(distance / reach);
     }
@@ -118,14 +107,14 @@ internal float SubductionProfile(float distance, float reach, float peak)
 [numthreads(64, 1, 1)]
 void UpliftCS(uint3 threadID : SV_DispatchThreadID)
 {
-    const uint pointLimit = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint pointLimit = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     if (threadID.x >= pointLimit)
     {
         return;
     }
 
     const uint flattenedPt = LoadLiveCell(threadID.x);
-    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPt, StepParams.PointCount);
+    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPt, Globals.StepFrame.PointCount);
     const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
     const bool isContinental = crustFlags.IsContinental();
     const CellState cellState = LoadCellState(crustAddress);
@@ -139,53 +128,53 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
     CrustStateData crustState = LoadCrustState(crustAddress);
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
     float thicknessKm = crustState.GetThickness();
-    const float oceanAgeMy = max(UpliftConstants.Time - crustState.GetBirth(), 0.0f);
-    const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
-    const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float oceanAgeMy = max(Globals.StepFrame.Time - crustState.GetBirth(), 0.0f);
+    const float contLandFactor = AiryLandFactor(Globals.PlanetConfig.ContinentalDensity);
+    const float oceanSubFactor = AirySubmergedFactor(Globals.PlanetConfig.OceanicDensity);
 
     if (frontPoint >= 0)
     {
         const FrontState frontState = LoadFrontStateIn(frontPoint);
-        const float baseReach = isContinental ? ShapingConstants.ContinentalReachKm : ShapingConstants.IslandArcReachKm;
+        const float baseReach = isContinental ? Globals.PlanetConfig.ContinentalReachKm : Globals.PlanetConfig.IslandArcReachKm;
         float reach = baseReach;
-        float peakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+        float peakKm = min(Globals.PlanetConfig.ArcDistanceKm, 0.4f * baseReach);
         ComputeEffectiveSubductionReach(baseReach, frontState.GetSlabAge(), frontState.GetSpeed(), reach, peakKm);
 
         const float shape = SubductionProfile(cellState.GetDistance(), reach, peakKm);
-        const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
-        const float dt = StepParams.TimeStepMy;
+        const float rate = Globals.PlanetConfig.BaseUplift * shape * frontState.GetStrength();
+        const float dt = Globals.StepFrame.TimeStepMy;
         thicknessKm = ThicknessAfterElevationChangeKm(isContinental, thicknessKm, oceanAgeMy, rate * dt);
 
-        if (rate > ActiveUplift && (isContinental || !wasVolcanic))
+        if (rate > Globals.PlanetConfig.ActiveUplift && (isContinental || !wasVolcanic))
         {
             const int updatedOrogeny = isContinental ? OrogenyAndean : OrogenyIslandArc;
             crustState.SetOrogenyType(updatedOrogeny);
-            crustState.SetOrogenyTime(UpliftConstants.Time);
+            crustState.SetOrogenyTime(Globals.StepFrame.Time);
         }
     }
 
     if (isContinental)
     {
-        const float cratonThickness = ShapingConstants.CratonThicknessKm;
+        const float cratonThickness = Globals.PlanetConfig.CratonThicknessKm;
         const float excessKm = max(thicknessKm - cratonThickness, 0.0f);
         if (excessKm > 0.0f)
         {
-            const float decay = saturate(1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation);
+            const float decay = saturate(1.0f - Globals.PlanetConfig.ContinentErosion * Globals.StepFrame.TimeStepMy / Globals.PlanetConfig.PeakElevation);
             thicknessKm = cratonThickness + excessKm * decay;
         }
     }
 
-    const float maxThickness = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
-    thicknessKm = clamp(thicknessKm, ShapingConstants.MinCrustThicknessKm, maxThickness);
+    const float maxThickness = isContinental ? Globals.PlanetConfig.MaxCrustThicknessKm : Globals.PlanetConfig.MaxOceanicCrustThicknessKm;
+    thicknessKm = clamp(thicknessKm, Globals.PlanetConfig.MinCrustThicknessKm, maxThickness);
 
     // a tall ocean island arc is upgraded to a continent at this point (volcanic hotspot chains stay oceanic)
-    const float oceanExcessElevationKm = max(thicknessKm - ShapingConstants.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
-    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > ShapingConstants.AccretionRelief))
+    const float oceanExcessElevationKm = max(thicknessKm - Globals.PlanetConfig.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
+    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > Globals.PlanetConfig.AccretionRelief))
     {
         const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
         StoreCrustFlags(crustAddress, flagBits);
-        const float accretedMinThicknessKm = ShapingConstants.ContinentalSeaLevelThicknessKm +
-                                             (ShapingConstants.AccretionStartRelief / contLandFactor);
+        const float accretedMinThicknessKm = Globals.PlanetConfig.ContinentalSeaLevelThicknessKm +
+                                             (Globals.PlanetConfig.AccretionStartRelief / contLandFactor);
         thicknessKm = max(thicknessKm, accretedMinThicknessKm);
     }
 
@@ -195,19 +184,19 @@ void UpliftCS(uint3 threadID : SV_DispatchThreadID)
 
 float OceanReliefDecayFactor()
 {
-    return saturate(1.0f - max(ShapingConstants.OceanErosion, 0.0f) * StepParams.TimeStepMy / PeakElevation);
+    return saturate(1.0f - max(Globals.PlanetConfig.OceanErosion, 0.0f) * Globals.StepFrame.TimeStepMy / Globals.PlanetConfig.PeakElevation);
 }
 
 void DecayOceanThickness(uint cellAddress)
 {
-    if (ShapingConstants.OceanErosion <= 0.0f)
+    if (Globals.PlanetConfig.OceanErosion <= 0.0f)
     {
         return;
     }
 
     CrustStateData crustState = LoadCrustState(cellAddress);
     const float thicknessKm = crustState.GetThickness();
-    const float referenceThicknessKm = ShapingConstants.OceanicRefThicknessKm;
+    const float referenceThicknessKm = Globals.PlanetConfig.OceanicRefThicknessKm;
     const float excessKm = thicknessKm - referenceThicknessKm;
 
     if (excessKm <= 0.0f)
@@ -221,16 +210,16 @@ void DecayOceanThickness(uint cellAddress)
 
 internal float MaxReachKmForCell(bool isContinental)
 {
-    const bool slabDip = (ShapingConstants.Flags & ShapingFlagSlabDipEnabled) != 0u;
+    const bool slabDip = (Globals.PlanetConfig.Flags & ShapingFlagSlabDipEnabled) != 0u;
     if (isContinental)
     {
-        const float contReachKm = slabDip ? clamp(ShapingConstants.ContinentalReachKm * 1.45f, 180.0f, 2200.0f)
-                                          : ShapingConstants.ContinentalReachKm;
-        return max(contReachKm, ShapingConstants.CollisionReachKm) + 50.0f;
+        const float contReachKm = slabDip ? clamp(Globals.PlanetConfig.ContinentalReachKm * 1.45f, 180.0f, 2200.0f)
+                                          : Globals.PlanetConfig.ContinentalReachKm;
+        return max(contReachKm, Globals.PlanetConfig.CollisionReachKm) + 50.0f;
     }
 
-    const float arcReachKm = slabDip ? clamp(ShapingConstants.IslandArcReachKm * 1.45f, 180.0f, 2200.0f)
-                                     : ShapingConstants.IslandArcReachKm;
+    const float arcReachKm = slabDip ? clamp(Globals.PlanetConfig.IslandArcReachKm * 1.45f, 180.0f, 2200.0f)
+                                     : Globals.PlanetConfig.IslandArcReachKm;
     return arcReachKm + 50.0f;
 }
 
@@ -255,51 +244,51 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
     const bool wasVolcanic = (crustState.GetOrogenyType() == OrogenyVolcanic);
 
     float thicknessKm = crustState.GetThickness();
-    const float oceanAgeMy = max(UpliftConstants.Time - crustState.GetBirth(), 0.0f);
-    const float contLandFactor = AiryLandFactor(ShapingConstants.ContinentalDensity);
-    const float oceanSubFactor = AirySubmergedFactor(ShapingConstants.OceanicDensity);
+    const float oceanAgeMy = max(Globals.StepFrame.Time - crustState.GetBirth(), 0.0f);
+    const float contLandFactor = AiryLandFactor(Globals.PlanetConfig.ContinentalDensity);
+    const float oceanSubFactor = AirySubmergedFactor(Globals.PlanetConfig.OceanicDensity);
 
     if (bestFrontIndex >= 0)
     {
         const FrontState frontState = LoadFrontStateIn(uint(bestFrontIndex));
         const uint frontType = frontState.GetSubduction();
-        const float dt = StepParams.TimeStepMy;
+        const float dt = Globals.StepFrame.TimeStepMy;
 
         if (frontType == FrontTypeCollision)
         {
             if (isContinental)
             {
-                const float collisionReachKm = ShapingConstants.CollisionReachKm;
+                const float collisionReachKm = Globals.PlanetConfig.CollisionReachKm;
                 const float u = clamp(distanceKm / max(collisionReachKm, 1.0f), 0.0f, 1.0f);
                 const float foldProfile = (1.0f - u * u) * (1.0f - u * u);
-                const float rate = ShapingConstants.CollisionUpliftScale * ShapingConstants.BaseUplift * foldProfile * frontState.GetStrength();
+                const float rate = Globals.PlanetConfig.CollisionUpliftScale * Globals.PlanetConfig.BaseUplift * foldProfile * frontState.GetStrength();
                 thicknessKm = ThicknessAfterElevationChangeKm(true, thicknessKm, oceanAgeMy, rate * dt);
 
-                if (rate > ActiveUplift)
+                if (rate > Globals.PlanetConfig.ActiveUplift)
                 {
                     crustState.SetOrogenyType(OrogenyHimalayan);
-                    crustState.SetOrogenyTime(UpliftConstants.Time);
+                    crustState.SetOrogenyTime(Globals.StepFrame.Time);
                 }
             }
         }
         else
         {
-            const float baseReach = isContinental ? ShapingConstants.ContinentalReachKm : ShapingConstants.IslandArcReachKm;
+            const float baseReach = isContinental ? Globals.PlanetConfig.ContinentalReachKm : Globals.PlanetConfig.IslandArcReachKm;
             float reach = baseReach;
-            float peakKm = min(ShapingConstants.ArcDistanceKm, 0.4f * baseReach);
+            float peakKm = min(Globals.PlanetConfig.ArcDistanceKm, 0.4f * baseReach);
             ComputeEffectiveSubductionReach(baseReach, frontState.GetSlabAge(), frontState.GetSpeed(), reach, peakKm);
 
             const float shape = SubductionProfile(distanceKm, reach, peakKm);
-            const float rate = ShapingConstants.BaseUplift * shape * frontState.GetStrength();
+            const float rate = Globals.PlanetConfig.BaseUplift * shape * frontState.GetStrength();
             thicknessKm = ThicknessAfterElevationChangeKm(isContinental, thicknessKm, oceanAgeMy, rate * dt);
 
-            if (rate > ActiveUplift)
+            if (rate > Globals.PlanetConfig.ActiveUplift)
             {
                 const int updatedOrogeny = isContinental ? OrogenyAndean : OrogenyIslandArc;
                 if (isContinental || !wasVolcanic)
                 {
                     crustState.SetOrogenyType(updatedOrogeny);
-                    crustState.SetOrogenyTime(UpliftConstants.Time);
+                    crustState.SetOrogenyTime(Globals.StepFrame.Time);
                 }
             }
         }
@@ -307,17 +296,17 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
     
     if (isContinental)
     {
-        const float cratonThickness = ShapingConstants.CratonThicknessKm;
+        const float cratonThickness = Globals.PlanetConfig.CratonThicknessKm;
         const float excessKm = max(thicknessKm - cratonThickness, 0.0f);
         if (excessKm > 0.0f)
         {
-            const float decay = saturate(1.0f - ShapingConstants.ContinentErosion * StepParams.TimeStepMy / PeakElevation);
+            const float decay = saturate(1.0f - Globals.PlanetConfig.ContinentErosion * Globals.StepFrame.TimeStepMy / Globals.PlanetConfig.PeakElevation);
             thicknessKm = cratonThickness + excessKm * decay;
         }
     }
     else
     {
-        const float oceanicRef = ShapingConstants.OceanicRefThicknessKm;
+        const float oceanicRef = Globals.PlanetConfig.OceanicRefThicknessKm;
         const float excessKm = max(thicknessKm - oceanicRef, 0.0f);
         if (excessKm > 0.0f)
         {
@@ -325,17 +314,17 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
         }
     }
 
-    const float maxThickness = isContinental ? ShapingConstants.MaxCrustThicknessKm : ShapingConstants.MaxOceanicCrustThicknessKm;
-    thicknessKm = clamp(thicknessKm, ShapingConstants.MinCrustThicknessKm, maxThickness);
+    const float maxThickness = isContinental ? Globals.PlanetConfig.MaxCrustThicknessKm : Globals.PlanetConfig.MaxOceanicCrustThicknessKm;
+    thicknessKm = clamp(thicknessKm, Globals.PlanetConfig.MinCrustThicknessKm, maxThickness);
 
     // volcanic hotspot chains stay oceanic and do not accrete into continents at trenches
-    const float oceanExcessElevationKm = max(thicknessKm - ShapingConstants.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
-    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > ShapingConstants.AccretionRelief))
+    const float oceanExcessElevationKm = max(thicknessKm - Globals.PlanetConfig.OceanicRefThicknessKm, 0.0f) * oceanSubFactor;
+    if (!isContinental && !wasVolcanic && (oceanExcessElevationKm > Globals.PlanetConfig.AccretionRelief))
     {
         const uint flagBits = PackCrustFlags(crustFlags.IsAlive(), true);
         StoreCrustFlags(crustAddress, flagBits);
-        const float accretedMinThicknessKm = ShapingConstants.ContinentalSeaLevelThicknessKm +
-                                             (ShapingConstants.AccretionStartRelief / contLandFactor);
+        const float accretedMinThicknessKm = Globals.PlanetConfig.ContinentalSeaLevelThicknessKm +
+                                             (Globals.PlanetConfig.AccretionStartRelief / contLandFactor);
         thicknessKm = max(thicknessKm, accretedMinThicknessKm);
     }
 
@@ -349,14 +338,14 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
                               uint3 groupID : SV_GroupID,
                               uint3 laneInGroup : SV_GroupThreadID)
 {
-    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     const bool isLive = threadId.x < idxLimit;
 
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), StepParams.PointCount);
+    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), Globals.StepFrame.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), Globals.StepFrame.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -370,13 +359,13 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
     if (isLive)
     {
         flattenedPoint = LoadLiveCell(threadId.x);
-        const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
-        const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
-        crustAddress = PlateCellReadAddress(plateIdx, plateCell, StepParams.PointCount);
+        const uint plateIdx = PlateOfFlatCell(flattenedPoint, Globals.StepFrame.PointCount);
+        const uint plateCell = flattenedPoint - plateIdx * Globals.StepFrame.PointCount;
+        crustAddress = PlateCellReadAddress(plateIdx, plateCell, Globals.StepFrame.PointCount);
         crustFlags = LoadCrustFlags(crustAddress);
         isContinental = crustFlags.IsContinental();
         const float3x4 plateTransform = LoadRotation(plateIdx);
-        const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
+        const float3 latticePoint = HealpixPixToVec(uint(plateCell), Globals.StepFrame.HealpixOrder);
         worldPoint = PlateToWorld(latticePoint, plateTransform);
         begin = PlateFrontPointOffset.Load(plateIdx);
         end = PlateFrontPointOffset.Load(plateIdx + 1u);
@@ -504,7 +493,7 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
     const int bestIndex = (best.Index == 0x7FFFFFFF) ? -1 : best.Index;
     if (bestIndex >= 0)
     {
-        const float3 delta = worldPoint - HealpixPixToVec(uint(bestIndex), StepParams.HealpixOrder);
+        const float3 delta = worldPoint - HealpixPixToVec(uint(bestIndex), Globals.StepFrame.HealpixOrder);
         distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
     }
 
@@ -523,16 +512,16 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
 
     // every lane now takes part in the groupshared loads and barriers - so a lane past
     // the end of the list is aware of this, but doesn't return since it has to help still
-    const uint idxLimit = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint idxLimit = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     const bool isLive = threadId.x < idxLimit;
 
     // the live list is in plate order, and so are the front points: the plates of a groups
     // first and last cells bound one contiguous range of slots, even if the group spans multiple plates
     const uint groupFirstCell = groupID.x * SearchBlockSize;
     const uint groupLastCell = min(groupFirstCell + SearchBlockSize, idxLimit) - 1u;
-    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), StepParams.PointCount);
+    const uint firstPlate = PlateOfFlatCell(LoadLiveCell(groupFirstCell), Globals.StepFrame.PointCount);
     const uint sharedBegin = PlateFrontPointOffset.Load(firstPlate);
-    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), StepParams.PointCount) + 1u;
+    const uint lastPlate = PlateOfFlatCell(LoadLiveCell(groupLastCell), Globals.StepFrame.PointCount) + 1u;
     const uint sharedEnd = PlateFrontPointOffset.Load(lastPlate);
 
     uint flattenedPoint = 0u;
@@ -543,10 +532,10 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
     if (isLive)
     {
         flattenedPoint = LoadLiveCell(threadId.x);
-        const uint plateIdx = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
-        const uint plateCell = flattenedPoint - plateIdx * StepParams.PointCount;
+        const uint plateIdx = PlateOfFlatCell(flattenedPoint, Globals.StepFrame.PointCount);
+        const uint plateCell = flattenedPoint - plateIdx * Globals.StepFrame.PointCount;
         const float3x4 plateTransform = LoadRotation(plateIdx);
-        const float3 latticePoint = HealpixPixToVec(uint(plateCell), StepParams.HealpixOrder);
+        const float3 latticePoint = HealpixPixToVec(uint(plateCell), Globals.StepFrame.HealpixOrder);
         worldPoint = PlateToWorld(latticePoint, plateTransform);
         begin = PlateFrontPointOffset.Load(plateIdx);
         end = PlateFrontPointOffset.Load(plateIdx + 1u);
@@ -679,7 +668,7 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
         GroupMemoryBarrierWithGroupSync();
 
         const float tileAngle = SharedTileAngle;
-        const float maxAllowedAngle = min(3.14159265f, MaxFrontAngleRad + groupAngle + tileAngle);
+        const float maxAllowedAngle = min(3.14159265f, ((Globals.PlanetConfig.ContinentalReachKm + 50.0f) / Globals.PlanetConfig.PlanetRadiusKm) + groupAngle + tileAngle);
         if (clamp(dot(groupCenter, tileCenter), -1.0f, 1.0f) >= cos(maxAllowedAngle))
         {
             // check this lanes own plate range, inside this shared block!
@@ -716,33 +705,33 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
     const int bestIndex = (best.Index == 0x7FFFFFFF) ? -1 : best.Index;
     if (bestIndex >= 0)
     {
-        const float3 delta = worldPoint - HealpixPixToVec(uint(bestIndex), StepParams.HealpixOrder);
+        const float3 delta = worldPoint - HealpixPixToVec(uint(bestIndex), Globals.StepFrame.HealpixOrder);
         distance = 6370.0f * 2.0f * asin(clamp(0.5f * length(delta), 0.0f, 1.0f));
     }
 
-    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPoint, StepParams.PointCount);
+    const uint crustAddress = PlateCellReadAddressFromFlat(flattenedPoint, Globals.StepFrame.PointCount);
     StoreCellState(crustAddress, bestIndex, distance);
 }
 
 [shader("compute")][numthreads(64, 1, 1)]
 void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
 {
-    const uint liveLimit = LoadPlateLiveOffset(StepParams.PlateCount);
+    const uint liveLimit = LoadPlateLiveOffset(Globals.StepFrame.PlateCount);
     if (threadID.x >= liveLimit)
     {
         return;
     }
 
     const uint flattenedPoint = LoadLiveCell(threadID.x);
-    const uint plateIndex = PlateOfFlatCell(flattenedPoint, StepParams.PointCount);
-    const uint plateCell = flattenedPoint - plateIndex * StepParams.PointCount;
-    const uint crustAddress = PlateCellReadAddress(plateIndex, plateCell, StepParams.PointCount);
+    const uint plateIndex = PlateOfFlatCell(flattenedPoint, Globals.StepFrame.PointCount);
+    const uint plateCell = flattenedPoint - plateIndex * Globals.StepFrame.PointCount;
+    const uint crustAddress = PlateCellReadAddress(plateIndex, plateCell, Globals.StepFrame.PointCount);
     const CrustFlagBits crustFlags = LoadCrustFlags(crustAddress);
     const bool isContinental = crustFlags.IsContinental();
     
     const float3x4 plateTransform = LoadRotation(plateIndex);
-    const float3 worldPoint = PlateToWorld(HealpixPixToVec(plateCell, StepParams.HealpixOrder), plateTransform);
-    const uint worldPix = HealpixVecToPix(worldPoint, StepParams.HealpixOrder);
+    const float3 worldPoint = PlateToWorld(HealpixPixToVec(plateCell, Globals.StepFrame.HealpixOrder), plateTransform);
+    const uint worldPix = HealpixVecToPix(worldPoint, Globals.StepFrame.HealpixOrder);
 
     int bestFront = 0x7FFFFFFF;
     const uint packed = FrontJfaIn.Load(worldPix);
@@ -773,7 +762,7 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
             uint baseFace;
             int faceX;
             int faceY;
-            HealpixDecode(worldPix, StepParams.HealpixOrder, baseFace, faceX, faceY);
+            HealpixDecode(worldPix, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
 
             float bestCosine = -2.0f;
             for (uint dirIndex = 0u; dirIndex < 8u; ++dirIndex)
@@ -785,7 +774,7 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
                                                      faceY,
                                                      nbDx,
                                                      nbDy,
-                                                     StepParams.HealpixOrder);
+                                                     Globals.StepFrame.HealpixOrder);
                 
                 if (neighbor < 0)
                 {
@@ -801,7 +790,7 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
                     continue;
                 }
 
-                const float candidateCos = dot(worldPoint, HealpixPixToVec(neighborSeed, StepParams.HealpixOrder));
+                const float candidateCos = dot(worldPoint, HealpixPixToVec(neighborSeed, Globals.StepFrame.HealpixOrder));
                 const bool betterCosine = candidateCos > bestCosine;
                 const bool equalCosine = candidateCos == bestCosine;
                 const bool betterSeed = int(neighborSeed) < bestFront;
@@ -818,8 +807,8 @@ void FrontUpliftFromJfaCS(uint3 threadID : SV_DispatchThreadID)
     int finalBestFront = (bestFront != 0x7fffffff) ? bestFront : -1;
     if (finalBestFront > -1)
     {
-        const float3 delta = worldPoint - HealpixPixToVec(uint(finalBestFront), StepParams.HealpixOrder);
-        distanceKm = PlanetRadiusKm * 2.0f * asin(clamp(0.50f * length(delta), 0.0f, 1.0f));
+        const float3 delta = worldPoint - HealpixPixToVec(uint(finalBestFront), Globals.StepFrame.HealpixOrder);
+        distanceKm = Globals.PlanetConfig.PlanetRadiusKm * 2.0f * asin(clamp(0.50f * length(delta), 0.0f, 1.0f));
 
         if (distanceKm > MaxReachKmForCell(isContinental))
         {

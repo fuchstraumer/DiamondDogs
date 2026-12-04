@@ -9,7 +9,7 @@ __include Collision.ShardCcl;
 void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint targetCell = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
 
     if (targetCell >= pointCount)
     {
@@ -18,7 +18,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint acceptedSourceMask = ShardStateIn.Load(ShardJobAcceptedSourceMask);
     const uint acceptedTargetMask = ShardStateIn.Load(ShardJobAcceptedTargetMask);
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const float3 cellPlatePos = HealpixPixToVec(targetCell, order);
     uint targetMask = acceptedTargetMask;
 
@@ -76,7 +76,7 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint pixel = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
 
     if (pixel >= pointCount)
     {
@@ -107,7 +107,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
     // Gather over source cells, like the transfer: each thread is one cell index on every accepted source plate.
     // A scatter from world pixels cleared only the cells some pixel showed; the hidden cells stayed alive and came
     // back as dots of the old plate (and then specks) when it moved.
-    const uint order = StepParams.HealpixOrder;
+    const uint order = Globals.StepFrame.HealpixOrder;
     const float3 cellPlatePos = HealpixPixToVec(pixel, order);
     uint sourceMask = acceptedSourceMask & ~acceptedRetiredMask;
 
@@ -148,7 +148,7 @@ void ClearAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
 void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint worldPoint = threadId.x;
-    const uint pointCount = StepParams.PointCount;
+    const uint pointCount = Globals.StepFrame.PointCount;
 
     if (worldPoint >= pointCount)
     {
@@ -190,9 +190,9 @@ void RefreshOwnersAfterAbsorbCS(uint3 threadId : SV_DispatchThreadID)
 
         if (acceptedTransfer)
         {
-            const float3 worldPos = HealpixPixToVec(worldPoint, StepParams.HealpixOrder);
+            const float3 worldPos = HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder);
             const float3x4 targetRotation = LoadRotation(targetPlate);
-            const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), StepParams.HealpixOrder);
+            const uint targetCell = HealpixVecToPix(WorldToPlate(worldPos, targetRotation), Globals.StepFrame.HealpixOrder);
             const bool targetAlive = LoadCrustFlagsIn(PlateCellReadAddress(targetPlate, targetCell, pointCount)).IsAlive();
 
             if (targetAlive)

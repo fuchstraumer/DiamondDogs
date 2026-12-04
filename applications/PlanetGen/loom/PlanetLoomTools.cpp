@@ -550,7 +550,7 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "CollisionBrakingStrength", &State::CollisionBrakingStrength, { .Range = FieldRange{ 0.0, 100.0 } } },
         Field<State, float>{ "SubductionBorderPullWeight", &State::SubductionBorderPullWeight, { .Range = FieldRange{ 0.0, 10.0 } } },
         Field<State, float>{ "KeelDragScale", &State::KeelDragScale, { .Range = FieldRange{ 0.0, 20.0 } } },
-        Field<State, float>{ "MaxPlateSpeedKmPerMy", &State::MaxPlateSpeedKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "MinTrenchSpeedKmPerMy", &State::MinTrenchSpeedKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
         Field<State, float>{ "RidgePushRatio", &State::RidgePushRatio, { .Range = FieldRange{ 0.0, 2.0 } } },
         Field<State, float>{ "PlateThickeningAgeMy", &State::PlateThickeningAgeMy, { .Unit = "My", .Range = FieldRange{ 1.0, 500.0 } } },
         Field<State, float>{ "SlabSinkTimeMy", &State::SlabSinkTimeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 200.0 } } },

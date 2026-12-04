@@ -144,7 +144,7 @@ namespace planet_loom
         state.CollisionBrakingStrength = 1.5f;
         state.SubductionBorderPullWeight = 0.5f;
         state.KeelDragScale = 1.5f;
-        state.MaxPlateSpeedKmPerMy = 10.0f;
+        state.MinTrenchSpeedKmPerMy = 10.0f;
         state.RidgePushRatio = 0.2f;
         state.PlateThickeningAgeMy = 100.0f;
         // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
@@ -188,7 +188,7 @@ namespace planet_loom
         state.CollisionBrakingStrength = 1.5f;
         state.SubductionBorderPullWeight = 0.5f;
         state.KeelDragScale = 1.5f;
-        state.MaxPlateSpeedKmPerMy = 10.0f;
+        state.MinTrenchSpeedKmPerMy = 10.0f;
         state.RidgePushRatio = 0.2f;
         state.PlateThickeningAgeMy = 100.0f;
         // slab memory stays off until its slab length saturates (board T11: mixed on two seeds without it)
@@ -213,9 +213,9 @@ namespace planet_loom
         }
     }
 
-    ShapingParamsHost PackShapingUniform(const ShapingState& state) noexcept
+    PlanetConfigParamsHost PackShapingUniform(const ShapingState& state) noexcept
     {
-        ShapingParamsHost packed{};
+        PlanetConfigParamsHost packed{};
         packed.BaseUplift = state.BaseUplift;
         packed.ContinentErosion = state.ContinentErosion;
         packed.AccretionRelief = state.AccretionRelief;
@@ -243,7 +243,7 @@ namespace planet_loom
         packed.ErosionDiffusivity = state.ErosionDiffusivity;
         packed.CollapseElevationKm = state.CollapseElevationKm;
         packed.CollapseTimeMy = state.CollapseTimeMy;
-        packed.ErosionPad = 0.0f;
+        packed.ActiveUplift = state.ActiveUplift;
         packed.OceanRidgeDepthKm = state.OceanRidgeDepthKm;
         packed.OceanSubsidenceKm = state.OceanSubsidenceKm;
         packed.OceanMaxDepthKm = state.OceanMaxDepthKm;
@@ -254,8 +254,8 @@ namespace planet_loom
         packed.OceanSedimentMaxKm = state.OceanSedimentMaxKm;
         packed.OceanSedimentTimeMy = state.OceanSedimentTimeMy;
         packed.SubductionInitAgeMy = state.SubductionInitAgeMy;
-        packed.OceanDepthPad1 = 0.0f;
-        packed.OceanDepthPad2 = 0.0f;
+        packed.PlanetRadiusKm = state.PlanetRadiusKm;
+        packed.MaximumPlateSpeed = state.MaximumPlateSpeed;
 
         for (uint32_t i = 0u; i < 4u; ++i)
         {
@@ -279,7 +279,7 @@ namespace planet_loom
         packed.MinCrustThicknessKm = state.MinCrustThicknessKm;
         packed.MaxCrustThicknessKm = state.MaxCrustThicknessKm;
         packed.MaxOceanicCrustThicknessKm = state.MaxOceanicCrustThicknessKm;
-        packed.CrustPhysicsPad = 0.0f;
+        packed.MantleVigor = state.MantleVigor;
         packed.BasalDragAreaExponent = state.BasalDragAreaExponent;
         packed.DragReferenceAreaFraction = state.DragReferenceAreaFraction;
         packed.MinDragAreaFraction = state.MinDragAreaFraction;
@@ -287,15 +287,64 @@ namespace planet_loom
         packed.CollisionBrakingStrength = state.CollisionBrakingStrength;
         packed.SubductionBorderPullWeight = state.SubductionBorderPullWeight;
         packed.KeelDragScale = state.KeelDragScale;
-        packed.MaxPlateSpeedKmPerMy = state.MaxPlateSpeedKmPerMy;
+        packed.MinTrenchSpeedKmPerMy = state.MinTrenchSpeedKmPerMy;
         packed.RidgePushRatio = state.RidgePushRatio;
         packed.PlateThickeningAgeMy = state.PlateThickeningAgeMy;
         packed.SlabSinkTimeMy = state.SlabSinkTimeMy;
         packed.SlabFullLengthKm = state.SlabFullLengthKm;
         packed.TrenchAnchorStrength = state.TrenchAnchorStrength;
         packed.SubductionGuardAgeMy = state.SubductionGuardAgeMy;
-        packed.TrenchPad0 = 0.0f;
-        packed.TrenchPad1 = 0.0f;
+        packed.TrenchElevation = state.TrenchElevation;
+        packed.PeakElevation = state.PeakElevation;
+
+        packed.ConvergentBoundarySpeedThreshold = state.ConvergentBoundarySpeedThreshold;
+        packed.DivergentBoundarySpeedThreshold = state.DivergentBoundarySpeedThreshold;
+        packed.TransformDeadBandSin = state.TransformDeadBandSin;
+        packed.TransformKeepSin = state.TransformKeepSin;
+        packed.SpreadingKeepSin = state.SpreadingKeepSin;
+        packed.PlateDragTime = state.PlateDragTime;
+        packed.SlabPullSpeedLegacy = state.SlabPullSpeedLegacy;
+        packed.SlabFullAgeMy = state.SlabFullAgeMy;
+        packed.RiftSlowSpeed = state.RiftSlowSpeed;
+        packed.RiftFastSpeed = state.RiftFastSpeed;
+        packed.RiftSlowTime = state.RiftSlowTime;
+        packed.RiftPushTime = state.RiftPushTime;
+        packed.TerranePenetrationKm = state.TerranePenetrationKm;
+        packed.CollisionDistanceKm = state.CollisionDistanceKm;
+        packed.CollisionCoefficient = state.CollisionCoefficient;
+        packed.SurgeLimitKm = state.SurgeLimitKm;
+        packed.SurgeRadiusLimitKm = state.SurgeRadiusLimitKm;
+        packed.CollisionAreaKept = state.CollisionAreaKept;
+        packed.HimalayanSurgeThresholdKm = state.HimalayanSurgeThresholdKm;
+        packed.MinEscapeSearchRadiusKm = state.MinEscapeSearchRadiusKm;
+        packed.MinCollisionCells = state.MinCollisionCells;
+        packed.MinDockPolarityVotes = state.MinDockPolarityVotes;
+        packed.DockMaxTerraneDivisor = state.DockMaxTerraneDivisor;
+        packed.DockCooldownSteps = state.DockCooldownSteps;
+        packed.RiftIncubationTimeMy = state.RiftIncubationTimeMy;
+        packed.RiftWaitMy = state.RiftWaitMy;
+        packed.RiftMinimumArea = state.RiftMinimumArea;
+        packed.RiftMinContinentalArea = state.RiftMinContinentalArea;
+        packed.RiftPlateStressArea = state.RiftPlateStressArea;
+        packed.RiftWarp = state.RiftWarp;
+        packed.SupercontinentArea = state.SupercontinentArea;
+        packed.RiftMaxWarmRate = state.RiftMaxWarmRate;
+        packed.PassiveCollapseMinOceanFrac = state.PassiveCollapseMinOceanFrac;
+        packed.PassiveCollapseMinTotalOceanFrac = state.PassiveCollapseMinTotalOceanFrac;
+        packed.PassiveCollapseMinContFrac = state.PassiveCollapseMinContFrac;
+        packed.PassiveCollapseMinCoherence = state.PassiveCollapseMinCoherence;
+        packed.PassiveCollapseConeCos = state.PassiveCollapseConeCos;
+        packed.PassiveCollapseSpeedKmPerMy = state.PassiveCollapseSpeedKmPerMy;
+        packed.PassiveCollapsePushOffsetMy = state.PassiveCollapsePushOffsetMy;
+        packed.RiftPickAttempts = state.RiftPickAttempts;
+        packed.PassiveCollapseMinCoastEdges = state.PassiveCollapseMinCoastEdges;
+        packed.PassiveCollapseMinFreeSlots = state.PassiveCollapseMinFreeSlots;
+        packed.ShardCadenceSteps = state.ShardCadenceSteps;
+        packed.ConfigPad0 = 0u;
+        packed.AtlasLowestKm = state.AtlasLowestKm;
+        packed.AtlasHighestKm = state.AtlasHighestKm;
+        packed.AtlasLandExaggeration = state.AtlasLandExaggeration;
+        packed.AtlasSeaExaggeration = state.AtlasSeaExaggeration;
 
         return packed;
     }

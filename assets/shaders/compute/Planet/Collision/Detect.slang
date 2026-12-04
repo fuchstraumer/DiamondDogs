@@ -7,33 +7,9 @@ __include Core.HEALPix;
 // Terrane Transfer, 1-Dispatch Tiled Suture Distance, Escape Crust Histogram, and Himalayan Surge.
 // Reference: Cortial et al. (2019) Section 4.2, Allegretti et al. (IEEE TPDS 2020), tectonics.py Collide/Terrane/TransferTerrane.
 
-internal static const float TerranePenetrationKm = 300.0f;
-internal static const uint MinCollisionCells = 3u;
 internal static const float CollisionSpeedFixedScale = 1024.0f;
 internal static const uint NoCollisionPair = 0xFFFFFFFFu;
-
-internal static const float CollisionDistanceKm = 4200.0f;
-internal static const float CollisionCoefficient = 1.3e-5f;
-internal static const float SurgeLimitKm = 4.0f;
-internal static const float SurgeRadiusLimitKm = 1500.0f;
-internal static const float CollisionAreaKept = 1.0f;
-internal static const float HimalayanSurgeThresholdKm = 0.1f;
-internal static const float MinEscapeSearchRadiusKm = 2500.0f;
 internal static const int OrogenyHimalayan = 2;
-
-// Docking: a continent on the downgoing plate of an ocean-ocean boundary cannot subduct. When it reaches the
-// overriding plate, it transfers to that plate (terrane accretion). The polarity comes from the ocean-overlap votes
-// of the pair (Front.slang); a pair with fewer votes has no known polarity and does not dock. A terrane larger than
-// 1 / DockMaxTerraneDivisor of the sphere does not transfer: stopping that convergence is the torque pass's job.
-// Docking is OFF: no pair reaches this vote count. Two-seed order 9 runs (2026-12-01) showed larger, less compact
-// plates with more pieces: a docked terrane lands inside the downgoing plate's ocean, and docks weld without limit.
-// Set it back to 8u to turn docking on again, after crust thickness gives accretion a physical rule.
-internal static const uint MinDockPolarityVotes = 0xFFFFFFFFu;
-internal static const uint DockMaxTerraneDivisor = 400u;
-// A pair whose dock was too large waits this many steps before it can dock again. A large continent does not shrink
-// fast, so the wait is long; at 0.5 My steps it is 100 My.
-internal static const uint DockCooldownSteps = 200u;
-
 internal static const float SuturePositionFixedScale = 16384.0f;
 internal static const uint EscapeHistogramBins = 64u;
 internal static const uint SutureTileSize = 64u;
@@ -94,8 +70,8 @@ bool FindContinentalOverlap(in OwnersData owners, out uint lowPlate, out uint hi
         return false;
     }
 
-    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount);
-    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount);
+    const uint bestFlat = PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount);
+    const uint secondFlat = PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), Globals.StepFrame.PointCount);
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(bestFlat);
     const CrustFlagBits secondFlags = LoadCrustFlagsIn(secondFlat);
     if (!bestFlags.IsAlive() || !bestFlags.IsContinental() ||
@@ -125,9 +101,9 @@ bool FindDockingOverlap(in OwnersData owners, out uint lowPlate, out uint highPl
     }
 
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(
-        PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), StepParams.PointCount));
+        PlateCellReadAddress(uint(bestPlate), uint(owners.GetBestCell()), Globals.StepFrame.PointCount));
     const CrustFlagBits secondFlags = LoadCrustFlagsIn(
-        PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), StepParams.PointCount));
+        PlateCellReadAddress(uint(secondPlate), uint(owners.GetSecondCell()), Globals.StepFrame.PointCount));
     if (!bestFlags.IsAlive() || !secondFlags.IsAlive() || bestFlags.IsContinental() == secondFlags.IsContinental())
     {
         return false;
@@ -135,9 +111,9 @@ bool FindDockingOverlap(in OwnersData owners, out uint lowPlate, out uint highPl
 
     const uint low = uint(min(bestPlate, secondPlate));
     const uint high = uint(max(bestPlate, secondPlate));
-    const uint pairBase = (low * StepParams.PlateCount + high) * PairStatStride;
+    const uint pairBase = (low * Globals.StepFrame.PlateCount + high) * PairStatStride;
     const uint pairVotes = PairStats.Load(pairBase + PairStatVotes);
-    if (pairVotes < MinDockPolarityVotes)
+    if (pairVotes < Globals.PlanetConfig.MinDockPolarityVotes)
     {
         return false;
     }
@@ -161,7 +137,7 @@ bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
 {
     if (owners.GetBestPlate() == int(plate))
     {
-        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetBestCell()), StepParams.PointCount));
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetBestCell()), Globals.StepFrame.PointCount));
 
         if (flags.IsAlive() && flags.IsContinental())
         {
@@ -171,7 +147,7 @@ bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
 
     if (owners.GetSecondPlate() == int(plate))
     {
-        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetSecondCell()), StepParams.PointCount));
+        const CrustFlagBits flags = LoadCrustFlagsIn(PlateCellReadAddress(plate, uint(owners.GetSecondCell()), Globals.StepFrame.PointCount));
 
         if (flags.IsAlive() && flags.IsContinental())
         {
@@ -188,8 +164,8 @@ bool HasLiveContinentalCellOf(in OwnersData owners, uint plate)
 // A real first contact still fails: the probes on the hidden plate's side find its continent.
 bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate, uint hiddenPlate)
 {
-    const float cellSpacingKm = sqrt(2.0f * HealpixTwoPi / float(StepParams.PointCount)) * PlanetRadiusKm;
-    const float halfPenetrationAngle = 0.5f * (TerranePenetrationKm + cellSpacingKm) / PlanetRadiusKm;
+    const float cellSpacingKm = sqrt(2.0f * HealpixTwoPi / float(Globals.StepFrame.PointCount)) * Globals.PlanetConfig.PlanetRadiusKm;
+    const float halfPenetrationAngle = 0.5f * (Globals.PlanetConfig.TerranePenetrationKm + cellSpacingKm) / Globals.PlanetConfig.PlanetRadiusKm;
 
     const float3 referenceAxis = abs(worldPoint.z) < 0.9f
         ? float3(0.0f, 0.0f, 1.0f)
@@ -211,7 +187,7 @@ bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate, ui
             const float2 compass = k_ProbeCompass[dirIndex];
             const float3 probeDirection = normalize(
                 worldPoint * cosAngle + (tangentU * compass.x + tangentV * compass.y) * sinAngle);
-            const uint probePoint = HealpixVecToPix(probeDirection, StepParams.HealpixOrder);
+            const uint probePoint = HealpixVecToPix(probeDirection, Globals.StepFrame.HealpixOrder);
             const OwnersData probeOwners = LoadOwnersIn(probePoint);
 
             uint probeLow;
@@ -239,7 +215,7 @@ bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate, ui
 void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint worldPointIndex = threadId.x;
-    if (worldPointIndex >= StepParams.PointCount)
+    if (worldPointIndex >= Globals.StepFrame.PointCount)
     {
         return;
     }
@@ -259,14 +235,14 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
     // A collision counts at lowPlate * PlateCount + highPlate. A dock counts in the other triangle of the same
     // tables, at highPlate * PlateCount + lowPlate, so that SelectCollisionPairCS can give collisions priority.
     const uint pairIndex = isDocking
-        ? highPlate * StepParams.PlateCount + lowPlate
-        : lowPlate * StepParams.PlateCount + highPlate;
+        ? highPlate * Globals.StepFrame.PlateCount + lowPlate
+        : lowPlate * Globals.StepFrame.PlateCount + highPlate;
     const uint pairBase = pairIndex * PairStatStride;
     const float4 poleRatesLow = LoadPoleRates(lowPlate);
     const float4 poleRatesHigh = LoadPoleRates(highPlate);
     const float3 relativeSpin = (poleRatesLow.xyz * poleRatesLow.w) - (poleRatesHigh.xyz * poleRatesHigh.w);
-    const float3 worldPoint = HealpixPixToVec(worldPointIndex, StepParams.HealpixOrder);
-    const float convergenceSpeed = length(cross(relativeSpin, worldPoint)) * PlanetRadiusKm;
+    const float3 worldPoint = HealpixPixToVec(worldPointIndex, Globals.StepFrame.HealpixOrder);
+    const float convergenceSpeed = length(cross(relativeSpin, worldPoint)) * Globals.PlanetConfig.PlanetRadiusKm;
 
     PairStats.Add(pairBase + PairStatCollisionCount, 1u);
     PairStats.Add(pairBase + PairStatCollisionSpeedSum, uint(round(convergenceSpeed * CollisionSpeedFixedScale)));
@@ -280,7 +256,7 @@ void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
 
 uint CurrentStepIndex()
 {
-    return uint(round(Pass3Constants.Time / max(StepParams.TimeStepMy, 1.0e-6f)));
+    return uint(round(Globals.StepFrame.Time / max(Globals.StepFrame.TimeStepMy, 1.0e-6f)));
 }
 
 // The dock pair for this step: the first dock pair after a start index that moves by one pair each step. A pair in
@@ -293,16 +269,16 @@ uint SelectDockPair(uint lane, uint totalPairs)
 
     for (uint pairIndex = lane; pairIndex < totalPairs; pairIndex += 32u)
     {
-        const uint plateA = pairIndex / StepParams.PlateCount;
-        const uint plateB = pairIndex % StepParams.PlateCount;
+        const uint plateA = pairIndex / Globals.StepFrame.PlateCount;
+        const uint plateB = pairIndex % Globals.StepFrame.PlateCount;
         if (plateA >= plateB)
         {
             continue;
         }
 
-        const uint dockIndex = plateB * StepParams.PlateCount + plateA;
+        const uint dockIndex = plateB * Globals.StepFrame.PlateCount + plateA;
         const bool coolingDown = stepIndex < DockCooldownIn.Load(pairIndex);
-        if (!coolingDown && PairStatsIn.Load(dockIndex * PairStatStride + PairStatCollisionCount) >= MinCollisionCells)
+        if (!coolingDown && PairStatsIn.Load(dockIndex * PairStatStride + PairStatCollisionCount) >= Globals.PlanetConfig.MinCollisionCells)
         {
             localBestKey = min(localBestKey, (pairIndex + totalPairs - startPair) % totalPairs);
         }
@@ -317,7 +293,7 @@ uint SelectDockPair(uint lane, uint totalPairs)
 void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint lane = laneInGroup.x;
-    const uint totalPairs = StepParams.PlateCount * StepParams.PlateCount;
+    const uint totalPairs = Globals.StepFrame.PlateCount * Globals.StepFrame.PlateCount;
 
     uint localBestPair = NoCollisionPair;
     for (uint pairIndex = lane; pairIndex < totalPairs; pairIndex += 32u)
@@ -325,7 +301,7 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
         const uint pairBase = pairIndex * PairStatStride;
         const uint overlapCount = PairStatsIn.Load(pairBase + PairStatCollisionCount);
         const uint deepCount = PairStatsIn.Load(pairBase + PairStatCollisionDeepCount);
-        if (overlapCount >= MinCollisionCells && deepCount > 0u)
+        if (overlapCount >= Globals.PlanetConfig.MinCollisionCells && deepCount > 0u)
         {
             localBestPair = min(localBestPair, pairIndex);
         }
@@ -365,9 +341,9 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
         return;
     }
 
-    const uint plateA = winningPair / StepParams.PlateCount;
-    const uint plateB = winningPair % StepParams.PlateCount;
-    const uint countIndex = isDockJob ? (plateB * StepParams.PlateCount + plateA) : winningPair;
+    const uint plateA = winningPair / Globals.StepFrame.PlateCount;
+    const uint plateB = winningPair % Globals.StepFrame.PlateCount;
+    const uint countIndex = isDockJob ? (plateB * Globals.StepFrame.PlateCount + plateA) : winningPair;
     const uint countBase = countIndex * PairStatStride;
     const uint overlapCount = max(PairStatsIn.Load(countBase + PairStatCollisionCount), 1u);
     const float averageSpeed = (float(PairStatsIn.Load(countBase + PairStatCollisionSpeedSum)) / CollisionSpeedFixedScale)
@@ -389,11 +365,11 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
     CollisionState.Store(CollisionSuturePosSumBase + 1u, 0u);
     CollisionState.Store(CollisionSuturePosSumBase + 2u, 0u);
 
-    const uint tilesPerPlate = StepParams.PointCount >> 8u;
-    const uint blocksPerPlate = StepParams.PointCount >> 2u;
+    const uint tilesPerPlate = Globals.StepFrame.PointCount >> 8u;
+    const uint blocksPerPlate = Globals.StepFrame.PointCount >> 2u;
     const uint tileGroups = 2u * tilesPerPlate;
     const uint blockGroups = ((2u * blocksPerPlate) + 63u) / 64u;
-    const uint cellGroups = (StepParams.PointCount + 63u) / 64u;
+    const uint cellGroups = (Globals.StepFrame.PointCount + 63u) / 64u;
 
     CollideDispatch.Store(0u, tileGroups);
     CollideDispatch.Store(1u, 1u);

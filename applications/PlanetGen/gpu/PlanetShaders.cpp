@@ -72,6 +72,10 @@ namespace planet
             const size_t axis = static_cast<size_t>(found - axisNames.begin());
             return values[axis].IntegralValue != 0u ? CrustFlagStorage::Bytes : CrustFlagStorage::Words;
         }
+
+        void BindPassSets(rhi::CommandBuffer& command_buffer,
+                          const rhi::ManifestProgram& program,
+                          const std::vector<VkDescriptorSet>& sets);
     }
 
     struct PlanetShadersImpl
@@ -95,8 +99,8 @@ namespace planet
     {
         VkDevice Device{ VK_NULL_HANDLE };
         VkDescriptorPool Pool{ VK_NULL_HANDLE };
-        // in the sequence of PlanetShadersImpl::Passes
-        std::vector<VkDescriptorSet> Sets;
+        // in the sequence of PlanetShadersImpl::Passes; each pass owns one set per descriptor group
+        std::vector<std::vector<VkDescriptorSet>> PassSets;
 
         ~PassBindingsImpl();
     };
@@ -299,16 +303,23 @@ namespace planet
     {
         auto bindings = std::make_unique<PassBindingsImpl>();
         bindings->Device = impl->Device;
-        const uint32_t setCount = static_cast<uint32_t>(impl->Passes.size());
+
+        uint32_t totalSets = 0u;
+        for (const PlanetShadersImpl::Pass& pass : impl->Passes)
+        {
+            totalSets += static_cast<uint32_t>(pass.Program->SetLayouts().size());
+        }
+
+        const uint32_t poolSetCount = std::max(totalSets, 1u);
         const std::array<VkDescriptorPoolSize, 3> poolSizes
         {
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, k_StorageBuffersPerSet * setCount },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, k_UniformBuffersPerSet * setCount },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2u * setCount },
+            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, k_StorageBuffersPerSet * poolSetCount },
+            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, k_UniformBuffersPerSet * poolSetCount },
+            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2u * poolSetCount },
         };
         const VkDescriptorPoolCreateInfo poolInfo
         {
-            VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, setCount,
+            VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, poolSetCount,
             static_cast<uint32_t>(poolSizes.size()), poolSizes.data()
         };
 
@@ -317,27 +328,137 @@ namespace planet
             return std::unexpected(PlanetGpuError::DescriptorPoolFailed);
         }
 
+        const lodestone::manifest::EnvironmentView& environment = impl->Index->View();
+        const std::optional<lodestone::manifest::VariantView> variantView = environment.VariantByKey(impl->Variant);
+
+        if (!variantView.has_value())
+        {
+            return std::unexpected(PlanetGpuError::VariantNotFound);
+        }
+
+        bindings->PassSets.reserve(impl->Passes.size());
+
         for (const PlanetShadersImpl::Pass& pass : impl->Passes)
         {
-            const VkDescriptorSetLayout setLayout = pass.Program->SetLayouts()[0].As<VkDescriptorSetLayout>();
-            const VkDescriptorSetAllocateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, bindings->Pool, 1, &setLayout };
-            VkDescriptorSet set = VK_NULL_HANDLE;
+            const std::span<const rhi::DescriptorSetLayoutHandle> layoutHandles = pass.Program->SetLayouts();
+            std::vector<VkDescriptorSetLayout> vkLayouts;
+            vkLayouts.reserve(layoutHandles.size());
 
-            if (vkAllocateDescriptorSets(impl->Device, &setInfo, &set) != VK_SUCCESS)
+            for (const rhi::DescriptorSetLayoutHandle handle : layoutHandles)
+            {
+                vkLayouts.push_back(handle.As<VkDescriptorSetLayout>());
+            }
+
+            std::vector<VkDescriptorSet> sets(vkLayouts.size(), VK_NULL_HANDLE);
+            const VkDescriptorSetAllocateInfo setInfo
+            {
+                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                nullptr,
+                bindings->Pool,
+                static_cast<uint32_t>(vkLayouts.size()),
+                vkLayouts.data(),
+            };
+
+            if (vkAllocateDescriptorSets(impl->Device, &setInfo, sets.data()) != VK_SUCCESS)
             {
                 return std::unexpected(PlanetGpuError::DescriptorPoolFailed);
             }
 
-            const std::array<std::string_view, 1> names{ pass.EntryPoint };
-            std::optional<std::string> error = WriteManifestDescriptors(impl->Device, set, *impl->Index, impl->Variant, names, resources);
+            const lodestone::manifest::ManifestResult<uint32_t> entryIndex =
+                environment.Module().FindEntryPointIndex(pass.EntryPoint);
 
-            if (error.has_value())
+            if (!entryIndex.has_value())
             {
-                std::println(stderr, "PlanetShaders: {}: {}", pass.EntryPoint, *error);
-                return std::unexpected(PlanetGpuError::DescriptorWriteFailed);
+                return std::unexpected(PlanetGpuError::EntryPointNotFound);
             }
 
-            bindings->Sets.push_back(set);
+            const lodestone::manifest::EntryPointInstanceView instance = variantView->EntryPoint(*entryIndex);
+            std::vector<VkDescriptorBufferInfo> bufferInfos;
+            std::vector<VkDescriptorImageInfo> imageInfos;
+            std::vector<VkWriteDescriptorSet> writes;
+            bufferInfos.reserve(32u);
+            imageInfos.reserve(4u);
+            writes.reserve(32u);
+
+            for (const lodestone::manifest::ResolvedResource reflected : instance.Layout())
+            {
+                const uint32_t group = reflected.PlacementValue().Word0;
+                const uint32_t binding = reflected.PlacementValue().Word1;
+
+                if (group >= sets.size())
+                {
+                    std::println(stderr, "PlanetShaders: {}: binding '{}' group {} out of range ({})",
+                                 pass.EntryPoint, reflected.Name(), group, sets.size());
+                    return std::unexpected(PlanetGpuError::DescriptorWriteFailed);
+                }
+
+                auto found = resources.find(reflected.Name());
+
+                if (found == resources.end())
+                {
+                    constexpr std::string_view k_SameAsPrefix{ "SameAs:" };
+                    const uint32_t tagCount = reflected.TagCount();
+
+                    for (uint32_t tagIndex = 0u; tagIndex < tagCount; ++tagIndex)
+                    {
+                        const std::string_view tag = reflected.Tag(tagIndex);
+                        if (tag.starts_with(k_SameAsPrefix))
+                        {
+                            found = resources.find(tag.substr(k_SameAsPrefix.size()));
+                            break;
+                        }
+                    }
+                }
+
+                if (found == resources.end())
+                {
+                    std::println(stderr, "PlanetShaders: {}: missing resource '{}'", pass.EntryPoint, reflected.Name());
+                    return std::unexpected(PlanetGpuError::DescriptorWriteFailed);
+                }
+
+                const BoundResource& bound = found->second;
+                VkWriteDescriptorSet write{};
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.dstSet = sets[group];
+                write.dstBinding = binding;
+                write.dstArrayElement = 0u;
+                write.descriptorCount = 1u;
+
+                switch (reflected.Kind())
+                {
+                case lodestone::BindingKind::UniformBuffer:
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                    bufferInfos.push_back(VkDescriptorBufferInfo{
+                        reinterpret_cast<VkBuffer>(bound.Resource.VkHandle), 0u, VK_WHOLE_SIZE });
+                    write.pBufferInfo = &bufferInfos.back();
+                    break;
+                case lodestone::BindingKind::StorageBuffer:
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    bufferInfos.push_back(VkDescriptorBufferInfo{
+                        reinterpret_cast<VkBuffer>(bound.Resource.VkHandle), 0u, VK_WHOLE_SIZE });
+                    write.pBufferInfo = &bufferInfos.back();
+                    break;
+                case lodestone::BindingKind::StorageTexture:
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                    imageInfos.push_back(VkDescriptorImageInfo{
+                        VK_NULL_HANDLE, reinterpret_cast<VkImageView>(bound.Resource.VkViewHandle), VK_IMAGE_LAYOUT_GENERAL });
+                    write.pImageInfo = &imageInfos.back();
+                    break;
+                default:
+                    std::println(stderr, "PlanetShaders: {}: unsupported binding kind for '{}'",
+                                 pass.EntryPoint, reflected.Name());
+                    return std::unexpected(PlanetGpuError::DescriptorWriteFailed);
+                }
+
+                writes.push_back(write);
+            }
+
+            if (!writes.empty())
+            {
+                vkUpdateDescriptorSets(impl->Device, static_cast<uint32_t>(writes.size()), writes.data(), 0u, nullptr);
+            }
+
+            bindings->PassSets.push_back(std::move(sets));
         }
 
         return std::make_unique<PassBindings>(std::move(bindings));
@@ -352,11 +473,9 @@ namespace planet
         // a name that Create did not get is a programming error
         assert(pass != nullptr);
         const size_t passIndex = static_cast<size_t>(pass - impl->Passes.data());
-        const rhi::DescriptorSetHandle set{ reinterpret_cast<uint64_t>(bindings.impl->Sets[passIndex]) };
         const uint32_t workgroupX = pass->Program->Workgroup()[0];
 
-        RhiAssert(command_buffer.BindShaders(pass->Program->Program()));
-        command_buffer.BindDescriptorSets(rhi::PipelineBindPoint::Compute, pass->Program->PipelineLayout(), 0, std::span{ &set, 1 });
+        BindPassSets(command_buffer, *pass->Program, bindings.impl->PassSets[passIndex]);
         command_buffer.Dispatch((thread_count + workgroupX - 1u) / workgroupX, 1, 1);
     }
 
@@ -369,11 +488,9 @@ namespace planet
         const PlanetShadersImpl::Pass* pass = impl->Find(entry_point);
         assert(pass != nullptr);
         const size_t passIndex = static_cast<size_t>(pass - impl->Passes.data());
-        const rhi::DescriptorSetHandle set{ reinterpret_cast<uint64_t>(bindings.impl->Sets[passIndex]) };
         const uint32_t workgroupX = pass->Program->Workgroup()[0];
 
-        RhiAssert(command_buffer.BindShaders(pass->Program->Program()));
-        command_buffer.BindDescriptorSets(rhi::PipelineBindPoint::Compute, pass->Program->PipelineLayout(), 0, std::span{ &set, 1 });
+        BindPassSets(command_buffer, *pass->Program, bindings.impl->PassSets[passIndex]);
         command_buffer.PushConstants(pass->Program->PipelineLayout(), rhi::ShaderStageFlags::Compute, 0u, push_constants);
         command_buffer.Dispatch((thread_count + workgroupX - 1u) / workgroupX, 1, 1);
     }
@@ -388,13 +505,11 @@ namespace planet
         // a name that Create did not get is a programming error
         assert(pass != nullptr);
         const size_t passIndex = static_cast<size_t>(pass - impl->Passes.data());
-        const rhi::DescriptorSetHandle set{ reinterpret_cast<uint64_t>(bindings.impl->Sets[passIndex]) };
         const std::array<uint32_t, 3> workgroup = pass->Program->Workgroup();
         const uint32_t wgX = workgroup[0];
         const uint32_t wgY = workgroup[1];
 
-        RhiAssert(command_buffer.BindShaders(pass->Program->Program()));
-        command_buffer.BindDescriptorSets(rhi::PipelineBindPoint::Compute, pass->Program->PipelineLayout(), 0, std::span{ &set, 1 });
+        BindPassSets(command_buffer, *pass->Program, bindings.impl->PassSets[passIndex]);
         command_buffer.Dispatch((width + wgX - 1u) / wgX, (height + wgY - 1u) / wgY, 1u);
     }
 
@@ -408,10 +523,8 @@ namespace planet
         // a name that Create did not get is a programming error
         assert(pass != nullptr);
         const size_t passIndex = static_cast<size_t>(pass - impl->Passes.data());
-        const rhi::DescriptorSetHandle set{ reinterpret_cast<uint64_t>(bindings.impl->Sets[passIndex]) };
 
-        RhiAssert(command_buffer.BindShaders(pass->Program->Program()));
-        command_buffer.BindDescriptorSets(rhi::PipelineBindPoint::Compute, pass->Program->PipelineLayout(), 0, std::span{ &set, 1 });
+        BindPassSets(command_buffer, *pass->Program, bindings.impl->PassSets[passIndex]);
         command_buffer.DispatchIndirect(arguments, offset);
     }
 
@@ -434,5 +547,28 @@ namespace planet
             rhi::PipelineStage::ComputeShader, rhi::Access::ShaderStorageRead | rhi::Access::ShaderStorageWrite
         };
         command_buffer.Barrier(rhi::DependencyInfo{ std::span{ &barrier, 1 }, {}, {} });
+    }
+
+    namespace
+    {
+        void BindPassSets(rhi::CommandBuffer& command_buffer,
+                          const rhi::ManifestProgram& program,
+                          const std::vector<VkDescriptorSet>& sets)
+        {
+            std::array<rhi::DescriptorSetHandle, 8> handles{};
+            const size_t count = std::min(sets.size(), handles.size());
+
+            for (size_t i = 0u; i < count; ++i)
+            {
+                handles[i] = rhi::DescriptorSetHandle{ reinterpret_cast<uint64_t>(sets[i]) };
+            }
+
+            RhiAssert(command_buffer.BindShaders(program.Program()));
+            command_buffer.BindDescriptorSets(
+                rhi::PipelineBindPoint::Compute,
+                program.PipelineLayout(),
+                0u,
+                std::span<const rhi::DescriptorSetHandle>{ handles.data(), count });
+        }
     }
 }
