@@ -205,11 +205,11 @@ struct PlanetConfigParams
     float AtlasLandExaggeration;
     float AtlasSeaExaggeration;
 
-    // Edge chains (EdgeChains.slang): kind hysteresis, opening dead band, and piece sizes in boundary cells
+    // Edge chains (EdgeChains.slang): kind hysteresis, opening dead band, and minimum chain/hinge lengths in km
     float ChainKindHoldMy;
     float ChainDeadbandKmPerMy;
-    uint ChainMinCells;
-    uint ChainHingeMinCells;
+    float ChainMinLengthKm;
+    float ChainHingeMinLengthKm;
 };
 
 struct PlanetGlobals
@@ -426,6 +426,8 @@ IntsIn EdgeChainSlotIn;
 Counters EdgeChainScratch;
 // 256 chain slots x 16 words (EdgeChains.slang, ChainState*), kept across steps.
 Words EdgeChainState;
+[ls_resource_tags("SameAs:EdgeChainState")]
+WordsIn EdgeChainStateIn;
 // Compact list of boundary world points built by EdgeChainInitCS (up to PointCount uints).
 Words EdgeChainBoundaryCells;
 [ls_resource_tags("SameAs:EdgeChainBoundaryCells")]

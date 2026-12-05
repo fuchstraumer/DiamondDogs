@@ -1,6 +1,7 @@
 implementing PlanetLab;
 __include Core.Bindings;
 __include Core.Types;
+__include Boundaries.Classify;
 
 // Advances plate Euler poles, angular rates, and plate-to-world rotation matrices on the GPU
 // from Pass 6 torque sums. ClearStepCountersCS clears per-step plate/pair/tile-return counters for the next tick.
@@ -91,6 +92,71 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
             const float keep = exp(-dt * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.SlabSinkTimeMy);
             slabMemory = PlateSlabMemory.Load(plate).xyz * keep + flux;
             pull += mul(frameBefore, slabMemory);
+        }
+        else if (cellCount > 0)
+        {
+            // Track E4: persistent per-chain slab pull from capped EdgeChainState[ChainStateSlabLengthKm].
+            // Pulls the downgoing plate toward the trench centroid even when local convergence briefly pauses.
+            const int4 posLow = PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosLow);
+            const int4 posHigh = PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosHigh);
+            const float3 positionSum = float3(
+                WideSumToFloat(posLow.x, posHigh.x),
+                WideSumToFloat(posLow.y, posHigh.y),
+                WideSumToFloat(posLow.z, posHigh.z)
+            ) * (1.0f / 16384.0f);
+            const float3 centroidLocal = positionSum / float(cellCount);
+            const float3 centroidWorld = mul(frameBefore, centroidLocal);
+            const float cellKm = Globals.PlanetConfig.PlanetRadiusKm * sqrt(4.0f * Pi / float(Globals.StepFrame.PointCount));
+            const float fullLengthKm = max(Globals.PlanetConfig.SlabFullLengthKm, 1.0f);
+
+            for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
+            {
+                const uint stateBase = slot * ChainStateStride;
+                const uint kind = EdgeChainStateIn.Load(stateBase + ChainStateKind);
+
+                if (kind == ChainKindFree)
+                {
+                    continue;
+                }
+
+                const float slabLengthKm = asfloat(EdgeChainStateIn.Load(stateBase + ChainStateSlabLengthKm));
+
+                if (slabLengthKm <= 0.0f)
+                {
+                    continue;
+                }
+
+                const uint polarity = EdgeChainStateIn.Load(stateBase + ChainStatePolarity);
+
+                if (polarity != ChainPolarityLowDown && polarity != ChainPolarityHighDown)
+                {
+                    continue;
+                }
+
+                const uint pair = EdgeChainStateIn.Load(stateBase + ChainStatePair);
+                const uint downPlate = (polarity == ChainPolarityLowDown) ? (pair & 31u) : ((pair >> 5u) & 31u);
+
+                if (downPlate != plate)
+                {
+                    continue;
+                }
+
+                const uint chainCells = EdgeChainStateIn.Load(stateBase + ChainStateCells);
+                const float trenchLengthKm = 0.5f * float(chainCells) * cellKm;
+                const float downAgeFactor = asfloat(EdgeChainStateIn.Load(stateBase + ChainStateDownAgeFactor));
+                const float lengthFactor = clamp(slabLengthKm / fullLengthKm, 0.0f, 1.0f);
+                const float3 chainCenter = float3(
+                    asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosX)),
+                    asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosY)),
+                    asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosZ)));
+                const float3 axis = cross(centroidWorld, chainCenter);
+                const float axisLen = length(axis);
+
+                if (axisLen > 1.0e-6f)
+                {
+                    pull += (axis / axisLen) * (trenchLengthKm * downAgeFactor * lengthFactor);
+                }
+            }
         }
 
         PlateSlabMemory.Store(plate, float4(slabMemory, 0.0f));

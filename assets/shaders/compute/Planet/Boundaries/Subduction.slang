@@ -200,21 +200,60 @@ void KillIfSubducted(uint plate, uint cell)
     const float cellAgeMy = max(Globals.StepFrame.Time - LoadCrustStateIn(flat).GetBirth(), 0.0f);
     const float minClosingSpeed = ConvergenceThresholdForAge(cellAgeMy, Globals.PlanetConfig.SubductionInitAgeMy);
 
-    // probe only (0 in every preset): keep young ocean that still touches its own plate's exposed crust; buried cells
-    // still die. It tests how much of the young-under-young kill comes from the rift hinge.
-    if (Globals.PlanetConfig.SubductionGuardAgeMy > 0.0f && cellAgeMy < Globals.PlanetConfig.SubductionGuardAgeMy)
-    {
-        float3 unusedGuardNormal;
+    // Track E3: check persistent edge-chain kind and polarity at worldPoint.
+    // On a confirmed Ridge/Transform or the overriding side of a confirmed Trench:
+    //   - keep 1-cell edge overlaps alive (stops young-under-young hinge and transform kills),
+    //   - cleanly trim buried (>= 2 cells deep) overlaps without crediting slab flux (D2: no pinned tiles).
+    const uint chainWord = uint(EdgeChainSlotIn.Load(worldPoint));
+    const bool hasChain = ChainWordSlot(chainWord) != 0u;
+    const uint chainKind = ChainWordKind(chainWord);
+    const bool confirmedNonTrench = hasChain && (chainKind == ChainKindRidge || chainKind == ChainKindTransform);
+    bool wrongTrenchSide = false;
 
-        if (EstimateBoundaryNormalTowardPlate(HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder), worldPoint, plate,
-                                              unusedGuardNormal))
+    if (hasChain && chainKind == ChainKindTrench)
+    {
+        const uint polarity = ChainWordPolarity(chainWord);
+        const uint lowPlate = ChainWordLowPlate(chainWord);
+        const uint highPlate = ChainWordHighPlate(chainWord);
+        const bool pairMatch = (plate == lowPlate && uint(topPlate) == highPlate) ||
+                               (plate == highPlate && uint(topPlate) == lowPlate);
+
+        if (pairMatch)
         {
-            return;
+            if (polarity == ChainPolarityLowDown && plate != lowPlate)
+            {
+                wrongTrenchSide = true;
+            }
+            else if (polarity == ChainPolarityHighDown && plate != highPlate)
+            {
+                wrongTrenchSide = true;
+            }
         }
     }
 
+    const bool nonTrenchOverlap = confirmedNonTrench || wrongTrenchSide;
+    const float3 killWorldPos = HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder);
+    float3 exposedNormal;
+    const bool hasExposedSelf = EstimateBoundaryNormalTowardPlate(killWorldPos, worldPoint, plate, exposedNormal);
+
+    // Decision D2: non-trench overlaps are trimmed cleanly without slab-flux credit (preventing pinned tiles and
+    // 1-cell pinhole fragments), while young-crust edge overlaps (< DiagYoungKillMy) on non-trench chains are
+    // protected from rift-hinge self-subduction.
+    if (nonTrenchOverlap && hasExposedSelf && cellAgeMy < DiagYoungKillMy)
+    {
+        return;
+    }
+
+    // probe only (0 in every preset): keep young ocean that still touches its own plate's exposed crust; buried cells
+    // still die. It tests how much of the young-under-young kill comes from the rift hinge.
+    if (Globals.PlanetConfig.SubductionGuardAgeMy > 0.0f && cellAgeMy < Globals.PlanetConfig.SubductionGuardAgeMy &&
+        hasExposedSelf)
+    {
+        return;
+    }
+
     if (!IsTopCellAtNeighbor(worldPoint, int(plate), int(cell)) &&
-        IsOverlapClosingFasterThan(HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder),
+        IsOverlapClosingFasterThan(killWorldPos,
                                    worldPoint,
                                    uint(topPlate),
                                    plate,
@@ -222,7 +261,7 @@ void KillIfSubducted(uint plate, uint cell)
     {
         StoreCrustFlags(flat, PackCrustFlags(false, false));
 
-        if (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f)
+        if (!nonTrenchOverlap && Globals.PlanetConfig.SlabSinkTimeMy > 0.0f)
         {
             AddSlabFlux(plate, localPos, cellAgeMy);
         }
@@ -231,9 +270,25 @@ void KillIfSubducted(uint plate, uint cell)
         const uint diagBase = plate * DiagCellLossWords;
         DiagKillStats.Add(diagBase + ageBin, 1u);
 
-        // diagnostics only: the boundary class at the kill point (0 none, 1 closing, 2 spreading, 3 transform) for young
-        // and older cells, the kill under a continent, and the kill by the buried rule (no closing test ran)
-        const uint boundaryClass = uint(BoundaryClassIn.Load(worldPoint)) & 3u;
+        // diagnostics only: map chain kind to legacy class bins (0 none, 1 trench, 2 ridge, 3 transform)
+        uint boundaryClass = 0u;
+
+        if (hasChain)
+        {
+            if (chainKind == ChainKindTrench)
+            {
+                boundaryClass = 1u;
+            }
+            else if (chainKind == ChainKindRidge)
+            {
+                boundaryClass = 2u;
+            }
+            else if (chainKind == ChainKindTransform)
+            {
+                boundaryClass = 3u;
+            }
+        }
+
         const uint youngOffset = (cellAgeMy < DiagYoungKillMy) ? 0u : 4u;
         DiagKillStats.Add(diagBase + DiagKillBoundaryClassBase + youngOffset + boundaryClass, 1u);
 
@@ -348,19 +403,27 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         if (convergent)
         {
             const bool collision = crustFlagsTop.IsContinental() && crustFlagsUnder.IsContinental();
-            const uint frontType = collision ? FrontTypeCollision : FrontTypeSubductionOverlap;
-            frontState = ComputeFrontValues(crustFlagsUnder,
-                                            point,
-                                            worldPoint,
-                                            topPlate,
-                                            underPlate,
-                                            underFlat,
-                                            frontType);
-            wroteFront = true;
+            const uint chainWord = uint(EdgeChainSlotIn.Load(point));
+            const uint chainKind = ChainWordKind(chainWord);
+            const bool blockSubduction = !killUnderCell && !collision && ChainWordSlot(chainWord) != 0u &&
+                                         (chainKind == ChainKindRidge || chainKind == ChainKindTransform);
 
-            if (killUnderCell && !collision)
+            if (!blockSubduction)
             {
-                StoreCrustFlags(underFlat, PackCrustFlags(false, crustFlagsUnder.IsContinental()));
+                const uint frontType = collision ? FrontTypeCollision : FrontTypeSubductionOverlap;
+                frontState = ComputeFrontValues(crustFlagsUnder,
+                                                point,
+                                                worldPoint,
+                                                topPlate,
+                                                underPlate,
+                                                underFlat,
+                                                frontType);
+                wroteFront = true;
+
+                if (killUnderCell && !collision)
+                {
+                    StoreCrustFlags(underFlat, PackCrustFlags(false, crustFlagsUnder.IsContinental()));
+                }
             }
         }
     }
@@ -468,13 +531,22 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
 
         if (bestFrontType != FrontTypeNone)
         {
-            frontState = ComputeFrontValues(bestNeighborFlags,
-                                            point,
-                                            worldPoint,
-                                            topPlate,
-                                            bestNeighborPlate,
-                                            bestNeighborFlat,
-                                            bestFrontType);
+            const uint chainWord = uint(EdgeChainSlotIn.Load(point));
+            const uint chainKind = ChainWordKind(chainWord);
+            const bool blockSubduction = !killUnderCell && bestFrontType != FrontTypeCollision &&
+                                         ChainWordSlot(chainWord) != 0u &&
+                                         (chainKind == ChainKindRidge || chainKind == ChainKindTransform);
+
+            if (!blockSubduction)
+            {
+                frontState = ComputeFrontValues(bestNeighborFlags,
+                                                point,
+                                                worldPoint,
+                                                topPlate,
+                                                bestNeighborPlate,
+                                                bestNeighborFlat,
+                                                bestFrontType);
+            }
         }
     }
 

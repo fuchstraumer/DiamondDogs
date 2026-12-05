@@ -119,10 +119,34 @@ internal void WaveAddPlateBrake(in uint targetPlate, in int3 intCoupledSpin, in 
 // velocity only, in the same 3x3 system as the collision brake. It is one-sided: a trench rolls back freely and the
 // top plate may follow it, so the term acts only where the top plate advanced toward the under plate last step. Velocity along n at p is spin . (p x n), so the term
 // is w a a^T with a = p x n, which is w (I - p p^T - n n^T): add w to the weight and w (p p^T + n n^T) to the sum.
+internal int OtherPlateFromChainWord(uint chainWord, int ownPlate)
+{
+    const uint lowPlate = ChainWordLowPlate(chainWord);
+    const uint highPlate = ChainWordHighPlate(chainWord);
+
+    if (lowPlate == highPlate)
+    {
+        return -1;
+    }
+
+    if (ownPlate == int(lowPlate))
+    {
+        return int(highPlate);
+    }
+
+    if (ownPlate == int(highPlate))
+    {
+        return int(lowPlate);
+    }
+
+    return -1;
+}
+
 internal void AddTrenchAnchor(in uint pointID, in uint frontType)
 {
     const OwnersData owners = LoadOwnersIn(pointID);
     const int topPlate = owners.GetBestPlate();
+    const uint chainWord = uint(EdgeChainSlotIn.Load(pointID));
     int underPlate = -1;
 
     if (frontType == 1u)
@@ -131,11 +155,7 @@ internal void AddTrenchAnchor(in uint pointID, in uint frontType)
     }
     else
     {
-        const uint boundaryRaw = uint(BoundaryClassIn.Load(pointID));
-        if ((boundaryRaw & 3u) != 0u)
-        {
-            underPlate = int((boundaryRaw >> 8u) & 31u);
-        }
+        underPlate = OtherPlateFromChainWord(chainWord, topPlate);
     }
 
     if (topPlate < 0 || underPlate < 0 || topPlate == underPlate ||
@@ -162,9 +182,11 @@ internal void AddTrenchAnchor(in uint pointID, in uint frontType)
         return;
     }
 
-    // a young slab is short and holds little: weight by the slab age, as the slab pull does
+    // Track E4: weight trench anchor by the chain's capped SlabLengthKm when on a confirmed trench chain.
     const FrontState front = LoadFrontStateIn(pointID);
-    const float slabFactor = sqrt(clamp(front.GetSlabAge() / Globals.PlanetConfig.SlabFullAgeMy, 0.0f, 1.0f));
+    const float ageSlabFactor = sqrt(clamp(front.GetSlabAge() / Globals.PlanetConfig.SlabFullAgeMy, 0.0f, 1.0f));
+    const bool onTrenchChain = ChainWordSlot(chainWord) != 0u && ChainWordKind(chainWord) == ChainKindTrench;
+    const float slabFactor = onTrenchChain ? ChainWordSlabFactor(chainWord) : ageSlabFactor;
     const float cellArea = 4.0f * 3.14159265f * Globals.PlanetConfig.PlanetRadiusKm * (Globals.PlanetConfig.PlanetRadiusKm / float(Globals.StepFrame.PointCount));
     const float contactLengthKm = sqrt(cellArea);
     const float anchorWeight =
@@ -322,6 +344,15 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
 
         // handle subduction points (frontType 1 or 2)
         const OwnersData owners = LoadOwnersIn(pointID);
+        const uint chainWord = uint(EdgeChainSlotIn.Load(pointID));
+
+        // Track E4: confirmed trench chains apply persistent per-chain slab pull in MovePlatesCS; skip here to avoid double-counting.
+        if (ChainWordSlot(chainWord) != 0u && ChainWordKind(chainWord) == ChainKindTrench &&
+            ChainWordPolarity(chainWord) != ChainPolarityUnknown)
+        {
+            return;
+        }
+
         int underPlateInt = -1;
 
         if (frontType == 1u)
@@ -330,15 +361,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
         }
         else if (Globals.PlanetConfig.SubductionBorderPullWeight > 0.0f)
         {
-            const uint boundaryRaw = uint(BoundaryClassIn.Load(pointID));
-            if ((boundaryRaw & 3u) != 0u)
-            {
-                const int otherPlate = int((boundaryRaw >> 8u) & 31u);
-                if (otherPlate != owners.GetBestPlate())
-                {
-                    underPlateInt = otherPlate;
-                }
-            }
+            underPlateInt = OtherPlateFromChainWord(chainWord, owners.GetBestPlate());
         }
 
         if (underPlateInt < 0 || (uint(underPlateInt) >= Globals.StepFrame.PlateCount))
@@ -400,11 +423,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
 
         if (plateB < 0)
         {
-            const uint boundaryRaw = uint(BoundaryClassIn.Load(pointID));
-            if ((boundaryRaw & 3u) != 0u)
-            {
-                plateB = int((boundaryRaw >> 8u) & 31u);
-            }
+            plateB = OtherPlateFromChainWord(uint(EdgeChainSlotIn.Load(pointID)), plateA);
         }
 
         if (plateA < 0 || plateB < 0 || plateA == plateB ||

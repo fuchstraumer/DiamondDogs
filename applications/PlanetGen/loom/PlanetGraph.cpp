@@ -697,7 +697,7 @@ namespace planet_loom
         // Edge chains (EdgeChains.slang): the work buffer is rebuilt each step; the slots, scratch and state persist.
         // The scratch is the header (16), sorted roots (1024), rank slots (1024), accumulators (1024 x 8) and the
         // rank x slot overlap matrix (1024 x 256), in words.
-        constexpr int64_t k_EdgeChainScratchWords = 16 + 1024 + 1024 + 1024 * 8 + 1024 * 256;
+        constexpr int64_t k_EdgeChainScratchWords = 16 + 1024 + 1024 + 1024 * 12 + 1024 * 256;
         constexpr int64_t k_EdgeChainStateWords = 256 * 16;
         DeclareBytes(graph, EdgeChainWork, loom::ResourceLifetime::Frame, pointIntBytes * 3, loom::CpuAccess::None);
         DeclareBuffer(graph, EdgeChainSlot, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);

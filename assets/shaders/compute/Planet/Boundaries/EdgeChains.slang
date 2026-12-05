@@ -4,9 +4,9 @@ __include Core.Types;
 __include Core.HEALPix;
 __include Boundaries.Classify;
 
-// Edge chains (track E2a): the boundary cells of one plate pair, split where the opening speed changes sign, with an
-// ID that persists across steps and a kind with hysteresis. Nothing in the simulation reads them yet; RenderMapCS
-// draws them in the boundaries mode. The PlanetGen README ("Edge chains") explains the passes.
+// Edge chains (track E2): the boundary cells of one plate pair, split where the opening speed crosses the deadband,
+// with an ID that persists across steps and a kind with hysteresis. ClassifyGapsCS reads the confirmed chain kind,
+// and RenderMapCS draws it in the boundaries mode. The PlanetGen README ("Edge chains") explains the passes.
 
 // EdgeChainWork: three words per world point
 internal static const uint ChainWorkStride = 3u;
@@ -32,7 +32,6 @@ internal static const int ChainSpeedLimit = 32767;
 
 // EdgeChainScratch: header, sorted roots, rank to slot, accumulators per rank, overlap matrix (rank x slot)
 internal static const uint MaxChainRoots = 1024u;
-internal static const uint EdgeChainSlots = 256u;
 internal static const uint ChainScratchCursor = 0u;
 internal static const uint ChainScratchListed = 1u;
 internal static const uint ChainScratchRootOverflow = 2u;
@@ -46,7 +45,7 @@ internal static const uint ChainScratchBoundaryCount = 9u;
 internal static const uint ChainRootBase = 16u;
 internal static const uint ChainRankSlotBase = ChainRootBase + MaxChainRoots;
 internal static const uint ChainAccumBase = ChainRankSlotBase + MaxChainRoots;
-internal static const uint ChainAccumStride = 8u;
+internal static const uint ChainAccumStride = 12u;
 internal static const uint ChainAccumCells = 0u;
 internal static const uint ChainAccumSpeedSum = 1u;
 internal static const uint ChainAccumCellsLow = 2u;
@@ -55,39 +54,18 @@ internal static const uint ChainAccumOceanHigh = 4u;
 internal static const uint ChainAccumAgeLow = 5u;
 internal static const uint ChainAccumAgeHigh = 6u;
 internal static const uint ChainAccumPair = 7u;
+// Packed cell motion votes: bits 0..15 = opening count, bits 16..31 = closing count (transform = cells - open - close).
+internal static const uint ChainAccumMotionVotes = 8u;
+internal static const uint ChainAccumPosX = 9u;
+internal static const uint ChainAccumPosY = 10u;
+internal static const uint ChainAccumPosZ = 11u;
+internal static const float ChainPosScale = 1024.0f;
 internal static const uint ChainMatrixBase = ChainAccumBase + MaxChainRoots * ChainAccumStride;
 
-// EdgeChainState: 16 words per slot
-internal static const uint ChainStateStride = 16u;
-internal static const uint ChainStateKind = 0u;
-internal static const uint ChainStatePair = 1u;
-internal static const uint ChainStateCandidateKind = 2u;
-internal static const uint ChainStateCandidateSinceMy = 3u;
-internal static const uint ChainStateKindSinceMy = 4u;
-internal static const uint ChainStateBornMy = 5u;
-internal static const uint ChainStateCells = 6u;
-internal static const uint ChainStateMeanSpeed = 7u;
-internal static const uint ChainStatePolarity = 8u;
-internal static const uint ChainStateRoot = 9u;
-internal static const uint ChainStateParentSlot = 10u;
-
-internal static const uint ChainKindFree = 0u;
-internal static const uint ChainKindNew = 1u;
-internal static const uint ChainKindRidge = 2u;
-internal static const uint ChainKindTrench = 3u;
-internal static const uint ChainKindTransform = 4u;
-
-// Polarity: which side goes down at a trench (recorded for E3, not read yet)
-internal static const uint ChainPolarityUnknown = 0u;
-internal static const uint ChainPolarityLowDown = 1u;
-internal static const uint ChainPolarityHighDown = 2u;
-// one side must have this much more ocean (as a fraction of its cells) to win the polarity without the age test
+// Polarity: one side must have this much more ocean (as a fraction of its cells) to win without the age test
 internal static const float ChainPolarityOceanMargin = 0.1f;
 
 internal static const uint ChainNoSlot = 0xFFFFu;
-// EdgeChainSlot and the rank slot table: slot + 1 in the low 16 bits (0 = no slot), the chain kind in the high 16
-internal static const uint ChainSlotMask = 0xFFFFu;
-internal static const uint ChainSlotKindShift = 16u;
 internal static const uint ChainDecideThreads = 256u;
 
 groupshared uint ChainSortKeys[MaxChainRoots];
@@ -109,15 +87,22 @@ bool IsChainKey(uint key)
     return (key & ChainKeyValidBit) != 0u;
 }
 
+// Converts a physical chain length (km) to boundary-cell count (two cells wide: one per side of the seam).
+uint ChainLengthCells(float lengthKm)
+{
+    const float cellKm = Globals.PlanetConfig.PlanetRadiusKm * sqrt(4.0f * Pi / float(Globals.StepFrame.PointCount));
+    return max(1u, uint(round(2.0f * lengthKm / max(cellKm, 1.0e-3f))));
+}
+
 int ChainKeySpeed(uint key)
 {
     return int(key) >> int(ChainKeySpeedShift);
 }
 
-// The opening speed (km/My) of the pair (low, high) at a boundary point: the relative velocity of high against low,
-// along the normal of the chain. The normal comes from the chain's own shape (the principal axis of the same-pair
-// boundary points in the 5 x 5 square), and points from the low plate's side to the high plate's side.
-float ChainOpeningSpeed(uint point, uint low, uint high)
+// Returns (normalOpeningSpeedKmPerMy, totalRelativeSpeedKmPerMy) of the pair (low, high) at a boundary point.
+// The normal comes from the chain's own shape (the principal axis of the same-pair boundary points in the 5 x 5
+// square), and points from the low plate's side to the high plate's side.
+float2 ChainBoundarySpeeds(uint point, uint low, uint high)
 {
     const uint order = Globals.StepFrame.HealpixOrder;
     const float3 position = HealpixPixToVec(point, order);
@@ -193,7 +178,7 @@ float ChainOpeningSpeed(uint point, uint low, uint high)
     // with one side missing there is no boundary to read here: count the point as neither opening nor closing
     if (countLow == 0u || countHigh == 0u)
     {
-        return 0.0f;
+        return float2(0.0f, 0.0f);
     }
 
     const float3 across = sumHigh / float(countHigh) - sumLow / float(countLow);
@@ -202,7 +187,7 @@ float ChainOpeningSpeed(uint point, uint low, uint high)
 
     if (acrossLength < 1.0e-9f)
     {
-        return 0.0f;
+        return float2(0.0f, 0.0f);
     }
 
     float3 normal = acrossTangent / acrossLength;
@@ -232,7 +217,8 @@ float ChainOpeningSpeed(uint point, uint low, uint high)
     const float4 poleHigh = LoadPoleRates(high);
     const float3 velocityLow = cross(poleLow.xyz * poleLow.w, position);
     const float3 velocityHigh = cross(poleHigh.xyz * poleHigh.w, position);
-    return dot(velocityHigh - velocityLow, normal) * Globals.PlanetConfig.PlanetRadiusKm;
+    const float3 relativeVelocity = (velocityHigh - velocityLow) * Globals.PlanetConfig.PlanetRadiusKm;
+    return float2(dot(relativeVelocity, normal), length(relativeVelocity));
 }
 
 uint FindChainRoot(uint point)
@@ -380,11 +366,20 @@ void EdgeChainInitCS(uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId :
             {
                 const uint low = uint(min(plate, other));
                 const uint high = uint(max(plate, other));
-                const float speed = ChainOpeningSpeed(point, low, high);
-                const float deadband = Globals.PlanetConfig.ChainDeadbandKmPerMy;
+                const float2 speeds = ChainBoundarySpeeds(point, low, high);
+                const float speed = speeds.x;
+                const float deadbandSpeed = Globals.PlanetConfig.TransformDeadBandSin * speeds.y;
                 const int speedFixed = clamp(int(round(speed * ChainSpeedScale)), -ChainSpeedLimit, ChainSpeedLimit);
-                const uint motion = (speed > deadband) ? ChainMotionOpening
-                                                       : ((speed < -deadband) ? ChainMotionClosing : ChainMotionTransform);
+                uint motion = ChainMotionTransform;
+
+                if (speed > Globals.PlanetConfig.DivergentBoundarySpeedThreshold && speed > deadbandSpeed)
+                {
+                    motion = ChainMotionOpening;
+                }
+                else if (speed < -deadbandSpeed)
+                {
+                    motion = ChainMotionClosing;
+                }
                 const uint lowSideBit = (uint(plate) == low) ? ChainKeyLowSideBit : 0u;
                 const uint key = low | (high << 5u) | (motion << ChainKeyMotionShift) | ChainKeyValidBit | lowSideBit |
                                  ((uint(speedFixed) & 0xFFFFu) << ChainKeySpeedShift);
@@ -525,7 +520,7 @@ void EdgeChainFlattenCountCS(uint3 threadId : SV_DispatchThreadID)
     EdgeChainWork.Add(root * ChainWorkStride + ChainWorkCount, 1u);
 }
 
-// Step 4: a piece below ChainHingeMinCells is not a hinge split; join it to its same-pair neighbours of other motion
+// Step 4: a piece below ChainHingeMinLengthKm is not a hinge split; join it to its same-pair neighbours of other motion
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
@@ -541,7 +536,7 @@ void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
     const uint key = EdgeChainWork.Load(point * ChainWorkStride + ChainWorkKey);
 
     const uint order = Globals.StepFrame.HealpixOrder;
-    const uint minCells = Globals.PlanetConfig.ChainHingeMinCells;
+    const uint minCells = ChainLengthCells(Globals.PlanetConfig.ChainHingeMinLengthKm);
     const uint ownMotion = (key & ChainKeyMotionMask) >> ChainKeyMotionShift;
     const bool ownSmall = ChainPieceCells(point) < minCells;
     uint baseFace;
@@ -774,9 +769,24 @@ void EdgeChainAccumulateCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint accum = ChainAccumBase + uint(rank) * ChainAccumStride;
     const uint low = key & 31u;
+    const uint motion = (key & ChainKeyMotionMask) >> ChainKeyMotionShift;
     EdgeChainScratch.Add(accum + ChainAccumCells, 1u);
     EdgeChainScratch.Add(accum + ChainAccumSpeedSum, uint(ChainKeySpeed(key)));
     EdgeChainScratch.Store(accum + ChainAccumPair, key & ChainKeyPairMask);
+
+    if (motion == ChainMotionOpening)
+    {
+        EdgeChainScratch.Add(accum + ChainAccumMotionVotes, 1u);
+    }
+    else if (motion == ChainMotionClosing)
+    {
+        EdgeChainScratch.Add(accum + ChainAccumMotionVotes, 1u << 16u);
+    }
+
+    const float3 worldPos = HealpixPixToVec(point, Globals.StepFrame.HealpixOrder);
+    EdgeChainScratch.Add(accum + ChainAccumPosX, uint(int(round(worldPos.x * ChainPosScale))));
+    EdgeChainScratch.Add(accum + ChainAccumPosY, uint(int(round(worldPos.y * ChainPosScale))));
+    EdgeChainScratch.Add(accum + ChainAccumPosZ, uint(int(round(worldPos.z * ChainPosScale))));
 
     if ((key & ChainKeyLowSideBit) != 0u)
     {
@@ -856,6 +866,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint lane = laneInGroup.x;
     const uint listed = EdgeChainScratch.Load(ChainScratchListed);
+    const uint minChainCells = ChainLengthCells(Globals.PlanetConfig.ChainMinLengthKm);
     const float time = Globals.StepFrame.Time;
 
     // Preload live slot pairs into LDS so Step A skips non-matching slots without touching the overlap matrix.
@@ -876,7 +887,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         uint bestSlot = ChainNoSlot;
         uint bestCount = 0u;
 
-        if (cells >= Globals.PlanetConfig.ChainMinCells)
+        if (cells >= minChainCells)
         {
             for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
             {
@@ -896,7 +907,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         }
 
         ChainBestSlot[rank] = bestSlot;
-        ChainBestCount[rank] = (cells >= Globals.PlanetConfig.ChainMinCells) ? bestCount + 1u : 0u;
+        ChainBestCount[rank] = (cells >= minChainCells) ? bestCount + 1u : 0u;
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -988,7 +999,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
 
     // D: read every source state first; a split child reads its parent's slot, which its sibling writes below
     const uint maxRanksPerLane = MaxChainRoots / ChainDecideThreads;
-    uint sourceWords[maxRanksPerLane][6];
+    uint sourceWords[maxRanksPerLane][7];
 
     for (uint k = 0u; k < maxRanksPerLane; ++k)
     {
@@ -996,7 +1007,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const bool hasSlot = rank < listed && ChainRankSlot[rank] != 0u;
         const uint bestSlot = hasSlot ? ChainBestSlot[rank] : ChainNoSlot;
 
-        for (uint w = 0u; w < 6u; ++w)
+        for (uint w = 0u; w < 7u; ++w)
         {
             sourceWords[k][w] = 0u;
         }
@@ -1010,6 +1021,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
             sourceWords[k][3] = EdgeChainState.Load(stateBase + ChainStateKindSinceMy);
             sourceWords[k][4] = EdgeChainState.Load(stateBase + ChainStateBornMy);
             sourceWords[k][5] = bestSlot + 1u;
+            sourceWords[k][6] = EdgeChainState.Load(stateBase + ChainStateSlabLengthKm);
         }
     }
 
@@ -1030,7 +1042,21 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const uint cells = EdgeChainScratch.Load(accum + ChainAccumCells);
         const int speedSum = int(EdgeChainScratch.Load(accum + ChainAccumSpeedSum));
         const float meanSpeed = float(speedSum) / (ChainSpeedScale * float(cells));
-        const uint evidence = ChainEvidenceKind(meanSpeed);
+        const uint motionVotes = EdgeChainScratch.Load(accum + ChainAccumMotionVotes);
+        const uint openingVotes = motionVotes & 0xFFFFu;
+        const uint closingVotes = motionVotes >> 16u;
+        const uint transformVotes = cells - openingVotes - closingVotes;
+        uint evidence = ChainKindTransform;
+
+        if (openingVotes >= closingVotes && openingVotes > transformVotes)
+        {
+            evidence = ChainKindRidge;
+        }
+        else if (closingVotes > openingVotes && closingVotes > transformVotes)
+        {
+            evidence = ChainKindTrench;
+        }
+
         const bool born = sourceWords[k][5] == 0u;
 
         uint kind = sourceWords[k][0];
@@ -1038,6 +1064,13 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         float candidateSince = asfloat(sourceWords[k][2]);
         float kindSince = asfloat(sourceWords[k][3]);
         float bornMy = asfloat(sourceWords[k][4]);
+
+        // Decision D1: a confirmed Ridge never flips directly to a Trench; a closing ridge must first hold as
+        // Transform before becoming a Trench so a young rift/ridge does not eat its own crust on a transient reversal.
+        if (kind == ChainKindRidge && evidence == ChainKindTrench)
+        {
+            evidence = ChainKindTransform;
+        }
 
         if (born)
         {
@@ -1066,19 +1099,75 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
             }
         }
 
+        // Track E4: per-chain capped SlabLengthKm (grows with convergence on trenches, decays over ~50 My mantle transit).
+        const float fullLengthKm = max(Globals.PlanetConfig.SlabFullLengthKm, 1.0f);
+        const float sinkTimeMy = (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f) ? Globals.PlanetConfig.SlabSinkTimeMy : 50.0f;
+        const float dt = Globals.StepFrame.TimeStepMy;
+        const float decay = exp(-dt / sinkTimeMy);
+        float slabLengthKm = born ? 0.0f : asfloat(sourceWords[k][6]);
+
+        if (kind == ChainKindTrench || (kind == ChainKindNew && candidate == ChainKindTrench))
+        {
+            if (slabLengthKm == 0.0f && time <= 20.0f)
+            {
+                slabLengthKm = 0.5f * fullLengthKm;
+            }
+
+            const float closingKmPerMy = max(-meanSpeed, 0.0f);
+            slabLengthKm = clamp(slabLengthKm * decay + closingKmPerMy * dt, 0.0f, fullLengthKm);
+        }
+        else
+        {
+            slabLengthKm *= decay;
+
+            if (slabLengthKm < 1.0f)
+            {
+                slabLengthKm = 0.0f;
+            }
+        }
+
+        const uint slabFactorQ = uint(round(clamp(slabLengthKm / fullLengthKm, 0.0f, 1.0f) * float(ChainSlotSlabMask)));
+        const uint pair = EdgeChainScratch.Load(accum + ChainAccumPair);
+        const uint lowPlate = pair & 31u;
+        const uint highPlate = (pair >> 5u) & 31u;
+        const uint polarity = ChainPolarity(accum, cells);
+        const float3 posSum = float3(
+            float(int(EdgeChainScratch.Load(accum + ChainAccumPosX))),
+            float(int(EdgeChainScratch.Load(accum + ChainAccumPosY))),
+            float(int(EdgeChainScratch.Load(accum + ChainAccumPosZ))));
+        const float posLen = length(posSum);
+        const float3 chainCenter = (posLen > 1.0e-3f)
+                                       ? (posSum / posLen)
+                                       : HealpixPixToVec(EdgeChainScratch.Load(ChainRootBase + rank), Globals.StepFrame.HealpixOrder);
+        const uint oceanLow = EdgeChainScratch.Load(accum + ChainAccumOceanLow);
+        const uint oceanHigh = EdgeChainScratch.Load(accum + ChainAccumOceanHigh);
+        const float downAgeMy = (polarity == ChainPolarityLowDown)
+                                    ? (float(EdgeChainScratch.Load(accum + ChainAccumAgeLow)) / float(max(oceanLow, 1u)))
+                                    : (float(EdgeChainScratch.Load(accum + ChainAccumAgeHigh)) / float(max(oceanHigh, 1u)));
+        const float downAgeFactor = sqrt(clamp(downAgeMy / max(Globals.PlanetConfig.SlabFullAgeMy, 1.0f), 0.0f, 1.0f));
         const uint stateBase = (ChainRankSlot[rank] - 1u) * ChainStateStride;
         EdgeChainState.Store(stateBase + ChainStateKind, kind);
-        EdgeChainState.Store(stateBase + ChainStatePair, EdgeChainScratch.Load(accum + ChainAccumPair));
+        EdgeChainState.Store(stateBase + ChainStatePair, pair);
         EdgeChainState.Store(stateBase + ChainStateCandidateKind, candidate);
         EdgeChainState.Store(stateBase + ChainStateCandidateSinceMy, asuint(candidateSince));
         EdgeChainState.Store(stateBase + ChainStateKindSinceMy, asuint(kindSince));
         EdgeChainState.Store(stateBase + ChainStateBornMy, asuint(bornMy));
         EdgeChainState.Store(stateBase + ChainStateCells, cells);
         EdgeChainState.Store(stateBase + ChainStateMeanSpeed, asuint(meanSpeed));
-        EdgeChainState.Store(stateBase + ChainStatePolarity, ChainPolarity(accum, cells));
+        EdgeChainState.Store(stateBase + ChainStatePolarity, polarity);
         EdgeChainState.Store(stateBase + ChainStateRoot, EdgeChainScratch.Load(ChainRootBase + rank));
         EdgeChainState.Store(stateBase + ChainStateParentSlot, sourceWords[k][5]);
-        ChainRankSlot[rank] = ChainRankSlot[rank] | (kind << ChainSlotKindShift);
+        EdgeChainState.Store(stateBase + ChainStateSlabLengthKm, asuint(slabLengthKm));
+        EdgeChainState.Store(stateBase + ChainStatePosX, asuint(chainCenter.x));
+        EdgeChainState.Store(stateBase + ChainStatePosY, asuint(chainCenter.y));
+        EdgeChainState.Store(stateBase + ChainStatePosZ, asuint(chainCenter.z));
+        EdgeChainState.Store(stateBase + ChainStateDownAgeFactor, asuint(downAgeFactor));
+        ChainRankSlot[rank] = ChainRankSlot[rank] |
+                              (kind << ChainSlotKindShift) |
+                              (polarity << ChainSlotPolarityShift) |
+                              (lowPlate << ChainSlotLowPlateShift) |
+                              (highPlate << ChainSlotHighPlateShift) |
+                              (slabFactorQ << ChainSlotSlabShift);
     }
 
     if (slotDied)
@@ -1148,8 +1237,9 @@ void EdgeChainWriteSlotsCS(uint3 threadId : SV_DispatchThreadID)
     }
 
     const uint work = point * ChainWorkStride;
+    const uint key = EdgeChainWork.Load(work + ChainWorkKey);
 
-    if (!IsChainKey(EdgeChainWork.Load(work + ChainWorkKey)))
+    if (!IsChainKey(key))
     {
         EdgeChainSlot.Store(point, 0);
         return;
@@ -1157,6 +1247,15 @@ void EdgeChainWriteSlotsCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint listed = EdgeChainScratch.Load(ChainScratchListed);
     const int rank = FindChainRank(EdgeChainWork.Load(work + ChainWorkParent), listed);
-    const uint slot = (rank >= 0) ? EdgeChainScratch.Load(ChainRankSlotBase + uint(rank)) : 0u;
-    EdgeChainSlot.Store(point, int(slot));
+    uint packed = (rank >= 0) ? EdgeChainScratch.Load(ChainRankSlotBase + uint(rank)) : 0u;
+
+    // Even unslotted (< ChainMinLengthKm) boundary cells store their plate pair so border readers have otherPlate.
+    if (packed == 0u)
+    {
+        const uint lowPlate = key & 31u;
+        const uint highPlate = (key >> 5u) & 31u;
+        packed = (lowPlate << ChainSlotLowPlateShift) | (highPlate << ChainSlotHighPlateShift);
+    }
+
+    EdgeChainSlot.Store(point, int(packed));
 }

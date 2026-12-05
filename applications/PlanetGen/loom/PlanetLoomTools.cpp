@@ -559,8 +559,8 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "SubductionGuardAgeMy", &State::SubductionGuardAgeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 100.0 } } },
         Field<State, float>{ "ChainKindHoldMy", &State::ChainKindHoldMy, { .Unit = "My", .Range = FieldRange{ 0.0, 200.0 } } },
         Field<State, float>{ "ChainDeadbandKmPerMy", &State::ChainDeadbandKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
-        Field<State, uint32_t>{ "ChainMinCells", &State::ChainMinCells, { .Range = FieldRange{ 1.0, 10000.0 } } },
-        Field<State, uint32_t>{ "ChainHingeMinCells", &State::ChainHingeMinCells, { .Range = FieldRange{ 1.0, 1000000.0 } } },
+        Field<State, float>{ "ChainMinLengthKm", &State::ChainMinLengthKm, { .Unit = "km", .Range = FieldRange{ 10.0, 20000.0 } } },
+        Field<State, float>{ "ChainHingeMinLengthKm", &State::ChainHingeMinLengthKm, { .Unit = "km", .Range = FieldRange{ 10.0, 100000.0 } } },
     };
 };
 

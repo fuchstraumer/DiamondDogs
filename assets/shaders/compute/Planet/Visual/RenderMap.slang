@@ -271,9 +271,9 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
             rgb = isContinental ? float3(0.24f, 0.26f, 0.24f) : float3(0.08f, 0.10f, 0.14f);
             const uint chainSlot = uint(EdgeChainSlotIn.Load(uint(pt)));
 
-            if ((chainSlot & ChainSlotMask) != 0u)
+            if (ChainWordSlot(chainSlot) != 0u)
             {
-                rgb = ChainKindColor(chainSlot >> ChainSlotKindShift);
+                rgb = ChainKindColor(ChainWordKind(chainSlot));
             }
             else
             {

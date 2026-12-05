@@ -177,12 +177,12 @@ namespace planet_loom
         float AtlasLandExaggeration{ 25.0f };
         float AtlasSeaExaggeration{ 8.0f };
         // Edge chains (EdgeChains.slang): a chain kind changes after its evidence holds this long; the chain-mean
-        // opening speed within the dead band is a transform; chains below ChainMinCells get no slot; a sign piece
-        // below ChainHingeMinCells joins its neighbours (no hinge split)
+        // opening speed within the dead band is a transform; chains shorter than ChainMinLengthKm get no slot;
+        // a motion piece shorter than ChainHingeMinLengthKm joins its neighbours (no hinge split)
         float ChainKindHoldMy{ 10.0f };
         float ChainDeadbandKmPerMy{ 5.0f };
-        uint32_t ChainMinCells{ 16u };
-        uint32_t ChainHingeMinCells{ 64u };
+        float ChainMinLengthKm{ 200.0f };
+        float ChainHingeMinLengthKm{ 800.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

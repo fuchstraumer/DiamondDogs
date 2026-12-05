@@ -29,6 +29,54 @@ internal static const uint k_BoundaryTransform = 3u;
 internal static const uint k_BoundaryNone = 0u;
 internal static const uint k_BoundaryClassMask = 3u;
 internal static const uint k_BoundaryOtherPlateShift = 8u;
+
+// Edge-chain kind, polarity, and 32-bit EdgeChainSlot bit layout:
+//   bits  0.. 8 (9b): slot + 1 (0 = unslotted, 1..256)
+//   bits  9..11 (3b): ChainKind (0=Free, 1=New, 2=Ridge, 3=Trench, 4=Transform)
+//   bits 12..13 (2b): ChainPolarity (0=Unknown, 1=LowDown, 2=HighDown)
+//   bits 14..18 (5b): lowPlate (0..31)
+//   bits 19..23 (5b): highPlate (0..31)
+//   bits 24..30 (7b): quantized SlabLengthKm / SlabFullLengthKm (0..127)
+internal static const uint ChainKindFree = 0u;
+internal static const uint ChainKindNew = 1u;
+internal static const uint ChainKindRidge = 2u;
+internal static const uint ChainKindTrench = 3u;
+internal static const uint ChainKindTransform = 4u;
+
+internal static const uint ChainPolarityUnknown = 0u;
+internal static const uint ChainPolarityLowDown = 1u;
+internal static const uint ChainPolarityHighDown = 2u;
+
+internal static const uint ChainSlotMask = 0x1FFu;
+internal static const uint ChainSlotKindShift = 9u;
+internal static const uint ChainSlotKindMask = 7u;
+internal static const uint ChainSlotPolarityShift = 12u;
+internal static const uint ChainSlotPolarityMask = 3u;
+internal static const uint ChainSlotLowPlateShift = 14u;
+internal static const uint ChainSlotHighPlateShift = 19u;
+internal static const uint ChainSlotPlateMask = 31u;
+internal static const uint ChainSlotSlabShift = 24u;
+internal static const uint ChainSlotSlabMask = 127u;
+
+// EdgeChainState: 256 slots x 16 words (written by EdgeChainDecideCS, read by MovePlatesCS / TelemetryEdgeChainsCS)
+internal static const uint EdgeChainSlots = 256u;
+internal static const uint ChainStateStride = 16u;
+internal static const uint ChainStateKind = 0u;
+internal static const uint ChainStatePair = 1u;
+internal static const uint ChainStateCandidateKind = 2u;
+internal static const uint ChainStateCandidateSinceMy = 3u;
+internal static const uint ChainStateKindSinceMy = 4u;
+internal static const uint ChainStateBornMy = 5u;
+internal static const uint ChainStateCells = 6u;
+internal static const uint ChainStateMeanSpeed = 7u;
+internal static const uint ChainStatePolarity = 8u;
+internal static const uint ChainStateRoot = 9u;
+internal static const uint ChainStateParentSlot = 10u;
+internal static const uint ChainStateSlabLengthKm = 11u;
+internal static const uint ChainStatePosX = 12u;
+internal static const uint ChainStatePosY = 13u;
+internal static const uint ChainStatePosZ = 14u;
+internal static const uint ChainStateDownAgeFactor = 15u;
 // the boundary normal comes from the centroids of the two plates over this square radius of world points (5 x 5)
 internal static const int k_BoundaryNormalRadius = 2;
 
@@ -129,6 +177,36 @@ uint ClassifyBoundaryMotion(uint worldPoint, uint plate, uint otherPlate, float 
 uint LoadBoundaryMotion(uint worldPoint)
 {
     return uint(BoundaryClassIn.Load(worldPoint)) & k_BoundaryClassMask;
+}
+
+uint ChainWordSlot(uint word)
+{
+    return word & ChainSlotMask;
+}
+
+uint ChainWordKind(uint word)
+{
+    return (word >> ChainSlotKindShift) & ChainSlotKindMask;
+}
+
+uint ChainWordPolarity(uint word)
+{
+    return (word >> ChainSlotPolarityShift) & ChainSlotPolarityMask;
+}
+
+uint ChainWordLowPlate(uint word)
+{
+    return (word >> ChainSlotLowPlateShift) & ChainSlotPlateMask;
+}
+
+uint ChainWordHighPlate(uint word)
+{
+    return (word >> ChainSlotHighPlateShift) & ChainSlotPlateMask;
+}
+
+float ChainWordSlabFactor(uint word)
+{
+    return float((word >> ChainSlotSlabShift) & ChainSlotSlabMask) / float(ChainSlotSlabMask);
 }
 
 // The other plate that most of the 8 neighbours of point belong to (the lowest id on a tie), or -1
