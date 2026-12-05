@@ -29,7 +29,7 @@
 #include <gtest/gtest.h>
 
 // Pass groups, AddIterated families and resource rings, with no GPU: what the builder records, what Freeze makes of it
-// (trigger sets, LM109, LM120, LM121), and what Trigger sets. LoomIterateTest runs the same shapes on a device.
+// (trigger sets, LM109, LM121), and what Trigger sets. LoomIterateTest runs the same shapes on a device.
 
 using namespace freeze_tests;
 
@@ -405,7 +405,9 @@ TEST(LoomIteration, TriggerKeyFiresSetsAndReportsUnknownKeysOnce)
     EXPECT_EQ(diag.Where.line(), here.line());
 }
 
-TEST(LoomIteration, GroupWithNoOnTriggerPassWarns)
+// A group with no OnTrigger pass is legal (a batch graph runs the same passes EveryFrame). Only a Trigger of it, which
+// fires nothing, reports LM707, once.
+TEST(LoomIteration, TriggerOfGroupWithNoOnTriggerPassWarnsOnce)
 {
     loom::GraphBuilder graph{ "Test", "TestShaders" };
 
@@ -417,12 +419,23 @@ TEST(LoomIteration, GroupWithNoOnTriggerPassWarns)
 
     graph.AddSequence(k_Step, buildStep);
 
+    loom::CollectingSink freezeSink;
+    std::optional<loom::FrozenGraph> frozen = loom::Freeze(graph.Record(), freezeSink);
+    ASSERT_TRUE(frozen.has_value());
+    EXPECT_EQ(freezeSink.Diagnostics().size(), 0u);
+
+    const loom::CompiledGraph compiled = CompiledFrom(std::move(*frozen));
     loom::CollectingSink sink;
-    const std::optional<loom::FrozenGraph> frozen = loom::Freeze(graph.Record(), sink);
-    EXPECT_TRUE(frozen.has_value());
+    std::vector<uint64_t> reported;
+    std::vector<loom::PassControl> controls(static_cast<size_t>(compiled.PassCount()));
+    const std::source_location here = std::source_location::current();
+
+    EXPECT_FALSE(loom::TriggerKey(compiled, k_Telemetry.ToRef(), controls, here, sink, reported));
+    EXPECT_FALSE(loom::TriggerKey(compiled, k_Telemetry.ToRef(), controls, here, sink, reported));
+    EXPECT_TRUE(TriggeredNames(compiled, controls).empty());
 
     const loom::Diagnostic& diag = OnlyDiagnostic(sink);
-    EXPECT_EQ(diag.Code, loom::DiagnosticCode::LM120);
+    EXPECT_EQ(diag.Code, loom::DiagnosticCode::LM707);
     EXPECT_EQ(diag.Severity, loom::DiagnosticSeverity::Warning);
     EXPECT_EQ(diag.Pass, k_Telemetry.ToRef());
 }

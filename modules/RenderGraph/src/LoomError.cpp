@@ -63,8 +63,6 @@ namespace loom
                               "A view states a mip range, a layer range or a format. Only a whole plane is supported." },
             CatalogEntry{ LM119, "LM119", loom::DiagnosticSeverity::Note,
                               "An explicit Bind names the key that BindByName finds for the same binding. The Bind can go." },
-            CatalogEntry{ LM120, "LM120", k_Warning,
-                              "A pass group has no OnTrigger pass, so a Trigger of the group fires nothing." },
             CatalogEntry{ LM121, "LM121", k_Error,
                               "A member of a ping-pong or ring has history: HistoryDepth above 0, or a BindPrevious read. Use a history ring for frame-to-frame data." },
 
@@ -147,6 +145,8 @@ namespace loom
                                "A pipeline failed to compile. The passes that use it stop permanently." },
             CatalogEntry{ LM706, "LM706", k_Warning,
                                "Trigger names no compiled pass, AddIterated family, sequence or pass group. Nothing runs." },
+            CatalogEntry{ LM707, "LM707", k_Warning,
+                               "Trigger names a family, sequence or pass group that has no OnTrigger pass. Nothing runs." },
         };
 
         consteval bool CatalogIsSorted()

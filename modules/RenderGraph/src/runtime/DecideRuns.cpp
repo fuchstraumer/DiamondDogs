@@ -571,7 +571,8 @@ namespace
 
         const std::optional<std::span<const int32_t>> set = compiled.TriggerSetOf(key);
 
-        if (!set.has_value())
+        // LM706: the key names nothing. LM707: it names a set with no OnTrigger pass. Either way nothing fires.
+        if (!set.has_value() || set->empty())
         {
             if (std::ranges::find(reported, key.Hash) != reported.end())
             {
@@ -579,9 +580,10 @@ namespace
             }
 
             reported.push_back(key.Hash);
+            const DiagnosticCode code = set.has_value() ? DiagnosticCode::LM707 : DiagnosticCode::LM706;
             Diagnostic diag = {};
-            diag.Code = DiagnosticCode::LM706;
-            diag.Severity = DefaultSeverityOf(DiagnosticCode::LM706);
+            diag.Code = code;
+            diag.Severity = DefaultSeverityOf(code);
             diag.Where = where;
             diag.Pass = key;
             sink.Report(diag);

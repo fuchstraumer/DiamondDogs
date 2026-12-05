@@ -38,8 +38,9 @@ namespace loom
     void MarkParamsChanged(const CompiledGraph& compiled, int32_t params, std::span<PassControl> controls);
 
     // Graph::Trigger for every backend. Sets the trigger flag of the pass that `key` names, or of each OnTrigger pass in
-    // the AddIterated family, sequence or pass group that it names. A pass key is looked up first. Returns false, and
-    // reports LM706 against `where`, when the key names nothing in the compiled graph. Each unknown key is reported once:
+    // the AddIterated family, sequence or pass group that it names. A pass key is looked up first. Returns false when
+    // nothing fires, and reports against `where`: LM706 when the key names nothing in the compiled graph, LM707 when it
+    // names a set with no OnTrigger pass. Each such key is reported once:
     // `reported` holds the hashes already reported, so a trigger in a loop does not fill the sink every frame.
     bool TriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
                     std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported);

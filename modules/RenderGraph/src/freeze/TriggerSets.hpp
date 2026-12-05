@@ -8,8 +8,8 @@
 namespace loom::freeze
 {
 
-    // Runs after ResolveSequences. Fills FrozenGraph::TriggerSets. LM109 for a family count below 1. LM120 (a warning)
-    // for a group with no OnTrigger pass: a Trigger of it can do nothing.
+    // Runs after ResolveSequences. Fills FrozenGraph::TriggerSets. LM109 for a family count below 1. A set with no
+    // OnTrigger pass is legal here (a batch graph runs the same passes EveryFrame); Trigger reports it (LM707).
     void ResolveTriggerSets(FreezeContext& context);
 
     // Runs after ResolvePasses. LM109 for a ring count below 2. LM121 for a member with HistoryDepth above 0, and for

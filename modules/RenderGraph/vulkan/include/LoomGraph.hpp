@@ -152,8 +152,8 @@ namespace loom
                     ImageUsageBits usage_at_handoff, const rhi::GpuWait& supplier_wait);
         void Enable(PassKey pass, bool enabled);
         // An OnTrigger pass runs on the next Tick whose readiness allows it. Triggers before that run count as one.
-        // A pass key, or the base key of an AddIterated family (every pass of it). Returns false, and reports LM706 to
-        // the sink, when the graph has no such pass or family.
+        // A pass key, or the base key of an AddIterated family (every pass of it). Returns false when nothing fires,
+        // and reports to the sink once per key: LM706 for no such pass or family, LM707 for a set with no OnTrigger pass.
         bool Trigger(PassKey pass, std::source_location where = std::source_location::current());
         // Each OnTrigger pass of the sequence, or of the pass group (SequenceBuilder::OpenGroup)
         bool Trigger(SequenceKey sequence, std::source_location where = std::source_location::current());

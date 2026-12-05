@@ -86,7 +86,6 @@ namespace
     void ResolveGroups(FreezeContext& context)
     {
         std::unordered_map<uint64_t, int32_t> setOfGroup;
-        std::vector<std::source_location> firstWhere;
 
         for (int32_t passIndex = 0; passIndex < std::ssize(context.Graph.Passes); ++passIndex)
         {
@@ -116,30 +115,8 @@ namespace
                     continue;
                 }
 
-                FrozenTriggerSet& set = context.Graph.TriggerSets[found->second];
-
-                if (set.MemberCount == 0)
-                {
-                    firstWhere.resize(context.Graph.TriggerSets.size());
-                    firstWhere[found->second] = pass.Where;
-                }
-
-                AddMember(set, pass, passIndex);
+                AddMember(context.Graph.TriggerSets[found->second], pass, passIndex);
             }
-        }
-
-        for (int32_t setIndex = 0; setIndex < std::ssize(context.Graph.TriggerSets); ++setIndex)
-        {
-            const FrozenTriggerSet& set = context.Graph.TriggerSets[setIndex];
-
-            if (set.Kind != TriggerSetKind::Group || !set.Passes.empty())
-            {
-                continue;
-            }
-
-            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM120, firstWhere[setIndex]);
-            diag.Pass = set.Key;
-            context.Sink.Report(diag);
         }
     }
 
