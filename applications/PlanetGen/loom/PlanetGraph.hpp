@@ -150,6 +150,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainSlot{ "Planet.EdgeChainSlot" };
     inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainScratch{ "Planet.EdgeChainScratch" };
     inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainState{ "Planet.EdgeChainState" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainBoundaryCells{ "Planet.EdgeChainBoundaryCells" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainDispatch{ "Planet.EdgeChainDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardCells{ "Planet.ShardCells" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardState{ "Planet.ShardState" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardDispatch{ "Planet.ShardDispatch" };

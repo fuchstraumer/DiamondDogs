@@ -42,6 +42,7 @@ internal static const uint ChainScratchDeaths = 5u;
 internal static const uint ChainScratchSplits = 6u;
 internal static const uint ChainScratchSlotOverflow = 7u;
 internal static const uint ChainScratchKindChanges = 8u;
+internal static const uint ChainScratchBoundaryCount = 9u;
 internal static const uint ChainRootBase = 16u;
 internal static const uint ChainRankSlotBase = ChainRootBase + MaxChainRoots;
 internal static const uint ChainAccumBase = ChainRankSlotBase + MaxChainRoots;
@@ -94,9 +95,13 @@ groupshared uint ChainBestSlot[MaxChainRoots];
 groupshared uint ChainBestCount[MaxChainRoots];
 groupshared uint ChainRankSlot[MaxChainRoots];
 groupshared uint ChainSlotOwner[EdgeChainSlots];
+groupshared uint ChainSlotPair[EdgeChainSlots];
+groupshared uint ChainInitGroupCount;
+groupshared uint ChainInitGroupBase;
 
 internal static const uint ChainSlotOwnerNone = 0u;
 internal static const uint ChainSlotOwnerBirth = 0xFFFFFFFFu;
+internal static const uint ChainSlotPairFree = 0xFFFFFFFFu;
 
 
 bool IsChainKey(uint key)
@@ -342,65 +347,135 @@ uint ChainEvidenceKind(float meanSpeed)
 }
 
 // Step 1: each boundary point (BoundaryClassRaw names its other plate) starts as its own chain, with the key of its
-// plate pair and the sign of the opening speed. Every other point gets no parent.
+// plate pair and its deadband-aware motion class, and appends itself to EdgeChainBoundaryCells so follow-up passes
+// dispatch only over boundary cells. Non-boundary points write only ChainWorkKey = 0.
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void EdgeChainInitCS(uint3 threadId : SV_DispatchThreadID)
+void EdgeChainInitCS(uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID)
 {
     const uint point = threadId.x;
+    const uint lane = groupThreadId.x;
+    const bool inRange = point < Globals.StepFrame.PointCount;
+    bool isBoundary = false;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (inRange)
     {
-        return;
+        const uint work = point * ChainWorkStride;
+        const uint raw = uint(BoundaryClassRawIn.Load(point));
+
+        if ((raw & k_BoundaryClassMask) == k_BoundaryNone)
+        {
+            EdgeChainWork.Store(work + ChainWorkKey, 0u);
+        }
+        else
+        {
+            const int plate = LoadBoundaryPlate(point);
+            const int other = int((raw >> k_BoundaryOtherPlateShift) & 31u);
+
+            if (plate < 0 || other == plate)
+            {
+                EdgeChainWork.Store(work + ChainWorkKey, 0u);
+            }
+            else
+            {
+                const uint low = uint(min(plate, other));
+                const uint high = uint(max(plate, other));
+                const float speed = ChainOpeningSpeed(point, low, high);
+                const float deadband = Globals.PlanetConfig.ChainDeadbandKmPerMy;
+                const int speedFixed = clamp(int(round(speed * ChainSpeedScale)), -ChainSpeedLimit, ChainSpeedLimit);
+                const uint motion = (speed > deadband) ? ChainMotionOpening
+                                                       : ((speed < -deadband) ? ChainMotionClosing : ChainMotionTransform);
+                const uint lowSideBit = (uint(plate) == low) ? ChainKeyLowSideBit : 0u;
+                const uint key = low | (high << 5u) | (motion << ChainKeyMotionShift) | ChainKeyValidBit | lowSideBit |
+                                 ((uint(speedFixed) & 0xFFFFu) << ChainKeySpeedShift);
+
+                EdgeChainWork.Store(work + ChainWorkParent, point);
+                EdgeChainWork.Store(work + ChainWorkKey, key);
+                EdgeChainWork.Store(work + ChainWorkCount, 0u);
+                isBoundary = true;
+            }
+        }
     }
 
-    const uint work = point * ChainWorkStride;
-    EdgeChainWork.Store(work + ChainWorkCount, 0u);
-
-    const uint raw = uint(BoundaryClassRawIn.Load(point));
-    const int plate = LoadBoundaryPlate(point);
-    const int other = int((raw >> k_BoundaryOtherPlateShift) & 31u);
-
-    if ((raw & k_BoundaryClassMask) == k_BoundaryNone || plate < 0 || other == plate)
+    if (SUBGROUP_CAP >= 1u)
     {
-        EdgeChainWork.Store(work + ChainWorkParent, ChainNoParent);
-        EdgeChainWork.Store(work + ChainWorkKey, 0u);
-        return;
+        const uint waveCount = WaveActiveCountBits(isBoundary);
+        const uint waveOffset = WavePrefixCountBits(isBoundary);
+        uint waveBase = 0u;
+
+        if (WaveIsFirstLane() && waveCount > 0u)
+        {
+            waveBase = EdgeChainScratch.Add(ChainScratchBoundaryCount, waveCount);
+        }
+
+        const uint base = WaveReadLaneFirst(waveBase);
+
+        if (isBoundary)
+        {
+            EdgeChainBoundaryCells.Store(base + waveOffset, point);
+        }
     }
+    else
+    {
+        if (lane == 0u)
+        {
+            ChainInitGroupCount = 0u;
+        }
 
-    const uint low = uint(min(plate, other));
-    const uint high = uint(max(plate, other));
-    const float speed = ChainOpeningSpeed(point, low, high);
-    const float deadband = Globals.PlanetConfig.ChainDeadbandKmPerMy;
-    const int speedFixed = clamp(int(round(speed * ChainSpeedScale)), -ChainSpeedLimit, ChainSpeedLimit);
-    const uint motion = (speed > deadband) ? ChainMotionOpening
-                                           : ((speed < -deadband) ? ChainMotionClosing : ChainMotionTransform);
-    const uint lowSideBit = (uint(plate) == low) ? ChainKeyLowSideBit : 0u;
-    const uint key = low | (high << 5u) | (motion << ChainKeyMotionShift) | ChainKeyValidBit | lowSideBit |
-                     ((uint(speedFixed) & 0xFFFFu) << ChainKeySpeedShift);
+        GroupMemoryBarrierWithGroupSync();
 
-    EdgeChainWork.Store(work + ChainWorkParent, point);
-    EdgeChainWork.Store(work + ChainWorkKey, key);
+        uint localOffset = 0u;
+
+        if (isBoundary)
+        {
+            InterlockedAdd(ChainInitGroupCount, 1u, localOffset);
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        if (lane == 0u && ChainInitGroupCount > 0u)
+        {
+            ChainInitGroupBase = EdgeChainScratch.Add(ChainScratchBoundaryCount, ChainInitGroupCount);
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        if (isBoundary)
+        {
+            EdgeChainBoundaryCells.Store(ChainInitGroupBase + localOffset, point);
+        }
+    }
 }
 
-// Step 2: join 4-connected boundary points of the same plate pair and the same opening sign
+// Step 1b (one thread): build the indirect dispatch arguments for the compacted boundary passes.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void EdgeChainPrepareDispatchCS()
+{
+    const uint boundaryCount = EdgeChainScratch.Load(ChainScratchBoundaryCount);
+    const uint groups = (boundaryCount + 63u) / 64u;
+    EdgeChainDispatch.Store(0u, groups);
+    EdgeChainDispatch.Store(1u, 1u);
+    EdgeChainDispatch.Store(2u, 1u);
+    EdgeChainDispatch.Store(3u, 0u);
+    EdgeChainDispatch.Store(4u, 1u);
+    EdgeChainDispatch.Store(5u, 1u);
+}
+
+// Step 2: join 4-connected boundary points of the same plate pair and motion class (indirect over boundary cells)
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void EdgeChainUnionCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint point = threadId.x;
+    const uint idx = threadId.x;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (idx >= EdgeChainScratch.Load(ChainScratchBoundaryCount))
     {
         return;
     }
 
+    const uint point = EdgeChainBoundaryCellsIn.Load(idx);
     const uint key = EdgeChainWork.Load(point * ChainWorkStride + ChainWorkKey);
-
-    if (!IsChainKey(key))
-    {
-        return;
-    }
 
     const uint order = Globals.StepFrame.HealpixOrder;
     uint baseFace;
@@ -436,43 +511,34 @@ void EdgeChainUnionCS(uint3 threadId : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void EdgeChainFlattenCountCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint point = threadId.x;
+    const uint idx = threadId.x;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (idx >= EdgeChainScratch.Load(ChainScratchBoundaryCount))
     {
         return;
     }
 
+    const uint point = EdgeChainBoundaryCellsIn.Load(idx);
     const uint work = point * ChainWorkStride;
-
-    if (!IsChainKey(EdgeChainWork.Load(work + ChainWorkKey)))
-    {
-        return;
-    }
-
     const uint root = FindChainRoot(point);
     EdgeChainWork.Store(work + ChainWorkParent, root);
     EdgeChainWork.Add(root * ChainWorkStride + ChainWorkCount, 1u);
 }
 
-// Step 4: a piece below ChainHingeMinCells is not a hinge split; join it to its same-pair neighbours of the other sign
+// Step 4: a piece below ChainHingeMinCells is not a hinge split; join it to its same-pair neighbours of other motion
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint point = threadId.x;
+    const uint idx = threadId.x;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (idx >= EdgeChainScratch.Load(ChainScratchBoundaryCount))
     {
         return;
     }
 
+    const uint point = EdgeChainBoundaryCellsIn.Load(idx);
     const uint key = EdgeChainWork.Load(point * ChainWorkStride + ChainWorkKey);
-
-    if (!IsChainKey(key))
-    {
-        return;
-    }
 
     const uint order = Globals.StepFrame.HealpixOrder;
     const uint minCells = Globals.PlanetConfig.ChainHingeMinCells;
@@ -512,19 +578,15 @@ void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void EdgeChainFlattenListCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint point = threadId.x;
+    const uint idx = threadId.x;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (idx >= EdgeChainScratch.Load(ChainScratchBoundaryCount))
     {
         return;
     }
 
+    const uint point = EdgeChainBoundaryCellsIn.Load(idx);
     const uint work = point * ChainWorkStride;
-
-    if (!IsChainKey(EdgeChainWork.Load(work + ChainWorkKey)))
-    {
-        return;
-    }
 
     if (EdgeChainWork.Load(work + ChainWorkParent) == point)
     {
@@ -541,7 +603,9 @@ void EdgeChainFlattenListCS(uint3 threadId : SV_DispatchThreadID)
     EdgeChainWork.Store(work + ChainWorkParent, FindChainRoot(point));
 }
 
-// Step 6 (one group): sort the root list, so that a chain's rank does not depend on the atomic order of step 5
+// Step 6 (one group): sort the root list, so that a chain's rank does not depend on the atomic order of step 5.
+// Bounds the bitonic network to the next power of two >= listed, and runs intra-wave stages in registers when
+// SUBGROUP_CAP >= 1.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void EdgeChainSortRootsCS(uint3 laneInGroup : SV_GroupThreadID)
@@ -550,42 +614,130 @@ void EdgeChainSortRootsCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint count = EdgeChainScratch.Load(ChainScratchCursor);
     const uint listed = min(count, MaxChainRoots);
 
-    for (uint i = lane; i < MaxChainRoots; i += ChainDecideThreads)
+    uint sortSize = 32u;
+
+    while (sortSize < listed && sortSize < MaxChainRoots)
     {
-        ChainSortKeys[i] = (i < listed) ? EdgeChainScratch.Load(ChainRootBase + i) : 0xFFFFFFFFu;
+        sortSize <<= 1u;
     }
 
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint size = 2u; size <= MaxChainRoots; size <<= 1u)
+    if (SUBGROUP_CAP >= 1u && WaveGetLaneCount() >= 32u && sortSize <= ChainDecideThreads)
     {
-        for (uint stride = size >> 1u; stride > 0u; stride >>= 1u)
+        uint val = (lane < listed) ? EdgeChainScratch.Load(ChainRootBase + lane) : 0xFFFFFFFFu;
+        const uint waveLane = WaveGetLaneIndex();
+
+        // Sizes 2..32 stay entirely inside a 32-lane sub-wave with zero shared-memory barriers.
+        for (uint size = 2u; size <= 32u; size <<= 1u)
         {
-            for (uint i = lane; i < MaxChainRoots; i += ChainDecideThreads)
+            for (uint stride = size >> 1u; stride > 0u; stride >>= 1u)
             {
-                const uint partner = i ^ stride;
+                const uint other = WaveReadLaneAt(val, waveLane ^ stride);
+                const bool ascending = (lane & size) == 0u;
+                const bool isLower = (lane & stride) == 0u;
+                val = (isLower == ascending) ? min(val, other) : max(val, other);
+            }
+        }
 
-                if (partner > i)
-                {
-                    const bool ascending = (i & size) == 0u;
-                    const uint first = ChainSortKeys[i];
-                    const uint second = ChainSortKeys[partner];
-
-                    if ((first > second) == ascending)
-                    {
-                        ChainSortKeys[i] = second;
-                        ChainSortKeys[partner] = first;
-                    }
-                }
+        if (sortSize > 32u)
+        {
+            if (lane < sortSize)
+            {
+                ChainSortKeys[lane] = val;
             }
 
             GroupMemoryBarrierWithGroupSync();
+
+            for (uint size = 64u; size <= sortSize; size <<= 1u)
+            {
+                for (uint stride = size >> 1u; stride >= 32u; stride >>= 1u)
+                {
+                    if (lane < sortSize)
+                    {
+                        const uint partner = lane ^ stride;
+
+                        if (partner > lane)
+                        {
+                            const bool ascending = (lane & size) == 0u;
+                            const uint first = ChainSortKeys[lane];
+                            const uint second = ChainSortKeys[partner];
+
+                            if ((first > second) == ascending)
+                            {
+                                ChainSortKeys[lane] = second;
+                                ChainSortKeys[partner] = first;
+                            }
+                        }
+                    }
+
+                    GroupMemoryBarrierWithGroupSync();
+                }
+
+                val = (lane < sortSize) ? ChainSortKeys[lane] : 0xFFFFFFFFu;
+
+                for (uint stride = 16u; stride > 0u; stride >>= 1u)
+                {
+                    const uint other = WaveReadLaneAt(val, waveLane ^ stride);
+                    const bool ascending = (lane & size) == 0u;
+                    const bool isLower = (lane & stride) == 0u;
+                    val = (isLower == ascending) ? min(val, other) : max(val, other);
+                }
+
+                if (size < sortSize)
+                {
+                    if (lane < sortSize)
+                    {
+                        ChainSortKeys[lane] = val;
+                    }
+
+                    GroupMemoryBarrierWithGroupSync();
+                }
+            }
+        }
+
+        if (lane < listed)
+        {
+            EdgeChainScratch.Store(ChainRootBase + lane, val);
         }
     }
-
-    for (uint i = lane; i < listed; i += ChainDecideThreads)
+    else
     {
-        EdgeChainScratch.Store(ChainRootBase + i, ChainSortKeys[i]);
+        for (uint i = lane; i < sortSize; i += ChainDecideThreads)
+        {
+            ChainSortKeys[i] = (i < listed) ? EdgeChainScratch.Load(ChainRootBase + i) : 0xFFFFFFFFu;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint size = 2u; size <= sortSize; size <<= 1u)
+        {
+            for (uint stride = size >> 1u; stride > 0u; stride >>= 1u)
+            {
+                for (uint i = lane; i < sortSize; i += ChainDecideThreads)
+                {
+                    const uint partner = i ^ stride;
+
+                    if (partner > i)
+                    {
+                        const bool ascending = (i & size) == 0u;
+                        const uint first = ChainSortKeys[i];
+                        const uint second = ChainSortKeys[partner];
+
+                        if ((first > second) == ascending)
+                        {
+                            ChainSortKeys[i] = second;
+                            ChainSortKeys[partner] = first;
+                        }
+                    }
+                }
+
+                GroupMemoryBarrierWithGroupSync();
+            }
+        }
+
+        for (uint i = lane; i < listed; i += ChainDecideThreads)
+        {
+            EdgeChainScratch.Store(ChainRootBase + i, ChainSortKeys[i]);
+        }
     }
 
     if (lane == 0u)
@@ -596,25 +748,21 @@ void EdgeChainSortRootsCS(uint3 laneInGroup : SV_GroupThreadID)
 }
 
 // Step 7: per chain, the cell count, the summed opening speed, the ocean on each side (for polarity), and the overlap
-// with each chain slot of the step before
+// with each chain slot of the step before (indirect over boundary cells)
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void EdgeChainAccumulateCS(uint3 threadId : SV_DispatchThreadID)
 {
-    const uint point = threadId.x;
+    const uint idx = threadId.x;
 
-    if (point >= Globals.StepFrame.PointCount)
+    if (idx >= EdgeChainScratch.Load(ChainScratchBoundaryCount))
     {
         return;
     }
 
+    const uint point = EdgeChainBoundaryCellsIn.Load(idx);
     const uint work = point * ChainWorkStride;
     const uint key = EdgeChainWork.Load(work + ChainWorkKey);
-
-    if (!IsChainKey(key))
-    {
-        return;
-    }
 
     const uint listed = EdgeChainScratch.Load(ChainScratchListed);
     const int rank = FindChainRank(EdgeChainWork.Load(work + ChainWorkParent), listed);
@@ -710,6 +858,15 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
     const uint listed = EdgeChainScratch.Load(ChainScratchListed);
     const float time = Globals.StepFrame.Time;
 
+    // Preload live slot pairs into LDS so Step A skips non-matching slots without touching the overlap matrix.
+    {
+        const uint stateBase = lane * ChainStateStride;
+        const bool alive = EdgeChainState.Load(stateBase + ChainStateKind) != ChainKindFree;
+        ChainSlotPair[lane] = alive ? EdgeChainState.Load(stateBase + ChainStatePair) : ChainSlotPairFree;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
     // A
     for (uint rank = lane; rank < listed; rank += ChainDecideThreads)
     {
@@ -723,18 +880,14 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         {
             for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
             {
-                const uint overlap = EdgeChainScratch.Load(ChainMatrixBase + rank * EdgeChainSlots + slot);
-
-                if (overlap <= bestCount)
+                if (ChainSlotPair[slot] != pair)
                 {
                     continue;
                 }
 
-                const uint stateBase = slot * ChainStateStride;
-                const bool samePair = EdgeChainState.Load(stateBase + ChainStatePair) == pair &&
-                                      EdgeChainState.Load(stateBase + ChainStateKind) != ChainKindFree;
+                const uint overlap = EdgeChainScratch.Load(ChainMatrixBase + rank * EdgeChainSlots + slot);
 
-                if (samePair)
+                if (overlap > bestCount)
                 {
                     bestCount = overlap;
                     bestSlot = slot;
@@ -776,8 +929,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
 
         for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
         {
-            const bool died = ChainSlotOwner[slot] == ChainSlotOwnerNone &&
-                              EdgeChainState.Load(slot * ChainStateStride + ChainStateKind) != ChainKindFree;
+            const bool died = ChainSlotOwner[slot] == ChainSlotOwnerNone && ChainSlotPair[slot] != ChainSlotPairFree;
             deaths += died ? 1u : 0u;
         }
 
@@ -861,8 +1013,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         }
     }
 
-    const bool slotDied = ChainSlotOwner[lane] == ChainSlotOwnerNone &&
-                          EdgeChainState.Load(lane * ChainStateStride + ChainStateKind) != ChainKindFree;
+    const bool slotDied = ChainSlotOwner[lane] == ChainSlotOwnerNone && ChainSlotPair[lane] != ChainSlotPairFree;
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -938,7 +1089,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         }
     }
 
-    // E: publish rank -> slot, then clear this step's accumulators and overlap rows for the next step
+    // E: publish rank -> slot, clear this step's accumulators, and schedule multi-CTA clear of the overlap matrix.
     for (uint rank = lane; rank < listed; rank += ChainDecideThreads)
     {
         EdgeChainScratch.Store(ChainRankSlotBase + rank, ChainRankSlot[rank]);
@@ -949,19 +1100,34 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         }
     }
 
-    for (uint index = lane; index < listed * EdgeChainSlots; index += ChainDecideThreads)
-    {
-        EdgeChainScratch.Store(ChainMatrixBase + index, 0u);
-    }
-
     if (lane == 0u)
     {
         EdgeChainScratch.Store(ChainScratchCursor, 0u);
+        EdgeChainScratch.Store(ChainScratchBoundaryCount, 0u);
+        EdgeChainDispatch.Store(3u, (listed * EdgeChainSlots + 255u) / 256u);
+        EdgeChainDispatch.Store(4u, 1u);
+        EdgeChainDispatch.Store(5u, 1u);
     }
 }
 
+// Step 8b: clear this step's overlap matrix across all SMs (indirect from EdgeChainDecideCS)
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void EdgeChainClearScratchCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint index = threadId.x;
+    const uint totalWords = EdgeChainScratch.Load(ChainScratchListed) * EdgeChainSlots;
+
+    if (index >= totalWords)
+    {
+        return;
+    }
+
+    EdgeChainScratch.Store(ChainMatrixBase + index, 0u);
+}
+
 // Step 9: each boundary point stores its chain slot (slot + 1; 0 = no slot) and the chain kind, for the next step's
-// match and the map
+// match and the map. Non-boundary cells early-out on 4-byte BoundaryClassRawIn instead of 12-byte EdgeChainWork.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void EdgeChainWriteSlotsCS(uint3 threadId : SV_DispatchThreadID)
@@ -970,6 +1136,14 @@ void EdgeChainWriteSlotsCS(uint3 threadId : SV_DispatchThreadID)
 
     if (point >= Globals.StepFrame.PointCount)
     {
+        return;
+    }
+
+    const uint raw = uint(BoundaryClassRawIn.Load(point));
+
+    if ((raw & k_BoundaryClassMask) == k_BoundaryNone)
+    {
+        EdgeChainSlot.Store(point, 0);
         return;
     }
 

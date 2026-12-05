@@ -426,6 +426,12 @@ IntsIn EdgeChainSlotIn;
 Counters EdgeChainScratch;
 // 256 chain slots x 16 words (EdgeChains.slang, ChainState*), kept across steps.
 Words EdgeChainState;
+// Compact list of boundary world points built by EdgeChainInitCS (up to PointCount uints).
+Words EdgeChainBoundaryCells;
+[ls_resource_tags("SameAs:EdgeChainBoundaryCells")]
+WordsIn EdgeChainBoundaryCellsIn;
+// Indirect dispatch arguments for edge-chain passes: [0..2] boundary passes, [3..5] scratch clear (8 uints).
+Words EdgeChainDispatch;
 
 // Front state per world point: .x = strength, .y = speed, .z = slabAge, .w = asfloat(frontType) (PointCount float4s).
 [ls_resource_tags("Access:WriteOnly")]

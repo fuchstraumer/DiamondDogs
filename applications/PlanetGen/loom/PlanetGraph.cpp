@@ -76,6 +76,7 @@ namespace planet_loom
         inline constexpr loom::PassKey ClassifyBoundariesPass{ "Planet.Pass.ClassifyBoundaries" };
         inline constexpr loom::PassKey SmoothBoundaryClassPass{ "Planet.Pass.SmoothBoundaryClass" };
         inline constexpr loom::PassKey EdgeChainInitPass{ "Planet.Pass.EdgeChainInit" };
+        inline constexpr loom::PassKey EdgeChainPrepareDispatchPass{ "Planet.Pass.EdgeChainPrepareDispatch" };
         inline constexpr loom::PassKey EdgeChainUnionPass{ "Planet.Pass.EdgeChainUnion" };
         inline constexpr loom::PassKey EdgeChainFlattenCountPass{ "Planet.Pass.EdgeChainFlattenCount" };
         inline constexpr loom::PassKey EdgeChainUnionSmallPass{ "Planet.Pass.EdgeChainUnionSmall" };
@@ -83,6 +84,7 @@ namespace planet_loom
         inline constexpr loom::PassKey EdgeChainSortRootsPass{ "Planet.Pass.EdgeChainSortRoots" };
         inline constexpr loom::PassKey EdgeChainAccumulatePass{ "Planet.Pass.EdgeChainAccumulate" };
         inline constexpr loom::PassKey EdgeChainDecidePass{ "Planet.Pass.EdgeChainDecide" };
+        inline constexpr loom::PassKey EdgeChainClearScratchPass{ "Planet.Pass.EdgeChainClearScratch" };
         inline constexpr loom::PassKey EdgeChainWriteSlotsPass{ "Planet.Pass.EdgeChainWriteSlots" };
         inline constexpr loom::PassKey ClassifyGapsPass{ "Planet.Pass.ClassifyGaps" };
         inline constexpr loom::PassKey FillSpreadingGapsPass{ "Planet.Pass.FillSpreadingGaps" };
@@ -701,6 +703,8 @@ namespace planet_loom
         DeclareBuffer(graph, EdgeChainSlot, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
         DeclarePersistentBytes(graph, EdgeChainScratch, k_EdgeChainScratchWords * wordBytes, loom::CpuAccess::None);
         DeclarePersistentBytes(graph, EdgeChainState, k_EdgeChainStateWords * wordBytes, loom::CpuAccess::None);
+        DeclareBytes(graph, EdgeChainBoundaryCells, loom::ResourceLifetime::Frame, pointIntBytes, loom::CpuAccess::None);
+        DeclareBytes(graph, EdgeChainDispatch, loom::ResourceLifetime::Frame, 8 * wordBytes, loom::CpuAccess::None);
 
         const bool interactive = config.LiveMode || config.InteractiveControl;
         const bool persistDisplayBuffers = interactive || config.EnableStateDump || config.Record.Enabled;
@@ -1077,7 +1081,17 @@ namespace planet_loom
                 pass.Shader(k_Module, "EdgeChainInitCS");
                 pass.BindByName(ep::Bindings);
                 pass.Bind(ep::EdgeChainWork, EdgeChainWork, loom::AccessModifier::WriteOnly);
+                pass.Bind(ep::EdgeChainBoundaryCells, EdgeChainBoundaryCells, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainPrepareDispatchPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainPrepareDispatchCS;
+                pass.Shader(k_Module, "EdgeChainPrepareDispatchCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(ep::EdgeChainDispatch, EdgeChainDispatch, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(1, 1, 1);
             });
 
             seq.AddDispatch(EdgeChainUnionPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1085,7 +1099,7 @@ namespace planet_loom
                 namespace ep = pl::EdgeChainUnionCS;
                 pass.Shader(k_Module, "EdgeChainUnionCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(points, 1, 1);
+                pass.DispatchIndirect(EdgeChainDispatch, 0);
             });
 
             seq.AddDispatch(EdgeChainFlattenCountPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1093,7 +1107,7 @@ namespace planet_loom
                 namespace ep = pl::EdgeChainFlattenCountCS;
                 pass.Shader(k_Module, "EdgeChainFlattenCountCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(points, 1, 1);
+                pass.DispatchIndirect(EdgeChainDispatch, 0);
             });
 
             seq.AddDispatch(EdgeChainUnionSmallPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1101,7 +1115,7 @@ namespace planet_loom
                 namespace ep = pl::EdgeChainUnionSmallCS;
                 pass.Shader(k_Module, "EdgeChainUnionSmallCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(points, 1, 1);
+                pass.DispatchIndirect(EdgeChainDispatch, 0);
             });
 
             seq.AddDispatch(EdgeChainFlattenListPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1109,7 +1123,7 @@ namespace planet_loom
                 namespace ep = pl::EdgeChainFlattenListCS;
                 pass.Shader(k_Module, "EdgeChainFlattenListCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(points, 1, 1);
+                pass.DispatchIndirect(EdgeChainDispatch, 0);
             });
 
             seq.AddDispatch(EdgeChainSortRootsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1127,7 +1141,7 @@ namespace planet_loom
                 pass.BindByName(ep::Bindings);
                 pass.BindByName(ep::SomeVariantsBindings);
                 pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
-                pass.DispatchThreads(points, 1, 1);
+                pass.DispatchIndirect(EdgeChainDispatch, 0);
             });
 
             seq.AddDispatch(EdgeChainDecidePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1136,6 +1150,14 @@ namespace planet_loom
                 pass.Shader(k_Module, "EdgeChainDecideCS");
                 pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(256, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainClearScratchPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainClearScratchCS;
+                pass.Shader(k_Module, "EdgeChainClearScratchCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchIndirect(EdgeChainDispatch, 12);
             });
 
             if (telemetryEnabled)
