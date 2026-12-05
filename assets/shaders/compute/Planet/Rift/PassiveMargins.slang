@@ -244,39 +244,74 @@ internal void FlushPassiveMarginStats(uint plate, in AccumulateMarginCellOutputS
 
 internal void AccumulateSharedMarginSums(in AccumulateMarginCellOutputState accum)
 {
-    // do wave-level accumulation of the output state
-    const AccumulateMarginCellOutputState waveSum = WaveSumMarginOutput(accum);
-    if (WaveIsFirstLane())
+    if (SUBGROUP_CAP >= 1u)
     {
-        if (waveSum.continentCount > 0)
+        // do wave-level accumulation of the output state
+        const AccumulateMarginCellOutputState waveSum = WaveSumMarginOutput(accum);
+        if (WaveIsFirstLane())
         {
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSumX], waveSum.continentPos.x);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSumY], waveSum.continentPos.y);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSumZ], waveSum.continentPos.z);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContCount], waveSum.continentCount);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumXX], waveSum.continentSq.x);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumYY], waveSum.continentSq.y);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumZZ], waveSum.continentSq.z);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXY], waveSum.continentCross.x);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXZ], waveSum.continentCross.y);
-            InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumYZ], waveSum.continentCross.z);
+            if (waveSum.continentCount > 0)
+            {
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSumX], waveSum.continentPos.x);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSumY], waveSum.continentPos.y);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSumZ], waveSum.continentPos.z);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContCount], waveSum.continentCount);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumXX], waveSum.continentSq.x);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumYY], waveSum.continentSq.y);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumZZ], waveSum.continentSq.z);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXY], waveSum.continentCross.x);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXZ], waveSum.continentCross.y);
+                InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumYZ], waveSum.continentCross.z);
+            }
+
+            if (waveSum.oldOceanCount > 0)
+            {
+                InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumX], waveSum.oldOceanPos.x);
+                InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumY], waveSum.oldOceanPos.y);
+                InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumZ], waveSum.oldOceanPos.z);
+                InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanCount], waveSum.oldOceanCount);
+            }
+
+            if (waveSum.coastEdges > 0)
+            {
+                InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumX], waveSum.coastAxis.x);
+                InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumY], waveSum.coastAxis.y);
+                InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumZ], waveSum.coastAxis.z);
+                InterlockedAdd(SharedMarginSums[PassiveMarginCoastEdgeCount], waveSum.coastEdges);
+            }
         }
 
-        if (waveSum.oldOceanCount > 0)
-        {
-            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumX], waveSum.oldOceanPos.x);
-            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumY], waveSum.oldOceanPos.y);
-            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumZ], waveSum.oldOceanPos.z);
-            InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanCount], waveSum.oldOceanCount);
-        }
+        return;
+    }
 
-        if (waveSum.coastEdges > 0)
-        {
-            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumX], waveSum.coastAxis.x);
-            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumY], waveSum.coastAxis.y);
-            InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumZ], waveSum.coastAxis.z);
-            InterlockedAdd(SharedMarginSums[PassiveMarginCoastEdgeCount], waveSum.coastEdges);
-        }
+    if (accum.continentCount > 0)
+    {
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSumX], accum.continentPos.x);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSumY], accum.continentPos.y);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSumZ], accum.continentPos.z);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContCount], accum.continentCount);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumXX], accum.continentSq.x);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumYY], accum.continentSq.y);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContSqSumZZ], accum.continentSq.z);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXY], accum.continentCross.x);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumXZ], accum.continentCross.y);
+        InterlockedAdd(SharedMarginSums[PassiveMarginContCrossSumYZ], accum.continentCross.z);
+    }
+
+    if (accum.oldOceanCount > 0)
+    {
+        InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumX], accum.oldOceanPos.x);
+        InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumY], accum.oldOceanPos.y);
+        InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanSumZ], accum.oldOceanPos.z);
+        InterlockedAdd(SharedMarginSums[PassiveMarginOldOceanCount], accum.oldOceanCount);
+    }
+
+    if (accum.coastEdges > 0)
+    {
+        InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumX], accum.coastAxis.x);
+        InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumY], accum.coastAxis.y);
+        InterlockedAdd(SharedMarginSums[PassiveMarginCoastAxisSumZ], accum.coastAxis.z);
+        InterlockedAdd(SharedMarginSums[PassiveMarginCoastEdgeCount], accum.coastEdges);
     }
 }
 
@@ -452,7 +487,7 @@ void ScanPassiveMarginsCS(uint3 groupID : SV_GroupID, uint3 laneID : SV_GroupThr
             AccumulateMarginCellOutputState cellOutput = {};
             AccumulatePassiveMarginCell(input, cellOutput);
 
-            if (WaveActiveAllEqual(input.plate))
+            if (SUBGROUP_CAP >= 1u && WaveActiveAllEqual(input.plate))
             {
                 const AccumulateMarginCellOutputState waveSum = WaveSumMarginOutput(cellOutput);
 

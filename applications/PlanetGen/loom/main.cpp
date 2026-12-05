@@ -96,6 +96,7 @@ namespace
         uint32_t Mode{ 0u };
         uint32_t Projection{ 0u };
         bool Words{ false };
+        uint32_t SubgroupCap{ 1u };
         bool SelfVerify{ false };
         bool Timestamps{ false };
         std::optional<bool> Telemetry;
@@ -293,6 +294,11 @@ namespace
                 valid = ParseUint(text.substr(8u), options.Order) &&
                         options.Order >= 4u &&
                         options.Order <= 9u;
+            }
+            else if (text.starts_with("--subgroup-cap="))
+            {
+                valid = ParseUint(text.substr(15u), options.SubgroupCap) &&
+                        options.SubgroupCap <= 1u;
             }
             else if (text.starts_with("--steps="))
             {
@@ -976,6 +982,7 @@ namespace
             .MapWidth = options.Width,
             .MapHeight = options.Height,
             .UseByteCrustFlags = useBytes,
+            .SubgroupCap = options.SubgroupCap,
             // only the last step's map is read (the capture), so the map renders on that step alone
             .RenderOnTrigger = true,
             .InteractiveControl = false,

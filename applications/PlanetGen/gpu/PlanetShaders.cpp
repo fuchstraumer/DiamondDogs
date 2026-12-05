@@ -169,6 +169,7 @@ namespace planet
                                                                           const rhi::ShaderLibrary& library,
                                                                           const bootstrap::DeviceFilter& filter,
                                                                           CrustFlagChoice crust_flags,
+                                                                          uint32_t subgroup_cap,
                                                                           std::span<const std::string_view> entry_points)
     {
         auto impl = std::make_unique<PlanetShadersImpl>();
@@ -182,7 +183,8 @@ namespace planet
         }
 
         impl->Index = *index;
-        const lodestone::ManifestQueryBuilder deviceQuery = impl->Index->Query().ForDevice(filter.Supports, filter.User, filter.Limits);
+        const lodestone::ManifestQueryBuilder deviceQuery =
+            impl->Index->Query().ForDevice(filter.Supports, filter.User, filter.Limits).Where(k_SubgroupCapAxisName, subgroup_cap);
         std::expected<lodestone::VariantKey, lodestone::QueryError> variant = ConstrainCrustFlags(deviceQuery, crust_flags).SingleFor(entry_points);
 
         if (!variant.has_value() && variant.error().Code == lodestone::QueryErrorCode::NoVariantFitsDevice)

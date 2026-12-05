@@ -10,7 +10,7 @@ __include Collision.Detect;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
+void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint targetCell = threadId.x;
     const bool inRange = targetCell < Globals.StepFrame.PointCount;
@@ -23,6 +23,8 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
 
     uint didTransfer = 0u;
     int3 anchorPositionFixed = int3(0, 0, 0);
+    bool wantWrite = false;
+    uint sourceFlat = NoCell;
 
     if (inRange)
     {
@@ -58,40 +60,72 @@ void TransferTerraneDirectCS(uint3 threadId : SV_DispatchThreadID)
             }
             else
             {
-                const uint sourceFlat = PlateCellReadWriteAddress(sourcePlate, sourceCell, Globals.StepFrame.PointCount);
-                const uint targetWrite = PlateCellWriteAddress(targetPlate, targetCell, Globals.StepFrame.PointCount);
-                StoreCrustFlags(targetWrite, PackCrustFlags(true, true));
-                StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
-                didTransfer = 1u;
+                sourceFlat = PlateCellReadWriteAddress(sourcePlate, sourceCell, Globals.StepFrame.PointCount);
+                wantWrite = true;
             }
         }
     }
 
-    const uint waveTransferred = WaveActiveSum(didTransfer);
-    const int waveSumX = WaveActiveSum(anchorPositionFixed.x);
-    const int waveSumY = WaveActiveSum(anchorPositionFixed.y);
-    const int waveSumZ = WaveActiveSum(anchorPositionFixed.z);
+    const uint targetWrite = PlateCellWriteAddressGroup64(
+        laneInGroup.x, wantWrite, targetPlate, targetCell, Globals.StepFrame.PointCount);
 
-    if (WaveIsFirstLane())
+    if (wantWrite)
     {
-        if (waveTransferred > 0u)
+        StoreCrustFlags(targetWrite, PackCrustFlags(true, true));
+        StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
+        didTransfer = 1u;
+    }
+
+    if (SUBGROUP_CAP >= 1u)
+    {
+        const uint waveTransferred = WaveActiveSum(didTransfer);
+        const int waveSumX = WaveActiveSum(anchorPositionFixed.x);
+        const int waveSumY = WaveActiveSum(anchorPositionFixed.y);
+        const int waveSumZ = WaveActiveSum(anchorPositionFixed.z);
+
+        if (WaveIsFirstLane())
         {
-            CollisionState.Add(ScratchSlotReceivedCount, waveTransferred);
+            if (waveTransferred > 0u)
+            {
+                CollisionState.Add(ScratchSlotReceivedCount, waveTransferred);
+            }
+
+            if (waveSumX != 0)
+            {
+                CollisionState.Add(CollisionSuturePosSumBase + 0u, uint(waveSumX));
+            }
+
+            if (waveSumY != 0)
+            {
+                CollisionState.Add(CollisionSuturePosSumBase + 1u, uint(waveSumY));
+            }
+
+            if (waveSumZ != 0)
+            {
+                CollisionState.Add(CollisionSuturePosSumBase + 2u, uint(waveSumZ));
+            }
+        }
+    }
+    else
+    {
+        if (didTransfer > 0u)
+        {
+            CollisionState.Add(ScratchSlotReceivedCount, didTransfer);
         }
 
-        if (waveSumX != 0)
+        if (anchorPositionFixed.x != 0)
         {
-            CollisionState.Add(CollisionSuturePosSumBase + 0u, uint(waveSumX));
+            CollisionState.Add(CollisionSuturePosSumBase + 0u, uint(anchorPositionFixed.x));
         }
 
-        if (waveSumY != 0)
+        if (anchorPositionFixed.y != 0)
         {
-            CollisionState.Add(CollisionSuturePosSumBase + 1u, uint(waveSumY));
+            CollisionState.Add(CollisionSuturePosSumBase + 1u, uint(anchorPositionFixed.y));
         }
 
-        if (waveSumZ != 0)
+        if (anchorPositionFixed.z != 0)
         {
-            CollisionState.Add(CollisionSuturePosSumBase + 2u, uint(waveSumZ));
+            CollisionState.Add(CollisionSuturePosSumBase + 2u, uint(anchorPositionFixed.z));
         }
     }
 }

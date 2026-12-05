@@ -41,10 +41,18 @@ void ComputeSutureCapSpreadCS(uint3 laneInGroup : SV_GroupThreadID)
         }
     }
 
-    const uint waveMaxSpread = WaveActiveMax(asuint(localMaxSpread));
-    if (WaveIsFirstLane())
+    const uint spreadBits = asuint(localMaxSpread);
+    if (SUBGROUP_CAP >= 1u)
     {
-        InterlockedMax(SharedSutureCapSpread, waveMaxSpread);
+        const uint waveMaxSpread = WaveActiveMax(spreadBits);
+        if (WaveIsFirstLane())
+        {
+            InterlockedMax(SharedSutureCapSpread, waveMaxSpread);
+        }
+    }
+    else if (spreadBits != 0u)
+    {
+        InterlockedMax(SharedSutureCapSpread, spreadBits);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -254,7 +262,7 @@ void EscapePrefixSumCS(uint3 laneInGroup : SV_GroupThreadID)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
+void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint targetCell = threadId.x;
     if (targetCell >= Globals.StepFrame.PointCount)
@@ -277,10 +285,13 @@ void ApplyEscapeAndSurgeCS(uint3 threadId : SV_DispatchThreadID)
 
     const CrustFlagBits targetFlags = LoadCrustFlags(targetFlat);
     bool isContinental = targetFlags.IsAlive() && targetFlags.IsContinental();
+    const bool needsEscape = !isContinental && escapeRadiusKm >= 0.0f && distanceKm <= escapeRadiusKm;
+    const uint escapeFlat = PlateCellWriteAddressGroup64(
+        laneInGroup.x, needsEscape, targetPlate, targetCell, Globals.StepFrame.PointCount);
 
-    if (!isContinental && escapeRadiusKm >= 0.0f && distanceKm <= escapeRadiusKm)
+    if (needsEscape)
     {
-        targetFlat = PlateCellWriteAddress(targetPlate, targetCell, Globals.StepFrame.PointCount);
+        targetFlat = escapeFlat;
         StoreCrustFlags(targetFlat, PackCrustFlags(true, true));
         StoreCrustState(targetFlat, Globals.PlanetConfig.CratonThicknessKm, Globals.StepFrame.Time, Globals.StepFrame.Time, 0);
         isContinental = true;

@@ -98,6 +98,7 @@ namespace planet_loom
         uint32_t MapWidth{ 1024u };
         uint32_t MapHeight{ 512u };
         bool UseByteCrustFlags{ true };
+        uint32_t SubgroupCap{ 1u };
         bool RenderOnTrigger{ false };
         bool InteractiveControl{ false };
         bool LiveMode{ false };

@@ -1,4 +1,5 @@
 #include "PlanetGraph.hpp"
+#include "Iteration.hpp"
 #include "TilePacking.hpp"
 #include "CommandBuffer.hpp"
 #include "Declarations.hpp"
@@ -27,6 +28,7 @@
 #include "VideoEncodeLoom.hpp"
 #include "math/MathStorage.hpp"
 #include "utility/Delegate.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -616,6 +618,7 @@ namespace planet_loom
         const int32_t liveThreads = static_cast<int32_t>(planet::LiveGroupCount(size) * planet::k_LiveGroupSize);
 
         graph.Pin("CRUST_FLAG_BYTES", loom::AxisValue::Boolean(config.UseByteCrustFlags));
+        graph.Pin("SUBGROUP_CAP", loom::AxisValue::Unsigned(config.SubgroupCap));
 
         // Imported uniform buffers
         graph.Import(loom::BufferImportDeclaration{ .Key = PlanetConfig, .ByteSize = static_cast<int64_t>(sizeof(PlanetConfigParamsHost)) });

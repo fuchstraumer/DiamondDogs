@@ -35,58 +35,82 @@ static const uint PlateBrakeP1ZOffset = 10u;
 
 internal void WaveAddPlatePull(in uint targetPlate, in int3 intPull)
 {
-    while (true)
+    if (SUBGROUP_CAP >= 1u)
     {
-        const uint leaderPlate = WaveReadLaneFirst(targetPlate);
-        const bool plateMatch = (leaderPlate == targetPlate);
-        const int3 waveSum = WaveActiveSum(plateMatch ? intPull : 0.xxx);
-
-        // waveprefixcountbits on plateMatch means only the first lane matching
-        // the target plate will add
-        // (isn't wave-divergent control flow fun?)
-        if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
+        while (true)
         {
-            AddPlatePull(targetPlate, waveSum);
+            const uint leaderPlate = WaveReadLaneFirst(targetPlate);
+            const bool plateMatch = (leaderPlate == targetPlate);
+            const int3 waveSum = WaveActiveSum(plateMatch ? intPull : 0.xxx);
+
+            // waveprefixcountbits on plateMatch means only the first lane matching
+            // the target plate will add
+            // (isn't wave-divergent control flow fun?)
+            if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
+            {
+                AddPlatePull(targetPlate, waveSum);
+            }
+
+            if (plateMatch)
+            {
+                break;
+            }
         }
 
-        if (plateMatch)
-        {
-            break;
-        }
+        return;
     }
+
+    AddPlatePull(targetPlate, intPull);
 }
 
 internal void WaveAddPlateBrake(in uint targetPlate, in int3 intCoupledSpin, in int intWeight, in int3 intPxxPxyPxz, in int3 PyyPyzPzz)
 {
-    while (true)
+    if (SUBGROUP_CAP >= 1u)
     {
-        const uint leaderPlate = WaveReadLaneFirst(targetPlate);
-        const bool plateMatch = (leaderPlate == targetPlate);
-        const int3 waveSpin = WaveActiveSum(plateMatch ? intCoupledSpin : 0.xxx);
-        const int waveWeight = WaveActiveSum(plateMatch ? intWeight : 0);
-        const int3 waveP0 = WaveActiveSum(plateMatch ? intPxxPxyPxz : 0.xxx);
-        const int3 waveP1 = WaveActiveSum(plateMatch ? PyyPyzPzz : 0.xxx);
-
-        if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
+        while (true)
         {
-            const uint base = targetPlate * PlateStatStepStride;
-            PlateStats.Add(base + PlateStatBrakeSpinX, waveSpin.x);
-            PlateStats.Add(base + PlateStatBrakeSpinY, waveSpin.y);
-            PlateStats.Add(base + PlateStatBrakeSpinZ, waveSpin.z);
-            PlateStats.Add(base + PlateStatBrakeWeight, waveWeight);
-            PlateStats.Add(base + PlateStatBrakeP0X, waveP0.x);
-            PlateStats.Add(base + PlateStatBrakeP0Y, waveP0.y);
-            PlateStats.Add(base + PlateStatBrakeP0Z, waveP0.z);
-            PlateStats.Add(base + PlateStatBrakeP1X, waveP1.x);
-            PlateStats.Add(base + PlateStatBrakeP1Y, waveP1.y);
-            PlateStats.Add(base + PlateStatBrakeP1Z, waveP1.z);
+            const uint leaderPlate = WaveReadLaneFirst(targetPlate);
+            const bool plateMatch = (leaderPlate == targetPlate);
+            const int3 waveSpin = WaveActiveSum(plateMatch ? intCoupledSpin : 0.xxx);
+            const int waveWeight = WaveActiveSum(plateMatch ? intWeight : 0);
+            const int3 waveP0 = WaveActiveSum(plateMatch ? intPxxPxyPxz : 0.xxx);
+            const int3 waveP1 = WaveActiveSum(plateMatch ? PyyPyzPzz : 0.xxx);
+
+            if (plateMatch && (WavePrefixCountBits(plateMatch) == 0))
+            {
+                const uint base = targetPlate * PlateStatStepStride;
+                PlateStats.Add(base + PlateStatBrakeSpinX, waveSpin.x);
+                PlateStats.Add(base + PlateStatBrakeSpinY, waveSpin.y);
+                PlateStats.Add(base + PlateStatBrakeSpinZ, waveSpin.z);
+                PlateStats.Add(base + PlateStatBrakeWeight, waveWeight);
+                PlateStats.Add(base + PlateStatBrakeP0X, waveP0.x);
+                PlateStats.Add(base + PlateStatBrakeP0Y, waveP0.y);
+                PlateStats.Add(base + PlateStatBrakeP0Z, waveP0.z);
+                PlateStats.Add(base + PlateStatBrakeP1X, waveP1.x);
+                PlateStats.Add(base + PlateStatBrakeP1Y, waveP1.y);
+                PlateStats.Add(base + PlateStatBrakeP1Z, waveP1.z);
+            }
+
+            if (plateMatch)
+            {
+                break;
+            }
         }
 
-        if (plateMatch)
-        {
-            break;
-        }
+        return;
     }
+
+    const uint base = targetPlate * PlateStatStepStride;
+    PlateStats.Add(base + PlateStatBrakeSpinX, intCoupledSpin.x);
+    PlateStats.Add(base + PlateStatBrakeSpinY, intCoupledSpin.y);
+    PlateStats.Add(base + PlateStatBrakeSpinZ, intCoupledSpin.z);
+    PlateStats.Add(base + PlateStatBrakeWeight, intWeight);
+    PlateStats.Add(base + PlateStatBrakeP0X, intPxxPxyPxz.x);
+    PlateStats.Add(base + PlateStatBrakeP0Y, intPxxPxyPxz.y);
+    PlateStats.Add(base + PlateStatBrakeP0Z, intPxxPxyPxz.z);
+    PlateStats.Add(base + PlateStatBrakeP1X, PyyPyzPzz.x);
+    PlateStats.Add(base + PlateStatBrakeP1Y, PyyPyzPzz.y);
+    PlateStats.Add(base + PlateStatBrakeP1Z, PyyPyzPzz.z);
 }
 
 // Trench anchor: a slab anchored in the mantle stops the overriding plate from moving across the trench faster than

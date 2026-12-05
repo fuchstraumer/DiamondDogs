@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 
@@ -284,7 +285,7 @@ uint SelectDockPair(uint lane, uint totalPairs)
         }
     }
 
-    const uint bestKey = WaveActiveMin(localBestKey);
+    const uint bestKey = Group32ReduceMin(lane, localBestKey);
     return (bestKey == NoCollisionPair) ? NoCollisionPair : (bestKey + startPair) % totalPairs;
 }
 
@@ -308,7 +309,7 @@ void SelectCollisionPairCS(uint3 laneInGroup : SV_GroupThreadID)
     }
 
     // a collision goes first; a dock runs only in a step with no collision
-    const uint winningCollision = WaveActiveMin(localBestPair);
+    const uint winningCollision = Group32ReduceMin(lane, localBestPair);
     const uint winningDock = SelectDockPair(lane, totalPairs);
     const uint winningPair = (winningCollision != NoCollisionPair) ? winningCollision : winningDock;
     const bool isDockJob = (winningCollision == NoCollisionPair) && (winningDock != NoCollisionPair);

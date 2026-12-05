@@ -581,6 +581,7 @@ internal static const float JfaCullMarginCells = 24.0f;
 internal static const uint JfaTileCentreOffset = 0xC0u; // Morton (8, 8) inside a 16x16 tile
 internal static const uint JfaCoarseSlotsPerTile = 32u; // 16 coarse cells x 2 slots
 internal static const uint JfaCullFarKey = 0x7F800000u; // +infinity as uint
+groupshared uint gs_JfaCullKeys[JfaCoarseSlotsPerTile];
 
 // 1 - cosine is >= 0, so its float bits order like the value: a min on the bits finds the nearest seed.
 internal uint JfaCullKey(in float3 centre, in uint seed)
@@ -588,26 +589,56 @@ internal uint JfaCullKey(in float3 centre, in uint seed)
     return asuint(max(0.0f, 1.0f - dot(centre, LoadJfaPosition(seed))));
 }
 
-// Every wave evaluates the test by itself (WaveActiveMin over the 32 slots), so the group needs no groupshared
-// memory and no barrier; all waves get the same answer. Works for any wave size.
-internal bool IsJfaTileOutOfReach(in uint tileIndex)
+// Every wave evaluates the test by itself (WaveActiveMin over the 32 slots) at SUBGROUP_CAP >= 1, so the group
+// needs no groupshared memory and no barrier; at SUBGROUP_CAP == 0, lanes 0..31 reduce through gs_JfaCullKeys.
+internal bool IsJfaTileOutOfReach(in uint tileIndex, in uint groupIndex)
 {
     const uint tileFirstPixel = tileIndex << 8u;
     const float3 centre = LoadJfaPosition(tileFirstPixel + JfaTileCentreOffset);
-    uint laneKey = JfaCullFarKey;
+    uint nearestKey = JfaCullFarKey;
 
-    for (uint slotIndex = WaveGetLaneIndex(); slotIndex < JfaCoarseSlotsPerTile; slotIndex += WaveGetLaneCount())
+    if (SUBGROUP_CAP >= 1u)
     {
-        const uint coarseCell = (tileFirstPixel >> JfaChildShift) + (slotIndex >> 1u);
-        const uint seed = UnpackJfaWord(CoarseJfaIn.Load(2u * coarseCell + (slotIndex & 1u))).y;
+        uint laneKey = JfaCullFarKey;
 
-        if (seed != JfaNoSeed)
+        for (uint slotIndex = WaveGetLaneIndex(); slotIndex < JfaCoarseSlotsPerTile; slotIndex += WaveGetLaneCount())
         {
-            laneKey = min(laneKey, JfaCullKey(centre, seed));
+            const uint coarseCell = (tileFirstPixel >> JfaChildShift) + (slotIndex >> 1u);
+            const uint seed = UnpackJfaWord(CoarseJfaIn.Load(2u * coarseCell + (slotIndex & 1u))).y;
+
+            if (seed != JfaNoSeed)
+            {
+                laneKey = min(laneKey, JfaCullKey(centre, seed));
+            }
         }
+
+        nearestKey = WaveActiveMin(laneKey);
+    }
+    else
+    {
+        if (groupIndex < JfaCoarseSlotsPerTile)
+        {
+            const uint coarseCell = (tileFirstPixel >> JfaChildShift) + (groupIndex >> 1u);
+            const uint seed = UnpackJfaWord(CoarseJfaIn.Load(2u * coarseCell + (groupIndex & 1u))).y;
+            gs_JfaCullKeys[groupIndex] = (seed != JfaNoSeed) ? JfaCullKey(centre, seed) : JfaCullFarKey;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        [unroll]
+        for (uint stride = 16u; stride > 0u; stride >>= 1u)
+        {
+            if (groupIndex < stride)
+            {
+                gs_JfaCullKeys[groupIndex] = min(gs_JfaCullKeys[groupIndex], gs_JfaCullKeys[groupIndex + stride]);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+        }
+
+        nearestKey = gs_JfaCullKeys[0u];
     }
 
-    const uint nearestKey = WaveActiveMin(laneKey);
     if (nearestKey == JfaCullFarKey)
     {
         return true;
@@ -708,7 +739,7 @@ void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const uint tileFirstPixel = groupID.x << 8u;
 
     // Group-uniform branch: an out-of-reach tile keeps only its own fronts; every other pixel gets no seed.
-    if (IsJfaTileOutOfReach(groupID.x))
+    if (IsJfaTileOutOfReach(groupID.x, groupIndex))
     {
         const uint pixel = tileFirstPixel + groupIndex;
         const uint fineWord = FrontJfaIn.Load(pixel);
@@ -763,9 +794,13 @@ void JfaTailCS(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
 
         // Lanes hold neighbouring slots of one row, and the upsample gives runs of one coarse seed. A lane that
         // holds the same word as the lane on its left skips the insert: only the first lane of a run does it.
-        const uint lane = WaveGetLaneIndex();
-        const uint leftWord = WaveReadLaneAt(word, (lane == 0u) ? 0u : lane - 1u);
-        const bool firstOfRun = (lane == 0u) || (leftWord != word);
+        bool firstOfRun = true;
+        if (SUBGROUP_CAP >= 1u)
+        {
+            const uint lane = WaveGetLaneIndex();
+            const uint leftWord = WaveReadLaneAt(word, (lane == 0u) ? 0u : lane - 1u);
+            firstOfRun = (lane == 0u) || (leftWord != word);
+        }
         const uint2 unpacked = UnpackJfaWord(word);
 
         if (firstOfRun && unpacked.x != JfaNoPlate && unpacked.y != JfaNoSeed)

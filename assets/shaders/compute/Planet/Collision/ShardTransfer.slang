@@ -6,7 +6,7 @@ __include Collision.ShardCcl;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
+void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint targetCell = threadId.x;
     const uint pointCount = Globals.StepFrame.PointCount;
@@ -27,46 +27,42 @@ void TransferAbsorbedShardCS(uint3 threadId : SV_DispatchThreadID)
         const uint targetPlate = firstbitlow(targetMask);
         targetMask &= (targetMask - 1u);
 
+        bool doTransfer = false;
+        uint sourceFlat = NoCell;
+        CrustFlagBits sourceFlags;
+        sourceFlags.Bits = 0u;
+
         const uint worldPoint = HealpixVecToPix(PlateToWorld(cellPlatePos, LoadRotation(targetPlate)), order);
         uint sourcePlate = 0u;
         uint hostPlate = 0u;
 
-        if (!PixelIsAcceptedTransfer(worldPoint, acceptedSourceMask, acceptedTargetMask, sourcePlate, hostPlate))
+        if (PixelIsAcceptedTransfer(worldPoint, acceptedSourceMask, acceptedTargetMask, sourcePlate, hostPlate) &&
+            hostPlate == targetPlate)
         {
-            continue;
+            const uint targetRead = PlateCellReadWriteAddress(targetPlate, targetCell, pointCount);
+            const CrustFlagBits targetFlags = LoadCrustFlags(targetRead);
+
+            if (!(targetFlags.IsAlive() && targetFlags.IsContinental()))
+            {
+                const int sourceCellInt = LoadOwnersIn(worldPoint).GetBestCell();
+
+                if (sourceCellInt >= 0)
+                {
+                    sourceFlat = PlateCellReadWriteAddress(sourcePlate, uint(sourceCellInt), pointCount);
+                    sourceFlags = LoadCrustFlags(sourceFlat);
+                    doTransfer = sourceFlags.IsAlive();
+                }
+            }
         }
 
-        if (hostPlate != targetPlate)
+        const uint targetWrite = PlateCellWriteAddressGroup64(
+            laneInGroup.x, doTransfer, targetPlate, targetCell, pointCount);
+
+        if (doTransfer)
         {
-            continue;
+            StoreCrustFlags(targetWrite, PackCrustFlags(true, sourceFlags.IsContinental()));
+            StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
         }
-
-        const uint targetRead = PlateCellReadWriteAddress(targetPlate, targetCell, pointCount);
-        const CrustFlagBits targetFlags = LoadCrustFlags(targetRead);
-
-        if (targetFlags.IsAlive() && targetFlags.IsContinental())
-        {
-            continue;
-        }
-
-        const int sourceCellInt = LoadOwnersIn(worldPoint).GetBestCell();
-
-        if (sourceCellInt < 0)
-        {
-            continue;
-        }
-
-        const uint sourceFlat = PlateCellReadWriteAddress(sourcePlate, uint(sourceCellInt), pointCount);
-        const CrustFlagBits sourceFlags = LoadCrustFlags(sourceFlat);
-
-        if (!sourceFlags.IsAlive())
-        {
-            continue;
-        }
-
-        const uint targetWrite = PlateCellWriteAddress(targetPlate, targetCell, pointCount);
-        StoreCrustFlags(targetWrite, PackCrustFlags(true, sourceFlags.IsContinental()));
-        StoreCrustState(targetWrite, LoadCrustState(sourceFlat));
     }
 }
 

@@ -103,7 +103,7 @@ namespace planet
 
         constexpr std::array<std::string_view, 1> k_EntryPoints{ "HealpixProbeCS" };
         const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
-            context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
+            context.Session.CreateShaders(context.CrustFlags, context.SubgroupCap, k_EntryPoints);
 
         if (!shaders.has_value())
         {
@@ -375,7 +375,7 @@ namespace planet
             const StepSize size{ k_PointCount, k_PlateCount };
 
             const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
-                context.Session.CreateShaders(context.CrustFlags, k_CollideEntryPoints);
+                context.Session.CreateShaders(context.CrustFlags, context.SubgroupCap, k_CollideEntryPoints);
 
             if (!shaders.has_value())
             {
@@ -616,7 +616,7 @@ namespace planet
             const StepSize size{ k_PointCount, k_PlateCount };
 
             const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
-                context.Session.CreateShaders(context.CrustFlags, k_GateEntryPoints);
+                context.Session.CreateShaders(context.CrustFlags, context.SubgroupCap, k_GateEntryPoints);
 
             if (!shaders.has_value())
             {
@@ -695,7 +695,7 @@ namespace planet
         constexpr std::array<std::string_view, 3> k_EntryPoints{ "ApplyMantlePlumesCS", "MovePlatesCS", "ClearStepCountersCS" };
 
         const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
-            context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
+            context.Session.CreateShaders(context.CrustFlags, context.SubgroupCap, k_EntryPoints);
 
         if (!shaders.has_value())
         {

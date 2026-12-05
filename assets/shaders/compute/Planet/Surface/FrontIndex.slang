@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 
 
@@ -51,15 +52,15 @@ void OffsetFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
     const uint plate = threadId.x;
     const bool isActive = plate < Globals.StepFrame.PlateCount;
     const uint count = isActive ? uint(PlateStatsIn.Load(plate * PlateStatStepStride + PlateStatFrontPointCount)) : 0u;
-    const uint waveOffset = WavePrefixSum(count);
-    const uint waveTotal = WaveActiveSum(count);
+    const uint waveOffset = Group32PrefixSum(plate, count);
+    const uint waveTotal = Group32ReduceSum(plate, count);
 
     if (isActive)
     {
         PlateFrontPointOffset.Store(plate, waveOffset);
     }
 
-    if (WaveIsFirstLane())
+    if (plate == 0u)
     {
         PlateFrontPointOffset.Store(Globals.StepFrame.PlateCount, waveTotal);
         FrontTileDispatch.Store(0u, (waveTotal + 63u) / 64u);
@@ -144,9 +145,9 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
     static const uint KeysPerThread = 8u; // making a constant for now so we can tweak and tune if needed (occupancy)
     static const uint ChunkKeys = SortGroupSize * KeysPerThread;
     uint localKeys[KeysPerThread];
-    const uint waveSize = WaveGetLaneCount();
+    const uint waveSize = (SUBGROUP_CAP >= 1u) ? WaveGetLaneCount() : 1u;
     const uint waveBlockSize = waveSize * KeysPerThread;
-    const uint thisLaneLocal = WaveGetLaneIndex();
+    const uint thisLaneLocal = (SUBGROUP_CAP >= 1u) ? WaveGetLaneIndex() : 0u;
     const uint thisLaneGlobal = laneInGroup.x;
 
     // try something different; perfectly coalesced load into SMEM, and then one barrier
@@ -202,42 +203,45 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
             }
         }
 
-        // thread-local step done: now we go out to the waves
-        for (uint waveStepSize = waveStartingStep; waveStepSize <= maxWaveStepSize; waveStepSize <<= 1u)
+        // thread-local step done: now we go out to the waves (skipped when SUBGROUP_CAP == 0u)
+        if (SUBGROUP_CAP >= 1u)
         {
-            for (uint waveStride = waveStepSize >> 1u; waveStride > 0u; waveStride >>= 1u)
+            for (uint waveStepSize = waveStartingStep; waveStepSize <= maxWaveStepSize; waveStepSize <<= 1u)
             {
-                if (waveStride >= KeysPerThread)
+                for (uint waveStride = waveStepSize >> 1u; waveStride > 0u; waveStride >>= 1u)
                 {
-                    const uint laneStride = waveStride / KeysPerThread;
-                    const uint partnerLane = thisLaneLocal ^ laneStride; // xor to find partner index
-                    const bool isLow = (thisLaneLocal & laneStride) == 0u; // similar approach as fft butterfly...
-                    [unroll]
-                    for (uint i = 0u; i < KeysPerThread; ++i)
+                    if (waveStride >= KeysPerThread)
                     {
-                        const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
-                        const uint laneValue = localKeys[i];
-                        // should be a super fast lane-to-lane read within the wave (check nsight)
-                        const uint partnerLaneValue = WaveReadLaneAt(laneValue, partnerLane);
-                        localKeys[i] = (isLow == ascending) ? min(laneValue, partnerLaneValue) : max(laneValue, partnerLaneValue);
-                    }
-                }
-                else
-                {
-                    [unroll]
-                    for (uint i = 0u; i < KeysPerThread; ++i)
-                    {
-                        const bool isLow = (i & waveStride) == 0u;
-                        if (isLow)
+                        const uint laneStride = waveStride / KeysPerThread;
+                        const uint partnerLane = thisLaneLocal ^ laneStride; // xor to find partner index
+                        const bool isLow = (thisLaneLocal & laneStride) == 0u; // similar approach as fft butterfly...
+                        [unroll]
+                        for (uint i = 0u; i < KeysPerThread; ++i)
                         {
-                            const uint partnerIdx = i | waveStride;
                             const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
-                            const uint key = localKeys[i];
-                            const uint partnerKey = localKeys[partnerIdx];
-                            const uint minKey = min(key, partnerKey);
-                            const uint maxKey = max(key, partnerKey);
-                            localKeys[i] = ascending ? minKey : maxKey;
-                            localKeys[partnerIdx] = ascending ? maxKey : minKey;
+                            const uint laneValue = localKeys[i];
+                            // should be a super fast lane-to-lane read within the wave (check nsight)
+                            const uint partnerLaneValue = WaveReadLaneAt(laneValue, partnerLane);
+                            localKeys[i] = (isLow == ascending) ? min(laneValue, partnerLaneValue) : max(laneValue, partnerLaneValue);
+                        }
+                    }
+                    else
+                    {
+                        [unroll]
+                        for (uint i = 0u; i < KeysPerThread; ++i)
+                        {
+                            const bool isLow = (i & waveStride) == 0u;
+                            if (isLow)
+                            {
+                                const uint partnerIdx = i | waveStride;
+                                const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
+                                const uint key = localKeys[i];
+                                const uint partnerKey = localKeys[partnerIdx];
+                                const uint minKey = min(key, partnerKey);
+                                const uint maxKey = max(key, partnerKey);
+                                localKeys[i] = ascending ? minKey : maxKey;
+                                localKeys[partnerIdx] = ascending ? maxKey : minKey;
+                            }
                         }
                     }
                 }
@@ -304,7 +308,7 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
                     // divide inner stride by 2 each iteration
                     for (uint innerStride = crossWaveStrideSize; innerStride > 0u; innerStride >>= 1u)
                     {
-                        if (innerStride >= KeysPerThread)
+                        if (SUBGROUP_CAP >= 1u && innerStride >= KeysPerThread)
                         {
                             const uint laneStride = innerStride / KeysPerThread;
                             const uint partnerLane = thisLaneLocal ^ laneStride;
@@ -366,18 +370,7 @@ void SortFrontPointsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupT
 }
 
 internal static const uint SearchBlockSize = 64u;
-internal static const uint MaxWavesPerGroup = 4u;
 groupshared float4 SharedFrontPoints[SearchBlockSize];
-groupshared float3 SharedGroupCenterSum[MaxWavesPerGroup];
-groupshared float SharedGroupMinCos[MaxWavesPerGroup];
-groupshared float3 SharedGroupCenter;
-groupshared float SharedGroupAngle;
-groupshared float3 SharedTileCenterSum[MaxWavesPerGroup];
-groupshared float SharedTileMinCos[MaxWavesPerGroup];
-groupshared float3 SharedTileCenter;
-groupshared float SharedTileAngle;
-groupshared uint SharedGroupHasContinentWaves[MaxWavesPerGroup];
-groupshared uint SharedGroupHasContinent;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -388,62 +381,16 @@ void BuildFrontTileCapsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Gro
     const bool valid = slot < totalFronts;
     const float3 pt = valid ? FrontPoints.Load(slot).xyz : float3(0.0f, 0.0f, 0.0f);
 
-    const uint waveSize = WaveGetLaneCount();
-    const uint waveCount = (SearchBlockSize + waveSize - 1u) / waveSize;
-    const uint waveIndex = laneInGroup.x / waveSize;
-
-    const float3 waveSum = WaveActiveSum(pt);
-    if (WaveIsFirstLane())
-    {
-        SharedTileCenterSum[waveIndex] = waveSum;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (laneInGroup.x == 0u)
-    {
-        float3 sum = float3(0.0f, 0.0f, 0.0f);
-        for (uint w = 0u; w < waveCount; ++w)
-        {
-            sum += SharedTileCenterSum[w];
-        }
-        const float len = length(sum);
-        if (len < 1e-5f)
-        {
-            SharedTileCenter = float3(0.0f, 0.0f, 1.0f);
-            SharedTileAngle = 3.14159265f;
-        }
-        else
-        {
-            SharedTileCenter = sum / len;
-            SharedTileAngle = 0.0f;
-        }
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    const float3 tileCenter = SharedTileCenter;
+    const float3 sum = Group64ReduceSumFloat3(laneInGroup.x, pt);
+    const float len = length(sum);
+    const bool degenerate = len < 1e-5f;
+    const float3 tileCenter = degenerate ? float3(0.0f, 0.0f, 1.0f) : (sum / len);
     const float tileCos = valid ? dot(pt, tileCenter) : 1.0f;
-    const float waveMinCos = WaveActiveMin(tileCos);
-    if (WaveIsFirstLane())
-    {
-        SharedTileMinCos[waveIndex] = waveMinCos;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
+    const float minCos = Group64ReduceMinFloat(laneInGroup.x, tileCos);
 
     if (laneInGroup.x == 0u)
     {
-        float tileAngle = SharedTileAngle;
-        if (tileAngle == 0.0f)
-        {
-            float minCos = 1.0f;
-            for (uint w = 0u; w < waveCount; ++w)
-            {
-                minCos = min(minCos, SharedTileMinCos[w]);
-            }
-            tileAngle = acos(clamp(minCos, -1.0f, 1.0f));
-        }
+        const float tileAngle = degenerate ? 3.14159265f : acos(clamp(minCos, -1.0f, 1.0f));
         FrontTileCaps.Store(groupID.x, float4(tileCenter, tileAngle));
     }
 }

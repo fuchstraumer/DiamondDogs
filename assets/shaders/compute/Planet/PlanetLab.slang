@@ -6,8 +6,9 @@ import NoiseFractal;
 import NoiseRules;
 import NoiseCellular;
 
-// Core: bindings, data types, grids, tiles, and plate kinematics
+// Core: bindings, subgroup ops, data types, grids, tiles, and plate kinematics
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 __include Core.Tiles;

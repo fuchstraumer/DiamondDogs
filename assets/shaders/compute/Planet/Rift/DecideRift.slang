@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 __include Rift.PassiveMargins;
@@ -60,17 +61,17 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     // a collapse plate blocks the next collapse only while MovePlates still pushes it and it holds no continent, so a
     // stalled or welded collapse plate does not block collapses for the rest of the run
     const bool collapsePushActive = (timeMy - rift.w) * Globals.PlanetConfig.MantleVigor < Globals.PlanetConfig.RiftPushTime;
-    const bool anyLiveCollapse = WaveActiveAnyTrue(isPlate && !isFree && riftMode == RiftModePassiveCollapse &&
-                                                   continentalCount == 0u && collapsePushActive);
+    const bool anyLiveCollapse = Group32AnyTrue(plate, isPlate && !isFree && riftMode == RiftModePassiveCollapse &&
+                                                       continentalCount == 0u && collapsePushActive);
 
-    const bool anyWarmAndLarge = WaveActiveAnyTrue(warmAndLarge);
-    const bool anyColdLarge = WaveActiveAnyTrue(enabled && hasContinent && large && !warm);
-    const bool anySmallContinent = WaveActiveAnyTrue(enabled && hasContinent && !large);
+    const bool anyWarmAndLarge = Group32AnyTrue(plate, warmAndLarge);
+    const bool anyColdLarge = Group32AnyTrue(plate, enabled && hasContinent && large && !warm);
+    const bool anySmallContinent = Group32AnyTrue(plate, enabled && hasContinent && !large);
 
     // one rift for each step. Rotate the lane order with the time, so that low plate ids get no preference
     const uint rotation = timeSeed & (RiftGroupSize - 1u);
-    const uint sourceKey = WaveActiveMin(eligible ? ((plate + RiftGroupSize - rotation) & (RiftGroupSize - 1u)) : NoPlate);
-    const uint targetPlate = WaveActiveMin(isFree ? plate : NoPlate);
+    const uint sourceKey = Group32ReduceMin(plate, eligible ? ((plate + RiftGroupSize - rotation) & (RiftGroupSize - 1u)) : NoPlate);
+    const uint targetPlate = Group32ReduceMin(plate, isFree ? plate : NoPlate);
     uint sourcePlate = NoPlate;
 
     if (sourceKey != NoPlate && targetPlate != NoPlate)
@@ -201,7 +202,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
         }
     }
 
-    splits = WaveReadLaneFirst(splits);
+    splits = Group32BroadcastFirstBool(plate, splits);
 
     // If no continental rift fired this step, check whether any continent-bearing plate carries a large
     // old-ocean (>= SubductionInitAgeMy) passive-margin basin and detach that basin into the free slot
@@ -212,7 +213,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
     float3 collapseAxis = float3(0.0f, 0.0f, 0.0f);
     bool collapses = false;
 
-    const uint freeSlotCount = WaveActiveCountBits(isFree);
+    const uint freeSlotCount = Group32CountBits(plate, isFree);
 
     if (!splits && enabled && !anyLiveCollapse && targetPlate != NoPlate &&
         freeSlotCount >= Globals.PlanetConfig.PassiveCollapseMinFreeSlots && Globals.PlanetConfig.SubductionInitAgeMy > 0.0f)
@@ -258,7 +259,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
             }
         }
 
-        const uint bestPassiveKey = WaveActiveMax(passiveKey);
+        const uint bestPassiveKey = Group32ReduceMax(plate, passiveKey);
 
         if (bestPassiveKey != 0u)
         {
@@ -294,7 +295,7 @@ void DecideRiftCS(uint3 threadId : SV_DispatchThreadID)
                 }
             }
 
-            collapses = WaveReadLaneFirst(collapses);
+            collapses = Group32BroadcastFirstBool(plate, collapses);
         }
     }
 

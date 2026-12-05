@@ -68,6 +68,7 @@ namespace planet
 
         [[nodiscard]] PlanetGpuResult<std::unique_ptr<PlanetShaders>> CreateShaders(
             CrustFlagChoice crust_flags,
+            uint32_t subgroup_cap,
             std::span<const std::string_view> entry_points) const;
 
         [[nodiscard]] rhi::CommandBuffer BeginCommands();

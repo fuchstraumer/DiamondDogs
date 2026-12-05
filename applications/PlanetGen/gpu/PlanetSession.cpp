@@ -203,6 +203,7 @@ namespace planet
 
     PlanetGpuResult<std::unique_ptr<PlanetShaders>> PlanetSession::CreateShaders(
         CrustFlagChoice crust_flags,
+        uint32_t subgroup_cap,
         std::span<const std::string_view> entry_points) const
     {
         return PlanetShaders::Create(
@@ -210,6 +211,7 @@ namespace planet
             *impl->Library,
             impl->Device.Filter(),
             crust_flags,
+            subgroup_cap,
             entry_points);
     }
 

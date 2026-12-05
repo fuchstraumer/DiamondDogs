@@ -6,6 +6,13 @@ import LodestoneShims;
 [ls_axis_boolean][ls_axis_kind("Capability")]
 extern static const bool CRUST_FLAG_BYTES = true;
 
+// Ascending subgroup capability level:
+//   0 = pure groupshared fallback (zero subgroup ops in SPIR-V; WebGPU baseline)
+//   1 = baseline Vulkan 1.1+ / WebGPU subgroups shared subset
+// Extended to 2 (quad/clustered) and 3 (VK_EXT_shader_subgroup_partitioned) when P2 micro-opts land.
+[ls_axis_values("0, 1")][ls_axis_kind("Capability")]
+extern static const uint SUBGROUP_CAP = 1u;
+
 extern struct Floats : IReadWriteBuffer<float>;
 extern struct FloatsIn : IReadBuffer<float>;
 extern struct Ints : IReadWriteBuffer<int>;

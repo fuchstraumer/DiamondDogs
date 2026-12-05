@@ -101,23 +101,48 @@ static const uint TelemetrySlotReliefHistBase             = 128u; // 16 bins [0.
 
 internal void TelemetryWaveAdd(uint slot, uint value)
 {
-    const uint waveSum = WaveActiveSum(value);
-
-    if (WaveIsFirstLane() && waveSum != 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        TelemetryCounters.Add(slot, waveSum);
+        const uint waveSum = WaveActiveSum(value);
+
+        if (WaveIsFirstLane() && waveSum != 0u)
+        {
+            TelemetryCounters.Add(slot, waveSum);
+        }
+
+        return;
+    }
+
+    if (value != 0u)
+    {
+        TelemetryCounters.Add(slot, value);
     }
 }
 
 internal void TelemetryWaveAdd64(uint loSlot, uint hiSlot, uint laneValue)
 {
-    const uint waveSum = WaveActiveSum(laneValue);
-
-    if (WaveIsFirstLane() && waveSum != 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        const uint prevLo = TelemetryCounters.Add(loSlot, waveSum);
+        const uint waveSum = WaveActiveSum(laneValue);
 
-        if (prevLo + waveSum < prevLo)
+        if (WaveIsFirstLane() && waveSum != 0u)
+        {
+            const uint prevLo = TelemetryCounters.Add(loSlot, waveSum);
+
+            if (prevLo + waveSum < prevLo)
+            {
+                TelemetryCounters.Add(hiSlot, 1u);
+            }
+        }
+
+        return;
+    }
+
+    if (laneValue != 0u)
+    {
+        const uint prevLo = TelemetryCounters.Add(loSlot, laneValue);
+
+        if (prevLo + laneValue < prevLo)
         {
             TelemetryCounters.Add(hiSlot, 1u);
         }
@@ -455,11 +480,18 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
     TelemetryWaveAdd(TelemetrySlotLandAbove5KmCells, landAbove5 ? 1u : 0u);
 
     const uint reliefMm = (owned && isContinental) ? uint(round(max(relief, 0.0f) * 1000.0f)) : 0u;
-    const uint waveMaxMm = WaveActiveMax(reliefMm);
-
-    if (WaveIsFirstLane() && waveMaxMm != 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        TelemetryCounters.Max(TelemetrySlotReliefMaxMm, waveMaxMm);
+        const uint waveMaxMm = WaveActiveMax(reliefMm);
+
+        if (WaveIsFirstLane() && waveMaxMm != 0u)
+        {
+            TelemetryCounters.Max(TelemetrySlotReliefMaxMm, waveMaxMm);
+        }
+    }
+    else if (reliefMm != 0u)
+    {
+        TelemetryCounters.Max(TelemetrySlotReliefMaxMm, reliefMm);
     }
 
     const uint histBin = min(uint(max(relief, 0.0f) * 2.0f), 15u);

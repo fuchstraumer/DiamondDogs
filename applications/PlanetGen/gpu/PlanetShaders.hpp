@@ -27,8 +27,10 @@ namespace planet
 {
     /** The Slang module that Lodestone cooks from assets/shaders/compute/Planet/PlanetLab.slang. */
     inline constexpr std::string_view k_PlanetModuleName{ "PlanetLab" };
-    /** The Capability axis that selects the storage of the crust flags (Buffers.slang). */
+    /** The Capability axis that selects the storage of the crust flags (Bindings.slang). */
     inline constexpr std::string_view k_CrustFlagAxisName{ "CRUST_FLAG_BYTES" };
+    /** The Capability axis that selects subgroup capability level (0 = groupshared, 1 = baseline wave ops). */
+    inline constexpr std::string_view k_SubgroupCapAxisName{ "SUBGROUP_CAP" };
 
     /** How the crust flags (alive, continental) are stored: one byte or one 32-bit word for each cell. */
     enum class CrustFlagStorage : uint8_t
@@ -91,6 +93,7 @@ namespace planet
             const rhi::ShaderLibrary& library,
             const bootstrap::DeviceFilter& filter,
             CrustFlagChoice crust_flags,
+            uint32_t subgroup_cap,
             std::span<const std::string_view> entry_points);
 
         explicit PlanetShaders(std::unique_ptr<PlanetShadersImpl>&& _impl) noexcept;

@@ -171,17 +171,32 @@ void BkeTileInitAndLocalUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_G
     SharedBlockMask[localMorton] = blockMask;
     SharedBlockParent[localMorton] = (blockMask != 0u) ? localMorton : NoCollisionPair;
 
-    const uint waveCont = WaveActiveSum(countbits(blockMask));
-    const uint waveOcean = WaveActiveSum(blockOceanCount);
-    if (WaveIsFirstLane())
+    const uint localCont = countbits(blockMask);
+    if (SUBGROUP_CAP >= 1u)
     {
-        if (waveCont > 0u)
+        const uint waveCont = WaveActiveSum(localCont);
+        const uint waveOcean = WaveActiveSum(blockOceanCount);
+        if (WaveIsFirstLane())
         {
-            CollisionState.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, waveCont);
+            if (waveCont > 0u)
+            {
+                CollisionState.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, waveCont);
+            }
+            if (waveOcean > 0u)
+            {
+                CollisionState.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, waveOcean);
+            }
         }
-        if (waveOcean > 0u)
+    }
+    else
+    {
+        if (localCont > 0u)
         {
-            CollisionState.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, waveOcean);
+            CollisionState.Add(slot == 0u ? ScratchSlotTotalContA : ScratchSlotTotalContB, localCont);
+        }
+        if (blockOceanCount > 0u)
+        {
+            CollisionState.Add(slot == 0u ? ScratchSlotTotalOceanA : ScratchSlotTotalOceanB, blockOceanCount);
         }
     }
 
@@ -504,10 +519,17 @@ void CountTerraneCS(uint3 threadId : SV_DispatchThreadID)
 
     // blocksPerPlate is a multiple of 64 for order >= 4, so every wave belongs to one slot.
     const uint slot = (globalBlock < blocksPerPlate) ? ScratchSlotTerraneCountA : ScratchSlotTerraneCountB;
-    const uint waveTotal = WaveActiveSum(localTerraneCells);
-    if (WaveIsFirstLane() && waveTotal > 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        CollisionState.Add(slot, waveTotal);
+        const uint waveTotal = WaveActiveSum(localTerraneCells);
+        if (WaveIsFirstLane() && waveTotal > 0u)
+        {
+            CollisionState.Add(slot, waveTotal);
+        }
+    }
+    else if (localTerraneCells > 0u)
+    {
+        CollisionState.Add(slot, localTerraneCells);
     }
 }
 

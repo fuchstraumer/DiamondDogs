@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 
@@ -368,8 +369,15 @@ void ShardTileUnionCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThread
     GroupMemoryBarrierWithGroupSync();
 
     // wave coalesced uniformity check: is this tile of the grid uniform in terms of plate assignment?
-    const bool waveUniform = WaveActiveAllTrue(plate == SharedShardPlate[0u]);
-    if (WaveIsFirstLane() && !waveUniform)
+    if (SUBGROUP_CAP >= 1u)
+    {
+        const bool waveUniform = WaveActiveAllTrue(plate == SharedShardPlate[0u]);
+        if (WaveIsFirstLane() && !waveUniform)
+        {
+            InterlockedAnd(SharedTileUniform, 0u);
+        }
+    }
+    else if (plate != SharedShardPlate[0u])
     {
         InterlockedAnd(SharedTileUniform, 0u);
     }
@@ -648,7 +656,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
     const uint initialParent = ShardCells.Load(pixel * ShardCellStride + ShardCellParent);
     uint root = 0u;
 
-    if (WaveActiveAllEqual(initialParent))
+    if (SUBGROUP_CAP >= 1u && WaveActiveAllEqual(initialParent))
     {
         const uint firstRoot = WaveIsFirstLane() ? FindShardRootReadOnly(initialParent) : 0u;
         root = WaveReadLaneFirst(firstRoot);
@@ -667,7 +675,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
     const uint isCont = flags.IsContinental() ? 1u : 0u;
     const uint rootBase = root * ShardCellStride;
 
-    if (WaveActiveAllEqual(root))
+    if (SUBGROUP_CAP >= 1u && WaveActiveAllEqual(root))
     {
         const uint waveCount = WaveActiveCountBits(true);
         const uint waveCont = WaveActiveSum(isCont);
@@ -694,7 +702,7 @@ void ShardFlattenAndCountCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint plateUint = uint(plate);
 
-    if (WaveActiveAllEqual(plateUint))
+    if (SUBGROUP_CAP >= 1u && WaveActiveAllEqual(plateUint))
     {
         const uint waveCount = WaveActiveCountBits(true);
         const uint waveCont = WaveActiveSum(isCont);
@@ -823,31 +831,56 @@ void ShardPickHostsCS(uint3 threadId : SV_DispatchThreadID)
         }
     }
 
-    const uint waveSource = WaveActiveBitOr(localSourceMask);
-    const uint waveTarget = WaveActiveBitOr(localTargetMask);
-    const uint waveRetired = WaveActiveBitOr(localRetiredMask);
-    const uint waveRetireHost = WaveActiveBitOr(localRetireHostMask);
-
-    if (WaveIsFirstLane())
+    if (SUBGROUP_CAP >= 1u)
     {
-        if (waveSource != 0u)
+        const uint waveSource = WaveActiveBitOr(localSourceMask);
+        const uint waveTarget = WaveActiveBitOr(localTargetMask);
+        const uint waveRetired = WaveActiveBitOr(localRetiredMask);
+        const uint waveRetireHost = WaveActiveBitOr(localRetireHostMask);
+
+        if (WaveIsFirstLane())
         {
-            ShardState.Or(ShardJobSourceMask, waveSource);
+            if (waveSource != 0u)
+            {
+                ShardState.Or(ShardJobSourceMask, waveSource);
+            }
+
+            if (waveTarget != 0u)
+            {
+                ShardState.Or(ShardJobTargetMask, waveTarget);
+            }
+
+            if (waveRetired != 0u)
+            {
+                ShardState.Or(ShardJobRetiredMask, waveRetired);
+            }
+
+            if (waveRetireHost != 0u)
+            {
+                ShardState.Or(ShardJobRetireHostMask, waveRetireHost);
+            }
+        }
+    }
+    else
+    {
+        if (localSourceMask != 0u)
+        {
+            ShardState.Or(ShardJobSourceMask, localSourceMask);
         }
 
-        if (waveTarget != 0u)
+        if (localTargetMask != 0u)
         {
-            ShardState.Or(ShardJobTargetMask, waveTarget);
+            ShardState.Or(ShardJobTargetMask, localTargetMask);
         }
 
-        if (waveRetired != 0u)
+        if (localRetiredMask != 0u)
         {
-            ShardState.Or(ShardJobRetiredMask, waveRetired);
+            ShardState.Or(ShardJobRetiredMask, localRetiredMask);
         }
 
-        if (waveRetireHost != 0u)
+        if (localRetireHostMask != 0u)
         {
-            ShardState.Or(ShardJobRetireHostMask, waveRetireHost);
+            ShardState.Or(ShardJobRetireHostMask, localRetireHostMask);
         }
     }
 }
@@ -891,8 +924,8 @@ void ShardFinalizeBatchCS(uint3 laneInGroup : SV_GroupThreadID)
         acceptTarget = !acceptSource;
     }
 
-    uint acceptedSourceMask = WaveActiveBitOr(acceptSource ? bit : 0u);
-    uint acceptedTargetMask = WaveActiveBitOr(acceptTarget ? bit : 0u);
+    uint acceptedSourceMask = Group32ReduceBitOr(plate, acceptSource ? bit : 0u);
+    uint acceptedTargetMask = Group32ReduceBitOr(plate, acceptTarget ? bit : 0u);
 
     // Guarantee forward progress if every active plate was conflicted and all flipped to the same side.
     if (sourceMask != 0u && targetMask != 0u)

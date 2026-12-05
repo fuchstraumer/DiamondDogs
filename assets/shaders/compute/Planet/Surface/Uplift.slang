@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 __include Surface.FrontJfa;
@@ -371,70 +372,15 @@ void FrontDistanceAndUpliftCS(uint3 threadId : SV_DispatchThreadID,
         end = PlateFrontPointOffset.Load(plateIdx + 1u);
     }
 
-    const uint waveSize = WaveGetLaneCount();
-    const uint waveCount = (SearchBlockSize + waveSize - 1u) / waveSize;
-    const uint waveIndex = laneInGroup.x / waveSize;
-
-    const float3 waveGroupSum = WaveActiveSum(worldPoint);
-    const bool waveAnyContinent = WaveActiveAnyTrue(isContinental);
-    if (WaveIsFirstLane())
-    {
-        SharedGroupCenterSum[waveIndex] = waveGroupSum;
-        SharedGroupHasContinentWaves[waveIndex] = waveAnyContinent ? 1u : 0u;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (laneInGroup.x == 0u)
-    {
-        float3 sum = float3(0.0f, 0.0f, 0.0f);
-        uint anyCont = 0u;
-        for (uint w = 0u; w < waveCount; ++w)
-        {
-            sum += SharedGroupCenterSum[w];
-            anyCont |= SharedGroupHasContinentWaves[w];
-        }
-        SharedGroupHasContinent = anyCont;
-        const float len = length(sum);
-        if (len < 1e-5f)
-        {
-            SharedGroupCenter = float3(0.0f, 0.0f, 1.0f);
-            SharedGroupAngle = 3.14159265f;
-        }
-        else
-        {
-            SharedGroupCenter = sum / len;
-            SharedGroupAngle = 0.0f;
-        }
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    const float3 groupCenter = SharedGroupCenter;
-    const bool groupHasContinent = SharedGroupHasContinent != 0u;
+    const float3 groupSum = Group64ReduceSumFloat3(laneInGroup.x, worldPoint);
+    const bool groupHasContinent = Group64AnyTrue(laneInGroup.x, isContinental);
+    const float groupSumLen = length(groupSum);
+    const bool groupDegenerate = groupSumLen < 1e-5f;
+    const float3 groupCenter = groupDegenerate ? float3(0.0f, 0.0f, 1.0f) : (groupSum / groupSumLen);
     const float groupCos = isLive ? dot(worldPoint, groupCenter) : 1.0f;
-    const float waveGroupMinCos = WaveActiveMin(groupCos);
-    if (WaveIsFirstLane())
-    {
-        SharedGroupMinCos[waveIndex] = waveGroupMinCos;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (laneInGroup.x == 0u && SharedGroupAngle == 0.0f)
-    {
-        float minCos = 1.0f;
-        for (uint w = 0u; w < waveCount; ++w)
-        {
-            minCos = min(minCos, SharedGroupMinCos[w]);
-        }
-        SharedGroupAngle = acos(clamp(minCos, -1.0f, 1.0f));
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    const float groupAngle = SharedGroupAngle;
-    const float groupReachRad = MaxReachKmForCell(groupHasContinent) / 6370.0f;
+    const float groupMinCos = Group64ReduceMinFloat(laneInGroup.x, groupCos);
+    const float groupAngle = groupDegenerate ? 3.14159265f : acos(clamp(groupMinCos, -1.0f, 1.0f));
+    const float groupReachRad = MaxReachKmForCell(groupHasContinent) / Globals.PlanetConfig.PlanetRadiusKm;
 
     NearestCandidate nearest0 = NoCandidate();
     NearestCandidate nearest1 = NoCandidate();
@@ -541,62 +487,13 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
         end = PlateFrontPointOffset.Load(plateIdx + 1u);
     }
 
-    const uint waveSize = WaveGetLaneCount();
-    const uint waveCount = (SearchBlockSize + waveSize - 1u) / waveSize;
-    const uint waveIndex = laneInGroup.x / waveSize;
-
-    const float3 waveGroupSum = WaveActiveSum(worldPoint);
-    if (WaveIsFirstLane())
-    {
-        SharedGroupCenterSum[waveIndex] = waveGroupSum;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (laneInGroup.x == 0u)
-    {
-        float3 sum = float3(0.0f, 0.0f, 0.0f);
-        for (uint w = 0u; w < waveCount; ++w)
-        {
-            sum += SharedGroupCenterSum[w];
-        }
-        const float len = length(sum);
-        if (len < 1e-5f)
-        {
-            SharedGroupCenter = float3(0.0f, 0.0f, 1.0f);
-            SharedGroupAngle = 3.14159265f;
-        }
-        else
-        {
-            SharedGroupCenter = sum / len;
-            SharedGroupAngle = 0.0f;
-        }
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    const float3 groupCenter = SharedGroupCenter;
+    const float3 groupSum = Group64ReduceSumFloat3(laneInGroup.x, worldPoint);
+    const float groupSumLen = length(groupSum);
+    const bool groupDegenerate = groupSumLen < 1e-5f;
+    const float3 groupCenter = groupDegenerate ? float3(0.0f, 0.0f, 1.0f) : (groupSum / groupSumLen);
     const float groupCos = isLive ? dot(worldPoint, groupCenter) : 1.0f;
-    const float waveGroupMinCos = WaveActiveMin(groupCos);
-    if (WaveIsFirstLane())
-    {
-        SharedGroupMinCos[waveIndex] = waveGroupMinCos;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (laneInGroup.x == 0u && SharedGroupAngle == 0.0f)
-    {
-        float minCos = 1.0f;
-        for (uint w = 0u; w < waveCount; ++w)
-        {
-            minCos = min(minCos, SharedGroupMinCos[w]);
-        }
-        SharedGroupAngle = acos(clamp(minCos, -1.0f, 1.0f));
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    const float groupAngle = SharedGroupAngle;
+    const float groupMinCos = Group64ReduceMinFloat(laneInGroup.x, groupCos);
+    const float groupAngle = groupDegenerate ? 3.14159265f : acos(clamp(groupMinCos, -1.0f, 1.0f));
 
     NearestCandidate nearest0 = NoCandidate();
     NearestCandidate nearest1 = NoCandidate();
@@ -615,59 +512,13 @@ void NearestFrontPointCS(uint3 threadId : SV_DispatchThreadID,
             tilePoint = loaded.xyz;
         }
 
-        const float3 waveTileSum = WaveActiveSum(tilePoint);
-        if (WaveIsFirstLane())
-        {
-            SharedTileCenterSum[waveIndex] = waveTileSum;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        if (laneInGroup.x == 0u)
-        {
-            float3 sum = float3(0.0f, 0.0f, 0.0f);
-            for (uint w = 0u; w < waveCount; ++w)
-            {
-                sum += SharedTileCenterSum[w];
-            }
-            const float len = length(sum);
-            if (len < 1e-5f)
-            {
-                SharedTileCenter = float3(0.0f, 0.0f, 1.0f);
-                SharedTileAngle = 3.14159265f;
-            }
-            else
-            {
-                SharedTileCenter = sum / len;
-                SharedTileAngle = 0.0f;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        const float3 tileCenter = SharedTileCenter;
+        const float3 tileSum = Group64ReduceSumFloat3(laneInGroup.x, tilePoint);
+        const float tileSumLen = length(tileSum);
+        const bool tileDegenerate = tileSumLen < 1e-5f;
+        const float3 tileCenter = tileDegenerate ? float3(0.0f, 0.0f, 1.0f) : (tileSum / tileSumLen);
         const float tileCos = validTileSlot ? dot(tilePoint, tileCenter) : 1.0f;
-        const float waveTileMinCos = WaveActiveMin(tileCos);
-        if (WaveIsFirstLane())
-        {
-            SharedTileMinCos[waveIndex] = waveTileMinCos;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        if (laneInGroup.x == 0u && SharedTileAngle == 0.0f)
-        {
-            float minCos = 1.0f;
-            for (uint w = 0u; w < waveCount; ++w)
-            {
-                minCos = min(minCos, SharedTileMinCos[w]);
-            }
-            SharedTileAngle = acos(clamp(minCos, -1.0f, 1.0f));
-        }
-        
-        GroupMemoryBarrierWithGroupSync();
-
-        const float tileAngle = SharedTileAngle;
+        const float tileMinCos = Group64ReduceMinFloat(laneInGroup.x, tileCos);
+        const float tileAngle = tileDegenerate ? 3.14159265f : acos(clamp(tileMinCos, -1.0f, 1.0f));
         const float maxAllowedAngle = min(3.14159265f, ((Globals.PlanetConfig.ContinentalReachKm + 50.0f) / Globals.PlanetConfig.PlanetRadiusKm) + groupAngle + tileAngle);
         if (clamp(dot(groupCenter, tileCenter), -1.0f, 1.0f) >= cos(maxAllowedAngle))
         {

@@ -21,6 +21,7 @@ namespace
     {
         std::filesystem::path FrontSnapshot;
         std::vector<planet::NamedCheck> Checks;
+        uint32_t SubgroupCap{ 1u };
     };
 
     [[nodiscard]] std::optional<CheckOptions> ParseOptions(std::span<char* const> arguments);
@@ -45,7 +46,7 @@ int main(int argc, char* argv[])
     }
 
     const planet::PlanetGpuResult<std::unique_ptr<planet::PlanetShaders>> preferred =
-        session->CreateShaders(planet::CrustFlagChoice::BestForDevice, planet::AllCheckEntryPoints());
+        session->CreateShaders(planet::CrustFlagChoice::BestForDevice, options->SubgroupCap, planet::AllCheckEntryPoints());
 
     if (!preferred.has_value())
     {
@@ -84,7 +85,7 @@ int main(int argc, char* argv[])
     {
         const std::string_view storageName = storage == planet::CrustFlagChoice::Bytes ? "bytes" : "words";
         const planet::PlanetGpuResult<std::unique_ptr<planet::PlanetShaders>> probe =
-            session->CreateShaders(storage, planet::AllCheckEntryPoints());
+            session->CreateShaders(storage, options->SubgroupCap, planet::AllCheckEntryPoints());
 
         if (!probe.has_value() && probe.error() == planet::PlanetGpuError::NoVariantFitsDevice)
         {
@@ -97,8 +98,8 @@ int main(int argc, char* argv[])
             return 1;
         }
 
-        std::println("crust flags in {}:", storageName);
-        planet::CheckContext context{ *session, storage, options->FrontSnapshot };
+        std::println("crust flags in {} (SUBGROUP_CAP={}):", storageName, options->SubgroupCap);
+        planet::CheckContext context{ *session, storage, options->SubgroupCap, options->FrontSnapshot };
 
         for (const planet::NamedCheck& check : checksToRun)
         {
@@ -117,6 +118,7 @@ namespace
     {
         constexpr std::string_view k_FrontSnapshotFlag{ "--front-snapshot=" };
         constexpr std::string_view k_ChecksFlag{ "--checks=" };
+        constexpr std::string_view k_SubgroupCapFlag{ "--subgroup-cap=" };
         const std::span<const planet::NamedCheck> allChecks = planet::AllChecks();
         CheckOptions options;
 
@@ -148,9 +150,27 @@ namespace
                     list.remove_prefix(comma == std::string_view::npos ? list.size() : comma + 1u);
                 }
             }
+            else if (text.starts_with(k_SubgroupCapFlag))
+            {
+                const std::string_view valueText = text.substr(k_SubgroupCapFlag.size());
+
+                if (valueText == "0")
+                {
+                    options.SubgroupCap = 0u;
+                }
+                else if (valueText == "1")
+                {
+                    options.SubgroupCap = 1u;
+                }
+                else
+                {
+                    std::println(stderr, "invalid --subgroup-cap='{}' (valid: 0, 1)", valueText);
+                    return std::nullopt;
+                }
+            }
             else if (text == "--help" || text == "-h")
             {
-                std::println("usage: PlanetGenCheck [--checks=healpix,collide,plumes,front-jfa] [--front-snapshot=<dir>]");
+                std::println("usage: PlanetGenCheck [--checks=healpix,collide,plumes,front-jfa] [--front-snapshot=<dir>] [--subgroup-cap=0|1]");
                 return std::nullopt;
             }
         }

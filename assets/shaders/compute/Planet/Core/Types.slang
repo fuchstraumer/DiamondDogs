@@ -687,6 +687,35 @@ internal uint PopFreeTile()
     return uint(TileAllocator.Load(TileFreeBase + uint(previousTop - 1)));
 }
 
+groupshared uint SharedClaimEntries[64];
+groupshared uint SharedClaimTiles[64];
+
+internal uint ClaimTileSingleLane(in uint entry)
+{
+    const uint existing = TilePageTable.Load(entry);
+    if (existing != NoTile)
+    {
+        return existing;
+    }
+
+    const uint freeTile = PopFreeTile();
+    if (freeTile == NoTile)
+    {
+        return NoTile;
+    }
+
+    const uint winnerTile = TilePageTable.CompareExchange(entry, NoTile, freeTile);
+    if (winnerTile == NoTile)
+    {
+        return freeTile;
+    }
+
+    // another thread claimed the tile before us, release pass pushes the free tile back onto the stack
+    const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
+    TileAllocator.Store(TileFreeBase + Globals.StepFrame.PoolTiles + uint(returnSlot), int(freeTile));
+    return winnerTile;
+}
+
 internal uint ClaimTile(in uint entry)
 {
     const uint mapped = TilePageTable.Load(entry);
@@ -695,50 +724,76 @@ internal uint ClaimTile(in uint entry)
         return mapped;
     }
 
-    // Coalesce concurrent claims for the same page entry within the wave so at most one lane per wave
-    // pops from FreeTiles for a given entry (avoids burning 32x transient tiles into ReturnedTiles).
-    uint result = NoTile;
-    bool pending = true;
-    while (pending)
+    if (SUBGROUP_CAP >= 1u)
     {
-        const uint activeEntry = WaveReadLaneFirst(entry);
-        if (entry == activeEntry)
+        // Coalesce concurrent claims for the same page entry within the wave so at most one lane per wave
+        // pops from FreeTiles for a given entry (avoids burning 32x transient tiles into ReturnedTiles).
+        uint result = NoTile;
+        bool pending = true;
+        while (pending)
         {
-            uint claimed = NoTile;
-            if (WaveIsFirstLane())
+            const uint activeEntry = WaveReadLaneFirst(entry);
+            if (entry == activeEntry)
             {
-                const uint existing = TilePageTable.Load(activeEntry);
-                if (existing != NoTile)
+                uint claimed = NoTile;
+                if (WaveIsFirstLane())
                 {
-                    claimed = existing;
+                    claimed = ClaimTileSingleLane(activeEntry);
                 }
-                else
-                {
-                    const uint freeTile = PopFreeTile();
-                    if (freeTile != NoTile)
-                    {
-                        const uint winnerTile = TilePageTable.CompareExchange(activeEntry, NoTile, freeTile);
-                        if (winnerTile == NoTile)
-                        {
-                            claimed = freeTile;
-                        }
-                        else
-                        {
-                            // another wave claimed the tile before us, release pass pushes the free tile back onto the stack
-                            const int returnSlot = TileAllocator.Add(TileSlotReturned, 1);
-                            TileAllocator.Store(TileFreeBase + Globals.StepFrame.PoolTiles + uint(returnSlot), int(freeTile));
-                            claimed = winnerTile;
-                        }
-                    }
-                }
-            }
 
-            result = WaveReadLaneFirst(claimed);
-            pending = false;
+                result = WaveReadLaneFirst(claimed);
+                pending = false;
+            }
+        }
+
+        return result;
+    }
+
+    return ClaimTileSingleLane(entry);
+}
+
+// Workgroup-coalesced tile claim for [numthreads(64, 1, 1)] passes in uniform control flow.
+// At SUBGROUP_CAP >= 1u this compiles directly to ClaimTile (zero LDS, zero barriers); at SUBGROUP_CAP == 0u
+// it coalesces duplicate page entries across all 64 lanes via groupshared so at most one lane per group pops.
+internal uint Group64ClaimTile(in uint lane, in uint entry)
+{
+    if (SUBGROUP_CAP >= 1u)
+    {
+        return (entry != NoTile) ? ClaimTile(entry) : NoTile;
+    }
+
+    uint mapped = (entry != NoTile) ? TilePageTable.Load(entry) : NoTile;
+    const uint pendingEntry = (entry != NoTile && mapped == NoTile) ? entry : NoTile;
+    SharedClaimEntries[lane] = pendingEntry;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint leader = lane;
+    if (pendingEntry != NoTile)
+    {
+        for (uint earlier = 0u; earlier < lane; ++earlier)
+        {
+            if (SharedClaimEntries[earlier] == pendingEntry)
+            {
+                leader = earlier;
+                break;
+            }
+        }
+
+        if (leader == lane)
+        {
+            SharedClaimTiles[lane] = ClaimTileSingleLane(pendingEntry);
         }
     }
 
-    return result;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (pendingEntry != NoTile)
+    {
+        mapped = SharedClaimTiles[leader];
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+    return mapped;
 }
 
 // used by passes that only read the crust. Returns NoCell for a cell in an unmapped tile (means the cell is dead)
@@ -789,12 +844,30 @@ internal uint PlateCellWriteAddress(in uint plate, in uint cell, in uint pointCo
     return TileCellAddress(tile, cell);
 }
 
+internal uint PlateCellWriteAddressGroup64(in uint lane, in bool wantWrite, in uint plate, in uint cell, in uint pointCount)
+{
+    const uint entry = wantWrite ? TilePageEntry(plate, cell, pointCount) : NoTile;
+    const uint tile = Group64ClaimTile(lane, entry);
+
+    if (tile == NoTile)
+    {
+        return NoCell;
+    }
+
+    return TileCellAddress(tile, cell);
+}
+
 // Tons of entrypoints read this, and it's bound as a storage buffer in almost
 // every case: Use a wave broadcasting read to avoid having every thread in the
 // wave perform the load, since this doesn't seem to be scalarizing as expected
 internal uint LoadPlateLiveOffset(uniform uint plate_count)
 {
-    return WaveReadLaneFirst(LiveCellIn.Load(plate_count));
+    if (SUBGROUP_CAP >= 1u)
+    {
+        return WaveReadLaneFirst(LiveCellIn.Load(plate_count));
+    }
+
+    return LiveCellIn.Load(plate_count);
 }
 
 internal uint LoadLiveCell(uint slot)

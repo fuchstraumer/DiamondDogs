@@ -224,7 +224,7 @@ namespace planet
             "JfaTailCS", "FrontUpliftFromJfaCS",
         };
         const PlanetGpuResult<std::unique_ptr<PlanetShaders>> shaders =
-            context.Session.CreateShaders(context.CrustFlags, k_EntryPoints);
+            context.Session.CreateShaders(context.CrustFlags, context.SubgroupCap, k_EntryPoints);
         if (!shaders.has_value())
         {
             return false;

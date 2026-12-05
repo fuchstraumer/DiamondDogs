@@ -17,6 +17,7 @@ namespace planet
     {
         PlanetSession& Session;
         CrustFlagChoice CrustFlags{ CrustFlagChoice::Invalid };
+        uint32_t SubgroupCap{ 1u };
         std::filesystem::path FrontSnapshotDir;
     };
 

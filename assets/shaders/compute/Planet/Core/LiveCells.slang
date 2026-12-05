@@ -1,5 +1,6 @@
 implementing PlanetLab;
 __include Core.Bindings;
+__include Core.SubgroupOps;
 __include Core.Types;
 __include Core.HEALPix;
 
@@ -195,17 +196,28 @@ void CountLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_GroupTh
         }
     }
 
-    const uint waveLive = WaveActiveSum(live);
-    const uint waveContinental = WaveActiveSum(continental);
-    const int3 wavePosition = WaveActiveSum(position);
-
-    if (WaveIsFirstLane() && waveLive > 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        InterlockedAdd(GroupLive, waveLive);
-        InterlockedAdd(GroupContinental, waveContinental);
-        InterlockedAdd(GroupPosition[0], wavePosition.x);
-        InterlockedAdd(GroupPosition[1], wavePosition.y);
-        InterlockedAdd(GroupPosition[2], wavePosition.z);
+        const uint waveLive = WaveActiveSum(live);
+        const uint waveContinental = WaveActiveSum(continental);
+        const int3 wavePosition = WaveActiveSum(position);
+
+        if (WaveIsFirstLane() && waveLive > 0u)
+        {
+            InterlockedAdd(GroupLive, waveLive);
+            InterlockedAdd(GroupContinental, waveContinental);
+            InterlockedAdd(GroupPosition[0], wavePosition.x);
+            InterlockedAdd(GroupPosition[1], wavePosition.y);
+            InterlockedAdd(GroupPosition[2], wavePosition.z);
+        }
+    }
+    else if (live > 0u)
+    {
+        InterlockedAdd(GroupLive, live);
+        InterlockedAdd(GroupContinental, continental);
+        InterlockedAdd(GroupPosition[0], position.x);
+        InterlockedAdd(GroupPosition[1], position.y);
+        InterlockedAdd(GroupPosition[2], position.z);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -232,8 +244,8 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
 
     const int4 plateCounters = isActive ? LoadPlateCountersIn(plate) : 0.xxxx;
     const uint count = isActive ? uint(plateCounters.w) : 0u;
-    const uint waveOffset = WavePrefixSum(count);
-    const uint total = WaveActiveSum(count);
+    const uint waveOffset = Group32PrefixSum(plate, count);
+    const uint total = Group32ReduceSum(plate, count);
 
     if (isActive)
     {
@@ -258,7 +270,7 @@ void OffsetLiveCellsCS(uint3 threadID : SV_DispatchThreadID)
         }
     }
 
-    if (WaveIsFirstLane())
+    if (plate == 0u)
     {
         LiveCell.Store(Globals.StepFrame.PlateCount, total);
         LiveDispatch.Store(0u, (total + ListGroupSize - 1u) / ListGroupSize);
@@ -321,17 +333,25 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
         }
     }
 
-    const uint laneOffset = WavePrefixSum(live);
-    const uint waveTotal = WaveActiveSum(live);
-    // will set this for the offset *for each wave*, since `laneOffset` is the current
-    // threads offset within the wave (relative to 0: waveoffset makes it relative to data)
+    uint laneOffset = 0u;
     uint waveOffset = 0u;
-    if (WaveIsFirstLane() && waveTotal > 0u)
+    if (SUBGROUP_CAP >= 1u)
     {
-        InterlockedAdd(GroupCursor, waveTotal, waveOffset);
-    }
+        laneOffset = WavePrefixSum(live);
+        const uint waveTotal = WaveActiveSum(live);
+        // will set this for the offset *for each wave*, since `laneOffset` is the current
+        // threads offset within the wave (relative to 0: waveoffset makes it relative to data)
+        if (WaveIsFirstLane() && waveTotal > 0u)
+        {
+            InterlockedAdd(GroupCursor, waveTotal, waveOffset);
+        }
 
-    waveOffset = WaveReadLaneFirst(waveOffset);
+        waveOffset = WaveReadLaneFirst(waveOffset);
+    }
+    else if (live > 0u)
+    {
+        InterlockedAdd(GroupCursor, live, waveOffset);
+    }
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -380,10 +400,17 @@ void ScatterLiveCellsCS(uint3 groupID : SV_GroupID, uint3 laneInGroup : SV_Group
     }
 
     const uint spreadUint = asuint(spread);
-    const uint waveSpread = WaveActiveMax(spreadUint);
-    if (WaveIsFirstLane())
+    if (SUBGROUP_CAP >= 1u)
     {
-        InterlockedMax(GroupSpread, waveSpread);
+        const uint waveSpread = WaveActiveMax(spreadUint);
+        if (WaveIsFirstLane())
+        {
+            InterlockedMax(GroupSpread, waveSpread);
+        }
+    }
+    else if (spreadUint != 0u)
+    {
+        InterlockedMax(GroupSpread, spreadUint);
     }
 
     GroupMemoryBarrierWithGroupSync();

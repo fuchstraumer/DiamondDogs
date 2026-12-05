@@ -71,7 +71,7 @@ void ClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
 // hole in the lattice, or a boundary that slides or closes) it copies the crust of a live neighbour cell.
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
+void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_GroupThreadID)
 {
     const uint point = threadId.x;
     if (point >= Globals.StepFrame.PointCount)
@@ -81,28 +81,39 @@ void FillSpreadingGapsCS(uint3 threadId : SV_DispatchThreadID)
 
     const OwnersData owners = LoadOwners(point);
     int plate = owners.GetBestPlate();
+    const bool isGap = (plate == -1);
+    int source = 0;
+    uint cell = 0u;
+    bool isNewOcean = false;
+    bool isCopy = false;
 
-    if (plate == -1)
+    if (isGap)
     {
         // every outcome fills the cell of the plate that ClassifyGapsCS chose. (fixed: copies and keeps used
         // PreviousPlate, so a gap that switched plates wrote another plate's crust into a cell of its previous plate)
-        const int source = GapSourceIn.Load(point);
+        source = GapSourceIn.Load(point);
         plate = int(GapSourcePlate(source));
-        const uint cell = GapTargetCell(point, uint(plate));
+        cell = GapTargetCell(point, uint(plate));
+        isNewOcean = IsEncodedNewOceanGap(source);
+        isCopy = !isNewOcean && !IsEncodedKeepExistingGap(source);
+    }
 
-        if (IsEncodedNewOceanGap(source))
+    const uint targetAddr = PlateCellWriteAddressGroup64(
+        laneInGroup.x, isNewOcean || isCopy, uint(max(plate, 0)), cell, Globals.StepFrame.PointCount);
+
+    if (isGap)
+    {
+        if (isNewOcean)
         {
-            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, Globals.StepFrame.PointCount);
             WriteNewOceanCrust(targetAddr);
         }
-        else if (!IsEncodedKeepExistingGap(source))
+        else if (isCopy)
         {
             const bool isHoleCopy = (source & GapHoleCopyBit) != 0;
             const uint sourceFlat = uint(source & ~GapHoleCopyBit);
             const uint sourcePlate = PlateOfFlatCell(sourceFlat, Globals.StepFrame.PointCount);
             const uint sourceCell = sourceFlat - sourcePlate * Globals.StepFrame.PointCount;
             const uint sourceAddr = PlateCellReadWriteAddress(sourcePlate, sourceCell, Globals.StepFrame.PointCount);
-            const uint targetAddr = PlateCellWriteAddress(uint(plate), cell, Globals.StepFrame.PointCount);
             CopyCrust(sourceAddr, targetAddr, !isHoleCopy);
         }
 
