@@ -1321,7 +1321,7 @@ namespace
                 {
                     const double us = timing.Nanoseconds * 1.0e-3;
                     totalUs += us;
-                    std::println("  {:<42} {:9.2f} us", planet_loom::PassNameForHash(timing.Hash), us);
+                    std::println("  {:<42} {:9.2f} us", planet_loom::PassNameForHash(*graph, timing.Hash), us);
                 }
 
                 std::println("  {:<42} {:9.2f} us (top-level {:.2f} us, dropped {})",

@@ -728,11 +728,6 @@ namespace planet_loom
                 ++Sim.Step;
                 Sim.Time = Initial.InitialTime + static_cast<float>(Sim.Step) * Sim.TimeStepMy;
                 TriggerSimulationStep(*Graph);
-
-                if (TelemetryEnabled)
-                {
-                    TriggerTelemetryStep(*Graph);
-                }
             }
 
             if (!UpdateAllUniforms())
@@ -1028,7 +1023,7 @@ namespace planet_loom
                 output.TotalUs += us;
                 output.Passes.push_back(PassTimingEntry
                 {
-                    .Name = std::string{ PassNameForHash(timing.Hash) },
+                    .Name = std::string{ PassNameForHash(*Graph, timing.Hash) },
                     .TimeUs = us,
                 });
             }
@@ -1685,9 +1680,9 @@ namespace planet_loom
         }
     }
 
-    std::string_view PassNameForHash(uint64_t hash) noexcept
+    std::string_view PassNameForHash(const loom::Graph& graph, uint64_t hash)
     {
-        for (const loom::PassKey& key : AllPlanetPassKeys())
+        for (const loom::KeyRef& key : graph.Compiled().PassKeys())
         {
             if (rhi::HashGpuTimerName(key.Name) == hash)
             {

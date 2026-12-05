@@ -415,7 +415,7 @@ namespace planet_loom
             ok = WaitUntilGraphReady(*graph, resources);
         }
 
-        const int32_t simPassCount = ExpectedSimulationPassCount(graphConfig);
+        const int32_t simPassCount = TriggeredPassCount(*graph, SimulationGroup);
         const int32_t panelCount = stacked ? 3 : 1;
         const int32_t recordPassCount = streamCount * panelCount * 2;
         const uint32_t recordEvery = std::max(options.RecordEvery, 1u);
@@ -491,8 +491,7 @@ namespace planet_loom
         if (ok)
         {
             TriggerInitialLiveView(*graph);
-            // TriggerInitialLiveView: InitZeroCounters, InitTilePageTable, Owners
-            ok = TickUntilPassCount(*graph, resources, 3, options.FrameRate);
+            ok = TickUntilPassCount(*graph, resources, TriggeredPassCount(*graph, InitialViewGroup), options.FrameRate);
         }
 
         if (ok)

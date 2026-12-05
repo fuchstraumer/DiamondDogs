@@ -151,11 +151,10 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTileDispatch{ "Planet.FrontTileDispatch" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontPoints{ "Planet.FrontPoints" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTileCaps{ "Planet.FrontTileCaps" };
-    inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaA{ "Planet.FrontJfaA" };
-    inline constexpr loom::ResourceKey<loom::Buffer> FrontJfaB{ "Planet.FrontJfaB" };
+    // Ping-pong pairs (DeclarePingPong): "Planet.FrontJfa.0" and ".1", "Planet.CoarseJfa.0" and ".1"
+    inline constexpr loom::ResourceKey<loom::Buffer> FrontJfa{ "Planet.FrontJfa" };
     inline constexpr loom::ResourceKey<loom::Buffer> PositionOct{ "Planet.PositionOct" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaA{ "Planet.CoarseJfaA" };
-    inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfaB{ "Planet.CoarseJfaB" };
+    inline constexpr loom::ResourceKey<loom::Buffer> CoarseJfa{ "Planet.CoarseJfa" };
     inline constexpr loom::ResourceKey<loom::Buffer> JfaTileFlags{ "Planet.JfaTileFlags" };
     inline constexpr loom::ResourceKey<loom::Buffer> FrontTypes{ "Planet.FrontTypes" };
     inline constexpr loom::ResourceKey<loom::Buffer> CellFronts{ "Planet.CellFronts" };
@@ -382,6 +381,11 @@ namespace planet_loom
 
     // Sequence and passes
     inline constexpr loom::SequenceKey StepSequence{ "Planet.StepSequence" };
+    // Trigger sets. Simulation: OwnersCS .. ClearStepCountersCS, with the telemetry passes when they are compiled.
+    // InitialView: the init passes and OwnersCS, for the step-0 view. RecordPanels: every RenderMapPanelCS pass.
+    inline constexpr loom::PassGroupKey SimulationGroup{ "Planet.Group.Simulation" };
+    inline constexpr loom::PassGroupKey InitialViewGroup{ "Planet.Group.InitialView" };
+    inline constexpr loom::PassGroupKey RecordPanelGroup{ "Planet.Group.RecordPanels" };
     inline constexpr loom::PassKey InitZeroCountersPass{ "Planet.InitZeroCounters" };
     inline constexpr loom::PassKey InitTilePoolPass{ "Planet.Pass.InitTilePool" };
     inline constexpr loom::PassKey ReleaseEmptyTilesPass{ "Planet.Pass.ReleaseEmptyTiles" };
@@ -421,9 +425,6 @@ namespace planet_loom
     inline constexpr loom::PassKey PresentMapPass{ "Planet.PresentMap" };
     inline constexpr loom::PassKey UiPass{ "Planet.Ui" };
 
-    /** Returns all pass keys registered by RegisterPlanetGraph, for GPU timer hash lookup. */
-    [[nodiscard]] std::span<const loom::PassKey> AllPlanetPassKeys() noexcept;
-
 
     /** Records vkCmdFillBuffer(0) on all 12 persistent counter buffers (and live display / telemetry buffers when configured). */
     class ZeroCountersRecorder
@@ -451,11 +452,8 @@ namespace planet_loom
                              const PlanetGraphConfig& config,
                              const PlanetGraphCallbacks& callbacks);
 
-    /** Triggers all simulation passes (OwnersCS .. ClearStepCountersCS) for a single OnTrigger live step. */
+    /** Triggers SimulationGroup: one OnTrigger step, with the telemetry passes when they are compiled. */
     void TriggerSimulationStep(loom::Graph& graph);
-
-    /** Triggers the optional strip-able GPU telemetry passes for one OnTrigger live step. */
-    void TriggerTelemetryStep(loom::Graph& graph);
 
     /** Triggers zeroing of live display/counter buffers and initial OwnersCS evaluation for step-0 live view. */
     void TriggerInitialLiveView(loom::Graph& graph);
@@ -463,12 +461,6 @@ namespace planet_loom
     /** Returns the conversion regions for one recording stream (1 for single, 3 for stacked). */
     [[nodiscard]] std::vector<video::ConversionRegion> MakeRecordConversionRegions(const PlanetRecordGraphConfig& config,
                                                                                    int32_t stream_index);
-
-    /** Sets the erosion substep push-constant params for all active substep slots at `order`. */
-    void SetErosionSubstepParams(loom::Graph& graph, uint32_t order);
-
-    /** Sets the JFA+1 jump-step push-constant params for all active JFA slots at `order`. */
-    void SetJfaStepParams(loom::Graph& graph, uint32_t order);
 
     /** Sets RenderMapPanelCS params for one layer stream at `time_my` (stacked: EqualEarth + PolarNorth + PolarSouth;
      *  single: `single_projection`). */
@@ -483,8 +475,8 @@ namespace planet_loom
      *  number of passes triggered. */
     [[nodiscard]] int32_t TriggerRecordPasses(loom::Graph& graph, const PlanetRecordGraphConfig& config);
 
-    /** Returns the number of simulation passes compiled for `config` (used to confirm a step ran in full). */
-    [[nodiscard]] int32_t ExpectedSimulationPassCount(const PlanetGraphConfig& config) noexcept;
+    /** Returns the number of passes that Trigger(group) fires in the compiled graph (to confirm a step ran in full). */
+    [[nodiscard]] int32_t TriggeredPassCount(const loom::Graph& graph, loom::PassGroupKey group) noexcept;
 
     /** Owns the imported host/GPU buffer handles supplied to a realized PlanetGen Loom graph. */
     struct PlanetGraphImports

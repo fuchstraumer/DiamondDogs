@@ -9,6 +9,11 @@
 #include <span>
 #include <string_view>
 
+namespace loom
+{
+    class Graph;
+}
+
 namespace planet_loom
 {
     struct PlanetLiveOptions
@@ -36,8 +41,9 @@ namespace planet_loom
         bool ErosionEnabled{ false };
     };
 
-    /** Returns the readable pass name for a Loom GPU timer hash, or "<unknown>". */
-    [[nodiscard]] std::string_view PassNameForHash(uint64_t hash) noexcept;
+    /** Returns the readable name of the compiled pass whose Loom GPU timer hash is `hash`, or "<unknown>". The name
+     *  lives as long as `graph`. */
+    [[nodiscard]] std::string_view PassNameForHash(const loom::Graph& graph, uint64_t hash);
 
     /** Runs windowed interactive PlanetGenLoom (swapchain present, ImGui HUD, and optional AgentTools server). */
     [[nodiscard]] int RunLivePlanetApp(std::span<char* const> arguments,
