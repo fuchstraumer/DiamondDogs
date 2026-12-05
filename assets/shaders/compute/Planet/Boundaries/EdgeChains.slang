@@ -15,12 +15,16 @@ internal static const uint ChainWorkKey = 1u;
 internal static const uint ChainWorkCount = 2u;
 internal static const uint ChainNoParent = 0xFFFFFFFFu;
 
-// The key word: low plate (bits 0-4), high plate (bits 5-9), opening sign, valid bit, low side bit (the point's own
-// plate is the low plate), normal speed (bits 16-31)
+// The key word: low plate (bits 0-4), high plate (bits 5-9), motion class (bits 10-11: 0=transform, 1=opening,
+// 2=closing), valid bit (12), low side bit (13: the point's own plate is the low plate), normal speed (bits 16-31)
 internal static const uint ChainKeyPairMask = 0x3FFu;
-internal static const uint ChainKeyOpeningBit = 1u << 10u;
-internal static const uint ChainKeyValidBit = 1u << 11u;
-internal static const uint ChainKeyLowSideBit = 1u << 12u;
+internal static const uint ChainKeyMotionShift = 10u;
+internal static const uint ChainKeyMotionMask = 3u << ChainKeyMotionShift;
+internal static const uint ChainMotionTransform = 0u;
+internal static const uint ChainMotionOpening = 1u;
+internal static const uint ChainMotionClosing = 2u;
+internal static const uint ChainKeyValidBit = 1u << 12u;
+internal static const uint ChainKeyLowSideBit = 1u << 13u;
 internal static const uint ChainKeySpeedShift = 16u;
 // the normal speed is stored in 1/8 km/My, signed 16 bits
 internal static const float ChainSpeedScale = 8.0f;
@@ -279,19 +283,21 @@ void UnionChainCells(uint pointA, uint pointB)
     }
 }
 
-// The cell count of the piece that point was in after the first union (EdgeChainFlattenCountCS). The second union
-// moves only root parents, so a non-root point still points at its first root, and a first root has a count.
-uint ChainPieceCells(uint point)
+// The first-pass root of point (after EdgeChainFlattenCountCS). Second-pass unions move only root parents, so a
+// non-root point still points at its first root, and a first root has a non-zero count.
+uint ChainPieceRoot(uint point)
 {
-    const uint own = EdgeChainWork.Load(point * ChainWorkStride + ChainWorkCount);
-
-    if (own != 0u)
+    if (EdgeChainWork.Load(point * ChainWorkStride + ChainWorkCount) != 0u)
     {
-        return own;
+        return point;
     }
 
-    const uint parent = EdgeChainWork.Load(point * ChainWorkStride + ChainWorkParent);
-    return EdgeChainWork.Load(parent * ChainWorkStride + ChainWorkCount);
+    return EdgeChainWork.Load(point * ChainWorkStride + ChainWorkParent);
+}
+
+uint ChainPieceCells(uint point)
+{
+    return EdgeChainWork.Load(ChainPieceRoot(point) * ChainWorkStride + ChainWorkCount);
 }
 
 // The rank of root in the sorted root list, or -1
@@ -365,10 +371,12 @@ void EdgeChainInitCS(uint3 threadId : SV_DispatchThreadID)
     const uint low = uint(min(plate, other));
     const uint high = uint(max(plate, other));
     const float speed = ChainOpeningSpeed(point, low, high);
+    const float deadband = Globals.PlanetConfig.ChainDeadbandKmPerMy;
     const int speedFixed = clamp(int(round(speed * ChainSpeedScale)), -ChainSpeedLimit, ChainSpeedLimit);
-    const uint openingBit = (speed >= 0.0f) ? ChainKeyOpeningBit : 0u;
+    const uint motion = (speed > deadband) ? ChainMotionOpening
+                                           : ((speed < -deadband) ? ChainMotionClosing : ChainMotionTransform);
     const uint lowSideBit = (uint(plate) == low) ? ChainKeyLowSideBit : 0u;
-    const uint key = low | (high << 5u) | openingBit | ChainKeyValidBit | lowSideBit |
+    const uint key = low | (high << 5u) | (motion << ChainKeyMotionShift) | ChainKeyValidBit | lowSideBit |
                      ((uint(speedFixed) & 0xFFFFu) << ChainKeySpeedShift);
 
     EdgeChainWork.Store(work + ChainWorkParent, point);
@@ -413,8 +421,8 @@ void EdgeChainUnionCS(uint3 threadId : SV_DispatchThreadID)
 
         const uint neighborKey = EdgeChainWork.Load(uint(neighbor) * ChainWorkStride + ChainWorkKey);
         const bool samePiece = IsChainKey(neighborKey) &&
-                               (neighborKey & (ChainKeyPairMask | ChainKeyOpeningBit)) ==
-                               (key & (ChainKeyPairMask | ChainKeyOpeningBit));
+                               (neighborKey & (ChainKeyPairMask | ChainKeyMotionMask)) ==
+                               (key & (ChainKeyPairMask | ChainKeyMotionMask));
 
         if (samePiece)
         {
@@ -468,6 +476,7 @@ void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
 
     const uint order = Globals.StepFrame.HealpixOrder;
     const uint minCells = Globals.PlanetConfig.ChainHingeMinCells;
+    const uint ownMotion = (key & ChainKeyMotionMask) >> ChainKeyMotionShift;
     const bool ownSmall = ChainPieceCells(point) < minCells;
     uint baseFace;
     int faceX;
@@ -486,11 +495,12 @@ void EdgeChainUnionSmallCS(uint3 threadId : SV_DispatchThreadID)
         }
 
         const uint neighborKey = EdgeChainWork.Load(uint(neighbor) * ChainWorkStride + ChainWorkKey);
-        const bool otherSign = IsChainKey(neighborKey) &&
-                               (neighborKey & ChainKeyPairMask) == (key & ChainKeyPairMask) &&
-                               (neighborKey & ChainKeyOpeningBit) != (key & ChainKeyOpeningBit);
+        const uint neighborMotion = (neighborKey & ChainKeyMotionMask) >> ChainKeyMotionShift;
+        const bool otherMotion = IsChainKey(neighborKey) &&
+                                 (neighborKey & ChainKeyPairMask) == (key & ChainKeyPairMask) &&
+                                 neighborMotion != ownMotion;
 
-        if (otherSign && (ownSmall || ChainPieceCells(uint(neighbor)) < minCells))
+        if (otherMotion && (ownSmall || ChainPieceCells(uint(neighbor)) < minCells))
         {
             UnionChainCells(point, uint(neighbor));
         }
@@ -761,6 +771,16 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
     // C
     if (lane == 0u)
     {
+        // Count dead slots before Step C reuses freed slots for births and splits, so births + splits - deaths closes.
+        uint deaths = 0u;
+
+        for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
+        {
+            const bool died = ChainSlotOwner[slot] == ChainSlotOwnerNone &&
+                              EdgeChainState.Load(slot * ChainStateStride + ChainStateKind) != ChainKindFree;
+            deaths += died ? 1u : 0u;
+        }
+
         uint nextFree = 0u;
         uint slotted = 0u;
         uint births = 0u;
@@ -802,16 +822,6 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
             births += (bestSlot == ChainNoSlot) ? 1u : 0u;
             splits += (bestSlot != ChainNoSlot) ? 1u : 0u;
             nextFree += 1u;
-        }
-
-        // a slot that nobody kept and nobody was born into has died
-        uint deaths = 0u;
-
-        for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
-        {
-            const bool died = ChainSlotOwner[slot] == ChainSlotOwnerNone &&
-                              EdgeChainState.Load(slot * ChainStateStride + ChainStateKind) != ChainKindFree;
-            deaths += died ? 1u : 0u;
         }
 
         EdgeChainScratch.Store(ChainScratchSlotted, slotted);

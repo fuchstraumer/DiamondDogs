@@ -223,8 +223,8 @@ namespace planet
         config.AtlasSeaExaggeration = 8.0f;
         config.ChainKindHoldMy = 10.0f;
         config.ChainDeadbandKmPerMy = 5.0f;
-        config.ChainMinCells = 4u;
-        config.ChainHingeMinCells = 16u;
+        config.ChainMinCells = 16u;
+        config.ChainHingeMinCells = 64u;
 
         return buffers.AddUniform("PlanetConfig", std::as_bytes(std::span{ &config, 1u })) == PlanetGpuError::Success;
     }

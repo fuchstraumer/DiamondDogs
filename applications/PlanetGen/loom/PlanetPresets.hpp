@@ -181,8 +181,8 @@ namespace planet_loom
         // below ChainHingeMinCells joins its neighbours (no hinge split)
         float ChainKindHoldMy{ 10.0f };
         float ChainDeadbandKmPerMy{ 5.0f };
-        uint32_t ChainMinCells{ 4u };
-        uint32_t ChainHingeMinCells{ 16u };
+        uint32_t ChainMinCells{ 16u };
+        uint32_t ChainHingeMinCells{ 64u };
     };
 
     /** Returns canonical preset name for logging and tool replies. */
