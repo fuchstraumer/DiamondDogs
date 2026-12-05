@@ -221,6 +221,10 @@ namespace planet
         config.AtlasHighestKm = 8.0f;
         config.AtlasLandExaggeration = 25.0f;
         config.AtlasSeaExaggeration = 8.0f;
+        config.ChainKindHoldMy = 10.0f;
+        config.ChainDeadbandKmPerMy = 5.0f;
+        config.ChainMinCells = 4u;
+        config.ChainHingeMinCells = 16u;
 
         return buffers.AddUniform("PlanetConfig", std::as_bytes(std::span{ &config, 1u })) == PlanetGpuError::Success;
     }

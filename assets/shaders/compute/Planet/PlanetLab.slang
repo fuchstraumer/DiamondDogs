@@ -20,6 +20,7 @@ __include Core.TorqueSums;
 // Boundaries: ocean polarity, motion classification, spreading, and subduction
 __include Boundaries.OceanPolarity;
 __include Boundaries.Classify;
+__include Boundaries.EdgeChains;
 __include Boundaries.Spreading;
 __include Boundaries.Subduction;
 

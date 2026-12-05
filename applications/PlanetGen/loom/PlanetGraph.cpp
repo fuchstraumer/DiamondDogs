@@ -57,9 +57,12 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator header + free/returned stacks start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 7> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 10> PersistentCounters
         {
             BoundaryClass,
+            EdgeChainSlot,
+            EdgeChainScratch,
+            EdgeChainState,
             DockCooldown,
             TileAllocator,
             PairStats,
@@ -72,6 +75,15 @@ namespace planet_loom
         inline constexpr loom::PassKey SwapToMajorityPass{ "Planet.Pass.SwapToMajority" };
         inline constexpr loom::PassKey ClassifyBoundariesPass{ "Planet.Pass.ClassifyBoundaries" };
         inline constexpr loom::PassKey SmoothBoundaryClassPass{ "Planet.Pass.SmoothBoundaryClass" };
+        inline constexpr loom::PassKey EdgeChainInitPass{ "Planet.Pass.EdgeChainInit" };
+        inline constexpr loom::PassKey EdgeChainUnionPass{ "Planet.Pass.EdgeChainUnion" };
+        inline constexpr loom::PassKey EdgeChainFlattenCountPass{ "Planet.Pass.EdgeChainFlattenCount" };
+        inline constexpr loom::PassKey EdgeChainUnionSmallPass{ "Planet.Pass.EdgeChainUnionSmall" };
+        inline constexpr loom::PassKey EdgeChainFlattenListPass{ "Planet.Pass.EdgeChainFlattenList" };
+        inline constexpr loom::PassKey EdgeChainSortRootsPass{ "Planet.Pass.EdgeChainSortRoots" };
+        inline constexpr loom::PassKey EdgeChainAccumulatePass{ "Planet.Pass.EdgeChainAccumulate" };
+        inline constexpr loom::PassKey EdgeChainDecidePass{ "Planet.Pass.EdgeChainDecide" };
+        inline constexpr loom::PassKey EdgeChainWriteSlotsPass{ "Planet.Pass.EdgeChainWriteSlots" };
         inline constexpr loom::PassKey ClassifyGapsPass{ "Planet.Pass.ClassifyGaps" };
         inline constexpr loom::PassKey FillSpreadingGapsPass{ "Planet.Pass.FillSpreadingGaps" };
         inline constexpr loom::PassKey SubductionFrontsPass{ "Planet.Pass.SubductionFronts" };
@@ -128,6 +140,7 @@ namespace planet_loom
         inline constexpr loom::PassKey TelemetryPostRiftPass{ "Planet.Telemetry.PostRift" };
         inline constexpr loom::PassKey TelemetryTileOccupancyPass{ "Planet.Telemetry.TileOccupancy" };
         inline constexpr loom::PassKey TelemetryVolumeSeedPass{ "Planet.Telemetry.VolumeSeed" };
+        inline constexpr loom::PassKey TelemetryEdgeChainsPass{ "Planet.Telemetry.EdgeChains" };
         // One volume cut pass for each ledger line, in the order of k_VolumeLedgerLines
         inline constexpr std::array<loom::PassKey, k_VolumeLedgerLineCount> TelemetryVolumeCutPasses
         {
@@ -679,6 +692,16 @@ namespace planet_loom
         // kept across steps for the hysteresis of the transform dead band; the reference run does not write it
         DeclareBuffer(graph, BoundaryClass, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
 
+        // Edge chains (EdgeChains.slang): the work buffer is rebuilt each step; the slots, scratch and state persist.
+        // The scratch is the header (16), sorted roots (1024), rank slots (1024), accumulators (1024 x 8) and the
+        // rank x slot overlap matrix (1024 x 256), in words.
+        constexpr int64_t k_EdgeChainScratchWords = 16 + 1024 + 1024 + 1024 * 8 + 1024 * 256;
+        constexpr int64_t k_EdgeChainStateWords = 256 * 16;
+        DeclareBytes(graph, EdgeChainWork, loom::ResourceLifetime::Frame, pointIntBytes * 3, loom::CpuAccess::None);
+        DeclareBuffer(graph, EdgeChainSlot, loom::ResourceLifetime::Persistent, planet::BufferExtent::Points, size);
+        DeclarePersistentBytes(graph, EdgeChainScratch, k_EdgeChainScratchWords * wordBytes, loom::CpuAccess::None);
+        DeclarePersistentBytes(graph, EdgeChainState, k_EdgeChainStateWords * wordBytes, loom::CpuAccess::None);
+
         const bool interactive = config.LiveMode || config.InteractiveControl;
         const bool persistDisplayBuffers = interactive || config.EnableStateDump || config.Record.Enabled;
 
@@ -1043,6 +1066,93 @@ namespace planet_loom
             {
                 namespace ep = pl::SmoothBoundaryClassCS;
                 pass.Shader(k_Module, "SmoothBoundaryClassCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            // Edge chains (track E2a): chains of boundary cells with IDs and kinds. Only RenderMapCS reads them.
+            seq.AddDispatch(EdgeChainInitPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainInitCS;
+                pass.Shader(k_Module, "EdgeChainInitCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(ep::EdgeChainWork, EdgeChainWork, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainUnionPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainUnionCS;
+                pass.Shader(k_Module, "EdgeChainUnionCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainFlattenCountPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainFlattenCountCS;
+                pass.Shader(k_Module, "EdgeChainFlattenCountCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainUnionSmallPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainUnionSmallCS;
+                pass.Shader(k_Module, "EdgeChainUnionSmallCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainFlattenListPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainFlattenListCS;
+                pass.Shader(k_Module, "EdgeChainFlattenListCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainSortRootsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainSortRootsCS;
+                pass.Shader(k_Module, "EdgeChainSortRootsCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(256, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainAccumulatePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainAccumulateCS;
+                pass.Shader(k_Module, "EdgeChainAccumulateCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                pass.DispatchThreads(points, 1, 1);
+            });
+
+            seq.AddDispatch(EdgeChainDecidePass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainDecideCS;
+                pass.Shader(k_Module, "EdgeChainDecideCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(256, 1, 1);
+            });
+
+            if (telemetryEnabled)
+            {
+                seq.AddDispatch(TelemetryEdgeChainsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TelemetryEdgeChainsCS;
+                    pass.Shader(k_Module, "TelemetryEdgeChainsCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.DispatchThreads(1, 1, 1);
+                });
+            }
+
+            seq.AddDispatch(EdgeChainWriteSlotsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::EdgeChainWriteSlotsCS;
+                pass.Shader(k_Module, "EdgeChainWriteSlotsCS");
                 pass.BindByName(ep::Bindings);
                 pass.DispatchThreads(points, 1, 1);
             });

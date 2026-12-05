@@ -686,6 +686,77 @@ Continental volume falls 2.7 / 2.0 % in 400 My. That near-balance is two terms t
 - Spreading makes a little continental crust (gap fill copies a continental neighbour), and subduction never removes
   continental crust. The ocean is near steady state: spreading and uplift on ocean crust balance the trench kills.
 
+## Edge chains (track E2a, 2026-12-05)
+
+Every step, `EdgeChains.slang` groups the boundary cells into **chains** and gives each chain an ID that persists
+across steps, with a **kind** that changes only after its evidence holds for a while. In E2a nothing in the
+simulation reads the chains: the boundaries map mode (9) draws them, and mode 12 (`boundary_cells`) keeps the old
+per-cell class for comparison. E2b switches `ClassifyGapsCS` to the chain kind. The passes run after
+`SmoothBoundaryClassCS` and before `ClassifyGapsCS`:
+
+| Pass | Does |
+|---|---|
+| `EdgeChainInitCS` | A boundary cell is one that `ClassifyBoundariesCS` gave an other plate (gap cells included, with `PreviousPlate`). Its key is the unordered plate pair and the sign of the **opening speed**. |
+| `EdgeChainUnionCS` | Union-find over 4-connected cells with the same pair and sign. |
+| `EdgeChainFlattenCountCS` | Each cell points at its root; each root counts its cells. |
+| `EdgeChainUnionSmallCS` | A sign piece below `ChainHingeMinCells` joins its same-pair neighbours of the other sign. |
+| `EdgeChainFlattenListCS` | Final roots, appended to a list. |
+| `EdgeChainSortRootsCS` | One group sorts the list (bitonic, 1024 entries), so a chain's rank is its root's order. |
+| `EdgeChainAccumulateCS` | Per chain: cells, summed opening speed, ocean cells and ages on each side, and the overlap with each slot of the step before. |
+| `EdgeChainDecideCS` | One group matches chains to the 256 slots and updates each slot's state. |
+| `EdgeChainWriteSlotsCS` | Each cell stores its slot and its chain's kind, for the next step's match and for the map. |
+
+**The opening speed** is the velocity of the higher-numbered plate relative to the lower one, along the normal of the
+chain. The normal comes from the chain's own shape: the main axis of the same-pair boundary cells in the 5 x 5 square
+(their 2 x 2 covariance in the tangent plane), turned to point from the low plate's side to the high plate's side.
+Where those cells have no main axis (a round blob), the centroid normal of `ClassifyBoundaryMotion` stays. The
+per-cell class uses only the centroid normal, which follows the local wiggle of the boundary; I expect that to be
+one cause of the comb teeth (not measured).
+
+**Hinge split.** A chain whose opening speed changes sign along its length is two chains: a rift past its Euler hinge
+opens at one end and closes at the other (E1: 13 / 21 % of boundary length on such chains, s42 / s7). Union step 2
+cuts at every sign change; step 4 joins back every piece below `ChainHingeMinCells` (16), so only long pieces split.
+
+**IDs are deterministic.** The union uses atomic min on the parent, so a component's root is its lowest world point
+in any thread order. The root list is sorted before anything reads its order. Every sum is an integer atomic add. The
+match rules (in `EdgeChainDecideCS`):
+
+1. Each chain of `ChainMinCells` (4) or more cells picks the slot of the same plate pair that it overlaps most (tie:
+   the lowest slot).
+2. Each slot keeps the chain that overlaps it most (tie: the lowest rank). On a split the largest child keeps the
+   slot; on a merge the chain keeps the parent it overlaps most, and the other parent's slot dies.
+3. In rank order, each other chain takes the lowest free slot: a split child starts with a copy of its parent's
+   state, a chain with no parent is born as New.
+
+**Kind with hysteresis.** The evidence is the chain-mean opening speed: above `ChainDeadbandKmPerMy` (5 km/My) a
+Ridge, below minus that a Trench, else a Transform. The kind changes only when one evidence holds for
+`ChainKindHoldMy` (10 My); a New chain takes its first kind the same way. (E1: 210 / 233 hysteresis changes at 10 My,
+against 110 / 131 raw open-close reversals per run.) Polarity (which side goes down at a trench: the side with more
+ocean, else the older ocean) is recorded for E3 and not read.
+
+**Buffers.** `EdgeChainWork` (3 words per point, per step), `EdgeChainSlot` (1 word per point, kept), the scratch
+(272k words, ~1.1 MB, kept and cleared by `EdgeChainDecideCS` for the next step; most of it is the 1024 x 256 overlap
+matrix) and `EdgeChainState` (256 slots x 16 words). At order 9 the per-point buffers are 50 MB. Storage buffers per
+pass (WebGPU default limit 8): init 5, accumulate 7, the others 1-3. `RenderMapCS` reads only `EdgeChainSlot`, which
+carries the kind, and stays at 8.
+
+`planet.telemetry` reports `ChainsListed`, `ChainsSlotted`, `ChainRootOverflow` (latest step) and cumulative
+`ChainSlotOverflow`, `ChainBirths`, `ChainDeaths`, `ChainSplits`, `ChainKindChanges` (`TelemetryEdgeChainsCS`).
+
+**E2a result** (Earth, order 8, dt 0.5, 0-400 My, s42 / s7; `build/planetgen_captures/2026-12-05/e2a_*`):
+
+- The simulation is bit-exact: every state dump (0-400 My, 10 checkpoints) matches the V1 run byte for byte, on s42
+  and s7 at subgroup cap 1 and s42 at cap 0. Caps 0 and 1 give the same chain counts. Self-verify PASS.
+- Chains with a slot: 104-186 / 110-244 over the run (E1 counted 60 / 62 median active chains). No root or slot
+  overflow.
+- Cumulative at 400 My: births 1299 / 1603, deaths 2930 / 3248, splits 12090 / 13274, kind changes 405 / 427.
+- The comb teeth are gone in mode 9 (compare `boundaries_*` with `boundary_cells_*`). Most per-cell transform
+  flecks on convergent margins become Trench; few chains are Transform.
+
+**Open:** splits run at ~15 per step. That is ID churn, not stable chains: a split child takes a new slot each time.
+The likely source is sign pieces near 16 cells and short chains near 4 cells that cross the thresholds from step to
+step. To measure before E2b: the life of a slot, and the split count with `ChainHingeMinCells` raised.
+
 ## Loom baseline: time and memory (2026-11-26)
 
 Nsight GPU Trace of `PlanetGenLoom --preset=earth --shaping=earth --dt=0.5 --plumes=default --timestamps`, one submit

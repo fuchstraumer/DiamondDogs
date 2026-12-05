@@ -144,6 +144,12 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> GapSource{ "Planet.GapSource" };
     inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClass{ "Planet.BoundaryClass" };
     inline constexpr loom::ResourceKey<loom::Buffer> BoundaryClassRaw{ "Planet.BoundaryClassRaw" };
+    // Edge chains (EdgeChains.slang): the per-step union-find work, and the slot per point, scratch and slot state
+    // that persist across steps
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainWork{ "Planet.EdgeChainWork" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainSlot{ "Planet.EdgeChainSlot" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainScratch{ "Planet.EdgeChainScratch" };
+    inline constexpr loom::ResourceKey<loom::Buffer> EdgeChainState{ "Planet.EdgeChainState" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardCells{ "Planet.ShardCells" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardState{ "Planet.ShardState" };
     inline constexpr loom::ResourceKey<loom::Buffer> ShardDispatch{ "Planet.ShardDispatch" };
@@ -322,6 +328,16 @@ namespace planet_loom
         inline constexpr uint32_t k_VolumeOceanInitialHi = 245u;
         inline constexpr uint32_t k_VolumeContInitialLo = 246u;
         inline constexpr uint32_t k_VolumeContInitialHi = 247u;
+
+        // Edge chains (TelemetryEdgeChainsCS): latest step, then cumulative
+        inline constexpr uint32_t k_ChainsListed = 248u;
+        inline constexpr uint32_t k_ChainsSlotted = 249u;
+        inline constexpr uint32_t k_ChainRootOverflow = 250u;
+        inline constexpr uint32_t k_ChainSlotOverflow = 251u;
+        inline constexpr uint32_t k_ChainBirths = 252u;
+        inline constexpr uint32_t k_ChainDeaths = 253u;
+        inline constexpr uint32_t k_ChainSplits = 254u;
+        inline constexpr uint32_t k_ChainKindChanges = 255u;
     }
 
     // Output map image, sampler, and swapchain frame target

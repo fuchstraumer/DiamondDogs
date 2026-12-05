@@ -201,6 +201,7 @@ def main() -> int:
     layer_map = {
         "elevation": 0, "plates": 1, "age": 2, "relief": 3,
         "fronts": 4, "voronoi": 5, "plumes": 6, "atlas": 7, "raw": 8,
+        "boundaries": 9, "tiles": 10, "thickness": 11, "boundary_cells": 12,
     }
     proj_map = {
         "equirectangular": 0, "equal_earth": 1, "mollweide": 2,

@@ -648,7 +648,7 @@ namespace planet_loom
             const RenderProjection projection = ShaderIndexToProjection(Sim.RenderProjection);
             return RenderMapView
             {
-                .Mode = static_cast<uint32_t>(std::clamp(Sim.RenderMode, 0, 11)),
+                .Mode = static_cast<uint32_t>(std::clamp(Sim.RenderMode, 0, 12)),
                 .Projection = projection != RenderProjection::Invalid
                     ? projection
                     : RenderProjection::Equirectangular,
@@ -931,7 +931,7 @@ namespace planet_loom
 
             const int32_t savedMode = Sim.RenderMode;
             const int32_t savedProjection = Sim.RenderProjection;
-            const bool overrideMode = mode >= 0 && mode <= 11 && mode != savedMode;
+            const bool overrideMode = mode >= 0 && mode <= 12 && mode != savedMode;
             const bool overrideProjection = ShaderIndexToProjection(projection) != RenderProjection::Invalid &&
                                             projection != savedProjection;
 
@@ -1586,6 +1586,15 @@ namespace planet_loom
             const int64_t volumeInitialMeters = static_cast<int64_t>(initialOceanMeters + initialContMeters);
             const int64_t residualMeters = volumeNowMeters - volumeInitialMeters - ledgerNetMeters;
             out.VolumeBudgetResidualKm3 = static_cast<double>(residualMeters) * meterHeightToKm3;
+
+            out.ChainsListed = words[ts::k_ChainsListed];
+            out.ChainsSlotted = words[ts::k_ChainsSlotted];
+            out.ChainRootOverflow = words[ts::k_ChainRootOverflow];
+            out.ChainSlotOverflow = words[ts::k_ChainSlotOverflow];
+            out.ChainBirths = words[ts::k_ChainBirths];
+            out.ChainDeaths = words[ts::k_ChainDeaths];
+            out.ChainSplits = words[ts::k_ChainSplits];
+            out.ChainKindChanges = words[ts::k_ChainKindChanges];
 
             bool hasFail = false;
             bool hasWarn = false;

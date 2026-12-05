@@ -345,6 +345,10 @@ namespace planet_loom
         packed.AtlasHighestKm = state.AtlasHighestKm;
         packed.AtlasLandExaggeration = state.AtlasLandExaggeration;
         packed.AtlasSeaExaggeration = state.AtlasSeaExaggeration;
+        packed.ChainKindHoldMy = state.ChainKindHoldMy;
+        packed.ChainDeadbandKmPerMy = state.ChainDeadbandKmPerMy;
+        packed.ChainMinCells = state.ChainMinCells;
+        packed.ChainHingeMinCells = state.ChainHingeMinCells;
 
         return packed;
     }

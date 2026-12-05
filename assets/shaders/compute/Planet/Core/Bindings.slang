@@ -204,6 +204,12 @@ struct PlanetConfigParams
     float AtlasHighestKm;
     float AtlasLandExaggeration;
     float AtlasSeaExaggeration;
+
+    // Edge chains (EdgeChains.slang): kind hysteresis, opening dead band, and piece sizes in boundary cells
+    float ChainKindHoldMy;
+    float ChainDeadbandKmPerMy;
+    uint ChainMinCells;
+    uint ChainHingeMinCells;
 };
 
 struct PlanetGlobals
@@ -408,6 +414,18 @@ IntsIn GapSourceIn;
 Ints BoundaryClassRaw;
 [ls_resource_tags("SameAs:BoundaryClassRaw")]
 IntsIn BoundaryClassRawIn;
+
+// Edge chains (EdgeChains.slang). Per world point, 3 words: union-find parent, key, piece cell count (PointCount * 3 uints).
+Counters EdgeChainWork;
+// Per world point: chain slot + 1 (low 16 bits, 0 for none) and chain kind (high 16 bits); kept across steps for the
+// match (PointCount ints).
+Ints EdgeChainSlot;
+[ls_resource_tags("SameAs:EdgeChainSlot")]
+IntsIn EdgeChainSlotIn;
+// Chain header, sorted roots, rank slots, accumulators and the rank x slot overlap matrix, kept zeroed between steps.
+Counters EdgeChainScratch;
+// 256 chain slots x 16 words (EdgeChains.slang, ChainState*), kept across steps.
+Words EdgeChainState;
 
 // Front state per world point: .x = strength, .y = speed, .z = slabAge, .w = asfloat(frontType) (PointCount float4s).
 [ls_resource_tags("Access:WriteOnly")]

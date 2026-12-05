@@ -267,20 +267,32 @@ internal void RenderMapPixel(in uint2 pixel, in RenderMapParams view)
         }
         else if (mode == RenderModeBoundaries)
         {
+            // the chain kind (EdgeChains.slang); a boundary cell with no chain slot shows its own class, dimmed
+            rgb = isContinental ? float3(0.24f, 0.26f, 0.24f) : float3(0.08f, 0.10f, 0.14f);
+            const uint chainSlot = uint(EdgeChainSlotIn.Load(uint(pt)));
+
+            if ((chainSlot & ChainSlotMask) != 0u)
+            {
+                rgb = ChainKindColor(chainSlot >> ChainSlotKindShift);
+            }
+            else
+            {
+                const uint motion = uint(BoundaryClassIn.Load(uint(pt))) & 3u;
+
+                if (motion != 0u)
+                {
+                    rgb = lerp(rgb, BoundaryMotionColor(motion), 0.45f);
+                }
+            }
+        }
+        else if (mode == RenderModeBoundaryCells)
+        {
             rgb = isContinental ? float3(0.24f, 0.26f, 0.24f) : float3(0.08f, 0.10f, 0.14f);
             const uint motion = uint(BoundaryClassIn.Load(uint(pt))) & 3u;
 
-            if (motion == 1u)
+            if (motion != 0u)
             {
-                rgb = float3(0.95f, 0.15f, 0.15f);
-            }
-            else if (motion == 2u)
-            {
-                rgb = float3(0.10f, 0.78f, 0.92f);
-            }
-            else if (motion == 3u)
-            {
-                rgb = float3(0.96f, 0.85f, 0.15f);
+                rgb = BoundaryMotionColor(motion);
             }
         }
         else if (mode == RenderModeVoronoi)

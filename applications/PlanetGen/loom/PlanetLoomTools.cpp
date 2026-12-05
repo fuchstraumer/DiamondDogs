@@ -239,7 +239,7 @@ struct foundation::reflect::Describe<planet_loom::PlanetSimState>
     {
         Field<State, bool>{ "Paused", &State::Paused, { .Doc = "Pause or resume continuous live stepping." } },
         Field<State, float>{ "TimeStepMy", &State::TimeStepMy, { .Unit = "My", .Range = FieldRange{ 1.0e-4, 20.0 } } },
-        Field<State, int32_t>{ "RenderMode", &State::RenderMode, { .Range = FieldRange{ 0.0, 11.0 }, .Doc = "0=elevation, 1=plates, 2=age, 3=relief, 4=fronts, 5=voronoi, 6=plumes, 7=atlas, 8=raw, 9=boundaries, 10=tiles, 11=thickness." } },
+        Field<State, int32_t>{ "RenderMode", &State::RenderMode, { .Range = FieldRange{ 0.0, 12.0 }, .Doc = "0=elevation, 1=plates, 2=age, 3=relief, 4=fronts, 5=voronoi, 6=plumes, 7=atlas, 8=raw, 9=boundaries, 10=tiles, 11=thickness, 12=boundary_cells." } },
         Field<State, int32_t>{ "RenderProjection", &State::RenderProjection, { .Range = FieldRange{ 0.0, 5.0 }, .Doc = "0=equirectangular, 1=equal_earth, 2=mollweide, 3=orthographic, 4=polar_north, 5=polar_south." } },
         Field<State, float>{ "ProjectionCenterLonDeg", &State::ProjectionCenterLonDeg, { .Unit = "deg", .Range = FieldRange{ -360.0, 360.0 } } },
         Field<State, float>{ "ProjectionCenterLatDeg", &State::ProjectionCenterLatDeg, { .Unit = "deg", .Range = FieldRange{ -90.0, 90.0 } } },
@@ -447,7 +447,7 @@ struct foundation::reflect::Describe<planet_loom::CaptureParams>
     static constexpr std::tuple Fields
     {
         Field<Params, int32_t>{ "Downsample", &Params::Downsample, { .Range = FieldRange{ 1.0, 64.0 } } },
-        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 11.0 } } },
+        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 12.0 } } },
         Field<Params, int32_t>{ "Projection", &Params::Projection, { .Range = FieldRange{ -1.0, 5.0 } } },
         Field<Params, std::string>{ "Name", &Params::Name },
     };
@@ -464,7 +464,7 @@ struct foundation::reflect::Describe<planet_loom::CaptureRegionParams>
         Field<Params, int32_t>{ "Y", &Params::Y, { .Unit = "px" } },
         Field<Params, int32_t>{ "Width", &Params::Width, { .Unit = "px" } },
         Field<Params, int32_t>{ "Height", &Params::Height, { .Unit = "px" } },
-        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 11.0 } } },
+        Field<Params, int32_t>{ "Mode", &Params::Mode, { .Range = FieldRange{ -1.0, 12.0 } } },
         Field<Params, int32_t>{ "Projection", &Params::Projection, { .Range = FieldRange{ -1.0, 5.0 } } },
         Field<Params, std::string>{ "Name", &Params::Name },
     };
@@ -557,6 +557,8 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "SlabFullLengthKm", &State::SlabFullLengthKm, { .Unit = "km", .Range = FieldRange{ 1.0, 5000.0 } } },
         Field<State, float>{ "TrenchAnchorStrength", &State::TrenchAnchorStrength, { .Range = FieldRange{ 0.0, 100.0 } } },
         Field<State, float>{ "SubductionGuardAgeMy", &State::SubductionGuardAgeMy, { .Unit = "My", .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "ChainKindHoldMy", &State::ChainKindHoldMy, { .Unit = "My", .Range = FieldRange{ 0.0, 200.0 } } },
+        Field<State, float>{ "ChainDeadbandKmPerMy", &State::ChainDeadbandKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
     };
 };
 
@@ -750,6 +752,14 @@ struct foundation::reflect::Describe<planet_loom::TelemetryOutput>
         Field<Reply, double>{ "InitialOceanVolumeKm3", &Reply::InitialOceanVolumeKm3, { .Unit = "km^3" } },
         Field<Reply, double>{ "InitialContVolumeKm3", &Reply::InitialContVolumeKm3, { .Unit = "km^3" } },
         Field<Reply, double>{ "VolumeBudgetResidualKm3", &Reply::VolumeBudgetResidualKm3, { .Unit = "km^3" } },
+        Field<Reply, uint32_t>{ "ChainsListed", &Reply::ChainsListed },
+        Field<Reply, uint32_t>{ "ChainsSlotted", &Reply::ChainsSlotted },
+        Field<Reply, uint32_t>{ "ChainRootOverflow", &Reply::ChainRootOverflow },
+        Field<Reply, uint32_t>{ "ChainSlotOverflow", &Reply::ChainSlotOverflow },
+        Field<Reply, uint32_t>{ "ChainBirths", &Reply::ChainBirths },
+        Field<Reply, uint32_t>{ "ChainDeaths", &Reply::ChainDeaths },
+        Field<Reply, uint32_t>{ "ChainSplits", &Reply::ChainSplits },
+        Field<Reply, uint32_t>{ "ChainKindChanges", &Reply::ChainKindChanges },
     };
 };
 
@@ -757,10 +767,10 @@ namespace
 {
     constexpr size_t k_MaxCaptureNameLength = 64u;
     constexpr int32_t k_MaxToolRequestsPerPump = 16;
-    constexpr std::string_view k_LayerChoices{ "elevation, plates, age, relief, fronts, voronoi, plumes, atlas, raw, boundaries, tiles, thickness" };
+    constexpr std::string_view k_LayerChoices{ "elevation, plates, age, relief, fronts, voronoi, plumes, atlas, raw, boundaries, tiles, thickness, boundary_cells" };
     constexpr std::string_view k_ProjectionChoices{ "equirectangular, equal_earth, mollweide, orthographic, polar_north, polar_south" };
 
-    constexpr std::array<std::string_view, 12> k_LayerNames
+    constexpr std::array<std::string_view, 13> k_LayerNames
     {
         "elevation",
         "plates",
@@ -774,6 +784,7 @@ namespace
         "boundaries",
         "tiles",
         "thickness",
+        "boundary_cells",
     };
 
     [[nodiscard]] bool IsSafeCaptureName(std::string_view name) noexcept;
@@ -1527,7 +1538,7 @@ namespace planet_loom
         int32_t numeric = -1;
         const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), numeric);
 
-        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && numeric >= 0 && numeric <= 11)
+        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && numeric >= 0 && numeric <= 12)
         {
             return numeric;
         }

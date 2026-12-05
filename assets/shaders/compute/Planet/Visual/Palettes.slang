@@ -36,6 +36,40 @@ float3 Heatmap(float t)
     return lerp(c3, c4, (t - 0.75f) * 4.0f);
 }
 
+// The per-cell boundary class colours (Classify.slang k_Boundary*): closing red, spreading cyan, transform yellow
+float3 BoundaryMotionColor(uint motion)
+{
+    if (motion == 1u)
+    {
+        return float3(0.95f, 0.15f, 0.15f);
+    }
+
+    if (motion == 2u)
+    {
+        return float3(0.10f, 0.78f, 0.92f);
+    }
+
+    return float3(0.96f, 0.85f, 0.15f);
+}
+
+// The chain kinds (EdgeChains.slang ChainKind*) in the boundary colours; New is white
+float3 ChainKindColor(uint kind)
+{
+    switch (kind)
+    {
+    case 1u:
+        return float3(0.95f, 0.95f, 0.95f);
+    case 2u:
+        return BoundaryMotionColor(2u);
+    case 3u:
+        return BoundaryMotionColor(1u);
+    case 4u:
+        return BoundaryMotionColor(3u);
+    default:
+        return float3(1.0f, 0.0f, 1.0f);
+    }
+}
+
 float3 BathymetryTopographyColor(float elevKm, bool isContinental, bool isSubduction, float reliefKm)
 {
     float3 color;

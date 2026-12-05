@@ -146,6 +146,17 @@ namespace planet_loom
         double InitialOceanVolumeKm3{ 0.0 };
         double InitialContVolumeKm3{ 0.0 };
         double VolumeBudgetResidualKm3{ 0.0 };
+
+        // Edge chains: chains listed (all sizes) and with a slot at the latest step; root overflow at the latest step
+        // (chains past the 1024-entry list); cumulative slot overflow, births, deaths, splits and kind changes
+        uint32_t ChainsListed{ 0u };
+        uint32_t ChainsSlotted{ 0u };
+        uint32_t ChainRootOverflow{ 0u };
+        uint32_t ChainSlotOverflow{ 0u };
+        uint32_t ChainBirths{ 0u };
+        uint32_t ChainDeaths{ 0u };
+        uint32_t ChainSplits{ 0u };
+        uint32_t ChainKindChanges{ 0u };
     };
 
     struct DumpStateOutput

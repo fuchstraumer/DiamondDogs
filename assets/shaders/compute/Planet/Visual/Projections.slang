@@ -66,6 +66,7 @@ internal static const uint RenderModeRaw       = 8u;
 internal static const uint RenderModeBoundaries = 9u;
 internal static const uint RenderModeTiles      = 10u;
 internal static const uint RenderModeThickness  = 11u;
+internal static const uint RenderModeBoundaryCells = 12u;
 
 internal static const uint RenderProjectionEquirectangular = 0u;
 internal static const uint RenderProjectionEqualEarth      = 1u;

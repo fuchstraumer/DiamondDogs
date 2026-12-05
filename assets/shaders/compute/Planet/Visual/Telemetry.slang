@@ -19,7 +19,8 @@ __include Core.HEALPix;
 //   [160..239] Cumulative crust volume ledger: 10 lines x 4 sums x 2 words (TelemetryVolumeCutCS)
 //   [240..243] Latest-step crust volume totals: oceanic, then continental (2 words each)
 //   [244..247] Initial crust volume totals (TelemetryVolumeSeedCS): oceanic, then continental (2 words each)
-//   [248..255] Reserved
+//   [248..255] Edge chains (TelemetryEdgeChainsCS): latest-step chains listed and slotted, root overflow; cumulative
+//              slot overflow, births, deaths, splits and kind changes
 
 static const uint TelemetryCounterWords = 256u;
 
@@ -114,6 +115,16 @@ static const uint TelemetrySlotVolumeOceanInitialHi       = 245u;
 static const uint TelemetrySlotVolumeContInitialLo        = 246u;
 static const uint TelemetrySlotVolumeContInitialHi        = 247u;
 static const uint TelemetryVolumeContinentalBit           = 0x80000000u;
+
+// Edge chains (EdgeChains.slang header words): latest step, then cumulative
+static const uint TelemetrySlotChainsListed               = 248u;
+static const uint TelemetrySlotChainsSlotted              = 249u;
+static const uint TelemetrySlotChainRootOverflow          = 250u;
+static const uint TelemetrySlotChainSlotOverflow          = 251u;
+static const uint TelemetrySlotChainBirths                = 252u;
+static const uint TelemetrySlotChainDeaths                = 253u;
+static const uint TelemetrySlotChainSplits                = 254u;
+static const uint TelemetrySlotChainKindChanges           = 255u;
 
 // Latest-step per-plate counts (up to 32 plates) and relief histogram
 static const uint TelemetrySlotPlateCellCountBase         = 64u;
@@ -762,4 +773,24 @@ void DumpHealpixStateCS(uint3 threadId : SV_DispatchThreadID)
     HealpixStateDump.Store(base + 3u, asuint(swellKm));
     HealpixStateDump.Store(base + 4u, asuint(crustAgeMy));
     HealpixStateDump.Store(base + 5u, asuint(orogenyAgeMy));
+}
+
+// Copies the edge chain header of this step (EdgeChainDecideCS) into the telemetry counters. One thread.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void TelemetryEdgeChainsCS(uint3 threadId : SV_DispatchThreadID)
+{
+    if (threadId.x != 0u)
+    {
+        return;
+    }
+
+    TelemetryCounters.Store(TelemetrySlotChainsListed, EdgeChainScratch.Load(ChainScratchListed));
+    TelemetryCounters.Store(TelemetrySlotChainsSlotted, EdgeChainScratch.Load(ChainScratchSlotted));
+    TelemetryCounters.Store(TelemetrySlotChainRootOverflow, EdgeChainScratch.Load(ChainScratchRootOverflow));
+    TelemetryCounters.Add(TelemetrySlotChainSlotOverflow, EdgeChainScratch.Load(ChainScratchSlotOverflow));
+    TelemetryCounters.Add(TelemetrySlotChainBirths, EdgeChainScratch.Load(ChainScratchBirths));
+    TelemetryCounters.Add(TelemetrySlotChainDeaths, EdgeChainScratch.Load(ChainScratchDeaths));
+    TelemetryCounters.Add(TelemetrySlotChainSplits, EdgeChainScratch.Load(ChainScratchSplits));
+    TelemetryCounters.Add(TelemetrySlotChainKindChanges, EdgeChainScratch.Load(ChainScratchKindChanges));
 }
