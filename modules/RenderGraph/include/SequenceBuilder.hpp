@@ -45,6 +45,29 @@ namespace loom
         KeyRef group;
     };
 
+    // The scope that SequenceBuilder::PauseGroups returns. While it is open, the passes that the sequence adds join no
+    // group, whatever group scopes are open. It ends when it is destroyed, or earlier with Resume(). Pauses nest.
+    class [[nodiscard]] GroupPause
+    {
+    public:
+        ~GroupPause();
+
+        GroupPause(const GroupPause&) = delete;
+        GroupPause& operator=(const GroupPause&) = delete;
+        GroupPause(GroupPause&&) = delete;
+        GroupPause& operator=(GroupPause&&) = delete;
+
+        // Ends the pause now. A second call does nothing.
+        void Resume() noexcept;
+
+    private:
+        friend class SequenceBuilder;
+
+        explicit GroupPause(SequenceBuilder& _sequence) noexcept;
+
+        SequenceBuilder* sequence{ nullptr };
+    };
+
     // The builder an AddSequence lambda receives. Its passes run in source order: the Order stage chains each pass to
     // the next (Q3d). An exposed anchor sits between the pass added before it and the pass added after it.
     class SequenceBuilder
@@ -67,6 +90,9 @@ namespace loom
         // Every pass added while the returned scope is open joins `group`. Graph::Trigger(group) fires the group's
         // OnTrigger passes. A group can span sequences: open it in each.
         [[nodiscard]] PassGroupScope OpenGroup(PassGroupKey group);
+        // While the returned pause is open, added passes join no group: for a pass that sits between group members
+        // but must not fire with them (a debug dump with its own trigger). The open group scopes stay open.
+        [[nodiscard]] GroupPause PauseGroups();
 
         // `where` is forwarded into the pass builder, so Freeze points at this call, not at this header (S4).
         template<typename Build>
@@ -120,6 +146,7 @@ namespace loom
     private:
         friend class GraphBuilder;
         friend class PassGroupScope;
+        friend class GroupPause;
 
         SequenceBuilder(GraphBuilder& _graph, SequenceKey sequence, std::source_location where);
 
@@ -139,6 +166,7 @@ namespace loom
         std::unique_ptr<SequenceRecord> record;
         std::string bindPrefix;
         std::vector<KeyRef> openGroups;
+        int32_t pauseDepth{ 0 };        // open GroupPause scopes; above 0, no pass joins a group
     };
 
 }

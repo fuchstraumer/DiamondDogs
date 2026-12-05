@@ -839,7 +839,9 @@ is the worked example of all three: copy it.
   sequence adds while the scope is open joins the group. The scope closes when it is destroyed, or earlier with
   `Close()`. Scopes nest, a pass joins every open group, and a group can span sequences (open it in each). Freeze
   makes one trigger set per group, with the group's `OnTrigger` passes. A group with no `OnTrigger` pass is LM120 (a
-  warning): a Trigger of it fires nothing. Use a group in place of a list of pass keys that the app keeps by hand: a
+  warning): a Trigger of it fires nothing. `const loom::GroupPause pause = sequence.PauseGroups();` keeps the passes
+  added while it lives out of every group (a debug dump between group members, with its own trigger); the group scopes
+  stay open, pauses nest, and `Resume()` ends one early. Use a group in place of a list of pass keys that the app keeps by hand: a
   pass that is missing from such a list never runs, and nothing says so.
 - **Iterated passes.** `sequence.AddIterated(k_Step, count, policy, queue, build)` adds `count` dispatch passes, keyed
   `"<k_Step>.0"` to `"<k_Step>.<count - 1>"` (runtime keys, CC-R5). `build(DispatchBuilder&, const Iteration&)` runs

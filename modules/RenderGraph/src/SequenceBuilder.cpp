@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -33,6 +34,26 @@ namespace loom
         }
 
         sequence->closeGroup(group);
+        sequence = nullptr;
+    }
+
+    GroupPause::GroupPause(SequenceBuilder& _sequence) noexcept : sequence{ &_sequence }
+    {
+    }
+
+    GroupPause::~GroupPause()
+    {
+        Resume();
+    }
+
+    void GroupPause::Resume() noexcept
+    {
+        if (sequence == nullptr)
+        {
+            return;
+        }
+
+        --sequence->pauseDepth;
         sequence = nullptr;
     }
 
@@ -75,6 +96,12 @@ namespace loom
         return PassGroupScope{ *this, group.ToRef() };
     }
 
+    GroupPause SequenceBuilder::PauseGroups()
+    {
+        ++pauseDepth;
+        return GroupPause{ *this };
+    }
+
     // Removes the last open entry of the group, so nested scopes of one group close in reverse order.
     void SequenceBuilder::closeGroup(KeyRef group) noexcept
     {
@@ -89,9 +116,10 @@ namespace loom
     void SequenceBuilder::commitPass(PassBuilder& pass)
     {
         std::unique_ptr<PassRecord> passRecord = pass.takeRecord();
+        const std::span<const KeyRef> joined = pauseDepth > 0 ? std::span<const KeyRef>{} : std::span<const KeyRef>{ openGroups };
 
         // A group opened twice (nested scopes) is one membership
-        for (const KeyRef& group : openGroups)
+        for (const KeyRef& group : joined)
         {
             if (std::find(passRecord->Groups.begin(), passRecord->Groups.end(), group) == passRecord->Groups.end())
             {

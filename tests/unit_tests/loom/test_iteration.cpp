@@ -265,6 +265,38 @@ TEST(LoomIteration, OpenGroupScopesMembership)
     EXPECT_TRUE(passes[4].Groups.empty());
 }
 
+// A pass added during a pause joins no group; the group scopes stay open, and nested pauses end in order.
+TEST(LoomIteration, PauseGroupsKeepsPassesOutOfOpenGroups)
+{
+    loom::GraphBuilder graph{ "Test", "TestShaders" };
+
+    const auto buildStep = [&](loom::SequenceBuilder& step)
+    {
+        const loom::PassGroupScope simulation = step.OpenGroup(k_Simulation);
+        step.AddDispatch(k_Seed, k_OnTrigger, k_Graphics, PlainDispatch);
+        loom::GroupPause pause = step.PauseGroups();
+
+        {
+            const loom::GroupPause inner = step.PauseGroups();
+            step.AddDispatch(k_Count, k_OnTrigger, k_Graphics, PlainDispatch);
+        }
+
+        step.AddDispatch(k_Draw, k_OnTrigger, k_Graphics, PlainDispatch);
+        pause.Resume();
+        pause.Resume();
+        step.AddDispatch(k_Tail, k_OnTrigger, k_Graphics, PlainDispatch);
+    };
+
+    graph.AddSequence(k_Step, buildStep);
+
+    const std::vector<loom::PassRecord>& passes = graph.Record().Sequences[0].Passes;
+    ASSERT_EQ(passes.size(), 4u);
+    EXPECT_EQ(passes[0].Groups, std::vector<loom::KeyRef>{ k_Simulation.ToRef() });
+    EXPECT_TRUE(passes[1].Groups.empty());
+    EXPECT_TRUE(passes[2].Groups.empty());
+    EXPECT_EQ(passes[3].Groups, std::vector<loom::KeyRef>{ k_Simulation.ToRef() });
+}
+
 // Freeze makes one trigger set per family, sequence and group, each with its OnTrigger passes only. A group can span
 // sequences.
 TEST(LoomIteration, FreezeMakesTriggerSets)
