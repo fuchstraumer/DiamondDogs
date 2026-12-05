@@ -51,7 +51,7 @@ void OffsetFrontPointsCS(uint3 threadId : SV_DispatchThreadID)
 {
     const uint plate = threadId.x;
     const bool isActive = plate < Globals.StepFrame.PlateCount;
-    const uint count = isActive ? uint(PlateStatsIn.Load(plate * PlateStatStepStride + PlateStatFrontPointCount)) : 0u;
+    const uint count = isActive ? uint(PlateStatsVecIn.Load(plate * PlateStatVecRowStride + PlateStatVecRowCursors).y) : 0u;
     const uint waveOffset = Group32PrefixSum(plate, count);
     const uint waveTotal = Group32ReduceSum(plate, count);
 

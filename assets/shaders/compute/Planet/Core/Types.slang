@@ -149,21 +149,15 @@ internal void AddPlateCounters(uint plate, int4 counters)
 
 internal int4 LoadPlateCountersIn(uint plate)
 {
-    const uint base = plate * PlateStatStepStride;
-    return int4(PlateStatsIn.Load(base + PlateStatPosLowX),
-                PlateStatsIn.Load(base + PlateStatPosLowY),
-                PlateStatsIn.Load(base + PlateStatPosLowZ),
-                PlateStatsIn.Load(base + PlateStatCellCount));
+    return PlateStatsVecIn.Load(plate * PlateStatVecRowStride + PlateStatVecRowPosLow);
 }
 
 // the position sum of a plate in PositionSumScale units, from both words
 internal float3 LoadPlatePositionSumIn(uint plate)
 {
-    const uint base = plate * PlateStatStepStride;
-    const int4 low = LoadPlateCountersIn(plate);
-    const int3 high = int3(PlateStatsIn.Load(base + PlateStatPosHighX),
-                           PlateStatsIn.Load(base + PlateStatPosHighY),
-                           PlateStatsIn.Load(base + PlateStatPosHighZ));
+    const uint rowBase = plate * PlateStatVecRowStride;
+    const int4 low = PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosLow);
+    const int4 high = PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosHigh);
 
     return float3(WideSumToFloat(low.x, high.x), WideSumToFloat(low.y, high.y), WideSumToFloat(low.z, high.z));
 }

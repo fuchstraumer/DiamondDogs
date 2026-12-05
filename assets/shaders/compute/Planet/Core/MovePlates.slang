@@ -15,20 +15,10 @@ static const float BrakeSpinScaleInv = 1.0f / BrakeSpinScale;
 
 void LoadPlateBrakeStats(in uint plate, out int4 spinRow, out int3 diagRow, out int3 offDiagRow)
 {
-    const uint base = plate * PlateStatStepStride;
-    spinRow = int4(
-        PlateStatsIn.Load(base + PlateStatBrakeSpinX),
-        PlateStatsIn.Load(base + PlateStatBrakeSpinY),
-        PlateStatsIn.Load(base + PlateStatBrakeSpinZ),
-        PlateStatsIn.Load(base + PlateStatBrakeWeight));
-    diagRow = int3(
-        PlateStatsIn.Load(base + PlateStatBrakeP0X),
-        PlateStatsIn.Load(base + PlateStatBrakeP0Y),
-        PlateStatsIn.Load(base + PlateStatBrakeP0Z));
-    offDiagRow = int3(
-        PlateStatsIn.Load(base + PlateStatBrakeP1X),
-        PlateStatsIn.Load(base + PlateStatBrakeP1Y),
-        PlateStatsIn.Load(base + PlateStatBrakeP1Z));
+    const uint rowBase = plate * PlateStatVecRowStride;
+    spinRow = PlateStatsVecIn.Load(rowBase + PlateStatVecRowBrakeSpin);
+    diagRow = PlateStatsVecIn.Load(rowBase + PlateStatVecRowBrakeP0).xyz;
+    offDiagRow = PlateStatsVecIn.Load(rowBase + PlateStatVecRowBrakeP1).xyz;
 }
 
 float3x3 RodriguesRotation(in float3 pole, in float angle)
@@ -84,14 +74,10 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
     for (uint plate = threadId.x; plate < plateCount; plate += MovePlatesGroupSize)
     {
         // 1. Read Pass 6 torque sums and plate cell counts
-        const uint statBase = plate * PlateStatStepStride;
-        const int cellCount = PlateStatsIn.Load(statBase + PlateStatCellCount);
-        const uint continentalCount = uint(PlateStatsIn.Load(statBase + PlateStatContinentalCount));
-        float3 pull = float3(
-            float(PlateStatsIn.Load(statBase + PlateStatPullX)),
-            float(PlateStatsIn.Load(statBase + PlateStatPullY)),
-            float(PlateStatsIn.Load(statBase + PlateStatPullZ))
-        ) * PullScaleInv;
+        const uint rowBase = plate * PlateStatVecRowStride;
+        const int cellCount = PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosLow).w;
+        const uint continentalCount = uint(PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosHigh).w);
+        float3 pull = float3(PlateStatsVecIn.Load(rowBase + PlateStatVecRowPull).xyz) * PullScaleInv;
 
         // Slab memory: the slabs of the last few SlabSinkTimeMy still pull. The memory decays as they sink, takes this
         // step's flux, and is kept in the plate frame; an empty slot forgets it, so a reused slot starts clean.
@@ -101,11 +87,7 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
 
         if (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f && cellCount > 0)
         {
-            const float3 flux = float3(
-                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxX)),
-                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxY)),
-                float(PlateStatsIn.Load(statBase + PlateStatSlabFluxZ))
-            ) * (1.0f / SlabFluxScale);
+            const float3 flux = float3(PlateStatsVecIn.Load(rowBase + PlateStatVecRowSlabFlux).xyz) * (1.0f / SlabFluxScale);
             const float keep = exp(-dt * Globals.PlanetConfig.MantleVigor / Globals.PlanetConfig.SlabSinkTimeMy);
             slabMemory = PlateSlabMemory.Load(plate).xyz * keep + flux;
             pull += mul(frameBefore, slabMemory);

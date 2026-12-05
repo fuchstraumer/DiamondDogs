@@ -13,7 +13,7 @@ namespace planet
     inline constexpr uint32_t k_SortGroupSize = 256u;
 
     inline constexpr uint32_t k_PlateStatCellCount = 3u;
-    inline constexpr uint32_t k_PlateStatStepStride = 27u;
+    inline constexpr uint32_t k_PlateStatStepStride = 32u;
     inline constexpr uint32_t k_PassiveMarginStatsWords = 1152u;
     inline constexpr uint32_t k_LiveOffsetHeaderWords = 64u;
     inline constexpr uint32_t k_PairStatStride = 5u;

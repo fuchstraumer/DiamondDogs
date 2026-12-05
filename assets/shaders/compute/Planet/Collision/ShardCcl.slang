@@ -253,14 +253,14 @@ internal bool RootIsAcceptedTransfer(uint worldPoint,
         return false;
     }
 
-    const uint root = ShardCellsIn.Load(worldPoint * ShardCellStride + ShardCellParent);
+    const uint root = ShardCellsVecIn.Load(worldPoint).x;
 
     if (root == NoShardRoot)
     {
         return false;
     }
 
-    const uint packedHost = ShardCellsIn.Load(root * ShardCellStride + ShardCellTargetPlate);
+    const uint packedHost = ShardCellsVecIn.Load(root).w;
 
     if (packedHost == NoShardHost)
     {

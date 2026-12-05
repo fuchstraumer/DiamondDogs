@@ -385,8 +385,9 @@ void TelemetryPostRiftCS(uint3 threadId : SV_DispatchThreadID)
 
     if (point < 32u)
     {
-        const uint cellCount = (point < plateCount) ? uint(max(LoadPlateCountersIn(point).w, 0)) : 0u;
-        const uint contCount = (point < plateCount) ? uint(PlateStatsIn.Load(point * PlateStatStepStride + PlateStatContinentalCount)) : 0u;
+        const uint rowBase = point * PlateStatVecRowStride;
+        const uint cellCount = (point < plateCount) ? uint(max(PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosLow).w, 0)) : 0u;
+        const uint contCount = (point < plateCount) ? uint(PlateStatsVecIn.Load(rowBase + PlateStatVecRowPosHigh).w) : 0u;
         TelemetryCounters.Store(TelemetrySlotPlateCellCountBase + point, cellCount);
         TelemetryCounters.Store(TelemetrySlotPlateContCountBase + point, contCount);
     }

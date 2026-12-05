@@ -33,6 +33,7 @@ extern struct CellPoints : IReadWriteBuffer<int2>;
 // two packed words per element (Owners: best, second; see PackOwner in Types.slang)
 extern struct WordPairs : IReadWriteBuffer<uint2>;
 extern struct WordPairsIn : IReadBuffer<uint2>;
+extern struct WordQuadsIn : IReadBuffer<uint4>;
 
 // =============================================================================
 // 0. Global Uniforms (ParameterBlock -> Set 1; per-pass storage buffers -> Set 0)
@@ -299,10 +300,18 @@ WordsIn DockCooldownIn;
 // 3. Per-Step Counters, Plate Stats & Pair Stats
 // =============================================================================
 
-// Consolidated per-plate stats buffer (PlateCount * 27 + 1152 + PlateCount * 2 ints):
-//   Region 0 [0 .. PlateCount * 27)                                : per-step counters, cleared by ClearStepCountersCS
-//   Region 1 [PlateCount * 27 .. PlateCount * 27 + 1152)           : PassiveMarginStats (32 * 18 low + 576 high), cleared by ClearPassiveMarginsCS
-//   Region 2 [PlateCount * 27 + 1152 .. + PlateCount * 2)          : persistent PlateIncubation (float bits) + PlateRiftMode
+// Consolidated per-plate stats buffer (PlateCount * 32 + 1152 + PlateCount * 2 ints):
+//   Region 0 [0 .. PlateCount * 32)                                : 8 aligned int4 rows/plate, cleared by ClearStepCountersCS
+//     Row 0 [0..3]   : (PosLowX, PosLowY, PosLowZ, CellCount)
+//     Row 1 [4..7]   : (PosHighX, PosHighY, PosHighZ, ContinentalCount)
+//     Row 2 [8..11]  : (PullX, PullY, PullZ, pad)
+//     Row 3 [12..15] : (SlabFluxX, SlabFluxY, SlabFluxZ, pad)
+//     Row 4 [16..19] : (BrakeSpinX, BrakeSpinY, BrakeSpinZ, BrakeWeight)
+//     Row 5 [20..23] : (BrakeP0X, BrakeP0Y, BrakeP0Z, pad)
+//     Row 6 [24..27] : (BrakeP1X, BrakeP1Y, BrakeP1Z, pad)
+//     Row 7 [28..31] : (LiveCursor, FrontPointCount, FrontPointCursor, pad)
+//   Region 1 [PlateCount * 32 .. PlateCount * 32 + 1152)           : PassiveMarginStats (32 * 18 low + 576 high), cleared by ClearPassiveMarginsCS
+//   Region 2 [PlateCount * 32 + 1152 .. + PlateCount * 2)          : persistent PlateIncubation (float bits) + PlateRiftMode
 internal static const uint PlateStatPosLowX = 0u;
 internal static const uint PlateStatPosLowY = 1u;
 internal static const uint PlateStatPosLowZ = 2u;
@@ -310,32 +319,41 @@ internal static const uint PlateStatCellCount = 3u;
 internal static const uint PlateStatPosHighX = 4u;
 internal static const uint PlateStatPosHighY = 5u;
 internal static const uint PlateStatPosHighZ = 6u;
-internal static const uint PlateStatPullX = 7u;
-internal static const uint PlateStatPullY = 8u;
-internal static const uint PlateStatPullZ = 9u;
-internal static const uint PlateStatSlabFluxX = 10u;
-internal static const uint PlateStatSlabFluxY = 11u;
-internal static const uint PlateStatSlabFluxZ = 12u;
-internal static const uint PlateStatBrakeSpinX = 13u;
-internal static const uint PlateStatBrakeSpinY = 14u;
-internal static const uint PlateStatBrakeSpinZ = 15u;
-internal static const uint PlateStatBrakeWeight = 16u;
-internal static const uint PlateStatBrakeP0X = 17u;
-internal static const uint PlateStatBrakeP0Y = 18u;
-internal static const uint PlateStatBrakeP0Z = 19u;
-internal static const uint PlateStatBrakeP1X = 20u;
-internal static const uint PlateStatBrakeP1Y = 21u;
-internal static const uint PlateStatBrakeP1Z = 22u;
-internal static const uint PlateStatLiveCursor = 23u;
-internal static const uint PlateStatFrontPointCount = 24u;
-internal static const uint PlateStatFrontPointCursor = 25u;
-internal static const uint PlateStatContinentalCount = 26u;
-internal static const uint PlateStatStepStride = 27u;
+internal static const uint PlateStatContinentalCount = 7u;
+internal static const uint PlateStatPullX = 8u;
+internal static const uint PlateStatPullY = 9u;
+internal static const uint PlateStatPullZ = 10u;
+internal static const uint PlateStatSlabFluxX = 12u;
+internal static const uint PlateStatSlabFluxY = 13u;
+internal static const uint PlateStatSlabFluxZ = 14u;
+internal static const uint PlateStatBrakeSpinX = 16u;
+internal static const uint PlateStatBrakeSpinY = 17u;
+internal static const uint PlateStatBrakeSpinZ = 18u;
+internal static const uint PlateStatBrakeWeight = 19u;
+internal static const uint PlateStatBrakeP0X = 20u;
+internal static const uint PlateStatBrakeP0Y = 21u;
+internal static const uint PlateStatBrakeP0Z = 22u;
+internal static const uint PlateStatBrakeP1X = 24u;
+internal static const uint PlateStatBrakeP1Y = 25u;
+internal static const uint PlateStatBrakeP1Z = 26u;
+internal static const uint PlateStatLiveCursor = 28u;
+internal static const uint PlateStatFrontPointCount = 29u;
+internal static const uint PlateStatFrontPointCursor = 30u;
+internal static const uint PlateStatStepStride = 32u;
+internal static const uint PlateStatVecRowStride = 8u;
+internal static const uint PlateStatVecRowPosLow = 0u;
+internal static const uint PlateStatVecRowPosHigh = 1u;
+internal static const uint PlateStatVecRowPull = 2u;
+internal static const uint PlateStatVecRowSlabFlux = 3u;
+internal static const uint PlateStatVecRowBrakeSpin = 4u;
+internal static const uint PlateStatVecRowBrakeP0 = 5u;
+internal static const uint PlateStatVecRowBrakeP1 = 6u;
+internal static const uint PlateStatVecRowCursors = 7u;
 internal static const uint PassiveMarginStatsWords = 1152u;
 
 SignedCounters PlateStats;
 [ls_resource_tags("SameAs:PlateStats")]
-IntsIn PlateStatsIn;
+IntPointsIn PlateStatsVecIn;
 
 // Consolidated 5 * PlateCount * PlateCount per-pair counters (interleaved pair * 5 + slot):
 //   0 = PairVotes, 1 = LowVotes, 2 = CollisionPairCount, 3 = CollisionPairSpeedSum, 4 = CollisionPairDeepCount.
@@ -495,7 +513,7 @@ internal static const uint ShardCellStride = 4u;
 
 Counters ShardCells;
 [ls_resource_tags("SameAs:ShardCells")]
-WordsIn ShardCellsIn;
+WordQuadsIn ShardCellsVecIn;
 
 // Consolidated shard job + plate totals (80 uints):
 //   [0..63]  ShardPlateTotals (32 totals + 32 continental totals)
