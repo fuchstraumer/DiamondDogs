@@ -14,7 +14,7 @@ namespace loom::freeze
         return Diagnostic
         {
             .Code = code,
-            .Severity = DiagnosticSeverity::Error,
+            .Severity = DefaultSeverityOf(code),
             .Where = where,
         };
     }

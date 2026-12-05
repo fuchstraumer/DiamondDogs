@@ -825,6 +825,50 @@ allows only letters, digits and `_.:-`. Loom reads `SameAs:<root binding>` and `
 access a slot gets: a `Bind` `AccessModifier`, else the `Access` tag, else the reflected access; LM303 still refuses
 one that adds access. An unknown tag is LM310 (a warning); a repeated tag or a bad value is LM311.
 
+## Triggers, pass groups, iterated passes and rings
+
+Three tools for graphs that run a step on request, or run one shader many times. `tests/integration_tests/LoomIterateTest`
+is the worked example of all three: copy it.
+
+- **Trigger.** `Graph::Trigger` takes a `PassKey`, a `SequenceKey` or a `PassGroupKey`, and fires each `OnTrigger`
+  pass that the key names. A pass key is looked up first, then a family, a sequence or a group
+  (`CompiledGraph::TriggerSetOf`). It returns false when the key names nothing in the compiled graph, and reports LM706
+  (a warning) once per key, so a trigger in a frame loop does not fill the sink. `CompiledGraph::PassKeys()` lists the
+  compiled passes. The core function is `TriggerKey` (`DecideRuns.hpp`); both backends call it.
+- **Pass groups.** `const loom::PassGroupScope simulation = sequence.OpenGroup(k_Simulation);` Each pass that the
+  sequence adds while the scope is open joins the group. The scope closes when it is destroyed, or earlier with
+  `Close()`. Scopes nest, a pass joins every open group, and a group can span sequences (open it in each). Freeze
+  makes one trigger set per group, with the group's `OnTrigger` passes. A group with no `OnTrigger` pass is LM120 (a
+  warning): a Trigger of it fires nothing. Use a group in place of a list of pass keys that the app keeps by hand: a
+  pass that is missing from such a list never runs, and nothing says so.
+- **Iterated passes.** `sequence.AddIterated(k_Step, count, policy, queue, build)` adds `count` dispatch passes, keyed
+  `"<k_Step>.0"` to `"<k_Step>.<count - 1>"` (runtime keys, CC-R5). `build(DispatchBuilder&, const Iteration&)` runs
+  once for each pass, with `Iteration::Index` and `Count`. The passes are in a sequence, so Order chains each to the
+  next: an accumulator that every step reads and writes needs no anchors. `Trigger(k_Step)` fires the whole family.
+  The count is fixed when the graph is built (a new count needs a new compile). A count of 0 is LM109; a family key
+  that is also a pass key is LM107. A nested loop (a bitonic sort's `(k, j)`) is flattened by the caller: make a table
+  of the steps first, and let the index pick one. Two shaders in turn (a scan's up-sweep and down-sweep) are two
+  `AddIterated` calls. Only a sequence has `AddIterated`; a path body does not have it yet.
+- **Static params.** `pass.StaticParams(value)` gives a pass entry point constants that never change, with no
+  `ParamsKey` and no `Graph::Set`. Loom keeps a copy, and `ParamsStore::Prepare` writes it once, so LM703 cannot fire.
+  The value is checked against the constants like `Params` (LM305), and a pass has one of the two (LM113). Use it for
+  the values that depend only on the index (a stride, a level, a `(k, j)`). On Vulkan the constants are push
+  constants, as for `Params`. Lodestone decides how the constants reach the shader, not Loom: a variant whose push
+  constants are larger than the device allows is filtered out at Resolve (LM207), so an overflow fails loudly at
+  Compile. A larger block of constants must be a uniform buffer in the shader.
+- **Rings.** `graph.DeclarePingPong(declaration)` declares `"<key>.0"` and `"<key>.1"` from one declaration;
+  `DeclareRing(declaration, n)` declares `n` (at least 2, LM109). Each member is an ordinary declared resource with its
+  own lifetime, so either can alias. The returned `PingPong`/`ResourceRing` is a build-time helper:
+  - `Initial()`: the member that the first iteration reads. The pass before the family writes it.
+  - `Read(it)` and `Write(it)`: inside the `AddIterated` builder. Iteration `i` reads one member and writes the next, so
+    the members take turns.
+  - `Last()`: the member that the last `Write` returned. The passes after the family read it; nobody counts parity.
+  - A second family on the same ring starts from `Last()` of the one before it (`Iteration::Family` tells the ring
+    where a family starts). Copies of a ring share their place.
+
+  A member cannot have history: `HistoryDepth` above 0, or a `BindPrevious` of a member, is LM121 (the `BindPrevious`
+  is also LM306). Data that goes from one frame to the next is a history ring (R3), not a ping-pong.
+
 ## Views, same-as bindings and aliases
 
 Three words, three ideas. Keep them apart in code, comments and diagnostics. The line between the first two is where
@@ -934,6 +978,7 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 | `test_levels.cpp` | Kahn levels, the level-major run order, the persistence rule for LM503, buffer imports, and `BindFrameStart` (the `FrameStart` edges, the in-place step that is LM501 with a plain `Bind`, LM506, and LM504 with a frame-start reader). |
 | `test_runtime.cpp` (`LoomHashFill.slang`, `LoomImages.slang`) | `Compile`, `DecideRuns` (pending and failed rows, pending and failed pipelines, `Once`, `WhenInputsChange`, `OnTrigger`, `NoHistory`, Q3g), `PlanBarriers` (level and frame-start batches, write after reads, epochs, image layout changes, history copies, the clear batch), `ParamsStore` (LM703, LM704, the byte compare), `ExplainLastTick`, and aliasing (`Alias.*`: the candidates, the packing with needs written by hand, the takeover barrier), from readiness values written by hand. Runtime keys (`RuntimeKeys.*`, CC-R5): the runtime hash equals the literal hash, bad names are refused, a name is kept once, and a compiled graph keeps its names after the builder and the source strings are gone. |
 | `test_paths.cpp` (`LoomDraw.slang`) | Path lists: the choice by capability, the fallback, forced paths, path-local declarations, a produced key that orders its reader, LM103 for a forced path, LM114, LM115, LM116, LM308 and LM309 on every path, and `GatherDeviceNeeds`. `test_resolve.cpp` covers the choice by shader (LM207 in the trial Resolve). |
+| `test_iteration.cpp` | Pass groups (`OpenGroup` scopes, nesting, `Close`), `AddIterated` keys and indices, `PingPong` and `ResourceRing` turns and chained families, the trigger sets Freeze makes, `TriggerKey` (pass, family, sequence, group, and LM706 once), `StaticParams` set at `Prepare`, LM109 for a family or a ring count, LM107 for a family key, LM120 and LM121. |
 | `test_draw.cpp` (`LoomDraw.slang`, shared with the step 7 GPU test) | Step 7a: frame-target rows, attachments and their uses (depth read-only, color, Record targets as Keep and Store), indirect draw reads, `DrawIndirectCount` checks (LM109, LM401), `g_LoomFrame` with no `Bind` and its C++ mirror against the cooked layout, the target actions and fallbacks, the frame-end batch, the target clear, and the three target extents. |
 
 `tests/integration_tests/LoomComputeTest` runs on a real device, headless. `HashFillCS` writes `Output` (an imported

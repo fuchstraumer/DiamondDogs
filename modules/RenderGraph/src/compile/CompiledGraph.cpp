@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <vector>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -79,6 +81,32 @@ namespace
         }
 
         return -1;
+    }
+
+    std::vector<KeyRef> CompiledGraph::PassKeys() const
+    {
+        std::vector<KeyRef> keys;
+        keys.reserve(data->Frozen.Passes.size());
+
+        for (const FrozenPass& pass : data->Frozen.Passes)
+        {
+            keys.push_back(pass.Key);
+        }
+
+        return keys;
+    }
+
+    std::optional<std::span<const int32_t>> CompiledGraph::TriggerSetOf(KeyRef key) const noexcept
+    {
+        for (const FrozenTriggerSet& set : data->Frozen.TriggerSets)
+        {
+            if (set.Key == key)
+            {
+                return std::span<const int32_t>{ set.Passes };
+            }
+        }
+
+        return std::nullopt;
     }
 
     KeyRef CompiledGraph::ChosenPath(PathListKey list) const noexcept

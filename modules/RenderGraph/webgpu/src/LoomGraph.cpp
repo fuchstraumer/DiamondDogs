@@ -249,14 +249,19 @@ namespace
         }
     }
 
-    void Graph::Trigger(PassKey pass)
+    bool Graph::Trigger(PassKey pass, std::source_location where)
     {
-        const int32_t index = impl->Compiled.PassIndexOf(pass);
+        return TriggerKey(impl->Compiled, pass.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
 
-        if (index >= 0)
-        {
-            impl->Controls[index].Triggered = true;
-        }
+    bool Graph::Trigger(SequenceKey sequence, std::source_location where)
+    {
+        return TriggerKey(impl->Compiled, sequence.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::Trigger(PassGroupKey group, std::source_location where)
+    {
+        return TriggerKey(impl->Compiled, group.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
     }
 
     std::string Graph::ExplainLastTick() const

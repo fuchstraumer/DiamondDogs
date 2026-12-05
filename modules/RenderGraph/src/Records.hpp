@@ -5,6 +5,7 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "utility/Delegate.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -120,8 +121,13 @@ namespace loom
         KeyRef Params;
         uint32_t ByteSize{};                  // sizeof(T) from the template, for the LM305 walk and the LM704 check
         uint32_t Alignment{};                 // alignof(T)
+        // StaticParams: the value. Params then holds the pass's own name and k_StaticParamsSalt ^ the pass hash, a key
+        // that no caller can name, so Graph::Set cannot reach it.
+        std::vector<std::byte> StaticBytes;
         std::source_location Where;
     };
+
+    inline constexpr uint64_t k_StaticParamsSalt = 0x5374617469635061ull;   // "StaticPa"
 
     struct DispatchRecord
     {
@@ -248,6 +254,20 @@ namespace loom
         // Record passes
         std::vector<UseRecord> Uses;
         std::vector<RecorderRecord> Recorders;
+
+        // The groups that were open when the pass was added (SequenceBuilder::OpenGroup), in open order.
+        std::vector<KeyRef> Groups;
+        // A pass of an AddIterated family: the family's base key, and the pass's index in it. Empty and -1 otherwise.
+        KeyRef Family;
+        int32_t FamilyIndex{ -1 };
+    };
+
+    // One AddIterated call. Freeze checks the count (LM109) and makes the family a trigger set.
+    struct FamilyRecord
+    {
+        KeyRef Key;
+        int64_t Count{ -1 };
+        std::source_location Where;
     };
 
     // Sequences
@@ -276,6 +296,7 @@ namespace loom
         // ExposedAnchors are extension points - anchors exposed to other passes or sequences, which
         // can be used to inject custom behaviors at the given anchor points.
         std::vector<ExposedAnchorRecord> ExposedAnchors;
+        std::vector<FamilyRecord> Families;
     };
 
     // Graph-level records
@@ -341,6 +362,16 @@ namespace loom
         std::source_location Where;
     };
 
+    // One DeclarePingPong or DeclareRing call. The members are also ordinary declarations in Buffers or Images.
+    struct RotationRecord
+    {
+        KeyRef Key;
+        ResourceKind Kind{ ResourceKind::Invalid };
+        int64_t Count{ -1 };
+        std::vector<KeyRef> Members;
+        std::source_location Where;
+    };
+
     // Everything one GraphBuilder recorded. The builder owns one; Freeze reads it through a const reference.
     // The runtime key names of one graph (CC-R5). A deque never moves its elements, so every view stays valid as it
     // grows, and nothing is ever removed. The builder and each CompiledGraph made from it share it, so the names live
@@ -374,8 +405,10 @@ namespace loom
         std::vector<PassRecord> Passes;     // top-level passes only; nested passes live in their sequence
         std::vector<SequenceRecord> Sequences;
         std::vector<PathListRecord> PathLists;  // empty after ChoosePaths: each chosen path is in Sequences
+        std::vector<RotationRecord> Rotations;
 
         int32_t NextDeclarationOrder{ 0 };  // the next PassRecord::DeclarationOrder; 0 is the first real value
+        uint32_t NextFamilyId{ 1 };         // Iteration::Family of the next AddIterated call; 0 means "no family"
     };
 
 }

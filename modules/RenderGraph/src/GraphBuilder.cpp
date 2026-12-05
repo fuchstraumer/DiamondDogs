@@ -4,8 +4,14 @@
 #include "PassBuilders.hpp"
 #include "Records.hpp"
 #include "SequenceBuilder.hpp"
+#include "Iteration.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
+#include <type_traits>
+#include <vector>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -71,6 +77,93 @@ namespace loom
         record->Outputs.push_back(DeclarationRecord<OutputDeclaration>{ .Value = declaration, .Where = where });
     }
 
+namespace
+{
+
+    template<typename Kind>
+    [[nodiscard]] constexpr ResourceKind KindOf() noexcept
+    {
+        if constexpr (std::is_same_v<Kind, Buffer>)
+        {
+            return ResourceKind::Buffer;
+        }
+        else
+        {
+            return ResourceKind::Image;
+        }
+    }
+
+    // Declares "<key>.0" .. "<key>.<count - 1>" from `declaration`, and records the rotation for Freeze. A count below
+    // 2 still makes two members, so the ring never divides by zero; Freeze reports the count (LM109).
+    template<typename Kind, typename Declaration>
+    [[nodiscard]] std::vector<ResourceKey<Kind>> DeclareMembers(GraphBuilder& graph,
+                                                               std::vector<DeclarationRecord<Declaration>>& declarations,
+                                                               std::vector<RotationRecord>& rotations,
+                                                               const Declaration& declaration,
+                                                               uint32_t count,
+                                                               std::source_location where)
+    {
+        const uint32_t memberCount = std::max(count, 2u);
+        std::vector<ResourceKey<Kind>> members;
+        RotationRecord rotation
+        {
+            .Key = declaration.Key.ToRef(),
+            .Kind = KindOf<Kind>(),
+            .Count = static_cast<int64_t>(count),
+            .Members = {},
+            .Where = where,
+        };
+
+        for (uint32_t index = 0u; index < memberCount; ++index)
+        {
+            const std::string name = std::format("{}.{}", declaration.Key.Name, index);
+            const std::optional<ResourceKey<Kind>> key = ResourceKey<Kind>::FromName(graph, name);
+
+            // The ring's own key is Module.Name, so each member key is too
+            if (!key.has_value())
+            {
+                continue;
+            }
+
+            Declaration member = declaration;
+            member.Key = *key;
+            declarations.push_back(DeclarationRecord<Declaration>{ .Value = member, .Where = where });
+            rotation.Members.push_back(key->ToRef());
+            members.push_back(*key);
+        }
+
+        rotations.push_back(std::move(rotation));
+        return members;
+    }
+
+}
+
+    PingPong<Buffer> GraphBuilder::DeclarePingPong(const BufferDeclaration& declaration, std::source_location where)
+    {
+        return DeclareRing(declaration, 2u, where);
+    }
+
+    PingPong<Image> GraphBuilder::DeclarePingPong(const ImageDeclaration& declaration, std::source_location where)
+    {
+        return DeclareRing(declaration, 2u, where);
+    }
+
+    ResourceRing<Buffer> GraphBuilder::DeclareRing(const BufferDeclaration& declaration, uint32_t count,
+                                                   std::source_location where)
+    {
+        std::vector<ResourceKey<Buffer>> members = DeclareMembers<Buffer>(*this, record->Buffers, record->Rotations,
+                                                                          declaration, count, where);
+        return ResourceRing<Buffer>{ std::move(members) };
+    }
+
+    ResourceRing<Image> GraphBuilder::DeclareRing(const ImageDeclaration& declaration, uint32_t count,
+                                                  std::source_location where)
+    {
+        std::vector<ResourceKey<Image>> members = DeclareMembers<Image>(*this, record->Images, record->Rotations,
+                                                                        declaration, count, where);
+        return ResourceRing<Image>{ std::move(members) };
+    }
+
     void GraphBuilder::DeclareAnchor(AnchorKey anchor, std::source_location where)
     {
         record->Anchors.push_back(AnchorDeclarationRecord{ .Anchor = anchor.ToRef(), .Where = where });
@@ -109,6 +202,11 @@ namespace loom
             const std::string_view kept = names.Names.emplace_back(name);
             names.ByHash.emplace(hash, kept);
             return KeyRef{ kept, hash };
+        }
+
+        uint32_t NextFamilyId(GraphBuilder& graph)
+        {
+            return graph.record->NextFamilyId++;
         }
 
     }

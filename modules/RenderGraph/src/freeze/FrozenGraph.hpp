@@ -279,6 +279,28 @@ namespace loom
         // Record passes
         std::vector<FrozenUse> Uses;
         Delegate<void(RecordContext&)> Recorder;
+
+        std::vector<KeyRef> Groups;         // SequenceBuilder::OpenGroup
+        KeyRef Family;                      // AddIterated: the family's base key; empty otherwise
+        int32_t FamilyIndex{ -1 };
+    };
+
+    enum class TriggerSetKind : uint8_t
+    {
+        Invalid = 0,
+        Sequence = 1,
+        Group = 2,
+        Family = 3
+    };
+
+    // The passes that one Trigger call fires: the OnTrigger passes of a sequence, a pass group or an AddIterated
+    // family, in declaration order. Can be empty: a sequence with no OnTrigger pass.
+    struct FrozenTriggerSet
+    {
+        KeyRef Key;
+        TriggerSetKind Kind{ TriggerSetKind::Invalid };
+        std::vector<int32_t> Passes;
+        int32_t MemberCount{ 0 };           // every member, whatever its policy
     };
 
     // A sequence's passes are contiguous in FrozenGraph::Passes, in source order, because the builder gives them
@@ -317,6 +339,7 @@ namespace loom
 
         std::vector<FrozenPass> Passes;     // every pass, top-level and nested, in declaration order
         std::vector<FrozenSequence> Sequences;
+        std::vector<FrozenTriggerSet> TriggerSets;
     };
 
     // Reports every Freeze error it finds, not only the first one. Returns no graph when it reported an error.

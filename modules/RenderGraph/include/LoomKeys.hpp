@@ -96,6 +96,8 @@ namespace loom
     {
         // GraphBuilder.cpp: a copy of `name` that the graph owns, and its hash. Nothing when `name` is not Module.Name.
         [[nodiscard]] std::optional<KeyRef> KeepKeyName(GraphBuilder& graph, std::string_view name);
+        // GraphBuilder.cpp: a new Iteration::Family value for one AddIterated call
+        [[nodiscard]] uint32_t NextFamilyId(GraphBuilder& graph);
     }
 
     // tag types for disambiguating keys on type, so we can check at compile-time
@@ -209,6 +211,8 @@ namespace loom
     using AnchorKey = BaseKey<struct AnchorTag>;
     using PassKey = BaseKey<struct PassTag>;
     using SequenceKey = BaseKey<struct SequenceTag>;
+    // A named set of passes that one Trigger call fires. SequenceBuilder::OpenGroup adds passes to it.
+    using PassGroupKey = BaseKey<struct PassGroupTag>;
     using FrameTargetKey = BaseKey<struct FrameTargetTag>;
     // Path lists (step 5): a list of alternative bodies, and one alternative in it
     using PathListKey = BaseKey<struct PathListTag>;

@@ -1,17 +1,43 @@
 #include "SequenceBuilder.hpp"
+#include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "Records.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <format>
 #include <memory>
+#include <optional>
 #include <source_location>
+#include <string>
 #include <utility>
 
 namespace loom
 {
 
-    SequenceBuilder::SequenceBuilder(SequenceKey sequence, std::source_location where)
-        : record{ std::make_unique<SequenceRecord>() }
+    PassGroupScope::PassGroupScope(SequenceBuilder& _sequence, KeyRef _group) noexcept
+        : sequence{ &_sequence }, group{ _group }
+    {
+    }
+
+    PassGroupScope::~PassGroupScope()
+    {
+        Close();
+    }
+
+    void PassGroupScope::Close() noexcept
+    {
+        if (sequence == nullptr)
+        {
+            return;
+        }
+
+        sequence->closeGroup(group);
+        sequence = nullptr;
+    }
+
+    SequenceBuilder::SequenceBuilder(GraphBuilder& _graph, SequenceKey sequence, std::source_location where)
+        : graph{ &_graph }, record{ std::make_unique<SequenceRecord>() }
     {
         record->Key = sequence.ToRef();
         record->Where = where;
@@ -43,10 +69,64 @@ namespace loom
         bindPrefix = std::string{ prefix };
     }
 
+    PassGroupScope SequenceBuilder::OpenGroup(PassGroupKey group)
+    {
+        openGroups.push_back(group.ToRef());
+        return PassGroupScope{ *this, group.ToRef() };
+    }
+
+    // Removes the last open entry of the group, so nested scopes of one group close in reverse order.
+    void SequenceBuilder::closeGroup(KeyRef group) noexcept
+    {
+        const auto found = std::find(openGroups.rbegin(), openGroups.rend(), group);
+
+        if (found != openGroups.rend())
+        {
+            openGroups.erase(std::next(found).base());
+        }
+    }
+
     void SequenceBuilder::commitPass(PassBuilder& pass)
     {
         std::unique_ptr<PassRecord> passRecord = pass.takeRecord();
+
+        // A group opened twice (nested scopes) is one membership
+        for (const KeyRef& group : openGroups)
+        {
+            if (std::find(passRecord->Groups.begin(), passRecord->Groups.end(), group) == passRecord->Groups.end())
+            {
+                passRecord->Groups.push_back(group);
+            }
+        }
+
         record->Passes.push_back(std::move(*passRecord));
+    }
+
+    void SequenceBuilder::commitIteration(PassBuilder& pass, PassKey family, uint32_t index)
+    {
+        pass.record->Family = family.ToRef();
+        pass.record->FamilyIndex = static_cast<int32_t>(index);
+        commitPass(pass);
+    }
+
+    uint32_t SequenceBuilder::beginFamily(PassKey family, uint32_t count, std::source_location where)
+    {
+        record->Families.push_back(FamilyRecord{ .Key = family.ToRef(), .Count = static_cast<int64_t>(count), .Where = where });
+        return detail::NextFamilyId(*graph);
+    }
+
+    PassKey SequenceBuilder::iterationKey(PassKey family, uint32_t index)
+    {
+        const std::string name = std::format("{}.{}", family.Name, index);
+        const std::optional<PassKey> key = PassKey::FromName(*graph, name);
+
+        // The family's own key is Module.Name, so the iteration key is too
+        if (!key.has_value())
+        {
+            return family;
+        }
+
+        return *key;
     }
 
     std::unique_ptr<SequenceRecord> SequenceBuilder::takeRecord() noexcept

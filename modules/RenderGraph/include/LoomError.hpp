@@ -53,6 +53,8 @@ namespace loom
         LM117 = 117, // A view's parent is not an image row (a view of a view, or not an image)
         LM118 = 118, // A view states a range or a format that Loom does not support yet
         LM119 = 119, // Note: an explicit Bind names the key that BindByName would find for the same binding
+        LM120 = 120, // Warning: a pass group has no OnTrigger pass
+        LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -101,6 +103,7 @@ namespace loom
         LM703 = 703, // A params key was never set before the tick
         LM704 = 704, // Set with a type other than the key's
         LM705 = 705, // A pipeline failed to compile
+        LM706 = 706, // Warning: Trigger names no compiled pass, family, sequence or group
     };
 
     [[nodiscard]] constexpr DiagnosticStage StageOf(DiagnosticCode code) noexcept

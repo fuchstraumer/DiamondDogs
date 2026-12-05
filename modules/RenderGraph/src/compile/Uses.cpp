@@ -739,7 +739,13 @@ namespace
             }
 
             data.Passes[passIndex].Params = static_cast<int32_t>(data.Params.size());
-            data.Params.push_back(CompiledParams{ .Key = record.Params, .ByteSize = record.ByteSize, .Alignment = record.Alignment });
+            data.Params.push_back(CompiledParams
+            {
+                .Key = record.Params,
+                .ByteSize = record.ByteSize,
+                .Alignment = record.Alignment,
+                .StaticBytes = record.StaticBytes,
+            });
         }
     }
 

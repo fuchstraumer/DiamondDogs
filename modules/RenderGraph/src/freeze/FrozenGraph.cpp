@@ -6,6 +6,7 @@
 #include "freeze/FreezeContext.hpp"
 #include "freeze/Publish.hpp"
 #include "freeze/ResolveNames.hpp"
+#include "freeze/TriggerSets.hpp"
 #include "freeze/Validate.hpp"
 #include <cstdint>
 #include <optional>
@@ -59,6 +60,8 @@ std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sin
     // runs after ResolveSequenceRanges, as it depends on the resolved ranges to
     // check for non-empty sequences (which are an error)
     freeze::ResolveSequences(context);
+    freeze::ResolveTriggerSets(context);
+    freeze::CheckRotations(context);
     freeze::ResolveImageTargets(context);
     freeze::ResolveOutputs(context);
     freeze::ResolveAnchorOrders(context);

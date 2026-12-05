@@ -176,6 +176,20 @@ namespace loom
         record->Params.push_back(ParamsRecord{ .Params = params, .ByteSize = byte_size, .Alignment = alignment, .Where = where });
     }
 
+    void ShaderPassBuilder::addStaticParams(std::span<const std::byte> bytes, uint32_t alignment, std::source_location where)
+    {
+        const KeyRef key{ record->Key.Name, record->Key.Hash ^ k_StaticParamsSalt };
+
+        record->Params.push_back(ParamsRecord
+        {
+            .Params = key,
+            .ByteSize = static_cast<uint32_t>(bytes.size()),
+            .Alignment = alignment,
+            .StaticBytes = std::vector<std::byte>(bytes.begin(), bytes.end()),
+            .Where = where,
+        });
+    }
+
     // DispatchBuilder
 
     DispatchBuilder::DispatchBuilder(PassKey pass, RunPolicy run_policy, QueueAffinity queue_affinity,

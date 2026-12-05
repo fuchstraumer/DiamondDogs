@@ -105,6 +105,7 @@ namespace loom
         std::vector<ResourceState> States;
         std::vector<ResourceSync> Sync;
         std::vector<PassControl> Controls;
+        std::vector<uint64_t> UnknownTriggers;          // keys Trigger reported as LM706, each once
         ParamsStore Params;
         FramePlan Plan;
 

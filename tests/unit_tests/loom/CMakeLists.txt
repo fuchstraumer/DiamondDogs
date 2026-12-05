@@ -18,6 +18,7 @@ set(LOOM_TEST_SOURCES
     test_runtime.cpp
     test_draw.cpp
     test_paths.cpp
+    test_iteration.cpp
 )
 
 add_unit_test_target(loom_tests

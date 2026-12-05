@@ -293,6 +293,9 @@ namespace loom::freeze
             .PositionInSequence = source.PositionInSequence,
             .Pins = source.Pass->Pins
         };
+        frozenPass.Groups = source.Pass->Groups;
+        frozenPass.Family = source.Pass->Family;
+        frozenPass.FamilyIndex = source.Pass->FamilyIndex;
 
         // fairly straightforward: just convert the named records into indexed records
         frozenPass.Before = ResolveAnchorUses(context, source.Pass->Before);

@@ -6,9 +6,14 @@
 #include "compile/CompiledData.hpp"
 #include "freeze/FrozenGraph.hpp"
 #include "Declarations.hpp"
+#include "LoomDiagnostic.hpp"
+#include "LoomError.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <iterator>
+#include <optional>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -550,6 +555,45 @@ namespace
                 controls[passIndex].InputsChanged = true;
             }
         }
+    }
+
+    bool TriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
+                    std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported)
+    {
+        const CompiledData& data = compiled.Data();
+        const auto pass = std::ranges::find(data.PassHashes, key.Hash);
+
+        if (pass != data.PassHashes.end())
+        {
+            controls[std::distance(data.PassHashes.begin(), pass)].Triggered = true;
+            return true;
+        }
+
+        const std::optional<std::span<const int32_t>> set = compiled.TriggerSetOf(key);
+
+        if (!set.has_value())
+        {
+            if (std::ranges::find(reported, key.Hash) != reported.end())
+            {
+                return false;
+            }
+
+            reported.push_back(key.Hash);
+            Diagnostic diag = {};
+            diag.Code = DiagnosticCode::LM706;
+            diag.Severity = DefaultSeverityOf(DiagnosticCode::LM706);
+            diag.Where = where;
+            diag.Pass = key;
+            sink.Report(diag);
+            return false;
+        }
+
+        for (const int32_t passIndex : *set)
+        {
+            controls[passIndex].Triggered = true;
+        }
+
+        return true;
     }
 
     std::string ExplainLastTick(const CompiledGraph& compiled, const FramePlan& plan)

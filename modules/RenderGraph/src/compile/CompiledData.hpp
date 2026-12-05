@@ -73,6 +73,7 @@ namespace loom
         KeyRef Key;
         uint32_t ByteSize{ 0u };
         uint32_t Alignment{ 0u };
+        std::vector<std::byte> StaticBytes;     // StaticParams: the value, set at Prepare; empty for a Params key
     };
 
     // What an attachment is to its pass (step 7 Q3). One table in Uses.cpp gives each role its layout, stages and

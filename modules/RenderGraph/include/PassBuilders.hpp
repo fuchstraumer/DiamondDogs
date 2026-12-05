@@ -5,8 +5,10 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "utility/Delegate.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <source_location>
 #include <string>
 #include <span>
@@ -99,6 +101,16 @@ namespace loom
             addParams(params.ToRef(), static_cast<uint32_t>(sizeof(T)), static_cast<uint32_t>(alignof(T)), where);
         }
 
+        // Entry point constants that never change: Loom keeps a copy of `value` and writes it to the pass's constants,
+        // with no Graph::Set. For the values that depend only on an AddIterated index (a jump step, a level). A pass
+        // has either Params or StaticParams (LM113), and T must fit the constants as for Params (LM305).
+        template<typename T>
+        void StaticParams(const T& value, std::source_location where = std::source_location::current())
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "StaticParams copies the bytes of its value");
+            addStaticParams(std::as_bytes(std::span{ &value, 1u }), static_cast<uint32_t>(alignof(T)), where);
+        }
+
     protected:
         using PassBuilder::PassBuilder;
         ~ShaderPassBuilder() = default;
@@ -107,6 +119,7 @@ namespace loom
         friend class SequenceBuilder;
 
         void addParams(KeyRef params, uint32_t byte_size, uint32_t alignment, std::source_location where);
+        void addStaticParams(std::span<const std::byte> bytes, uint32_t alignment, std::source_location where);
 
         std::string bindPrefix;
     };

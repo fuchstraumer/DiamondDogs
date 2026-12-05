@@ -26,7 +26,9 @@ namespace loom::freeze
         FrameTarget = 4,
         Anchor = 5,
         Pass = 6,
-        Sequence = 7
+        Sequence = 7,
+        PassGroup = 8,      // Index: FrozenGraph::TriggerSets
+        PassFamily = 9      // Index: FrozenGraph::TriggerSets
     };
 
     constexpr ResourceKind KeyClassToKind(KeyClass key_class) noexcept

@@ -49,6 +49,23 @@ namespace
 
         storage.assign(offset, std::byte{ 0 });
         unsetCount = static_cast<uint32_t>(slots.size());
+
+        // StaticParams are set once, here, and never again
+        for (size_t index = 0; index < slots.size(); ++index)
+        {
+            const std::vector<std::byte>& value = data.Params[index].StaticBytes;
+
+            if (value.empty())
+            {
+                continue;
+            }
+
+            Slot& slot = slots[index];
+            std::memcpy(storage.data() + slot.Offset, value.data(), value.size());
+            slot.Set = true;
+            slot.Epoch = 1u;
+            --unsetCount;
+        }
     }
 
     int32_t ParamsStore::Set(KeyRef key, std::span<const std::byte> bytes, uint32_t alignment, std::source_location where,
