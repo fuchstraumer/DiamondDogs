@@ -1550,8 +1550,51 @@ namespace planet_loom
 
             out.PeakPlateFrameLiveCells = std::max(words[ts::k_PeakPlateFrameLiveCells], out.PlateFrameLiveCells);
 
+            // The volume ledger: the integer sums (meters of thickness per cell) must close exactly
+            const auto ledgerWord = [&words](uint32_t line, uint32_t sum)
+            {
+                const uint32_t lo = ts::k_VolumeLineBase + line * ts::k_VolumeWordsPerLine + sum * 2u;
+                return CombineUint64(words[lo], words[lo + 1u]);
+            };
+
+            int64_t ledgerNetMeters = 0;
+
+            for (uint32_t line = 0u; line < k_VolumeLedgerLineCount; ++line)
+            {
+                const uint64_t oceanAdded = ledgerWord(line, 0u);
+                const uint64_t oceanRemoved = ledgerWord(line, 1u);
+                const uint64_t contAdded = ledgerWord(line, 2u);
+                const uint64_t contRemoved = ledgerWord(line, 3u);
+                out.VolumeLines.emplace_back(k_VolumeLedgerLines[line]);
+                out.VolumeOceanAddedKm3.push_back(static_cast<double>(oceanAdded) * meterHeightToKm3);
+                out.VolumeOceanRemovedKm3.push_back(static_cast<double>(oceanRemoved) * meterHeightToKm3);
+                out.VolumeContAddedKm3.push_back(static_cast<double>(contAdded) * meterHeightToKm3);
+                out.VolumeContRemovedKm3.push_back(static_cast<double>(contRemoved) * meterHeightToKm3);
+                ledgerNetMeters += static_cast<int64_t>(oceanAdded + contAdded) - static_cast<int64_t>(oceanRemoved + contRemoved);
+            }
+
+            const uint64_t oceanMeters = CombineUint64(words[ts::k_VolumeOceanTotalLo], words[ts::k_VolumeOceanTotalHi]);
+            const uint64_t contMeters = CombineUint64(words[ts::k_VolumeContTotalLo], words[ts::k_VolumeContTotalHi]);
+            const uint64_t initialOceanMeters = CombineUint64(words[ts::k_VolumeOceanInitialLo], words[ts::k_VolumeOceanInitialHi]);
+            const uint64_t initialContMeters = CombineUint64(words[ts::k_VolumeContInitialLo], words[ts::k_VolumeContInitialHi]);
+            out.OceanVolumeKm3 = static_cast<double>(oceanMeters) * meterHeightToKm3;
+            out.ContVolumeKm3 = static_cast<double>(contMeters) * meterHeightToKm3;
+            out.InitialOceanVolumeKm3 = static_cast<double>(initialOceanMeters) * meterHeightToKm3;
+            out.InitialContVolumeKm3 = static_cast<double>(initialContMeters) * meterHeightToKm3;
+
+            const int64_t volumeNowMeters = static_cast<int64_t>(oceanMeters + contMeters);
+            const int64_t volumeInitialMeters = static_cast<int64_t>(initialOceanMeters + initialContMeters);
+            const int64_t residualMeters = volumeNowMeters - volumeInitialMeters - ledgerNetMeters;
+            out.VolumeBudgetResidualKm3 = static_cast<double>(residualMeters) * meterHeightToKm3;
+
             bool hasFail = false;
             bool hasWarn = false;
+
+            if (out.StepsObserved > 0 && residualMeters != 0)
+            {
+                hasFail = true;
+                out.Flags.push_back(std::format("FAIL:volume_budget_open_m={}", residualMeters));
+            }
 
             if (out.SnapOverflowCells > 0u)
             {

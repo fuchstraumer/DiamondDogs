@@ -740,6 +740,16 @@ struct foundation::reflect::Describe<planet_loom::TelemetryOutput>
         Field<Reply, std::vector<int32_t>>{ "PeakTileOccupied", &Reply::PeakTileOccupied },
         Field<Reply, std::vector<int32_t>>{ "PeakTileNew", &Reply::PeakTileNew },
         Field<Reply, uint32_t>{ "PeakPlateFrameLiveCells", &Reply::PeakPlateFrameLiveCells },
+        Field<Reply, std::vector<std::string>>{ "VolumeLines", &Reply::VolumeLines },
+        Field<Reply, std::vector<double>>{ "VolumeOceanAddedKm3", &Reply::VolumeOceanAddedKm3, { .Unit = "km^3" } },
+        Field<Reply, std::vector<double>>{ "VolumeOceanRemovedKm3", &Reply::VolumeOceanRemovedKm3, { .Unit = "km^3" } },
+        Field<Reply, std::vector<double>>{ "VolumeContAddedKm3", &Reply::VolumeContAddedKm3, { .Unit = "km^3" } },
+        Field<Reply, std::vector<double>>{ "VolumeContRemovedKm3", &Reply::VolumeContRemovedKm3, { .Unit = "km^3" } },
+        Field<Reply, double>{ "OceanVolumeKm3", &Reply::OceanVolumeKm3, { .Unit = "km^3" } },
+        Field<Reply, double>{ "ContVolumeKm3", &Reply::ContVolumeKm3, { .Unit = "km^3" } },
+        Field<Reply, double>{ "InitialOceanVolumeKm3", &Reply::InitialOceanVolumeKm3, { .Unit = "km^3" } },
+        Field<Reply, double>{ "InitialContVolumeKm3", &Reply::InitialContVolumeKm3, { .Unit = "km^3" } },
+        Field<Reply, double>{ "VolumeBudgetResidualKm3", &Reply::VolumeBudgetResidualKm3, { .Unit = "km^3" } },
     };
 };
 

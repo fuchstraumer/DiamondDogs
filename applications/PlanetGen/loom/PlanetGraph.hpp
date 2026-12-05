@@ -36,6 +36,8 @@ namespace planet_loom
         planet_gen_shaders::PlanetLab::JfaStepCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using JfaCoarseStepParamsHost =
         planet_gen_shaders::PlanetLab::JfaCoarseStepCS::Params<planet_gen_shaders::CookProfile::Spirv>;
+    using TelemetryVolumeCutParamsHost =
+        planet_gen_shaders::PlanetLab::TelemetryVolumeCutCS::Params<planet_gen_shaders::CookProfile::Spirv>;
     using RenderMapPanelParamsHost =
         planet_gen_shaders::PlanetLab::RenderMapPanelCS::Params<planet_gen_shaders::CookProfile::Spirv>;
 
@@ -166,10 +168,28 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> TelemetryCounters{ "Planet.TelemetryCounters" };
     inline constexpr loom::ResourceKey<loom::Buffer> TelemetryCellSnap{ "Planet.TelemetryCellSnap" };
     inline constexpr loom::ResourceKey<loom::Buffer> TelemetryTilePrev{ "Planet.TelemetryTilePrev" };
+    // Crust thickness (m) and continental bit of each pool cell at the last volume cut (Telemetry.slang)
+    inline constexpr loom::ResourceKey<loom::Buffer> TelemetryVolumeSnap{ "Planet.TelemetryVolumeSnap" };
     // Cells in one 16x16 tile; TelemetryTilePrev holds one word for each (plate, 16x16 tile)
     inline constexpr uint32_t k_TelemetryTileCells16 = 256u;
     inline constexpr loom::ResourceKey<loom::Buffer> HealpixStateDump{ "Planet.HealpixStateDump" };
-    inline constexpr uint32_t k_TelemetryCounterWordCount = 160u;
+    inline constexpr uint32_t k_TelemetryCounterWordCount = 256u;
+
+    // The lines of the crust volume ledger, in step order. Each line holds the crust changes since the cut before it.
+    inline constexpr uint32_t k_VolumeLedgerLineCount = 10u;
+    inline constexpr std::array<std::string_view, k_VolumeLedgerLineCount> k_VolumeLedgerLines
+    {
+        "between_steps",
+        "spreading",
+        "subduction",
+        "collision",
+        "shards",
+        "uplift",
+        "plumes",
+        "erosion",
+        "rift",
+        "tiles",
+    };
     inline constexpr uint32_t k_HealpixDumpWordsPerCell = 6u;
 
     // The header of a .pghp file (the state dump): 64 bytes, then k_HealpixDumpWordsPerCell words per world cell.
@@ -289,6 +309,19 @@ namespace planet_loom
         inline constexpr uint32_t k_PlateContCountBase = 96u;
         inline constexpr uint32_t k_ReliefHistBase = 128u;
         inline constexpr uint32_t k_ReliefHistBins = 16u;
+
+        // The volume ledger: per line, 4 sums of 2 words (oceanic added, oceanic removed, continental added,
+        // continental removed), then the latest totals (oceanic, continental). Units: meters of thickness per cell.
+        inline constexpr uint32_t k_VolumeLineBase = 160u;
+        inline constexpr uint32_t k_VolumeWordsPerLine = 8u;
+        inline constexpr uint32_t k_VolumeOceanTotalLo = 240u;
+        inline constexpr uint32_t k_VolumeOceanTotalHi = 241u;
+        inline constexpr uint32_t k_VolumeContTotalLo = 242u;
+        inline constexpr uint32_t k_VolumeContTotalHi = 243u;
+        inline constexpr uint32_t k_VolumeOceanInitialLo = 244u;
+        inline constexpr uint32_t k_VolumeOceanInitialHi = 245u;
+        inline constexpr uint32_t k_VolumeContInitialLo = 246u;
+        inline constexpr uint32_t k_VolumeContInitialHi = 247u;
     }
 
     // Output map image, sampler, and swapchain frame target

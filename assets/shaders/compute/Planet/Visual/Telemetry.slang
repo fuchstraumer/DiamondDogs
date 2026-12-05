@@ -15,9 +15,13 @@ __include Core.HEALPix;
 //   [96..127] Latest-step per-plate continental cell counts (up to 32 plates)
 //   [128..143] Latest-step world-surface continental relief histogram (16 bins, 0.5 km over [0, 8) km)
 //   [144..150] Peaks over the run: tile occupancy, new tiles per step, plate-frame live cells
-//   [151..159] Reserved
+//   [151..155] The collision or dock job of the last step; [156..159] reserved
+//   [160..239] Cumulative crust volume ledger: 10 lines x 4 sums x 2 words (TelemetryVolumeCutCS)
+//   [240..243] Latest-step crust volume totals: oceanic, then continental (2 words each)
+//   [244..247] Initial crust volume totals (TelemetryVolumeSeedCS): oceanic, then continental (2 words each)
+//   [248..255] Reserved
 
-static const uint TelemetryCounterWords = 160u;
+static const uint TelemetryCounterWords = 256u;
 
 // Cumulative counters (zeroed on init/reset, accumulated across steps)
 static const uint TelemetrySlotStepsObserved              = 0u;
@@ -93,6 +97,23 @@ static const uint TelemetrySlotLastJobSourceCells         = 155u;
 // Nested HEALPix order makes each 4x4, 8x8 and 16x16 tile a run of 16, 64 and 256 consecutive cells.
 static const uint TelemetryTileCells4                     = 16u;
 static const uint TelemetryTileCells16                    = 256u;
+
+// Crust volume ledger. Each cut pass compares the thickness of every pool cell with the value at the cut before,
+// and adds the change to its own line. A line holds 4 sums of thickness in meters (one cell area per meter), each 64
+// bits: oceanic added, oceanic removed, continental added, continental removed. The cut after the last crust write of
+// the step also sums the totals. All sums are integers, so the lines added together equal the totals exactly.
+static const uint TelemetrySlotVolumeLineBase             = 160u;
+static const uint TelemetryVolumeLineCount                = 10u;
+static const uint TelemetryVolumeWordsPerLine             = 8u;
+static const uint TelemetrySlotVolumeOceanTotalLo         = 240u;
+static const uint TelemetrySlotVolumeOceanTotalHi         = 241u;
+static const uint TelemetrySlotVolumeContTotalLo          = 242u;
+static const uint TelemetrySlotVolumeContTotalHi          = 243u;
+static const uint TelemetrySlotVolumeOceanInitialLo       = 244u;
+static const uint TelemetrySlotVolumeOceanInitialHi       = 245u;
+static const uint TelemetrySlotVolumeContInitialLo        = 246u;
+static const uint TelemetrySlotVolumeContInitialHi        = 247u;
+static const uint TelemetryVolumeContinentalBit           = 0x80000000u;
 
 // Latest-step per-plate counts (up to 32 plates) and relief histogram
 static const uint TelemetrySlotPlateCellCountBase         = 64u;
@@ -569,6 +590,117 @@ void TelemetryTileOccupancyCS(uint3 threadId : SV_DispatchThreadID)
     TelemetryWaveAdd(TelemetrySlotTileLatestBase + 3u, countbits(fresh & 0xFFFFu));
     TelemetryWaveAdd(TelemetrySlotTileLatestBase + 4u, countbits((fresh >> 16u) & 15u));
     TelemetryWaveAdd(TelemetrySlotTileLatestBase + 5u, (fresh >> 20u) & 1u);
+}
+
+// The snapshot word of one pool cell: thickness in meters, and the continental bit. 0 for a dead cell.
+internal uint TelemetryVolumeWord(uint poolCell)
+{
+    const CrustFlagBits flags = LoadCrustFlagsIn(poolCell);
+
+    if (!flags.IsAlive())
+    {
+        return 0u;
+    }
+
+    const float thicknessKm = LoadCrustStateIn(poolCell).GetThickness();
+    const uint meters = min(uint(round(max(thicknessKm, 0.0f) * 1000.0f)), ~TelemetryVolumeContinentalBit);
+    return meters | (flags.IsContinental() ? TelemetryVolumeContinentalBit : 0u);
+}
+
+// Runs once at init, after the crust upload and the counter clear: the first snapshot, so the ledger starts at the
+// initial crust, and the initial totals.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void TelemetryVolumeSeedCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint poolCell = threadId.x;
+
+    // Threads past the pool take part with zeros, so that the wave sums see every lane
+    const bool inPool = poolCell < (Globals.StepFrame.PoolTiles << TileCellShift);
+    const uint word = inPool ? TelemetryVolumeWord(poolCell) : 0u;
+    const uint meters = word & ~TelemetryVolumeContinentalBit;
+    const bool cont = (word & TelemetryVolumeContinentalBit) != 0u;
+
+    TelemetryWaveAdd64(TelemetrySlotVolumeOceanInitialLo, TelemetrySlotVolumeOceanInitialHi, cont ? 0u : meters);
+    TelemetryWaveAdd64(TelemetrySlotVolumeContInitialLo, TelemetrySlotVolumeContInitialHi, cont ? meters : 0u);
+
+    if (inPool)
+    {
+        TelemetryVolumeSnap.Store(poolCell, word);
+    }
+}
+
+// One cut of the volume ledger, after a group of passes that write crust. One thread per pool cell. A cell that keeps
+// its crust type adds its thickness change to added or removed. A cell that changes type (or is born or killed)
+// removes its old thickness from the old type and adds its new thickness to the new type. Line 0 sets the totals to
+// zero; the cut with addTotals = 1 sums them. Reads the sim state only.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void TelemetryVolumeCutCS(uint3 threadId : SV_DispatchThreadID, uniform uint lineIndex, uniform uint addTotals)
+{
+    const uint poolCell = threadId.x;
+
+    if (poolCell == 0u && lineIndex == 0u)
+    {
+        TelemetryCounters.Store(TelemetrySlotVolumeOceanTotalLo, 0u);
+        TelemetryCounters.Store(TelemetrySlotVolumeOceanTotalHi, 0u);
+        TelemetryCounters.Store(TelemetrySlotVolumeContTotalLo, 0u);
+        TelemetryCounters.Store(TelemetrySlotVolumeContTotalHi, 0u);
+    }
+
+    // Threads past the pool take part with zeros, so that the wave sums see every lane
+    const bool inPool = poolCell < (Globals.StepFrame.PoolTiles << TileCellShift);
+    const uint newWord = inPool ? TelemetryVolumeWord(poolCell) : 0u;
+    const uint oldWord = inPool ? TelemetryVolumeSnap.Load(poolCell) : 0u;
+
+    const uint newMeters = newWord & ~TelemetryVolumeContinentalBit;
+    const uint oldMeters = oldWord & ~TelemetryVolumeContinentalBit;
+    const bool newCont = (newWord & TelemetryVolumeContinentalBit) != 0u;
+    const bool oldCont = (oldWord & TelemetryVolumeContinentalBit) != 0u;
+
+    uint oceanAdded = 0u;
+    uint oceanRemoved = 0u;
+    uint contAdded = 0u;
+    uint contRemoved = 0u;
+
+    // A dead side has 0 meters and takes the type of the live side
+    const bool sameType = (newCont == oldCont) || (newMeters == 0u) || (oldMeters == 0u);
+
+    if (sameType)
+    {
+        const bool cont = (newMeters != 0u) ? newCont : oldCont;
+        const uint added = (newMeters > oldMeters) ? (newMeters - oldMeters) : 0u;
+        const uint removed = (oldMeters > newMeters) ? (oldMeters - newMeters) : 0u;
+        oceanAdded = cont ? 0u : added;
+        oceanRemoved = cont ? 0u : removed;
+        contAdded = cont ? added : 0u;
+        contRemoved = cont ? removed : 0u;
+    }
+    else
+    {
+        oceanAdded = newCont ? 0u : newMeters;
+        contAdded = newCont ? newMeters : 0u;
+        oceanRemoved = oldCont ? 0u : oldMeters;
+        contRemoved = oldCont ? oldMeters : 0u;
+    }
+
+    const uint line = min(lineIndex, TelemetryVolumeLineCount - 1u);
+    const uint lineBase = TelemetrySlotVolumeLineBase + line * TelemetryVolumeWordsPerLine;
+    TelemetryWaveAdd64(lineBase + 0u, lineBase + 1u, oceanAdded);
+    TelemetryWaveAdd64(lineBase + 2u, lineBase + 3u, oceanRemoved);
+    TelemetryWaveAdd64(lineBase + 4u, lineBase + 5u, contAdded);
+    TelemetryWaveAdd64(lineBase + 6u, lineBase + 7u, contRemoved);
+
+    if (addTotals != 0u)
+    {
+        TelemetryWaveAdd64(TelemetrySlotVolumeOceanTotalLo, TelemetrySlotVolumeOceanTotalHi, newCont ? 0u : newMeters);
+        TelemetryWaveAdd64(TelemetrySlotVolumeContTotalLo, TelemetrySlotVolumeContTotalHi, newCont ? newMeters : 0u);
+    }
+
+    if (inPool && newWord != oldWord)
+    {
+        TelemetryVolumeSnap.Store(poolCell, newWord);
+    }
 }
 
 // On-demand native 1D equal-area HEALPix state packer (24 bytes per world cell, nested order, full f32 precision).

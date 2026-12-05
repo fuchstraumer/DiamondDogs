@@ -133,6 +133,19 @@ namespace planet_loom
         std::vector<int32_t> PeakTileOccupied;
         std::vector<int32_t> PeakTileNew;
         uint32_t PeakPlateFrameLiveCells{ 0u };
+
+        // Crust volume ledger, cumulative over the run: one entry per line (VolumeLines, in step order). The lines
+        // summed equal the volume now minus the initial volume; VolumeBudgetResidualKm3 is the difference (0 = closed).
+        std::vector<std::string> VolumeLines;
+        std::vector<double> VolumeOceanAddedKm3;
+        std::vector<double> VolumeOceanRemovedKm3;
+        std::vector<double> VolumeContAddedKm3;
+        std::vector<double> VolumeContRemovedKm3;
+        double OceanVolumeKm3{ 0.0 };
+        double ContVolumeKm3{ 0.0 };
+        double InitialOceanVolumeKm3{ 0.0 };
+        double InitialContVolumeKm3{ 0.0 };
+        double VolumeBudgetResidualKm3{ 0.0 };
     };
 
     struct DumpStateOutput

@@ -127,6 +127,21 @@ namespace planet_loom
         inline constexpr loom::PassKey TelemetryPostErosionPass{ "Planet.Telemetry.PostErosion" };
         inline constexpr loom::PassKey TelemetryPostRiftPass{ "Planet.Telemetry.PostRift" };
         inline constexpr loom::PassKey TelemetryTileOccupancyPass{ "Planet.Telemetry.TileOccupancy" };
+        inline constexpr loom::PassKey TelemetryVolumeSeedPass{ "Planet.Telemetry.VolumeSeed" };
+        // One volume cut pass for each ledger line, in the order of k_VolumeLedgerLines
+        inline constexpr std::array<loom::PassKey, k_VolumeLedgerLineCount> TelemetryVolumeCutPasses
+        {
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.BetweenSteps" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Spreading" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Subduction" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Collision" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Shards" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Uplift" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Plumes" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Erosion" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Rift" },
+            loom::PassKey{ "Planet.Telemetry.VolumeCut.Tiles" },
+        };
 
         [[nodiscard]] RenderMapParamsHost PackRenderMapUniform(uint32_t width,
                                                                uint32_t height,
@@ -742,6 +757,17 @@ namespace planet_loom
 
             const int64_t tileWords = static_cast<int64_t>(pointCount / k_TelemetryTileCells16) *
                                       static_cast<int64_t>(config.PlateCount);
+            const int64_t poolCellCount = static_cast<int64_t>(tilePool.PoolTiles) * k_TileCells;
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = TelemetryVolumeSnap,
+                .Lifetime = loom::ResourceLifetime::Persistent,
+                .Size = loom::SizeSource::Bytes(poolCellCount * 4),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+
             graph.Declare(loom::BufferDeclaration
             {
                 .Key = TelemetryTilePrev,
@@ -897,6 +923,24 @@ namespace planet_loom
             };
             seq.AddDispatch(BuildPositionOctPass, initPolicy, k_Queue, buildPositionOct);
 
+            // 0d. The first crust volume snapshot, so the volume ledger starts at the initial crust
+            const int32_t poolCellThreads = static_cast<int32_t>(tilePool.PoolTiles * k_TileCells);
+
+            if (telemetryEnabled)
+            {
+                const auto buildVolumeSeed = [k_Module, poolCellThreads](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TelemetryVolumeSeedCS;
+                    pass.Shader(k_Module, "TelemetryVolumeSeedCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                    pass.Bind(ep::TelemetryVolumeSnap, TelemetryVolumeSnap, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(poolCellThreads, 1, 1);
+                };
+                seq.AddDispatch(TelemetryVolumeSeedPass, initPolicy, k_Queue, buildVolumeSeed);
+            }
+
             // The 1D HEALPix state dump (planet.dump_state): one pass at the end of the sequence, and one stage pass
             // after each pass that kills, creates or reassigns cells. All are OnTrigger and write the same buffer.
             // Note: stages placed before subduction fronts (after_swap_to_majority, after_fill_gaps) read FrontData
@@ -937,6 +981,30 @@ namespace planet_loom
             });
 
             initialView.Close();
+
+            // One cut of the crust volume ledger (telemetry only): the changes since the cut before go to line `line`
+            const auto addVolumeCut = [&](uint32_t line, uint32_t addTotals)
+            {
+                if (!telemetryEnabled)
+                {
+                    return;
+                }
+
+                const auto buildVolumeCut = [k_Module, poolCellThreads, line, addTotals](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TelemetryVolumeCutCS;
+                    pass.Shader(k_Module, "TelemetryVolumeCutCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.BindByName(ep::SomeVariantsBindings);
+                    pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                    pass.StaticParams(TelemetryVolumeCutParamsHost{ .lineIndex = line, .addTotals = addTotals });
+                    pass.DispatchThreads(poolCellThreads, 1, 1);
+                };
+                seq.AddDispatch(TelemetryVolumeCutPasses[line], simPolicy, k_Queue, buildVolumeCut);
+            };
+
+            // Ledger line 0: crust changes between the last cut of the step before and OwnersCS (expected 0)
+            addVolumeCut(0u, 0u);
 
             // 2. CountVotesCS
             seq.AddDispatch(CountVotesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -999,6 +1067,7 @@ namespace planet_loom
                 pass.DispatchThreads(points, 1, 1);
             });
 
+            addVolumeCut(1u, 0u);
             addStageDump(DumpAfterFillGapsPass);
 
             // 5. Subduction: write fronts first, then kill subducted ocean crust per lattice cell.
@@ -1024,6 +1093,7 @@ namespace planet_loom
                 pass.DispatchThreads(liveThreads, 1, 1);
             });
 
+            addVolumeCut(2u, 0u);
             addStageDump(DumpAfterRemoveSubductedPass);
 
             // 6. DetectCollisionsCS
@@ -1194,6 +1264,7 @@ namespace planet_loom
                 pass.DispatchIndirect(CollideDispatch, 24);
             });
 
+            addVolumeCut(3u, 0u);
             addStageDump(DumpAfterCollisionPass);
 
             // 21a. Disconnected shard absorption and tiny-plate retirement (ShardAbsorb.slang).
@@ -1282,6 +1353,8 @@ namespace planet_loom
                     pass.DispatchIndirect(ShardDispatch, 0);
                 });
             }
+
+            addVolumeCut(4u, 0u);
 
             // 22. CountLiveCellsCS
             seq.AddDispatch(CountLiveCellsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
@@ -1466,6 +1539,8 @@ namespace planet_loom
                 seq.AddDispatch(TelemetryPostUpliftPass, simPolicy, k_Queue, telemetryPostUplift);
             }
 
+            addVolumeCut(5u, 0u);
+
             // 32. ApplyMantlePlumesCS (after FrontDistanceAndUpliftCS, before MovePlatesCS)
             seq.AddDispatch(ApplyMantlePlumesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
@@ -1490,6 +1565,8 @@ namespace planet_loom
                 };
                 seq.AddDispatch(TelemetryPostPlumesPass, simPolicy, k_Queue, telemetryPostPlumes);
             }
+
+            addVolumeCut(6u, 0u);
 
             // 33-34. ErodeReliefCS + ApplyErosionCS: diffusion of land height and orogenic collapse (Erosion.slang).
             // Finer grids need multiple explicit sub-steps for the same physical diffusivity; unused slots early-out.
@@ -1535,6 +1612,7 @@ namespace planet_loom
                 seq.AddDispatch(TelemetryPostErosionPass, simPolicy, k_Queue, telemetryPostErosion);
             }
 
+            addVolumeCut(7u, 0u);
             addStageDump(DumpAfterErosionPass);
 
             // 34a. ClearPassiveMarginsCS: zeroes the 1152-word passive-margin scratch region of PlateStats
@@ -1616,6 +1694,7 @@ namespace planet_loom
                 seq.AddDispatch(TelemetryTileOccupancyPass, simPolicy, k_Queue, telemetryTileOccupancy);
             }
 
+            addVolumeCut(8u, 0u);
             addStageDump(DumpAfterRiftPass);
 
             // 37b. ReleaseEmptyTilesCS: unmap empty tiles, clear their flags, and push empty + returned tiles to TileAllocator
@@ -1630,6 +1709,9 @@ namespace planet_loom
                 pass.DispatchThreads(releaseThreads, 1, 1);
             };
             seq.AddDispatch(ReleaseEmptyTilesPass, simPolicy, k_Queue, buildReleaseEmptyTiles);
+
+            // Ledger line 9: the last crust write of the step is done, so this cut also sums the totals
+            addVolumeCut(9u, 1u);
 
             // 38. MovePlatesCS
             seq.AddDispatch(MovePlatesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)

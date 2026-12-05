@@ -180,6 +180,8 @@ def main() -> int:
     parser.add_argument("--config", default="RelWithDebInfo", choices=["Debug", "RelWithDebInfo", "Release"])
     parser.add_argument("--exe", default="", help="Explicit path to PlanetGenLoom.exe (overrides --build-dir/--config)")
     parser.add_argument("--validation", default="", choices=["", "full", "none"])
+    parser.add_argument("--subgroup-cap", type=int, default=1, choices=[0, 1],
+                        help="Shader subgroup capability: 0 = groupshared fallbacks, 1 = wave ops")
     parser.add_argument("--set", action="append", default=[], help="Override tool field key=value after connect")
     parser.add_argument("--out", default="build/planet_regression")
     args = parser.parse_args()
@@ -243,6 +245,7 @@ def main() -> int:
         cmd.append(f"--plates={args.plates}")
     if args.validation:
         cmd.append(f"--validation={args.validation}")
+    cmd.append(f"--subgroup-cap={args.subgroup_cap}")
 
     proc = subprocess.Popen(
         cmd,

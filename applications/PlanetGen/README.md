@@ -634,6 +634,58 @@ and atoll shaping presets) bring mean land elevation from 2.4 km to about 1.0 km
   and thermal subsidence is the fix.
 - **Too much land over time** (30 % at 200 My, 35 % at 400 My). Arc accretion adds continent and nothing removes it.
 
+## The crust volume ledger (2026-12-05)
+
+Telemetry (`--telemetry`) keeps a ledger of crust volume. Volume is thickness (`CrustState.x`) times the cell area,
+summed over every live cell in the plate frames (hidden overlap cells too). Each **cut pass** (`TelemetryVolumeCutCS`)
+reads every tile-pool cell and compares its thickness with the value at the cut before (`TelemetryVolumeSnap`). It
+adds the change to its own line, as 4 sums: oceanic added and removed, continental added and removed. A cell that
+changes type removes its old thickness from the old type and adds its new thickness to the new type. The cuts sit
+after the passes that write crust, so each line names its source:
+
+| Line | Cut after | Expected |
+|---|---|---|
+| between_steps | `OwnersCS` | 0 (nothing writes crust from the last cut to here) |
+| spreading | `FillSpreadingGapsCS` | new ocean in gaps |
+| subduction | `KillSubductedCS` | ocean killed at trenches |
+| collision | `RefreshOwnersAfterCollisionCS` | terrane transfer and surge |
+| shards | `RefreshOwnersAfterAbsorbCS` | shard absorb and retirement |
+| uplift | `FrontUpliftFromJfaCS` | arc, Andean and collision uplift, linear erosion |
+| plumes | the plume telemetry pass | hotspot edifices, atoll erosion |
+| erosion | the erosion family | diffusion and collapse |
+| rift | `RefreshOwnersAfterRiftCS` | 0 (a split moves cells) |
+| tiles | `ReleaseEmptyTilesCS` | 0 (only empty tiles are released) |
+
+`TelemetryVolumeSeedCS` takes the first snapshot at init and sums the initial volume. The last cut also sums the
+volume now. All sums are integers (meters of thickness per cell, 64 bits), so the lines added together equal the
+volume now minus the initial volume exactly. `BuildTelemetryOutput` checks it and flags
+`FAIL:volume_budget_open_m=<n>` when it does not close. The cut passes read the sim state only; with telemetry off
+they are not in the graph. `planet.telemetry` returns the lines (`VolumeLines`, `Volume{Ocean,Cont}{Added,Removed}Km3`),
+and `scripts/planet_volume_budget.py <run dir>` prints the net change of each line between the checkpoints of a
+`planet_regression.py` run.
+
+**Baseline** (Earth preset, order 8, dt 0.5, s42 / s7, 0-400 My; `build/v1_volume`). The budget closes to 0 at every
+checkpoint on both seeds, and subgroup caps 0 and 1 give identical ledgers. Mean rates over 400 My, km^3/yr:
+
+| Line | Ocean | Continent |
+|---|---|---|
+| spreading | +29.3 / +27.5 | +0.06 / +0.07 |
+| subduction | -31.2 / -29.5 | 0 / 0 |
+| collision | -0.02 / -0.02 | +3.3 / +4.1 |
+| uplift | +2.0 / +2.2 | -0.3 / -0.3 |
+| plumes | +0.3 / +0.3 | +0.04 / +0.10 |
+| erosion | 0 / 0 | -3.4 / -4.3 |
+
+Continental volume falls 2.7 / 2.0 % in 400 My. That near-balance is two terms that should not exist in this form:
+
+- **Collision adds continental volume** (3-4 km^3/yr; Earth's whole continental growth is about 1-3 km^3/yr, mostly
+  at arcs). A transfer only moves crust, so the gain comes from the orogeny surge, which writes new cells at
+  `CratonThicknessKm` and thickens others. Track V4 (volume-conserving thickening at sutures) replaces it.
+- **Erosion destroys continental volume** (3.4-4.3 km^3/yr). The eroded material leaves the model; on Earth it is
+  deposited on shelves and in basins. Track V3 (sediment) is where it should go.
+- Spreading makes a little continental crust (gap fill copies a continental neighbour), and subduction never removes
+  continental crust. The ocean is near steady state: spreading and uplift on ocean crust balance the trench kills.
+
 ## Loom baseline: time and memory (2026-11-26)
 
 Nsight GPU Trace of `PlanetGenLoom --preset=earth --shaping=earth --dt=0.5 --plumes=default --timestamps`, one submit
