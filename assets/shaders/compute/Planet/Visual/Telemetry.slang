@@ -2,6 +2,7 @@ implementing PlanetLab;
 __include Core.Bindings;
 __include Core.Types;
 __include Core.HEALPix;
+__include Boundaries.Classify;
 
 // Optional GPU telemetry passes and native 1D HEALPix state dump.
 // Telemetry passes are registered in Loom only when PlanetGraphConfig::EnableTelemetry is true; when they are
@@ -21,8 +22,10 @@ __include Core.HEALPix;
 //   [244..247] Initial crust volume totals (TelemetryVolumeSeedCS): oceanic, then continental (2 words each)
 //   [248..255] Edge chains (TelemetryEdgeChainsCS): latest-step chains listed and slotted, root overflow; cumulative
 //              slot overflow, births, deaths, splits and kind changes
+//   [256..263] M1 invariant counters (I1 non-opening new ocean + ClassifyGap fallbacks; I4 partial transfers)
+//   [264..283] M1 invariant I2 continental cell ledger: 10 volume cut lines x 2 words (gained, lost)
 
-static const uint TelemetryCounterWords = 256u;
+static const uint TelemetryCounterWords = 288u;
 
 // Cumulative counters (zeroed on init/reset, accumulated across steps)
 static const uint TelemetrySlotStepsObserved              = 0u;
@@ -125,6 +128,18 @@ static const uint TelemetrySlotChainBirths                = 252u;
 static const uint TelemetrySlotChainDeaths                = 253u;
 static const uint TelemetrySlotChainSplits                = 254u;
 static const uint TelemetrySlotChainKindChanges           = 255u;
+
+// M1 invariant counters (cumulative, read-only telemetry)
+static const uint TelemetrySlotInvI1NewOceanTotal         = 256u;
+static const uint TelemetrySlotInvI1NonOpeningNewOcean    = 257u;
+static const uint TelemetrySlotInvI1ClosingFallback       = 258u;
+static const uint TelemetrySlotInvI1TransformFallback     = 259u;
+static const uint TelemetrySlotInvI1ClosingCopy           = 260u;
+static const uint TelemetrySlotInvI1KeepExisting          = 261u;
+static const uint TelemetrySlotInvI4TerraneClearedCells   = 262u;
+static const uint TelemetrySlotInvI4ShardPartialCells     = 263u;
+// Per-volume-cut continental cell counts: 10 lines x 2 words (gained, lost)
+static const uint TelemetrySlotVolumeContCellsBase        = 264u;
 
 // Latest-step per-plate counts (up to 32 plates) and relief histogram
 static const uint TelemetrySlotPlateCellCountBase         = 64u;
@@ -255,8 +270,18 @@ void TelemetryPreUpliftCS(uint3 threadId : SV_DispatchThreadID)
         {
             TelemetryCounters.Add(TelemetrySlotCollisionsTriggered, 1u);
             TelemetryCounters.Add(TelemetrySlotTerraneCellsTransferred, CollisionStateIn.Load(ScratchSlotReceivedCount));
+            TelemetryCounters.Add(TelemetrySlotInvI4TerraneClearedCells, CollisionStateIn.Load(JobSlotSourceTerraneCount));
             TelemetryCounters.Store(TelemetrySlotLastStepCollisionFired, 1u);
         }
+
+        uint shardPartialTotal = 0u;
+
+        for (uint plate = 0u; plate < Globals.StepFrame.PlateCount; ++plate)
+        {
+            shardPartialTotal += DiagKillStats.Load(plate * DiagCellLossWords + DiagLossShardAbsorbed);
+        }
+
+        TelemetryCounters.Store(TelemetrySlotInvI4ShardPartialCells, shardPartialTotal);
     }
 
     if (slot >= liveLimit || slot >= snapCap)
@@ -702,6 +727,14 @@ void TelemetryVolumeCutCS(uint3 threadId : SV_DispatchThreadID, uniform uint lin
     TelemetryWaveAdd64(lineBase + 4u, lineBase + 5u, contAdded);
     TelemetryWaveAdd64(lineBase + 6u, lineBase + 7u, contRemoved);
 
+    const bool oldContAlive = (oldMeters != 0u) && oldCont;
+    const bool newContAlive = (newMeters != 0u) && newCont;
+    const uint contCellGained = (!oldContAlive && newContAlive) ? 1u : 0u;
+    const uint contCellLost = (oldContAlive && !newContAlive) ? 1u : 0u;
+    const uint contCellBase = TelemetrySlotVolumeContCellsBase + line * 2u;
+    TelemetryWaveAdd(contCellBase + 0u, contCellGained);
+    TelemetryWaveAdd(contCellBase + 1u, contCellLost);
+
     if (addTotals != 0u)
     {
         TelemetryWaveAdd64(TelemetrySlotVolumeOceanTotalLo, TelemetrySlotVolumeOceanTotalHi, newCont ? 0u : newMeters);
@@ -793,4 +826,158 @@ void TelemetryEdgeChainsCS(uint3 threadId : SV_DispatchThreadID)
     TelemetryCounters.Add(TelemetrySlotChainDeaths, EdgeChainScratch.Load(ChainScratchDeaths));
     TelemetryCounters.Add(TelemetrySlotChainSplits, EdgeChainScratch.Load(ChainScratchSplits));
     TelemetryCounters.Add(TelemetrySlotChainKindChanges, EdgeChainScratch.Load(ChainScratchKindChanges));
+}
+
+// Runs right after ClassifyGapsCS and before FillSpreadingGapsCS (telemetry only):
+// checks invariant I1 (new ocean crust born only where local relative plate motion opens)
+// and counts ClassifyGap fallbacks on closing and transform boundaries.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void TelemetryPostClassifyGapsCS(uint3 threadId : SV_DispatchThreadID)
+{
+    const uint point = threadId.x;
+    const bool inRange = point < Globals.StepFrame.PointCount;
+    const bool isGap = inRange && (LoadOwnersIn(point).GetBestPlate() == -1);
+
+    uint newOceanTotal = 0u;
+    uint nonOpeningNewOcean = 0u;
+    uint closingFallback = 0u;
+    uint transformFallback = 0u;
+    uint closingCopy = 0u;
+    uint keepExisting = 0u;
+
+    if (isGap)
+    {
+        const int source = GapSourceIn.Load(point);
+        const bool isNewOcean = (uint(source) & GapEncodedTagMask) == GapEncodedNewCrustTag;
+        const bool isKeep = (uint(source) & GapEncodedTagMask) == GapEncodedKeepTag;
+        const bool isCopy = !isNewOcean && !isKeep;
+        const uint motion = uint(BoundaryClassIn.Load(point)) & k_BoundaryClassMask;
+
+        if (isKeep)
+        {
+            keepExisting = 1u;
+        }
+        else if (isCopy)
+        {
+            if (motion == k_BoundaryClosing)
+            {
+                closingCopy = 1u;
+            }
+        }
+        else if (isNewOcean)
+        {
+            newOceanTotal = 1u;
+
+            if (motion == k_BoundaryClosing)
+            {
+                closingFallback = 1u;
+            }
+            else if (motion == k_BoundaryTransform)
+            {
+                transformFallback = 1u;
+            }
+
+            const uint chosenPlate = uint(source) & 31u;
+            const uint order = Globals.StepFrame.HealpixOrder;
+            const float3 worldPos = HealpixPixToVec(point, order);
+            uint baseFace;
+            int faceX;
+            int faceY;
+            HealpixDecode(point, order, baseFace, faceX, faceY);
+
+            int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
+            float3 towardOther[k_MaxBoundaryOtherPlates] = {
+                float3(0.0f, 0.0f, 0.0f),
+                float3(0.0f, 0.0f, 0.0f),
+                float3(0.0f, 0.0f, 0.0f)
+            };
+            uint otherPlateCount = 0u;
+
+            for (uint direction = 0u; direction < 8u; ++direction)
+            {
+                const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
+                                                     k_NeighborDeltaY[direction], order);
+                if (neighbor < 0)
+                {
+                    continue;
+                }
+
+                const int nbPlate = LoadOwnersIn(uint(neighbor)).GetBestPlate();
+                if (nbPlate < 0 || nbPlate == int(chosenPlate))
+                {
+                    continue;
+                }
+
+                uint slot = otherPlateCount;
+
+                [unroll]
+                for (uint k = 0u; k < k_MaxBoundaryOtherPlates; ++k)
+                {
+                    if (k < otherPlateCount && otherPlates[k] == nbPlate)
+                    {
+                        slot = k;
+                        break;
+                    }
+                }
+
+                if (slot == otherPlateCount)
+                {
+                    if (otherPlateCount >= k_MaxBoundaryOtherPlates)
+                    {
+                        continue;
+                    }
+
+                    otherPlates[otherPlateCount] = nbPlate;
+                    otherPlateCount += 1u;
+                }
+
+                const float3 offset = HealpixPixToVec(uint(neighbor), order) - worldPos;
+                const float offsetLen = length(offset);
+
+                if (offsetLen > 1.0e-6f)
+                {
+                    towardOther[slot] += offset / offsetLen;
+                }
+            }
+
+            if (otherPlateCount > 0u)
+            {
+                const float4 poleChosen = LoadPoleRates(chosenPlate);
+                const float3 velChosen = cross(poleChosen.xyz * poleChosen.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
+                bool hasValidNormal = false;
+                float maxOpeningSpeed = -1.0e9f;
+
+                for (uint k = 0u; k < otherPlateCount; ++k)
+                {
+                    const float3 tangent = towardOther[k] - dot(towardOther[k], worldPos) * worldPos;
+                    const float tangentLen = length(tangent);
+
+                    if (tangentLen < 1.0e-6f)
+                    {
+                        continue;
+                    }
+
+                    const float3 normal = tangent / tangentLen;
+                    const float4 poleOther = LoadPoleRates(uint(otherPlates[k]));
+                    const float3 velOther = cross(poleOther.xyz * poleOther.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
+                    const float openingSpeed = dot(velOther - velChosen, normal);
+                    maxOpeningSpeed = max(maxOpeningSpeed, openingSpeed);
+                    hasValidNormal = true;
+                }
+
+                if (hasValidNormal && maxOpeningSpeed <= 0.0f)
+                {
+                    nonOpeningNewOcean = 1u;
+                }
+            }
+        }
+    }
+
+    TelemetryWaveAdd(TelemetrySlotInvI1NewOceanTotal, newOceanTotal);
+    TelemetryWaveAdd(TelemetrySlotInvI1NonOpeningNewOcean, nonOpeningNewOcean);
+    TelemetryWaveAdd(TelemetrySlotInvI1ClosingFallback, closingFallback);
+    TelemetryWaveAdd(TelemetrySlotInvI1TransformFallback, transformFallback);
+    TelemetryWaveAdd(TelemetrySlotInvI1ClosingCopy, closingCopy);
+    TelemetryWaveAdd(TelemetrySlotInvI1KeepExisting, keepExisting);
 }

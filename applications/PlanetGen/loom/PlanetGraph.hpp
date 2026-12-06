@@ -181,7 +181,7 @@ namespace planet_loom
     // Cells in one 16x16 tile; TelemetryTilePrev holds one word for each (plate, 16x16 tile)
     inline constexpr uint32_t k_TelemetryTileCells16 = 256u;
     inline constexpr loom::ResourceKey<loom::Buffer> HealpixStateDump{ "Planet.HealpixStateDump" };
-    inline constexpr uint32_t k_TelemetryCounterWordCount = 256u;
+    inline constexpr uint32_t k_TelemetryCounterWordCount = 288u;
 
     // The lines of the crust volume ledger, in step order. Each line holds the crust changes since the cut before it.
     inline constexpr uint32_t k_VolumeLedgerLineCount = 10u;
@@ -340,6 +340,17 @@ namespace planet_loom
         inline constexpr uint32_t k_ChainDeaths = 253u;
         inline constexpr uint32_t k_ChainSplits = 254u;
         inline constexpr uint32_t k_ChainKindChanges = 255u;
+
+        // M1 invariant counters (I1 non-opening new ocean + ClassifyGap fallbacks; I4 partial transfers; I2 cont cell ledger)
+        inline constexpr uint32_t k_InvI1NewOceanTotal = 256u;
+        inline constexpr uint32_t k_InvI1NonOpeningNewOcean = 257u;
+        inline constexpr uint32_t k_InvI1ClosingFallback = 258u;
+        inline constexpr uint32_t k_InvI1TransformFallback = 259u;
+        inline constexpr uint32_t k_InvI1ClosingCopy = 260u;
+        inline constexpr uint32_t k_InvI1KeepExisting = 261u;
+        inline constexpr uint32_t k_InvI4TerraneClearedCells = 262u;
+        inline constexpr uint32_t k_InvI4ShardPartialCells = 263u;
+        inline constexpr uint32_t k_VolumeContCellsBase = 264u;
     }
 
     // Output map image, sampler, and swapchain frame target

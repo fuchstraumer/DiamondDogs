@@ -157,6 +157,22 @@ namespace planet_loom
         uint32_t ChainDeaths{ 0u };
         uint32_t ChainSplits{ 0u };
         uint32_t ChainKindChanges{ 0u };
+
+        // M1 invariant counters (cumulative):
+        //   I1: new ocean crust created where local relative plate motion is not opening (+ ClassifyGap fallbacks)
+        //   I2: continental cells destroyed (per volume-cut line gained/lost, plus net destroyed total)
+        //   I4: partial plate transfer cells (terrane cleared + non-retired shard absorbed)
+        uint32_t InvI1NewOceanTotal{ 0u };
+        uint32_t InvI1NonOpeningNewOcean{ 0u };
+        uint32_t InvI1ClosingFallback{ 0u };
+        uint32_t InvI1TransformFallback{ 0u };
+        uint32_t InvI1ClosingCopy{ 0u };
+        uint32_t InvI1KeepExisting{ 0u };
+        uint32_t InvI2ContCellsDestroyed{ 0u };
+        std::vector<uint32_t> VolumeContCellsGained;
+        std::vector<uint32_t> VolumeContCellsLost;
+        uint32_t InvI4TerraneClearedCells{ 0u };
+        uint32_t InvI4ShardPartialCells{ 0u };
     };
 
     struct DumpStateOutput

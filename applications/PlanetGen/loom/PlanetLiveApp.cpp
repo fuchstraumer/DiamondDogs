@@ -1596,6 +1596,40 @@ namespace planet_loom
             out.ChainSplits = words[ts::k_ChainSplits];
             out.ChainKindChanges = words[ts::k_ChainKindChanges];
 
+            out.InvI1NewOceanTotal = words[ts::k_InvI1NewOceanTotal];
+            out.InvI1NonOpeningNewOcean = words[ts::k_InvI1NonOpeningNewOcean];
+            out.InvI1ClosingFallback = words[ts::k_InvI1ClosingFallback];
+            out.InvI1TransformFallback = words[ts::k_InvI1TransformFallback];
+            out.InvI1ClosingCopy = words[ts::k_InvI1ClosingCopy];
+            out.InvI1KeepExisting = words[ts::k_InvI1KeepExisting];
+            out.InvI4TerraneClearedCells = words[ts::k_InvI4TerraneClearedCells];
+            out.InvI4ShardPartialCells = words[ts::k_InvI4ShardPartialCells];
+
+            uint32_t contCellsDestroyed = 0u;
+
+            for (uint32_t line = 0u; line < k_VolumeLedgerLineCount; ++line)
+            {
+                const uint32_t gained = words[ts::k_VolumeContCellsBase + line * 2u + 0u];
+                const uint32_t lost = words[ts::k_VolumeContCellsBase + line * 2u + 1u];
+                out.VolumeContCellsGained.push_back(gained);
+                out.VolumeContCellsLost.push_back(lost);
+
+                // Lines 5 (uplift) and 6 (plumes) accrete continental crust, so any loss there is real destruction.
+                // Transfer lines (collision, shards, rift) move cells between plates, so net loss is lost - gained.
+                const bool isAccretionLine = (line == 5u || line == 6u);
+
+                if (isAccretionLine)
+                {
+                    contCellsDestroyed += lost;
+                }
+                else if (lost > gained)
+                {
+                    contCellsDestroyed += (lost - gained);
+                }
+            }
+
+            out.InvI2ContCellsDestroyed = contCellsDestroyed;
+
             bool hasFail = false;
             bool hasWarn = false;
 

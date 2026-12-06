@@ -618,7 +618,7 @@ Points DiagPlateForces;
 // 12. Optional GPU Telemetry & Native 1D HEALPix State Dump
 // =============================================================================
 
-[ls_element_count("256")]
+[ls_element_count("288")]
 Counters TelemetryCounters;
 Words TelemetryCellSnap;
 // Per pool cell: thickness in meters | continental bit at the last volume cut (PoolTiles * 64 words)

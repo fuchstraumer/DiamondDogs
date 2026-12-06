@@ -143,6 +143,7 @@ namespace planet_loom
         inline constexpr loom::PassKey TelemetryTileOccupancyPass{ "Planet.Telemetry.TileOccupancy" };
         inline constexpr loom::PassKey TelemetryVolumeSeedPass{ "Planet.Telemetry.VolumeSeed" };
         inline constexpr loom::PassKey TelemetryEdgeChainsPass{ "Planet.Telemetry.EdgeChains" };
+        inline constexpr loom::PassKey TelemetryPostClassifyGapsPass{ "Planet.Telemetry.PostClassifyGaps" };
         // One volume cut pass for each ledger line, in the order of k_VolumeLedgerLines
         inline constexpr std::array<loom::PassKey, k_VolumeLedgerLineCount> TelemetryVolumeCutPasses
         {
@@ -1189,6 +1190,18 @@ namespace planet_loom
                 pass.DispatchThreads(points, 1, 1);
             });
 
+            if (telemetryEnabled)
+            {
+                const auto telemetryPostClassifyGaps = [&](loom::DispatchBuilder& pass)
+                {
+                    namespace ep = pl::TelemetryPostClassifyGapsCS;
+                    pass.Shader(k_Module, "TelemetryPostClassifyGapsCS");
+                    pass.BindByName(ep::Bindings);
+                    pass.DispatchThreads(points, 1, 1);
+                };
+                seq.AddDispatch(TelemetryPostClassifyGapsPass, simPolicy, k_Queue, telemetryPostClassifyGaps);
+            }
+
             seq.AddDispatch(FillSpreadingGapsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
                 namespace ep = pl::FillSpreadingGapsCS;
@@ -1637,6 +1650,7 @@ namespace planet_loom
                     pass.BindByName(ep::Bindings);
                     pass.BindByName(ep::SomeVariantsBindings);
                     pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                    pass.Bind(ep::DiagKillStats, DiagKillStats, loom::AccessModifier::ReadOnly);
                     pass.Bind(ep::TelemetryCellSnap, TelemetryCellSnap, loom::AccessModifier::WriteOnly);
                     pass.DispatchIndirect(LiveDispatch, 0);
                 };

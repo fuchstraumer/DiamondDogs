@@ -762,6 +762,17 @@ struct foundation::reflect::Describe<planet_loom::TelemetryOutput>
         Field<Reply, uint32_t>{ "ChainDeaths", &Reply::ChainDeaths },
         Field<Reply, uint32_t>{ "ChainSplits", &Reply::ChainSplits },
         Field<Reply, uint32_t>{ "ChainKindChanges", &Reply::ChainKindChanges },
+        Field<Reply, uint32_t>{ "InvI1NewOceanTotal", &Reply::InvI1NewOceanTotal },
+        Field<Reply, uint32_t>{ "InvI1NonOpeningNewOcean", &Reply::InvI1NonOpeningNewOcean },
+        Field<Reply, uint32_t>{ "InvI1ClosingFallback", &Reply::InvI1ClosingFallback },
+        Field<Reply, uint32_t>{ "InvI1TransformFallback", &Reply::InvI1TransformFallback },
+        Field<Reply, uint32_t>{ "InvI1ClosingCopy", &Reply::InvI1ClosingCopy },
+        Field<Reply, uint32_t>{ "InvI1KeepExisting", &Reply::InvI1KeepExisting },
+        Field<Reply, uint32_t>{ "InvI2ContCellsDestroyed", &Reply::InvI2ContCellsDestroyed },
+        Field<Reply, std::vector<uint32_t>>{ "VolumeContCellsGained", &Reply::VolumeContCellsGained },
+        Field<Reply, std::vector<uint32_t>>{ "VolumeContCellsLost", &Reply::VolumeContCellsLost },
+        Field<Reply, uint32_t>{ "InvI4TerraneClearedCells", &Reply::InvI4TerraneClearedCells },
+        Field<Reply, uint32_t>{ "InvI4ShardPartialCells", &Reply::InvI4ShardPartialCells },
     };
 };
 
