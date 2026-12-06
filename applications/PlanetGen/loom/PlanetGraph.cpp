@@ -768,7 +768,7 @@ namespace planet_loom
         DeclareBytes(graph, DiagKillStats, loom::ResourceLifetime::Persistent, diagKillBytes, loom::CpuAccess::Readback);
         DeclareBytes(graph, DiagPlateForces, loom::ResourceLifetime::Persistent, diagForceBytes, loom::CpuAccess::Readback);
         DeclareBytes(graph, QpWorkspace, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_QpWorkspaceWordCount) * 4, loom::CpuAccess::None);
-        DeclareBytes(graph, QpWarmState, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_QpWarmStateWordCount) * 4, loom::CpuAccess::None);
+        DeclareBytes(graph, QpWarmState, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_QpWarmStateWordCount) * 4, loom::CpuAccess::Readback);
         DeclareBytes(graph, SutureVolumeBank, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_SutureVolumeBankWordCount) * 4, loom::CpuAccess::None);
 
         const bool telemetryEnabled = config.EnableTelemetry;

@@ -131,6 +131,75 @@ uint GapTargetCell(uint point, uint plate)
     return HealpixVecToPix(localPoint, Globals.StepFrame.HealpixOrder);
 }
 
+// The boundary normal from ownPlate toward otherPlate at worldPoint: from the centroid of ownPlate's points to the
+// centroid of otherPlate's, over the 5 x 5 square around worldPoint. ClassifyGap and PickSymmetricRidgePlate both
+// use it, so the plate choice and the new-crust decision see the same opening speed.
+bool CentroidBoundaryNormal(uint worldPoint, uint ownPlate, uint otherPlate, out float3 normal)
+{
+    const uint order = Globals.StepFrame.HealpixOrder;
+    const float3 worldPos = HealpixPixToVec(worldPoint, order);
+    uint baseFace;
+    int faceX;
+    int faceY;
+    HealpixDecode(worldPoint, order, baseFace, faceX, faceY);
+
+    float3 sumOwn = float3(0.0f, 0.0f, 0.0f);
+    float3 sumOther = float3(0.0f, 0.0f, 0.0f);
+    uint countOwn = 0u;
+    uint countOther = 0u;
+
+    for (int dy = -k_BoundaryNormalRadius; dy <= k_BoundaryNormalRadius; ++dy)
+    {
+        for (int dx = -k_BoundaryNormalRadius; dx <= k_BoundaryNormalRadius; ++dx)
+        {
+            if (dx == 0 && dy == 0)
+            {
+                continue;
+            }
+
+            const int nb = HealpixNeighbor(baseFace, faceX, faceY, dx, dy, order);
+
+            if (nb < 0)
+            {
+                continue;
+            }
+
+            const int nbPlate = LoadOwnersIn(uint(nb)).GetBestPlate();
+
+            if (nbPlate == int(ownPlate))
+            {
+                sumOwn += HealpixPixToVec(uint(nb), order);
+                countOwn += 1u;
+            }
+            else if (nbPlate == int(otherPlate))
+            {
+                sumOther += HealpixPixToVec(uint(nb), order);
+                countOther += 1u;
+            }
+        }
+    }
+
+    normal = float3(0.0f, 0.0f, 0.0f);
+
+    if (countOther == 0u)
+    {
+        return false;
+    }
+
+    const float3 centroidOwn = (countOwn > 0u) ? (sumOwn / float(countOwn)) : worldPos;
+    const float3 across = sumOther / float(countOther) - centroidOwn;
+    const float3 tangent = across - dot(across, worldPos) * worldPos;
+    const float tangentLen = length(tangent);
+
+    if (tangentLen < 1.0e-6f)
+    {
+        return false;
+    }
+
+    normal = tangent / tangentLen;
+    return true;
+}
+
 // For a spreading world gap, assigns the gap to whichever diverging plate has its nearest live crust cell
 // closer to the world point (breaking PreviousPlate's one-sided ridge bias). Non-spreading gaps stay with prevPlate.
 uint PickSymmetricRidgePlate(uint point, uint prevPlate)
@@ -247,12 +316,10 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         if (useKinematicRule)
         {
-            const float3 tangent = towardOther[k] - dot(towardOther[k], worldPos) * worldPos;
-            const float tangentLen = length(tangent);
+            float3 normal;
 
-            if (tangentLen >= 1.0e-6f)
+            if (CentroidBoundaryNormal(point, prevPlate, candidatePlate, normal))
             {
-                const float3 normal = tangent / tangentLen;
                 const float4 poleCand = LoadPoleRates(candidatePlate);
                 const float3 velCand = cross(poleCand.xyz * poleCand.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
                 isOpeningPair = dot(velCand - velPrev, normal) > 0.0f;

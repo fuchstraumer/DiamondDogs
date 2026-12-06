@@ -69,6 +69,8 @@ groupshared float gs_PlateImpulseSum[32];
 
 groupshared float3 gs_RowJ[QpMaxSolvedRows];
 groupshared float gs_RowLambda[QpMaxSolvedRows];
+// trench rows: the allowed advance of the overriding plate toward the trench (km/My)
+groupshared float gs_RowTarget[QpMaxSolvedRows];
 groupshared uint gs_PrevCount;
 
 internal uint PackQpRowKey(uint kind, uint plateA, uint plateB, uint coarseCell)
@@ -262,6 +264,41 @@ internal float LookupWarmLambda(uint key, uint prevCount)
     return 0.0f;
 }
 
+// True when the last solve held the suture row of (lowPlate, highPlate) at worldPoint's segment at its compression
+// limit: the suture yields there, so the weaker side shortens. A suture below its limit is locked and does not blunt.
+internal bool IsSutureYielding(uint lowPlate, uint highPlate, uint worldPoint)
+{
+    const uint order = Globals.StepFrame.HealpixOrder;
+    const uint coarseShift = (order > QpSegmentOrder) ? (2u * (order - QpSegmentOrder)) : 0u;
+    const uint key = PackQpRowKey(QpRowKindSuture, lowPlate, highPlate, (worldPoint >> coarseShift) & 0xFFFu);
+    uint lo = 0u;
+    uint hi = min(QpWarmState.Load(0u), QpMaxSolvedRows);
+
+    while (lo < hi)
+    {
+        const uint mid = (lo + hi) >> 1u;
+        const uint midKey = QpWarmState.Load(4u + mid * 2u + 0u);
+
+        if (midKey == key)
+        {
+            const float lambda = asfloat(QpWarmState.Load(4u + mid * 2u + 1u));
+            const float lambdaMax = asfloat(QpWarmState.Load(QpWarmDiagBase + mid * QpWarmDiagStride));
+            return lambdaMax > 0.0f && lambda >= 0.999f * lambdaMax;
+        }
+
+        if (midKey < key)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+
+    return false;
+}
+
 // Clears QpWorkspace and SutureVolumeBank at the start of each step (1 workgroup of 256 threads).
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -441,11 +478,7 @@ void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID)
                     const CrustStateData stateHigh = (uint(bestPlate) == lowPlate) ? statePartner : stateBest;
 
                     const uint base = QpRowAccumBase + slot * QpRowAccumStride;
-                    const int3 intJ = int3(round(jac * QpJacScale));
-                    QpWorkspace.Add(base + QpAccJx, intJ.x);
-                    QpWorkspace.Add(base + QpAccJy, intJ.y);
-                    QpWorkspace.Add(base + QpAccJz, intJ.z);
-                    QpWorkspace.Add(base + QpAccCells, 1);
+                    AddQpRowGeometry(base, worldPos, jac);
                     QpWorkspace.Add(base + QpAccThickA, int(round(max(stateLow.GetThickness(), 0.0f) * 1000.0f)));
                     QpWorkspace.Add(base + QpAccThickB, int(round(max(stateHigh.GetThickness(), 0.0f) * 1000.0f)));
                     QpWorkspace.Add(base + QpAccStabAgeA, int(round(max(timeMy - stateLow.GetOrogenyTime(), 0.0f) * 10.0f)));
@@ -462,22 +495,63 @@ void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID)
         }
     }
 
-    // 3. Trench anchor rows (one-sided constraint on overriding plate against mantle frame).
-    // Emit whenever subduction is active OR a persistent slab exists at this boundary (ChainWordSlabFactor > 0)
-    // so clamping the overriding plate never causes the trench row to blink off and chatter on the next step.
+    // 3. Trench anchor rows (one-sided constraint on the overriding plate against the mantle frame).
+    // The row exists where a slab exists: the persistent chain slab (it grows with consumed length and decays over
+    // the sink time). It does not depend on the closing speed of the last step. A gate on that speed turns the row
+    // off when the row works, and on again when it does not: a period-2 cycle. The one-sided bound already makes a
+    // row inactive when the overriding plate moves away from the trench.
     if (!emittedSuture && Globals.PlanetConfig.TrenchAnchorStrength > 0.0f)
     {
-        const FrontState front = LoadFrontStateIn(point);
-        const uint frontType = front.GetSubduction();
         const uint chainWord = uint(EdgeChainSlotIn.Load(point));
-        const bool hasActiveFront = (frontType == FrontTypeSubductionOverlap || frontType == FrontTypeSubductionBorder);
-        const bool hasSlabChain = (ChainWordSlot(chainWord) != 0u) && (ChainWordSlabFactor(chainWord) > 0.01f);
         const uint chainPolarity = ChainWordPolarity(chainWord);
-        const bool hasSlabPolarity = hasSlabChain &&
+        float slabFactor = ChainWordSlabFactor(chainWord);
+        const bool hasSlab = (ChainWordSlot(chainWord) != 0u) && (slabFactor > 0.01f) &&
             (chainPolarity == ChainPolarityLowDown || chainPolarity == ChainPolarityHighDown);
-        int chainUnderPlate = -1;
+        int underPlate = -1;
 
-        if (hasSlabPolarity)
+        // A continent that touches ocean of another plate overrides it, slab or not: crust type is state, so this
+        // row cannot flicker. With no slab yet the allowed advance is zero (subduction has not started), so a new
+        // contact cannot plow.
+        if (!hasSlab && bestCont)
+        {
+            uint baseFace;
+            int faceX;
+            int faceY;
+            HealpixDecode(point, order, baseFace, faceX, faceY);
+
+            [unroll]
+            for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
+            {
+                const uint dirIndex = k_CardinalNeighborIndices[cardinal];
+                const int nbPoint = HealpixNeighbor(baseFace, faceX, faceY,
+                                                    k_NeighborDeltaX[dirIndex], k_NeighborDeltaY[dirIndex], order);
+
+                if (nbPoint < 0)
+                {
+                    continue;
+                }
+
+                const OwnersData nbOwners = LoadOwnersIn(uint(nbPoint));
+                const int nbPlate = nbOwners.GetBestPlate();
+
+                if (nbPlate < 0 || nbPlate == bestPlate || uint(nbPlate) >= plateCount)
+                {
+                    continue;
+                }
+
+                const uint nbFlat = PlateCellReadAddress(uint(nbPlate), uint(nbOwners.GetBestCell()), pointCount);
+                const CrustFlagBits nbFlags = LoadCrustFlagsIn(nbFlat);
+
+                if (nbFlags.IsAlive() && !nbFlags.IsContinental())
+                {
+                    underPlate = nbPlate;
+                    slabFactor = 0.0f;
+                    break;
+                }
+            }
+        }
+
+        if (hasSlab)
         {
             const uint lowP = ChainWordLowPlate(chainWord);
             const uint highP = ChainWordHighPlate(chainWord);
@@ -486,81 +560,22 @@ void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID)
 
             if (uint(bestPlate) == topP && downP != topP && downP < plateCount)
             {
-                chainUnderPlate = int(downP);
+                underPlate = int(downP);
             }
         }
 
-        if (hasActiveFront || chainUnderPlate >= 0)
+        float3 normal;
+
+        if (underPlate >= 0 && EstimateBoundaryNormalTowardPlate(worldPos, point, uint(underPlate), normal))
         {
-            int underPlate = (frontType == FrontTypeSubductionOverlap)
-                ? owners.GetSecondPlate()
-                : ((chainUnderPlate >= 0) ? chainUnderPlate : OtherPlateFromChainWord(chainWord, bestPlate));
+            const uint key = PackQpRowKey(QpRowKindTrench, uint(bestPlate), uint(underPlate), coarseCell);
+            const uint slot = FindOrInsertQpSlot(key);
 
-            if (underPlate < 0 && hasActiveFront)
+            if (slot != QpNoSlot)
             {
-                // Label-free fallback: find adjacent oceanic neighbor plate.
-                uint baseFace;
-                int faceX;
-                int faceY;
-                HealpixDecode(point, order, baseFace, faceX, faceY);
-
-                [unroll]
-                for (uint cardinal = 0u; cardinal < 4u; ++cardinal)
-                {
-                    const uint dirIndex = k_CardinalNeighborIndices[cardinal];
-                    const int nbPoint = HealpixNeighbor(baseFace, faceX, faceY,
-                                                        k_NeighborDeltaX[dirIndex], k_NeighborDeltaY[dirIndex], order);
-
-                    if (nbPoint < 0)
-                    {
-                        continue;
-                    }
-
-                    const OwnersData nbOwners = LoadOwnersIn(uint(nbPoint));
-                    const int nbPlate = nbOwners.GetBestPlate();
-
-                    if (nbPlate >= 0 && nbPlate != bestPlate && uint(nbPlate) < plateCount)
-                    {
-                        const uint nbFlat = PlateCellReadAddress(uint(nbPlate), uint(nbOwners.GetBestCell()), pointCount);
-
-                        if (!LoadCrustFlagsIn(nbFlat).IsContinental())
-                        {
-                            underPlate = nbPlate;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (underPlate >= 0 && underPlate != bestPlate && uint(underPlate) < plateCount)
-            {
-                float3 normal;
-
-                if (EstimateBoundaryNormalTowardPlate(worldPos, point, uint(underPlate), normal))
-                {
-                    const float ageSlabFactor = hasActiveFront
-                        ? sqrt(clamp(front.GetSlabAge() / max(Globals.PlanetConfig.SlabFullAgeMy, 1.0f), 0.0f, 1.0f))
-                        : 0.0f;
-                    const float slabFactor = hasSlabChain ? ChainWordSlabFactor(chainWord) : ageSlabFactor;
-
-                    if (slabFactor > 0.01f)
-                    {
-                        const uint key = PackQpRowKey(QpRowKindTrench, uint(bestPlate), uint(underPlate), coarseCell);
-                        const uint slot = FindOrInsertQpSlot(key);
-
-                        if (slot != QpNoSlot)
-                        {
-                            const float3 jac = cross(worldPos, normal);
-                            const uint base = QpRowAccumBase + slot * QpRowAccumStride;
-                            const int3 intJ = int3(round(jac * QpJacScale));
-                            QpWorkspace.Add(base + QpAccJx, intJ.x);
-                            QpWorkspace.Add(base + QpAccJy, intJ.y);
-                            QpWorkspace.Add(base + QpAccJz, intJ.z);
-                            QpWorkspace.Add(base + QpAccCells, 1);
-                            QpWorkspace.Add(base + QpAccThickA, int(round(slabFactor * QpSlabScale)));
-                        }
-                    }
-                }
+                const uint base = QpRowAccumBase + slot * QpRowAccumStride;
+                AddQpRowGeometry(base, worldPos, cross(worldPos, normal));
+                QpWorkspace.Add(base + QpAccThickA, int(round(slabFactor * QpSlabScale)));
             }
         }
     }
@@ -849,11 +864,16 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
             gs_RowJ[r] = 0.0f.xxx;
             gs_QpSlotOrMax[r] = asuint(0.0f);
             gs_RowLambda[r] = 0.0f;
+
+            const uint emptyBase = QpWarmDiagBase + r * QpWarmDiagStride;
+            QpWarmState.Store(emptyBase + 0u, 0u);
+            QpWarmState.Store(emptyBase + 1u, 0u);
+            QpWarmState.Store(emptyBase + 2u, 0u);
             continue;
         }
 
         const float3 unitJ = sumJ / jLen;
-        const float segmentLenKm = float(cellsInt) * cellKm;
+        const float segmentLenKm = QpRowLengthKm(accBase, uint(cellsInt), unitJ, cellKm, radiusKm);
 
         if (kind == QpRowKindSuture && plateB < plateCount)
         {
@@ -876,13 +896,17 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
 
             gs_RowJ[r] = unitJ;
             gs_QpSlotOrMax[r] = asuint(lambdaMax);
-            gs_RowLambda[r] = clamp(LookupWarmLambda(key, prevCount), 0.0f, lambdaMax);
+            // two-sided: a suture resists opening as well as closing, up to the same strength (a weld)
+            gs_RowLambda[r] = clamp(LookupWarmLambda(key, prevCount), -lambdaMax, lambdaMax);
         }
         else if (kind == QpRowKindTrench)
         {
             const float meanSlabFactor = clamp(float(QpWorkspaceIn.Load(accBase + QpAccThickA)) * QpSlabScaleInv / float(cellsInt), 0.0f, 1.0f);
             // Mature slab (slabFactor ~ 1) firmly caps overriding advance at v_rollback; nascent slab scales smoothly.
-            const float lambdaMax = max(Globals.PlanetConfig.TrenchAnchorStrength * slabUnitPerKm * meanSlabFactor * segmentLenKm, 0.0f);
+            // The anchor strength does not depend on the slab; the allowed advance does: rollback scales with the
+            // slab, and is zero before a slab exists.
+            const float lambdaMax = max(Globals.PlanetConfig.TrenchAnchorStrength * slabUnitPerKm * segmentLenKm, 0.0f);
+            gs_RowTarget[r] = Globals.PlanetConfig.TrenchRollbackKmPerMy * mantleVigor * meanSlabFactor;
 
             gs_RowJ[r] = unitJ;
             gs_QpSlotOrMax[r] = asuint(lambdaMax);
@@ -894,12 +918,16 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
             gs_QpSlotOrMax[r] = asuint(0.0f);
             gs_RowLambda[r] = 0.0f;
         }
+
+        const uint diagBase = QpWarmDiagBase + r * QpWarmDiagStride;
+        QpWarmState.Store(diagBase + 0u, gs_QpSlotOrMax[r]);
+        QpWarmState.Store(diagBase + 1u, asuint(segmentLenKm));
+        QpWarmState.Store(diagBase + 2u, uint(cellsInt));
     }
 
     GroupMemoryBarrierWithGroupSync();
 
     // Step 5: Symmetric Projected Gauss-Seidel (serial on lane 0 over sorted rows in groupshared memory).
-    const float trenchTargetV = Globals.PlanetConfig.TrenchRollbackKmPerMy * mantleVigor;
 
     if (lane == 0u)
     {
@@ -909,7 +937,7 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
             const float lam = gs_RowLambda[r];
             const float lamMax = asfloat(gs_QpSlotOrMax[r]);
 
-            if (lam <= 0.0f || lamMax <= 0.0f)
+            if (lam == 0.0f || lamMax <= 0.0f)
             {
                 continue;
             }
@@ -961,7 +989,7 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
 
                     const float violation = dot(j, gs_PlateU[pA] - gs_PlateU[pB]);
                     const float oldLam = gs_RowLambda[r];
-                    const float newLam = clamp(oldLam + violation / compliance, 0.0f, lamMax);
+                    const float newLam = clamp(oldLam + violation / compliance, -lamMax, lamMax);
                     const float dLam = newLam - oldLam;
 
                     if (dLam != 0.0f)
@@ -980,7 +1008,7 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
                         continue;
                     }
 
-                    const float violation = dot(j, gs_PlateU[pA]) - trenchTargetV;
+                    const float violation = dot(j, gs_PlateU[pA]) - gs_RowTarget[r];
                     const float oldLam = gs_RowLambda[r];
                     const float newLam = clamp(oldLam + violation / compliance, 0.0f, lamMax);
                     const float dLam = newLam - oldLam;
@@ -999,15 +1027,15 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
         {
             const float lam = gs_RowLambda[r];
 
-            if (lam > 0.0f && asfloat(gs_QpSlotOrMax[r]) > 0.0f)
+            if (lam != 0.0f && asfloat(gs_QpSlotOrMax[r]) > 0.0f)
             {
                 const uint key = gs_QpKeys[r];
                 const uint pA = UnpackQpRowPlateA(key);
-                gs_PlateImpulseSum[pA] += lam;
+                gs_PlateImpulseSum[pA] += abs(lam);
 
                 if (UnpackQpRowKind(key) == QpRowKindSuture)
                 {
-                    gs_PlateImpulseSum[UnpackQpRowPlateB(key)] += lam;
+                    gs_PlateImpulseSum[UnpackQpRowPlateB(key)] += abs(lam);
                 }
             }
         }

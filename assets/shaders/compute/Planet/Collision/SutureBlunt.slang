@@ -82,6 +82,12 @@ internal void BluntIfBuriedContinent(uint plate, uint cell)
         return;
     }
 
+    if (Globals.PlanetConfig.QpSolverEnabled != 0u &&
+        !IsSutureYielding(min(plate, uint(topPlate)), max(plate, uint(topPlate)), worldPoint))
+    {
+        return;
+    }
+
     // Consume this buried leading continental cell and bank 100% of its crustal thickness into the suture bank.
     const float thicknessKm = LoadCrustStateIn(flat).GetThickness();
     const uint meters = uint(round(max(thicknessKm, 0.0f) * 1000.0f));

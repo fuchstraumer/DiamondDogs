@@ -30,6 +30,8 @@ namespace planet_loom
         Reference,
         Earth,
         Atoll,
+        // two round continents on a collision course (a physics test case, not a planet)
+        Collision,
     };
 
     enum class ShapingPreset : uint8_t

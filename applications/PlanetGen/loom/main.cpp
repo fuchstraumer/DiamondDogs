@@ -45,6 +45,7 @@
 #include "StepState.hpp"
 #include "math/MathStorage.hpp"
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -728,6 +729,8 @@ namespace
     {
         std::ofstream Plates;
         std::ofstream Kills;
+        // one line per QP contact row per step: the key fields, the impulse, its bound, the row length and cells
+        std::ofstream QpRows;
         // the cumulative DiagCellLoss counts of the step before, so that kills.csv holds the losses of each step
         std::vector<uint32_t> PreviousKills;
     };
@@ -745,8 +748,9 @@ namespace
 
         log.Plates.open(dir / "plates.csv", std::ios::trunc);
         log.Kills.open(dir / "kills.csv", std::ios::trunc);
+        log.QpRows.open(dir / "qprows.csv", std::ios::trunc);
 
-        if (!log.Plates || !log.Kills)
+        if (!log.Plates || !log.Kills || !log.QpRows)
         {
             std::println(stderr, "PlanetGenLoom: cannot open the diagnostics files in '{}'", dir.string());
             return false;
@@ -755,6 +759,7 @@ namespace
         log.Plates << "step,time_my,plate,cells,speed_km_my,pole_x,pole_y,pole_z,"
                       "slab_x,slab_y,slab_z,basal_drag,rift_x,rift_y,rift_z,brake_weight,"
                       "target_x,target_y,target_z,cont_share,rift_age_my,area_scale\n";
+        log.QpRows << "step,kind,plate_a,plate_b,cell,lambda,lambda_max,length_km,cells\n";
         log.Kills << "step,time_my,plate";
 
         for (uint32_t bin = 0u; bin < planet_loom::k_DiagKillAgeBins; ++bin)
@@ -859,7 +864,37 @@ namespace
         }
 
         log.PreviousKills = std::move(kills);
-        return static_cast<bool>(log.Plates) && static_cast<bool>(log.Kills);
+
+        // QpWarmState: word 0 = row count, then 1024 x (key, lambda), then 1024 x (lambdaMax, lengthKm, cells)
+        constexpr uint32_t k_QpMaxRows = 1024u;
+        constexpr uint32_t k_QpDiagBase = 4u + k_QpMaxRows * 2u;
+        constexpr uint32_t k_QpDiagStride = 3u;
+        const std::vector<std::byte> warmBytes = ReadBack(resources, graph, graph.BufferOf(planet_loom::QpWarmState),
+                                                          static_cast<size_t>(planet_loom::k_QpWarmStateWordCount) * sizeof(uint32_t));
+
+        if (warmBytes.size() != static_cast<size_t>(planet_loom::k_QpWarmStateWordCount) * sizeof(uint32_t))
+        {
+            std::println(stderr, "PlanetGenLoom: the QP row readback failed after step {}", step);
+            return false;
+        }
+
+        std::vector<uint32_t> warm(planet_loom::k_QpWarmStateWordCount);
+        std::memcpy(warm.data(), warmBytes.data(), warmBytes.size());
+        const uint32_t rowCount = std::min(warm[0], k_QpMaxRows);
+
+        for (uint32_t row = 0u; row < rowCount; ++row)
+        {
+            const uint32_t key = warm[4u + row * 2u];
+            const float lambda = std::bit_cast<float>(warm[4u + row * 2u + 1u]);
+            const uint32_t diag = k_QpDiagBase + row * k_QpDiagStride;
+            const float lambdaMax = std::bit_cast<float>(warm[diag]);
+            const float lengthKm = std::bit_cast<float>(warm[diag + 1u]);
+            log.QpRows << std::format("{},{},{},{},{},{:.4f},{:.4f},{:.1f},{}\n",
+                                      step, (key >> 22u) & 3u, (key >> 17u) & 31u, (key >> 12u) & 31u, key & 0xFFFu,
+                                      lambda, lambdaMax, lengthKm, warm[diag + 2u]);
+        }
+
+        return static_cast<bool>(log.Plates) && static_cast<bool>(log.Kills) && static_cast<bool>(log.QpRows);
     }
 
     // Writes the state dump of the step that was just submitted (the dump pass ran at its end) as a .pghp file.

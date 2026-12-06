@@ -64,6 +64,9 @@ internal static const uint ChainMatrixBase = ChainAccumBase + MaxChainRoots * Ch
 
 // Polarity: one side must have this much more ocean (as a fraction of its cells) to win without the age test
 internal static const float ChainPolarityOceanMargin = 0.1f;
+// Slab breakoff time once buoyant continent plugs a trench (My); Earth estimates are about 10 to 20 My after the
+// continent arrives.
+internal static const float ChainSlabBreakoffMy = 10.0f;
 
 internal static const uint ChainNoSlot = 0xFFFFu;
 internal static const uint ChainDecideThreads = 256u;
@@ -822,7 +825,8 @@ void EdgeChainAccumulateCS(uint3 threadId : SV_DispatchThreadID)
     }
 }
 
-uint ChainPolarity(uint accum, uint cells)
+// The polarity that the crust type decides alone (the side with more ocean goes down), or Unknown.
+uint ChainPolarityByCrust(uint accum, uint cells)
 {
     const uint cellsLow = EdgeChainScratch.Load(accum + ChainAccumCellsLow);
     const uint cellsHigh = cells - cellsLow;
@@ -845,6 +849,26 @@ uint ChainPolarity(uint accum, uint cells)
     if (fractionHigh > fractionLow + ChainPolarityOceanMargin)
     {
         return ChainPolarityHighDown;
+    }
+
+    return ChainPolarityUnknown;
+}
+
+uint ChainPolarity(uint accum, uint cells)
+{
+    const uint oceanLow = EdgeChainScratch.Load(accum + ChainAccumOceanLow);
+    const uint oceanHigh = EdgeChainScratch.Load(accum + ChainAccumOceanHigh);
+
+    if (oceanLow + oceanHigh == 0u)
+    {
+        return ChainPolarityUnknown;
+    }
+
+    const uint byCrust = ChainPolarityByCrust(accum, cells);
+
+    if (byCrust != ChainPolarityUnknown)
+    {
+        return byCrust;
     }
 
     // both sides ocean: the older side goes down
@@ -999,7 +1023,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
 
     // D: read every source state first; a split child reads its parent's slot, which its sibling writes below
     const uint maxRanksPerLane = MaxChainRoots / ChainDecideThreads;
-    uint sourceWords[maxRanksPerLane][7];
+    uint sourceWords[maxRanksPerLane][8];
 
     for (uint k = 0u; k < maxRanksPerLane; ++k)
     {
@@ -1007,7 +1031,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const bool hasSlot = rank < listed && ChainRankSlot[rank] != 0u;
         const uint bestSlot = hasSlot ? ChainBestSlot[rank] : ChainNoSlot;
 
-        for (uint w = 0u; w < 7u; ++w)
+        for (uint w = 0u; w < 8u; ++w)
         {
             sourceWords[k][w] = 0u;
         }
@@ -1022,6 +1046,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
             sourceWords[k][4] = EdgeChainState.Load(stateBase + ChainStateBornMy);
             sourceWords[k][5] = bestSlot + 1u;
             sourceWords[k][6] = EdgeChainState.Load(stateBase + ChainStateSlabLengthKm);
+            sourceWords[k][7] = EdgeChainState.Load(stateBase + ChainStatePolarity);
         }
     }
 
@@ -1104,7 +1129,49 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const float sinkTimeMy = (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f) ? Globals.PlanetConfig.SlabSinkTimeMy : 50.0f;
         const float dt = Globals.StepFrame.TimeStepMy;
         const float decay = exp(-dt / sinkTimeMy);
-        float slabLengthKm = born ? 0.0f : asfloat(sourceWords[k][6]);
+
+        // A slab keeps its polarity. Boundary-cell ages change as the down side is consumed, so the measured
+        // polarity of an ocean-ocean chain can flip each step; a flip would move the trench to the other plate.
+        // Only a crust change (the down side turns continental) reverses a slab, and the new down plate starts
+        // with no slab.
+        const uint measuredPolarity = ChainPolarity(accum, cells);
+        const uint previousPolarity = born ? ChainPolarityUnknown : sourceWords[k][7];
+        const bool previousDown = previousPolarity == ChainPolarityLowDown || previousPolarity == ChainPolarityHighDown;
+        const float previousSlabKm = born ? 0.0f : asfloat(sourceWords[k][6]);
+        uint polarity = measuredPolarity;
+        bool reversed = false;
+
+        if (previousDown && previousSlabKm > 0.0f && measuredPolarity != previousPolarity)
+        {
+            const uint byCrust = ChainPolarityByCrust(accum, cells);
+
+            if (byCrust != ChainPolarityUnknown && byCrust == measuredPolarity)
+            {
+                reversed = true;
+            }
+            else
+            {
+                polarity = previousPolarity;
+            }
+        }
+
+        float slabLengthKm = reversed ? 0.0f : previousSlabKm;
+
+        // Buoyant plug: slab pull is the negative buoyancy of the sinking ocean. Continental crust on the down side
+        // of the trench is buoyant and does not sink, so only the ocean share of the down side feeds the slab, and
+        // the plugged share detaches the slab (breakoff) in about ChainSlabBreakoffMy.
+        float downOceanFraction = 1.0f;
+
+        if (polarity == ChainPolarityLowDown || polarity == ChainPolarityHighDown)
+        {
+            const uint cellsLowSide = EdgeChainScratch.Load(accum + ChainAccumCellsLow);
+            const bool lowDown = polarity == ChainPolarityLowDown;
+            const uint downCells = lowDown ? cellsLowSide : (cells - cellsLowSide);
+            const uint downOcean = EdgeChainScratch.Load(accum + (lowDown ? ChainAccumOceanLow : ChainAccumOceanHigh));
+            downOceanFraction = (downCells > 0u) ? saturate(float(downOcean) / float(downCells)) : 1.0f;
+        }
+
+        const float breakoff = exp(-dt * (1.0f - downOceanFraction) / ChainSlabBreakoffMy);
 
         if (kind == ChainKindTrench || (kind == ChainKindNew && candidate == ChainKindTrench))
         {
@@ -1114,11 +1181,12 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
             }
 
             const float closingKmPerMy = max(-meanSpeed, 0.0f);
-            slabLengthKm = clamp(slabLengthKm * decay + closingKmPerMy * dt, 0.0f, fullLengthKm);
+            slabLengthKm = clamp(slabLengthKm * decay * breakoff + closingKmPerMy * downOceanFraction * dt,
+                                 0.0f, fullLengthKm);
         }
         else
         {
-            slabLengthKm *= decay;
+            slabLengthKm *= decay * breakoff;
 
             if (slabLengthKm < 1.0f)
             {
@@ -1130,7 +1198,6 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const uint pair = EdgeChainScratch.Load(accum + ChainAccumPair);
         const uint lowPlate = pair & 31u;
         const uint highPlate = (pair >> 5u) & 31u;
-        const uint polarity = ChainPolarity(accum, cells);
         const float3 posSum = float3(
             float(int(EdgeChainScratch.Load(accum + ChainAccumPosX))),
             float(int(EdgeChainScratch.Load(accum + ChainAccumPosY))),
@@ -1144,7 +1211,7 @@ void EdgeChainDecideCS(uint3 laneInGroup : SV_GroupThreadID)
         const float downAgeMy = (polarity == ChainPolarityLowDown)
                                     ? (float(EdgeChainScratch.Load(accum + ChainAccumAgeLow)) / float(max(oceanLow, 1u)))
                                     : (float(EdgeChainScratch.Load(accum + ChainAccumAgeHigh)) / float(max(oceanHigh, 1u)));
-        const float downAgeFactor = sqrt(clamp(downAgeMy / max(Globals.PlanetConfig.SlabFullAgeMy, 1.0f), 0.0f, 1.0f));
+        const float downAgeFactor = downOceanFraction * sqrt(clamp(downAgeMy / max(Globals.PlanetConfig.SlabFullAgeMy, 1.0f), 0.0f, 1.0f));
         const uint stateBase = (ChainRankSlot[rank] - 1u) * ChainStateStride;
         EdgeChainState.Store(stateBase + ChainStateKind, kind);
         EdgeChainState.Store(stateBase + ChainStatePair, pair);

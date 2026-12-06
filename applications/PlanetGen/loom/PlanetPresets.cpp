@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -20,12 +21,26 @@ namespace planet_loom
         constexpr double k_ContinentBoundaryMarginDot = 0.05;
         constexpr double k_ContinentBoundaryPenalty = 0.3;
 
+        // Earth seeding: a mostly ocean world with continental nuclei in plate interiors. No continental crust
+        // within k_EarthContinentMarginKm of a plate boundary, so every boundary starts as ocean-ocean and contacts
+        // come only from motion. The score threshold falls over k_EarthContinentRampKm inward from that margin.
+        // Only a fraction of the plates carries a nucleus.
+        constexpr double k_EarthContinentMarginKm = 900.0;
+        constexpr double k_EarthContinentRampKm = 800.0;
+        constexpr double k_EarthContinentRampPenalty = 0.35;
+        constexpr double k_EarthNucleusPlateFraction = 0.5;
+        // The share of the sphere that starts as continent. The threshold is the score quantile among the cells
+        // allowed to be continent, so the margin and the ramp shape the coasts and this sets the amount.
+        constexpr double k_EarthTargetLandFraction = 0.12;
+
         struct PlateSeed
         {
             double X{ 0.0 };
             double Y{ 0.0 };
             double Z{ 1.0 };
             double ContThresholdBias{ 0.0 };
+            // Earth: whether this plate carries a continental nucleus
+            bool HasNucleus{ false };
         };
 
         [[nodiscard]] uint64_t MixSeed64(uint64_t state) noexcept;
@@ -48,6 +63,8 @@ namespace planet_loom
             return "earth";
         case PlanetPreset::Atoll:
             return "atoll";
+        case PlanetPreset::Collision:
+            return "collision";
         default:
             return "invalid";
         }
@@ -68,6 +85,11 @@ namespace planet_loom
         if (text == "atoll")
         {
             return PlanetPreset::Atoll;
+        }
+
+        if (text == "collision")
+        {
+            return PlanetPreset::Collision;
         }
 
         return std::nullopt;
@@ -422,6 +444,185 @@ namespace planet_loom
         return state;
     }
 
+    namespace
+    {
+        // Earth: turns the k_EarthTargetLandFraction share of the sphere with the highest continent scores into
+        // continent. Every cell starts as ocean, written by the generator loop.
+        void ApplyEarthLandFraction(const std::vector<float>& candidate,
+                                    const std::vector<float>& mountain,
+                                    const std::vector<int32_t>& plateOfCell,
+                                    int32_t points,
+                                    const ShapingState& shaping,
+                                    double contLandFactor,
+                                    std::vector<uint8_t>& flagBytes,
+                                    std::vector<uint32_t>& flagWords,
+                                    std::vector<math::Float4>& crustState)
+        {
+            std::vector<float> allowed;
+            allowed.reserve(candidate.size());
+
+            for (const float value : candidate)
+            {
+                if (std::isfinite(value))
+                {
+                    allowed.push_back(value);
+                }
+            }
+
+            if (allowed.empty())
+            {
+                return;
+            }
+
+            const size_t target = static_cast<size_t>(k_EarthTargetLandFraction * static_cast<double>(points));
+            const size_t landCount = std::min(std::max(target, size_t{ 1 }), allowed.size());
+            const auto cut = allowed.begin() + static_cast<std::ptrdiff_t>(allowed.size() - landCount);
+            std::nth_element(allowed.begin(), cut, allowed.end());
+            const float threshold = *cut;
+
+            for (int32_t cell = 0; cell < points; ++cell)
+            {
+                const size_t index = static_cast<size_t>(cell);
+
+                if (!(candidate[index] >= threshold))
+                {
+                    continue;
+                }
+
+                const size_t flat = static_cast<size_t>(plateOfCell[index]) * static_cast<size_t>(points) + index;
+
+                if (!flagBytes.empty())
+                {
+                    flagBytes[flat] = 3u;
+                }
+                else
+                {
+                    flagWords[flat] = 3u;
+                }
+
+                const double initialReliefKm = 0.15 + 0.85 * static_cast<double>(mountain[index]);
+                const float thicknessKm = static_cast<float>(
+                    static_cast<double>(shaping.CratonThicknessKm) + initialReliefKm / contLandFactor);
+                crustState[flat] = math::Float4{ thicknessKm, -100.0f, -100.0f, std::bit_cast<float>(int32_t{ 0 }) };
+            }
+        }
+    }
+
+    namespace
+    {
+        // The collision test case (docs: mechanics redesign 7.9). Four plates on an explicit layout, in degrees of
+        // longitude on the equator:
+        //   plate 1 (B): a round continent, cap of radius 20 at lon +45; the whole plate is continent.
+        //   plate 0 (A): the band |lat| <= 18 from lon -60 to lon +45, minus B. A round continent of radius 15 at
+        //                lon -10, and ocean east of it that meets B's coast: the trench. The band's north and south
+        //                edges run parallel to A's motion (transforms), so B's coast is A's only convergent contact.
+        //   plates 2 and 3: the rest of the sphere, north and south. All ocean is 100 My.
+        // Only A moves at t = 0, east at k_CollisionKickKmPerMy, so that the first step classifies the A-B contact as
+        // closing and the trench gets its slab. From then on the solver sets every speed from the forces.
+        constexpr double k_CollisionKickKmPerMy = 30.0;
+
+        double CapAngleDeg(const std::array<double, 3>& p, double lonDeg)
+        {
+            const double lon = lonDeg * std::numbers::pi / 180.0;
+            const double dotProd = p[0] * std::cos(lon) + p[1] * std::sin(lon);
+            return std::acos(std::clamp(dotProd, -1.0, 1.0)) * 180.0 / std::numbers::pi;
+        }
+
+        planet::HealpixInitialState GenerateCollisionHealpixState(uint32_t order, planet::CrustFlagStorage storage)
+        {
+            constexpr int32_t k_Plates = 4;
+            constexpr double k_PlanetRadiusKm = 6370.0;
+            const uint32_t pointCount = static_cast<uint32_t>(planet::HealpixPixelCount(order));
+            const int32_t points = static_cast<int32_t>(pointCount);
+            const size_t totalCells = static_cast<size_t>(k_Plates) * static_cast<size_t>(points);
+            const ShapingState shaping = ShapingStateForPreset(ShapingPreset::Earth, 0u);
+            const double contLandFactor =
+                std::max(static_cast<double>(shaping.MantleDensity - shaping.ContinentalDensity), 1.0) /
+                std::max(static_cast<double>(shaping.MantleDensity), 1.0);
+            const float continentThicknessKm = static_cast<float>(
+                static_cast<double>(shaping.CratonThicknessKm) + 0.15 / contLandFactor);
+
+            planet::HealpixInitialState state;
+            state.PointCount = pointCount;
+            state.PlateCount = static_cast<uint32_t>(k_Plates);
+            state.InitialTime = 0.0f;
+            state.PreviousPlate.resize(static_cast<size_t>(points));
+            state.CrustState.resize(totalCells, math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f });
+
+            for (int32_t p = 0; p < k_Plates; ++p)
+            {
+                state.Rotations.emplace_back(1.0f, 0.0f, 0.0f, 0.0f);
+                state.Rotations.emplace_back(0.0f, 1.0f, 0.0f, 0.0f);
+                state.Rotations.emplace_back(0.0f, 0.0f, 1.0f, 0.0f);
+                // A rotates about +z: eastward motion on the equator
+                const float rate = (p == 0) ? static_cast<float>(k_CollisionKickKmPerMy / k_PlanetRadiusKm) : 0.0f;
+                state.PoleRates.emplace_back(0.0f, 0.0f, 1.0f, rate);
+            }
+
+            std::vector<uint8_t> healpixAlive(totalCells, 0u);
+            std::vector<uint8_t> flagBytes(storage == planet::CrustFlagStorage::Bytes ? totalCells : 0u, 0u);
+            std::vector<uint32_t> flagWords(storage == planet::CrustFlagStorage::Words ? totalCells : 0u, 0u);
+
+            for (int32_t cell = 0; cell < points; ++cell)
+            {
+                const std::array<double, 3> p = planet::HealpixPixToVec(static_cast<uint32_t>(cell), order);
+                const double latDeg = std::asin(std::clamp(p[2], -1.0, 1.0)) * 180.0 / std::numbers::pi;
+                const double lonDeg = std::atan2(p[1], p[0]) * 180.0 / std::numbers::pi;
+                int32_t plate = (p[2] >= 0.0) ? 2 : 3;
+                bool isCont = false;
+                double ageMy = 100.0;
+
+                if (CapAngleDeg(p, 45.0) <= 20.0)
+                {
+                    plate = 1;
+                    isCont = true;
+                }
+                else if (std::abs(latDeg) <= 18.0 && lonDeg >= -60.0 && lonDeg <= 45.0)
+                {
+                    plate = 0;
+                    isCont = CapAngleDeg(p, -10.0) <= 15.0;
+                }
+
+                state.PreviousPlate[static_cast<size_t>(cell)] = plate;
+                const size_t flat = static_cast<size_t>(plate) * static_cast<size_t>(points) + static_cast<size_t>(cell);
+                healpixAlive[flat] = 1u;
+                const uint8_t flagVal = static_cast<uint8_t>(1u | (isCont ? 2u : 0u));
+
+                if (storage == planet::CrustFlagStorage::Bytes)
+                {
+                    flagBytes[flat] = flagVal;
+                }
+                else
+                {
+                    flagWords[flat] = static_cast<uint32_t>(flagVal);
+                }
+
+                if (isCont)
+                {
+                    state.CrustState[flat] = math::Float4{ continentThicknessKm, -100.0f, -100.0f, std::bit_cast<float>(int32_t{ 0 }) };
+                }
+                else
+                {
+                    state.CrustState[flat] = math::Float4{ shaping.OceanicRefThicknessKm, static_cast<float>(-ageMy), 0.0f, std::bit_cast<float>(int32_t{ 0 }) };
+                }
+            }
+
+            if (storage == planet::CrustFlagStorage::Bytes)
+            {
+                state.CrustFlags.resize(flagBytes.size());
+                std::memcpy(state.CrustFlags.data(), flagBytes.data(), flagBytes.size());
+            }
+            else
+            {
+                const std::span<const std::byte> wordBytes = std::as_bytes(std::span{ flagWords });
+                state.CrustFlags.assign(wordBytes.begin(), wordBytes.end());
+            }
+
+            state.Caps = planet::ComputeHealpixPlateCaps(healpixAlive, order, k_Plates);
+            return state;
+        }
+    }
+
     std::optional<planet::HealpixInitialState> GenerateProceduralHealpixState(
         PlanetPreset preset,
         uint32_t order,
@@ -429,6 +630,12 @@ namespace planet_loom
         uint64_t seed,
         planet::CrustFlagStorage storage)
     {
+        if (preset == PlanetPreset::Collision && order <= 13u &&
+            (storage == planet::CrustFlagStorage::Bytes || storage == planet::CrustFlagStorage::Words))
+        {
+            return GenerateCollisionHealpixState(order, storage);
+        }
+
         if (order > 13u || plate_count < 4u || plate_count > 32u ||
             (storage != planet::CrustFlagStorage::Bytes && storage != planet::CrustFlagStorage::Words) ||
             (preset != PlanetPreset::Atoll && preset != PlanetPreset::Earth))
@@ -463,6 +670,7 @@ namespace planet_loom
                 .Y = sy,
                 .Z = sz,
                 .ContThresholdBias = 0.08 * NextDoubleSigned(rng),
+                .HasNucleus = NextDouble01(rng) < k_EarthNucleusPlateFraction,
             };
         }
 
@@ -495,7 +703,8 @@ namespace planet_loom
             const double speedKmMy = (preset == PlanetPreset::Atoll)
                 ? (28.0 + 44.0 * NextDouble01(rng))
                 : (25.0 + 40.0 * NextDouble01(rng));
-            const float angularRate = static_cast<float>(speedKmMy / k_PlanetRadiusKm);
+            // Earth starts at rest: the first solve sets the motion from the forces. Atoll keeps its seeded motion.
+            const float angularRate = (preset == PlanetPreset::Atoll) ? static_cast<float>(speedKmMy / k_PlanetRadiusKm) : 0.0f;
             state.PoleRates.emplace_back(static_cast<float>(px), static_cast<float>(py), static_cast<float>(pz), angularRate);
         }
 
@@ -523,6 +732,12 @@ namespace planet_loom
             std::max(static_cast<double>(initShaping.MantleDensity - initShaping.ContinentalDensity), 1.0) /
             std::max(static_cast<double>(initShaping.MantleDensity), 1.0);
 
+        // Earth: per cell, the continent score (-infinity where no continent may start) and the mountain seed, for
+        // the land-fraction pass after the loop
+        const bool earth = preset == PlanetPreset::Earth;
+        std::vector<float> earthCandidate(earth ? static_cast<size_t>(points) : 0u);
+        std::vector<float> earthMountain(earth ? static_cast<size_t>(points) : 0u);
+
         for (int32_t cell = 0; cell < points; ++cell)
         {
             const std::array<double, 3> vec = planet::HealpixPixToVec(static_cast<uint32_t>(cell), order);
@@ -540,6 +755,7 @@ namespace planet_loom
             NormalizeVec3(wx, wy, wz);
 
             int32_t bestPlate = 0;
+            int32_t secondPlate = 0;
             double bestDot = -2.0;
             double secondDot = -2.0;
 
@@ -550,12 +766,14 @@ namespace planet_loom
                 if (dotProd > bestDot)
                 {
                     secondDot = bestDot;
+                    secondPlate = bestPlate;
                     bestDot = dotProd;
                     bestPlate = p;
                 }
                 else if (dotProd > secondDot)
                 {
                     secondDot = dotProd;
+                    secondPlate = p;
                 }
             }
 
@@ -601,7 +819,28 @@ namespace planet_loom
             const double boundaryWeight = 1.0 - std::clamp(marginDist / k_ContinentBoundaryMarginDot, 0.0, 1.0);
             const double boundaryPenalty = k_ContinentBoundaryPenalty * boundaryWeight;
             const double thresh = baseContThresh + 0.5 * plateSeeds[static_cast<size_t>(bestPlate)].ContThresholdBias;
-            const bool isCont = (score - boundaryPenalty) > thresh;
+            bool isCont = (score - boundaryPenalty) > thresh;
+
+            if (preset == PlanetPreset::Earth)
+            {
+                // geodesic distance (km) from the warped point to the bisector of its two nearest plate seeds
+                const PlateSeed& own = plateSeeds[static_cast<size_t>(bestPlate)];
+                const PlateSeed& other = plateSeeds[static_cast<size_t>(secondPlate)];
+                const double dx = own.X - other.X;
+                const double dy = own.Y - other.Y;
+                const double dz = own.Z - other.Z;
+                const double gap = std::max(std::sqrt(dx * dx + dy * dy + dz * dz), 1.0e-9);
+                const double toBisector = std::clamp((wx * dx + wy * dy + wz * dz) / gap, -1.0, 1.0);
+                const double boundaryKm = k_PlanetRadiusKm * std::asin(toBisector);
+                const double inward = std::clamp((boundaryKm - k_EarthContinentMarginKm) / k_EarthContinentRampKm, 0.0, 1.0);
+                const double rampPenalty = k_EarthContinentRampPenalty * (1.0 - inward);
+                const bool allowed = own.HasNucleus && boundaryKm > k_EarthContinentMarginKm;
+                earthCandidate[static_cast<size_t>(cell)] = allowed
+                    ? static_cast<float>(score - rampPenalty)
+                    : -std::numeric_limits<float>::infinity();
+                earthMountain[static_cast<size_t>(cell)] = static_cast<float>(mountainSeed);
+                isCont = false;
+            }
 
             const size_t flat = static_cast<size_t>(bestPlate) * static_cast<size_t>(points) + static_cast<size_t>(cell);
             healpixAlive[flat] = 1u;
@@ -629,6 +868,12 @@ namespace planet_loom
                 const double ageMy = 5.0 + 105.0 * interiorFactor;
                 state.CrustState[flat] = math::Float4{ initShaping.OceanicRefThicknessKm, static_cast<float>(-ageMy), 0.0f, std::bit_cast<float>(int32_t{ 0 }) };
             }
+        }
+
+        if (earth)
+        {
+            ApplyEarthLandFraction(earthCandidate, earthMountain, state.PreviousPlate, points, initShaping, contLandFactor,
+                                   flagBytes, flagWords, state.CrustState);
         }
 
         if (storage == planet::CrustFlagStorage::Bytes)

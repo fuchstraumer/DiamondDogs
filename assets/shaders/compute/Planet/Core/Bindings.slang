@@ -647,21 +647,24 @@ static const uint QpRowAccumStride = 18u;
 static const uint QpPlateDragBase = QpRowAccumBase + QpTableSize * QpRowAccumStride;
 static const uint QpPlateDragStride = 8u;
 static const uint QpWorkspaceWords = QpPlateDragBase + 32u * QpPlateDragStride;
-// Persistent warm-start table: word 0 = sorted row count (0..1024), followed by 1024 x (key, asuint(lambda))
+// Persistent warm-start table: word 0 = sorted row count (0..1024), followed by 1024 x (key, asuint(lambda)).
+// Then a diagnostics block, 1024 x (asuint(lambdaMax), asuint(lengthKm), cells), that only the plate log reads.
 static const uint QpMaxSolvedRows = 1024u;
-static const uint QpWarmStateWords = 4u + QpMaxSolvedRows * 2u;
+static const uint QpWarmDiagBase = 4u + QpMaxSolvedRows * 2u;
+static const uint QpWarmDiagStride = 3u;
+static const uint QpWarmStateWords = QpWarmDiagBase + QpMaxSolvedRows * QpWarmDiagStride;
 // Order-3 HEALPix suture volume bank (12 * 4^3 = 768 cells x 2 uints: bankedMeters, beltWeightSum)
 static const uint SutureBankOrder = 3u;
 static const uint SutureBankCells = 768u;
 static const uint SutureBankWords = SutureBankCells * 2u;
 
-[ls_element_count("26880")]
+[ls_element_count("39168")]
 SignedCounters QpWorkspace;
 [ls_resource_tags("SameAs:QpWorkspace")]
-[ls_element_count("26880")]
+[ls_element_count("39168")]
 IntsIn QpWorkspaceIn;
 
-[ls_element_count("2052")]
+[ls_element_count("5124")]
 Words QpWarmState;
 
 [ls_element_count("1536")]
