@@ -215,6 +215,11 @@ bool IsOverlapDeepEnough(in float3 worldPoint, uint lowPlate, uint highPlate, ui
 [numthreads(64, 1, 1)]
 void DetectCollisionsCS(uint3 threadId : SV_DispatchThreadID)
 {
+    if (Globals.PlanetConfig.QpSolverEnabled != 0u)
+    {
+        return;
+    }
+
     const uint worldPointIndex = threadId.x;
     if (worldPointIndex >= Globals.StepFrame.PointCount)
     {

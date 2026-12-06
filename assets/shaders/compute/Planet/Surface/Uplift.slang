@@ -257,7 +257,7 @@ internal void ApplyUpliftForCell(uint flattenedPoint, uint crustAddress, CrustFl
 
         if (frontType == FrontTypeCollision)
         {
-            if (isContinental)
+            if (isContinental && Globals.PlanetConfig.QpSolverEnabled == 0u)
             {
                 const float collisionReachKm = Globals.PlanetConfig.CollisionReachKm;
                 const float u = clamp(distanceKm / max(collisionReachKm, 1.0f), 0.0f, 1.0f);

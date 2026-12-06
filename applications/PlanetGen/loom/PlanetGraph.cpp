@@ -57,7 +57,7 @@ namespace planet_loom
 
         // Zeroed by the init pass. The tile allocator header + free/returned stacks start empty; the page table
         // is not here, because InitTilePageTableCS writes all of it.
-        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 10> PersistentCounters
+        inline constexpr std::array<loom::ResourceKey<loom::Buffer>, 13> PersistentCounters
         {
             BoundaryClass,
             EdgeChainSlot,
@@ -69,6 +69,9 @@ namespace planet_loom
             PlateStats,
             PlateSlabMemory,
             DiagKillStats,
+            QpWorkspace,
+            QpWarmState,
+            SutureVolumeBank,
         };
 
         inline constexpr loom::PassKey CountVotesPass{ "Planet.Pass.CountVotes" };
@@ -90,6 +93,8 @@ namespace planet_loom
         inline constexpr loom::PassKey FillSpreadingGapsPass{ "Planet.Pass.FillSpreadingGaps" };
         inline constexpr loom::PassKey SubductionFrontsPass{ "Planet.Pass.SubductionFronts" };
         inline constexpr loom::PassKey KillSubductedPass{ "Planet.Pass.KillSubducted" };
+        inline constexpr loom::PassKey QpClearPass{ "Planet.Pass.QpClear" };
+        inline constexpr loom::PassKey BluntSuturesPass{ "Planet.Pass.BluntSutures" };
         inline constexpr loom::PassKey DetectCollisionsPass{ "Planet.Pass.DetectCollisions" };
         inline constexpr loom::PassKey SelectCollisionPairPass{ "Planet.Pass.SelectCollisionPair" };
         inline constexpr loom::PassKey BkeTileInitAndLocalUnionPass{ "Planet.Pass.BkeTileInitAndLocalUnion" };
@@ -125,6 +130,8 @@ namespace planet_loom
         inline constexpr loom::PassKey JfaTailPass{ "Planet.Pass.JfaTail" };
         inline constexpr loom::PassKey SumPullPass{ "Planet.Pass.SumPull" };
         inline constexpr loom::PassKey FrontUpliftFromJfaPass{ "Planet.Pass.FrontUpliftFromJfa" };
+        inline constexpr loom::PassKey SumSutureBeltWeightPass{ "Planet.Pass.SumSutureBeltWeight" };
+        inline constexpr loom::PassKey ApplySutureThickeningPass{ "Planet.Pass.ApplySutureThickening" };
         inline constexpr loom::PassKey ApplyMantlePlumesPass{ "Planet.Pass.ApplyMantlePlumes" };
         // AddIterated family: "Planet.Pass.Erosion.0" and up. Even passes are ErodeReliefCS, odd passes ApplyErosionCS.
         inline constexpr loom::PassKey ErosionPass{ "Planet.Pass.Erosion" };
@@ -133,6 +140,7 @@ namespace planet_loom
         inline constexpr loom::PassKey DecideRiftPass{ "Planet.Pass.DecideRift" };
         inline constexpr loom::PassKey SplitPlatePass{ "Planet.Pass.SplitPlate" };
         inline constexpr loom::PassKey RefreshOwnersAfterRiftPass{ "Planet.Pass.RefreshOwnersAfterRift" };
+        inline constexpr loom::PassKey QpAccumulatePass{ "Planet.Pass.QpAccumulate" };
         inline constexpr loom::PassKey MovePlatesPass{ "Planet.Pass.MovePlates" };
         inline constexpr loom::PassKey ClearStepCountersPass{ "Planet.Pass.ClearStepCounters" };
         inline constexpr loom::PassKey TelemetryPreUpliftPass{ "Planet.Telemetry.PreUplift" };
@@ -759,6 +767,9 @@ namespace planet_loom
         const int64_t diagForceBytes = static_cast<int64_t>(config.PlateCount) * k_DiagPlateForceRows * 16;
         DeclareBytes(graph, DiagKillStats, loom::ResourceLifetime::Persistent, diagKillBytes, loom::CpuAccess::Readback);
         DeclareBytes(graph, DiagPlateForces, loom::ResourceLifetime::Persistent, diagForceBytes, loom::CpuAccess::Readback);
+        DeclareBytes(graph, QpWorkspace, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_QpWorkspaceWordCount) * 4, loom::CpuAccess::None);
+        DeclareBytes(graph, QpWarmState, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_QpWarmStateWordCount) * 4, loom::CpuAccess::None);
+        DeclareBytes(graph, SutureVolumeBank, loom::ResourceLifetime::Persistent, static_cast<int64_t>(k_SutureVolumeBankWordCount) * 4, loom::CpuAccess::None);
 
         const bool telemetryEnabled = config.EnableTelemetry;
 
@@ -1241,6 +1252,27 @@ namespace planet_loom
             addVolumeCut(2u, 0u);
             addStageDump(DumpAfterRemoveSubductedPass);
 
+            // 5b. Track M1a: clear QP/suture scratch buffers and blunt buried leading continental cells into SutureVolumeBank
+            const auto buildQpClear = [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::QpClearCS;
+                pass.Shader(k_Module, "QpClearCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(256, 1, 1);
+            };
+            seq.AddDispatch(QpClearPass, simPolicy, k_Queue, buildQpClear);
+
+            const auto buildBluntSutures = [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::BluntSuturesCS;
+                pass.Shader(k_Module, "BluntSuturesCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWords, CrustFlags);
+                pass.DispatchThreads(liveThreads, 1, 1);
+            };
+            seq.AddDispatch(BluntSuturesPass, simPolicy, k_Queue, buildBluntSutures);
+
             // 6. DetectCollisionsCS
             seq.AddDispatch(DetectCollisionsPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
             {
@@ -1671,6 +1703,31 @@ namespace planet_loom
             };
             seq.AddDispatch(FrontUpliftFromJfaPass, simPolicy, k_Queue, buildFrontUpliftFromJfa);
 
+            // 31b-c. Track M1a: volume-conserving JFA-belt suture thickening from SutureVolumeBank
+            const auto buildSumSutureBeltWeight = [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::SumSutureBeltWeightCS;
+                pass.Shader(k_Module, "SumSutureBeltWeightCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::ReadOnly);
+                pass.DispatchIndirect(LiveDispatch, 0);
+            };
+            seq.AddDispatch(SumSutureBeltWeightPass, simPolicy, k_Queue, buildSumSutureBeltWeight);
+
+            const auto buildApplySutureThickening = [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::ApplySutureThickeningCS;
+                pass.Shader(k_Module, "ApplySutureThickeningCS");
+                pass.BindByName(ep::Bindings);
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                pass.Bind(ep::CellFronts, CellFronts, loom::AccessModifier::ReadOnly);
+                pass.DispatchIndirect(LiveDispatch, 0);
+            };
+            seq.AddDispatch(ApplySutureThickeningPass, simPolicy, k_Queue, buildApplySutureThickening);
+
             if (telemetryEnabled)
             {
                 const auto telemetryPostUplift = [&](loom::DispatchBuilder& pass)
@@ -1859,14 +1916,27 @@ namespace planet_loom
             // Ledger line 9: the last crust write of the step is done, so this cut also sums the totals
             addVolumeCut(9u, 1u);
 
-            // 38. MovePlatesCS
-            seq.AddDispatch(MovePlatesPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)
+            // 38a. Track M1a: accumulate per-plate 3x3 basal drag tensors and order-4 boundary QP rows
+            const auto buildQpAccumulate = [&](loom::DispatchBuilder& pass)
             {
-                namespace ep = pl::MovePlatesCS;
-                pass.Shader(k_Module, "MovePlatesCS");
+                namespace ep = pl::QpAccumulateCS;
+                pass.Shader(k_Module, "QpAccumulateCS");
                 pass.BindByName(ep::Bindings);
-                pass.DispatchThreads(1, 1, 1);
-            });
+                pass.BindByName(ep::SomeVariantsBindings);
+                pass.Bind(ep::SomeVariants::CrustFlagsWordsIn, CrustFlags);
+                pass.DispatchThreads(points, 1, 1);
+            };
+            seq.AddDispatch(QpAccumulatePass, simPolicy, k_Queue, buildQpAccumulate);
+
+            // 38b. QpMovePlatesCS (global convex QP PGS solver when QpSolverEnabled != 0, else legacy decoupled fallback)
+            const auto buildMovePlates = [&](loom::DispatchBuilder& pass)
+            {
+                namespace ep = pl::QpMovePlatesCS;
+                pass.Shader(k_Module, "QpMovePlatesCS");
+                pass.BindByName(ep::Bindings);
+                pass.DispatchThreads(256, 1, 1);
+            };
+            seq.AddDispatch(MovePlatesPass, simPolicy, k_Queue, buildMovePlates);
 
             // 39. ClearStepCountersCS
             seq.AddDispatch(ClearStepCountersPass, simPolicy, k_Queue, [&](loom::DispatchBuilder& pass)

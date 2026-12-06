@@ -231,7 +231,7 @@ void KillIfSubducted(uint plate, uint cell)
         }
     }
 
-    const bool nonTrenchOverlap = confirmedNonTrench || wrongTrenchSide;
+    const bool nonTrenchOverlap = (Globals.PlanetConfig.QpSolverEnabled == 0u) && (confirmedNonTrench || wrongTrenchSide);
     const float3 killWorldPos = HealpixPixToVec(worldPoint, Globals.StepFrame.HealpixOrder);
     float3 exposedNormal;
     const bool hasExposedSelf = EstimateBoundaryNormalTowardPlate(killWorldPos, worldPoint, plate, exposedNormal);
@@ -390,9 +390,12 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         const CrustFlagBits crustFlagsTop = LoadCrustFlags(topFlat);
         const CrustFlagBits crustFlagsUnder = LoadCrustFlags(underFlat);
         const float underAgeMy = max(Globals.StepFrame.Time - LoadCrustStateIn(underFlat).GetBirth(), 0.0f);
-        const float minClosingSpeed = crustFlagsUnder.IsContinental()
-            ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
-            : ConvergenceThresholdForAge(underAgeMy, subductionInitAgeMy);
+        const bool bothCont = crustFlagsTop.IsContinental() && crustFlagsUnder.IsContinental();
+        const float minClosingSpeed = (bothCont && Globals.PlanetConfig.QpSolverEnabled != 0u)
+            ? 0.0f
+            : (crustFlagsUnder.IsContinental()
+                ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
+                : ConvergenceThresholdForAge(underAgeMy, subductionInitAgeMy));
         const bool convergent = killUnderCell ||
             IsOverlapClosingFasterThan(worldPoint,
                                        point,
@@ -405,7 +408,8 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             const bool collision = crustFlagsTop.IsContinental() && crustFlagsUnder.IsContinental();
             const uint chainWord = uint(EdgeChainSlotIn.Load(point));
             const uint chainKind = ChainWordKind(chainWord);
-            const bool blockSubduction = !killUnderCell && !collision && ChainWordSlot(chainWord) != 0u &&
+            const bool blockSubduction = (Globals.PlanetConfig.QpSolverEnabled == 0u) && !killUnderCell && !collision &&
+                                         ChainWordSlot(chainWord) != 0u &&
                                          (chainKind == ChainKindRidge || chainKind == ChainKindTransform);
 
             if (!blockSubduction)
@@ -493,9 +497,12 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
             const CrustFlagBits neighborFlags = LoadCrustFlags(neighborFlat);
             const float neighborBirth = LoadCrustStateIn(neighborFlat).GetBirth();
             const float neighborAgeMy = max(Globals.StepFrame.Time - neighborBirth, 0.0f);
-            const float minClosingSpeed = (killUnderCell || neighborFlags.IsContinental())
-                ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
-                : ConvergenceThresholdForAge(neighborAgeMy, subductionInitAgeMy);
+            const bool borderBothCont = topFlags.IsContinental() && neighborFlags.IsContinental();
+            const float minClosingSpeed = (borderBothCont && Globals.PlanetConfig.QpSolverEnabled != 0u)
+                ? 0.0f
+                : ((killUnderCell || neighborFlags.IsContinental())
+                    ? Globals.PlanetConfig.ConvergentBoundarySpeedThreshold
+                    : ConvergenceThresholdForAge(neighborAgeMy, subductionInitAgeMy));
 
             if (closingSpeed <= minClosingSpeed || closingSpeed <= bestClosingSpeed)
             {
@@ -533,7 +540,8 @@ void RunSubductionFronts(uint point, bool killUnderCell, float subductionInitAge
         {
             const uint chainWord = uint(EdgeChainSlotIn.Load(point));
             const uint chainKind = ChainWordKind(chainWord);
-            const bool blockSubduction = !killUnderCell && bestFrontType != FrontTypeCollision &&
+            const bool blockSubduction = (Globals.PlanetConfig.QpSolverEnabled == 0u) && !killUnderCell &&
+                                         bestFrontType != FrontTypeCollision &&
                                          ChainWordSlot(chainWord) != 0u &&
                                          (chainKind == ChainKindRidge || chainKind == ChainKindTransform);
 

@@ -151,8 +151,15 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
     HealpixDecode(point, order, baseFace, faceX, faceY);
 
     float bestDotPrev = -2.0f;
+    bool prevHasOceanNb = false;
     int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
     float bestDotOther[k_MaxBoundaryOtherPlates] = { -2.0f, -2.0f, -2.0f };
+    bool otherHasOceanNb[k_MaxBoundaryOtherPlates] = { false, false, false };
+    float3 towardOther[k_MaxBoundaryOtherPlates] = {
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f)
+    };
     uint otherPlateCount = 0u;
 
     for (uint direction = 0u; direction < 8u; ++direction)
@@ -172,11 +179,14 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
         }
 
         const uint nbCell = uint(nbOwners.GetBestCell());
+        const bool nbIsOcean = (Globals.PlanetConfig.QpSolverEnabled != 0u) &&
+            !LoadCrustFlagsIn(PlateCellReadAddress(uint(neighborPlate), nbCell, Globals.StepFrame.PointCount)).IsContinental();
 
         if (neighborPlate == int(prevPlate))
         {
             const float3 nbCellWorld = PlateToWorld(HealpixPixToVec(nbCell, order), rotPrev);
             bestDotPrev = max(bestDotPrev, dot(worldPos, nbCellWorld));
+            prevHasOceanNb = prevHasOceanNb || nbIsOcean;
             continue;
         }
 
@@ -205,6 +215,14 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         const float3 nbCellWorld = PlateToWorld(HealpixPixToVec(nbCell, order), LoadRotation(uint(neighborPlate)));
         bestDotOther[slot] = max(bestDotOther[slot], dot(worldPos, nbCellWorld));
+        otherHasOceanNb[slot] = otherHasOceanNb[slot] || nbIsOcean;
+        const float3 nbOffset = HealpixPixToVec(uint(neighbor), order) - worldPos;
+        const float nbOffsetLen = length(nbOffset);
+
+        if (nbOffsetLen > 1.0e-6f)
+        {
+            towardOther[slot] += nbOffset / nbOffsetLen;
+        }
     }
 
     if (otherPlateCount == 0u)
@@ -212,19 +230,45 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
         return prevPlate;
     }
 
+    const bool useKinematicRule = Globals.PlanetConfig.QpSolverEnabled != 0u;
+    const float4 polePrev = useKinematicRule ? LoadPoleRates(prevPlate) : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 velPrev = useKinematicRule
+        ? (cross(polePrev.xyz * polePrev.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm)
+        : float3(0.0f, 0.0f, 0.0f);
+
     uint bestPlate = prevPlate;
     float bestDot = bestDotPrev;
+    bool anyOpening = false;
 
     for (uint k = 0u; k < otherPlateCount; ++k)
     {
-        if (bestDotOther[k] <= bestDot)
+        const uint candidatePlate = uint(otherPlates[k]);
+        bool isOpeningPair = false;
+
+        if (useKinematicRule)
         {
-            continue;
+            const float3 tangent = towardOther[k] - dot(towardOther[k], worldPos) * worldPos;
+            const float tangentLen = length(tangent);
+
+            if (tangentLen >= 1.0e-6f)
+            {
+                const float3 normal = tangent / tangentLen;
+                const float4 poleCand = LoadPoleRates(candidatePlate);
+                const float3 velCand = cross(poleCand.xyz * poleCand.w, worldPos) * Globals.PlanetConfig.PlanetRadiusKm;
+                isOpeningPair = dot(velCand - velPrev, normal) > 0.0f;
+            }
+        }
+        else
+        {
+            isOpeningPair = (LoadBoundaryMotion(point) == k_BoundarySpreading);
         }
 
-        const uint candidatePlate = uint(otherPlates[k]);
+        if (isOpeningPair)
+        {
+            anyOpening = true;
+        }
 
-        if (LoadBoundaryMotion(point) != k_BoundarySpreading)
+        if (!isOpeningPair || bestDotOther[k] <= bestDot)
         {
             continue;
         }
@@ -238,6 +282,60 @@ uint PickSymmetricRidgePlate(uint point, uint prevPlate)
 
         bestDot = bestDotOther[k];
         bestPlate = candidatePlate;
+    }
+
+    // Track M1a race-free non-opening continent skirt handoff: if prevPlate has no ocean neighbor at a non-opening
+    // boundary, first hand the gap to the nearest adjacent oceanic plate (so mature neighbor ocean fills the seam),
+    // else to an adjacent plate whose target cell is already alive (zero continental cloning).
+    if (useKinematicRule && bestPlate == prevPlate && !anyOpening && !prevHasOceanNb)
+    {
+        float bestOceanDot = -2.0f;
+        uint bestOceanPlate = prevPlate;
+
+        for (uint k = 0u; k < otherPlateCount; ++k)
+        {
+            if (!otherHasOceanNb[k])
+            {
+                continue;
+            }
+
+            const uint candPlate = uint(otherPlates[k]);
+
+            if (bestDotOther[k] > bestOceanDot || (bestDotOther[k] == bestOceanDot && candPlate < bestOceanPlate))
+            {
+                bestOceanDot = bestDotOther[k];
+                bestOceanPlate = candPlate;
+            }
+        }
+
+        if (bestOceanPlate != prevPlate)
+        {
+            bestPlate = bestOceanPlate;
+        }
+        else
+        {
+            float bestAliveDot = -2.0f;
+            uint bestAlivePlate = prevPlate;
+
+            for (uint k = 0u; k < otherPlateCount; ++k)
+            {
+                const uint candPlate = uint(otherPlates[k]);
+                const uint candCell = GapTargetCell(point, candPlate);
+
+                if (!LoadCrustFlagsIn(PlateCellReadAddress(candPlate, candCell, Globals.StepFrame.PointCount)).IsAlive())
+                {
+                    continue;
+                }
+
+                if (bestDotOther[k] > bestAliveDot || (bestDotOther[k] == bestAliveDot && candPlate < bestAlivePlate))
+                {
+                    bestAliveDot = bestDotOther[k];
+                    bestAlivePlate = candPlate;
+                }
+            }
+
+            bestPlate = bestAlivePlate;
+        }
     }
 
     return bestPlate;
@@ -323,9 +421,12 @@ int ClassifyGap(uint plate, uint cell)
         return (holeSource >= 0) ? (holeSource | GapHoleCopyBit) : EncodeNewOceanGap(plate);
     }
 
-    const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, Globals.StepFrame.HealpixOrder), LoadRotation(plate));
-    const uint worldPoint = HealpixVecToPix(cellWorld, Globals.StepFrame.HealpixOrder);
-    HealpixDecode(worldPoint, Globals.StepFrame.HealpixOrder, baseFace, faceX, faceY);
+    const uint order = Globals.StepFrame.HealpixOrder;
+    const uint pointCount = Globals.StepFrame.PointCount;
+    const float3 cellWorld = PlateToWorld(HealpixPixToVec(cell, order), LoadRotation(plate));
+    const uint worldPoint = HealpixVecToPix(cellWorld, order);
+    const float3 worldPointVec = HealpixPixToVec(worldPoint, order);
+    HealpixDecode(worldPoint, order, baseFace, faceX, faceY);
 
     int otherPlates[k_MaxBoundaryOtherPlates] = { -1, -1, -1 };
     uint otherPlateCount = 0u;
@@ -333,7 +434,7 @@ int ClassifyGap(uint plate, uint cell)
     for (uint direction = 0u; direction < 8u; ++direction)
     {
         const int neighbor = HealpixNeighbor(baseFace, faceX, faceY, k_NeighborDeltaX[direction],
-                                             k_NeighborDeltaY[direction], Globals.StepFrame.HealpixOrder);
+                                             k_NeighborDeltaY[direction], order);
         if (neighbor < 0)
         {
             continue;
@@ -359,14 +460,164 @@ int ClassifyGap(uint plate, uint cell)
 
         if (slot == otherPlateCount)
         {
-            if (otherPlateCount >= k_MaxBoundaryOtherPlates)
+            if (otherPlateCount < k_MaxBoundaryOtherPlates)
+            {
+                otherPlates[otherPlateCount] = neighborPlate;
+                otherPlateCount += 1u;
+            }
+        }
+    }
+
+    if (Globals.PlanetConfig.QpSolverEnabled != 0u)
+    {
+        // Track M1a label-free kinematic I1 rule using a smooth 5x5 centroid-to-centroid boundary normal (eliminates
+        // 45-degree 1-ring quantization comb teeth while never depending on BoundaryClassIn or EdgeChain labels).
+        if (otherPlateCount == 0u)
+        {
+            if (uncopiedOceanSource != k_NoCopySource)
+            {
+                return uncopiedOceanSource;
+            }
+
+            if (oceanSource != k_NoCopySource)
+            {
+                return oceanSource;
+            }
+
+            if (continentalSource != k_NoCopySource)
+            {
+                return continentalSource | GapHoleCopyBit;
+            }
+
+            return EncodeNewOceanGap(plate);
+        }
+
+        float3 sumOwn = float3(0.0f, 0.0f, 0.0f);
+        uint countOwn = 0u;
+        float3 sumOther[k_MaxBoundaryOtherPlates] = {
+            float3(0.0f, 0.0f, 0.0f),
+            float3(0.0f, 0.0f, 0.0f),
+            float3(0.0f, 0.0f, 0.0f)
+        };
+        uint countOther[k_MaxBoundaryOtherPlates] = { 0u, 0u, 0u };
+
+        for (int dy = -k_BoundaryNormalRadius; dy <= k_BoundaryNormalRadius; ++dy)
+        {
+            for (int dx = -k_BoundaryNormalRadius; dx <= k_BoundaryNormalRadius; ++dx)
+            {
+                if (dx == 0 && dy == 0)
+                {
+                    continue;
+                }
+
+                const int nb = HealpixNeighbor(baseFace, faceX, faceY, dx, dy, order);
+
+                if (nb < 0)
+                {
+                    continue;
+                }
+
+                const int nbPlate = LoadOwnersIn(uint(nb)).GetBestPlate();
+
+                if (nbPlate < 0)
+                {
+                    continue;
+                }
+
+                const float3 nbPos = HealpixPixToVec(uint(nb), order);
+
+                if (nbPlate == int(plate))
+                {
+                    sumOwn += nbPos;
+                    countOwn += 1u;
+                    continue;
+                }
+
+                [unroll]
+                for (uint k = 0u; k < k_MaxBoundaryOtherPlates; ++k)
+                {
+                    if (k < otherPlateCount && otherPlates[k] == nbPlate)
+                    {
+                        sumOther[k] += nbPos;
+                        countOther[k] += 1u;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const float3 centroidOwn = (countOwn > 0u) ? (sumOwn / float(countOwn)) : worldPointVec;
+        const float4 poleOwn = LoadPoleRates(plate);
+        const float3 velOwn = cross(poleOwn.xyz * poleOwn.w, worldPointVec) * Globals.PlanetConfig.PlanetRadiusKm;
+        bool hasValidNormal = false;
+        float maxOpeningSpeed = -1.0e9f;
+        float maxOpeningSin = -1.0f;
+
+        for (uint k = 0u; k < otherPlateCount; ++k)
+        {
+            if (countOther[k] == 0u)
             {
                 continue;
             }
 
-            otherPlates[otherPlateCount] = neighborPlate;
-            otherPlateCount += 1u;
+            const float3 centroidOther = sumOther[k] / float(countOther[k]);
+            const float3 across = centroidOther - centroidOwn;
+            const float3 tangent = across - dot(across, worldPointVec) * worldPointVec;
+            const float tangentLen = length(tangent);
+
+            if (tangentLen < 1.0e-6f)
+            {
+                continue;
+            }
+
+            const float3 normal = tangent / tangentLen;
+            const float4 poleOther = LoadPoleRates(uint(otherPlates[k]));
+            const float3 velOther = cross(poleOther.xyz * poleOther.w, worldPointVec) * Globals.PlanetConfig.PlanetRadiusKm;
+            const float3 relVel = velOther - velOwn;
+            const float openingSpeed = dot(relVel, normal);
+            const float relSpeed = length(relVel);
+            const float openingSin = (relSpeed > 1.0e-4f) ? (openingSpeed / relSpeed) : 0.0f;
+
+            if (!hasValidNormal || openingSpeed > maxOpeningSpeed)
+            {
+                maxOpeningSpeed = openingSpeed;
+                maxOpeningSin = openingSin;
+                hasValidNormal = true;
+            }
         }
+
+        // True spreading (opening > 0.5 km/My and steeper than TransformDeadBandSin = sin 20 deg) births fresh 0 My
+        // oceanic crust cleanly, even on ultraslow ridges (avoids alternating 0 My / old-crust comb teeth across a
+        // 5 km/My speed cutoff). Pure/oblique transforms (< 20 deg) continue existing ocean crust; closing boundaries
+        // (opening <= 0) never birth 0 My crust.
+        if (hasValidNormal &&
+            maxOpeningSpeed > 0.5f &&
+            maxOpeningSin >= Globals.PlanetConfig.TransformDeadBandSin)
+        {
+            return EncodeNewOceanGap(plate);
+        }
+
+        if (uncopiedOceanSource != k_NoCopySource)
+        {
+            return uncopiedOceanSource;
+        }
+
+        if (oceanSource != k_NoCopySource)
+        {
+            return oceanSource;
+        }
+
+        if (hasValidNormal && maxOpeningSpeed > 0.0f)
+        {
+            return EncodeNewOceanGap(plate);
+        }
+
+        if (continentalSource != k_NoCopySource)
+        {
+            return continentalSource | GapHoleCopyBit;
+        }
+
+        return EncodeNewOceanGap(plate);
     }
 
     // the smoothed class of the gap point; a gap with no classified point near it spreads, as the old rule did

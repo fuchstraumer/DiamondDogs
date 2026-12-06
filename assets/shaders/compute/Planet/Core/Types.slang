@@ -237,6 +237,15 @@ internal float3 PlateToWorld(in float3 platePos, in float3x4 rotation)
     return mul(mat, platePos);
 }
 
+// Continental lithospheric strength: old undisturbed craton is strong (~2.0-3.0), while freshly thickened active
+// plateau crust (Tibet: thick but stabilityAge ~ 0) is weaker (~1.0-1.5). Stability age reuses CrustState.z.
+internal float ContinentalStrength(float stabilityAgeMy, float thicknessKm)
+{
+    const float ageFactor = 1.0f + saturate(stabilityAgeMy / 150.0f);
+    const float thicknessFactor = clamp(thicknessKm / max(Globals.PlanetConfig.CratonThicknessKm, 1.0f), 0.5f, 1.5f);
+    return ageFactor * thicknessFactor;
+}
+
 struct OwnersData
 {
     int4 Data;

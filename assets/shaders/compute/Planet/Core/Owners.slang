@@ -112,8 +112,20 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
         float score = 0.0f;
         if (crustFlags.IsContinental())
         {
-            // augment score by continent priority
-            score = ContinentPriority + ((previousPlate == int(plate)) ? 0.5f : 0.0f);
+            if (Globals.PlanetConfig.QpSolverEnabled != 0u)
+            {
+                const CrustStateData contState = LoadCrustStateIn(flattenedIdx);
+                const float stabAge = max(Globals.StepFrame.Time - contState.GetOrogenyTime(), 0.0f);
+                const float strength = ContinentalStrength(stabAge, contState.GetThickness());
+                // Strong craton overrides weak mobile belt; tie-break equal strength by previous plate then plate id.
+                const float tieBreak = ((previousPlate == int(plate)) ? 0.01f : 0.0f) + float(plate) * 1.0e-5f;
+                score = ContinentPriority + strength + tieBreak;
+            }
+            else
+            {
+                // augment score by continent priority
+                score = ContinentPriority + ((previousPlate == int(plate)) ? 0.5f : 0.0f);
+            }
         }
         else
         {

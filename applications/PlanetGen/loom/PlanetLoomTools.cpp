@@ -561,6 +561,10 @@ struct foundation::reflect::Describe<planet_loom::ShapingState>
         Field<State, float>{ "ChainDeadbandKmPerMy", &State::ChainDeadbandKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
         Field<State, float>{ "ChainMinLengthKm", &State::ChainMinLengthKm, { .Unit = "km", .Range = FieldRange{ 10.0, 20000.0 } } },
         Field<State, float>{ "ChainHingeMinLengthKm", &State::ChainHingeMinLengthKm, { .Unit = "km", .Range = FieldRange{ 10.0, 100000.0 } } },
+        Field<State, uint32_t>{ "QpSolverEnabled", &State::QpSolverEnabled, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<State, float>{ "TrenchRollbackKmPerMy", &State::TrenchRollbackKmPerMy, { .Unit = "km/My", .Range = FieldRange{ 0.0, 100.0 } } },
+        Field<State, float>{ "SutureYieldRatio", &State::SutureYieldRatio, { .Range = FieldRange{ 0.0, 20.0 } } },
+        Field<State, float>{ "PlateauTargetKm", &State::PlateauTargetKm, { .Unit = "km", .Range = FieldRange{ 35.0, 90.0 } } },
     };
 };
 

@@ -153,6 +153,10 @@ namespace planet_loom
         // one-sided trench anchor; provisional (board T11, C2 sweep 2026-12-03: 3, 5, 10 trade plowing for speed)
         state.TrenchAnchorStrength = 5.0f;
         state.SubductionGuardAgeMy = 0.0f;
+        state.QpSolverEnabled = 1u;
+        state.TrenchRollbackKmPerMy = 10.0f;
+        state.SutureYieldRatio = 2.5f;
+        state.PlateauTargetKm = 68.0f;
         return state;
     }
 
@@ -197,6 +201,10 @@ namespace planet_loom
         // one-sided trench anchor; provisional (board T11, C2 sweep 2026-12-03: 3, 5, 10 trade plowing for speed)
         state.TrenchAnchorStrength = 5.0f;
         state.SubductionGuardAgeMy = 0.0f;
+        state.QpSolverEnabled = 1u;
+        state.TrenchRollbackKmPerMy = 10.0f;
+        state.SutureYieldRatio = 2.5f;
+        state.PlateauTargetKm = 68.0f;
         return state;
     }
 
@@ -349,6 +357,10 @@ namespace planet_loom
         packed.ChainDeadbandKmPerMy = state.ChainDeadbandKmPerMy;
         packed.ChainMinLengthKm = state.ChainMinLengthKm;
         packed.ChainHingeMinLengthKm = state.ChainHingeMinLengthKm;
+        packed.QpSolverEnabled = state.QpSolverEnabled;
+        packed.TrenchRollbackKmPerMy = state.TrenchRollbackKmPerMy;
+        packed.SutureYieldRatio = state.SutureYieldRatio;
+        packed.PlateauTargetKm = state.PlateauTargetKm;
 
         return packed;
     }

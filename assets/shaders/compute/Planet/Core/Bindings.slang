@@ -210,6 +210,12 @@ struct PlanetConfigParams
     float ChainDeadbandKmPerMy;
     float ChainMinLengthKm;
     float ChainHingeMinLengthKm;
+
+    // Track M1a global QP solver and yielding sutures (0 = legacy decoupled brakes, 1 = global QP + nose blunting)
+    uint QpSolverEnabled;
+    float TrenchRollbackKmPerMy;
+    float SutureYieldRatio;
+    float PlateauTargetKm;
 };
 
 struct PlanetGlobals
@@ -626,3 +632,40 @@ Words TelemetryVolumeSnap;
 Words TelemetryTilePrev;
 [ls_resource_tags("Access:WriteOnly")]
 Words HealpixStateDump;
+
+// =============================================================================
+// 13. Track M1a Global QP Solver & Volume-Conserving Suture Blunting
+// =============================================================================
+
+// Open-addressed hash table of order-4 HEALPix boundary segments (~407 km) plus per-plate 3x3 basal drag tensors:
+//   [0 .. 2047]            : QpRowKeys (0 = empty, else packed 24-bit positive key)
+//   [2048 .. 2048+36863]   : QpRowAccum (2048 slots x 18 fixed-point ints)
+//   [38912 .. 38912+255]   : QpPlateDrag (32 plates x 8 fixed-point ints: W, Mxx, Mxy, Mxz, Myy, Myz, Mzz, pad)
+static const uint QpTableSize = 2048u;
+static const uint QpRowAccumBase = QpTableSize;
+static const uint QpRowAccumStride = 18u;
+static const uint QpPlateDragBase = QpRowAccumBase + QpTableSize * QpRowAccumStride;
+static const uint QpPlateDragStride = 8u;
+static const uint QpWorkspaceWords = QpPlateDragBase + 32u * QpPlateDragStride;
+// Persistent warm-start table: word 0 = sorted row count (0..1024), followed by 1024 x (key, asuint(lambda))
+static const uint QpMaxSolvedRows = 1024u;
+static const uint QpWarmStateWords = 4u + QpMaxSolvedRows * 2u;
+// Order-3 HEALPix suture volume bank (12 * 4^3 = 768 cells x 2 uints: bankedMeters, beltWeightSum)
+static const uint SutureBankOrder = 3u;
+static const uint SutureBankCells = 768u;
+static const uint SutureBankWords = SutureBankCells * 2u;
+
+[ls_element_count("26880")]
+SignedCounters QpWorkspace;
+[ls_resource_tags("SameAs:QpWorkspace")]
+[ls_element_count("26880")]
+IntsIn QpWorkspaceIn;
+
+[ls_element_count("2052")]
+Words QpWarmState;
+
+[ls_element_count("1536")]
+Counters SutureVolumeBank;
+[ls_resource_tags("SameAs:SutureVolumeBank")]
+[ls_element_count("1536")]
+WordsIn SutureVolumeBankIn;

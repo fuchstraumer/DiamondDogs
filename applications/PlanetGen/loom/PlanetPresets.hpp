@@ -183,6 +183,11 @@ namespace planet_loom
         float ChainDeadbandKmPerMy{ 5.0f };
         float ChainMinLengthKm{ 200.0f };
         float ChainHingeMinLengthKm{ 800.0f };
+        // Track M1a global QP solver and yielding sutures (0 = legacy decoupled brakes, 1 = global QP + nose blunting)
+        uint32_t QpSolverEnabled{ 0u };
+        float TrenchRollbackKmPerMy{ 15.0f };
+        float SutureYieldRatio{ 1.2f };
+        float PlateauTargetKm{ 68.0f };
     };
 
     /** Returns canonical preset name for logging and tool replies. */

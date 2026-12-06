@@ -65,14 +65,12 @@ internal float3 SolveSymmetric3x3(in float3 diag, in float3 off, in float3 b)
     ) * invDet;
 }
 
-[shader("compute")]
-[numthreads(MovePlatesGroupSize, 1, 1)]
-void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
+internal void RunLegacyMovePlates(uint laneId, uint stride)
 {
     const uint plateCount = Globals.StepFrame.PlateCount;
     const float dt = Globals.StepFrame.TimeStepMy;
 
-    for (uint plate = threadId.x; plate < plateCount; plate += MovePlatesGroupSize)
+    for (uint plate = laneId; plate < plateCount; plate += stride)
     {
         // 1. Read Pass 6 torque sums and plate cell counts
         const uint rowBase = plate * PlateStatVecRowStride;
@@ -239,6 +237,13 @@ void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
                       float4(nextRot[1], 0.0f),
                       float4(nextRot[2], 0.0f));
     }
+}
+
+[shader("compute")]
+[numthreads(MovePlatesGroupSize, 1, 1)]
+void MovePlatesCS(uint3 threadId : SV_DispatchThreadID)
+{
+    RunLegacyMovePlates(threadId.x, MovePlatesGroupSize);
 }
 
 [shader("compute")]

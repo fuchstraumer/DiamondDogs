@@ -331,7 +331,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     const uint frontType = asuint(FrontDataIn.Load(pointID).w);
     if (frontType > 0u && frontType < 3u)
     {
-        if (Globals.PlanetConfig.TrenchAnchorStrength > 0.0f)
+        if (Globals.PlanetConfig.QpSolverEnabled == 0u && Globals.PlanetConfig.TrenchAnchorStrength > 0.0f)
         {
             AddTrenchAnchor(pointID, frontType);
         }
@@ -411,7 +411,7 @@ void SumPullCS(uint3 threadID : SV_DispatchThreadID)
     }
     else if (frontType == 3u)
     {
-        if (Globals.PlanetConfig.CollisionBrakingStrength <= 0.0f)
+        if (Globals.PlanetConfig.QpSolverEnabled != 0u || Globals.PlanetConfig.CollisionBrakingStrength <= 0.0f)
         {
             return;
         }

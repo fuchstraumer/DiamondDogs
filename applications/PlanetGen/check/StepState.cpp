@@ -225,6 +225,10 @@ namespace planet
         config.ChainDeadbandKmPerMy = 5.0f;
         config.ChainMinLengthKm = 200.0f;
         config.ChainHingeMinLengthKm = 800.0f;
+        config.QpSolverEnabled = 0u;
+        config.TrenchRollbackKmPerMy = 15.0f;
+        config.SutureYieldRatio = 1.2f;
+        config.PlateauTargetKm = 68.0f;
 
         return buffers.AddUniform("PlanetConfig", std::as_bytes(std::span{ &config, 1u })) == PlanetGpuError::Success;
     }

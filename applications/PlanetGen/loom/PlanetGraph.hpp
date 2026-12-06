@@ -132,6 +132,13 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> DockCooldown{ "Planet.DockCooldown" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateStats{ "Planet.PlateStats" };
     inline constexpr loom::ResourceKey<loom::Buffer> PlateSlabMemory{ "Planet.PlateSlabMemory" };
+    // Track M1a global QP solver and volume-conserving suture blunting buffers
+    inline constexpr loom::ResourceKey<loom::Buffer> QpWorkspace{ "Planet.QpWorkspace" };
+    inline constexpr loom::ResourceKey<loom::Buffer> QpWarmState{ "Planet.QpWarmState" };
+    inline constexpr loom::ResourceKey<loom::Buffer> SutureVolumeBank{ "Planet.SutureVolumeBank" };
+    inline constexpr uint32_t k_QpWorkspaceWordCount = 39168u;
+    inline constexpr uint32_t k_QpWarmStateWordCount = 2052u;
+    inline constexpr uint32_t k_SutureVolumeBankWordCount = 1536u;
 
     // Declared scratch (headless) / persistent-in-live-mode buffers
     inline constexpr loom::ResourceKey<loom::Buffer> Owners{ "Planet.Owners" };

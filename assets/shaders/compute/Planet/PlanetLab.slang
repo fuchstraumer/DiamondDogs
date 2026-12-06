@@ -16,6 +16,7 @@ __include Core.Owners;
 __include Core.LiveCells;
 __include Core.MovePlates;
 __include Core.TorqueSums;
+__include Core.QpSolver;
 
 // Boundaries: ocean polarity, motion classification, spreading, and subduction
 __include Boundaries.OceanPolarity;
@@ -26,6 +27,7 @@ __include Boundaries.Subduction;
 
 // Collision: continental collision, terrane docking, BKE CCL, orogeny surge, and shard absorption
 __include Collision.Detect;
+__include Collision.SutureBlunt;
 __include Collision.TerraneCcl;
 __include Collision.TerraneTransfer;
 __include Collision.OrogenySurge;
