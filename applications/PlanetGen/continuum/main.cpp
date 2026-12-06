@@ -155,6 +155,7 @@ namespace
         PeninsulaPlume = 2,
         Cup = 3,
         Spin = 4,
+        G1Combined = 5,
     };
 
     struct PlumeSpec
@@ -821,6 +822,10 @@ namespace
                 {
                     out_options.Scene = SceneKind::Spin;
                 }
+                else if (val == "g1_combined")
+                {
+                    out_options.Scene = SceneKind::G1Combined;
+                }
                 else
                 {
                     std::cerr << std::format("Unknown scene '{}'\n", val);
@@ -1050,6 +1055,23 @@ namespace
             frameMy = 10.0;
             s.DtMy = 0.30;
             break;
+        case SceneKind::G1Combined:
+            s.Name = "g1_combined";
+            extentX = 19200.0;
+            extentY = 14400.0;
+            spanMy = 200.0;
+            frameMy = 5.0;
+            s.DtMy = 0.45;
+            s.Plumes.push_back(PlumeSpec
+            {
+                .XKm = 2800.0,
+                .YKm = 6000.0,
+                .SigmaKm = 160.0,
+                .PeakRateKmPerMy = 3.0,
+                .PeriodMy = 8.0,
+                .OnMy = 4.0,
+            });
+            break;
         case SceneKind::Invalid:
             break;
         }
@@ -1209,6 +1231,56 @@ namespace
                     const double om = spinOmega * 0.5 * (1.0 - std::tanh((r - 4000.0) / 400.0));
                     ux = -om * ry;
                     uy = om * rx;
+                    break;
+                }
+                case SceneKind::G1Combined:
+                {
+                    // 1. Western supercontinent sitting across the x=4200 km rift, with a soft central mobile belt
+                    //    flanked by two stiff craton shields.
+                    const double wCont = EllipseThickness(x, y, 4200.0, 5600.0, 2600.0, 2300.0);
+                    const double riftSoft = std::exp(-((x - 4200.0) * (x - 4200.0)) / (2.0 * 650.0 * 650.0));
+                    const double wTrait = 0.8 - 1.7 * riftSoft; // -0.9 in rift center, +0.8 on flanks
+
+                    // 2. Eastern craton + pointy oblique southwest-jutting soft peninsula
+                    const double eBody = EllipseThickness(x, y, 13900.0, 5200.0, 2400.0, 2500.0);
+                    double ePen = 0.0;
+
+                    if (y >= 5400.0 && y <= 9400.0)
+                    {
+                        const double penCenterX = 12300.0 - 0.38 * (y - 5400.0);
+                        const double halfW = 850.0 - 650.0 * std::clamp((y - 5400.0) / 3600.0, 0.0, 1.0);
+                        const double across = std::clamp((halfW - std::abs(x - penCenterX)) / k_EdgeRampKm, 0.0, 1.0);
+                        const double tip = std::clamp((9100.0 - y) / k_EdgeRampKm, 0.0, 1.0);
+                        ePen = k_ContinentTKm * across * tip;
+                    }
+
+                    const double eCont = std::max(eBody, ePen);
+                    const double ePenOnly = std::max(eCont - eBody, 0.0);
+                    const double eTraitMass = 1.0 * eBody - 0.85 * ePenOnly;
+
+                    // 3. Southern soft accreting terrane/arc drifting NE into Continent E's southern flank
+                    const double terrane = EllipseThickness(x, y, 10200.0, 11800.0, 1150.0, 700.0);
+
+                    tVal = wCont + eCont + terrane;
+                    traitVal = wTrait * wCont + eTraitMass - 1.0 * terrane;
+
+                    // Smooth analytic mantle drive:
+                    //   - Divergent upwelling along x = 4200 km (west side moves -28 km/My, east side +38 km/My)
+                    //   - Oblique convergent trench along s = x + 0.25*(y - 6000) = 11400 km (east craton drifts -12 km/My)
+                    //   - Northeastward ocean-floor push carrying the southern terrane into Continent E
+                    const double riftPush = 0.5 * (1.0 + std::tanh((x - 4200.0) / 550.0));
+                    const double trenchS = x + 0.22 * (y - 6000.0);
+                    const double trenchDrop = 0.5 * (1.0 - std::tanh((trenchS - 11400.0) / 500.0));
+                    const double uRiftToTrench = -28.0 + 66.0 * riftPush; // -28 west of rift, +38 east of rift
+                    const double uBaseX = uRiftToTrench * trenchDrop - 12.0 * (1.0 - trenchDrop);
+                    const double uBaseY = -6.0 * riftPush * trenchDrop;
+
+                    // Smooth NE push localized in the southern ocean for the accreting terrane
+                    const double southMask = 0.5 * (1.0 + std::tanh((y - 8600.0) / 900.0)) *
+                                             0.5 * (1.0 + std::tanh((x - 7200.0) / 900.0)) *
+                                             0.5 * (1.0 - std::tanh((x - 14800.0) / 900.0));
+                    ux = uBaseX * (1.0 - 0.65 * southMask) + 32.0 * southMask;
+                    uy = uBaseY * (1.0 - 0.65 * southMask) - 34.0 * southMask;
                     break;
                 }
                 case SceneKind::Invalid:
