@@ -117,8 +117,8 @@ void OwnersCS(uint3 threadId : SV_DispatchThreadID, uint3 laneInGroup : SV_Group
                 const CrustStateData contState = LoadCrustStateIn(flattenedIdx);
                 const float stabAge = max(Globals.StepFrame.Time - contState.GetOrogenyTime(), 0.0f);
                 const float strength = ContinentalStrength(stabAge, contState.GetThickness());
-                // Strong craton overrides weak mobile belt; tie-break equal strength by previous plate then plate id.
-                const float tieBreak = ((previousPlate == int(plate)) ? 0.01f : 0.0f) + float(plate) * 1.0e-5f;
+                // Strong craton overrides weak mobile belt; hysteresis keeps equal-strength sutures from checkerboarding.
+                const float tieBreak = ((previousPlate == int(plate)) ? 0.15f : 0.0f) + float(plate) * 1.0e-5f;
                 score = ContinentPriority + strength + tieBreak;
             }
             else

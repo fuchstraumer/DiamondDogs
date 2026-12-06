@@ -25,10 +25,33 @@ internal static const uint QpNoPlate = 32u;
 
 internal static const float QpDragScale = 64.0f;
 internal static const float QpDragScaleInv = 1.0f / QpDragScale;
+internal static const float QpMantleTauScale = 8.0f;
+internal static const float QpMantleTauScaleInv = 1.0f / QpMantleTauScale;
 internal static const float QpJacScale = 16384.0f;
 internal static const float QpJacScaleInv = 1.0f / QpJacScale;
 internal static const float QpSlabScale = 4096.0f;
 internal static const float QpSlabScaleInv = 1.0f / QpSlabScale;
+
+// Hager & O'Connell (1981) degree-8 poloidal SH Green's function for slab-graveyard downwelling traction.
+// Radial response G_l = (r_s / R)^l / (l * (l + 1)) with r_s / R = 0.80 (~1270 km mid-mantle depth),
+// normalized so peak tangential velocity max_theta [K_8(cos theta) * sin theta] = 1.0 at theta = 21.5 deg.
+internal static const float SlabGraveyardDecayMy = 150.0f;
+internal static const float SlabGraveyardBreakoffMy = 10.0f;
+internal static const float SlabGraveyardMergeCos = 0.9659258f; // cos(15 deg)
+internal static const float SlabGraveyardFlowKmPerMyPerMkm2 = 3.0f;
+
+internal float EvaluateHagerOConnellK8(float mu)
+{
+    float k = 5.43518392f;
+    k = k * mu + 3.59681288f;
+    k = k * mu - 5.21138222f;
+    k = k * mu - 2.53621421f;
+    k = k * mu + 1.84717442f;
+    k = k * mu + 0.82007753f;
+    k = k * mu + 0.17149140f;
+    k = k * mu + 0.29148123f;
+    return k;
+}
 
 internal static const uint QpAccJx = 0u;
 internal static const uint QpAccJy = 1u;
@@ -69,9 +92,11 @@ groupshared float gs_PlateImpulseSum[32];
 
 groupshared float3 gs_RowJ[QpMaxSolvedRows];
 groupshared float gs_RowLambda[QpMaxSolvedRows];
-// trench rows: the allowed advance of the overriding plate toward the trench (km/My)
+// trench rows: allowed overriding advance (km/My); suture rows: lower tensile bound lambdaMin (<= 0)
 groupshared float gs_RowTarget[QpMaxSolvedRows];
 groupshared uint gs_PrevCount;
+groupshared float4 gs_Graveyard[QpGraveyardMaxSources];
+groupshared uint gs_GraveyardCount;
 
 internal uint PackQpRowKey(uint kind, uint plateA, uint plateB, uint coarseCell)
 {
@@ -122,7 +147,7 @@ internal uint FindOrInsertQpSlot(uint key)
     return QpNoSlot;
 }
 
-internal void WaveAddPlateDrag(uint plate, int w, int3 m0, int3 m1)
+internal void WaveAddPlateDrag(uint plate, int w, int3 m0, int3 m1, int3 mantleTau)
 {
     if (SUBGROUP_CAP >= 1u)
     {
@@ -133,6 +158,7 @@ internal void WaveAddPlateDrag(uint plate, int w, int3 m0, int3 m1)
             const int sumW = WaveActiveSum(match ? w : 0);
             const int3 sumM0 = WaveActiveSum(match ? m0 : 0.xxx);
             const int3 sumM1 = WaveActiveSum(match ? m1 : 0.xxx);
+            const int3 sumTau = WaveActiveSum(match ? mantleTau : 0.xxx);
 
             if (match && WavePrefixCountBits(match) == 0u)
             {
@@ -144,6 +170,9 @@ internal void WaveAddPlateDrag(uint plate, int w, int3 m0, int3 m1)
                 QpWorkspace.Add(base + 4u, sumM1.x);
                 QpWorkspace.Add(base + 5u, sumM1.y);
                 QpWorkspace.Add(base + 6u, sumM1.z);
+                QpWorkspace.Add(base + 7u, sumTau.x);
+                QpWorkspace.Add(base + 8u, sumTau.y);
+                QpWorkspace.Add(base + 9u, sumTau.z);
             }
 
             if (match)
@@ -163,6 +192,9 @@ internal void WaveAddPlateDrag(uint plate, int w, int3 m0, int3 m1)
     QpWorkspace.Add(base + 4u, m1.x);
     QpWorkspace.Add(base + 5u, m1.y);
     QpWorkspace.Add(base + 6u, m1.z);
+    QpWorkspace.Add(base + 7u, mantleTau.x);
+    QpWorkspace.Add(base + 8u, mantleTau.y);
+    QpWorkspace.Add(base + 9u, mantleTau.z);
 }
 
 internal void AddQpRowGeometry(uint base, float3 worldPos, float3 jac)
@@ -299,7 +331,39 @@ internal bool IsSutureYielding(uint lowPlate, uint highPlate, uint worldPoint)
     return false;
 }
 
-// Clears QpWorkspace and SutureVolumeBank at the start of each step (1 workgroup of 256 threads).
+// True when the last solve held the suture row of (lowPlate, highPlate) at worldPoint's segment in compression
+// (lambda > 0). Used by ClassifyGap to prevent 1-cell suture pockets from spawning fresh oceanic crust.
+internal bool IsSutureCompressive(uint lowPlate, uint highPlate, uint worldPoint)
+{
+    const uint order = Globals.StepFrame.HealpixOrder;
+    const uint coarseShift = (order > QpSegmentOrder) ? (2u * (order - QpSegmentOrder)) : 0u;
+    const uint key = PackQpRowKey(QpRowKindSuture, lowPlate, highPlate, (worldPoint >> coarseShift) & 0xFFFu);
+    uint lo = 0u;
+    uint hi = min(QpWarmState.Load(0u), QpMaxSolvedRows);
+
+    while (lo < hi)
+    {
+        const uint mid = (lo + hi) >> 1u;
+        const uint midKey = QpWarmState.Load(4u + mid * 2u + 0u);
+
+        if (midKey == key)
+        {
+            const float lambda = asfloat(QpWarmState.Load(4u + mid * 2u + 1u));
+            return lambda > 0.0f;
+        }
+
+        if (midKey < key)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+
+    return false;
+}
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void QpClearCS(uint3 threadId : SV_DispatchThreadID)
@@ -313,6 +377,137 @@ void QpClearCS(uint3 threadId : SV_DispatchThreadID)
     {
         SutureVolumeBank.Store(word, 0u);
     }
+
+    // Update persistent slab-graveyard point sources deterministically on lane 0 from EdgeChainStateIn.
+    if (threadId.x == 0u && Globals.PlanetConfig.QpSolverEnabled != 0u)
+    {
+        const float dt = Globals.StepFrame.TimeStepMy;
+        const float decay = exp(-dt / SlabGraveyardDecayMy);
+        const float sinkTimeMy = (Globals.PlanetConfig.SlabSinkTimeMy > 0.0f) ? Globals.PlanetConfig.SlabSinkTimeMy : 50.0f;
+        const float cellKm = Globals.PlanetConfig.PlanetRadiusKm * sqrt(4.0f * Pi / float(Globals.StepFrame.PointCount));
+
+        float4 sources[QpGraveyardMaxSources];
+
+        for (uint i = 0u; i < QpGraveyardMaxSources; ++i)
+        {
+            const uint gBase = QpGraveyardBase + i * QpGraveyardStride;
+            float4 s = float4(
+                asfloat(QpWarmState.Load(gBase + 0u)),
+                asfloat(QpWarmState.Load(gBase + 1u)),
+                asfloat(QpWarmState.Load(gBase + 2u)),
+                asfloat(QpWarmState.Load(gBase + 3u)) * decay);
+
+            if (s.w < 0.01f)
+            {
+                s = 0.0f.xxxx;
+            }
+
+            sources[i] = s;
+        }
+
+        for (uint slot = 0u; slot < EdgeChainSlots; ++slot)
+        {
+            const uint stateBase = slot * ChainStateStride;
+            const uint kind = EdgeChainStateIn.Load(stateBase + ChainStateKind);
+
+            if (kind == ChainKindFree)
+            {
+                continue;
+            }
+
+            const float slabLengthKm = asfloat(EdgeChainStateIn.Load(stateBase + ChainStateSlabLengthKm));
+            const uint chainCells = EdgeChainStateIn.Load(stateBase + ChainStateCells);
+
+            if (slabLengthKm <= 10.0f || chainCells == 0u)
+            {
+                continue;
+            }
+
+            const float3 center = float3(
+                asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosX)),
+                asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosY)),
+                asfloat(EdgeChainStateIn.Load(stateBase + ChainStatePosZ)));
+            const float centerLen = length(center);
+
+            if (centerLen < 1.0e-4f)
+            {
+                continue;
+            }
+
+            const float3 unitCenter = center / centerLen;
+            const float trenchLengthKm = 0.5f * float(chainCells) * cellKm;
+            const float downAgeFactor = asfloat(EdgeChainStateIn.Load(stateBase + ChainStateDownAgeFactor));
+            // Active slabs feed the lower mantle over sinkTimeMy; plugged/detached slabs drop over breakoff time.
+            const float sinkRate = (downAgeFactor < 0.1f) ? (1.0f / SlabGraveyardBreakoffMy) : (1.0f / sinkTimeMy);
+            const float dMassMkm2 = (slabLengthKm * trenchLengthKm * 1.0e-6f) * min(dt * sinkRate, 1.0f);
+
+            if (dMassMkm2 <= 0.0f)
+            {
+                continue;
+            }
+
+            int mergeIdx = -1;
+            float bestDot = SlabGraveyardMergeCos;
+            int emptyIdx = -1;
+            int weakestIdx = 0;
+            float weakestMass = 1.0e30f;
+
+            for (uint i = 0u; i < QpGraveyardMaxSources; ++i)
+            {
+                const float mass = sources[i].w;
+
+                if (mass <= 0.0f)
+                {
+                    if (emptyIdx < 0)
+                    {
+                        emptyIdx = int(i);
+                    }
+
+                    continue;
+                }
+
+                const float d = dot(sources[i].xyz, unitCenter);
+
+                if (d > bestDot)
+                {
+                    bestDot = d;
+                    mergeIdx = int(i);
+                }
+
+                if (mass < weakestMass)
+                {
+                    weakestMass = mass;
+                    weakestIdx = int(i);
+                }
+            }
+
+            if (mergeIdx >= 0)
+            {
+                const float4 cur = sources[mergeIdx];
+                const float newMass = cur.w + dMassMkm2;
+                const float3 blended = cur.xyz * cur.w + unitCenter * dMassMkm2;
+                const float bLen = length(blended);
+                sources[mergeIdx] = float4((bLen > 1.0e-5f) ? (blended / bLen) : unitCenter, newMass);
+            }
+            else if (emptyIdx >= 0)
+            {
+                sources[emptyIdx] = float4(unitCenter, dMassMkm2);
+            }
+            else if (dMassMkm2 > weakestMass)
+            {
+                sources[weakestIdx] = float4(unitCenter, dMassMkm2);
+            }
+        }
+
+        for (uint i = 0u; i < QpGraveyardMaxSources; ++i)
+        {
+            const uint gBase = QpGraveyardBase + i * QpGraveyardStride;
+            QpWarmState.Store(gBase + 0u, asuint(sources[i].x));
+            QpWarmState.Store(gBase + 1u, asuint(sources[i].y));
+            QpWarmState.Store(gBase + 2u, asuint(sources[i].z));
+            QpWarmState.Store(gBase + 3u, asuint(sources[i].w));
+        }
+    }
 }
 
 // Accumulates per-plate 3x3 basal drag tensors and per-segment (~407 km order-4 HEALPix) QP contact rows.
@@ -323,11 +518,41 @@ void QpClearCS(uint3 threadId : SV_DispatchThreadID)
 //     plate against the mantle frame.
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID)
+void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID)
 {
     if (Globals.PlanetConfig.QpSolverEnabled == 0u)
     {
         return;
+    }
+
+    // Load active slab-graveyard sources once per workgroup in deterministic slot order (uniform across all 64 lanes).
+    {
+        const uint gLane = groupThreadId.x;
+        const uint gBase = QpGraveyardBase + gLane * QpGraveyardStride;
+        gs_Graveyard[gLane] = float4(
+            asfloat(QpWarmState.Load(gBase + 0u)),
+            asfloat(QpWarmState.Load(gBase + 1u)),
+            asfloat(QpWarmState.Load(gBase + 2u)),
+            asfloat(QpWarmState.Load(gBase + 3u)));
+        GroupMemoryBarrierWithGroupSync();
+
+        if (gLane == 0u)
+        {
+            uint count = 0u;
+
+            for (uint i = 0u; i < QpGraveyardMaxSources; ++i)
+            {
+                if (gs_Graveyard[i].w > 0.0f)
+                {
+                    gs_Graveyard[count] = gs_Graveyard[i];
+                    count += 1u;
+                }
+            }
+
+            gs_GraveyardCount = count;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
     }
 
     const uint point = threadId.x;
@@ -353,13 +578,27 @@ void QpAccumulateCS(uint3 threadId : SV_DispatchThreadID)
     const CrustFlagBits bestFlags = LoadCrustFlagsIn(bestFlat);
     const bool bestCont = bestFlags.IsAlive() && bestFlags.IsContinental();
 
-    // 1. Per-plate area-integral basal drag tensor: D_i ~ sum (1 + keel * isCont) * (I - p p^T)
+    // 1. Per-plate area-integral basal drag tensor D_i and Hager-O'Connell slab-graveyard mantle traction torque.
     const float dragWeight = 1.0f + (bestCont ? Globals.PlanetConfig.KeelDragScale : 0.0f);
     const float dragScaled = dragWeight * QpDragScale;
     const int intW = int(round(dragScaled));
     const int3 intM0 = int3(round(float3(worldPos.x * worldPos.x, worldPos.x * worldPos.y, worldPos.x * worldPos.z) * dragScaled));
     const int3 intM1 = int3(round(float3(worldPos.y * worldPos.y, worldPos.y * worldPos.z, worldPos.z * worldPos.z) * dragScaled));
-    WaveAddPlateDrag(uint(bestPlate), intW, intM0, intM1);
+
+    float3 vMantle = 0.0f.xxx;
+    const uint graveyardCount = gs_GraveyardCount;
+    const float flowScale = SlabGraveyardFlowKmPerMyPerMkm2 * Globals.PlanetConfig.MantleVigor;
+
+    for (uint g = 0u; g < graveyardCount; ++g)
+    {
+        const float4 src = gs_Graveyard[g];
+        const float mu = dot(worldPos, src.xyz);
+        const float3 tangentToSrc = src.xyz - mu * worldPos;
+        vMantle += tangentToSrc * (src.w * flowScale * EvaluateHagerOConnellK8(mu));
+    }
+
+    const int3 intMantleTau = int3(round(cross(worldPos, vMantle) * (dragWeight * QpMantleTauScale)));
+    WaveAddPlateDrag(uint(bestPlate), intW, intM0, intM1, intMantleTau);
 
     const uint coarseShift = (order > QpSegmentOrder) ? (2u * (order - QpSegmentOrder)) : 0u;
     const uint coarseCell = (point >> coarseShift) & 0xFFFu;
@@ -783,23 +1022,13 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
         }
         else
         {
-            // Smooth ONLY the driving torque tau_i BEFORE the QP solve (using PlateSlabMemory) so 1-step boundary
-            // fluctuations do not flick poles by 30-80 deg while QP contact locks remain instantaneous and exact.
-            const float3 rawTau = (pull * Globals.PlanetConfig.SlabPullSpeedLegacy +
-                                   plateRift.xyz * (riftPush * basalDrag)) * mantleVigor;
-            const float4 prevTauMem = PlateSlabMemory.Load(plate);
-            const float tauAlpha = clamp(dt * mantleVigor / max(Globals.PlanetConfig.PlateDragTime, dt), 0.0f, 1.0f);
-            const float3 smoothTau = (prevTauMem.w > 0.5f)
-                ? lerp(prevTauMem.xyz, rawTau, tauAlpha)
-                : rawTau;
-            PlateSlabMemory.Store(plate, float4(smoothTau, 1.0f));
-            gs_PlateUnconSlab[plate] = smoothTau / max(basalDrag, 1.0e-4f);
-
             // Area-integral basal drag tensor D_i = areaScale * <w * (I - p p^T)> + reg * basalDrag * I
+            // and basal mantle traction torque tau_mantle = areaScale * <w * (p x v_mantle)>.
             const uint dragBase = QpPlateDragBase + plate * QpPlateDragStride;
             const float sumW = float(QpWorkspaceIn.Load(dragBase + 0u)) * QpDragScaleInv;
             float3 dDiag = basalDrag.xxx;
             float3 dOff = 0.0f.xxx;
+            float3 mantleTau = 0.0f.xxx;
 
             if (sumW > 1.0e-3f)
             {
@@ -811,11 +1040,28 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
                     float(QpWorkspaceIn.Load(dragBase + 2u)),
                     float(QpWorkspaceIn.Load(dragBase + 3u)),
                     float(QpWorkspaceIn.Load(dragBase + 5u))) * QpDragScaleInv;
+                const float3 sumMantleTau = float3(
+                    float(QpWorkspaceIn.Load(dragBase + 7u)),
+                    float(QpWorkspaceIn.Load(dragBase + 8u)),
+                    float(QpWorkspaceIn.Load(dragBase + 9u))) * QpMantleTauScaleInv;
                 const float scale = basalDrag / sumW;
                 const float reg = 0.05f * basalDrag;
                 dDiag = (sumW.xxx - mDiag) * scale + reg.xxx;
                 dOff = -mOff * scale;
+                mantleTau = sumMantleTau * scale;
             }
+
+            // Smooth ONLY the driving torque tau_i BEFORE the QP solve (using PlateSlabMemory) so 1-step boundary
+            // fluctuations do not flick poles by 30-80 deg while QP contact locks remain instantaneous and exact.
+            const float3 rawTau = (pull * Globals.PlanetConfig.SlabPullSpeedLegacy +
+                                   plateRift.xyz * (riftPush * basalDrag)) * mantleVigor + mantleTau;
+            const float4 prevTauMem = PlateSlabMemory.Load(plate);
+            const float tauAlpha = clamp(dt * mantleVigor / max(Globals.PlanetConfig.PlateDragTime, dt), 0.0f, 1.0f);
+            const float3 smoothTau = (prevTauMem.w > 0.5f)
+                ? lerp(prevTauMem.xyz, rawTau, tauAlpha)
+                : rawTau;
+            PlateSlabMemory.Store(plate, float4(smoothTau, 1.0f));
+            gs_PlateUnconSlab[plate] = smoothTau / max(basalDrag, 1.0e-4f);
 
             float3 invDiag;
             float3 invOff;
@@ -841,7 +1087,9 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
     // Step 4: Unpack sorted QP rows in parallel and look up warm-start lambdas.
     const float slabUnitPerKm = Globals.PlanetConfig.SlabPullSpeedLegacy * mantleVigor;
     const float cratonT = max(Globals.PlanetConfig.CratonThicknessKm, 1.0f);
-    const float plateauSpanT = max(Globals.PlanetConfig.PlateauTargetKm - cratonT, 10.0f);
+    const float plateauT = max(Globals.PlanetConfig.PlateauTargetKm, cratonT + 10.0f);
+    const float cratonT2 = cratonT * cratonT;
+    const float plateauGpeSpan = max(plateauT * plateauT - cratonT2, 1.0f);
 
     for (uint r = lane; r < rowCount; r += QpSolveGroupSize)
     {
@@ -883,21 +1131,23 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
             const float meanStabA = float(QpWorkspaceIn.Load(accBase + QpAccStabAgeA)) * 0.1f * invCells;
             const float meanStabB = float(QpWorkspaceIn.Load(accBase + QpAccStabAgeB)) * 0.1f * invCells;
 
-            // Weaker side governs yield initiation; gravitational potential energy grows quadratically with T
-            // so thick plateaus (~68-70 km) lock vertical thickening and force lateral widening or plate rotation.
+            // Molnar & Lyon-Caen (1988) GPE resistance: compressive yield F(T) starts low at normal craton thickness
+            // (lithospheric yield ~ 0.15 * minStr * F_slab) and rises with (T^2 - T_0^2) toward SutureYieldRatio * F_slab
+            // at PlateauTargetKm (~68 km), so belts grow taller then wider. Tensile bound stays welded so sutures do not crack.
             const float strA = ContinentalStrength(meanStabA, meanTA);
             const float strB = ContinentalStrength(meanStabB, meanTB);
             const float minStr = min(strA, strB);
             const float maxT = max(meanTA, meanTB);
-            const float excessNorm = max((maxT - cratonT) / plateauSpanT, 0.0f);
-            const float gpeFactor = 1.0f + 4.0f * excessNorm * excessNorm;
-            const float fMaxPerKm = Globals.PlanetConfig.SutureYieldRatio * slabUnitPerKm * (0.5f * minStr + 0.5f * gpeFactor);
-            const float lambdaMax = max(fMaxPerKm * segmentLenKm, 0.0f);
+            const float gpeNorm = max(maxT * maxT - cratonT2, 0.0f) / plateauGpeSpan;
+            const float fCompressPerKm = slabUnitPerKm * (0.15f * minStr + Globals.PlanetConfig.SutureYieldRatio * gpeNorm);
+            const float fTensilePerKm = max(fCompressPerKm, Globals.PlanetConfig.SutureYieldRatio * slabUnitPerKm);
+            const float lambdaMax = max(fCompressPerKm * segmentLenKm, 0.0f);
+            const float lambdaMin = -max(fTensilePerKm * segmentLenKm, 0.0f);
 
             gs_RowJ[r] = unitJ;
             gs_QpSlotOrMax[r] = asuint(lambdaMax);
-            // two-sided: a suture resists opening as well as closing, up to the same strength (a weld)
-            gs_RowLambda[r] = clamp(LookupWarmLambda(key, prevCount), -lambdaMax, lambdaMax);
+            gs_RowTarget[r] = lambdaMin;
+            gs_RowLambda[r] = clamp(LookupWarmLambda(key, prevCount), lambdaMin, lambdaMax);
         }
         else if (kind == QpRowKindTrench)
         {
@@ -989,7 +1239,8 @@ void QpMovePlatesCS(uint3 laneInGroup : SV_GroupThreadID)
 
                     const float violation = dot(j, gs_PlateU[pA] - gs_PlateU[pB]);
                     const float oldLam = gs_RowLambda[r];
-                    const float newLam = clamp(oldLam + violation / compliance, -lamMax, lamMax);
+                    const float lamMin = gs_RowTarget[r];
+                    const float newLam = clamp(oldLam + violation / compliance, lamMin, lamMax);
                     const float dLam = newLam - oldLam;
 
                     if (dLam != 0.0f)

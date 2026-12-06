@@ -653,6 +653,28 @@ int ClassifyGap(uint plate, uint cell)
             }
         }
 
+        // A 1-cell gap inside a compressive continental suture (lambda > 0, no oceanic neighbor) cannot birth
+        // new oceanic crust; close the pocket by copying the adjacent continental cell.
+        if (continentalSource != k_NoCopySource && oceanSource == k_NoCopySource)
+        {
+            bool onCompressiveSuture = false;
+
+            for (uint k = 0u; k < otherPlateCount; ++k)
+            {
+                const uint otherP = uint(otherPlates[k]);
+                if (IsSutureCompressive(min(plate, otherP), max(plate, otherP), worldPoint))
+                {
+                    onCompressiveSuture = true;
+                    break;
+                }
+            }
+
+            if (onCompressiveSuture)
+            {
+                return continentalSource | GapHoleCopyBit;
+            }
+        }
+
         // True spreading (opening > 0.5 km/My and steeper than TransformDeadBandSin = sin 20 deg) births fresh 0 My
         // oceanic crust cleanly, even on ultraslow ridges (avoids alternating 0 My / old-crust comb teeth across a
         // 5 km/My speed cutoff). Pure/oblique transforms (< 20 deg) continue existing ocean crust; closing boundaries

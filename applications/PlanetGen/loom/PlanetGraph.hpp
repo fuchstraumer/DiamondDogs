@@ -136,8 +136,8 @@ namespace planet_loom
     inline constexpr loom::ResourceKey<loom::Buffer> QpWorkspace{ "Planet.QpWorkspace" };
     inline constexpr loom::ResourceKey<loom::Buffer> QpWarmState{ "Planet.QpWarmState" };
     inline constexpr loom::ResourceKey<loom::Buffer> SutureVolumeBank{ "Planet.SutureVolumeBank" };
-    inline constexpr uint32_t k_QpWorkspaceWordCount = 39168u;
-    inline constexpr uint32_t k_QpWarmStateWordCount = 5124u;
+    inline constexpr uint32_t k_QpWorkspaceWordCount = 39296u;
+    inline constexpr uint32_t k_QpWarmStateWordCount = 5380u;
     inline constexpr uint32_t k_SutureVolumeBankWordCount = 1536u;
 
     // Declared scratch (headless) / persistent-in-live-mode buffers

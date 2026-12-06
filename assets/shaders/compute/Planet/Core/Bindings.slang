@@ -640,31 +640,34 @@ Words HealpixStateDump;
 // Open-addressed hash table of order-4 HEALPix boundary segments (~407 km) plus per-plate 3x3 basal drag tensors:
 //   [0 .. 2047]            : QpRowKeys (0 = empty, else packed 24-bit positive key)
 //   [2048 .. 2048+36863]   : QpRowAccum (2048 slots x 18 fixed-point ints)
-//   [38912 .. 38912+255]   : QpPlateDrag (32 plates x 8 fixed-point ints: W, Mxx, Mxy, Mxz, Myy, Myz, Mzz, pad)
+//   [38912 .. 38912+383]   : QpPlateDrag (32 plates x 12 fixed-point ints: W, Mxx..Mzz, MantleTx..Tz, pad2)
 static const uint QpTableSize = 2048u;
 static const uint QpRowAccumBase = QpTableSize;
 static const uint QpRowAccumStride = 18u;
 static const uint QpPlateDragBase = QpRowAccumBase + QpTableSize * QpRowAccumStride;
-static const uint QpPlateDragStride = 8u;
+static const uint QpPlateDragStride = 12u;
 static const uint QpWorkspaceWords = QpPlateDragBase + 32u * QpPlateDragStride;
-// Persistent warm-start table: word 0 = sorted row count (0..1024), followed by 1024 x (key, asuint(lambda)).
-// Then a diagnostics block, 1024 x (asuint(lambdaMax), asuint(lengthKm), cells), that only the plate log reads.
+// Persistent warm-start table: word 0 = sorted row count (0..1024), followed by 1024 x (key, asuint(lambda)),
+// diagnostics block 1024 x (asuint(lambdaMax), asuint(lengthKm), cells), and 64 x float4 slab graveyard sources.
 static const uint QpMaxSolvedRows = 1024u;
 static const uint QpWarmDiagBase = 4u + QpMaxSolvedRows * 2u;
 static const uint QpWarmDiagStride = 3u;
-static const uint QpWarmStateWords = QpWarmDiagBase + QpMaxSolvedRows * QpWarmDiagStride;
+static const uint QpGraveyardMaxSources = 64u;
+static const uint QpGraveyardBase = QpWarmDiagBase + QpMaxSolvedRows * QpWarmDiagStride;
+static const uint QpGraveyardStride = 4u;
+static const uint QpWarmStateWords = QpGraveyardBase + QpGraveyardMaxSources * QpGraveyardStride;
 // Order-3 HEALPix suture volume bank (12 * 4^3 = 768 cells x 2 uints: bankedMeters, beltWeightSum)
 static const uint SutureBankOrder = 3u;
 static const uint SutureBankCells = 768u;
 static const uint SutureBankWords = SutureBankCells * 2u;
 
-[ls_element_count("39168")]
+[ls_element_count("39296")]
 SignedCounters QpWorkspace;
 [ls_resource_tags("SameAs:QpWorkspace")]
-[ls_element_count("39168")]
+[ls_element_count("39296")]
 IntsIn QpWorkspaceIn;
 
-[ls_element_count("5124")]
+[ls_element_count("5380")]
 Words QpWarmState;
 
 [ls_element_count("1536")]

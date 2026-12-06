@@ -95,10 +95,8 @@ internal void BluntIfBuriedContinent(uint plate, uint cell)
 
     if (meters > 0u)
     {
-        // Bank against topCell's own world pixel so topCell is guaranteed to land in the same JFA belt bucket.
-        const float3 topWorld = PlateToWorld(HealpixPixToVec(topCell, order), LoadRotation(uint(topPlate)));
-        const uint topWorldPix = HealpixVecToPix(topWorld, order);
-        const uint bankCell = SutureBankCellForPixel(topWorldPix);
+        // Bank against worldPoint (verified FrontTypeCollision) so JFA belt cells map to the same order-3 bucket.
+        const uint bankCell = SutureBankCellForPixel(worldPoint);
         SutureVolumeBank.Add(bankCell * 2u + 0u, meters);
     }
 }
