@@ -108,3 +108,30 @@ target_link_libraries(PlanetGenLoom PRIVATE
 add_dependencies(PlanetGenLoom planet_gen_shaders)
 set_target_properties(PlanetGenLoom PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetGenLoom LIBRARY)
+
+# PlanetContinuumFlat: flat-grid thin-viscous-sheet continuum L0 (G0i GPU port)
+set(PLANET_CONTINUUM_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetContinuum")
+
+lodestone_add_shader_cook(planet_continuum_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    TARGETS spirv
+    OPTIONS --O3 --g3
+    MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumFlat.slang")
+set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
+
+add_executable(PlanetContinuumFlat
+    "continuum/main.cpp"
+    "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumFlat.slang"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
+add_dependencies(PlanetContinuumFlat planet_continuum_shaders)
+target_include_directories(PlanetContinuumFlat PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+target_link_libraries(PlanetContinuumFlat PRIVATE bootstrap_vulkan loom_vulkan)
+target_compile_definitions(PlanetContinuumFlat PRIVATE
+    "NOMINMAX"
+    "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(PlanetContinuumFlat PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetContinuumFlat LIBRARY)
