@@ -85,6 +85,12 @@ namespace
     constexpr double k_ElevPerT = 0.15;
     constexpr double k_SecondsPerMy = 3.15576e13;
 
+    // Physical Airy GPE constants (Option B: g * rho_c * (1 - rho_c / rho_m) / (2 * a0_eff))
+    constexpr double k_GravityMPerS2 = 9.81;
+    constexpr double k_RhoCrustKgPerM3 = 2800.0;
+    constexpr double k_RhoMantleKgPerM3 = 3300.0;
+    constexpr double k_EffectiveBasalDragPaSPerM = 5.0e15;
+
     // Scene geometry constants (matches scenes_flat.py)
     constexpr double k_ContinentTKm = 36.0;
     constexpr double k_EdgeRampKm = 150.0;
@@ -104,6 +110,7 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> ParamsKey{ "Continuum.Params" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessKey{ "Continuum.Thickness" };
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Continuum.Volc" };
+    constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Continuum.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Continuum.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> DriveXKey{ "Continuum.DriveX" };
     constexpr loom::ResourceKey<loom::Buffer> DriveYKey{ "Continuum.DriveY" };
@@ -131,12 +138,14 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> ScaleKey{ "Continuum.Scale" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Continuum.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Continuum.VolcScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Continuum.TraitScratch" };
 
     constexpr loom::SequenceKey MainSequence{ "Continuum.Main" };
     constexpr loom::PassGroupKey PrepGroup{ "Continuum.Group.Prep" };
     constexpr loom::PassGroupKey PtBatchGroup{ "Continuum.Group.PtBatch" };
     constexpr loom::PassGroupKey VelAndEdotGroup{ "Continuum.Group.VelAndEdot" };
     constexpr loom::PassGroupKey TransportGroup{ "Continuum.Group.Transport" };
+    constexpr loom::PassGroupKey TransportYXGroup{ "Continuum.Group.TransportYX" };
     constexpr loom::ParamsKey<PlumePushParams> PlumePushKey{ "Continuum.PlumePush" };
 
     enum class SceneKind : uint8_t
@@ -158,6 +167,10 @@ namespace
         double OnMy;
     };
 
+    constexpr uint32_t k_FlagStaggeredAdvect = 1u;
+    constexpr uint32_t k_FlagPhysicalGpe = 2u;
+    constexpr uint32_t k_FlagNoStall = 4u;
+
     struct RunOptions
     {
         SceneKind Scene;
@@ -167,6 +180,13 @@ namespace
         float PtCfl;
         int32_t PtMaxIters;
         rhi::ValidationLayers Validation;
+        std::optional<double> DxKmOverride;
+        std::optional<double> DtMyOverride;
+        bool StrangSplit;
+        bool StaggeredAdvect;
+        bool PhysicalGpe;
+        bool NoStall;
+        bool TraitsEnabled;
     };
 
     struct SceneData
@@ -179,6 +199,7 @@ namespace
         int32_t Steps;
         std::vector<int32_t> CaptureSteps;
         std::vector<float> T0;
+        std::vector<float> Trait0;
         std::vector<float> DriveX;
         std::vector<float> DriveY;
         std::vector<PlumeSpec> Plumes;
@@ -198,6 +219,7 @@ namespace
         GraphicsResource Params;
         GraphicsResource Thickness;
         GraphicsResource Volc;
+        GraphicsResource Trait;
         GraphicsResource Edot;
         GraphicsResource DriveX;
         GraphicsResource DriveY;
@@ -224,7 +246,10 @@ namespace
     double EllipseThickness(double x, double y, double cx, double cy, double rx_km, double ry_km) noexcept;
     double PeninsulaBodyB(double x, double y) noexcept;
     double PlumeOnTime(double t0, double t1, double period_my, double on_my) noexcept;
-    SceneData BuildScene(SceneKind kind);
+    SceneData BuildScene(SceneKind kind,
+                         std::optional<double> dx_override,
+                         std::optional<double> dt_override,
+                         bool traits_enabled);
     UniformsHost MakeUniforms(const SceneData& scene,
                               const RunOptions& options,
                               int32_t smooth_sweeps,
@@ -272,6 +297,13 @@ int main(int argc, char** argv)
         .PtCfl = 0.85f,
         .PtMaxIters = 2048,
         .Validation = rhi::ValidationLayers::Full,
+        .DxKmOverride = std::nullopt,
+        .DtMyOverride = std::nullopt,
+        .StrangSplit = false,
+        .StaggeredAdvect = true,
+        .PhysicalGpe = true,
+        .NoStall = true,
+        .TraitsEnabled = false,
     };
 
     if (!ParseOptions(arguments, options))
@@ -279,7 +311,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const SceneData scene = BuildScene(options.Scene);
+    const SceneData scene = BuildScene(options.Scene, options.DxKmOverride, options.DtMyOverride, options.TraitsEnabled);
     const int32_t cellCount = scene.Width * scene.Height;
     const int32_t uCount = scene.Height * (scene.Width + 1);
     const int32_t vCount = (scene.Height + 1) * scene.Width;
@@ -375,6 +407,7 @@ int main(int argc, char** argv)
         CreateAndSupplyUniformBuffer(resources, *graph, ParamsKey, initialUniforms, bufs.Params) &&
         CreateAndSupplyDeviceBuffer(resources, *graph, ThicknessKey, scene.T0, "Continuum.Thickness", bufs.Thickness) &&
         CreateAndSupplyDeviceBuffer(resources, *graph, VolcKey, zeroCells, "Continuum.Volc", bufs.Volc) &&
+        CreateAndSupplyDeviceBuffer(resources, *graph, TraitKey, scene.Trait0, "Continuum.Trait", bufs.Trait) &&
         CreateAndSupplyDeviceBuffer(resources, *graph, EdotKey, zeroCells, "Continuum.Edot", bufs.Edot) &&
         CreateAndSupplyDeviceBuffer(resources, *graph, DriveXKey, scene.DriveX, "Continuum.DriveX", bufs.DriveX) &&
         CreateAndSupplyDeviceBuffer(resources, *graph, DriveYKey, scene.DriveY, "Continuum.DriveY", bufs.DriveY) &&
@@ -426,6 +459,7 @@ int main(int argc, char** argv)
 
     std::vector<float> capturedT;
     std::vector<float> capturedVolc;
+    std::vector<float> capturedTrait;
     std::vector<float> capturedVx;
     std::vector<float> capturedVy;
     std::vector<float> capturedEdot;
@@ -434,6 +468,7 @@ int main(int argc, char** argv)
 
     capturedT.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
     capturedVolc.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
+    capturedTrait.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
     capturedVx.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
     capturedVy.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
     capturedEdot.reserve(scene.CaptureSteps.size() * static_cast<size_t>(cellCount));
@@ -527,6 +562,13 @@ int main(int argc, char** argv)
 
             capturedVolc.insert(capturedVolc.end(), scratchCell.begin(), scratchCell.end());
 
+            if (!ReadbackFloats(resources, *graph, bufs.Trait, cellReadback, scratchCell))
+            {
+                return 1;
+            }
+
+            capturedTrait.insert(capturedTrait.end(), scratchCell.begin(), scratchCell.end());
+
             if (!ReadbackFloats(resources, *graph, bufs.Edot, cellReadback, scratchCell))
             {
                 return 1;
@@ -583,9 +625,12 @@ int main(int argc, char** argv)
 
         graph->Set(PlumePushKey, plumePush);
 
+        const loom::PassGroupKey transportKey = (options.StrangSplit && ((step & 1) != 0))
+            ? TransportYXGroup
+            : TransportGroup;
         double transportMs = 0.0;
 
-        if (!TickGroup(*graph, resources, TransportGroup, transportMs))
+        if (!TickGroup(*graph, resources, transportKey, transportMs))
         {
             return 1;
         }
@@ -643,6 +688,7 @@ int main(int argc, char** argv)
         const bool wrote =
             WriteBinaryFloats(options.OutDir / "T_frames.f32", capturedT) &&
             WriteBinaryFloats(options.OutDir / "volc_frames.f32", capturedVolc) &&
+            WriteBinaryFloats(options.OutDir / "trait_frames.f32", capturedTrait) &&
             WriteBinaryFloats(options.OutDir / "vx_frames.f32", capturedVx) &&
             WriteBinaryFloats(options.OutDir / "vy_frames.f32", capturedVy) &&
             WriteBinaryFloats(options.OutDir / "edot_frames.f32", capturedEdot);
@@ -739,6 +785,7 @@ int main(int argc, char** argv)
     WaitAndDestroy(resources, bufs.DriveY);
     WaitAndDestroy(resources, bufs.DriveX);
     WaitAndDestroy(resources, bufs.Edot);
+    WaitAndDestroy(resources, bufs.Trait);
     WaitAndDestroy(resources, bufs.Volc);
     WaitAndDestroy(resources, bufs.Thickness);
     WaitAndDestroy(resources, bufs.Params);
@@ -846,6 +893,60 @@ namespace
                     return false;
                 }
             }
+            else if (arg.starts_with("--dx="))
+            {
+                const std::string_view val = arg.substr(5u);
+                double parsed = 0.0;
+                const auto res = std::from_chars(val.data(), val.data() + val.size(), parsed);
+
+                if (res.ec != std::errc{} || parsed <= 0.0)
+                {
+                    std::cerr << std::format("Invalid --dx '{}'\n", val);
+                    return false;
+                }
+
+                out_options.DxKmOverride = parsed;
+            }
+            else if (arg.starts_with("--dt="))
+            {
+                const std::string_view val = arg.substr(5u);
+                double parsed = 0.0;
+                const auto res = std::from_chars(val.data(), val.data() + val.size(), parsed);
+
+                if (res.ec != std::errc{} || parsed <= 0.0)
+                {
+                    std::cerr << std::format("Invalid --dt '{}'\n", val);
+                    return false;
+                }
+
+                out_options.DtMyOverride = parsed;
+            }
+            else if (arg == "--strang")
+            {
+                out_options.StrangSplit = true;
+            }
+            else if (arg == "--legacy-g0i")
+            {
+                out_options.StaggeredAdvect = false;
+                out_options.PhysicalGpe = false;
+                out_options.NoStall = false;
+            }
+            else if (arg == "--staggered-advect")
+            {
+                out_options.StaggeredAdvect = true;
+            }
+            else if (arg == "--phys-gpe")
+            {
+                out_options.PhysicalGpe = true;
+            }
+            else if (arg == "--no-stall")
+            {
+                out_options.NoStall = true;
+            }
+            else if (arg == "--traits")
+            {
+                out_options.TraitsEnabled = true;
+            }
         }
 
         return true;
@@ -903,10 +1004,13 @@ namespace
         return total;
     }
 
-    SceneData BuildScene(SceneKind kind)
+    SceneData BuildScene(SceneKind kind,
+                         std::optional<double> dx_override,
+                         std::optional<double> dt_override,
+                         bool traits_enabled)
     {
         SceneData s{};
-        s.DxKm = k_DxKm;
+        s.DxKm = dx_override.value_or(k_DxKm);
 
         double extentX = 12800.0;
         double extentY = 9600.0;
@@ -950,21 +1054,47 @@ namespace
             break;
         }
 
+        if (dt_override.has_value())
+        {
+            s.DtMy = *dt_override;
+        }
+
         s.Width = static_cast<int32_t>(std::llround(extentX / s.DxKm));
         s.Height = static_cast<int32_t>(std::llround(extentY / s.DxKm));
 
         const int32_t nk = static_cast<int32_t>(std::llround(spanMy / frameMy));
         s.CaptureSteps.reserve(static_cast<size_t>(nk) + 1u);
 
+        const double baseDt = (kind == SceneKind::Spin) ? 0.30 : 0.45;
+        const double ratio = baseDt / s.DtMy;
+        const int32_t mult = static_cast<int32_t>(std::llround(ratio));
+        const bool exactSubstep = (std::abs(ratio - static_cast<double>(mult)) < 1e-6 && mult >= 1);
+
         for (int32_t k = 0; k <= nk; ++k)
         {
             if (kind == SceneKind::TwoCircles || kind == SceneKind::PeninsulaPlume)
             {
-                s.CaptureSteps.push_back(static_cast<int32_t>(std::floor(frameMy * static_cast<double>(k) / s.DtMy + 1e-9)));
+                if (exactSubstep)
+                {
+                    const int32_t nCoarse = static_cast<int32_t>(std::floor(frameMy * static_cast<double>(k) / baseDt + 1e-9));
+                    s.CaptureSteps.push_back(nCoarse * mult);
+                }
+                else
+                {
+                    s.CaptureSteps.push_back(static_cast<int32_t>(std::floor(frameMy * static_cast<double>(k) / s.DtMy + 1e-9)));
+                }
             }
             else
             {
-                s.CaptureSteps.push_back(static_cast<int32_t>(std::llround(frameMy * static_cast<double>(k) / s.DtMy)));
+                if (exactSubstep)
+                {
+                    const int32_t nCoarse = static_cast<int32_t>(std::llround(frameMy * static_cast<double>(k) / baseDt));
+                    s.CaptureSteps.push_back(nCoarse * mult);
+                }
+                else
+                {
+                    s.CaptureSteps.push_back(static_cast<int32_t>(std::llround(frameMy * static_cast<double>(k) / s.DtMy)));
+                }
             }
         }
 
@@ -972,6 +1102,7 @@ namespace
 
         const size_t count = static_cast<size_t>(s.Width) * static_cast<size_t>(s.Height);
         s.T0.resize(count, 0.0f);
+        s.Trait0.resize(count, 0.0f);
         s.DriveX.resize(count, 0.0f);
         s.DriveY.resize(count, 0.0f);
 
@@ -1019,6 +1150,7 @@ namespace
                 const double x = (static_cast<double>(i) + 0.5) * s.DxKm;
                 const size_t idx = static_cast<size_t>(j) * static_cast<size_t>(s.Width) + static_cast<size_t>(i);
                 double tVal = 0.0;
+                double traitVal = 0.0;
                 double ux = 0.0;
                 double uy = 0.0;
 
@@ -1026,8 +1158,16 @@ namespace
                 {
                 case SceneKind::TwoCircles:
                 {
-                    tVal = DiscThickness(x, y, 2400.0, 4800.0, 1700.0) +
-                           DiscThickness(x, y, 8400.0, 4800.0, 2100.0);
+                    const double tA = DiscThickness(x, y, 2400.0, 4800.0, 1700.0);
+                    const double tB = DiscThickness(x, y, 8400.0, 4800.0, 2100.0);
+                    tVal = tA + tB;
+
+                    if (traits_enabled)
+                    {
+                        // Soft accreting terrane A (-1 => 0.25x visc) vs stiff craton B (+1 => 4x visc)
+                        traitVal = -1.0 * tA + 1.0 * tB;
+                    }
+
                     const double speed = k_DriveSpeed * 0.5 * (1.0 - std::tanh((x - 6300.0) / 400.0));
                     ux = speed;
                     uy = 0.0;
@@ -1036,7 +1176,17 @@ namespace
                 case SceneKind::PeninsulaPlume:
                 {
                     const double aVal = EllipseThickness(x, y, 3900.0, 5750.0, 1600.0, 2200.0);
-                    tVal = aVal + PeninsulaBodyB(x, y);
+                    const double bodyVal = EllipseThickness(x, y, 8500.0, 2750.0, 2000.0, 1700.0);
+                    const double bVal = PeninsulaBodyB(x, y);
+                    tVal = aVal + bVal;
+
+                    if (traits_enabled)
+                    {
+                        // Continent B core is stiff craton (+1 => 4x), its peninsula is soft mobile belt (-1 => 0.25x), A is normal (0)
+                        const double penOnly = std::max(bVal - bodyVal, 0.0);
+                        traitVal = 1.0 * bodyVal - 1.0 * penOnly;
+                    }
+
                     const double proj = penDx * x + penDy * y;
                     const double speed = k_DriveSpeed * 0.5 * (1.0 - std::tanh((proj - 5800.0) / 400.0));
                     ux = speed * penDx;
@@ -1066,6 +1216,7 @@ namespace
                 }
 
                 s.T0[idx] = static_cast<float>(tVal);
+                s.Trait0[idx] = static_cast<float>(traitVal);
                 s.DriveX[idx] = static_cast<float>(ux);
                 s.DriveY[idx] = static_cast<float>(uy);
             }
@@ -1080,8 +1231,13 @@ namespace
                               int32_t channel_substeps,
                               double t_my)
     {
+        const double kgOverA0 = options.PhysicalGpe
+            ? (k_GravityMPerS2 * k_RhoCrustKgPerM3 * (1.0 - k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3) /
+               (2.0 * k_EffectiveBasalDragPaSPerM) * k_SecondsPerMy)
+            : k_KgOverA0;
+        const double t0Km = options.PhysicalGpe ? k_ContinentTKm : k_T0Km;
         const double lcKm = std::sqrt(
-            2.0 * k_KgOverA0 * (k_LithosphereKm * k_LithosphereKm * k_LithosphereKm) /
+            2.0 * kgOverA0 * (k_LithosphereKm * k_LithosphereKm * k_LithosphereKm) /
             (k_Argand * k_ArgandU0));
         const double tauEMy = 0.45 / std::log(2.0);
         const double edotDecayW = std::exp(-scene.DtMy / tauEMy);
@@ -1099,7 +1255,7 @@ namespace
         u.DxKm = static_cast<float>(scene.DxKm);
         u.DtMy = static_cast<float>(scene.DtMy);
 
-        u.T0Km = static_cast<float>(k_T0Km);
+        u.T0Km = static_cast<float>(t0Km);
         u.EpsKm = static_cast<float>(k_EpsKm);
         u.SeaKm = static_cast<float>(k_SeaKm);
         u.ExWKm = static_cast<float>(k_ExWKm);
@@ -1107,7 +1263,7 @@ namespace
         u.StallKm = static_cast<float>(k_StallKm);
         u.LcKm = static_cast<float>(lcKm);
         u.LminKm = static_cast<float>(k_LminKm);
-        u.KgOverA0 = static_cast<float>(k_KgOverA0);
+        u.KgOverA0 = static_cast<float>(kgOverA0);
 
         u.EdotYPerMy = static_cast<float>(k_EdotYPerMy);
         u.AFloor = static_cast<float>(k_AFloor);
@@ -1128,6 +1284,10 @@ namespace
         u.PlumeRampLoKm = static_cast<float>(k_PlumeRampLoKm);
         u.PlumeRampWidthKm = static_cast<float>(k_PlumeRampWidthKm);
         u.PlumeCount = static_cast<uint32_t>(scene.Plumes.size());
+        u.Flags = (options.StaggeredAdvect ? k_FlagStaggeredAdvect : 0u) |
+                  (options.PhysicalGpe ? k_FlagPhysicalGpe : 0u) |
+                  (options.NoStall ? k_FlagNoStall : 0u);
+        u.TraitLog2Span = 2.0f;
 
         for (size_t p = 0u; p < scene.Plumes.size() && p < 4u; ++p)
         {
@@ -1159,6 +1319,7 @@ namespace
         graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = ThicknessKey, .ByteSize = cellBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellBytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveXKey, .ByteSize = cellBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveYKey, .ByteSize = cellBytes });
@@ -1212,6 +1373,7 @@ namespace
         declareFrame(ScaleKey, cellBytes);
         declareFrame(ThicknessScratchKey, cellBytes);
         declareFrame(VolcScratchKey, cellBytes);
+        declareFrame(TraitScratchKey, cellBytes);
 
         const auto makeKey = [&](std::string_view name) -> loom::PassKey
         {
@@ -1234,6 +1396,7 @@ namespace
                 pass.Shader("ContinuumFlat", "PrepareSolveCellsCS");
                 pass.Bind("Uniforms", ParamsKey);
                 pass.BindFrameStart("ThicknessIn", ThicknessKey);
+                pass.BindFrameStart("TraitIn", TraitKey);
                 pass.BindFrameStart("EdotIn", EdotKey);
                 pass.Bind("DriveXIn", DriveXKey);
                 pass.Bind("DriveYIn", DriveYKey);
@@ -1410,6 +1573,12 @@ namespace
                 pass.Bind("Uniforms", ParamsKey);
                 pass.Bind("SmoothIn", finalSmoothKey);
                 pass.Bind("CellVelIn", CellVelKey);
+                pass.Bind("FaceDataUIn", FaceDataUKey);
+                pass.Bind("FaceDataVIn", FaceDataVKey);
+                pass.Bind("VelUIn", VelUKey);
+                pass.Bind("VelVIn", VelVKey);
+                pass.Bind("DriveXIn", DriveXKey);
+                pass.Bind("DriveYIn", DriveYKey);
                 pass.Bind("EdotRW", EdotKey);
                 pass.Bind("CourantXOut", CourantXKey, loom::AccessModifier::WriteOnly);
                 pass.Bind("CourantYOut", CourantYKey, loom::AccessModifier::WriteOnly);
@@ -1419,109 +1588,148 @@ namespace
             seq.AddDispatch(makeKey("Continuum.UpdateEdotCourant"), k_Trigger, k_Queue, updateEdot);
         }
 
-        // 4. TransportGroup (X sweep -> Y sweep -> channel flow substeps -> plume deposit)
+        const auto emitTransportGroup = [&](loom::PassGroupKey groupKey, bool yFirst, std::string_view prefix)
         {
-            loom::PassGroupScope scope = seq.OpenGroup(TransportGroup);
+            loom::PassGroupScope scope = seq.OpenGroup(groupKey);
 
-            const auto advXFlux = [&](loom::DispatchBuilder& pass)
+            const auto emitX = [&](loom::ResourceKey<loom::Buffer> tIn,
+                                   loom::ResourceKey<loom::Buffer> vIn,
+                                   loom::ResourceKey<loom::Buffer> trIn,
+                                   loom::ResourceKey<loom::Buffer> tOut,
+                                   loom::ResourceKey<loom::Buffer> vOut,
+                                   loom::ResourceKey<loom::Buffer> trOut)
             {
-                pass.Shader("ContinuumFlat", "AdvectXFluxCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessKey);
-                pass.Bind("CourantXIn", CourantXKey);
-                pass.Bind("FluxOut", FluxKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width - 1, cfg.Height, 1);
+                const auto flux = [&, tIn](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectXFluxCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("CourantXIn", CourantXKey);
+                    pass.Bind("FluxOut", FluxKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width - 1, cfg.Height, 1);
+                };
+
+                const auto scale = [&, tIn](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectXScaleCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("FluxIn", FluxKey);
+                    pass.Bind("ScaleOut", ScaleKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+
+                const auto apply = [&, tIn, vIn, trIn, tOut, vOut, trOut](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectXApplyCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("VolcIn", vIn);
+                    pass.Bind("TraitIn", trIn);
+                    pass.Bind("FluxIn", FluxKey);
+                    pass.Bind("ScaleIn", ScaleKey);
+                    pass.Bind("ThicknessOut", tOut, loom::AccessModifier::WriteOnly);
+                    pass.Bind("VolcOut", vOut, loom::AccessModifier::WriteOnly);
+                    pass.Bind("TraitOut", trOut, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+
+                seq.AddDispatch(makeKey(std::format("{}.AdvXFlux", prefix)), k_Trigger, k_Queue, flux);
+                seq.AddDispatch(makeKey(std::format("{}.AdvXScale", prefix)), k_Trigger, k_Queue, scale);
+                seq.AddDispatch(makeKey(std::format("{}.AdvXApply", prefix)), k_Trigger, k_Queue, apply);
             };
 
-            const auto advXScale = [&](loom::DispatchBuilder& pass)
+            const auto emitY = [&](loom::ResourceKey<loom::Buffer> tIn,
+                                   loom::ResourceKey<loom::Buffer> vIn,
+                                   loom::ResourceKey<loom::Buffer> trIn,
+                                   loom::ResourceKey<loom::Buffer> tOut,
+                                   loom::ResourceKey<loom::Buffer> vOut,
+                                   loom::ResourceKey<loom::Buffer> trOut)
             {
-                pass.Shader("ContinuumFlat", "AdvectXScaleCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessKey);
-                pass.Bind("FluxIn", FluxKey);
-                pass.Bind("ScaleOut", ScaleKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                const auto flux = [&, tIn](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectYFluxCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("CourantYIn", CourantYKey);
+                    pass.Bind("FluxOut", FluxKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height - 1, 1);
+                };
+
+                const auto scale = [&, tIn](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectYScaleCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("FluxIn", FluxKey);
+                    pass.Bind("ScaleOut", ScaleKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+
+                const auto apply = [&, tIn, vIn, trIn, tOut, vOut, trOut](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumFlat", "AdvectYApplyCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", tIn);
+                    pass.Bind("VolcIn", vIn);
+                    pass.Bind("TraitIn", trIn);
+                    pass.Bind("FluxIn", FluxKey);
+                    pass.Bind("ScaleIn", ScaleKey);
+                    pass.Bind("ThicknessOut", tOut, loom::AccessModifier::WriteOnly);
+                    pass.Bind("VolcOut", vOut, loom::AccessModifier::WriteOnly);
+                    pass.Bind("TraitOut", trOut, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+
+                seq.AddDispatch(makeKey(std::format("{}.AdvYFlux", prefix)), k_Trigger, k_Queue, flux);
+                seq.AddDispatch(makeKey(std::format("{}.AdvYScale", prefix)), k_Trigger, k_Queue, scale);
+                seq.AddDispatch(makeKey(std::format("{}.AdvYApply", prefix)), k_Trigger, k_Queue, apply);
             };
 
-            const auto advXApply = [&](loom::DispatchBuilder& pass)
+            if (!yFirst)
             {
-                pass.Shader("ContinuumFlat", "AdvectXApplyCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessKey);
-                pass.Bind("VolcIn", VolcKey);
-                pass.Bind("FluxIn", FluxKey);
-                pass.Bind("ScaleIn", ScaleKey);
-                pass.Bind("ThicknessOut", ThicknessScratchKey, loom::AccessModifier::WriteOnly);
-                pass.Bind("VolcOut", VolcScratchKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-
-            const auto advYFlux = [&](loom::DispatchBuilder& pass)
+                emitX(ThicknessKey, VolcKey, TraitKey, ThicknessScratchKey, VolcScratchKey, TraitScratchKey);
+                emitY(ThicknessScratchKey, VolcScratchKey, TraitScratchKey, ThicknessKey, VolcKey, TraitKey);
+            }
+            else
             {
-                pass.Shader("ContinuumFlat", "AdvectYFluxCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessScratchKey);
-                pass.Bind("CourantYIn", CourantYKey);
-                pass.Bind("FluxOut", FluxKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height - 1, 1);
-            };
-
-            const auto advYScale = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ContinuumFlat", "AdvectYScaleCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessScratchKey);
-                pass.Bind("FluxIn", FluxKey);
-                pass.Bind("ScaleOut", ScaleKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-
-            const auto advYApply = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ContinuumFlat", "AdvectYApplyCS");
-                pass.Bind("Uniforms", ParamsKey);
-                pass.Bind("ThicknessIn", ThicknessScratchKey);
-                pass.Bind("VolcIn", VolcScratchKey);
-                pass.Bind("FluxIn", FluxKey);
-                pass.Bind("ScaleIn", ScaleKey);
-                pass.Bind("ThicknessOut", ThicknessKey, loom::AccessModifier::WriteOnly);
-                pass.Bind("VolcOut", VolcKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-
-            seq.AddDispatch(makeKey("Continuum.AdvXFlux"), k_Trigger, k_Queue, advXFlux);
-            seq.AddDispatch(makeKey("Continuum.AdvXScale"), k_Trigger, k_Queue, advXScale);
-            seq.AddDispatch(makeKey("Continuum.AdvXApply"), k_Trigger, k_Queue, advXApply);
-            seq.AddDispatch(makeKey("Continuum.AdvYFlux"), k_Trigger, k_Queue, advYFlux);
-            seq.AddDispatch(makeKey("Continuum.AdvYScale"), k_Trigger, k_Queue, advYScale);
-            seq.AddDispatch(makeKey("Continuum.AdvYApply"), k_Trigger, k_Queue, advYApply);
+                emitY(ThicknessKey, VolcKey, TraitKey, ThicknessScratchKey, VolcScratchKey, TraitScratchKey);
+                emitX(ThicknessScratchKey, VolcScratchKey, TraitScratchKey, ThicknessKey, VolcKey, TraitKey);
+            }
 
             loom::ResourceKey<loom::Buffer> tSrc = ThicknessKey;
             loom::ResourceKey<loom::Buffer> vSrc = VolcKey;
+            loom::ResourceKey<loom::Buffer> trSrc = TraitKey;
             loom::ResourceKey<loom::Buffer> tDst = ThicknessScratchKey;
             loom::ResourceKey<loom::Buffer> vDst = VolcScratchKey;
+            loom::ResourceKey<loom::Buffer> trDst = TraitScratchKey;
 
             for (int32_t sub = 0; sub < cfg.ChannelSubsteps; ++sub)
             {
                 const loom::ResourceKey<loom::Buffer> curTSrc = tSrc;
                 const loom::ResourceKey<loom::Buffer> curVSrc = vSrc;
+                const loom::ResourceKey<loom::Buffer> curTrSrc = trSrc;
                 const loom::ResourceKey<loom::Buffer> curTDst = tDst;
                 const loom::ResourceKey<loom::Buffer> curVDst = vDst;
+                const loom::ResourceKey<loom::Buffer> curTrDst = trDst;
 
-                const auto chanPass = [&, curTSrc, curVSrc, curTDst, curVDst](loom::DispatchBuilder& pass)
+                const auto chanPass = [&, curTSrc, curVSrc, curTrSrc, curTDst, curVDst, curTrDst](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumFlat", "ChannelFlowSubstepCS");
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("ThicknessIn", curTSrc);
                     pass.Bind("VolcIn", curVSrc);
+                    pass.Bind("TraitIn", curTrSrc);
                     pass.Bind("ThicknessOut", curTDst, loom::AccessModifier::WriteOnly);
                     pass.Bind("VolcOut", curVDst, loom::AccessModifier::WriteOnly);
+                    pass.Bind("TraitOut", curTrDst, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.Width, cfg.Height, 1);
                 };
 
-                seq.AddDispatch(makeKey(std::format("Continuum.Channel.{}", sub)), k_Trigger, k_Queue, chanPass);
+                seq.AddDispatch(makeKey(std::format("{}.Channel.{}", prefix, sub)), k_Trigger, k_Queue, chanPass);
                 std::swap(tSrc, tDst);
                 std::swap(vSrc, vDst);
+                std::swap(trSrc, trDst);
             }
 
             if (tSrc != ThicknessKey)
@@ -1532,12 +1740,14 @@ namespace
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("ThicknessIn", ThicknessScratchKey);
                     pass.Bind("VolcIn", VolcScratchKey);
+                    pass.Bind("TraitIn", TraitScratchKey);
                     pass.Bind("ThicknessOut", ThicknessKey, loom::AccessModifier::WriteOnly);
                     pass.Bind("VolcOut", VolcKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("TraitOut", TraitKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.Width, cfg.Height, 1);
                 };
 
-                seq.AddDispatch(makeKey("Continuum.ChannelCopyBack"), k_Trigger, k_Queue, copyBack);
+                seq.AddDispatch(makeKey(std::format("{}.ChannelCopyBack", prefix)), k_Trigger, k_Queue, copyBack);
             }
 
             const auto plumePass = [&](loom::DispatchBuilder& pass)
@@ -1550,8 +1760,12 @@ namespace
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
 
-            seq.AddDispatch(makeKey("Continuum.PlumeDeposit"), k_Trigger, k_Queue, plumePass);
-        }
+            seq.AddDispatch(makeKey(std::format("{}.PlumeDeposit", prefix)), k_Trigger, k_Queue, plumePass);
+        };
+
+        // 4. TransportGroup (X then Y) & TransportYXGroup (Y then X, for alternating Strang splitting)
+        emitTransportGroup(TransportGroup, false, "Continuum.XY");
+        emitTransportGroup(TransportYXGroup, true, "Continuum.YX");
         };
 
         graph.AddSequence(MainSequence, buildMainSequence);

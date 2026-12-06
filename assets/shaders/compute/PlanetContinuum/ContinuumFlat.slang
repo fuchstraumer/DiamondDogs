@@ -44,9 +44,18 @@ struct ContinuumUniforms
     float PlumeRampWidthKm;
     uint PlumeCount;
 
-    // Each plume: xy = (x_km, y_km), z = inv_two_sigma_sq, w = peak_rate * on_time
+    uint Flags;
+    float TraitLog2Span;
+    uint _Pad1;
+    uint _Pad2;
+
+    // Each plume: xy = (x_km, y_km), z = inv_two_sigma_sq, w = unused (passed via push constants)
     float4 Plumes[4];
 };
+
+static const uint k_FlagStaggeredAdvect = 1u;
+static const uint k_FlagPhysicalGpe = 2u;
+static const uint k_FlagNoStall = 4u;
 
 // Persistent state & drive buffers
 RWStructuredBuffer<float> ThicknessRW;
@@ -54,6 +63,9 @@ StructuredBuffer<float> ThicknessIn;
 
 RWStructuredBuffer<float> VolcRW;
 StructuredBuffer<float> VolcIn;
+
+RWStructuredBuffer<float> TraitRW;
+StructuredBuffer<float> TraitIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;
@@ -138,6 +150,9 @@ RWStructuredBuffer<float> ThicknessOut;
 
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> VolcOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> TraitOut;
 
 ConstantBuffer<ContinuumUniforms> Uniforms;
 
@@ -279,15 +294,22 @@ void PrepareSolveCellsCS(uint3 tid : SV_DispatchThreadID)
     const float ex = max(thickness - Uniforms.T0Km, 0.0f);
 
     const float a = DriveCoupling(th, landMask, Uniforms.AFloor);
-    const float s = DriveStall(ex, Uniforms.StallKm);
+    const bool noStall = (Uniforms.Flags & k_FlagNoStall) != 0u;
+    const float s = noStall ? 1.0f : DriveStall(ex, Uniforms.StallKm);
 
     const float lcSq = Uniforms.LcKm * Uniforms.LcKm;
     const float lminSq = Uniforms.LminKm * Uniforms.LminKm;
-    const float cRaw = lcSq * (th * th * th)
+    const float traitVal = clamp(TraitIn[idx] / max(thickness, k_TracerFloor), -1.0f, 1.0f);
+    const float viscScale = exp2(Uniforms.TraitLog2Span * traitVal);
+    const float cRaw = lcSq * viscScale * (th * th * th)
         / (1.0f + ex / Uniforms.ExWKm)
         / (1.0f + edot / Uniforms.EdotYPerMy);
     const float viscosity = max(cRaw, lminSq) * landMask;
-    const float gpe = ex * ex;
+    const bool usePhysGpe = (Uniforms.Flags & k_FlagPhysicalGpe) != 0u;
+    const float tEq = Uniforms.T0Km;
+    const float gpe = usePhysGpe
+        ? max(thickness * thickness - tEq * tEq, 0.0f)
+        : (ex * ex);
 
     CellCoeffOut[idx] = float4(landMask, a, viscosity, gpe);
     CellForceOut[idx] = float2(a * DriveXIn[idx] * s, a * DriveYIn[idx] * s);
@@ -827,18 +849,50 @@ void UpdateEdotCourantCS(uint3 tid : SV_DispatchThreadID)
     EdotRW[idx] = w * EdotRW[idx] + (1.0f - w) * SmoothIn[idx];
 
     const float dtOverDx = Uniforms.DtMy / Uniforms.DxKm;
-    const float2 vel = CellVelIn[idx];
+    const bool useStaggered = (Uniforms.Flags & k_FlagStaggeredAdvect) != 0u;
 
     if (tid.x + 1u < width)
     {
-        const float2 velRight = CellVelIn[CellIdx(tid.x + 1u, tid.y, width)];
-        CourantXOut[IntXIdx(tid.x, tid.y, width)] = 0.5f * (vel.x + velRight.x) * dtOverDx;
+        float uFace = 0.0f;
+
+        if (useStaggered)
+        {
+            const uint uidx = UIdx(tid.x + 1u, tid.y, width);
+            const bool active = FaceDataUIn[uidx].w > 0.0f;
+            uFace = active
+                ? VelUIn[uidx]
+                : 0.5f * (DriveXIn[idx] + DriveXIn[CellIdx(tid.x + 1u, tid.y, width)]);
+        }
+        else
+        {
+            const float2 vel = CellVelIn[idx];
+            const float2 velRight = CellVelIn[CellIdx(tid.x + 1u, tid.y, width)];
+            uFace = 0.5f * (vel.x + velRight.x);
+        }
+
+        CourantXOut[IntXIdx(tid.x, tid.y, width)] = uFace * dtOverDx;
     }
 
     if (tid.y + 1u < height)
     {
-        const float2 velDown = CellVelIn[CellIdx(tid.x, tid.y + 1u, width)];
-        CourantYOut[IntYIdx(tid.x, tid.y, width)] = 0.5f * (vel.y + velDown.y) * dtOverDx;
+        float vFace = 0.0f;
+
+        if (useStaggered)
+        {
+            const uint vidx = VIdx(tid.x, tid.y + 1u, width);
+            const bool active = FaceDataVIn[vidx].w > 0.0f;
+            vFace = active
+                ? VelVIn[vidx]
+                : 0.5f * (DriveYIn[idx] + DriveYIn[CellIdx(tid.x, tid.y + 1u, width)]);
+        }
+        else
+        {
+            const float2 vel = CellVelIn[idx];
+            const float2 velDown = CellVelIn[CellIdx(tid.x, tid.y + 1u, width)];
+            vFace = 0.5f * (vel.y + velDown.y);
+        }
+
+        CourantYOut[IntYIdx(tid.x, tid.y, width)] = vFace * dtOverDx;
     }
 }
 
@@ -942,20 +996,27 @@ void AdvectXApplyCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = CellIdx(tid.x, tid.y, width);
     const float tC = ThicknessIn[idx];
     const float vC = VolcIn[idx];
+    const float trC = TraitIn[idx];
     const float rC = ScaleIn[idx];
-    const float frC = vC / max(tC, k_TracerFloor);
+    const float invTC = 1.0f / max(tC, k_TracerFloor);
+    const float frC = vC * invTC;
+    const float trFrC = trC * invTC;
 
     float dT = 0.0f;
     float dV = 0.0f;
+    float dTr = 0.0f;
 
     if (tid.x > 0u)
     {
         const uint leftIdx = CellIdx(tid.x - 1u, tid.y, width);
         const float raw = FluxIn[IntXIdx(tid.x - 1u, tid.y, width)];
         const float scaled = raw * ((raw >= 0.0f) ? ScaleIn[leftIdx] : rC);
-        const float frUp = (scaled >= 0.0f) ? (VolcIn[leftIdx] / max(ThicknessIn[leftIdx], k_TracerFloor)) : frC;
+        const float invTL = 1.0f / max(ThicknessIn[leftIdx], k_TracerFloor);
+        const float frUp = (scaled >= 0.0f) ? (VolcIn[leftIdx] * invTL) : frC;
+        const float trUp = (scaled >= 0.0f) ? (TraitIn[leftIdx] * invTL) : trFrC;
         dT += scaled;
         dV += scaled * frUp;
+        dTr += scaled * trUp;
     }
 
     if (tid.x + 1u < width)
@@ -963,13 +1024,17 @@ void AdvectXApplyCS(uint3 tid : SV_DispatchThreadID)
         const uint rightIdx = CellIdx(tid.x + 1u, tid.y, width);
         const float raw = FluxIn[IntXIdx(tid.x, tid.y, width)];
         const float scaled = raw * ((raw >= 0.0f) ? rC : ScaleIn[rightIdx]);
-        const float frUp = (scaled >= 0.0f) ? frC : (VolcIn[rightIdx] / max(ThicknessIn[rightIdx], k_TracerFloor));
+        const float invTR = 1.0f / max(ThicknessIn[rightIdx], k_TracerFloor);
+        const float frUp = (scaled >= 0.0f) ? frC : (VolcIn[rightIdx] * invTR);
+        const float trUp = (scaled >= 0.0f) ? trFrC : (TraitIn[rightIdx] * invTR);
         dT -= scaled;
         dV -= scaled * frUp;
+        dTr -= scaled * trUp;
     }
 
     ThicknessOut[idx] = tC + dT;
     VolcOut[idx] = vC + dV;
+    TraitOut[idx] = trC + dTr;
 }
 
 [shader("compute")]
@@ -1068,20 +1133,27 @@ void AdvectYApplyCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = CellIdx(tid.x, tid.y, width);
     const float tC = ThicknessIn[idx];
     const float vC = VolcIn[idx];
+    const float trC = TraitIn[idx];
     const float rC = ScaleIn[idx];
-    const float frC = vC / max(tC, k_TracerFloor);
+    const float invTC = 1.0f / max(tC, k_TracerFloor);
+    const float frC = vC * invTC;
+    const float trFrC = trC * invTC;
 
     float dT = 0.0f;
     float dV = 0.0f;
+    float dTr = 0.0f;
 
     if (tid.y > 0u)
     {
         const uint upIdx = CellIdx(tid.x, tid.y - 1u, width);
         const float raw = FluxIn[IntYIdx(tid.x, tid.y - 1u, width)];
         const float scaled = raw * ((raw >= 0.0f) ? ScaleIn[upIdx] : rC);
-        const float frUp = (scaled >= 0.0f) ? (VolcIn[upIdx] / max(ThicknessIn[upIdx], k_TracerFloor)) : frC;
+        const float invTU = 1.0f / max(ThicknessIn[upIdx], k_TracerFloor);
+        const float frUp = (scaled >= 0.0f) ? (VolcIn[upIdx] * invTU) : frC;
+        const float trUp = (scaled >= 0.0f) ? (TraitIn[upIdx] * invTU) : trFrC;
         dT += scaled;
         dV += scaled * frUp;
+        dTr += scaled * trUp;
     }
 
     if (tid.y + 1u < height)
@@ -1089,13 +1161,17 @@ void AdvectYApplyCS(uint3 tid : SV_DispatchThreadID)
         const uint dnIdx = CellIdx(tid.x, tid.y + 1u, width);
         const float raw = FluxIn[IntYIdx(tid.x, tid.y, width)];
         const float scaled = raw * ((raw >= 0.0f) ? rC : ScaleIn[dnIdx]);
-        const float frUp = (scaled >= 0.0f) ? frC : (VolcIn[dnIdx] / max(ThicknessIn[dnIdx], k_TracerFloor));
+        const float invTD = 1.0f / max(ThicknessIn[dnIdx], k_TracerFloor);
+        const float frUp = (scaled >= 0.0f) ? frC : (VolcIn[dnIdx] * invTD);
+        const float trUp = (scaled >= 0.0f) ? trFrC : (TraitIn[dnIdx] * invTD);
         dT -= scaled;
         dV -= scaled * frUp;
+        dTr -= scaled * trUp;
     }
 
     ThicknessOut[idx] = tC + dT;
     VolcOut[idx] = vC + dV;
+    TraitOut[idx] = trC + dTr;
 }
 
 // =============================================================================
@@ -1125,19 +1201,26 @@ void ChannelFlowSubstepCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = CellIdx(tid.x, tid.y, width);
     const float tC = ThicknessIn[idx];
     const float vC = VolcIn[idx];
-    const float frC = vC / max(tC, k_TracerFloor);
+    const float trC = TraitIn[idx];
+    const float invTC = 1.0f / max(tC, k_TracerFloor);
+    const float frC = vC * invTC;
+    const float trFrC = trC * invTC;
 
     float dT = 0.0f;
     float dV = 0.0f;
+    float dTr = 0.0f;
 
     if (tid.x > 0u)
     {
         const uint nb = CellIdx(tid.x - 1u, tid.y, width);
         const float tNb = ThicknessIn[nb];
         const float flux = ChannelFaceFlux(tNb, tC);
-        const float frUp = (flux >= 0.0f) ? (VolcIn[nb] / max(tNb, k_TracerFloor)) : frC;
+        const float invNb = 1.0f / max(tNb, k_TracerFloor);
+        const float frUp = (flux >= 0.0f) ? (VolcIn[nb] * invNb) : frC;
+        const float trUp = (flux >= 0.0f) ? (TraitIn[nb] * invNb) : trFrC;
         dT += flux;
         dV += flux * frUp;
+        dTr += flux * trUp;
     }
 
     if (tid.x + 1u < width)
@@ -1145,9 +1228,12 @@ void ChannelFlowSubstepCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = CellIdx(tid.x + 1u, tid.y, width);
         const float tNb = ThicknessIn[nb];
         const float flux = ChannelFaceFlux(tC, tNb);
-        const float frUp = (flux >= 0.0f) ? frC : (VolcIn[nb] / max(tNb, k_TracerFloor));
+        const float invNb = 1.0f / max(tNb, k_TracerFloor);
+        const float frUp = (flux >= 0.0f) ? frC : (VolcIn[nb] * invNb);
+        const float trUp = (flux >= 0.0f) ? trFrC : (TraitIn[nb] * invNb);
         dT -= flux;
         dV -= flux * frUp;
+        dTr -= flux * trUp;
     }
 
     if (tid.y > 0u)
@@ -1155,9 +1241,12 @@ void ChannelFlowSubstepCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = CellIdx(tid.x, tid.y - 1u, width);
         const float tNb = ThicknessIn[nb];
         const float flux = ChannelFaceFlux(tNb, tC);
-        const float frUp = (flux >= 0.0f) ? (VolcIn[nb] / max(tNb, k_TracerFloor)) : frC;
+        const float invNb = 1.0f / max(tNb, k_TracerFloor);
+        const float frUp = (flux >= 0.0f) ? (VolcIn[nb] * invNb) : frC;
+        const float trUp = (flux >= 0.0f) ? (TraitIn[nb] * invNb) : trFrC;
         dT += flux;
         dV += flux * frUp;
+        dTr += flux * trUp;
     }
 
     if (tid.y + 1u < height)
@@ -1165,13 +1254,17 @@ void ChannelFlowSubstepCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = CellIdx(tid.x, tid.y + 1u, width);
         const float tNb = ThicknessIn[nb];
         const float flux = ChannelFaceFlux(tC, tNb);
-        const float frUp = (flux >= 0.0f) ? frC : (VolcIn[nb] / max(tNb, k_TracerFloor));
+        const float invNb = 1.0f / max(tNb, k_TracerFloor);
+        const float frUp = (flux >= 0.0f) ? frC : (VolcIn[nb] * invNb);
+        const float trUp = (flux >= 0.0f) ? trFrC : (TraitIn[nb] * invNb);
         dT -= flux;
         dV -= flux * frUp;
+        dTr -= flux * trUp;
     }
 
     ThicknessOut[idx] = tC + dT;
     VolcOut[idx] = vC + dV;
+    TraitOut[idx] = trC + dTr;
 }
 
 [shader("compute")]
@@ -1241,4 +1334,5 @@ void CopyStateCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = CellIdx(tid.x, tid.y, width);
     ThicknessOut[idx] = ThicknessIn[idx];
     VolcOut[idx] = VolcIn[idx];
+    TraitOut[idx] = TraitIn[idx];
 }
