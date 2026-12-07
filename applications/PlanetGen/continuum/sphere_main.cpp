@@ -43,10 +43,13 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <queue>
 #include <span>
 #include <string>
 #include <string_view>
@@ -88,6 +91,24 @@ namespace
 
     constexpr double k_T0Km = 36.0;
     constexpr double k_EpsKm = 0.5;
+    // Stretching factor at which the whole crust is brittle (3 to 5; Perez-Gussinye and Reston 2001).
+    constexpr double k_RuptureStretchFactor = 4.0;
+
+    // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
+    constexpr double k_NoiseLandFraction = 0.30;
+    constexpr double k_NoiseCoastRampKm = 260.0;
+    constexpr double k_NoiseGain = 0.5;
+    constexpr double k_NoiseLacunarity = 2.07;
+    constexpr double k_NoiseWarpFreq = 2.2;
+    constexpr double k_NoiseWarpAmp = 0.48;
+    constexpr int32_t k_NoiseWarpOctaves = 3;
+    constexpr double k_NoiseMacroFreq = 1.7;
+    constexpr int32_t k_NoiseMacroOctaves = 4;
+    constexpr double k_NoiseDetailFreq = 4.5;
+    constexpr int32_t k_NoiseDetailOctaves = 3;
+    constexpr double k_NoiseMacroWeight = 0.72;
+    constexpr double k_NoiseProvinceFreq = 4.0;
+    constexpr int32_t k_NoiseProvinceOctaves = 3;
     constexpr double k_ExWKm = 10.0;
     constexpr double k_Argand = 3.0;
     constexpr double k_LithosphereKm = 100.0;
@@ -149,7 +170,6 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
-    constexpr loom::ResourceKey<loom::Buffer> SinkTotalKey{ "Sphere.SinkTotal" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
@@ -213,6 +233,7 @@ namespace
         Invalid = 0,
         SpinPole = 1,
         G2Earth = 2,
+        NoiseEarth = 3,
     };
 
     struct Vec3d
@@ -250,8 +271,8 @@ namespace
         double SpanMyOverride;
         double CaptureEveryMy;
         double BasalDragPaSPerM;
-        double RuptureKm;
-        double RuptureTauMy;
+        uint32_t Seed;
+        double LandFraction;
     };
 
     struct SphereMeshData
@@ -347,7 +368,6 @@ namespace
         GraphicsResource Volc;
         GraphicsResource Trait;
         GraphicsResource Edot;
-        GraphicsResource SinkTotal;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Vel;
@@ -382,7 +402,17 @@ namespace
                                      const SphereMeshData& mesh,
                                      bool traits_enabled,
                                      double span_my_override,
-                                     double capture_every_my);
+                                     double capture_every_my,
+                                     uint32_t seed,
+                                     double land_fraction);
+    uint64_t MixSeed64(uint64_t state) noexcept;
+    double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept;
+    double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept;
+    void SeedNoiseContinents(const SphereMeshData& mesh,
+                             uint32_t seed,
+                             double land_fraction,
+                             bool traits_enabled,
+                             SphereSceneData& scene);
     std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
     double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept;
     double SolveSeaLevelForWaterVolume(std::span<const float> thickness, double cell_area_km2, double target_water_vol) noexcept;
@@ -462,8 +492,8 @@ int main(int argc, char** argv)
         .SpanMyOverride = 0.0,
         .CaptureEveryMy = 0.0,
         .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
-        .RuptureKm = 0.0,
-        .RuptureTauMy = 5.0,
+        .Seed = 1u,
+        .LandFraction = k_NoiseLandFraction,
     };
 
     if (!ParseOptions(arguments, options))
@@ -480,8 +510,13 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const SphereSceneData scene = BuildSphereScene(
-        options.Scene, mesh, options.TraitsEnabled, options.SpanMyOverride, options.CaptureEveryMy);
+    const SphereSceneData scene = BuildSphereScene(options.Scene,
+                                                   mesh,
+                                                   options.TraitsEnabled,
+                                                   options.SpanMyOverride,
+                                                   options.CaptureEveryMy,
+                                                   options.Seed,
+                                                   options.LandFraction);
     const int32_t partialCount = (mesh.CellCount + k_ReduceThreads - 1) / k_ReduceThreads;
 
     const int32_t smoothSweeps = std::max(
@@ -601,7 +636,6 @@ int main(int argc, char** argv)
         CreateAndSupplyBufferBytes(resources, *graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
         CreateAndSupplyBufferBytes(resources, *graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
         CreateAndSupplyBufferBytes(resources, *graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
-        CreateAndSupplyBufferBytes(resources, *graph, SinkTotalKey, std::as_bytes(std::span{ zeroCells }), "Sphere.SinkTotal", bufs.SinkTotal) &&
         CreateAndSupplyBufferBytes(resources, *graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
         CreateAndSupplyBufferBytes(resources, *graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
         CreateAndSupplyBufferBytes(resources, *graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
@@ -1116,18 +1150,7 @@ int main(int argc, char** argv)
         frameCapture->Flush();
     }
 
-    double sinkVolKm3 = 0.0;
-
-    if (ReadbackFloats(resources, *graph, bufs.SinkTotal, bufs.CellReadback, scratchCell))
-    {
-        for (const float s : scratchCell)
-        {
-            sinkVolKm3 += static_cast<double>(s) * mesh.CellAreaKm2;
-        }
-    }
-
-    const double sinkPct = (v0 > 1e-12) ? (100.0 * sinkVolKm3 / v0) : 0.0;
-    const double ledgerRelErr = std::abs(finalVol - v0 - finalPlumeVol + sinkVolKm3) / std::max(v0, 1e-12);
+    const double ledgerRelErr = std::abs(finalVol - (v0 + finalPlumeVol)) / std::max(v0, 1e-12);
     int64_t totalPtIters = 0;
     int32_t maxPtIters = 0;
 
@@ -1184,7 +1207,6 @@ int main(int argc, char** argv)
         json += std::format("  \"final_tmax\": {:.4f},\n", finalTMax);
         json += std::format("  \"final_tmin\": {:.6f},\n", finalTMin);
         json += std::format("  \"final_land_frac\": {:.4f},\n", finalLandFrac);
-        json += std::format("  \"rupture_sink_pct\": {:.4f},\n", sinkPct);
         json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
         json += std::format("  \"png_written\": {},\n", frameCapture ? frameCapture->WrittenCount() : 0u);
         json += std::format("  \"png_failed\": {}\n", frameCapture ? frameCapture->FailedCount() : 0u);
@@ -1196,10 +1218,10 @@ int main(int argc, char** argv)
 
     std::cout << std::format(
         "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
-        "land={:.1f}% sink={:.2f}% edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
+        "land={:.1f}% edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
         "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f}) wall={:.2f}s pngs={}\n",
         scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, capturedTimes.size(),
-        finalTMax, finalTMin, finalLandFrac * 100.0, sinkPct, maxEdotSeen, ledgerRelErr,
+        finalTMax, finalTMin, finalLandFrac * 100.0, maxEdotSeen, ledgerRelErr,
         meanPtIters, maxPtIters, maxRelResid, gpuMsPerStep,
         totalTimings.PrepMs / stepCountD, totalTimings.PtMs / stepCountD,
         totalTimings.VelMs / stepCountD, totalTimings.TransportMs / stepCountD,
@@ -1231,7 +1253,6 @@ int main(int argc, char** argv)
     WaitAndDestroy(resources, bufs.Vel);
     WaitAndDestroy(resources, bufs.DriveB);
     WaitAndDestroy(resources, bufs.DriveA);
-    WaitAndDestroy(resources, bufs.SinkTotal);
     WaitAndDestroy(resources, bufs.Edot);
     WaitAndDestroy(resources, bufs.Trait);
     WaitAndDestroy(resources, bufs.Volc);
@@ -1306,6 +1327,182 @@ namespace
         return k_PlanetRadiusKm * std::acos(d);
     }
 
+    // MixSeed64, ValueNoise3D and Fbm3D are copied from the plate generator (loom/PlanetPresets.cpp).
+    uint64_t MixSeed64(uint64_t state) noexcept
+    {
+        state += 0x9e3779b97f4a7c15ull;
+        state = (state ^ (state >> 30u)) * 0xbf58476d1ce4e5b9ull;
+        state = (state ^ (state >> 27u)) * 0x94d049bb133111ebull;
+        return state ^ (state >> 31u);
+    }
+
+    double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept
+    {
+        const double fx = std::floor(x);
+        const double fy = std::floor(y);
+        const double fz = std::floor(z);
+        const int32_t ix = static_cast<int32_t>(fx);
+        const int32_t iy = static_cast<int32_t>(fy);
+        const int32_t iz = static_cast<int32_t>(fz);
+
+        const double tx = x - fx;
+        const double ty = y - fy;
+        const double tz = z - fz;
+        const double ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
+        const double uy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
+        const double uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0);
+
+        const auto corner = [seed](int32_t cx, int32_t cy, int32_t cz) noexcept -> double
+        {
+            const uint32_t hx = static_cast<uint32_t>(cx) * 374761393u;
+            const uint32_t hy = static_cast<uint32_t>(cy) * 668265263u;
+            const uint32_t hz = static_cast<uint32_t>(cz) * 2147483647u;
+            uint32_t h = hx ^ hy ^ hz ^ (seed * 1664525u + 1013904223u);
+            h = (h ^ (h >> 13u)) * 1274126177u;
+            h = h ^ (h >> 16u);
+            return static_cast<double>(h & 0x00ffffffu) / 16777215.0;
+        };
+
+        const double x00 = corner(ix, iy, iz) + (corner(ix + 1, iy, iz) - corner(ix, iy, iz)) * ux;
+        const double x10 = corner(ix, iy + 1, iz) + (corner(ix + 1, iy + 1, iz) - corner(ix, iy + 1, iz)) * ux;
+        const double x01 = corner(ix, iy, iz + 1) + (corner(ix + 1, iy, iz + 1) - corner(ix, iy, iz + 1)) * ux;
+        const double x11 = corner(ix, iy + 1, iz + 1) + (corner(ix + 1, iy + 1, iz + 1) - corner(ix, iy + 1, iz + 1)) * ux;
+        const double y0 = x00 + (x10 - x00) * uy;
+        const double y1 = x01 + (x11 - x01) * uy;
+        return y0 + (y1 - y0) * uz;
+    }
+
+    double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept
+    {
+        double sum = 0.0;
+        double norm = 0.0;
+        double amp = 1.0;
+        double freq = 1.0;
+
+        for (int32_t o = 0; o < octaves; ++o)
+        {
+            sum += amp * ValueNoise3D(p.X * freq, p.Y * freq, p.Z * freq, seed + static_cast<uint32_t>(o) * 97u);
+            norm += amp;
+            amp *= k_NoiseGain;
+            freq *= k_NoiseLacunarity;
+        }
+
+        return (norm > 0.0) ? (sum / norm) : 0.0;
+    }
+
+    void SeedNoiseContinents(const SphereMeshData& mesh,
+                             uint32_t seed,
+                             double land_fraction,
+                             bool traits_enabled,
+                             SphereSceneData& scene)
+    {
+        const size_t nCells = static_cast<size_t>(mesh.CellCount);
+        const uint32_t noiseSeed = static_cast<uint32_t>(MixSeed64(seed) & 0xffffffffu);
+        std::vector<double> score(nCells, 0.0);
+        std::vector<double> province(nCells, 0.0);
+
+        // Continent score: domain-warped macro fBm plus unwarped detail. Provinces: an independent warped fBm.
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const Vec3d r = mesh.CellDirs[i];
+            const Vec3d pw = Scale3(r, k_NoiseWarpFreq);
+            const Vec3d warp
+            {
+                Fbm3D(Add3(pw, Vec3d{ 3.1, -1.7, 0.5 }), noiseSeed + 101u, k_NoiseWarpOctaves) - 0.5,
+                Fbm3D(Add3(pw, Vec3d{ -4.3, 2.9, -1.2 }), noiseSeed + 202u, k_NoiseWarpOctaves) - 0.5,
+                Fbm3D(Add3(pw, Vec3d{ 1.4, 3.7, 2.3 }), noiseSeed + 303u, k_NoiseWarpOctaves) - 0.5,
+            };
+            const Vec3d w = Norm3(Add3(r, Scale3(warp, k_NoiseWarpAmp)));
+
+            const double macro = Fbm3D(Scale3(w, k_NoiseMacroFreq), noiseSeed + 707u, k_NoiseMacroOctaves);
+            const double detail = Fbm3D(Scale3(r, k_NoiseDetailFreq), noiseSeed + 808u, k_NoiseDetailOctaves);
+            score[i] = k_NoiseMacroWeight * macro + (1.0 - k_NoiseMacroWeight) * detail;
+            province[i] = Fbm3D(Scale3(w, k_NoiseProvinceFreq), noiseSeed + 909u, k_NoiseProvinceOctaves);
+        }
+
+        // Land is the land_fraction of cells with the highest score
+        std::vector<double> sorted = score;
+        const size_t landCount = static_cast<size_t>(std::clamp(land_fraction, 0.0, 1.0) * static_cast<double>(nCells));
+        const size_t threshIdx = nCells - std::max<size_t>(landCount, 1u);
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(threshIdx), sorted.end());
+        const double threshold = sorted[threshIdx];
+
+        // Distance from each land cell to the nearest ocean cell (Dijkstra over cell centres)
+        using QueueEntry = std::pair<double, uint32_t>;
+        std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> frontier;
+        std::vector<double> coastKm(nCells, std::numeric_limits<double>::infinity());
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            if (score[i] < threshold)
+            {
+                coastKm[i] = 0.0;
+                frontier.emplace(0.0, static_cast<uint32_t>(i));
+            }
+        }
+
+        while (!frontier.empty())
+        {
+            const auto [dist, cell] = frontier.top();
+            frontier.pop();
+
+            if (dist > coastKm[cell])
+            {
+                continue;
+            }
+
+            for (uint32_t k = 0u; k < 4u; ++k)
+            {
+                const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+                const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 0u];
+                const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+                const uint32_t nb = (a == cell) ? b : a;
+                const double next = dist + static_cast<double>(mesh.EdgeMidDist[static_cast<size_t>(edge) * 4u + 3u]);
+
+                if (next < coastKm[nb])
+                {
+                    coastKm[nb] = next;
+                    frontier.emplace(next, nb);
+                }
+            }
+        }
+
+        // Province rank among land cells sets the trait: uniform in [-1, 1], independent of the noise amplitude
+        std::vector<uint32_t> landCells;
+        landCells.reserve(landCount);
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const double tVal = k_T0Km * std::clamp(coastKm[i] / k_NoiseCoastRampKm, 0.0, 1.0);
+            scene.T0[i] = static_cast<float>(tVal);
+            scene.Trait0[i] = 0.0f;
+
+            if (tVal > 0.0)
+            {
+                landCells.push_back(static_cast<uint32_t>(i));
+            }
+        }
+
+        if (!traits_enabled || landCells.size() < 2u)
+        {
+            return;
+        }
+
+        const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
+        {
+            return province[lhs] < province[rhs];
+        };
+        std::sort(landCells.begin(), landCells.end(), byProvince);
+        const double rankScale = 2.0 / static_cast<double>(landCells.size() - 1u);
+
+        for (size_t rank = 0u; rank < landCells.size(); ++rank)
+        {
+            const uint32_t i = landCells[rank];
+            const double trait = static_cast<double>(rank) * rankScale - 1.0;
+            scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+        }
+    }
+
     bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
     {
         for (size_t idx = 1u; idx < arguments.size(); ++idx)
@@ -1323,6 +1520,10 @@ namespace
                 else if (val == "g2_earth")
                 {
                     out_options.Scene = SphereSceneKind::G2Earth;
+                }
+                else if (val == "noise_earth")
+                {
+                    out_options.Scene = SphereSceneKind::NoiseEarth;
                 }
                 else
                 {
@@ -1388,13 +1589,13 @@ namespace
             {
                 out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
             }
-            else if (arg.starts_with("--rupture-km="))
+            else if (arg.starts_with("--seed="))
             {
-                out_options.RuptureKm = std::stod(std::string(arg.substr(13u)));
+                out_options.Seed = static_cast<uint32_t>(std::stoul(std::string(arg.substr(7u))));
             }
-            else if (arg.starts_with("--rupture-tau="))
+            else if (arg.starts_with("--land-fraction="))
             {
-                out_options.RuptureTauMy = std::stod(std::string(arg.substr(14u)));
+                out_options.LandFraction = std::stod(std::string(arg.substr(16u)));
             }
             else if (arg == "--no-traits")
             {
@@ -1722,7 +1923,9 @@ namespace
                                      const SphereMeshData& mesh,
                                      bool traits_enabled,
                                      double span_my_override,
-                                     double capture_every_my)
+                                     double capture_every_my,
+                                     uint32_t seed,
+                                     double land_fraction)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -1789,7 +1992,9 @@ namespace
         // G2 Earth-like 300 My scene: 5 continents (craton cores + soft margins),
         // D4 smooth spherical-harmonic poloidal + toroidal drive with supercontinent assembly -> breakup,
         // and 2 pulsed mantle plumes.
-        scene.Name = "g2_earth";
+        // noise_earth has the same drive and plumes; only the continents and their traits come from noise.
+        const bool noiseContinents = kind == SphereSceneKind::NoiseEarth;
+        scene.Name = noiseContinents ? "noise_earth" : "g2_earth";
         const double spanMy = (span_my_override > 0.0) ? span_my_override : 300.0;
         scene.Steps = std::max(1, static_cast<int32_t>(std::round(spanMy / scene.DtMy)));
         scene.DriveBlendStartMy = 0.45 * spanMy;
@@ -1815,6 +2020,9 @@ namespace
         }};
 
         const double rampKm = 260.0;
+        const std::span<const ContLobe> activeLobes = noiseContinents
+            ? std::span<const ContLobe>{}
+            : std::span<const ContLobe>{ lobes };
 
         // D4 smooth poloidal (Phi) + toroidal (Psi) potentials evaluated analytically from low-degree harmonics
         // (zero toroidal l=1, pure l=2..4 spherical harmonics -> completely resolution-independent).
@@ -1892,7 +2100,7 @@ namespace
             double traitWeighted = 0.0;
             double weightSum = 0.0;
 
-            for (const ContLobe& lobe : lobes)
+            for (const ContLobe& lobe : activeLobes)
             {
                 const double d = GeodesicKm(r, lobe.Center) + coastWarpKm;
                 const double tLobe = k_T0Km * std::clamp((lobe.RadiusKm - d) / rampKm, 0.0, 1.0);
@@ -1922,6 +2130,11 @@ namespace
             scene.DriveB[i * 4u + 0u] = static_cast<float>(vB.X);
             scene.DriveB[i * 4u + 1u] = static_cast<float>(vB.Y);
             scene.DriveB[i * 4u + 2u] = static_cast<float>(vB.Z);
+        }
+
+        if (noiseContinents)
+        {
+            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, scene);
         }
 
         // Two pulsed mantle plumes
@@ -2153,13 +2366,7 @@ namespace
             u.Plumes[p].w = static_cast<float>(1.0 / (2.0 * pl.SigmaKm * pl.SigmaKm));
         }
 
-        const double ruptureDecayW = (options.RuptureKm > 0.0 && options.RuptureTauMy > 0.0)
-            ? std::exp(-scene.DtMy / options.RuptureTauMy)
-            : 1.0;
-        u.RuptureParams.x = static_cast<float>(std::max(options.RuptureKm, 0.0));
-        u.RuptureParams.y = static_cast<float>(std::max(options.RuptureKm * 2.0, 0.0));
-        u.RuptureParams.z = static_cast<float>(ruptureDecayW);
-        u.RuptureParams.w = 0.0f;
+        u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
 
         return u;
     }
@@ -2187,7 +2394,6 @@ namespace
         graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = SinkTotalKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
@@ -3066,22 +3272,6 @@ namespace
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
 
-                // Continental rupture / oceanization sink (D6 ledger-tracked)
-                const auto rupturePass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ContinuumSphere", "RuptureSinkCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                    pass.Bind("ThicknessIn", chSrcT);
-                    pass.Bind("ThicknessRW", ThicknessKey);
-                    pass.Bind("VolcRW", VolcKey);
-                    pass.Bind("TraitRW", TraitKey);
-                    pass.Bind("SinkTotalRW", SinkTotalKey);
-                    pass.DispatchThreads(cfg.CellCount, 1, 1);
-                };
-                seq.AddDispatch(makeKey("Sphere.RuptureSink"), k_Trigger, k_Queue, rupturePass);
-
                 // Pulsed mantle plumes
                 const auto plumePass = [&](loom::DispatchBuilder& pass)
                 {
@@ -3474,8 +3664,8 @@ namespace
                             mesh.Order, mesh.CellCount, mesh.EdgeCount, mesh.DxKm);
         meta << std::format("  \"lc_km\": {},\n  \"lmin_km\": {},\n  \"kg_over_a0\": {},\n  \"t0_km\": {},\n",
                             uniforms.LcKm, uniforms.LminKm, uniforms.KgOverA0, uniforms.T0Km);
-        meta << std::format("  \"eps_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
-                            uniforms.EpsKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
+        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
+                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
         meta << std::format("  \"trait_log2_span\": {},\n  \"drive_alpha\": {},\n  \"pt_iters\": {},\n  \"pt_rel_resid\": {}\n",
                             uniforms.TraitLog2Span, drive_alpha, pt_iters, rel_resid);
         meta << "}\n";
