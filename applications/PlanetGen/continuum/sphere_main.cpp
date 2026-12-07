@@ -68,7 +68,10 @@ namespace
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
     using PlumePushParams = shaders::ContinuumSphere::PlumeDepositCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
-    using MgJacobiParams = shaders::ContinuumSphere::MgJacobiCS::Params<shaders::CookProfile::Spirv>;
+    using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
+    using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
+    using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
+    using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
     using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
     using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
 
@@ -133,11 +136,16 @@ namespace
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
     // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
-    constexpr uint32_t k_MgCoarsestOrder = 3u;
+    // The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
+    constexpr uint32_t k_MgCoarsestOrder = 1u;
+    constexpr int32_t k_GalDirectCells = 48;
     constexpr uint32_t k_MgPreSweeps = 2u;
     constexpr uint32_t k_MgPostSweeps = 2u;
-    constexpr uint32_t k_MgCoarsestSweeps = 8u;
-    constexpr float k_MgJacobiOmega = 0.9f;
+    // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
+    // alike (README "Galerkin multigrid")
+    constexpr float k_GalJacobiOmega = 0.5f;
+    constexpr uint32_t k_GalMaxColours = 64u;
+    constexpr int32_t k_GalDirectThreads = 256;
     constexpr int32_t k_BicgRestartIters = 10;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
     constexpr int32_t k_BicgScalarCount = 16;
@@ -179,6 +187,9 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> CellCoeffKey{ "Sphere.CellCoeff" };
     constexpr loom::ResourceKey<loom::Buffer> CellForceKey{ "Sphere.CellForce" };
     constexpr loom::ResourceKey<loom::Buffer> CellGradKey{ "Sphere.CellGrad" };
+    constexpr loom::ResourceKey<loom::Buffer> GalColourKey{ "Sphere.GalColour" };
+    constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
+    constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
     constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
     constexpr loom::ResourceKey<loom::Buffer> SmoothAKey{ "Sphere.SmoothA" };
@@ -316,6 +327,10 @@ namespace
         std::vector<std::vector<float>> ProlongW;              // per level as the fine side: 4 base weights per cell
         std::vector<std::vector<uint32_t>> RestrictStart;      // per level as the coarse side: cells + 1 offsets
         std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
+        std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
+        std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
+        std::vector<uint32_t> Colour;                          // level 0: probe colour of each cell
+        uint32_t ColourCount;
     };
 
     struct GraphConfig
@@ -330,6 +345,8 @@ namespace
         std::vector<int32_t> LevelCells;
         std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
+        std::vector<int32_t> LevelGalEntries;
+        uint32_t ProbeColours;
     };
 
     // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.
@@ -348,7 +365,9 @@ namespace
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
-        loom::ResourceKey<loom::Buffer> MgDiag;
+        loom::ResourceKey<loom::Buffer> GalRowStart;
+        loom::ResourceKey<loom::Buffer> GalCols;
+        loom::ResourceKey<loom::Buffer> GalBlocks;
         loom::ResourceKey<loom::Buffer> ProlongIdx;
         loom::ResourceKey<loom::Buffer> ProlongW;
         loom::ResourceKey<loom::Buffer> ProlongNorm;
@@ -424,6 +443,8 @@ namespace
                               int32_t smooth_sweeps,
                               int32_t channel_substeps);
     MultigridData BuildMultigridData(const SphereMeshData& fine);
+    void BuildGalerkinPatterns(const SphereMeshData& fine, MultigridData& data);
+    void AppendCellNeighbours(const SphereMeshData& mesh, uint32_t cell, std::vector<uint32_t>& out);
     void BuildGraph(loom::GraphBuilder& graph, const GraphConfig& cfg, std::vector<MgLevelKeys>& out_level_keys);
     void PrintDiagnostics(const loom::CollectingSink& sink);
     bool WaitAndDestroy(ResourceContext& resources, GraphicsResource handle);
@@ -535,16 +556,37 @@ int main(int argc, char** argv)
         options.Solver = SolverKind::PseudoTransient;
     }
 
-    const MultigridData mg = (options.Solver == SolverKind::Multigrid) ? BuildMultigridData(mesh) : MultigridData{ .LevelCount = 1 };
+    const MultigridData mg = (options.Solver == SolverKind::Multigrid)
+        ? BuildMultigridData(mesh)
+        : MultigridData{ .LevelCount = 1, .ColourCount = 0u };
     std::vector<int32_t> levelCells{ mesh.CellCount };
     std::vector<int32_t> levelEdges{ mesh.EdgeCount };
     std::vector<int32_t> levelRestrictEntries{ 0 };
+    std::vector<int32_t> levelGalEntries;
 
     for (const SphereMeshData& coarse : mg.CoarseMeshes)
     {
         levelCells.push_back(coarse.CellCount);
         levelEdges.push_back(coarse.EdgeCount);
         levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size() / 2u));
+    }
+
+    for (const std::vector<uint32_t>& cols : mg.GalCols)
+    {
+        levelGalEntries.push_back(static_cast<int32_t>(cols.size()));
+    }
+
+    if (options.Solver == SolverKind::Multigrid && levelCells.back() != k_GalDirectCells)
+    {
+        std::cerr << std::format("PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}\n",
+                                 levelCells.back(), k_GalDirectCells);
+        return 1;
+    }
+
+    if (options.Solver == SolverKind::Multigrid && mg.ColourCount >= k_GalMaxColours)
+    {
+        std::cerr << std::format("PlanetContinuumSphere: probe colouring needs more than {} colours\n", k_GalMaxColours);
+        return 1;
     }
 
     const GraphConfig graphCfg
@@ -559,6 +601,8 @@ int main(int argc, char** argv)
         .LevelCells = levelCells,
         .LevelEdges = levelEdges,
         .LevelRestrictEntries = levelRestrictEntries,
+        .LevelGalEntries = levelGalEntries,
+        .ProbeColours = mg.ColourCount,
     };
 
     HeadlessBoot boot{};
@@ -669,13 +713,16 @@ int main(int argc, char** argv)
             mgCreated = mgCreated && CreateAndSupplyUniformBuffer(resources, *graph, keys.Params, levelUniforms, params);
             mgImports.push_back(params);
             supplyBytes(keys.CellPos, std::as_bytes(std::span{ coarse.CellPos }), keys.Prefix + "CellPos");
-            supplyBytes(keys.CellEdges, std::as_bytes(std::span{ coarse.CellEdges }), keys.Prefix + "CellEdges");
-            supplyBytes(keys.EdgeCells, std::as_bytes(std::span{ coarse.EdgeCells }), keys.Prefix + "EdgeCells");
-            supplyBytes(keys.EdgeNormalLen, std::as_bytes(std::span{ coarse.EdgeNormalLen }), keys.Prefix + "EdgeNormalLen");
-            supplyBytes(keys.EdgeMidDist, std::as_bytes(std::span{ coarse.EdgeMidDist }), keys.Prefix + "EdgeMidDist");
             supplyBytes(keys.RestrictStart, std::as_bytes(std::span{ mg.RestrictStart[level] }), keys.Prefix + "RestrictStart");
             supplyBytes(keys.RestrictList, std::as_bytes(std::span{ mg.RestrictList[level] }), keys.Prefix + "RestrictList");
         }
+        else
+        {
+            supplyBytes(GalColourKey, std::as_bytes(std::span{ mg.Colour }), "Sphere.GalColour");
+        }
+
+        supplyBytes(keys.GalRowStart, std::as_bytes(std::span{ mg.GalRowStart[level] }), keys.Prefix + "GalRowStart");
+        supplyBytes(keys.GalCols, std::as_bytes(std::span{ mg.GalCols[level] }), keys.Prefix + "GalCols");
 
         if (level + 1u < levelKeys.size())
         {
@@ -685,9 +732,13 @@ int main(int argc, char** argv)
     }
 
     const std::vector<float> zeroScalars(static_cast<size_t>(k_BicgScalarCount), 0.0f);
-    mgCreated = mgCreated
-        && CreateAndSupplyBufferBytes(resources, *graph, BicgScalarsKey, std::as_bytes(std::span{ zeroScalars }), "Sphere.BicgScalars", bicgScalars)
-        && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", bicgScalarsReadback);
+
+    if (!levelKeys.empty())
+    {
+        mgCreated = mgCreated
+            && CreateAndSupplyBufferBytes(resources, *graph, BicgScalarsKey, std::as_bytes(std::span{ zeroScalars }), "Sphere.BicgScalars", bicgScalars)
+            && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", bicgScalarsReadback);
+    }
 
     if (!created || !mgCreated)
     {
@@ -1244,8 +1295,12 @@ int main(int argc, char** argv)
         WaitAndDestroy(resources, handle);
     }
 
-    WaitAndDestroy(resources, bicgScalarsReadback);
-    WaitAndDestroy(resources, bicgScalars);
+    if (!levelKeys.empty())
+    {
+        WaitAndDestroy(resources, bicgScalarsReadback);
+        WaitAndDestroy(resources, bicgScalars);
+    }
+
     WaitAndDestroy(resources, bufs.CellReadback);
     WaitAndDestroy(resources, bufs.NormReadback);
     WaitAndDestroy(resources, bufs.NormResult);
@@ -1537,9 +1592,9 @@ namespace
                 const std::string_view val = arg.substr(8u);
                 const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
 
-                if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 3u || parsed > 9u)
+                if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1u || parsed > 9u)
                 {
-                    std::cerr << std::format("Invalid --order={} (expected 3..9)\n", val);
+                    std::cerr << std::format("Invalid --order={} (expected 1..9)\n", val);
                     return false;
                 }
 
@@ -1749,7 +1804,134 @@ namespace
             }
         }
 
+        BuildGalerkinPatterns(fine, data);
         return data;
+    }
+
+    void BuildGalerkinPatterns(const SphereMeshData& fine, MultigridData& data)
+    {
+        data.GalRowStart.resize(static_cast<size_t>(data.LevelCount));
+        data.GalCols.resize(static_cast<size_t>(data.LevelCount));
+
+        // Rows are stored with the diagonal first, then the other columns in ascending order
+        const auto appendRow = [](uint32_t row, std::vector<uint32_t>& cols_scratch, std::vector<uint32_t>& out_cols)
+        {
+            std::sort(cols_scratch.begin(), cols_scratch.end());
+            cols_scratch.erase(std::unique(cols_scratch.begin(), cols_scratch.end()), cols_scratch.end());
+            std::erase(cols_scratch, row);
+            out_cols.push_back(row);
+            out_cols.insert(out_cols.end(), cols_scratch.begin(), cols_scratch.end());
+        };
+
+        // Level 0: the operator couples a cell to its neighbours and theirs (gradients of the neighbours enter the
+        // edge tractions)
+        {
+            std::vector<uint32_t>& start = data.GalRowStart[0];
+            std::vector<uint32_t>& cols = data.GalCols[0];
+            start.assign(static_cast<size_t>(fine.CellCount) + 1u, 0u);
+            std::vector<uint32_t> scratch;
+            std::vector<uint32_t> ring;
+
+            for (int32_t cell = 0; cell < fine.CellCount; ++cell)
+            {
+                scratch.clear();
+                ring.clear();
+                AppendCellNeighbours(fine, static_cast<uint32_t>(cell), ring);
+
+                for (const uint32_t nb : ring)
+                {
+                    scratch.push_back(nb);
+                    AppendCellNeighbours(fine, nb, scratch);
+                }
+
+                appendRow(static_cast<uint32_t>(cell), scratch, cols);
+                start[static_cast<size_t>(cell) + 1u] = static_cast<uint32_t>(cols.size());
+            }
+        }
+
+        // Level k + 1: row I of R A_k P has the columns P names for every column of A_k in the rows R gathers into I
+        for (int32_t level = 0; level + 1 < data.LevelCount; ++level)
+        {
+            const std::vector<uint32_t>& fineStart = data.GalRowStart[static_cast<size_t>(level)];
+            const std::vector<uint32_t>& fineCols = data.GalCols[static_cast<size_t>(level)];
+            const std::vector<uint32_t>& prolong = data.ProlongIdx[static_cast<size_t>(level)];
+            const std::vector<uint32_t>& rStart = data.RestrictStart[static_cast<size_t>(level + 1)];
+            const std::vector<uint32_t>& rList = data.RestrictList[static_cast<size_t>(level + 1)];
+            std::vector<uint32_t>& start = data.GalRowStart[static_cast<size_t>(level + 1)];
+            std::vector<uint32_t>& cols = data.GalCols[static_cast<size_t>(level + 1)];
+            const size_t coarseCells = rStart.size() - 1u;
+            start.assign(coarseCells + 1u, 0u);
+            std::vector<uint32_t> scratch;
+
+            for (size_t row = 0; row < coarseCells; ++row)
+            {
+                scratch.clear();
+
+                for (uint32_t e = rStart[row]; e < rStart[row + 1u]; ++e)
+                {
+                    const uint32_t a = rList[static_cast<size_t>(e) * 2u];
+
+                    for (uint32_t s = fineStart[a]; s < fineStart[static_cast<size_t>(a) + 1u]; ++s)
+                    {
+                        const size_t b = fineCols[s];
+                        scratch.insert(scratch.end(), prolong.begin() + static_cast<std::ptrdiff_t>(b * 4u),
+                                       prolong.begin() + static_cast<std::ptrdiff_t>(b * 4u + 4u));
+                    }
+                }
+
+                appendRow(static_cast<uint32_t>(row), scratch, cols);
+                start[row + 1u] = static_cast<uint32_t>(cols.size());
+            }
+        }
+
+        // Level 0 probe colours: two cells may share a colour only if no row holds both (greedy, in cell order)
+        const std::vector<uint32_t>& start0 = data.GalRowStart[0];
+        const std::vector<uint32_t>& cols0 = data.GalCols[0];
+        data.Colour.assign(static_cast<size_t>(fine.CellCount), k_GalMaxColours);
+        data.ColourCount = 0u;
+        std::array<uint32_t, k_GalMaxColours> stamp{};
+        uint32_t stampValue = 0u;
+
+        for (int32_t cell = 0; cell < fine.CellCount; ++cell)
+        {
+            ++stampValue;
+
+            for (uint32_t s = start0[static_cast<size_t>(cell)]; s < start0[static_cast<size_t>(cell) + 1u]; ++s)
+            {
+                const uint32_t j = cols0[s];
+
+                for (uint32_t t = start0[j]; t < start0[static_cast<size_t>(j) + 1u]; ++t)
+                {
+                    const uint32_t used = data.Colour[cols0[t]];
+
+                    if (used < k_GalMaxColours)
+                    {
+                        stamp[used] = stampValue;
+                    }
+                }
+            }
+
+            uint32_t colour = 0u;
+
+            while (colour < k_GalMaxColours && stamp[colour] == stampValue)
+            {
+                ++colour;
+            }
+
+            data.Colour[static_cast<size_t>(cell)] = colour;
+            data.ColourCount = std::max(data.ColourCount, colour + 1u);
+        }
+    }
+
+    void AppendCellNeighbours(const SphereMeshData& mesh, uint32_t cell, std::vector<uint32_t>& out)
+    {
+        for (size_t k = 0; k < 4u; ++k)
+        {
+            const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+            const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u];
+            const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+            out.push_back((a == cell) ? b : a);
+        }
     }
 
     SphereMeshData BuildSphereMesh(uint32_t order)
@@ -2432,8 +2614,9 @@ namespace
         declarePersistent(CellGradKey, cellF4Bytes);
         declarePersistent(EdgeTractionKey, edgeF4Bytes);
 
-        // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys
-        const int32_t levelCount = static_cast<int32_t>(cfg.LevelCells.size());
+        // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys. The
+        // pseudo-transient solve has no levels.
+        const int32_t levelCount = cfg.LevelGalEntries.empty() ? 0 : static_cast<int32_t>(cfg.LevelCells.size());
         const auto runtimeKey = [&graph](const std::string& name)
         {
             return *loom::ResourceKey<loom::Buffer>::FromName(graph, name);
@@ -2459,7 +2642,9 @@ namespace
                 .MgX = runtimeKey(prefix + "MgX"),
                 .MgB = runtimeKey(prefix + "MgB"),
                 .MgR = runtimeKey(prefix + "MgR"),
-                .MgDiag = runtimeKey(prefix + "MgDiag"),
+                .GalRowStart = runtimeKey(prefix + "GalRowStart"),
+                .GalCols = runtimeKey(prefix + "GalCols"),
+                .GalBlocks = runtimeKey(prefix + "GalBlocks"),
                 .ProlongIdx = runtimeKey(prefix + "ProlongIdx"),
                 .ProlongW = runtimeKey(prefix + "ProlongW"),
                 .ProlongNorm = runtimeKey(prefix + "ProlongNorm"),
@@ -2472,17 +2657,14 @@ namespace
         {
             const MgLevelKeys& keys = out_level_keys[static_cast<size_t>(level)];
             const int64_t cells = cfg.LevelCells[static_cast<size_t>(level)];
-            const int64_t edges = cfg.LevelEdges[static_cast<size_t>(level)];
             const int64_t f1 = cells * static_cast<int64_t>(sizeof(float));
+            const int64_t galEntries = cfg.LevelGalEntries[static_cast<size_t>(level)];
 
+            // Coarse levels are Galerkin: they need positions, land masks and the transfer tables, not the mesh edges
             if (level > 0)
             {
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.Params, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.CellPos, .ByteSize = f1 * 4 });
-                graph.Import(loom::BufferImportDeclaration{ .Key = keys.CellEdges, .ByteSize = f1 * 4 });
-                graph.Import(loom::BufferImportDeclaration{ .Key = keys.EdgeCells, .ByteSize = edges * 8 });
-                graph.Import(loom::BufferImportDeclaration{ .Key = keys.EdgeNormalLen, .ByteSize = edges * 16 });
-                graph.Import(loom::BufferImportDeclaration{ .Key = keys.EdgeMidDist, .ByteSize = edges * 16 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.RestrictStart, .ByteSize = (cells + 1) * 4 });
                 graph.Import(loom::BufferImportDeclaration
                 {
@@ -2490,9 +2672,17 @@ namespace
                     .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
                 });
                 declarePersistent(keys.CellCoeff, f1 * 4);
-                declarePersistent(keys.CellGrad, f1 * 4);
-                declarePersistent(keys.EdgeTraction, edges * 16);
             }
+            else
+            {
+                graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = f1 });
+                declarePersistent(GalProbeXKey, f1 * 4);
+                declarePersistent(GalProbeYKey, f1 * 4);
+            }
+
+            graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowStart, .ByteSize = (cells + 1) * 4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalCols, .ByteSize = galEntries * 4 });
+            declarePersistent(keys.GalBlocks, galEntries * 16);
 
             // The residual and the transfer tables exist on every level but the coarsest
             if (level + 1 < levelCount)
@@ -2505,14 +2695,16 @@ namespace
 
             declarePersistent(keys.MgX, f1 * 4);
             declarePersistent(keys.MgB, f1 * 4);
-            declarePersistent(keys.MgDiag, f1);
         }
 
-        graph.Import(loom::BufferImportDeclaration{ .Key = BicgScalarsKey, .ByteSize = k_BicgScalarCount * static_cast<int64_t>(sizeof(float)) });
-
-        for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
+        if (levelCount > 0)
         {
-            declarePersistent(key, cellF4Bytes);
+            graph.Import(loom::BufferImportDeclaration{ .Key = BicgScalarsKey, .ByteSize = k_BicgScalarCount * static_cast<int64_t>(sizeof(float)) });
+
+            for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
+            {
+                declarePersistent(key, cellF4Bytes);
+            }
         }
 
         // Frame-lifetime scratch buffers
@@ -2707,6 +2899,7 @@ namespace
             // Each multigrid pass binds by name under its level's prefix; explicit binds are for the slots that read
             // another level or a BiCGStab vector.
             // -----------------------------------------------------------------
+            if (levelCount > 0)
             {
                 namespace sc = shaders::ContinuumSphere;
                 const auto levelKeys = [&](int32_t level) -> const MgLevelKeys&
@@ -2765,12 +2958,13 @@ namespace
                     seq.AddDispatch(makeKey(name + "Traction"), k_Trigger, k_Queue, traction);
                 };
 
-                // Damped Jacobi sweeps on one level: gradient, tractions, update, in turn
+                // Block Jacobi sweeps on one level. Level 0 is matrix-free: gradient, tractions, update. Coarse levels
+                // are Galerkin: residual, update.
                 const auto addSweeps = [&](const std::string& name, int32_t level, uint32_t sweeps)
                 {
                     const int32_t cells = cellsOf(level);
                     const int32_t edges = edgesOf(level);
-                    const auto sweep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+                    const auto fineSweep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
                     {
                         switch (iteration.Index % 3u)
                         {
@@ -2785,15 +2979,40 @@ namespace
                             pass.DispatchThreads(edges, 1, 1);
                             break;
                         default:
-                            pass.Shader("ContinuumSphere", "MgJacobiCS");
-                            pass.BindByName(sc::MgJacobiCS::Bindings);
-                            pass.StaticParams(MgJacobiParams{ .omega = k_MgJacobiOmega });
+                            pass.Shader("ContinuumSphere", "GalJacobiFineCS");
+                            pass.BindByName(sc::GalJacobiFineCS::Bindings);
+                            pass.StaticParams(GalJacobiFineParams{ .omega = k_GalJacobiOmega });
                             pass.DispatchThreads(cells, 1, 1);
                             break;
                         }
                     };
 
-                    seq.AddIterated(makeKey(name), sweeps * 3u, k_Trigger, k_Queue, sweep);
+                    const auto coarseSweep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+                    {
+                        switch (iteration.Index % 2u)
+                        {
+                        case 0u:
+                            pass.Shader("ContinuumSphere", "GalResidualCS");
+                            pass.BindByName(sc::GalResidualCS::Bindings);
+                            pass.DispatchThreads(cells, 1, 1);
+                            break;
+                        default:
+                            pass.Shader("ContinuumSphere", "GalUpdateCS");
+                            pass.BindByName(sc::GalUpdateCS::Bindings);
+                            pass.StaticParams(GalUpdateParams{ .omega = k_GalJacobiOmega });
+                            pass.DispatchThreads(cells, 1, 1);
+                            break;
+                        }
+                    };
+
+                    if (level == 0)
+                    {
+                        seq.AddIterated(makeKey(name), sweeps * 3u, k_Trigger, k_Queue, fineSweep);
+                    }
+                    else
+                    {
+                        seq.AddIterated(makeKey(name), sweeps * 2u, k_Trigger, k_Queue, coarseSweep);
+                    }
                 };
 
                 const auto addCopy = [&](const std::string& name, loom::ResourceKey<loom::Buffer> src,
@@ -2887,9 +3106,17 @@ namespace
                         setLevel(level);
                         addByName(at + "Zero", "MgZeroCS", sc::MgZeroCS::Bindings, cellsOf(level));
                         addSweeps(at + "Pre", level, k_MgPreSweeps);
-                        addByName(at + "ResGrad", "PtCellGradCS", sc::PtCellGradCS::Bindings, cellsOf(level));
-                        addByName(at + "ResTraction", "PtEdgeTractionCS", sc::PtEdgeTractionCS::Bindings, edgesOf(level));
-                        addByName(at + "Residual", "MgResidualCS", sc::MgResidualCS::Bindings, cellsOf(level));
+
+                        if (level == 0)
+                        {
+                            addByName(at + "ResGrad", "PtCellGradCS", sc::PtCellGradCS::Bindings, cellsOf(level));
+                            addByName(at + "ResTraction", "PtEdgeTractionCS", sc::PtEdgeTractionCS::Bindings, edgesOf(level));
+                            addByName(at + "Residual", "MgResidualCS", sc::MgResidualCS::Bindings, cellsOf(level));
+                        }
+                        else
+                        {
+                            addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level));
+                        }
 
                         setLevel(level + 1);
                         const int32_t coarseCells = cellsOf(level + 1);
@@ -2910,8 +3137,7 @@ namespace
                     const int32_t coarsest = levelCount - 1;
                     const std::string atCoarsest = std::format("Sphere.{}L{}", tag, coarsest);
                     setLevel(coarsest);
-                    addByName(atCoarsest + "Zero", "MgZeroCS", sc::MgZeroCS::Bindings, cellsOf(coarsest));
-                    addSweeps(atCoarsest + "Solve", coarsest, k_MgCoarsestSweeps);
+                    addByName(atCoarsest + "Direct", "GalDirectCS", sc::GalDirectCS::Bindings, k_GalDirectThreads);
 
                     for (int32_t level = levelCount - 2; level >= 0; --level)
                     {
@@ -2935,11 +3161,10 @@ namespace
                     setLevel(0);
                 };
 
-                // MgSetup: Jacobi diagonals, coarse coefficients, prolongation weight sums
+                // MgSetup: coarse land masks, prolongation weight sums, the probed level 0 blocks, then R A P per level
                 {
                     loom::PassGroupScope scope = seq.OpenGroup(MgSetupGroup);
                     setLevel(0);
-                    addByName("Sphere.MgSetupDiagL0", "MgDiagCS", sc::MgDiagCS::Bindings, cellsOf(0));
 
                     for (int32_t level = 1; level < levelCount; ++level)
                     {
@@ -2955,7 +3180,6 @@ namespace
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupCoarsenL{}", level)), k_Trigger, k_Queue, coarsen);
-                        addByName(std::format("Sphere.MgSetupDiagL{}", level), "MgDiagCS", sc::MgDiagCS::Bindings, cells);
 
                         const MgLevelKeys& coarse = levelKeys(level);
                         setLevel(level - 1);
@@ -2969,6 +3193,78 @@ namespace
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupNormL{}", level - 1)), k_Trigger, k_Queue, norm);
+                    }
+
+                    // Probe the level 0 operator: per colour and frame axis, set the probe vector, apply the operator,
+                    // scatter the result into the blocks of the rows it reaches
+                    setLevel(0);
+                    const int32_t cells0 = cellsOf(0);
+                    const int32_t edges0 = edgesOf(0);
+                    const auto probe = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+                    {
+                        const uint32_t probeIndex = iteration.Index / 5u;
+                        const uint32_t colour = probeIndex / 2u;
+                        const uint32_t comp = probeIndex % 2u;
+
+                        switch (iteration.Index % 5u)
+                        {
+                        case 0u:
+                            pass.Shader("ContinuumSphere", "GalProbeSetCS");
+                            pass.BindByName(sc::GalProbeSetCS::Bindings);
+                            pass.StaticParams(GalProbeSetParams{ .colour = colour, .comp = comp });
+                            pass.DispatchThreads(cells0, 1, 1);
+                            break;
+                        case 1u:
+                            pass.Shader("ContinuumSphere", "PtCellGradCS");
+                            pass.BindByName(sc::PtCellGradCS::Bindings);
+                            pass.Bind("VelIn", GalProbeXKey);
+                            pass.DispatchThreads(cells0, 1, 1);
+                            break;
+                        case 2u:
+                            pass.Shader("ContinuumSphere", "PtEdgeTractionCS");
+                            pass.BindByName(sc::PtEdgeTractionCS::Bindings);
+                            pass.Bind("VelIn", GalProbeXKey);
+                            pass.DispatchThreads(edges0, 1, 1);
+                            break;
+                        case 3u:
+                            pass.Shader("ContinuumSphere", "ApplyOpCS");
+                            pass.BindByName(sc::ApplyOpCS::Bindings);
+                            pass.Bind("OpXIn", GalProbeXKey);
+                            pass.Bind("OpOut", GalProbeYKey, loom::AccessModifier::WriteOnly);
+                            pass.DispatchThreads(cells0, 1, 1);
+                            break;
+                        default:
+                            pass.Shader("ContinuumSphere", "GalProbeScatterCS");
+                            pass.BindByName(sc::GalProbeScatterCS::Bindings);
+                            pass.StaticParams(GalProbeScatterParams{ .colour = colour, .comp = comp });
+                            pass.DispatchThreads(cells0, 1, 1);
+                            break;
+                        }
+                    };
+
+                    seq.AddIterated(makeKey("Sphere.MgSetupProbe"), cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+
+                    for (int32_t level = 1; level < levelCount; ++level)
+                    {
+                        const MgLevelKeys& fine = levelKeys(level - 1);
+                        setLevel(level);
+                        const int32_t cells = cellsOf(level);
+                        const auto rap = [&](loom::DispatchBuilder& pass)
+                        {
+                            pass.Shader("ContinuumSphere", "GalRapCS");
+                            pass.BindByName(sc::GalRapCS::Bindings);
+                            pass.Bind("FineCoeffIn", fine.CellCoeff);
+                            pass.Bind("FineCellPosIn", fine.CellPos);
+                            pass.Bind("FineProlongIdxIn", fine.ProlongIdx);
+                            pass.Bind("FineProlongWIn", fine.ProlongW);
+                            pass.Bind("FineProlongNormIn", fine.ProlongNorm);
+                            pass.Bind("FineGalRowStartIn", fine.GalRowStart);
+                            pass.Bind("FineGalColsIn", fine.GalCols);
+                            pass.Bind("FineGalBlocksIn", fine.GalBlocks);
+                            pass.DispatchThreads(cells, 1, 1);
+                        };
+
+                        seq.AddDispatch(makeKey(std::format("Sphere.MgSetupRapL{}", level)), k_Trigger, k_Queue, rap);
                     }
 
                     setLevel(0);

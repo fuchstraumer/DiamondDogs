@@ -178,10 +178,26 @@ StructuredBuffer<float4> MgBIn;            // right-hand side on this level
 RWStructuredBuffer<float4> MgBOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MgR")]
 RWStructuredBuffer<float4> MgROut;         // residual b - A x on this level
-[ls_resource_tags("Access:WriteOnly SameAs:MgDiag")]
-RWStructuredBuffer<float> MgDiagOut;       // Jacobi diagonal (Gershgorin bound, as PrepForceCS)
-[ls_resource_tags("SameAs:MgDiag")]
-StructuredBuffer<float> MgDiagIn;
+[ls_resource_tags("SameAs:MgR")]
+StructuredBuffer<float4> MgRIn;
+
+// Galerkin operators (section 10). Each level's matrix is block-sparse (CSR) with 2x2 blocks in the tangent frames of
+// its row and column cells (BuildTangentBasis), packed (m00, m01, m10, m11); the diagonal block is first in each row.
+// Level 0's blocks are probed from the matrix-free operator; level k + 1's are R A_k P.
+[ls_resource_tags("SameAs:GalRowStart")]
+StructuredBuffer<uint> GalRowStartIn;
+[ls_resource_tags("SameAs:GalCols")]
+StructuredBuffer<uint> GalColsIn;
+[ls_resource_tags("SameAs:GalBlocks")]
+RWStructuredBuffer<float4> GalBlocksRW;
+[ls_resource_tags("SameAs:GalBlocks")]
+StructuredBuffer<float4> GalBlocksIn;
+[ls_resource_tags("SameAs:GalColour")]
+StructuredBuffer<uint> GalColourIn;        // level 0: probe colour (no two cells of a colour share a matrix row)
+[ls_resource_tags("Access:WriteOnly SameAs:GalProbeX")]
+RWStructuredBuffer<float4> GalProbeOut;    // level 0: probe vector
+[ls_resource_tags("SameAs:GalProbeY")]
+StructuredBuffer<float4> GalProbeYIn;      // level 0: the operator applied to the probe vector
 
 // Transfer tables. On a fine level: the 4 coarse cells each fine cell interpolates from (parent first) and their
 // base weights 9/16, 3/16, 3/16, 1/16; the weight sum over land coarse cells. On a coarse level: for each coarse
@@ -206,6 +222,11 @@ StructuredBuffer<float4> FineRIn;
 StructuredBuffer<float4> CoarseXIn;
 StructuredBuffer<float4> FineProlongWIn;
 StructuredBuffer<float> FineProlongNormIn;
+StructuredBuffer<uint4> FineProlongIdxIn;
+StructuredBuffer<float4> FineCellPosIn;
+StructuredBuffer<uint> FineGalRowStartIn;
+StructuredBuffer<uint> FineGalColsIn;
+StructuredBuffer<float4> FineGalBlocksIn;
 
 // BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
 // 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.
@@ -1627,49 +1648,24 @@ internal float3 CellDivTau(uint idx, float3 r, float invArea)
     return ProjectTangent(divTau * invArea, r);
 }
 
+// P[fine cell, coarse cell in slot]: the base weight over the land coarse cells' weight sum; zero off land. The caller
+// checks that the coarse cell is land.
+internal float ProlongWeight(uint fine_cell, uint slot)
+{
+    const float norm = FineProlongNormIn[fine_cell];
+
+    if (FineCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    return FineProlongWIn[fine_cell][slot] / norm;
+}
+
 internal float SafeDivide(float num, float den)
 {
     const float mag = max(abs(den), k_TinyEps);
     return num / ((den < 0.0f) ? -mag : mag);
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void MgDiagCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        MgDiagOut[idx] = 1.0f;
-        return;
-    }
-
-    const uint4 packedEdges = CellEdgesIn[idx];
-    float viscDiag = 0.0f;
-
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
-        const float4 nbCoeff = CellCoeffIn[nb];
-
-        if (nbCoeff.x > 0.0f)
-        {
-            viscDiag += 4.0f * 0.5f * (coeff.z + nbCoeff.z) * EdgeNormalLenIn[eIdx].w / max(EdgeMidDistIn[eIdx].w, k_SmallEps);
-        }
-    }
-
-    // Gershgorin bound, as PrepForceCS: 2x the compact normal diagonal covers the tangential shear terms
-    MgDiagOut[idx] = max(coeff.y + 2.0f * viscDiag * CellPosIn[idx].w, 1e-6f);
 }
 
 // Coarse coefficients from the 4 children (nested HEALPix: children of J are 4J..4J+3). A coarse cell is land when any
@@ -1732,7 +1728,8 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     ProlongNormOut[idx] = norm;
 }
 
-// b_coarse = transpose of the prolongation, normalized per coarse cell, applied to the fine residual.
+// b_coarse = the transpose of the prolongation applied to the fine residual. GalRapCS uses the same weights, so the
+// coarse operator is R A P with R = P^T.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
@@ -1753,23 +1750,14 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
     const uint begin = RestrictStartIn[idx];
     const uint end = RestrictStartIn[idx + 1u];
     float3 acc = float3(0.0f, 0.0f, 0.0f);
-    float wSum = 0.0f;
 
     for (uint e = begin; e < end; ++e)
     {
         const uint2 entry = RestrictListIn[e];
-        const float norm = FineProlongNormIn[entry.x];
-
-        if (FineCoeffIn[entry.x].x > 0.0f && norm > 0.0f)
-        {
-            const float w = FineProlongWIn[entry.x][entry.y] / norm;
-            acc += w * FineRIn[entry.x].xyz;
-            wSum += w;
-        }
+        acc += ProlongWeight(entry.x, entry.y) * FineRIn[entry.x].xyz;
     }
 
-    const float3 b = (wSum > 0.0f) ? acc / wSum : float3(0.0f, 0.0f, 0.0f);
-    MgBOut[idx] = float4(ProjectTangent(b, CellPosIn[idx].xyz), 0.0f);
+    MgBOut[idx] = float4(ProjectTangent(acc, CellPosIn[idx].xyz), 0.0f);
 }
 
 [shader("compute")]
@@ -1815,33 +1803,6 @@ void MgZeroCS(uint3 tid : SV_DispatchThreadID)
     {
         MgX[tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-}
-
-// Damped Jacobi: x += omega (b - A x) / D. The edge tractions of x come from the two passes before this one.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void MgJacobiCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    const float3 x = MgX[idx].xyz;
-    const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
-    const float3 next = x + omega * (MgBIn[idx].xyz - ax) / MgDiagIn[idx];
-    MgX[idx] = float4(ProjectTangent(next, cellPos.xyz), 0.0f);
 }
 
 [shader("compute")]
@@ -2043,5 +2004,412 @@ void BicgScalarsCS(uniform uint mode)
     default:
         BicgScalars[2] = SafeDivide(BicgScalars[5], BicgScalars[6]);
         break;
+    }
+}
+
+// =============================================================================
+// 10. Galerkin coarse operators (Opus, 2026-12-07)
+// =============================================================================
+// Level 0 stays matrix-free; its 2x2 blocks are probed once per step (GalProbeSetCS, the operator, GalProbeScatterCS)
+// for the smoother's diagonal and for R A P. Coarse levels use the assembled blocks. The design and its tests are in
+// applications/PlanetGen/continuum/README.md.
+
+// Rows of the 2x2 block packed (m00, m01, m10, m11)
+internal float2 BlockMulVec(float4 m, float2 v)
+{
+    return float2(m.x * v.x + m.y * v.y, m.z * v.x + m.w * v.y);
+}
+
+internal float4 BlockMul(float4 a, float4 b)
+{
+    return float4(a.x * b.x + a.y * b.z, a.x * b.y + a.y * b.w, a.z * b.x + a.w * b.z, a.z * b.y + a.w * b.w);
+}
+
+internal float4 BlockInverse(float4 m)
+{
+    const float det = m.x * m.w - m.y * m.z;
+    const float inv = (abs(det) > k_TinyEps) ? 1.0f / det : 0.0f;
+    return float4(m.w * inv, -m.y * inv, -m.z * inv, m.x * inv);
+}
+
+// The frame change B_a^T B_b between two cells' tangent frames
+internal float4 FrameChange(float3 ra, float3 rb)
+{
+    float3 a1;
+    float3 a2;
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(ra, a1, a2);
+    BuildTangentBasis(rb, b1, b2);
+    return float4(dot(a1, b1), dot(a1, b2), dot(a2, b1), dot(a2, b2));
+}
+
+internal float2 ToFrame(float3 r, float3 v)
+{
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(r, b1, b2);
+    return float2(dot(b1, v), dot(b2, v));
+}
+
+internal float3 FromFrame(float3 r, float2 c)
+{
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(r, b1, b2);
+    return b1 * c.x + b2 * c.y;
+}
+
+// Probe vector: the frame axis `comp` on every land cell of colour `colour`, zero elsewhere
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalProbeSetCS(uint3 tid : SV_DispatchThreadID, uniform uint colour, uniform uint comp)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    float3 v = float3(0.0f, 0.0f, 0.0f);
+
+    if (CellCoeffIn[idx].x > 0.0f && GalColourIn[idx] == colour)
+    {
+        const float2 axis = (comp == 0u) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
+        v = FromFrame(CellPosIn[idx].xyz, axis);
+    }
+
+    GalProbeOut[idx] = float4(v, 0.0f);
+}
+
+// Column `comp` of block (row j, column i) for the one cell i of colour `colour` in row j
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalProbeScatterCS(uint3 tid : SV_DispatchThreadID, uniform uint colour, uniform uint comp)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float2 y = ToFrame(CellPosIn[idx].xyz, GalProbeYIn[idx].xyz);
+    const uint begin = GalRowStartIn[idx];
+    const uint end = GalRowStartIn[idx + 1u];
+
+    for (uint s = begin; s < end; ++s)
+    {
+        if (GalColourIn[GalColsIn[s]] != colour)
+        {
+            continue;
+        }
+
+        float4 block = GalBlocksRW[s];
+
+        if (comp == 0u)
+        {
+            block.x = y.x;
+            block.z = y.y;
+        }
+        else
+        {
+            block.y = y.x;
+            block.w = y.y;
+        }
+
+        GalBlocksRW[s] = block;
+    }
+}
+
+// Row I of the coarse operator: A_c[I, J] = sum over a, b of P[a, I] P[b, J] (B_I^T B_a) A[a, b] (B_b^T B_J).
+// Bound on the coarse level; the Fine* slots are the level below.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void GalRapCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint row = tid.x;
+
+    if (row >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const uint begin = GalRowStartIn[row];
+    const uint end = GalRowStartIn[row + 1u];
+
+    for (uint s = begin; s < end; ++s)
+    {
+        GalBlocksRW[s] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    if (CellCoeffIn[row].x <= 0.0f)
+    {
+        return;
+    }
+
+    const float3 rI = CellPosIn[row].xyz;
+    const uint rBegin = RestrictStartIn[row];
+    const uint rEnd = RestrictStartIn[row + 1u];
+
+    for (uint e = rBegin; e < rEnd; ++e)
+    {
+        const uint2 entry = RestrictListIn[e];
+        const uint a = entry.x;
+        const float pa = ProlongWeight(a, entry.y);
+
+        if (pa <= 0.0f)
+        {
+            continue;
+        }
+
+        const float4 left = FrameChange(rI, FineCellPosIn[a].xyz) * pa;
+        const uint aBegin = FineGalRowStartIn[a];
+        const uint aEnd = FineGalRowStartIn[a + 1u];
+
+        for (uint fs = aBegin; fs < aEnd; ++fs)
+        {
+            const uint b = FineGalColsIn[fs];
+            const float4 leftA = BlockMul(left, FineGalBlocksIn[fs]);
+            const float3 rb = FineCellPosIn[b].xyz;
+            const uint4 src = FineProlongIdxIn[b];
+
+            [unroll]
+            for (uint q = 0u; q < 4u; ++q)
+            {
+                const uint col = src[q];
+                const float pb = (CellCoeffIn[col].x > 0.0f) ? ProlongWeight(b, q) : 0.0f;
+
+                if (pb <= 0.0f)
+                {
+                    continue;
+                }
+
+                const float4 term = BlockMul(leftA, FrameChange(rb, CellPosIn[col].xyz)) * pb;
+
+                for (uint t = begin; t < end; ++t)
+                {
+                    if (GalColsIn[t] == col)
+                    {
+                        GalBlocksRW[t] += term;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Level 0 smoother: x += omega B D^-1 B^T (b - A x), D the probed diagonal block. The edge tractions of x come from the
+// two passes before this one.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 coeff = CellCoeffIn[idx];
+
+    if (coeff.x <= 0.0f)
+    {
+        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float4 cellPos = CellPosIn[idx];
+    const float3 x = MgX[idx].xyz;
+    const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
+    const float2 r = ToFrame(cellPos.xyz, MgBIn[idx].xyz - ax);
+    const float2 dx = BlockMulVec(BlockInverse(GalBlocksIn[GalRowStartIn[idx]]), r);
+    MgX[idx] = float4(ProjectTangent(x + omega * FromFrame(cellPos.xyz, dx), cellPos.xyz), 0.0f);
+}
+
+// Coarse levels: r = b - A x with the assembled blocks
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalResidualCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
+    {
+        MgROut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    float2 acc = ToFrame(r, MgBIn[idx].xyz);
+    const uint begin = GalRowStartIn[idx];
+    const uint end = GalRowStartIn[idx + 1u];
+
+    for (uint s = begin; s < end; ++s)
+    {
+        const uint col = GalColsIn[s];
+        acc -= BlockMulVec(GalBlocksIn[s], ToFrame(CellPosIn[col].xyz, MgXIn[col].xyz));
+    }
+
+    MgROut[idx] = float4(FromFrame(r, acc), 0.0f);
+}
+
+// Coarse levels: x += omega B D^-1 B^T r
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalUpdateCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
+    {
+        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    const float2 dx = BlockMulVec(BlockInverse(GalBlocksIn[GalRowStartIn[idx]]), ToFrame(r, MgRIn[idx].xyz));
+    MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
+}
+
+// Coarsest level (order 1, 48 cells, 96 unknowns): Gauss-Jordan elimination with partial pivoting in one workgroup.
+// Rows of ocean cells are the identity.
+static const uint k_GalDirectCells = 48u;
+static const uint k_GalDirectN = 2u * k_GalDirectCells;
+static const uint k_GalDirectCols = k_GalDirectN + 1u;
+static const uint k_GalDirectThreads = 256u;
+groupshared float g_Dense[k_GalDirectN * k_GalDirectCols];
+groupshared uint g_Pivot;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalDirectCS(uint3 gtid : SV_GroupThreadID)
+{
+    const uint lane = gtid.x;
+
+    for (uint e = lane; e < k_GalDirectN * k_GalDirectCols; e += k_GalDirectThreads)
+    {
+        g_Dense[e] = 0.0f;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint cell = lane; cell < k_GalDirectCells; cell += k_GalDirectThreads)
+    {
+        const uint r0 = 2u * cell;
+
+        if (CellCoeffIn[cell].x <= 0.0f)
+        {
+            g_Dense[r0 * k_GalDirectCols + r0] = 1.0f;
+            g_Dense[(r0 + 1u) * k_GalDirectCols + r0 + 1u] = 1.0f;
+            continue;
+        }
+
+        const float2 b = ToFrame(CellPosIn[cell].xyz, MgBIn[cell].xyz);
+        g_Dense[r0 * k_GalDirectCols + k_GalDirectN] = b.x;
+        g_Dense[(r0 + 1u) * k_GalDirectCols + k_GalDirectN] = b.y;
+
+        for (uint s = GalRowStartIn[cell]; s < GalRowStartIn[cell + 1u]; ++s)
+        {
+            const uint c0 = 2u * GalColsIn[s];
+            const float4 m = GalBlocksIn[s];
+            g_Dense[r0 * k_GalDirectCols + c0] += m.x;
+            g_Dense[r0 * k_GalDirectCols + c0 + 1u] += m.y;
+            g_Dense[(r0 + 1u) * k_GalDirectCols + c0] += m.z;
+            g_Dense[(r0 + 1u) * k_GalDirectCols + c0 + 1u] += m.w;
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint k = 0u; k < k_GalDirectN; ++k)
+    {
+        if (lane == 0u)
+        {
+            uint best = k;
+            float bestAbs = abs(g_Dense[k * k_GalDirectCols + k]);
+
+            for (uint i = k + 1u; i < k_GalDirectN; ++i)
+            {
+                const float v = abs(g_Dense[i * k_GalDirectCols + k]);
+
+                if (v > bestAbs)
+                {
+                    bestAbs = v;
+                    best = i;
+                }
+            }
+
+            g_Pivot = best;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+        const uint pivot = g_Pivot;
+
+        if (pivot != k)
+        {
+            for (uint j = lane; j < k_GalDirectCols; j += k_GalDirectThreads)
+            {
+                const float t = g_Dense[k * k_GalDirectCols + j];
+                g_Dense[k * k_GalDirectCols + j] = g_Dense[pivot * k_GalDirectCols + j];
+                g_Dense[pivot * k_GalDirectCols + j] = t;
+            }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+        const float diag = g_Dense[k * k_GalDirectCols + k];
+        const float invDiag = (abs(diag) > k_TinyEps) ? 1.0f / diag : 0.0f;
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint j = lane; j < k_GalDirectCols; j += k_GalDirectThreads)
+        {
+            g_Dense[k * k_GalDirectCols + j] *= invDiag;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint e = lane; e < k_GalDirectN * k_GalDirectCols; e += k_GalDirectThreads)
+        {
+            const uint i = e / k_GalDirectCols;
+            const uint j = e % k_GalDirectCols;
+
+            if (i != k && j != k)
+            {
+                g_Dense[e] -= g_Dense[i * k_GalDirectCols + k] * g_Dense[k * k_GalDirectCols + j];
+            }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint i = lane; i < k_GalDirectN; i += k_GalDirectThreads)
+        {
+            if (i != k)
+            {
+                g_Dense[i * k_GalDirectCols + k] = 0.0f;
+            }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    for (uint cell = lane; cell < k_GalDirectCells; cell += k_GalDirectThreads)
+    {
+        const float2 x = float2(g_Dense[(2u * cell) * k_GalDirectCols + k_GalDirectN],
+                                g_Dense[(2u * cell + 1u) * k_GalDirectCols + k_GalDirectN]);
+        const float3 v = (CellCoeffIn[cell].x > 0.0f) ? FromFrame(CellPosIn[cell].xyz, x) : float3(0.0f, 0.0f, 0.0f);
+        MgX[cell] = float4(v, 0.0f);
     }
 }
