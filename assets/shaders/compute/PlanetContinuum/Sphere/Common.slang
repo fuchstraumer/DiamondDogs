@@ -1,0 +1,117 @@
+implementing ContinuumSphere;
+__include Sphere.Bindings;
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+internal float3 ProjectTangent(float3 v, float3 n)
+{
+    return v - dot(v, n) * n;
+}
+
+// Duff et al. (2017) branchless orthonormal basis for a unit normal n (no pole singularity).
+internal void BuildTangentBasis(float3 n, out float3 b1, out float3 b2)
+{
+    const float s = (n.z >= 0.0f) ? 1.0f : -1.0f;
+    const float a = -1.0f / (s + n.z);
+    const float b = n.x * n.y * a;
+    b1 = float3(1.0f + s * n.x * n.x * a, s * b, -s * n.x);
+    b2 = float3(b, s + n.y * n.y * a, -n.y);
+}
+
+internal float DriveCoupling(float th, float landMask, float aFloor)
+{
+    return (th + aFloor) * landMask;
+}
+
+// Solves for the 2D THINC/QQ cell offset d such that the 3x3 Gauss-Legendre cell average of
+// 0.5 * (1 + tanh(beta * (P(x) + d))) matches phiTarget (Xie and Xiao, JCP 349, 2017).
+internal float SolveThincQQOffset(float phiTarget, float beta, float s1, float s2)
+{
+    const float g1 = k_Gauss3Node * s1;
+    const float g2 = k_Gauss3Node * s2;
+    const float gdPlus = g1 + g2;
+    const float gdMinus = g1 - g2;
+
+    const float pVals[9] =
+    {
+        0.0f,
+        g1,
+        -g1,
+        g2,
+        -g2,
+        gdPlus,
+        -gdPlus,
+        gdMinus,
+        -gdMinus,
+    };
+    const float wVals[9] =
+    {
+        64.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+    };
+
+    float dLo = -6.0f;
+    float dHi = 6.0f;
+    float d = 0.5f * log(phiTarget / (1.0f - phiTarget)) / max(beta, 1e-4f);
+    d = clamp(d, dLo, dHi);
+
+    [unroll]
+    for (uint iter = 0u; iter < 6u; ++iter)
+    {
+        float fVal = -phiTarget;
+        float dfVal = 0.0f;
+
+        [unroll]
+        for (uint q = 0u; q < 9u; ++q)
+        {
+            const float th = tanh(beta * (pVals[q] + d));
+            fVal += wVals[q] * 0.5f * (1.0f + th);
+            dfVal += wVals[q] * 0.5f * beta * (1.0f - th * th);
+        }
+
+        if (fVal < 0.0f)
+        {
+            dLo = d;
+        }
+        else
+        {
+            dHi = d;
+        }
+
+        float dNext = (dfVal > 1e-7f) ? (d - fVal / dfVal) : (0.5f * (dLo + dHi));
+
+        if (dNext <= dLo || dNext >= dHi)
+        {
+            dNext = 0.5f * (dLo + dHi);
+        }
+
+        d = dNext;
+    }
+
+    return d;
+}
+
+internal uint UnpackEdgeIdx(uint packed)
+{
+    return packed & k_EdgeIdxMask;
+}
+
+internal float UnpackEdgeSign(uint packed)
+{
+    return ((packed & k_EdgeSignMask) != 0u) ? -1.0f : 1.0f;
+}
+
+internal uint OtherCell(uint2 edgeCells, uint cellIdx)
+{
+    return (edgeCells.x == cellIdx) ? edgeCells.y : edgeCells.x;
+}
+
