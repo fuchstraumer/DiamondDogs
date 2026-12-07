@@ -140,6 +140,20 @@ diamond_dogs_add_pch(PlanetContinuumFlat LIBRARY)
 # PlanetContinuumSphere: spherical nested-HEALPix thin-viscous-sheet continuum L0 (Gate G2)
 add_executable(PlanetContinuumSphere
     "continuum/sphere_main.cpp"
+    "continuum/sphere/SphereConstants.hpp"
+    "continuum/sphere/SphereGpu.cpp"
+    "continuum/sphere/SphereGpu.hpp"
+    "continuum/sphere/SphereGraph.cpp"
+    "continuum/sphere/SphereGraph.hpp"
+    "continuum/sphere/SphereMesh.cpp"
+    "continuum/sphere/SphereMesh.hpp"
+    "continuum/sphere/SphereOptions.cpp"
+    "continuum/sphere/SphereOptions.hpp"
+    "continuum/sphere/SphereRunner.cpp"
+    "continuum/sphere/SphereRunner.hpp"
+    "continuum/sphere/SphereScene.cpp"
+    "continuum/sphere/SphereScene.hpp"
+    "continuum/sphere/SphereTypes.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")

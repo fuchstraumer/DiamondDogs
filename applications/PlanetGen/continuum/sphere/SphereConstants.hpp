@@ -1,0 +1,178 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_CONSTANTS_HPP
+#define DIAMOND_DOGS_PLANETGEN_SPHERE_CONSTANTS_HPP
+
+#include "LoomKeys.hpp"
+#include "RhiFlags.hpp"
+#include "ShaderLibrary.host.hpp"
+#include <array>
+#include <cstdint>
+#include <numbers>
+
+namespace continuum::sphere
+{
+    namespace shaders = planet_continuum_shaders;
+    using UniformsHost = shaders::SphereUniforms<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
+    using PrepForcePushParams = shaders::ContinuumSphere::PrepForceCS::Params<shaders::CookProfile::Spirv>;
+    using PostSolvePushParams = shaders::ContinuumSphere::PostSolveStrainCS::Params<shaders::CookProfile::Spirv>;
+    using ReduceFinishParams = shaders::ContinuumSphere::ReduceNormFinishCS::Params<shaders::CookProfile::Spirv>;
+    using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
+    using PlumePushParams = shaders::ContinuumSphere::PlumeDepositCS::Params<shaders::CookProfile::Spirv>;
+    using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
+    using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
+    using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
+    using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
+    using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
+    using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
+    using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
+
+    constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
+    constexpr int32_t k_FrameSlots = 2;
+    constexpr int32_t k_PtBatchSize = 32;
+    constexpr int32_t k_ReduceThreads = 256;
+    constexpr uint32_t k_EdgeSignMask = 0x80000000u;
+
+    constexpr uint32_t k_SheetWidth = 1536u;
+    constexpr uint32_t k_SheetHeight = 768u;
+
+    // Physical constants (Earth baseline, units: km, My, km/My, 1/My)
+    constexpr double k_PlanetRadiusKm = 6371.0;
+    constexpr double k_GravityMPerS2 = 9.81;
+    constexpr double k_RhoCrustKgPerM3 = 2800.0;
+    constexpr double k_RhoMantleKgPerM3 = 3300.0;
+    constexpr double k_EffectiveBasalDragPaSPerM = 5.0e15;
+    constexpr double k_SecondsPerMy = 3.15576e13;
+
+    constexpr double k_T0Km = 36.0;
+    constexpr double k_EpsKm = 0.5;
+    // Stretching factor at which the whole crust is brittle (3 to 5; Perez-Gussinye and Reston 2001).
+    constexpr double k_RuptureStretchFactor = 4.0;
+
+    // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
+    constexpr double k_NoiseLandFraction = 0.30;
+    constexpr double k_NoiseCoastRampKm = 260.0;
+    constexpr double k_NoiseGain = 0.5;
+    constexpr double k_NoiseLacunarity = 2.07;
+    constexpr double k_NoiseWarpFreq = 2.2;
+    constexpr double k_NoiseWarpAmp = 0.48;
+    constexpr int32_t k_NoiseWarpOctaves = 3;
+    constexpr double k_NoiseMacroFreq = 1.7;
+    constexpr int32_t k_NoiseMacroOctaves = 4;
+    constexpr double k_NoiseDetailFreq = 4.5;
+    constexpr int32_t k_NoiseDetailOctaves = 3;
+    constexpr double k_NoiseMacroWeight = 0.72;
+    constexpr double k_NoiseProvinceFreq = 4.0;
+    constexpr int32_t k_NoiseProvinceOctaves = 3;
+    constexpr double k_ExWKm = 10.0;
+    constexpr double k_Argand = 3.0;
+    constexpr double k_LithosphereKm = 100.0;
+    constexpr double k_ArgandU0 = 50.0;
+    constexpr double k_LminKm = 28.867513459481287;
+    constexpr double k_EdotYPerMy = 0.04;
+    constexpr double k_AFloor = 1e-6 / 0.06;
+    constexpr double k_TauEMy = 0.45 / std::numbers::ln2;
+    constexpr double k_LwKm = 200.0;
+    constexpr double k_ThincBeta = 1.5;
+    constexpr double k_ThincSeaKm = 28.0;
+    constexpr double k_ChannelHMaxKm = 15.0;
+    constexpr double k_ChannelMuPaS = 1e19;
+    constexpr double k_ChannelOnsetKm = 35.0;
+    constexpr double k_ChannelRecvLoKm = 28.0;
+    constexpr double k_ChannelRecvHiKm = 30.0;
+    constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
+    constexpr double k_OceanFloorKm = -4.0;
+    constexpr double k_PlumeRampLoKm = 20.0;
+    constexpr double k_PlumeRampWidthKm = 8.0;
+    constexpr double k_DriveSpeedKmPerMy = 50.0;
+
+    // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
+    // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
+    // The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
+    constexpr uint32_t k_MgCoarsestOrder = 1u;
+    constexpr int32_t k_GalDirectCells = 48;
+    constexpr uint32_t k_MgPreSweeps = 2u;
+    constexpr uint32_t k_MgPostSweeps = 2u;
+    // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
+    // alike (README "Galerkin multigrid")
+    constexpr float k_GalJacobiOmega = 0.5f;
+    constexpr uint32_t k_GalMaxColours = 64u;
+    constexpr int32_t k_GalDirectThreads = 256;
+    constexpr int32_t k_BicgRestartIters = 10;
+    constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
+    constexpr int32_t k_BicgScalarCount = 16;
+    constexpr uint32_t k_SlotRhoNew = 3u;
+    constexpr uint32_t k_SlotR0V = 4u;
+    constexpr uint32_t k_SlotTS = 5u;
+    constexpr uint32_t k_SlotTT = 6u;
+    constexpr uint32_t k_SlotRR = 7u;
+    constexpr uint32_t k_SlotFF = 8u;
+
+    // Graph resource keys
+    constexpr loom::ResourceKey<loom::Buffer> ParamsKey{ "Sphere.Params" };
+    constexpr loom::ResourceKey<loom::Buffer> CellPosKey{ "Sphere.CellPos" };
+    constexpr loom::ResourceKey<loom::Buffer> CellEdgesKey{ "Sphere.CellEdges" };
+    constexpr loom::ResourceKey<loom::Buffer> EdgeCellsKey{ "Sphere.EdgeCells" };
+    constexpr loom::ResourceKey<loom::Buffer> EdgeNormalLenKey{ "Sphere.EdgeNormalLen" };
+    constexpr loom::ResourceKey<loom::Buffer> EdgeMidDistKey{ "Sphere.EdgeMidDist" };
+
+    constexpr loom::ResourceKey<loom::Buffer> ThicknessKey{ "Sphere.Thickness" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
+    constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
+    constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
+    constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
+    constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
+    constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
+    constexpr loom::ResourceKey<loom::Buffer> PtDvKey{ "Sphere.PtDv" };
+    constexpr loom::ResourceKey<loom::Buffer> NormResultKey{ "Sphere.NormResult" };
+
+    constexpr loom::ResourceKey<loom::Buffer> CellCoeffKey{ "Sphere.CellCoeff" };
+    constexpr loom::ResourceKey<loom::Buffer> CellForceKey{ "Sphere.CellForce" };
+    constexpr loom::ResourceKey<loom::Buffer> CellGradKey{ "Sphere.CellGrad" };
+    constexpr loom::ResourceKey<loom::Buffer> GalColourKey{ "Sphere.GalColour" };
+    constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
+    constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
+    constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
+    constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
+    constexpr loom::ResourceKey<loom::Buffer> SmoothAKey{ "Sphere.SmoothA" };
+    constexpr loom::ResourceKey<loom::Buffer> SmoothBKey{ "Sphere.SmoothB" };
+    constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };
+    constexpr loom::ResourceKey<loom::Buffer> AdvectRangeKey{ "Sphere.AdvectRange" };
+    constexpr loom::ResourceKey<loom::Buffer> EdgeFluxKey{ "Sphere.EdgeFlux" };
+    constexpr loom::ResourceKey<loom::Buffer> ScaleKey{ "Sphere.Scale" };
+    constexpr loom::ResourceKey<loom::Buffer> ThicknessStage1Key{ "Sphere.ThicknessStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
+
+    constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
+
+    constexpr loom::ResourceKey<loom::Buffer> BicgScalarsKey{ "Sphere.BicgScalars" };
+    constexpr loom::ResourceKey<loom::Buffer> BiRKey{ "Sphere.BiR" };
+    constexpr loom::ResourceKey<loom::Buffer> BiR0Key{ "Sphere.BiR0" };
+    constexpr loom::ResourceKey<loom::Buffer> BiPKey{ "Sphere.BiP" };
+    constexpr loom::ResourceKey<loom::Buffer> BiVKey{ "Sphere.BiV" };
+    constexpr loom::ResourceKey<loom::Buffer> BiSKey{ "Sphere.BiS" };
+    constexpr loom::ResourceKey<loom::Buffer> BiTKey{ "Sphere.BiT" };
+    constexpr loom::ResourceKey<loom::Buffer> BiPhKey{ "Sphere.BiPh" };
+    constexpr loom::ResourceKey<loom::Buffer> BiShKey{ "Sphere.BiSh" };
+
+    constexpr loom::SequenceKey MainSequence{ "Sphere.Main" };
+    constexpr loom::PassGroupKey PrepGroup{ "Sphere.Group.Prep" };
+    constexpr loom::PassGroupKey PtBatchGroup{ "Sphere.Group.PtBatch" };
+    constexpr loom::PassGroupKey VelAndEdotGroup{ "Sphere.Group.VelAndEdot" };
+    constexpr loom::PassGroupKey TransportGroup{ "Sphere.Group.Transport" };
+    constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
+    constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
+    constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };
+    constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
+    constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
+
+    constexpr loom::ParamsKey<PrepForcePushParams> PrepForcePushKey{ "Sphere.PrepForcePush" };
+    constexpr loom::ParamsKey<PostSolvePushParams> PostSolvePushKey{ "Sphere.PostSolvePush" };
+    constexpr loom::ParamsKey<PlumePushParams> PlumePushKey{ "Sphere.PlumePush" };
+    constexpr loom::ParamsKey<RenderSheetPushParams> RenderSheetPushKey{ "Sphere.RenderSheetPush" };
+}
+
+#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_CONSTANTS_HPP

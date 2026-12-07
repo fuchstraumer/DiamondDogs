@@ -1,0 +1,186 @@
+#include "SphereOptions.hpp"
+#include "RhiFlags.hpp"
+#include "SphereConstants.hpp"
+#include "SphereTypes.hpp"
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+namespace continuum::sphere
+{
+    RunOptions DefaultRunOptions()
+    {
+        return RunOptions
+        {
+            .Scene = SphereSceneKind::SpinPole,
+            .Order = 6u,
+            .OutDir = {},
+            .PtTol = 1e-3f,
+            .PtDamp = 0.90f,
+            .PtCfl = 0.35f,
+            .PtMaxIters = 2048,
+            .Solver = SolverKind::Multigrid,
+            .MgMaxIters = 40,
+            .Validation = rhi::ValidationLayers::Full,
+            .TraitsEnabled = true,
+            .ThincEnabled = true,
+            .DumpRawFrames = false,
+            .DumpSolveStep = -1,
+            .SpanMyOverride = 0.0,
+            .CaptureEveryMy = 0.0,
+            .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
+            .Seed = 1u,
+            .LandFraction = k_NoiseLandFraction,
+        };
+    }
+
+    bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
+    {
+        for (size_t idx = 1u; idx < arguments.size(); ++idx)
+        {
+            const std::string_view arg{ arguments[idx] };
+
+            if (arg.starts_with("--scene="))
+            {
+                const std::string_view val = arg.substr(8u);
+
+                if (val == "spin_pole")
+                {
+                    out_options.Scene = SphereSceneKind::SpinPole;
+                }
+                else if (val == "g2_earth")
+                {
+                    out_options.Scene = SphereSceneKind::G2Earth;
+                }
+                else if (val == "noise_earth")
+                {
+                    out_options.Scene = SphereSceneKind::NoiseEarth;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --scene={}\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--order="))
+            {
+                uint32_t parsed = 0u;
+                const std::string_view val = arg.substr(8u);
+                const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
+
+                if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1u || parsed > 9u)
+                {
+                    std::cerr << std::format("Invalid --order={} (expected 1..9)\n", val);
+                    return false;
+                }
+
+                out_options.Order = parsed;
+            }
+            else if (arg.starts_with("--out-dir="))
+            {
+                out_options.OutDir = std::filesystem::path(arg.substr(10u));
+            }
+            else if (arg.starts_with("--pt-tol="))
+            {
+                out_options.PtTol = std::stof(std::string(arg.substr(9u)));
+            }
+            else if (arg.starts_with("--pt-damp="))
+            {
+                out_options.PtDamp = std::stof(std::string(arg.substr(10u)));
+            }
+            else if (arg.starts_with("--pt-cfl="))
+            {
+                out_options.PtCfl = std::stof(std::string(arg.substr(9u)));
+            }
+            else if (arg == "--solver=pt")
+            {
+                out_options.Solver = SolverKind::PseudoTransient;
+            }
+            else if (arg == "--solver=mg")
+            {
+                out_options.Solver = SolverKind::Multigrid;
+            }
+            else if (arg.starts_with("--mg-max-iters="))
+            {
+                out_options.MgMaxIters = std::stoi(std::string(arg.substr(15u)));
+            }
+            else if (arg.starts_with("--pt-max-iters="))
+            {
+                out_options.PtMaxIters = std::stoi(std::string(arg.substr(15u)));
+            }
+            else if (arg.starts_with("--span-my="))
+            {
+                out_options.SpanMyOverride = std::stod(std::string(arg.substr(10u)));
+            }
+            else if (arg.starts_with("--capture-every-my="))
+            {
+                out_options.CaptureEveryMy = std::stod(std::string(arg.substr(19u)));
+            }
+            else if (arg.starts_with("--basal-drag="))
+            {
+                out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
+            }
+            else if (arg.starts_with("--seed="))
+            {
+                out_options.Seed = static_cast<uint32_t>(std::stoul(std::string(arg.substr(7u))));
+            }
+            else if (arg.starts_with("--land-fraction="))
+            {
+                out_options.LandFraction = std::stod(std::string(arg.substr(16u)));
+            }
+            else if (arg == "--no-traits")
+            {
+                out_options.TraitsEnabled = false;
+            }
+            else if (arg == "--traits")
+            {
+                out_options.TraitsEnabled = true;
+            }
+            else if (arg == "--no-thinc")
+            {
+                out_options.ThincEnabled = false;
+            }
+            else if (arg.starts_with("--dump-solve-step="))
+            {
+                out_options.DumpSolveStep = std::stoi(std::string(arg.substr(18u)));
+            }
+            else if (arg == "--dump-raw")
+            {
+                out_options.DumpRawFrames = true;
+            }
+            else if (arg.starts_with("--validation="))
+            {
+                const std::string_view val = arg.substr(13u);
+
+                if (val == "none")
+                {
+                    out_options.Validation = rhi::ValidationLayers::None;
+                }
+                else if (val == "full")
+                {
+                    out_options.Validation = rhi::ValidationLayers::Full;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --validation={}\n", val);
+                    return false;
+                }
+            }
+            else
+            {
+                std::cerr << std::format("Unknown option {}\n", arg);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+}

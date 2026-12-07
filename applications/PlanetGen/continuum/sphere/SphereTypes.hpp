@@ -1,0 +1,219 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_TYPES_HPP
+#define DIAMOND_DOGS_PLANETGEN_SPHERE_TYPES_HPP
+
+#include "LoomKeys.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiFlags.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace continuum::sphere
+{
+    enum class SolverKind : uint8_t
+    {
+        PseudoTransient = 0,
+        Multigrid = 1,
+    };
+
+    enum class SphereSceneKind : uint8_t
+    {
+        Invalid = 0,
+        SpinPole = 1,
+        G2Earth = 2,
+        NoiseEarth = 3,
+    };
+
+    struct Vec3d
+    {
+        double X;
+        double Y;
+        double Z;
+    };
+
+    struct SpherePlumeSpec
+    {
+        Vec3d Dir;
+        double SigmaKm;
+        double PeakRateKmPerMy;
+        double PeriodMy;
+        double OnMy;
+    };
+
+    struct RunOptions
+    {
+        SphereSceneKind Scene;
+        uint32_t Order;
+        std::filesystem::path OutDir;
+        float PtTol;
+        float PtDamp;
+        float PtCfl;
+        int32_t PtMaxIters;
+        SolverKind Solver;
+        int32_t MgMaxIters;
+        rhi::ValidationLayers Validation;
+        bool TraitsEnabled;
+        bool ThincEnabled;
+        bool DumpRawFrames;
+        int32_t DumpSolveStep;
+        double SpanMyOverride;
+        double CaptureEveryMy;
+        double BasalDragPaSPerM;
+        uint32_t Seed;
+        double LandFraction;
+    };
+
+    struct SphereMeshData
+    {
+        uint32_t Order;
+        int32_t CellCount;
+        int32_t EdgeCount;
+        double CellAreaKm2;
+        double DxKm;
+        double MaxClosureErr;
+        std::vector<Vec3d> CellDirs;
+        std::vector<float> CellPos;       // 4 floats/cell
+        std::vector<uint32_t> CellEdges;  // 4 uint32s/cell
+        std::vector<uint32_t> EdgeCells;  // 2 uint32s/edge
+        std::vector<float> EdgeNormalLen; // 4 floats/edge
+        std::vector<float> EdgeMidDist;   // 4 floats/edge
+    };
+
+    struct SphereSceneData
+    {
+        std::string Name;
+        double DtMy;
+        int32_t Steps;
+        double DriveBlendStartMy;
+        double DriveBlendEndMy;
+        std::vector<int32_t> CaptureSteps;
+        std::vector<float> T0;
+        std::vector<float> Trait0;
+        std::vector<float> DriveA; // 4 floats/cell
+        std::vector<float> DriveB; // 4 floats/cell
+        std::vector<SpherePlumeSpec> Plumes;
+    };
+
+    // The multigrid hierarchy: level 0 is the simulation mesh, level k has order (order - k), down to
+    // k_MgCoarsestOrder. Children of coarse cell J are fine cells 4J..4J+3 (nested HEALPix).
+    struct MultigridData
+    {
+        int32_t LevelCount;
+        std::vector<SphereMeshData> CoarseMeshes;              // levels 1..LevelCount-1, at index level - 1
+        std::vector<std::vector<uint32_t>> ProlongIdx;         // per level as the fine side: 4 coarse cells per cell
+        std::vector<std::vector<float>> ProlongW;              // per level as the fine side: 4 base weights per cell
+        std::vector<std::vector<uint32_t>> RestrictStart;      // per level as the coarse side: cells + 1 offsets
+        std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
+        std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
+        std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
+        std::vector<uint32_t> Colour;                          // level 0: probe colour of each cell
+        uint32_t ColourCount;
+    };
+
+    struct GraphConfig
+    {
+        int32_t CellCount;
+        int32_t EdgeCount;
+        int32_t SmoothSweeps;
+        int32_t ChannelSubsteps;
+        int32_t PartialCount;
+        uint32_t SheetWidth;
+        uint32_t SheetHeight;
+        std::vector<int32_t> LevelCells;
+        std::vector<int32_t> LevelEdges;
+        std::vector<int32_t> LevelRestrictEntries;
+        std::vector<int32_t> LevelGalEntries;
+        uint32_t ProbeColours;
+    };
+
+    // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.
+    struct MgLevelKeys
+    {
+        std::string Prefix;
+        loom::ResourceKey<loom::Buffer> Params;
+        loom::ResourceKey<loom::Buffer> CellPos;
+        loom::ResourceKey<loom::Buffer> CellEdges;
+        loom::ResourceKey<loom::Buffer> EdgeCells;
+        loom::ResourceKey<loom::Buffer> EdgeNormalLen;
+        loom::ResourceKey<loom::Buffer> EdgeMidDist;
+        loom::ResourceKey<loom::Buffer> CellCoeff;
+        loom::ResourceKey<loom::Buffer> CellGrad;
+        loom::ResourceKey<loom::Buffer> EdgeTraction;
+        loom::ResourceKey<loom::Buffer> MgX;
+        loom::ResourceKey<loom::Buffer> MgB;
+        loom::ResourceKey<loom::Buffer> MgR;
+        loom::ResourceKey<loom::Buffer> GalRowStart;
+        loom::ResourceKey<loom::Buffer> GalCols;
+        loom::ResourceKey<loom::Buffer> GalBlocks;
+        loom::ResourceKey<loom::Buffer> ProlongIdx;
+        loom::ResourceKey<loom::Buffer> ProlongW;
+        loom::ResourceKey<loom::Buffer> ProlongNorm;
+        loom::ResourceKey<loom::Buffer> RestrictStart;
+        loom::ResourceKey<loom::Buffer> RestrictList;
+    };
+
+    struct SimBuffers
+    {
+        GraphicsResource Params;
+        GraphicsResource CellPos;
+        GraphicsResource CellEdges;
+        GraphicsResource EdgeCells;
+        GraphicsResource EdgeNormalLen;
+        GraphicsResource EdgeMidDist;
+        GraphicsResource Thickness;
+        GraphicsResource Volc;
+        GraphicsResource Trait;
+        GraphicsResource Edot;
+        GraphicsResource DriveA;
+        GraphicsResource DriveB;
+        GraphicsResource Vel;
+        GraphicsResource PtDv;
+        GraphicsResource NormResult;
+        GraphicsResource NormReadback;
+        GraphicsResource CellReadback;
+    };
+
+    struct StepTimings
+    {
+        double PrepMs;
+        double PtMs;
+        double VelMs;
+        double TransportMs;
+        double RenderMs;
+    };
+
+    struct SimResources
+    {
+        SimBuffers Buffers;
+        std::vector<GraphicsResource> MgImports;
+        GraphicsResource BicgScalars;
+        GraphicsResource BicgScalarsReadback;
+    };
+
+    struct RunResult
+    {
+        double V0Km3;
+        double FinalVolKm3;
+        double FinalPlumeVolKm3;
+        double FinalTMaxKm;
+        double FinalTMinKm;
+        double FinalLandFrac;
+        double MaxEdot;
+        double MaxRelResid;
+        double WallSeconds;
+        StepTimings Timings;
+        std::vector<int32_t> PtItersPerStep;
+        std::vector<double> CapturedTimes;
+        std::vector<double> CapturedSeaLevels;
+        std::vector<float> CapturedT;
+        std::vector<float> CapturedVolc;
+        std::vector<float> CapturedTrait;
+        std::vector<float> CapturedEdot;
+        uint32_t PngWritten;
+        uint32_t PngFailed;
+    };
+}
+
+#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_TYPES_HPP
