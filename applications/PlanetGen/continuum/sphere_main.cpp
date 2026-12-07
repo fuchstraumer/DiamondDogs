@@ -149,6 +149,7 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
+    constexpr loom::ResourceKey<loom::Buffer> SinkTotalKey{ "Sphere.SinkTotal" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
@@ -247,6 +248,10 @@ namespace
         bool DumpRawFrames;
         int32_t DumpSolveStep;
         double SpanMyOverride;
+        double CaptureEveryMy;
+        double BasalDragPaSPerM;
+        double RuptureKm;
+        double RuptureTauMy;
     };
 
     struct SphereMeshData
@@ -342,6 +347,7 @@ namespace
         GraphicsResource Volc;
         GraphicsResource Trait;
         GraphicsResource Edot;
+        GraphicsResource SinkTotal;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Vel;
@@ -375,7 +381,9 @@ namespace
     SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                      const SphereMeshData& mesh,
                                      bool traits_enabled,
-                                     double span_my_override);
+                                     double span_my_override,
+                                     double capture_every_my);
+    std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
     double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept;
     double SolveSeaLevelForWaterVolume(std::span<const float> thickness, double cell_area_km2, double target_water_vol) noexcept;
     double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness, double target_land_frac) noexcept;
@@ -452,6 +460,10 @@ int main(int argc, char** argv)
         .DumpRawFrames = false,
         .DumpSolveStep = -1,
         .SpanMyOverride = 0.0,
+        .CaptureEveryMy = 0.0,
+        .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
+        .RuptureKm = 0.0,
+        .RuptureTauMy = 5.0,
     };
 
     if (!ParseOptions(arguments, options))
@@ -468,7 +480,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const SphereSceneData scene = BuildSphereScene(options.Scene, mesh, options.TraitsEnabled, options.SpanMyOverride);
+    const SphereSceneData scene = BuildSphereScene(
+        options.Scene, mesh, options.TraitsEnabled, options.SpanMyOverride, options.CaptureEveryMy);
     const int32_t partialCount = (mesh.CellCount + k_ReduceThreads - 1) / k_ReduceThreads;
 
     const int32_t smoothSweeps = std::max(
@@ -588,6 +601,7 @@ int main(int argc, char** argv)
         CreateAndSupplyBufferBytes(resources, *graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
         CreateAndSupplyBufferBytes(resources, *graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
         CreateAndSupplyBufferBytes(resources, *graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
+        CreateAndSupplyBufferBytes(resources, *graph, SinkTotalKey, std::as_bytes(std::span{ zeroCells }), "Sphere.SinkTotal", bufs.SinkTotal) &&
         CreateAndSupplyBufferBytes(resources, *graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
         CreateAndSupplyBufferBytes(resources, *graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
         CreateAndSupplyBufferBytes(resources, *graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
@@ -673,7 +687,7 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 1u);
+        frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
     }
 
     // Initial volume and D9 fixed water volume (~30% land at start for Earth scene; sea level 0 for SpinPole)
@@ -1102,7 +1116,18 @@ int main(int argc, char** argv)
         frameCapture->Flush();
     }
 
-    const double ledgerRelErr = std::abs(finalVol - v0 - finalPlumeVol) / std::max(v0, 1e-12);
+    double sinkVolKm3 = 0.0;
+
+    if (ReadbackFloats(resources, *graph, bufs.SinkTotal, bufs.CellReadback, scratchCell))
+    {
+        for (const float s : scratchCell)
+        {
+            sinkVolKm3 += static_cast<double>(s) * mesh.CellAreaKm2;
+        }
+    }
+
+    const double sinkPct = (v0 > 1e-12) ? (100.0 * sinkVolKm3 / v0) : 0.0;
+    const double ledgerRelErr = std::abs(finalVol - v0 - finalPlumeVol + sinkVolKm3) / std::max(v0, 1e-12);
     int64_t totalPtIters = 0;
     int32_t maxPtIters = 0;
 
@@ -1159,6 +1184,7 @@ int main(int argc, char** argv)
         json += std::format("  \"final_tmax\": {:.4f},\n", finalTMax);
         json += std::format("  \"final_tmin\": {:.6f},\n", finalTMin);
         json += std::format("  \"final_land_frac\": {:.4f},\n", finalLandFrac);
+        json += std::format("  \"rupture_sink_pct\": {:.4f},\n", sinkPct);
         json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
         json += std::format("  \"png_written\": {},\n", frameCapture ? frameCapture->WrittenCount() : 0u);
         json += std::format("  \"png_failed\": {}\n", frameCapture ? frameCapture->FailedCount() : 0u);
@@ -1170,10 +1196,10 @@ int main(int argc, char** argv)
 
     std::cout << std::format(
         "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
-        "land={:.1f}% edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
+        "land={:.1f}% sink={:.2f}% edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
         "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f}) wall={:.2f}s pngs={}\n",
         scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, capturedTimes.size(),
-        finalTMax, finalTMin, finalLandFrac * 100.0, maxEdotSeen, ledgerRelErr,
+        finalTMax, finalTMin, finalLandFrac * 100.0, sinkPct, maxEdotSeen, ledgerRelErr,
         meanPtIters, maxPtIters, maxRelResid, gpuMsPerStep,
         totalTimings.PrepMs / stepCountD, totalTimings.PtMs / stepCountD,
         totalTimings.VelMs / stepCountD, totalTimings.TransportMs / stepCountD,
@@ -1205,6 +1231,7 @@ int main(int argc, char** argv)
     WaitAndDestroy(resources, bufs.Vel);
     WaitAndDestroy(resources, bufs.DriveB);
     WaitAndDestroy(resources, bufs.DriveA);
+    WaitAndDestroy(resources, bufs.SinkTotal);
     WaitAndDestroy(resources, bufs.Edot);
     WaitAndDestroy(resources, bufs.Trait);
     WaitAndDestroy(resources, bufs.Volc);
@@ -1352,6 +1379,22 @@ namespace
             else if (arg.starts_with("--span-my="))
             {
                 out_options.SpanMyOverride = std::stod(std::string(arg.substr(10u)));
+            }
+            else if (arg.starts_with("--capture-every-my="))
+            {
+                out_options.CaptureEveryMy = std::stod(std::string(arg.substr(19u)));
+            }
+            else if (arg.starts_with("--basal-drag="))
+            {
+                out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
+            }
+            else if (arg.starts_with("--rupture-km="))
+            {
+                out_options.RuptureKm = std::stod(std::string(arg.substr(13u)));
+            }
+            else if (arg.starts_with("--rupture-tau="))
+            {
+                out_options.RuptureTauMy = std::stod(std::string(arg.substr(14u)));
             }
             else if (arg == "--no-traits")
             {
@@ -1678,7 +1721,8 @@ namespace
     SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                      const SphereMeshData& mesh,
                                      bool traits_enabled,
-                                     double span_my_override)
+                                     double span_my_override,
+                                     double capture_every_my)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -1737,15 +1781,7 @@ namespace
                 scene.DriveB[i * 4u + 2u] = static_cast<float>(v.Z);
             }
 
-            // Capture 7 frames (0, 25, 50, 75, 100, 125, 150 My)
-            const int32_t frameCount = 7;
-
-            for (int32_t f = 0; f < frameCount; ++f)
-            {
-                const int32_t st = static_cast<int32_t>(std::round(
-                    static_cast<double>(f) * static_cast<double>(scene.Steps) / static_cast<double>(frameCount - 1)));
-                scene.CaptureSteps.push_back(st);
-            }
+            scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
 
             return scene;
         }
@@ -1906,17 +1942,53 @@ namespace
             .OnMy = 14.0,
         });
 
-        // Capture 7 frames (0%, 16%, 33%, 50%, 66%, 83%, 100%)
+        scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
+
+        return scene;
+    }
+
+    std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my)
+    {
+        std::vector<int32_t> steps;
+
+        if (capture_every_my > 0.0 && dt_my > 0.0)
+        {
+            const double spanMy = static_cast<double>(total_steps) * dt_my;
+            const int32_t count = std::max(1, static_cast<int32_t>(std::floor(spanMy / capture_every_my + 1e-6)));
+            steps.reserve(static_cast<size_t>(count) + 2u);
+
+            for (int32_t f = 0; f <= count; ++f)
+            {
+                const int32_t st = std::clamp(
+                    static_cast<int32_t>(std::round(static_cast<double>(f) * capture_every_my / dt_my)),
+                    0,
+                    total_steps);
+
+                if (steps.empty() || steps.back() != st)
+                {
+                    steps.push_back(st);
+                }
+            }
+
+            if (steps.empty() || steps.back() != total_steps)
+            {
+                steps.push_back(total_steps);
+            }
+
+            return steps;
+        }
+
         const int32_t frameCount = 7;
+        steps.reserve(static_cast<size_t>(frameCount));
 
         for (int32_t f = 0; f < frameCount; ++f)
         {
             const int32_t st = static_cast<int32_t>(std::round(
-                static_cast<double>(f) * static_cast<double>(scene.Steps) / static_cast<double>(frameCount - 1)));
-            scene.CaptureSteps.push_back(st);
+                static_cast<double>(f) * static_cast<double>(total_steps) / static_cast<double>(frameCount - 1)));
+            steps.push_back(st);
         }
 
-        return scene;
+        return steps;
     }
 
     double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept
@@ -2015,8 +2087,9 @@ namespace
                               int32_t channel_substeps)
     {
         // Physical Airy GPE: KgOverA0 = g * rho_c * (1 - rho_c / rho_m) / (2 * a0_eff) * sec_per_My
+        const double basalDrag = std::max(options.BasalDragPaSPerM, 1e10);
         const double kgOverA0 = k_GravityMPerS2 * k_RhoCrustKgPerM3 * k_ElevPerT
-            / (2.0 * k_EffectiveBasalDragPaSPerM) * k_SecondsPerMy;
+            / (2.0 * basalDrag) * k_SecondsPerMy;
         const double lcKm = std::sqrt(
             2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (k_Argand * k_ArgandU0));
 
@@ -2080,6 +2153,14 @@ namespace
             u.Plumes[p].w = static_cast<float>(1.0 / (2.0 * pl.SigmaKm * pl.SigmaKm));
         }
 
+        const double ruptureDecayW = (options.RuptureKm > 0.0 && options.RuptureTauMy > 0.0)
+            ? std::exp(-scene.DtMy / options.RuptureTauMy)
+            : 1.0;
+        u.RuptureParams.x = static_cast<float>(std::max(options.RuptureKm, 0.0));
+        u.RuptureParams.y = static_cast<float>(std::max(options.RuptureKm * 2.0, 0.0));
+        u.RuptureParams.z = static_cast<float>(ruptureDecayW);
+        u.RuptureParams.w = 0.0f;
+
         return u;
     }
 
@@ -2106,6 +2187,7 @@ namespace
         graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = SinkTotalKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
@@ -2984,6 +3066,22 @@ namespace
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
 
+                // Continental rupture / oceanization sink (D6 ledger-tracked)
+                const auto rupturePass = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "RuptureSinkCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellEdgesIn", CellEdgesKey);
+                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                    pass.Bind("ThicknessIn", chSrcT);
+                    pass.Bind("ThicknessRW", ThicknessKey);
+                    pass.Bind("VolcRW", VolcKey);
+                    pass.Bind("TraitRW", TraitKey);
+                    pass.Bind("SinkTotalRW", SinkTotalKey);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.RuptureSink"), k_Trigger, k_Queue, rupturePass);
+
                 // Pulsed mantle plumes
                 const auto plumePass = [&](loom::DispatchBuilder& pass)
                 {
@@ -3268,10 +3366,7 @@ namespace
             .Downsample = 1u,
         };
 
-        const std::optional<uint64_t> ticket = frame_capture.RecordTrackedCopy(
-            cmd, 0u, source, name, capture::CaptureOutput::Png);
-
-        if (!ticket.has_value() || !cmd.End().IsSuccess())
+        if (!frame_capture.RecordCopy(cmd, 0u, source, name) || !cmd.End().IsSuccess())
         {
             return false;
         }

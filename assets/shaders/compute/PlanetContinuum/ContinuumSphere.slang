@@ -54,6 +54,11 @@ struct SphereUniforms
 
     // Each plume: xyz = unit direction on sphere, w = inv_two_sigma_sq (km^-2)
     float4 Plumes[4];
+
+    // Continental rupture / oceanization sink (D6 ledger-tracked):
+    // x = rupture thickness threshold (km, <= 0 disables), y = max-neighbor guard (km),
+    // z = decay factor exp(-dt / tau_rupture), w = unused
+    float4 RuptureParams;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -81,6 +86,8 @@ StructuredBuffer<float> TraitIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;
+
+RWStructuredBuffer<float> SinkTotalRW;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B
@@ -1286,6 +1293,62 @@ void PlumeDepositCS(uint3 tid : SV_DispatchThreadID, uniform float4 plumeWeights
         ThicknessRW[idx] = tVal + addT;
         VolcRW[idx] = VolcRW[idx] + addT;
     }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void RuptureSinkCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float ruptureKm = Uniforms.RuptureParams.x;
+
+    if (ruptureKm <= 0.0f)
+    {
+        return;
+    }
+
+    const float tSelf = ThicknessIn[idx];
+
+    if (tSelf <= 0.0f || tSelf >= ruptureKm)
+    {
+        return;
+    }
+
+    // Protect normal steep coastlines: only hyper-extended regions whose neighbors are also thin rupture.
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float tMaxNb = tSelf;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        tMaxNb = max(tMaxNb, ThicknessIn[nb]);
+    }
+
+    if (tMaxNb >= Uniforms.RuptureParams.y)
+    {
+        return;
+    }
+
+    float tNew = tSelf * Uniforms.RuptureParams.z;
+
+    if (tNew < 0.25f * Uniforms.EpsKm)
+    {
+        tNew = 0.0f;
+    }
+
+    const float ratio = tNew / max(tSelf, k_TinyEps);
+    ThicknessRW[idx] = tNew;
+    VolcRW[idx] = VolcRW[idx] * ratio;
+    TraitRW[idx] = TraitRW[idx] * ratio;
+    SinkTotalRW[idx] = SinkTotalRW[idx] + (tSelf - tNew);
 }
 
 // =============================================================================
