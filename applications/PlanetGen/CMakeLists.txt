@@ -117,7 +117,8 @@ lodestone_add_shader_cook(planet_continuum_shaders
     HOST_TYPES "math/ShaderHostTypes.hpp"
     TARGETS spirv
     OPTIONS --O3 --g3
-    MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumFlat.slang")
+    MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumFlat.slang"
+            "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang")
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 add_executable(PlanetContinuumFlat
@@ -135,3 +136,20 @@ target_compile_definitions(PlanetContinuumFlat PRIVATE
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
 set_target_properties(PlanetContinuumFlat PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetContinuumFlat LIBRARY)
+
+# PlanetContinuumSphere: spherical nested-HEALPix thin-viscous-sheet continuum L0 (Gate G2)
+add_executable(PlanetContinuumSphere
+    "continuum/sphere_main.cpp"
+    "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
+add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
+target_include_directories(PlanetContinuumSphere PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+target_link_libraries(PlanetContinuumSphere PRIVATE planet_gpu bootstrap_vulkan loom_vulkan frame_capture)
+target_compile_definitions(PlanetContinuumSphere PRIVATE
+    "NOMINMAX"
+    "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(PlanetContinuumSphere PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetContinuumSphere LIBRARY)

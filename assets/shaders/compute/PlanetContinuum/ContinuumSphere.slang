@@ -5,8 +5,8 @@ import LodestoneAttributes;
 // Velocity solve: England and McKenzie (1982) thin-viscous-sheet operator in cell-centered 3D tangent
 // velocity (v . r = 0) with compact-normal Finite-Volume edge tractions, solved via accelerated
 // pseudo-transient iteration (FastIceFlo; Sandip, Raess, and Morlighem, GMD 17, 899, 2024).
-// Advection: unsplit 2D Finite-Volume SSP-RK2 (Heun) with 2D Barth-Jespersen limited MUSCL and
-// coast-normal-aligned multi-dimensional THINC (Xiao et al. 2005; Xie and Xiao 2017).
+// Advection: unsplit 2D Finite-Volume SSP-RK2 (Heun) with per-edge MC MUSCL and
+// cell-normal multi-dimensional THINC/QQ (Xie and Xiao, JCP 349, 2017).
 // Lower-crustal channel flow: Clark and Royden (2000) explicit conservative diffusion.
 // HEALPix VecToPix for GPU map rendering follows Gorski et al. (2005, ApJ 622:759).
 
@@ -56,11 +56,17 @@ struct SphereUniforms
     float4 Plumes[4];
 };
 
-// Precomputed spherical mesh geometry (constant for the whole run)
+// Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
+// multigrid level's copy under "<level prefix><root>".
+[ls_resource_tags("SameAs:CellPos")]
 StructuredBuffer<float4> CellPosIn;        // xyz = unit r_i, w = invArea (1 / A_i)
+[ls_resource_tags("SameAs:CellEdges")]
 StructuredBuffer<uint4> CellEdgesIn;       // 4 edge indices per cell; bit 31 = 1 if cell is cellB (inward normal)
+[ls_resource_tags("SameAs:EdgeCells")]
 StructuredBuffer<uint2> EdgeCellsIn;       // x = cellA, y = cellB
+[ls_resource_tags("SameAs:EdgeNormalLen")]
 StructuredBuffer<float4> EdgeNormalLenIn;  // xyz = unit outward normal from A to B, w = edge length L_e (km)
+[ls_resource_tags("SameAs:EdgeMidDist")]
 StructuredBuffer<float4> EdgeMidDistIn;    // xyz = unit edge midpoint m_e, w = geodesic distance d_AB (km)
 
 // Persistent state & drive buffers
@@ -81,30 +87,36 @@ StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/M
 
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0) and PT momentum
 RWStructuredBuffer<float4> VelRW;
+// The operator input. The multigrid levels bind it by name to their correction MgX.
+[ls_resource_tags("SameAs:MgX")]
 StructuredBuffer<float4> VelIn;
 
 RWStructuredBuffer<float4> PtDvRW;
 
 // Solve coefficient and scratch buffers
-[ls_resource_tags("Access:WriteOnly")]
+[ls_resource_tags("Access:WriteOnly SameAs:CellCoeff")]
 RWStructuredBuffer<float4> CellCoeffOut;   // x = m, y = a, z = C, w = gpe
+[ls_resource_tags("SameAs:CellCoeff")]
 StructuredBuffer<float4> CellCoeffIn;
 
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = ptDtau
 StructuredBuffer<float4> CellForceIn;
 
-[ls_resource_tags("Access:WriteOnly")]
+[ls_resource_tags("Access:WriteOnly SameAs:CellGrad")]
 RWStructuredBuffer<float4> CellGradOut;    // 2x2 tangent velocity gradient (g11, g12, g21, g22) in local ONB
+[ls_resource_tags("SameAs:CellGrad")]
 StructuredBuffer<float4> CellGradIn;
 
-[ls_resource_tags("Access:WriteOnly")]
+[ls_resource_tags("Access:WriteOnly SameAs:EdgeTraction")]
 RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from A to B), w = 0
+[ls_resource_tags("SameAs:EdgeTraction")]
 StructuredBuffer<float4> EdgeTractionIn;
 
 // Reduction buffers for residual and RHS norms
-[ls_resource_tags("Access:WriteOnly")]
+[ls_resource_tags("Access:WriteOnly SameAs:PartialNorm")]
 RWStructuredBuffer<float> PartialNormOut;
+[ls_resource_tags("SameAs:PartialNorm")]
 StructuredBuffer<float> PartialNormIn;
 
 [ls_resource_tags("Access:WriteOnly")]
@@ -149,13 +161,92 @@ StructuredBuffer<float> TraitBaseIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWTexture2D<unorm float4> SheetImageOut;
 
+[ls_resource_tags("SameAs:Params")]
 ConstantBuffer<SphereUniforms> Uniforms;
+
+// ---- Multigrid-preconditioned BiCGStab (section 9) ----
+// Per level, BindByName maps each name to "<level prefix><root>". The level 0 prefix is "Sphere.".
+RWStructuredBuffer<float4> MgX;            // correction on this level
+[ls_resource_tags("SameAs:MgX")]
+StructuredBuffer<float4> MgXIn;
+[ls_resource_tags("SameAs:MgB")]
+StructuredBuffer<float4> MgBIn;            // right-hand side on this level
+[ls_resource_tags("Access:WriteOnly SameAs:MgB")]
+RWStructuredBuffer<float4> MgBOut;
+[ls_resource_tags("Access:WriteOnly SameAs:MgR")]
+RWStructuredBuffer<float4> MgROut;         // residual b - A x on this level
+[ls_resource_tags("Access:WriteOnly SameAs:MgDiag")]
+RWStructuredBuffer<float> MgDiagOut;       // Jacobi diagonal (Gershgorin bound, as PrepForceCS)
+[ls_resource_tags("SameAs:MgDiag")]
+StructuredBuffer<float> MgDiagIn;
+
+// Transfer tables. On a fine level: the 4 coarse cells each fine cell interpolates from (parent first) and their
+// base weights 9/16, 3/16, 3/16, 1/16; the weight sum over land coarse cells. On a coarse level: for each coarse
+// cell, the list of (fine cell, slot) pairs that name it (CSR).
+[ls_resource_tags("SameAs:ProlongIdx")]
+StructuredBuffer<uint4> ProlongIdxIn;
+[ls_resource_tags("SameAs:ProlongW")]
+StructuredBuffer<float4> ProlongWIn;
+[ls_resource_tags("Access:WriteOnly SameAs:ProlongNorm")]
+RWStructuredBuffer<float> ProlongNormOut;
+[ls_resource_tags("SameAs:ProlongNorm")]
+StructuredBuffer<float> ProlongNormIn;
+[ls_resource_tags("SameAs:RestrictStart")]
+StructuredBuffer<uint> RestrictStartIn;
+[ls_resource_tags("SameAs:RestrictList")]
+StructuredBuffer<uint2> RestrictListIn;
+
+// Cross-level reads: the host binds these to the other level's keys.
+StructuredBuffer<float4> FineCoeffIn;
+StructuredBuffer<float4> CoarseCoeffIn;
+StructuredBuffer<float4> FineRIn;
+StructuredBuffer<float4> CoarseXIn;
+StructuredBuffer<float4> FineProlongWIn;
+StructuredBuffer<float> FineProlongNormIn;
+
+// BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
+// 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.
+[ls_resource_tags("SameAs:BiR")]
+StructuredBuffer<float4> BiRIn;
+[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
+RWStructuredBuffer<float4> BiROut;
+[ls_resource_tags("SameAs:BiV")]
+StructuredBuffer<float4> BiVIn;
+RWStructuredBuffer<float4> BiP;
+[ls_resource_tags("SameAs:BiPh")]
+StructuredBuffer<float4> BiPhIn;
+[ls_resource_tags("SameAs:BiSh")]
+StructuredBuffer<float4> BiShIn;
+[ls_resource_tags("SameAs:BiS")]
+StructuredBuffer<float4> BiSIn;
+[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
+RWStructuredBuffer<float4> BiSOut;
+[ls_resource_tags("SameAs:BiT")]
+StructuredBuffer<float4> BiTIn;
+[ls_resource_tags("SameAs:Vel")]
+RWStructuredBuffer<float4> BiXRW;
+RWStructuredBuffer<float> BicgScalars;
+[ls_resource_tags("SameAs:BicgScalars")]
+StructuredBuffer<float> BicgScalarsIn;
+
+// Generic vector slots: the host binds these per pass.
+StructuredBuffer<float4> VecSrcIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> VecDstOut;
+StructuredBuffer<float4> DotAIn;
+StructuredBuffer<float4> DotBIn;
+StructuredBuffer<float4> OpXIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> OpOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;
 static const float k_SmallEps = 1e-9f;
 static const float k_TinyEps = 1e-30f;
-static const float k_ThincPhiEps = 1e-6f;
+static const float k_ThincPhiEps = 1e-4f;
+static const float k_ThincInactive = 1e30f;
+static const float k_InvSqrt3 = 0.57735026919f;
+static const float k_Gauss3Node = 0.77459666924f; // sqrt(3 / 5)
 static const float k_TracerFloor = 1e-6f;
 static const float k_Log2 = 0.69314718056f;
 static const float k_Pi = 3.14159265359f;
@@ -186,35 +277,79 @@ internal float DriveCoupling(float th, float landMask, float aFloor)
     return (th + aFloor) * landMask;
 }
 
-internal float LogCosh(float z)
+// Solves for the 2D THINC/QQ cell offset d such that the 3x3 Gauss-Legendre cell average of
+// 0.5 * (1 + tanh(beta * (P(x) + d))) matches phiTarget (Xie and Xiao, JCP 349, 2017).
+internal float SolveThincQQOffset(float phiTarget, float beta, float s1, float s2)
 {
-    const float az = abs(z);
-    return az + log(1.0f + exp(-2.0f * az)) - k_Log2;
-}
+    const float g1 = k_Gauss3Node * s1;
+    const float g2 = k_Gauss3Node * s2;
+    const float gdPlus = g1 + g2;
+    const float gdMinus = g1 - g2;
 
-// 1D THINC outflow average across a cell face (Xiao et al. 2005).
-internal float ThincFaceValue(float tMin, float tMax, float tC, float cAbs, float beta, bool highFace)
-{
-    const float span = tMax - tMin;
-    const float phi = clamp((tC - tMin) / max(span, 1e-12f), k_ThincPhiEps, 1.0f - k_ThincPhiEps);
-    const float a = exp(beta * (2.0f - 2.0f * phi));
-    const float b = exp(beta * (-2.0f * phi));
-    const float denom = max(1.0f - b, k_TinyEps);
-    const float xt = log(max((a - 1.0f) / denom, k_TinyEps)) / (2.0f * beta);
-
-    float logDiff = 0.0f;
-
-    if (highFace)
+    const float pVals[9] =
     {
-        logDiff = LogCosh(beta * (1.0f - xt)) - LogCosh(beta * (1.0f - cAbs - xt));
-    }
-    else
+        0.0f,
+        g1,
+        -g1,
+        g2,
+        -g2,
+        gdPlus,
+        -gdPlus,
+        gdMinus,
+        -gdMinus,
+    };
+    const float wVals[9] =
     {
-        logDiff = LogCosh(beta * (cAbs - xt)) - LogCosh(beta * (-xt));
+        64.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        40.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+        25.0f / 324.0f,
+    };
+
+    float dLo = -6.0f;
+    float dHi = 6.0f;
+    float d = 0.5f * log(phiTarget / (1.0f - phiTarget)) / max(beta, 1e-4f);
+    d = clamp(d, dLo, dHi);
+
+    [unroll]
+    for (uint iter = 0u; iter < 6u; ++iter)
+    {
+        float fVal = -phiTarget;
+        float dfVal = 0.0f;
+
+        [unroll]
+        for (uint q = 0u; q < 9u; ++q)
+        {
+            const float th = tanh(beta * (pVals[q] + d));
+            fVal += wVals[q] * 0.5f * (1.0f + th);
+            dfVal += wVals[q] * 0.5f * beta * (1.0f - th * th);
+        }
+
+        if (fVal < 0.0f)
+        {
+            dLo = d;
+        }
+        else
+        {
+            dHi = d;
+        }
+
+        float dNext = (dfVal > 1e-7f) ? (d - fVal / dfVal) : (0.5f * (dLo + dHi));
+
+        if (dNext <= dLo || dNext >= dHi)
+        {
+            dNext = 0.5f * (dLo + dHi);
+        }
+
+        d = dNext;
     }
 
-    const float frac = clamp(0.5f + 0.5f * logDiff / max(beta * cAbs, 1e-12f), 0.0f, 1.0f);
-    return tMin + span * frac;
+    return d;
 }
 
 internal uint UnpackEdgeIdx(uint packed)
@@ -770,8 +905,10 @@ void AdvectGradCS(uint3 tid : SV_DispatchThreadID)
     const uint4 packedEdges = CellEdgesIn[idx];
 
     float3 gradT = float3(0.0f, 0.0f, 0.0f);
+    float3 edgeMidPos[4];
     float tMin = tSelf;
     float tMax = tSelf;
+    const float invDx = Uniforms.PlanetRadiusKm / max(Uniforms.DxKm, k_SmallEps);
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -782,16 +919,39 @@ void AdvectGradCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
         const float tNb = ThicknessIn[nb];
         const float4 nLen = EdgeNormalLenIn[eIdx];
+        const float3 mVec = EdgeMidDistIn[eIdx].xyz;
 
         gradT += (nLen.w * 0.5f * (tNb - tSelf)) * (nLen.xyz * sgn);
+        edgeMidPos[k] = ProjectTangent(mVec - r, r) * invDx;
         tMin = min(tMin, tNb);
         tMax = max(tMax, tNb);
     }
 
     gradT = ProjectTangent(gradT * invArea, r);
 
-    // Unclamped cell-centered gradient (per-edge MC limiting happens in AdvectEdgeFluxCS)
-    AdvectGradOut[idx] = float4(gradT, tMin);
+    // Solve for one cell-level 2D THINC/QQ offset d on coast cells (shared by all 4 edges).
+    float thincD = k_ThincInactive;
+    const float gradMag = length(gradT);
+    const float span = tMax - tMin;
+
+    if (tMin < Uniforms.ThincSeaKm && span > 1e-4f && gradMag > 1e-6f)
+    {
+        const float phi = (tSelf - tMin) / span;
+
+        if (phi > k_ThincPhiEps && phi < 1.0f - k_ThincPhiEps)
+        {
+            const float3 nCoast = gradT / gradMag;
+            // Edges 0/2 (W/E) and 1/3 (N/S) are opposite pairs on every HEALPix quad.
+            const float3 e1 = 0.5f * (edgeMidPos[2] - edgeMidPos[0]);
+            const float3 e2 = 0.5f * (edgeMidPos[1] - edgeMidPos[3]);
+            const float s1 = dot(nCoast, e1);
+            const float s2 = dot(nCoast, e2);
+            thincD = SolveThincQQOffset(phi, Uniforms.ThincBeta, s1, s2);
+        }
+    }
+
+    // xyz = unclamped cell-centered gradient, w = THINC/QQ offset d (or k_ThincInactive)
+    AdvectGradOut[idx] = float4(gradT, thincD);
     AdvectRangeOut[idx] = float2(tMin, tMax);
 }
 
@@ -849,37 +1009,40 @@ void AdvectEdgeFluxCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float cAbs = clamp(absVn * Uniforms.DtMy * edgeLen * Uniforms.InvCellAreaKm2, 0.0f, 0.99f);
-    const float3 rawGrad = AdvectGradIn[up].xyz;
+    const float4 gradAndD = AdvectGradIn[up];
+    const float3 rawGrad = gradAndD.xyz;
+    const float thincD = gradAndD.w;
     const float2 range = AdvectRangeIn[up];
     const float tMin = range.x;
     const float tMax = range.y;
 
-    // Per-edge MC slope limiter (avoids global Barth-Jespersen cross-axis diffusion on coasts)
-    const float dFwd = tDn - tUp;
-    const float dCentered = dot(rawGrad, dirUpToDn) * dist;
-    const float dBwd = 2.0f * dCentered - dFwd;
-    const float slope = LimiterMC(dBwd, dFwd);
+    float tFace = tUp;
 
-    float tFace = tUp + 0.5f * (1.0f - cAbs) * slope;
-    tFace = clamp(tFace, tMin, tMax);
-
-    // Multi-dimensional THINC on coast cells (steepen perpendicular to coast normal)
-    const float gradMag = length(rawGrad);
-    const float span = tMax - tMin;
-
-    if (tMin < Uniforms.ThincSeaKm && span > 1e-4f && gradMag > 1e-6f &&
-        tUp > tMin + 1e-4f && tUp < tMax - 1e-4f && cAbs > 1e-6f)
+    if (thincD < 1e20f)
     {
-        const float align = dot(rawGrad / gradMag, dirUpToDn);
-        const float absAlign = abs(align);
-
-        if (absAlign > 0.25f)
-        {
-            const bool highFace = (align > 0.0f);
-            const float tThinc = ThincFaceValue(tMin, tMax, tUp, cAbs, Uniforms.ThincBeta, highFace);
-            const float blend = smoothstep(0.25f, 0.55f, absAlign);
-            tFace = lerp(tFace, tThinc, blend);
-        }
+        // Cell-normal 2D THINC/QQ (Xie and Xiao, JCP 349, 2017): 2-point Gauss quadrature along the edge
+        // using the upwind cell's single planar tanh interface (no per-edge switching).
+        const float3 nCoast = rawGrad / max(length(rawGrad), 1e-12f);
+        const float3 rUp = CellPosIn[up].xyz;
+        const float3 mVec = EdgeMidDistIn[eIdx].xyz;
+        const float3 tVec = cross(mVec, nVec);
+        const float invDx = 1.0f / max(Uniforms.DxKm, k_SmallEps);
+        const float3 pMid = ProjectTangent(mVec - rUp, rUp) * (Uniforms.PlanetRadiusKm * invDx);
+        const float pCenter = dot(nCoast, pMid);
+        const float pHalf = (0.5f * k_InvSqrt3 * edgeLen * invDx) * dot(nCoast, tVec);
+        const float phiA = 0.5f * (1.0f + tanh(Uniforms.ThincBeta * (pCenter + pHalf + thincD)));
+        const float phiB = 0.5f * (1.0f + tanh(Uniforms.ThincBeta * (pCenter - pHalf + thincD)));
+        const float phiFace = 0.5f * (phiA + phiB);
+        tFace = tMin + (tMax - tMin) * phiFace;
+    }
+    else
+    {
+        // Per-edge MC slope limiter for smooth interior cells
+        const float dFwd = tDn - tUp;
+        const float dCentered = dot(rawGrad, dirUpToDn) * dist;
+        const float dBwd = 2.0f * dCentered - dFwd;
+        const float slope = LimiterMC(dBwd, dFwd);
+        tFace = clamp(tUp + 0.5f * (1.0f - cAbs) * slope, tMin, tMax);
     }
 
     // Signed volume flux (km^3): positive from cellA to cellB
@@ -1432,4 +1595,446 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     }
 
     SheetImageOut[tid.xy] = float4(saturate(rgb), 1.0f);
+}
+
+// =============================================================================
+// 9. Multigrid-preconditioned BiCGStab (Opus, 2026-12-06)
+// =============================================================================
+// The operator is the one the PT solve uses: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
+// operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
+// buffers (the level prefix picks them). The design and its tests are in
+// applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
+
+internal float3 CellDivTau(uint idx, float3 r, float invArea)
+{
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float3 divTau = float3(0.0f, 0.0f, 0.0f);
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint packed = packedEdges[k];
+        divTau += UnpackEdgeSign(packed) * EdgeTractionIn[UnpackEdgeIdx(packed)].xyz;
+    }
+
+    return ProjectTangent(divTau * invArea, r);
+}
+
+internal float SafeDivide(float num, float den)
+{
+    const float mag = max(abs(den), k_TinyEps);
+    return num / ((den < 0.0f) ? -mag : mag);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgDiagCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 coeff = CellCoeffIn[idx];
+
+    if (coeff.x <= 0.0f)
+    {
+        MgDiagOut[idx] = 1.0f;
+        return;
+    }
+
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float viscDiag = 0.0f;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        const float4 nbCoeff = CellCoeffIn[nb];
+
+        if (nbCoeff.x > 0.0f)
+        {
+            viscDiag += 4.0f * 0.5f * (coeff.z + nbCoeff.z) * EdgeNormalLenIn[eIdx].w / max(EdgeMidDistIn[eIdx].w, k_SmallEps);
+        }
+    }
+
+    // Gershgorin bound, as PrepForceCS: 2x the compact normal diagonal covers the tangential shear terms
+    MgDiagOut[idx] = max(coeff.y + 2.0f * viscDiag * CellPosIn[idx].w, 1e-6f);
+}
+
+// Coarse coefficients from the 4 children (nested HEALPix: children of J are 4J..4J+3). A coarse cell is land when any
+// child is land, so no island or sliver is invisible to the coarse grid; its drag and viscosity are the means over its
+// land children.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgCoarsenCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    float landCount = 0.0f;
+    float aSum = 0.0f;
+    float cSum = 0.0f;
+
+    [unroll]
+    for (uint c = 0u; c < 4u; ++c)
+    {
+        const float4 child = FineCoeffIn[idx * 4u + c];
+
+        if (child.x > 0.0f)
+        {
+            landCount += 1.0f;
+            aSum += child.y;
+            cSum += child.z;
+        }
+    }
+
+    const float m = (landCount >= 1.0f) ? 1.0f : 0.0f;
+    const float inv = m / max(landCount, 1.0f);
+    CellCoeffOut[idx] = float4(m, aSum * inv, cSum * inv, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const uint4 src = ProlongIdxIn[idx];
+    const float4 w = ProlongWIn[idx];
+    float norm = 0.0f;
+
+    [unroll]
+    for (uint s = 0u; s < 4u; ++s)
+    {
+        norm += (CoarseCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
+    }
+
+    ProlongNormOut[idx] = norm;
+}
+
+// b_coarse = transpose of the prolongation, normalized per coarse cell, applied to the fine residual.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
+    {
+        MgBOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const uint begin = RestrictStartIn[idx];
+    const uint end = RestrictStartIn[idx + 1u];
+    float3 acc = float3(0.0f, 0.0f, 0.0f);
+    float wSum = 0.0f;
+
+    for (uint e = begin; e < end; ++e)
+    {
+        const uint2 entry = RestrictListIn[e];
+        const float norm = FineProlongNormIn[entry.x];
+
+        if (FineCoeffIn[entry.x].x > 0.0f && norm > 0.0f)
+        {
+            const float w = FineProlongWIn[entry.x][entry.y] / norm;
+            acc += w * FineRIn[entry.x].xyz;
+            wSum += w;
+        }
+    }
+
+    const float3 b = (wSum > 0.0f) ? acc / wSum : float3(0.0f, 0.0f, 0.0f);
+    MgBOut[idx] = float4(ProjectTangent(b, CellPosIn[idx].xyz), 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float norm = ProlongNormIn[idx];
+
+    if (CellCoeffIn[idx].x <= 0.0f || norm <= 0.0f)
+    {
+        return;
+    }
+
+    const uint4 src = ProlongIdxIn[idx];
+    const float4 w = ProlongWIn[idx];
+    float3 e = float3(0.0f, 0.0f, 0.0f);
+
+    [unroll]
+    for (uint s = 0u; s < 4u; ++s)
+    {
+        if (CoarseCoeffIn[src[s]].x > 0.0f)
+        {
+            e += w[s] * CoarseXIn[src[s]].xyz;
+        }
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    MgX[idx] = float4(ProjectTangent(MgX[idx].xyz + e / norm, r), 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgZeroCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        MgX[tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+}
+
+// Damped Jacobi: x += omega (b - A x) / D. The edge tractions of x come from the two passes before this one.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgJacobiCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 coeff = CellCoeffIn[idx];
+
+    if (coeff.x <= 0.0f)
+    {
+        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float4 cellPos = CellPosIn[idx];
+    const float3 x = MgX[idx].xyz;
+    const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
+    const float3 next = x + omega * (MgBIn[idx].xyz - ax) / MgDiagIn[idx];
+    MgX[idx] = float4(ProjectTangent(next, cellPos.xyz), 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgResidualCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 coeff = CellCoeffIn[idx];
+
+    if (coeff.x <= 0.0f)
+    {
+        MgROut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float4 cellPos = CellPosIn[idx];
+    const float3 ax = coeff.y * MgXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w);
+    MgROut[idx] = float4(ProjectTangent(MgBIn[idx].xyz - ax, cellPos.xyz), 0.0f);
+}
+
+// y = A x for the BiCGStab products. The edge tractions of x come from the two passes before this one.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ApplyOpCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 coeff = CellCoeffIn[idx];
+
+    if (coeff.x <= 0.0f)
+    {
+        OpOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float4 cellPos = CellPosIn[idx];
+    const float3 ax = coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w);
+    OpOut[idx] = float4(ProjectTangent(ax, cellPos.xyz), 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void VecCopyCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        VecDstOut[tid.x] = VecSrcIn[tid.x];
+    }
+}
+
+// p = r + beta (p - omega v)
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void BicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float beta = BicgScalarsIn[9];
+    const float omega = BicgScalarsIn[2];
+    BiP[idx] = float4(BiRIn[idx].xyz + beta * (BiP[idx].xyz - omega * BiVIn[idx].xyz), 0.0f);
+}
+
+// s = r - alpha v
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void BicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx < Uniforms.CellCount)
+    {
+        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[1] * BiVIn[idx].xyz, 0.0f);
+    }
+}
+
+// x += alpha ph + omega sh; r = s - omega t
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void BicgUpdateXRCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float alpha = BicgScalarsIn[1];
+    const float omega = BicgScalarsIn[2];
+
+    if (CellCoeffIn[idx].x > 0.0f)
+    {
+        BiXRW[idx] = float4(BiXRW[idx].xyz + alpha * BiPhIn[idx].xyz + omega * BiShIn[idx].xyz, 0.0f);
+    }
+
+    BiROut[idx] = float4(BiSIn[idx].xyz - omega * BiTIn[idx].xyz, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float acc = 0.0f;
+
+    if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
+    {
+        acc = dot(DotAIn[idx].xyz, DotBIn[idx].xyz);
+    }
+
+    gs_Norm[gtid.x] = acc;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    {
+        if (gtid.x < stride)
+        {
+            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (gtid.x == 0u)
+    {
+        PartialNormOut[gid.x] = gs_Norm[0];
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint slot)
+{
+    float acc = 0.0f;
+
+    for (uint idx = gtid.x; idx < partialCount; idx += 256u)
+    {
+        acc += PartialNormIn[idx];
+    }
+
+    gs_Norm[gtid.x] = acc;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    {
+        if (gtid.x < stride)
+        {
+            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (gtid.x == 0u)
+    {
+        BicgScalars[slot] = gs_Norm[0];
+    }
+}
+
+// mode 0: start (rho = alpha = omega = 1, beta = 0). 1: beta = (rho_new / rho) (alpha / omega), rho = rho_new.
+// 2: alpha = rho / (r0, v). 3: omega = (t, s) / (t, t).
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void BicgScalarsCS(uniform uint mode)
+{
+    switch (mode)
+    {
+    case 0u:
+        BicgScalars[0] = 1.0f;
+        BicgScalars[1] = 1.0f;
+        BicgScalars[2] = 1.0f;
+        BicgScalars[9] = 0.0f;
+        break;
+    case 1u:
+        BicgScalars[9] = SafeDivide(BicgScalars[3], BicgScalars[0]) * SafeDivide(BicgScalars[1], BicgScalars[2]);
+        BicgScalars[0] = BicgScalars[3];
+        break;
+    case 2u:
+        BicgScalars[1] = SafeDivide(BicgScalars[0], BicgScalars[4]);
+        break;
+    default:
+        BicgScalars[2] = SafeDivide(BicgScalars[5], BicgScalars[6]);
+        break;
+    }
 }
