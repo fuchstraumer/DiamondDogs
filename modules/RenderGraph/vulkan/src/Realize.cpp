@@ -263,6 +263,13 @@ namespace
         ImageCreateInfo info{};
         info.Domain = ResourceDomain::GPUOnly;
         info.Usage = ImageUsageOf(data, row, declaration.Cpu);
+
+        // LoomDebugModes::Poison clears the image with vkCmdClearColorImage
+        if (graph.Debug.Poison)
+        {
+            info.Usage |= ImageUsageBits::TransferDestination;
+        }
+
         info.Type = ImageTypeOf(sized.Dimension);
         // CheckSupported refused a format with no ImageFormat
         info.Format = *ToImageFormat(declaration.Format);
@@ -629,8 +636,9 @@ namespace
 }
 
     // A buffer row's create info: every GPU use, and the copies its CpuAccess needs
-    BufferCreateInfo RowBufferInfo(const CompiledData& data, int32_t row)
+    BufferCreateInfo RowBufferInfo(const GraphImpl& graph, int32_t row)
     {
+        const CompiledData& data = graph.Compiled.Data();
         const FrozenResource& frozen = data.Frozen.Resources[row];
         const BufferDeclaration& declaration = data.Frozen.Buffers[frozen.DeclarationIndex];
 
@@ -639,6 +647,13 @@ namespace
         info.Usage = UsageOf(data, row, declaration.Cpu);
         info.Size = static_cast<size_t>(data.Sized.Resources[row].ByteSize);
         info.Name = frozen.Key.Name;
+
+        // LoomDebugModes::Poison fills the buffer with vkCmdFillBuffer
+        if (graph.Debug.Poison)
+        {
+            info.Usage |= BufferUsageBits::TransferDestination;
+        }
+
         return info;
     }
 
@@ -646,7 +661,7 @@ namespace
     // requirement query and the create must use the same info.
     BufferCreateInfo PlacedBufferInfo(const GraphImpl& graph, int32_t row)
     {
-        BufferCreateInfo info = RowBufferInfo(graph.Compiled.Data(), row);
+        BufferCreateInfo info = RowBufferInfo(graph, row);
 
         if (graph.Aliases.Poison)
         {
@@ -676,7 +691,7 @@ namespace
             }
             else
             {
-                BufferCreateInfo info = RowBufferInfo(data, candidate.Row);
+                BufferCreateInfo info = RowBufferInfo(graph, candidate.Row);
 
                 if (poison)
                 {
@@ -745,6 +760,12 @@ namespace
             info.Usage = UsageOf(data, row, declaration.Cpu);
             info.Size = static_cast<size_t>(data.Sized.Resources[row].ByteSize);
             info.Name = name;
+
+            if (graph.Debug.Poison)
+            {
+                info.Usage |= BufferUsageBits::TransferDestination;
+            }
+
             graph.ExtraCopies.push_back(graph.Resources.CreateBuffer(info, {}));
         }
     }
@@ -1018,9 +1039,10 @@ namespace
         graph.Views.resize(data.Frozen.Views.size());
         graph.States.assign(data.RowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
 
+        // LoomDebugModes::Poison also fills each placed buffer at its takeover
         if (aliasing == MemoryAliasing::On || aliasing == MemoryAliasing::OnPoisoned)
         {
-            PlanAliasing(graph, aliasing == MemoryAliasing::OnPoisoned);
+            PlanAliasing(graph, aliasing == MemoryAliasing::OnPoisoned || graph.Debug.Poison);
         }
 
         for (int32_t row = 0; row < resourceCount; ++row)
@@ -1052,7 +1074,7 @@ namespace
             switch (frozen.Kind)
             {
             case ResourceKind::Buffer:
-                graph.Rows[row].Future = graph.Resources.CreateBuffer(RowBufferInfo(data, row), {});
+                graph.Rows[row].Future = graph.Resources.CreateBuffer(RowBufferInfo(graph, row), {});
                 break;
             case ResourceKind::Image:
                 graph.Rows[row].Future = CreateImage(graph, row, frozen.Key.Name, data.Sized.Resources[row].Extent);

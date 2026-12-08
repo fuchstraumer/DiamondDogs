@@ -655,6 +655,133 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
     }
 }
 
+void PlanPoison(GraphImpl& graph)
+{
+    const CompiledData& data = graph.Compiled.Data();
+    graph.PoisonCopies.clear();
+    graph.PoisonImages.clear();
+
+    for (int32_t copy = 0; std::cmp_less(copy, graph.Sync.size()); ++copy)
+    {
+        const int32_t row = data.CopyRows[copy];
+
+        if (IsFrameTargetRow(data, row))
+        {
+            continue;
+        }
+
+        const FrozenResource& frozen = data.Frozen.Resources[row];
+        const ResourceState& state = graph.States[row];
+        const bool exists = state.Readiness == ResourceReadiness::Created || state.Readiness == ResourceReadiness::Complete;
+        const bool declared = frozen.Origin == ResourceOrigin::Declared;
+        const bool newEpoch = graph.Sync[copy].Epoch != state.Epoch;
+
+        if (!exists)
+        {
+            continue;
+        }
+
+        // a buffer: each new object, and each frame for a Frame buffer that nothing persists (an alias candidate)
+        if (frozen.Kind == ResourceKind::Buffer)
+        {
+            const bool everyFrame = graph.PoisonEveryFrame[row] != 0u;
+            const bool chosen = declared || graph.Debug.PoisonImports;
+
+            if (chosen && (newEpoch || everyFrame))
+            {
+                graph.PoisonCopies.push_back(copy);
+            }
+
+            continue;
+        }
+
+        // a color image of the graph's own, once per object: an import's layout and usage are its supplier's, and
+        // vkCmdClearColorImage cannot write depth or stencil
+        const bool color = AspectOfRow(data, row) == rhi::ImageAspect::Color;
+
+        if (frozen.Kind != ResourceKind::Image || !declared || !newEpoch || !color)
+        {
+            continue;
+        }
+
+        graph.PoisonCopies.push_back(copy);
+        graph.PoisonImages.push_back(rhi::ImageBarrier
+        {
+            .Image = rhi::ImageHandle{ reinterpret_cast<uint64_t>(ImageOfCopy(graph, copy)) },
+            .SrcStages = rhi::PipelineStage::AllCommands,
+            .SrcAccess = rhi::Access::MemoryRead | rhi::Access::MemoryWrite,
+            .DstStages = rhi::PipelineStage::AllTransfer,
+            .DstAccess = rhi::Access::TransferWrite,
+            .OldLayout = rhi::ImageLayout::Undefined,
+            .NewLayout = rhi::ImageLayout::General,
+            .Range = rhi::ImageSubresourceRange{ .Aspects = rhi::ImageAspect::Color },
+        });
+
+        // the epoch starts here, in General, so PlanBarriers does not start it again from Undefined
+        graph.Sync[copy] = ResourceSync{ .Layout = rhi::ImageLayout::General, .Epoch = state.Epoch };
+    }
+
+}
+
+namespace
+{
+
+    // LoomDebugModes::Poison: the copies that PlanPoison chose. Every earlier command goes before the fills, and the
+    // fills go before every later command, so the planned barriers need not know about them.
+    void RecordPoison(const GraphImpl& graph, rhi::CommandBuffer& command_buffer)
+    {
+        if (graph.PoisonCopies.empty())
+        {
+            return;
+        }
+
+        const CompiledData& data = graph.Compiled.Data();
+        const VkCommandBuffer vulkanCommandBuffer = command_buffer.Handle().As<VkCommandBuffer>();
+        const uint32_t word = graph.Debug.PoisonWord;
+
+        const rhi::GlobalBarrier beforeFills
+        {
+            .SrcStages = rhi::PipelineStage::AllCommands,
+            .SrcAccess = rhi::Access::MemoryRead | rhi::Access::MemoryWrite,
+            .DstStages = rhi::PipelineStage::AllTransfer,
+            .DstAccess = rhi::Access::TransferWrite,
+        };
+
+        command_buffer.Barrier(rhi::DependencyInfo{ std::span<const rhi::GlobalBarrier>{ &beforeFills, 1u }, {},
+                                                    std::span<const rhi::ImageBarrier>{ graph.PoisonImages } });
+
+        VkClearColorValue poison{};
+        poison.uint32[0] = word;
+        poison.uint32[1] = word;
+        poison.uint32[2] = word;
+        poison.uint32[3] = word;
+        const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0u, VK_REMAINING_MIP_LEVELS, 0u, VK_REMAINING_ARRAY_LAYERS };
+
+        for (const int32_t copy : graph.PoisonCopies)
+        {
+            if (data.Frozen.Resources[data.CopyRows[copy]].Kind == ResourceKind::Buffer)
+            {
+                const GraphicsResource& object = FutureOfCopy(graph, copy).Get();
+                command_buffer.FillBuffer(rhi::BufferHandle{ object.VkHandle }, 0u, VK_WHOLE_SIZE, word);
+                continue;
+            }
+
+            vkCmdClearColorImage(vulkanCommandBuffer, ImageOfCopy(graph, copy), VK_IMAGE_LAYOUT_GENERAL, &poison, 1u, &range);
+        }
+
+        const rhi::GlobalBarrier afterFills
+        {
+            .SrcStages = rhi::PipelineStage::AllTransfer,
+            .SrcAccess = rhi::Access::TransferWrite,
+            .DstStages = rhi::PipelineStage::AllCommands,
+            .DstAccess = rhi::Access::MemoryRead | rhi::Access::MemoryWrite,
+        };
+
+        command_buffer.Barrier(rhi::DependencyInfo{ std::span<const rhi::GlobalBarrier>{ &afterFills, 1u }, {}, {} });
+    }
+
+} // namespace
+
 bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 {
     FrameSlotRuntime& slot = graph.FrameSlots[frame_slot];
@@ -1555,6 +1682,22 @@ namespace
             RecordFrameConstants(graph, command_buffer);
         }
 
+        if (LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.Poison)
+        {
+            RecordPoison(graph, command_buffer);
+        }
+
+        // LoomDebugModes::FullBarriers: every write before every later read and write
+        const rhi::GlobalBarrier fullBarrier
+        {
+            .SrcStages = rhi::PipelineStage::AllCommands,
+            .SrcAccess = rhi::Access::MemoryWrite,
+            .DstStages = rhi::PipelineStage::AllCommands,
+            .DstAccess = rhi::Access::MemoryRead | rhi::Access::MemoryWrite,
+        };
+
+        const bool fullBarriers = LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.FullBarriers;
+
         size_t batch = 0u;
         const int32_t runCount = static_cast<int32_t>(graph.Plan.Runs.size());
 
@@ -1607,6 +1750,11 @@ namespace
             if (!recorded)
             {
                 return false;
+            }
+
+            if (fullBarriers && graph.DebugBarrierPass[passIndex] != 0u)
+            {
+                command_buffer.Barrier(rhi::DependencyInfo{ std::span<const rhi::GlobalBarrier>{ &fullBarrier, 1u }, {}, {} });
             }
         }
 

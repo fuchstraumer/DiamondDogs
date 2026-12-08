@@ -40,6 +40,11 @@ namespace loom
     // with the slot.
     void WriteDescriptors(GraphImpl& graph, int32_t frame_slot);
 
+    // LoomDebugModes::Poison: picks the copies that this frame fills with the poison word, into PoisonCopies and
+    // PoisonImages. A color image that starts its epoch here moves to General in the fill, so its sync entry starts in
+    // General. Call it before PlanBarriers.
+    void PlanPoison(GraphImpl& graph);
+
     // Steps 6 and 7: records the plan's barrier batches and passes into the slot's command buffer, and submits it
     // with the waits (CC-R2, and each acquired target) and the signals (`signal_value` on the timeline, and each
     // acquired swapchain image's render-done semaphore). False when the recording or the submit failed.

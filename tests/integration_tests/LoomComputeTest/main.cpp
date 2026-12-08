@@ -299,7 +299,7 @@ namespace
     // Compiles and realizes a graph. Returns null, and prints why, when either step fails.
     std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink,
                                                    const loom::GraphBuilder& builder, loom::MemoryAliasing aliasing,
-                                                   std::string_view variant_name)
+                                                   const loom::LoomDebugModes& debug, std::string_view variant_name)
     {
         ResourceContext& resources = boot.Gpu.Resources();
         const rhi::Device& device = *boot.Device.Rhi().GetDevice();
@@ -333,6 +333,7 @@ namespace
             .Sink = sink,
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
+            .Debug = debug,
         };
 
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
@@ -352,7 +353,7 @@ namespace
     {
         loom::GraphBuilder builder{ "LoomCompute.Graph", "LoomCompute.Shaders" };
         BuildGraph(builder, hash_twice);
-        return CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On, variant_name);
+        return CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On, loom::LoomDebugModes{}, variant_name);
     }
 
     int32_t RunVariant(HeadlessBoot& boot, bool hash_twice)
@@ -620,7 +621,7 @@ namespace
 
         loom::GraphBuilder builder{ "LoomAlias.Graph", "LoomCompute.Shaders" };
         BuildAliasGraph(builder);
-        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, aliasing, variantName);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, aliasing, loom::LoomDebugModes{}, variantName);
 
         if (!graph)
         {
@@ -668,6 +669,81 @@ namespace
         return failures;
     }
 
+    // The debug poison word through HashAgainCS, for the half of ScratchB that FillB no longer writes
+    uint32_t ExpectedDebugPoisonB(uint32_t index, bool) noexcept
+    {
+        return index < k_HalfCount ? ExpectedResult(index, true) : PcgHash(loom::k_DebugPoisonWord);
+    }
+
+    // LoomDebugModes on the alias graph, with aliasing off. Three frames with FillB over all of ScratchB, then three
+    // with FillB over half. The other half must hold the poison again: ScratchB is a Frame buffer that nothing
+    // persists, so the poison fill runs at the start of every frame, not only when the buffer is made. Full barriers
+    // (on the middle two passes only) and the host fence must run with no validation message. A build without
+    // LOOM_DEBUG_MODES_ENABLED must refuse the modes instead.
+    int32_t RunDebugModes(HeadlessBoot& boot)
+    {
+        constexpr std::string_view k_Name = "DEBUG_MODES";
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::CollectingSink sink;
+
+        loom::GraphBuilder builder{ "LoomAlias.Graph", "LoomCompute.Shaders" };
+        BuildAliasGraph(builder);
+
+        const loom::LoomDebugModes debug
+        {
+            .FullBarriers = true,
+            .HostFence = true,
+            .Poison = true,
+            .PoisonImports = false,
+            .PoisonWord = loom::k_DebugPoisonWord,
+        };
+
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::Off, debug, k_Name);
+
+        if (LOOM_DEBUG_MODES_ENABLED == 0)
+        {
+            if (graph)
+            {
+                std::cerr << std::format("[{}] a build without debug modes realized a graph that asks for them\n", k_Name);
+                return 1;
+            }
+
+            std::cout << std::format("[{}] this build has no debug modes, and Realize refused them\n", k_Name);
+            return 0;
+        }
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        graph->SetDebugBarriers(1, 2);
+        graph->Set(k_FillAParams, FillParams{ .seed = k_SeedA, .count = k_ElementCount });
+        graph->Set(k_FillBParams, FillParams{ .seed = k_SeedB, .count = k_ElementCount });
+        graph->Set(k_AgainAParams, AgainParams{ .count = k_ElementCount });
+        graph->Set(k_AgainBParams, AgainParams{ .count = k_ElementCount });
+
+        int32_t failures = TickFrames(*graph, resources, k_Name, true) ? 0 : 1;
+        graph->Set(k_FillBParams, FillParams{ .seed = k_SeedB, .count = k_HalfCount });
+        failures += TickFrames(*graph, resources, k_Name, true) ? 0 : 1;
+
+        if (failures == 0)
+        {
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_ResultA), "ResultA", k_Name, &ExpectedResult, false);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_ResultB), "ResultB", k_Name, &ExpectedDebugPoisonB, true);
+        }
+
+        graph.reset();
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, k_Name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
 }
 
 int main(int argc, char* argv[])
@@ -697,6 +773,7 @@ int main(int argc, char* argv[])
     failures += RunAliasing(boot, loom::MemoryAliasing::Off);
     failures += RunAliasing(boot, loom::MemoryAliasing::On);
     failures += RunAliasing(boot, loom::MemoryAliasing::OnPoisoned);
+    failures += RunDebugModes(boot);
 
     if (failures != 0)
     {
@@ -705,6 +782,6 @@ int main(int argc, char* argv[])
     }
 
     std::cout << "LoomComputeTest: both variants match the CPU reference, LM701 caught the short import, and the aliased "
-                 "scratch buffers match the CPU with aliasing on and off\n";
+                 "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame\n";
     return 0;
 }

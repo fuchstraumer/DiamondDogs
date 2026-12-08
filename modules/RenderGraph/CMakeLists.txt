@@ -175,6 +175,9 @@ if(NOT EMSCRIPTEN)
     target_include_directories(loom_vulkan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/include")
     target_include_directories(loom_vulkan PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src")
     target_link_libraries(loom_vulkan PUBLIC loom rhi_system rhi_resources)
+    # LoomDebugModes (LoomGraph.hpp) work in every build below Release, the same split as RHI_GPU_TIMERS_ENABLED.
+    # Public, so that a test knows whether Realize refuses a mode (RealizeError::DebugModesNotBuilt).
+    target_compile_definitions(loom_vulkan PUBLIC "LOOM_DEBUG_MODES_ENABLED=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>")
 
     # The swapchain as a frame target: its own target, so loom_vulkan does not link PlatformSystem (step 7 Q6)
     add_module(loom_vulkan_platform

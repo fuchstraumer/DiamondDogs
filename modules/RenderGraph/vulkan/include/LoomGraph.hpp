@@ -62,6 +62,27 @@ namespace loom
         OnPoisoned = 3
     };
 
+    // A quiet NaN for float data, the default word of LoomDebugModes::PoisonWord
+    inline constexpr uint32_t k_DebugPoisonWord = 0x7FC00000u;
+
+    // Debug modes to bisect GPU bugs. All are off in a default value. They work only in a build with
+    // LOOM_DEBUG_MODES_ENABLED (every configuration below Release); Realize refuses a mode that is on in another build
+    // (RealizeError::DebugModesNotBuilt). The Loom README, "Debug modes", has the rules.
+    // FullBarriers: an all-commands to all-commands memory barrier after each pass in the range that
+    // Graph::SetDebugBarriers sets (every pass until it is called), as well as the planned barriers.
+    // HostFence: Tick waits on the CPU for its own submit to finish before it returns.
+    // Poison: each graph-declared buffer and color image is filled with PoisonWord when it gets a new object, and each
+    // buffer that may alias (a Frame buffer that nothing persists) again at the start of each frame. PoisonImports adds
+    // imported buffers: their supplier must give them transfer-destination usage.
+    struct LoomDebugModes
+    {
+        bool FullBarriers{ false };
+        bool HostFence{ false };
+        bool Poison{ false };
+        bool PoisonImports{ false };
+        uint32_t PoisonWord{ k_DebugPoisonWord };
+    };
+
     struct RealizeInputs
     {
         ResourceContext& Resources;
@@ -72,6 +93,7 @@ namespace loom
         DiagnosticSink& Sink;
         std::span<const FrameTargetBinding> FrameTargets;
         double TargetSettleSeconds{ -1.0 };
+        LoomDebugModes Debug{};
     };
 
     // Why Realize refused a graph. The "NotYet" values name work of later steps; the rest are API failures.
@@ -96,7 +118,8 @@ namespace loom
         FrameTargetUnbound = 13,        // an imported FrameTargetKey with no RealizeInputs::FrameTargets entry
         SettleUnset = 14,               // RealizeInputs::TargetSettleSeconds < 0
         DrawStateUnavailable = 15,      // a Draw pass, and the device lacks the dynamic-state entry points
-        AliasingUnset = 16              // RealizeInputs::Aliasing is Invalid
+        AliasingUnset = 16,             // RealizeInputs::Aliasing is Invalid
+        DebugModesNotBuilt = 17         // a LoomDebugModes mode is on, and this build has no LOOM_DEBUG_MODES_ENABLED
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
@@ -160,6 +183,13 @@ namespace loom
         bool Trigger(PassGroupKey group, std::source_location where = std::source_location::current());
         // The last Tick's decisions as text: each pass, "ran" or why it skipped.
         [[nodiscard]] std::string ExplainLastTick() const;
+
+        // LoomDebugModes::FullBarriers only, from the next Tick: the passes that get the extra barrier. The first form
+        // takes the compiled pass indices first_pass to last_pass, both included (the order of
+        // CompiledGraph::PassKeys()); the second, each pass of a group (SequenceBuilder::OpenGroup). The first form
+        // with 0 and PassCount() - 1 sets every pass again. Ignored when the mode is off.
+        void SetDebugBarriers(int32_t first_pass, int32_t last_pass);
+        void SetDebugBarriers(PassGroupKey group);
 
         // The scalability hook (step 7 Q4): the render extent of the target is its extent x scale, 0 < scale <= 1.
         // Viewports change at once and no image is made again. False, and no change, for another scale or key.

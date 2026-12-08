@@ -208,6 +208,14 @@ namespace loom
         LoomFrameConstants FrameConstants{};
         double TimeSeconds{ 0.0 };
         float DeltaSeconds{ 0.0f };
+
+        // LoomDebugModes (the README, "Debug modes"). DebugBarrierPass[pass] is 1 for each pass that gets the extra
+        // barrier. PoisonCopies and PoisonImages are Tick's scratch: the copies to fill or clear in this frame.
+        LoomDebugModes Debug{};
+        std::vector<uint8_t> DebugBarrierPass;
+        std::vector<uint8_t> PoisonEveryFrame;          // [row]: a buffer that may alias (AliasCandidates)
+        std::vector<int32_t> PoisonCopies;
+        std::vector<rhi::ImageBarrier> PoisonImages;
     };
 
     // GraphImpl.cpp: blocks until the graph's timeline reaches `value`, or the timeout passes. False on a timeout.

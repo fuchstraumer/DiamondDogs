@@ -832,17 +832,18 @@ is the worked example of all three: copy it.
 
 - **Trigger.** `Graph::Trigger` takes a `PassKey`, a `SequenceKey` or a `PassGroupKey`, and fires each `OnTrigger`
   pass that the key names. A pass key is looked up first, then a family, a sequence or a group
-  (`CompiledGraph::TriggerSetOf`). It returns false when the key names nothing in the compiled graph, and reports LM706
-  (a warning) once per key, so a trigger in a frame loop does not fill the sink. `CompiledGraph::PassKeys()` lists the
+  (`CompiledGraph::TriggerSetOf`). It returns false when nothing fires, and reports a warning once per key, so a
+  trigger in a frame loop does not fill the sink: LM706 when the key names nothing in the compiled graph, LM707 when it
+  names a family, sequence or group with no `OnTrigger` pass. A graph that never triggers such a set (a batch build
+  whose passes are `EveryFrame`) gets no warning. `CompiledGraph::PassKeys()` lists the
   compiled passes. The core function is `TriggerKey` (`DecideRuns.hpp`); both backends call it.
 - **Pass groups.** `const loom::PassGroupScope simulation = sequence.OpenGroup(k_Simulation);` Each pass that the
   sequence adds while the scope is open joins the group. The scope closes when it is destroyed, or earlier with
   `Close()`. Scopes nest, a pass joins every open group, and a group can span sequences (open it in each). Freeze
-  makes one trigger set per group, with the group's `OnTrigger` passes. A group with no `OnTrigger` pass is LM120 (a
-  warning): a Trigger of it fires nothing. `const loom::GroupPause pause = sequence.PauseGroups();` keeps the passes
-  added while it lives out of every group (a debug dump between group members, with its own trigger); the group scopes
-  stay open, pauses nest, and `Resume()` ends one early. Use a group in place of a list of pass keys that the app keeps by hand: a
-  pass that is missing from such a list never runs, and nothing says so.
+  makes one trigger set per group, with the group's `OnTrigger` passes. `const loom::GroupPause pause = sequence.PauseGroups();`
+  keeps the passes added while it lives out of every group (a debug dump between group members, with its own
+  trigger); the group scopes stay open, pauses nest, and `Resume()` ends one early. Use a group in place of a list of
+  pass keys that the app keeps by hand: a pass that is missing from such a list never runs, and nothing says so.
 - **Iterated passes.** `sequence.AddIterated(k_Step, count, policy, queue, build)` adds `count` dispatch passes, keyed
   `"<k_Step>.0"` to `"<k_Step>.<count - 1>"` (runtime keys, CC-R5). `build(DispatchBuilder&, const Iteration&)` runs
   once for each pass, with `Iteration::Index` and `Count`. The passes are in a sequence, so Order chains each to the
@@ -945,6 +946,36 @@ placement, and its backend gives every row its own memory.
 - **What the app must keep true.** A `Frame` row's contents end with the frame. A pass that writes only part of a
   `Frame` row and a later pass that reads the rest read bytes of another row. Declare such a row `Persistent`.
 
+## Debug modes
+
+`RealizeInputs::Debug` (`LoomDebugModes`, Vulkan only) has three modes to bisect a GPU bug that validation does not
+find. The first user was PlanetGen's sphere solve: it failed only under an Nsight GPU Trace, with a different residual
+each run. All modes are off in a default value, and Compile does not see them, so the pass order and the variants
+stay the same.
+
+- **The build switch.** `loom_vulkan` sets `LOOM_DEBUG_MODES_ENABLED` (public) to 1 in every configuration below
+  Release, the same split as `RHI_GPU_TIMERS_ENABLED`. With 0 the mode code is compiled out, and Realize refuses a mode
+  that is on (`RealizeError::DebugModesNotBuilt`), so a Release build never runs a mode by accident. A correct graph
+  must not need a mode: each one only adds synchronization or overwrites contents that no pass may read.
+- **`FullBarriers`.** After each pass, an all-commands to all-commands memory barrier (every write before every later
+  read and write), as well as the planned barriers. The planned batches stay, because they also move image layouts.
+  `Graph::SetDebugBarriers(first_pass, last_pass)` (compiled pass indices, `CompiledGraph::PassKeys()` order) or
+  `SetDebugBarriers(PassGroupKey)` picks the passes from the next Tick, with no new Realize: a binary search on the
+  range finds the pass after which a barrier is missing. Every pass has it until the first call. If the mode fixes the
+  bug, look for a hazard inside one level, a row with two writers and no anchor, or a barrier that the plan dropped.
+- **`HostFence`.** Tick waits on the CPU for its own submit to finish before it returns (the only Tick that blocks).
+  If the mode fixes the bug, the cause is on the host: params, a mapped buffer reused while the GPU reads it, or a
+  readback that does not wait. It covers only the graph's own submits, not work that the app submits itself.
+- **`Poison`.** Fills with `PoisonWord` (`k_DebugPoisonWord`, 0x7FC00000, a quiet NaN, unless the app sets another):
+  each graph-declared buffer when it gets a new object; each buffer that may alias (a `Frame` buffer that no
+  non-`EveryFrame` pass writes, the alias candidates) again at the start of each frame; and each graph-declared color
+  image when it gets a new object (`vkCmdClearColorImage`, which also moves it to General). A read before the first
+  write then reads the poison on every run. Realize adds transfer-destination usage to every graph-declared buffer and
+  image. With aliasing on, the mode also turns on the takeover fill of `OnPoisoned` (`k_AliasPoisonWord`).
+  `PoisonImports` adds imported buffers: their supplier must create them with transfer-destination usage. Not
+  poisoned: depth and stencil images, imported images, and images each frame (a fill each frame would need the
+  image's current layout).
+
 ## Diagnostics
 
 `include/LoomError.hpp` lists the codes. The hundreds digit is the stage (`StageOf`), and `LoomError.cpp` holds the
@@ -980,7 +1011,7 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 | `test_levels.cpp` | Kahn levels, the level-major run order, the persistence rule for LM503, buffer imports, and `BindFrameStart` (the `FrameStart` edges, the in-place step that is LM501 with a plain `Bind`, LM506, and LM504 with a frame-start reader). |
 | `test_runtime.cpp` (`LoomHashFill.slang`, `LoomImages.slang`) | `Compile`, `DecideRuns` (pending and failed rows, pending and failed pipelines, `Once`, `WhenInputsChange`, `OnTrigger`, `NoHistory`, Q3g), `PlanBarriers` (level and frame-start batches, write after reads, epochs, image layout changes, history copies, the clear batch), `ParamsStore` (LM703, LM704, the byte compare), `ExplainLastTick`, and aliasing (`Alias.*`: the candidates, the packing with needs written by hand, the takeover barrier), from readiness values written by hand. Runtime keys (`RuntimeKeys.*`, CC-R5): the runtime hash equals the literal hash, bad names are refused, a name is kept once, and a compiled graph keeps its names after the builder and the source strings are gone. |
 | `test_paths.cpp` (`LoomDraw.slang`) | Path lists: the choice by capability, the fallback, forced paths, path-local declarations, a produced key that orders its reader, LM103 for a forced path, LM114, LM115, LM116, LM308 and LM309 on every path, and `GatherDeviceNeeds`. `test_resolve.cpp` covers the choice by shader (LM207 in the trial Resolve). |
-| `test_iteration.cpp` | Pass groups (`OpenGroup` scopes, nesting, `Close`), `AddIterated` keys and indices, `PingPong` and `ResourceRing` turns and chained families, the trigger sets Freeze makes, `TriggerKey` (pass, family, sequence, group, and LM706 once), `StaticParams` set at `Prepare`, LM109 for a family or a ring count, LM107 for a family key, LM120 and LM121. |
+| `test_iteration.cpp` | Pass groups (`OpenGroup` scopes, nesting, `Close`), `AddIterated` keys and indices, `PingPong` and `ResourceRing` turns and chained families, the trigger sets Freeze makes, `TriggerKey` (pass, family, sequence, group, LM706 and LM707 once each), `StaticParams` set at `Prepare`, LM109 for a family or a ring count, LM107 for a family key, LM121, and `PauseGroups`. |
 | `test_draw.cpp` (`LoomDraw.slang`, shared with the step 7 GPU test) | Step 7a: frame-target rows, attachments and their uses (depth read-only, color, Record targets as Keep and Store), indirect draw reads, `DrawIndirectCount` checks (LM109, LM401), `g_LoomFrame` with no `Bind` and its C++ mirror against the cooked layout, the target actions and fallbacks, the frame-end batch, the target clear, and the three target extents. |
 
 `tests/integration_tests/LoomComputeTest` runs on a real device, headless. `HashFillCS` writes `Output` (an imported
@@ -991,7 +1022,10 @@ two cases run a four-pass sequence whose two scratch buffers live in levels 0-1 
 they must share one heap at one offset, and with `Off` no heap; both results must match the CPU each time. It cannot
 prove the takeover barrier: a planted removal still matched, and synchronization validation does not see the
 descriptor accesses of shader-object dispatches. The `Alias.FirstUseWaitsForTheRowsThatShareItsBytes` unit test
-catches that plant.
+catches that plant. `DEBUG_MODES` runs the same sequence with aliasing off and every `LoomDebugModes` mode on (full
+barriers on passes 1-2 only): three frames with FillB over all of ScratchB, then three over half. The other half must
+hold `k_DebugPoisonWord` again, which proves the fill each frame. In a build without `LOOM_DEBUG_MODES_ENABLED`, the
+case expects `RealizeError::DebugModesNotBuilt` instead.
 
 `tests/integration_tests/LoomImageTest` runs step 6 on a real device, headless, for eight Ticks: a storage image
 written, then sampled in the next level; an imported image, uploaded by the test and sampled with a point sampler, whose

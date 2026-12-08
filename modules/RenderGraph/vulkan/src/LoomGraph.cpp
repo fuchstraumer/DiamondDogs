@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <source_location>
 #include <vulkan/vulkan_core.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -148,6 +149,8 @@ namespace
             return "DrawStateUnavailable";
         case RealizeError::AliasingUnset:
             return "AliasingUnset";
+        case RealizeError::DebugModesNotBuilt:
+            return "DebugModesNotBuilt";
         }
 
         return "Invalid";
@@ -168,6 +171,14 @@ namespace
         if (inputs.Aliasing == MemoryAliasing::Invalid)
         {
             return std::unexpected(RealizeError::AliasingUnset);
+        }
+
+        const LoomDebugModes& debug = inputs.Debug;
+        const bool anyDebugMode = debug.FullBarriers || debug.HostFence || debug.Poison || debug.PoisonImports;
+
+        if (anyDebugMode && LOOM_DEBUG_MODES_ENABLED == 0)
+        {
+            return std::unexpected(RealizeError::DebugModesNotBuilt);
         }
 
         const RealizeError unsupported = CheckSupported(compiled.Data(), inputs);
@@ -205,6 +216,17 @@ namespace
         }
 
         PrepareCoreState(*impl);
+        impl->DebugBarrierPass.assign(static_cast<size_t>(impl->Compiled.PassCount()), uint8_t{ 1u });
+        impl->PoisonEveryFrame.assign(static_cast<size_t>(impl->Compiled.Data().RowCount), uint8_t{ 0u });
+
+        for (const AliasCandidate& candidate : impl->Compiled.Data().AliasCandidates)
+        {
+            if (candidate.Class == AliasClass::Buffer)
+            {
+                impl->PoisonEveryFrame[candidate.Row] = 1u;
+            }
+
+        }
 
         if (inputs.Timestamps == PassTimestamps::On)
         {
@@ -300,6 +322,13 @@ namespace
         }
 
         UpdateFrameConstants(graph);
+
+        // LoomDebugModes::Poison: before PlanBarriers, because a poisoned image starts its epoch in General
+        if (LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.Poison)
+        {
+            PlanPoison(graph);
+        }
+
         PlanBarriers(graph.Compiled, graph.States, graph.Sync, graph.Aliases, graph.FrameIndex, graph.Plan);
         WriteDescriptors(graph, frameSlot);
 
@@ -312,6 +341,12 @@ namespace
 
         slot.SignaledValue = signalValue;
         graph.LastSignaled = signalValue;
+
+        // LoomDebugModes::HostFence: the one place where Tick blocks
+        if (LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.HostFence)
+        {
+            [[maybe_unused]] const bool finished = WaitForTimeline(graph, signalValue, UINT64_MAX);
+        }
         PresentTargets(graph);
         CommitRuns(graph.Compiled, graph.Plan, graph.Controls);
         ++graph.FrameIndex;
@@ -502,6 +537,36 @@ namespace
     std::string Graph::ExplainLastTick() const
     {
         return loom::ExplainLastTick(impl->Compiled, impl->Plan);
+    }
+
+    void Graph::SetDebugBarriers(int32_t first_pass, int32_t last_pass)
+    {
+        for (int32_t pass = 0; std::cmp_less(pass, impl->DebugBarrierPass.size()); ++pass)
+        {
+            const bool inRange = pass >= first_pass && pass <= last_pass;
+            impl->DebugBarrierPass[pass] = inRange ? uint8_t{ 1u } : uint8_t{ 0u };
+        }
+
+    }
+
+    void Graph::SetDebugBarriers(PassGroupKey group)
+    {
+        const KeyRef key = group.ToRef();
+        const CompiledData& data = impl->Compiled.Data();
+
+        for (int32_t pass = 0; std::cmp_less(pass, impl->DebugBarrierPass.size()); ++pass)
+        {
+            const std::vector<KeyRef>& groups = data.Frozen.Passes[pass].Groups;
+
+            const auto sameKey = [&key](const KeyRef& candidate)
+            {
+                return candidate.Hash == key.Hash;
+            };
+
+            const bool inGroup = std::ranges::any_of(groups, sameKey);
+            impl->DebugBarrierPass[pass] = inGroup ? uint8_t{ 1u } : uint8_t{ 0u };
+        }
+
     }
 
     bool Graph::SetRenderScale(FrameTargetKey target, float scale)

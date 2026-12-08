@@ -47,7 +47,8 @@ namespace
         VulkanDevice{ inputs.Device.Handle().As<VkDevice>() },
         Queue{ inputs.Device.GetGeneralQueue() },
         Timeline{ inputs.Device.Handle() },
-        SettleSeconds{ inputs.TargetSettleSeconds }
+        SettleSeconds{ inputs.TargetSettleSeconds },
+        Debug{ inputs.Debug }
     {
     }
 
