@@ -99,6 +99,22 @@ namespace continuum::sphere
             supplyBytes(keys.GalRowStart, std::as_bytes(std::span{ mg.GalRowStart[level] }), keys.Prefix + "GalRowStart");
             supplyBytes(keys.GalCols, std::as_bytes(std::span{ mg.GalCols[level] }), keys.Prefix + "GalCols");
 
+            if (level > 0u)
+            {
+                const std::vector<uint32_t>& rowStart = mg.GalRowStart[level];
+                std::vector<uint32_t> rowOf(mg.GalCols[level].size(), 0u);
+
+                for (size_t row = 0; row + 1u < rowStart.size(); ++row)
+                {
+                    for (uint32_t s = rowStart[row]; s < rowStart[row + 1u]; ++s)
+                    {
+                        rowOf[s] = static_cast<uint32_t>(row);
+                    }
+                }
+
+                supplyBytes(keys.GalRowOf, std::as_bytes(std::span{ rowOf }), keys.Prefix + "GalRowOf");
+            }
+
             if (level + 1u < level_keys.size())
             {
                 supplyBytes(keys.ProlongIdx, std::as_bytes(std::span{ mg.ProlongIdx[level] }), keys.Prefix + "ProlongIdx");
@@ -107,6 +123,47 @@ namespace continuum::sphere
         }
 
         const std::vector<float> zeroScalars(static_cast<size_t>(k_BicgScalarCount), 0.0f);
+
+        for (size_t level = 0; level < level_keys.size(); ++level)
+        {
+            const MgLevelKeys& keys = level_keys[level];
+            const int64_t cells = (level == 0u) ? mesh.CellCount : mg.CoarseMeshes[level - 1u].CellCount;
+            const int64_t vecBytes = cells * 16;
+            const int64_t galBytes = static_cast<int64_t>(mg.GalCols[level].size()) * 16;
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "CellCoeff", keys.CellCoeff, vecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "GalBlocks", keys.GalBlocks, galBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgX", keys.MgX, vecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgB", keys.MgB, vecBytes });
+
+            if (level + 1u < level_keys.size())
+            {
+                out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgR", keys.MgR, vecBytes });
+            }
+        }
+
+        if (!level_keys.empty())
+        {
+            const int64_t cellVecBytes = static_cast<int64_t>(mesh.CellCount) * 16;
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiR", BiRKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiP", BiPKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiV", BiVKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiS", BiSKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiT", BiTKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiPh", BiPhKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiSh", BiShKey, cellVecBytes });
+        }
+
+        if (!options.DumpGroupsDir.empty())
+        {
+            int64_t largest = 0;
+
+            for (const DumpBuffer& entry : out_sim.DumpBuffers)
+            {
+                largest = std::max(largest, entry.Bytes);
+            }
+
+            mgCreated = mgCreated && CreateReadbackBuffer(resources, static_cast<uint64_t>(largest), "Sphere.DumpReadback", out_sim.DumpReadback);
+        }
 
         if (!level_keys.empty())
         {
@@ -132,6 +189,38 @@ namespace continuum::sphere
         {
             std::cerr << "PlanetContinuumSphere: graph did not become ready\n";
             return false;
+        }
+
+        return true;
+    }
+
+    // --dump-groups: every DumpBuffers entry as <dir>/<stage>/<name>.f32
+    bool DumpGraphBuffers(ResourceContext& resources,
+                          const loom::Graph& graph,
+                          std::span<const DumpBuffer> buffers,
+                          GraphicsResource staging,
+                          const std::filesystem::path& dir)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+
+        for (const DumpBuffer& entry : buffers)
+        {
+            const GraphicsResource src = graph.BufferOf(entry.Key);
+
+            if (!src)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: no object for {}\n", entry.Name);
+                return false;
+            }
+
+            std::vector<float> values(static_cast<size_t>(entry.Bytes) / sizeof(float), 0.0f);
+
+            if (!ReadbackFloats(resources, graph, src, staging, values) || !WriteBinaryFloats(dir / (entry.Name + ".f32"), values))
+            {
+                std::cerr << std::format("PlanetContinuumSphere: dump of {} failed\n", entry.Name);
+                return false;
+            }
         }
 
         return true;
@@ -253,6 +342,12 @@ namespace continuum::sphere
             }
 
             totalTimings.PtMs += setupMs + initMs;
+            const bool dumpGroups = (step == 0) && !options.DumpGroupsDir.empty();
+
+            if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
+            {
+                return false;
+            }
             std::array<float, k_BicgScalarCount> scalars{};
 
             if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
@@ -288,6 +383,12 @@ namespace continuum::sphere
 
                 totalTimings.PtMs += iterMs;
                 ++iters;
+
+                if (dumpGroups && iters <= k_DumpGroupIters
+                    && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / std::format("after_iter{}", iters)))
+                {
+                    return false;
+                }
 
                 if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
                 {
@@ -727,6 +828,7 @@ namespace continuum::sphere
         if (has_mg_levels)
         {
             WaitAndDestroy(resources, sim.BicgScalarsReadback);
+            WaitAndDestroy(resources, sim.DumpReadback);
             WaitAndDestroy(resources, sim.BicgScalars);
         }
 

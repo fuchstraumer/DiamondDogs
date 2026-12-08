@@ -38,6 +38,17 @@ namespace continuum::sphere
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
             .Seed = 1u,
             .LandFraction = k_NoiseLandFraction,
+            .LoomFullBarriers = false,
+            .LoomHostFence = false,
+            .LoomPoison = false,
+            .LoomBarrierFirst = -1,
+            .LoomBarrierLast = -1,
+            .LoomListPasses = false,
+            .LoomAliasingOff = false,
+            .LoomTimestampsOff = false,
+            .LoomOneFrameSlot = false,
+            .RobustBuffers = false,
+            .DumpGroupsDir = {},
         };
     }
 
@@ -154,6 +165,57 @@ namespace continuum::sphere
             else if (arg == "--dump-raw")
             {
                 out_options.DumpRawFrames = true;
+            }
+            else if (arg == "--loom-full-barriers")
+            {
+                out_options.LoomFullBarriers = true;
+            }
+            else if (arg == "--loom-host-fence")
+            {
+                out_options.LoomHostFence = true;
+            }
+            else if (arg.starts_with("--loom-barrier-range="))
+            {
+                const std::string range(arg.substr(21u));
+                const size_t comma = range.find(',');
+
+                if (comma == std::string::npos)
+                {
+                    std::cerr << "--loom-barrier-range needs <first>,<last>\n";
+                    return false;
+                }
+
+                out_options.LoomFullBarriers = true;
+                out_options.LoomBarrierFirst = std::stoi(range.substr(0u, comma));
+                out_options.LoomBarrierLast = std::stoi(range.substr(comma + 1u));
+            }
+            else if (arg.starts_with("--dump-groups="))
+            {
+                out_options.DumpGroupsDir = std::filesystem::path(std::string(arg.substr(14u)));
+            }
+            else if (arg == "--robust-buffers")
+            {
+                out_options.RobustBuffers = true;
+            }
+            else if (arg == "--loom-one-frame-slot")
+            {
+                out_options.LoomOneFrameSlot = true;
+            }
+            else if (arg == "--loom-timestamps-off")
+            {
+                out_options.LoomTimestampsOff = true;
+            }
+            else if (arg == "--loom-aliasing-off")
+            {
+                out_options.LoomAliasingOff = true;
+            }
+            else if (arg == "--loom-list-passes")
+            {
+                out_options.LoomListPasses = true;
+            }
+            else if (arg == "--loom-poison")
+            {
+                out_options.LoomPoison = true;
             }
             else if (arg.starts_with("--validation="))
             {

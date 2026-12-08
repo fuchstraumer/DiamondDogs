@@ -222,6 +222,15 @@ StructuredBuffer<float4> FineCellPosIn;
 StructuredBuffer<uint> FineGalRowStartIn;
 StructuredBuffer<uint> FineGalColsIn;
 StructuredBuffer<float4> FineGalBlocksIn;
+StructuredBuffer<float4> CoarseCellPosIn;
+StructuredBuffer<float4> FineGalFrameWIn;
+
+// R A P factors on a fine level: 4 blocks per cell, the frame change to each prolongation target times its weight
+[ls_resource_tags("Access:WriteOnly SameAs:GalFrameW")]
+RWStructuredBuffer<float4> GalFrameWOut;
+// The row of each block of this level's operator (the inverse of GalRowStart)
+[ls_resource_tags("SameAs:GalRowOf")]
+StructuredBuffer<uint> GalRowOfIn;
 
 // BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
 // 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.

@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_TYPES_HPP
 #define DIAMOND_DOGS_PLANETGEN_SPHERE_TYPES_HPP
 
+#include "Declarations.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
@@ -71,6 +72,17 @@ namespace continuum::sphere
         double BasalDragPaSPerM;
         uint32_t Seed;
         double LandFraction;
+        bool LoomFullBarriers;
+        bool LoomHostFence;
+        bool LoomPoison;
+        int32_t LoomBarrierFirst; // compiled pass index; -1 = every pass
+        int32_t LoomBarrierLast;
+        bool LoomListPasses;
+        bool LoomAliasingOff;
+        bool LoomTimestampsOff;
+        bool LoomOneFrameSlot;
+        bool RobustBuffers;
+        std::filesystem::path DumpGroupsDir;
     };
 
     struct SphereMeshData
@@ -137,6 +149,10 @@ namespace continuum::sphere
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         uint32_t ProbeColours;
+        // Readback only for --dump-groups, so that a normal run keeps the same usage
+        loom::CpuAccess PersistentCpuAccess;
+        // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
+        bool DebugLevelCopies;
     };
 
     // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.
@@ -158,6 +174,8 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalRowStart;
         loom::ResourceKey<loom::Buffer> GalCols;
         loom::ResourceKey<loom::Buffer> GalBlocks;
+        loom::ResourceKey<loom::Buffer> GalRowOf;
+        loom::ResourceKey<loom::Buffer> GalFrameW;
         loom::ResourceKey<loom::Buffer> ProlongIdx;
         loom::ResourceKey<loom::Buffer> ProlongW;
         loom::ResourceKey<loom::Buffer> ProlongNorm;
@@ -209,12 +227,22 @@ namespace continuum::sphere
         double RenderMs;
     };
 
+    // A graph buffer that --dump-groups reads back at step 0
+    struct DumpBuffer
+    {
+        std::string Name;
+        loom::ResourceKey<loom::Buffer> Key;
+        int64_t Bytes;
+    };
+
     struct SimResources
     {
         SimBuffers Buffers;
         std::vector<GraphicsResource> MgImports;
         GraphicsResource BicgScalars;
         GraphicsResource BicgScalarsReadback;
+        std::vector<DumpBuffer> DumpBuffers;
+        GraphicsResource DumpReadback;
     };
 
     struct RunResult

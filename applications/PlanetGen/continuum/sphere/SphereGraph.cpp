@@ -12,12 +12,15 @@
 #include "SequenceBuilder.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <iostream>
 #include <span>
+#include <string>
+#include <string_view>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -89,11 +92,16 @@ namespace continuum::sphere
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .ProbeColours = mg.ColourCount,
+            .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
+            .DebugLevelCopies = !options.DumpGroupsDir.empty(),
         };
         return true;
     }
 
-    void BuildGraph(loom::GraphBuilder& graph, const GraphConfig& cfg, std::vector<MgLevelKeys>& out_level_keys)
+    void BuildGraph(loom::GraphBuilder& graph,
+                    const GraphConfig& cfg,
+                    std::vector<MgLevelKeys>& out_level_keys,
+                    std::vector<DumpBuffer>& out_debug_dumps)
     {
         const int64_t cellF1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(float));
         const int64_t cellF2Bytes = cellF1Bytes * 2;
@@ -131,7 +139,7 @@ namespace continuum::sphere
                 .Key = key,
                 .Lifetime = loom::ResourceLifetime::Persistent,
                 .Size = loom::SizeSource::Bytes(bytes),
-                .Cpu = loom::CpuAccess::None,
+                .Cpu = cfg.PersistentCpuAccess,
                 .HistoryDepth = 0,
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
@@ -187,6 +195,8 @@ namespace continuum::sphere
                 .GalRowStart = runtimeKey(prefix + "GalRowStart"),
                 .GalCols = runtimeKey(prefix + "GalCols"),
                 .GalBlocks = runtimeKey(prefix + "GalBlocks"),
+                .GalRowOf = runtimeKey(prefix + "GalRowOf"),
+                .GalFrameW = runtimeKey(prefix + "GalFrameW"),
                 .ProlongIdx = runtimeKey(prefix + "ProlongIdx"),
                 .ProlongW = runtimeKey(prefix + "ProlongW"),
                 .ProlongNorm = runtimeKey(prefix + "ProlongNorm"),
@@ -214,6 +224,7 @@ namespace continuum::sphere
                     .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
                 });
                 declarePersistent(keys.CellCoeff, f1 * 4);
+                graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
             }
             else
             {
@@ -233,6 +244,7 @@ namespace continuum::sphere
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = f1 * 4 });
                 declarePersistent(keys.ProlongNorm, f1);
                 declarePersistent(keys.MgR, f1 * 4);
+                declarePersistent(keys.GalFrameW, f1 * 16);
             }
 
             declarePersistent(keys.MgX, f1 * 4);
@@ -246,6 +258,28 @@ namespace continuum::sphere
             for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
             {
                 declarePersistent(key, cellF4Bytes);
+            }
+        }
+
+        // --dump-groups: one buffer per debug copy point in V-cycle B at k_DebugCopyLevel (the restrict output is on
+        // the level below it)
+        const bool debugCopies = cfg.DebugLevelCopies && k_DebugCopyLevel + 1 < levelCount;
+        const std::array<std::string_view, 6> k_DebugCopyNames{ "InB", "AfterZeroX", "AfterPreX", "AfterPreR", "AfterResidualR", "AfterRestrictCoarseB" };
+        std::vector<loom::ResourceKey<loom::Buffer>> debugKeys;
+        out_debug_dumps.clear();
+
+        if (debugCopies)
+        {
+            for (size_t i = 0; i < k_DebugCopyNames.size(); ++i)
+            {
+                const bool coarse = (i + 1u == k_DebugCopyNames.size());
+                const int32_t level = coarse ? k_DebugCopyLevel + 1 : k_DebugCopyLevel;
+                const int64_t bytes = static_cast<int64_t>(cfg.LevelCells[static_cast<size_t>(level)]) * 16;
+                const std::string name = std::format("Sphere.Dbg.L{}.{}", k_DebugCopyLevel, k_DebugCopyNames[i]);
+                const loom::ResourceKey<loom::Buffer> key = runtimeKey(name);
+                declarePersistent(key, bytes);
+                debugKeys.push_back(key);
+                out_debug_dumps.push_back(DumpBuffer{ name, key, bytes });
             }
         }
 
@@ -651,15 +685,51 @@ namespace continuum::sphere
                 };
 
                 // z = M^-1 b: one V-cycle, b in level 0's MgB, z in level 0's MgX
+                // --dump-groups: copy one vector of the current level (the bind prefix) into a debug buffer
+                const auto addDebugCopy = [&](const std::string& name, loom::ResourceKey<loom::Buffer> src,
+                                              size_t slot, int32_t cells)
+                {
+                    const loom::ResourceKey<loom::Buffer> dst = debugKeys[slot];
+                    const auto build = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "VecCopyCS");
+                        pass.BindByName(sc::VecCopyCS::Bindings);
+                        pass.Bind("VecSrcIn", src);
+                        pass.Bind("VecDstOut", dst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cells, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey(name), k_Trigger, k_Queue, build);
+                };
+
                 const auto addVCycle = [&](const std::string& tag)
                 {
                     for (int32_t level = 0; level + 1 < levelCount; ++level)
                     {
                         const std::string at = std::format("Sphere.{}L{}", tag, level);
                         const MgLevelKeys& fine = levelKeys(level);
+                        const bool copies = debugCopies && tag == "VcB" && level == k_DebugCopyLevel;
                         setLevel(level);
+
+                        if (copies)
+                        {
+                            addDebugCopy(at + "DbgInB", fine.MgB, 0u, cellsOf(level));
+                        }
+
                         addByName(at + "Zero", "MgZeroCS", sc::MgZeroCS::Bindings, cellsOf(level));
+
+                        if (copies)
+                        {
+                            addDebugCopy(at + "DbgAfterZeroX", fine.MgX, 1u, cellsOf(level));
+                        }
+
                         addSweeps(at + "Pre", level, k_MgPreSweeps);
+
+                        if (copies)
+                        {
+                            addDebugCopy(at + "DbgAfterPreX", fine.MgX, 2u, cellsOf(level));
+                            addDebugCopy(at + "DbgAfterPreR", fine.MgR, 3u, cellsOf(level));
+                        }
 
                         if (level == 0)
                         {
@@ -670,6 +740,11 @@ namespace continuum::sphere
                         else
                         {
                             addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level));
+                        }
+
+                        if (copies)
+                        {
+                            addDebugCopy(at + "DbgAfterResidualR", fine.MgR, 4u, cellsOf(level));
                         }
 
                         setLevel(level + 1);
@@ -686,6 +761,11 @@ namespace continuum::sphere
                         };
 
                         seq.AddDispatch(makeKey(at + "Restrict"), k_Trigger, k_Queue, restrictPass);
+
+                        if (copies)
+                        {
+                            addDebugCopy(at + "DbgAfterRestrictCoarseB", levelKeys(level + 1).MgB, 5u, coarseCells);
+                        }
                     }
 
                     const int32_t coarsest = levelCount - 1;
@@ -801,21 +881,38 @@ namespace continuum::sphere
                     for (int32_t level = 1; level < levelCount; ++level)
                     {
                         const MgLevelKeys& fine = levelKeys(level - 1);
+                        const MgLevelKeys& coarse = levelKeys(level);
+
+                        // the frame and weight factors of the fine level, one thread per fine cell
+                        setLevel(level - 1);
+                        const int32_t fineCells = cellsOf(level - 1);
+                        const auto frameWeights = [&](loom::DispatchBuilder& pass)
+                        {
+                            pass.Shader("ContinuumSphere", "GalFrameWeightsCS");
+                            pass.BindByName(sc::GalFrameWeightsCS::Bindings);
+                            pass.Bind("FineCoeffIn", fine.CellCoeff);
+                            pass.Bind("FineProlongWIn", fine.ProlongW);
+                            pass.Bind("FineProlongNormIn", fine.ProlongNorm);
+                            pass.Bind("CoarseCoeffIn", coarse.CellCoeff);
+                            pass.Bind("CoarseCellPosIn", coarse.CellPos);
+                            pass.DispatchThreads(fineCells, 1, 1);
+                        };
+
+                        seq.AddDispatch(makeKey(std::format("Sphere.MgSetupFrameWL{}", level - 1)), k_Trigger, k_Queue, frameWeights);
+
+                        // R A P, one thread per block of the coarse operator
                         setLevel(level);
-                        const int32_t cells = cellsOf(level);
+                        const int32_t entries = cfg.LevelGalEntries[static_cast<size_t>(level)];
                         const auto rap = [&](loom::DispatchBuilder& pass)
                         {
                             pass.Shader("ContinuumSphere", "GalRapCS");
                             pass.BindByName(sc::GalRapCS::Bindings);
-                            pass.Bind("FineCoeffIn", fine.CellCoeff);
-                            pass.Bind("FineCellPosIn", fine.CellPos);
+                            pass.Bind("FineGalFrameWIn", fine.GalFrameW);
                             pass.Bind("FineProlongIdxIn", fine.ProlongIdx);
-                            pass.Bind("FineProlongWIn", fine.ProlongW);
-                            pass.Bind("FineProlongNormIn", fine.ProlongNorm);
                             pass.Bind("FineGalRowStartIn", fine.GalRowStart);
                             pass.Bind("FineGalColsIn", fine.GalCols);
                             pass.Bind("FineGalBlocksIn", fine.GalBlocks);
-                            pass.DispatchThreads(cells, 1, 1);
+                            pass.DispatchThreads(entries, 1, 1);
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupRapL{}", level)), k_Trigger, k_Queue, rap);

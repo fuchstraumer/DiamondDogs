@@ -11,6 +11,7 @@
 #include "CompiledGraph.hpp"
 #include "Device.hpp"
 #include "DeviceConfig.hpp"
+#include "DeviceRequirements.hpp"
 #include "DeviceStage.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <format>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -87,14 +89,40 @@ int main(int argc, char** argv)
         },
     };
 
-    if (!StartHeadlessBoot(boot, arguments, k_Bundles, bootstrap::ShaderObjectNeeds(), deviceConfig))
+    // --robust-buffers: out-of-bounds buffer reads return zero and writes are dropped (debug only; RhiSystem never
+    // enables robustness unless a need names it)
+    constexpr bootstrap::Need k_RobustBufferNeeds[]
+    {
+        bootstrap::Need
+        {
+            .Name = "VkPhysicalDeviceFeatures.robustBufferAccess",
+            .Kind = bootstrap::NeedKind::DeviceFeature,
+            .Level = bootstrap::NeedLevel::Required,
+        },
+        bootstrap::Need
+        {
+            .Name = "VkPhysicalDeviceRobustness2FeaturesKHR.robustBufferAccess2",
+            .Kind = bootstrap::NeedKind::DeviceFeature,
+            .Level = bootstrap::NeedLevel::Required,
+        },
+    };
+
+    std::vector<bootstrap::Need> spineNeeds(bootstrap::ShaderObjectNeeds().begin(), bootstrap::ShaderObjectNeeds().end());
+
+    if (options.RobustBuffers)
+    {
+        spineNeeds.insert(spineNeeds.end(), std::begin(k_RobustBufferNeeds), std::end(k_RobustBufferNeeds));
+    }
+
+    if (!StartHeadlessBoot(boot, arguments, k_Bundles, spineNeeds, deviceConfig))
     {
         return 1;
     }
 
     loom::GraphBuilder builder{ "ContinuumSphere", "planet_continuum_shaders" };
     std::vector<MgLevelKeys> levelKeys;
-    BuildGraph(builder, graphCfg, levelKeys);
+    std::vector<DumpBuffer> debugDumps;
+    BuildGraph(builder, graphCfg, levelKeys, debugDumps);
 
     loom::CollectingSink sink{};
     const rhi::Device& device = *boot.Device.Rhi().GetDevice();
@@ -122,12 +150,20 @@ int main(int argc, char** argv)
     {
         .Resources = resources,
         .Device = device,
-        .FrameSlots = k_FrameSlots,
-        .Timestamps = loom::PassTimestamps::On,
-        .Aliasing = loom::MemoryAliasing::On,
+        .FrameSlots = options.LoomOneFrameSlot ? 1 : k_FrameSlots,
+        .Timestamps = options.LoomTimestampsOff ? loom::PassTimestamps::Off : loom::PassTimestamps::On,
+        .Aliasing = options.LoomAliasingOff ? loom::MemoryAliasing::Off : loom::MemoryAliasing::On,
         .Sink = sink,
         .FrameTargets = {},
         .TargetSettleSeconds = 0.0,
+        .Debug = loom::LoomDebugModes
+        {
+            .FullBarriers = options.LoomFullBarriers,
+            .HostFence = options.LoomHostFence,
+            .Poison = options.LoomPoison,
+            .PoisonImports = false,
+            .PoisonWord = loom::k_DebugPoisonWord,
+        },
     };
 
     loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
@@ -140,6 +176,21 @@ int main(int argc, char** argv)
     }
 
     std::unique_ptr<loom::Graph> graph = std::move(*realized);
+
+    if (options.LoomListPasses)
+    {
+        const std::vector<loom::KeyRef> passKeys = graph->Compiled().PassKeys();
+
+        for (size_t i = 0; i < passKeys.size(); ++i)
+        {
+            std::cout << std::format("pass {:3} {}\n", i, passKeys[i].Name);
+        }
+    }
+
+    if (options.LoomBarrierFirst >= 0)
+    {
+        graph->SetDebugBarriers(options.LoomBarrierFirst, options.LoomBarrierLast);
+    }
     UniformsHost uniforms{};
     SimResources sim{};
 
@@ -147,6 +198,8 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+
+    sim.DumpBuffers.insert(sim.DumpBuffers.end(), debugDumps.begin(), debugDumps.end());
 
     RunResult result{};
     const bool ran = RunSimulationLoop(device, resources, *graph, mesh, scene, options, uniforms, sim, result);

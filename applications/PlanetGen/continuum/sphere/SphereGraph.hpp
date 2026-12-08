@@ -20,7 +20,8 @@ namespace continuum::sphere
                                        GraphConfig& out_config);
     void BuildGraph(loom::GraphBuilder& graph,
                     const GraphConfig& cfg,
-                    std::vector<MgLevelKeys>& out_level_keys);
+                    std::vector<MgLevelKeys>& out_level_keys,
+                    std::vector<DumpBuffer>& out_debug_dumps);
     void PrintDiagnostics(const loom::CollectingSink& sink);
 }
 

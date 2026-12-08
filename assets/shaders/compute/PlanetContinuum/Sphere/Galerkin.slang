@@ -119,82 +119,91 @@ void GalProbeScatterCS(uint3 tid : SV_DispatchThreadID, uniform uint colour, uni
     }
 }
 
-// Row I of the coarse operator: A_c[I, J] = sum over a, b of P[a, I] P[b, J] (B_I^T B_a) A[a, b] (B_b^T B_J).
-// Bound on the coarse level; the Fine* slots are the level below.
+internal float4 BlockTranspose(float4 m)
+{
+    return float4(m.x, m.z, m.y, m.w);
+}
+
+// R A P factors, bound on the fine level: W[a, q] = (B_a^T B_c) P[a, c] for the q-th prolongation target c of fine cell
+// a, zero when a or c is not land. The restriction factor (B_c^T B_a) P[a, c] is its transpose.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float3 ra = CellPosIn[idx].xyz;
+    const uint4 src = ProlongIdxIn[idx];
+
+    [unroll]
+    for (uint q = 0u; q < 4u; ++q)
+    {
+        const uint col = src[q];
+        const float w = (CoarseCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
+        GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+}
+
+// One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I, the fine
+// blocks (a, b) and the prolongation slots q' of b whose target is J, of W[a, q]^T A[a, b] W[b, q']. Bound on the coarse
+// level; the Fine* slots are the level below. Each thread owns its block, so the sum order is fixed.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void GalRapCS(uint3 tid : SV_DispatchThreadID)
 {
-    const uint row = tid.x;
+    const uint s = tid.x;
 
-    if (row >= Uniforms.CellCount)
+    if (s >= GalRowStartIn[Uniforms.CellCount])
     {
         return;
     }
 
-    const uint begin = GalRowStartIn[row];
-    const uint end = GalRowStartIn[row + 1u];
+    const uint row = GalRowOfIn[s];
+    const uint col = GalColsIn[s];
+    float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    for (uint s = begin; s < end; ++s)
+    if (CellCoeffIn[row].x > 0.0f)
     {
-        GalBlocksRW[s] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
+        const uint rBegin = RestrictStartIn[row];
+        const uint rEnd = RestrictStartIn[row + 1u];
 
-    if (CellCoeffIn[row].x <= 0.0f)
-    {
-        return;
-    }
-
-    const float3 rI = CellPosIn[row].xyz;
-    const uint rBegin = RestrictStartIn[row];
-    const uint rEnd = RestrictStartIn[row + 1u];
-
-    for (uint e = rBegin; e < rEnd; ++e)
-    {
-        const uint2 entry = RestrictListIn[e];
-        const uint a = entry.x;
-        const float pa = ProlongWeight(a, entry.y);
-
-        if (pa <= 0.0f)
+        for (uint e = rBegin; e < rEnd; ++e)
         {
-            continue;
-        }
+            const uint2 entry = RestrictListIn[e];
+            const uint a = entry.x;
+            const float4 left = BlockTranspose(FineGalFrameWIn[a * 4u + entry.y]);
 
-        const float4 left = FrameChange(rI, FineCellPosIn[a].xyz) * pa;
-        const uint aBegin = FineGalRowStartIn[a];
-        const uint aEnd = FineGalRowStartIn[a + 1u];
-
-        for (uint fs = aBegin; fs < aEnd; ++fs)
-        {
-            const uint b = FineGalColsIn[fs];
-            const float4 leftA = BlockMul(left, FineGalBlocksIn[fs]);
-            const float3 rb = FineCellPosIn[b].xyz;
-            const uint4 src = FineProlongIdxIn[b];
-
-            [unroll]
-            for (uint q = 0u; q < 4u; ++q)
+            if (all(left == float4(0.0f, 0.0f, 0.0f, 0.0f)))
             {
-                const uint col = src[q];
-                const float pb = (CellCoeffIn[col].x > 0.0f) ? ProlongWeight(b, q) : 0.0f;
+                continue;
+            }
 
-                if (pb <= 0.0f)
+            const uint aBegin = FineGalRowStartIn[a];
+            const uint aEnd = FineGalRowStartIn[a + 1u];
+
+            for (uint fs = aBegin; fs < aEnd; ++fs)
+            {
+                const uint b = FineGalColsIn[fs];
+                const uint4 src = FineProlongIdxIn[b];
+
+                [unroll]
+                for (uint q = 0u; q < 4u; ++q)
                 {
-                    continue;
-                }
-
-                const float4 term = BlockMul(leftA, FrameChange(rb, CellPosIn[col].xyz)) * pb;
-
-                for (uint t = begin; t < end; ++t)
-                {
-                    if (GalColsIn[t] == col)
+                    if (src[q] == col)
                     {
-                        GalBlocksRW[t] += term;
-                        break;
+                        acc += BlockMul(BlockMul(left, FineGalBlocksIn[fs]), FineGalFrameWIn[b * 4u + q]);
                     }
                 }
             }
         }
     }
+
+    GalBlocksRW[s] = acc;
 }
 
 // Level 0 smoother: x += omega B D^-1 B^T (b - A x), D the probed diagonal block. The edge tractions of x come from the

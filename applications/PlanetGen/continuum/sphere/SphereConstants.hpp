@@ -131,6 +131,10 @@ namespace continuum::sphere
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
     constexpr int32_t k_BicgRestartIters = 10;
+    // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
+    constexpr int32_t k_DumpGroupIters = 3;
+    // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
+    constexpr int32_t k_DebugCopyLevel = 2;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
     constexpr int32_t k_BicgScalarCount = 16;
     constexpr uint32_t k_SlotRhoNew = 3u;
