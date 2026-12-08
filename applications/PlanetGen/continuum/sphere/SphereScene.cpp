@@ -283,6 +283,72 @@ namespace continuum::sphere
     }
 
 
+    double CellElevationKm(float thickness_km) noexcept
+    {
+        return (thickness_km > static_cast<float>(k_EpsKm))
+            ? (static_cast<double>(thickness_km) - k_T0Km) * k_ElevPerT
+            : k_OceanFloorKm;
+    }
+
+    ShelfStats MeasureShelf(std::span<const float> thickness,
+                            const SphereMeshData& mesh,
+                            double sea_level_km,
+                            double time_my)
+    {
+        std::vector<uint8_t> isLand(thickness.size(), 0u);
+        int64_t landCells = 0;
+        int64_t crustCells = 0;
+        int64_t shelfCells = 0;
+
+        for (size_t i = 0; i < thickness.size(); ++i)
+        {
+            const double elev = CellElevationKm(thickness[i]);
+            const bool crust = thickness[i] > static_cast<float>(k_EpsKm);
+
+            if (elev >= sea_level_km)
+            {
+                isLand[i] = 1u;
+                ++landCells;
+            }
+            else if (crust && elev > k_OceanFloorKm)
+            {
+                ++shelfCells;
+            }
+
+            if (crust)
+            {
+                ++crustCells;
+            }
+        }
+
+        double coastKm = 0.0;
+
+        for (int32_t e = 0; e < mesh.EdgeCount; ++e)
+        {
+            const size_t eBase = static_cast<size_t>(e);
+            const uint32_t a = mesh.EdgeCells[eBase * 2u + 0u];
+            const uint32_t b = mesh.EdgeCells[eBase * 2u + 1u];
+
+            if (isLand[a] != isLand[b])
+            {
+                coastKm += static_cast<double>(mesh.EdgeNormalLen[eBase * 4u + 3u]);
+            }
+        }
+
+        const double cellCount = static_cast<double>(thickness.size());
+        const double shelfAreaKm2 = static_cast<double>(shelfCells) * mesh.CellAreaKm2;
+
+        ShelfStats stats{};
+        stats.TimeMy = time_my;
+        stats.LandFrac = static_cast<double>(landCells) / cellCount;
+        stats.CrustFrac = static_cast<double>(crustCells) / cellCount;
+        stats.ShelfFrac = static_cast<double>(shelfCells) / cellCount;
+        stats.ShelfOfCrustFrac = (crustCells > 0) ? static_cast<double>(shelfCells) / static_cast<double>(crustCells) : 0.0;
+        stats.CoastKm = coastKm;
+        stats.MeanShelfWidthKm = (coastKm > 0.0) ? shelfAreaKm2 / coastKm : 0.0;
+        return stats;
+    }
+
     double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept
     {
         double vol = 0.0;

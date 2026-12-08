@@ -188,6 +188,18 @@ namespace continuum::sphere
         GraphicsResource CellReadback;
     };
 
+    // Shelf measure of one capture: crust below sea level and above the ocean floor
+    struct ShelfStats
+    {
+        double TimeMy;
+        double LandFrac;
+        double CrustFrac;
+        double ShelfFrac;
+        double ShelfOfCrustFrac;
+        double CoastKm;
+        double MeanShelfWidthKm;
+    };
+
     struct StepTimings
     {
         double PrepMs;
@@ -220,6 +232,7 @@ namespace continuum::sphere
         std::vector<int32_t> PtItersPerStep;
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
+        std::vector<ShelfStats> CapturedShelf;
         std::vector<float> CapturedT;
         std::vector<float> CapturedVolc;
         std::vector<float> CapturedTrait;

@@ -16,6 +16,11 @@ namespace continuum::sphere
                                                    double capture_every_my,
                                                    uint32_t seed,
                                                    double land_fraction);
+    [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
+    [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
+                                          const SphereMeshData& mesh,
+                                          double sea_level_km,
+                                          double time_my);
     [[nodiscard]] double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
                                                        double cell_area_km2,
                                                        double sea_level_km) noexcept;

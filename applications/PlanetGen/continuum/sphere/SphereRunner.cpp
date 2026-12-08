@@ -190,6 +190,7 @@ namespace continuum::sphere
     std::vector<float> capturedEdot;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
+    std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
     ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
 
@@ -388,6 +389,7 @@ namespace continuum::sphere
             const double seaLevelKm = (options.Scene == SphereSceneKind::G2Earth)
                 ? SolveSeaLevelForWaterVolume(scratchCell, mesh.CellAreaKm2, targetWaterVolume)
                 : initialSeaLevel;
+            capturedShelf.push_back(MeasureShelf(scratchCell, mesh, seaLevelKm, tMy));
 
             if (isFinal)
             {
@@ -582,6 +584,7 @@ namespace continuum::sphere
         out_result.PtItersPerStep = std::move(ptItersPerStep);
         out_result.CapturedTimes = std::move(capturedTimes);
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
+        out_result.CapturedShelf = std::move(capturedShelf);
         out_result.CapturedT = std::move(capturedT);
         out_result.CapturedVolc = std::move(capturedVolc);
         out_result.CapturedTrait = std::move(capturedTrait);
@@ -660,19 +663,36 @@ namespace continuum::sphere
             json += std::format("  \"final_land_frac\": {:.4f},\n", result.FinalLandFrac);
             json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
             json += std::format("  \"png_written\": {},\n", result.PngWritten);
-            json += std::format("  \"png_failed\": {}\n", result.PngFailed);
+            json += std::format("  \"png_failed\": {},\n", result.PngFailed);
+            json += "  \"shelf\": [\n";
+
+            for (size_t i = 0; i < result.CapturedShelf.size(); ++i)
+            {
+                const ShelfStats& shelf = result.CapturedShelf[i];
+                const bool last = (i + 1u == result.CapturedShelf.size());
+                json += std::format("    {{\"t_my\": {:.3f}, \"land_frac\": {:.5f}, \"crust_frac\": {:.5f}, "
+                                    "\"shelf_frac\": {:.5f}, \"shelf_of_crust_frac\": {:.5f}, \"coast_km\": {:.1f}, "
+                                    "\"mean_shelf_width_km\": {:.1f}}}{}\n",
+                                    shelf.TimeMy, shelf.LandFrac, shelf.CrustFrac, shelf.ShelfFrac,
+                                    shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm, last ? "" : ",");
+            }
+
+            json += "  ]\n";
             json += "}\n";
 
             std::ofstream summaryFile(options.OutDir / "summary.json", std::ios::binary);
             summaryFile.write(json.data(), static_cast<std::streamsize>(json.size()));
         }
 
+        const ShelfStats finalShelf = result.CapturedShelf.empty() ? ShelfStats{} : result.CapturedShelf.back();
+
         std::cout << std::format(
             "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
-            "land={:.1f}% edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
+            "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
             "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f}) wall={:.2f}s pngs={}\n",
             scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
-            result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0, result.MaxEdot, ledgerRelErr,
+            result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0,
+            finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
             meanPtIters, maxPtIters, result.MaxRelResid, gpuMsPerStep,
             result.Timings.PrepMs / stepCountD, result.Timings.PtMs / stepCountD,
             result.Timings.VelMs / stepCountD, result.Timings.TransportMs / stepCountD,
