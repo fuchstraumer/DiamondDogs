@@ -15,8 +15,8 @@
 // the earlier frames' work on the same queue.
 //
 // The rules, per row, against the state left by the levels before:
-//  - a read after a write needs a barrier from the write to the read, unless an earlier barrier already made the
-//    write visible to that read scope;
+//  - a read after a write needs a barrier from the write to the read, in the batch before the read's level, even
+//    when an earlier batch already made the write visible to that read scope (NeedsOf says why);
 //  - a write after a write needs a barrier from the old write to the new one;
 //  - a write after reads needs a barrier from the reads to the write (an execution dependency);
 //  - an image use whose layout differs from the image's needs a layout change, which waits for the last write and
@@ -152,14 +152,12 @@ namespace
 
         const bool written = !IsEmpty(sync.Write);
 
+        // Every read after a write gets its own barrier, even when an earlier barrier already made the write visible
+        // to the read's scope. The spec allows that skip, but the NVIDIA driver (RTX, shader objects, a timestamp
+        // between barrier and dispatch) did not honor it past the next dispatch: reads got stale data (2026-12-07).
         if (Reads(use) && written)
         {
-            const SyncScope read = ReadPart(use);
-
-            if (!Contains(sync.VisibleTo, read))
-            {
-                AddBarrier(plan, copy, sync.Write, read, sync.Layout);
-            }
+            AddBarrier(plan, copy, sync.Write, ReadPart(use), sync.Layout);
         }
 
         if (!Writes(use))
