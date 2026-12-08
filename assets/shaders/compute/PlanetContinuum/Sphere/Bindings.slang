@@ -231,6 +231,11 @@ RWStructuredBuffer<float4> GalFrameWOut;
 // The row of each block of this level's operator (the inverse of GalRowStart)
 [ls_resource_tags("SameAs:GalRowOf")]
 StructuredBuffer<uint> GalRowOfIn;
+// The inverse of the coarsest matrix, row-major, 96 x 96
+[ls_resource_tags("Access:WriteOnly SameAs:GalInverse")]
+RWStructuredBuffer<float> GalInverseOut;
+[ls_resource_tags("SameAs:GalInverse")]
+StructuredBuffer<float> GalInverseIn;
 
 // BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
 // 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.

@@ -336,13 +336,15 @@ namespace continuum::sphere
             double setupMs = 0.0;
             double initMs = 0.0;
 
-            if (!TickGroup(*graph, resources, MgSetupGroup, setupMs) || !TickGroup(*graph, resources, BicgInitGroup, initMs))
+            const bool runSetup = (step % options.MgSetupEvery) == 0;
+
+            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, setupMs)) || !TickGroup(*graph, resources, BicgInitGroup, initMs))
             {
                 return false;
             }
 
             totalTimings.PtMs += setupMs + initMs;
-            const bool dumpGroups = (step == 0) && !options.DumpGroupsDir.empty();
+            const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
 
             if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
             {

@@ -197,6 +197,7 @@ namespace continuum::sphere
                 .GalBlocks = runtimeKey(prefix + "GalBlocks"),
                 .GalRowOf = runtimeKey(prefix + "GalRowOf"),
                 .GalFrameW = runtimeKey(prefix + "GalFrameW"),
+                .GalInverse = runtimeKey(prefix + "GalInverse"),
                 .ProlongIdx = runtimeKey(prefix + "ProlongIdx"),
                 .ProlongW = runtimeKey(prefix + "ProlongW"),
                 .ProlongNorm = runtimeKey(prefix + "ProlongNorm"),
@@ -249,6 +250,13 @@ namespace continuum::sphere
 
             declarePersistent(keys.MgX, f1 * 4);
             declarePersistent(keys.MgB, f1 * 4);
+
+            // the coarsest level's dense inverse, built once per setup
+            if (level + 1 == levelCount)
+            {
+                const int64_t unknowns = 2 * static_cast<int64_t>(k_GalDirectCells);
+                declarePersistent(keys.GalInverse, unknowns * unknowns * static_cast<int64_t>(sizeof(float)));
+            }
         }
 
         if (levelCount > 0)
@@ -917,6 +925,17 @@ namespace continuum::sphere
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupRapL{}", level)), k_Trigger, k_Queue, rap);
                     }
+
+                    // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)
+                    setLevel(levelCount - 1);
+                    const auto invert = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "GalInvertCS");
+                        pass.BindByName(sc::GalInvertCS::Bindings);
+                        pass.DispatchThreads(k_GalDirectThreads, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey("Sphere.MgSetupInvert"), k_Trigger, k_Queue, invert);
 
                     setLevel(0);
                 }

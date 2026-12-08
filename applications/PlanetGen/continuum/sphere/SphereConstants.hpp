@@ -133,6 +133,9 @@ namespace continuum::sphere
     constexpr int32_t k_BicgRestartIters = 10;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
+    // The multigrid setup (probes, R A P, coarsest inverse) runs every this many steps (--mg-setup-every). It must be 1:
+    // a one-step-old preconditioner diverges at once (README, "Velocity solve")
+    constexpr int32_t k_MgSetupEverySteps = 1;
     // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
     constexpr int32_t k_DebugCopyLevel = 2;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };

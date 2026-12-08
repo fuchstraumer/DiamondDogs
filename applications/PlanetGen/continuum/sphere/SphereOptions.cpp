@@ -2,6 +2,7 @@
 #include "RhiFlags.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@ namespace continuum::sphere
             .PtMaxIters = 2048,
             .Solver = SolverKind::Multigrid,
             .MgMaxIters = 40,
+            .MgSetupEvery = k_MgSetupEverySteps,
             .Validation = rhi::ValidationLayers::Full,
             .TraitsEnabled = true,
             .ThincEnabled = true,
@@ -49,6 +51,7 @@ namespace continuum::sphere
             .LoomOneFrameSlot = false,
             .RobustBuffers = false,
             .DumpGroupsDir = {},
+            .DumpGroupsStep = 0,
         };
     }
 
@@ -122,6 +125,10 @@ namespace continuum::sphere
             {
                 out_options.MgMaxIters = std::stoi(std::string(arg.substr(15u)));
             }
+            else if (arg.starts_with("--mg-setup-every="))
+            {
+                out_options.MgSetupEvery = std::max(1, std::stoi(std::string(arg.substr(17u))));
+            }
             else if (arg.starts_with("--pt-max-iters="))
             {
                 out_options.PtMaxIters = std::stoi(std::string(arg.substr(15u)));
@@ -188,6 +195,10 @@ namespace continuum::sphere
                 out_options.LoomFullBarriers = true;
                 out_options.LoomBarrierFirst = std::stoi(range.substr(0u, comma));
                 out_options.LoomBarrierLast = std::stoi(range.substr(comma + 1u));
+            }
+            else if (arg.starts_with("--dump-groups-step="))
+            {
+                out_options.DumpGroupsStep = std::stoi(std::string(arg.substr(19u)));
             }
             else if (arg.starts_with("--dump-groups="))
             {

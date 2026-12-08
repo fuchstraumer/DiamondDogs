@@ -62,6 +62,7 @@ namespace continuum::sphere
         int32_t PtMaxIters;
         SolverKind Solver;
         int32_t MgMaxIters;
+        int32_t MgSetupEvery;
         rhi::ValidationLayers Validation;
         bool TraitsEnabled;
         bool ThincEnabled;
@@ -83,6 +84,7 @@ namespace continuum::sphere
         bool LoomOneFrameSlot;
         bool RobustBuffers;
         std::filesystem::path DumpGroupsDir;
+        int32_t DumpGroupsStep;
     };
 
     struct SphereMeshData
@@ -176,6 +178,7 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalBlocks;
         loom::ResourceKey<loom::Buffer> GalRowOf;
         loom::ResourceKey<loom::Buffer> GalFrameW;
+        loom::ResourceKey<loom::Buffer> GalInverse;
         loom::ResourceKey<loom::Buffer> ProlongIdx;
         loom::ResourceKey<loom::Buffer> ProlongW;
         loom::ResourceKey<loom::Buffer> ProlongNorm;
