@@ -13,11 +13,10 @@ namespace continuum::sphere
 {
     namespace shaders = planet_continuum_shaders;
     using UniformsHost = shaders::SphereUniforms<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
-    using PrepForcePushParams = shaders::ContinuumSphere::PrepForceCS::Params<shaders::CookProfile::Spirv>;
-    using PostSolvePushParams = shaders::ContinuumSphere::PostSolveStrainCS::Params<shaders::CookProfile::Spirv>;
     using ReduceFinishParams = shaders::ContinuumSphere::ReduceNormFinishCS::Params<shaders::CookProfile::Spirv>;
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
-    using PlumePushParams = shaders::ContinuumSphere::PlumeDepositCS::Params<shaders::CookProfile::Spirv>;
+    using MantleDrivePushParams = shaders::ContinuumSphere::MantleDriveCS::Params<shaders::CookProfile::Spirv>;
+    using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
     using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
     using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
@@ -32,7 +31,7 @@ namespace continuum::sphere
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
 
-    constexpr uint32_t k_SheetWidth = 1536u;
+    constexpr uint32_t k_SheetWidth = 2304u;
     constexpr uint32_t k_SheetHeight = 768u;
 
     // Physical constants (Earth baseline, units: km, My, km/My, 1/My)
@@ -81,9 +80,43 @@ namespace continuum::sphere
     constexpr double k_ChannelRecvHiKm = 30.0;
     constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
-    constexpr double k_PlumeRampLoKm = 20.0;
-    constexpr double k_PlumeRampWidthKm = 8.0;
     constexpr double k_DriveSpeedKmPerMy = 50.0;
+    constexpr double k_CourantNumber = 0.35;
+
+    // Mantle sources (continuum/README.md, "Mantle sources"). The GPU record is k_MantleSourceStride float4s. Arcs are
+    // sampled at most k_MantleArcSpacingPerRadius source radii apart, so that the line reads as continuous.
+    constexpr uint32_t k_MantleSourceStride = 5u;
+    constexpr double k_MantleArcSpacingPerRadius = 0.5;
+    constexpr int32_t k_MantleProfileSamples = 4096;
+    constexpr double k_YearsPerMy = 1.0e6;
+
+    // noise_earth mantle schedule: supercontinent cycles after Zhong et al. (2007, EPSL 261), each new gathering point
+    // 90 degrees from the last (orthoversion, Mitchell et al. 2012, Nature 482). Scene inputs that the README explains;
+    // speeds are peak drive speeds. A cycle lasts 400 to 600 My (Nance et al. 2014).
+    constexpr double k_CycleAssemblyMy = 200.0;
+    constexpr double k_CycleBreakupMy = 150.0;
+    constexpr double k_CycleFadeMy = 50.0;
+    constexpr double k_CycleSwitchRampMy = 1.0;
+    constexpr double k_CycleSutureArcDeg = 50.0;
+    constexpr double k_CycleSutureRadiusKm = 1000.0;
+    constexpr double k_CycleSutureKmPerMy = 40.0;
+    constexpr double k_CycleSutureSwirlKmPerMy = 10.0;
+    constexpr double k_CycleFarUpwellingRadiusKm = 3000.0;
+    constexpr double k_CycleFarUpwellingKmPerMy = 25.0;
+    constexpr double k_CycleRiftArcDeg = 60.0;
+    constexpr double k_CycleBreakupRadiusKm = 800.0;
+    constexpr double k_CycleBreakupKmPerMy = 35.0;
+    constexpr double k_CycleRingRadiusKm = 800.0;
+    constexpr double k_CycleRingKmPerMy = 30.0;
+    constexpr int32_t k_CycleRingArcs = 4;
+    // Breakup flood basalt: CAMP, about 3e6 km^3 in 1 to 2 My (Marzoli et al. 1999)
+    constexpr double k_CycleLipRadiusKm = 600.0;
+    constexpr double k_CycleLipKm3PerYr = 1.5;
+    constexpr double k_CycleLipDurationMy = 2.0;
+    // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); a typical hotspot less
+    constexpr int32_t k_CycleHotspotCount = 3;
+    constexpr double k_CycleHotspotRadiusKm = 150.0;
+    constexpr double k_CycleHotspotKm3PerYr = 0.1;
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
     // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
@@ -121,6 +154,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
+    constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
+    constexpr loom::ResourceKey<loom::Buffer> MantleSourcesKey{ "Sphere.MantleSources" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
     constexpr loom::ResourceKey<loom::Buffer> PtDvKey{ "Sphere.PtDv" };
     constexpr loom::ResourceKey<loom::Buffer> NormResultKey{ "Sphere.NormResult" };
@@ -169,9 +204,8 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
     constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
 
-    constexpr loom::ParamsKey<PrepForcePushParams> PrepForcePushKey{ "Sphere.PrepForcePush" };
-    constexpr loom::ParamsKey<PostSolvePushParams> PostSolvePushKey{ "Sphere.PostSolvePush" };
-    constexpr loom::ParamsKey<PlumePushParams> PlumePushKey{ "Sphere.PlumePush" };
+    constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
+    constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };
     constexpr loom::ParamsKey<RenderSheetPushParams> RenderSheetPushKey{ "Sphere.RenderSheetPush" };
 }
 

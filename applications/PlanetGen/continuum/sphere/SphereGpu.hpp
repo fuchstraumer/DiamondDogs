@@ -66,7 +66,6 @@ namespace continuum::sphere
                         const loom::Graph& graph,
                         const SimBuffers& bufs,
                         const SphereMeshData& mesh,
-                        const SphereSceneData& scene,
                         const UniformsHost& uniforms,
                         const std::filesystem::path& out_dir,
                         float drive_alpha,

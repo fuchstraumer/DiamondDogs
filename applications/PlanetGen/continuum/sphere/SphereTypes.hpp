@@ -33,13 +33,21 @@ namespace continuum::sphere
         double Z;
     };
 
-    struct SpherePlumeSpec
+    // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
+    // ("Mantle sources") has the law.
+    struct MantleSourceSpec
     {
-        Vec3d Dir;
-        double SigmaKm;
-        double PeakRateKmPerMy;
-        double PeriodMy;
-        double OnMy;
+        Vec3d Start;
+        Vec3d End;
+        double RadiusKm;
+        double UpwellingKmPerMy;   // peak speed away from the source; negative for a downwelling
+        double SwirlKmPerMy;       // peak speed around the source, counter-clockwise seen from above
+        double DepositKm3PerYr;    // crust volume added per year (0: none)
+        double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
+        double StartMy;
+        double RampInMy;
+        double EndMy;
+        double RampOutMy;
     };
 
     struct RunOptions
@@ -93,7 +101,9 @@ namespace continuum::sphere
         std::vector<float> Trait0;
         std::vector<float> DriveA; // 4 floats/cell
         std::vector<float> DriveB; // 4 floats/cell
-        std::vector<SpherePlumeSpec> Plumes;
+        std::vector<MantleSourceSpec> MantleSources;
+        std::vector<float> MantleSourceRecords; // k_MantleSourceStride float4s per source (Mantle.slang layout)
+        double PeakDriveKmPerMy;
     };
 
     // The multigrid hierarchy: level 0 is the simulation mesh, level k has order (order - k), down to
@@ -121,6 +131,7 @@ namespace continuum::sphere
         int32_t PartialCount;
         uint32_t SheetWidth;
         uint32_t SheetHeight;
+        int64_t MantleSourceBytes;
         std::vector<int32_t> LevelCells;
         std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
@@ -168,6 +179,8 @@ namespace continuum::sphere
         GraphicsResource Edot;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
+        GraphicsResource Drive;
+        GraphicsResource MantleSources;
         GraphicsResource Vel;
         GraphicsResource PtDv;
         GraphicsResource NormResult;

@@ -83,7 +83,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
 }
 
 // =============================================================================
-// 7. Pulsed Plume Deposit & State Copy
+// 7. State Copy (the mantle deposit is in Mantle.slang)
 // =============================================================================
 
 [shader("compute")]
@@ -100,50 +100,5 @@ void CopyStateCS(uint3 tid : SV_DispatchThreadID)
     ThicknessRW[idx] = ThicknessIn[idx];
     VolcRW[idx] = VolcIn[idx];
     TraitRW[idx] = TraitIn[idx];
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void PlumeDepositCS(uint3 tid : SV_DispatchThreadID, uniform float4 plumeWeights)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float tVal = ThicknessRW[idx];
-    const float ramp = clamp((tVal - Uniforms.PlumeRampLoKm) / Uniforms.PlumeRampWidthKm, 0.0f, 1.0f);
-
-    if (ramp <= 0.0f || Uniforms.PlumeCount == 0u)
-    {
-        return;
-    }
-
-    const float3 r = CellPosIn[idx].xyz;
-    const float r2 = Uniforms.PlanetRadiusKm * Uniforms.PlanetRadiusKm;
-    float addT = 0.0f;
-
-    for (uint p = 0u; p < Uniforms.PlumeCount && p < 4u; ++p)
-    {
-        const float weight = plumeWeights[p];
-
-        if (weight <= 0.0f)
-        {
-            continue;
-        }
-
-        const float4 pl = Uniforms.Plumes[p];
-        const float3 d = r - pl.xyz;
-        const float chordSqKm2 = dot(d, d) * r2;
-        addT += weight * exp(-chordSqKm2 * pl.w) * ramp;
-    }
-
-    if (addT > 0.0f)
-    {
-        ThicknessRW[idx] = tVal + addT;
-        VolcRW[idx] = VolcRW[idx] + addT;
-    }
 }
 

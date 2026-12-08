@@ -38,16 +38,10 @@ struct SphereUniforms
     float PtDamp;
     float TraitLog2Span;
 
-    float PlumeRampLoKm;
-    float PlumeRampWidthKm;
-    uint PlumeCount;
-    uint Flags;
-
-    // Each plume: xyz = unit direction on sphere, w = inv_two_sigma_sq (km^-2)
-    float4 Plumes[4];
-
     // Crust thinner than this is brittle through its whole depth and has no ductile stiffness (km).
     float RuptureKm;
+    uint MantleSourceCount;
+    uint Flags;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -78,6 +72,16 @@ StructuredBuffer<float> EdotIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B
+
+// The mantle drive of this step: the keyframe blend plus the mantle sources (MantleDriveCS).
+// xyz = tangent drive velocity (km/My), w = source map for the mantle panel (+1 upwelling, -1 downwelling).
+[ls_resource_tags("Access:WriteOnly SameAs:Drive")]
+RWStructuredBuffer<float4> DriveOut;
+[ls_resource_tags("SameAs:Drive")]
+StructuredBuffer<float4> DriveIn;
+
+// Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
+StructuredBuffer<float4> MantleSourcesIn;
 
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0) and PT momentum
 RWStructuredBuffer<float4> VelRW;

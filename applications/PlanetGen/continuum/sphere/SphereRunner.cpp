@@ -60,6 +60,8 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
+            CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
+            CreateAndSupplyBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
             CreateAndSupplyBufferBytes(resources, graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
             CreateAndSupplyBufferBytes(resources, graph, PtDvKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.PtDv", bufs.PtDv) &&
             CreateAndSupplyBufferBytes(resources, graph, NormResultKey, std::as_bytes(std::span{ zeroNorm }), "Sphere.NormResult", bufs.NormResult) &&
@@ -223,8 +225,8 @@ namespace continuum::sphere
             driveAlpha = static_cast<float>(std::clamp(alphaD, 0.0, 1.0));
         }
 
-        const PrepForcePushParams prepPush{ .driveAlpha = driveAlpha };
-        graph->Set(PrepForcePushKey, prepPush);
+        const MantleDrivePushParams drivePush{ .timeMy = static_cast<float>(tMy), .driveAlpha = driveAlpha };
+        graph->Set(MantleDrivePushKey, drivePush);
 
         double prepMs = 0.0;
 
@@ -348,7 +350,7 @@ namespace continuum::sphere
         // Solver prototype input (multigrid work): the mesh, the solve inputs and the PT velocity of one step.
         if (step == options.DumpSolveStep && !options.OutDir.empty())
         {
-            if (!DumpSolveState(resources, *graph, bufs, mesh, scene, initialUniforms, options.OutDir, driveAlpha, iters, relResid))
+            if (!DumpSolveState(resources, *graph, bufs, mesh, initialUniforms, options.OutDir, driveAlpha, iters, relResid))
             {
                 return false;
             }
@@ -363,9 +365,6 @@ namespace continuum::sphere
                 step, tMy, relResid, iters, solveTol);
             return false;
         }
-
-        const PostSolvePushParams postPush{ .driveAlpha = driveAlpha };
-        graph->Set(PostSolvePushKey, postPush);
 
         double velMs = 0.0;
 
@@ -545,34 +544,12 @@ namespace continuum::sphere
             break;
         }
 
-        PlumePushParams plumePush{};
-
-        for (size_t p = 0u; p < scene.Plumes.size() && p < 4u; ++p)
+        const MantleDepositPushParams depositPush
         {
-            const SpherePlumeSpec& pl = scene.Plumes[p];
-            const double ot = PlumeOnTime(tMy, tMy + scene.DtMy, pl.PeriodMy, pl.OnMy);
-            const float weight = static_cast<float>(pl.PeakRateKmPerMy * ot);
-
-            switch (p)
-            {
-            case 0u:
-                plumePush.plumeWeights.x = weight;
-                break;
-            case 1u:
-                plumePush.plumeWeights.y = weight;
-                break;
-            case 2u:
-                plumePush.plumeWeights.z = weight;
-                break;
-            case 3u:
-                plumePush.plumeWeights.w = weight;
-                break;
-            default:
-                break;
-            }
-        }
-
-        graph->Set(PlumePushKey, plumePush);
+            .timeMidMy = static_cast<float>(tMy + 0.5 * scene.DtMy),
+            .dtMy = static_cast<float>(scene.DtMy),
+        };
+        graph->Set(MantleDepositPushKey, depositPush);
 
         double transportMs = 0.0;
 
@@ -663,6 +640,8 @@ namespace continuum::sphere
             json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);
             json += std::format("  \"dx_km\": {:.4f},\n", mesh.DxKm);
             json += std::format("  \"dt_my\": {:.6f},\n", scene.DtMy);
+            json += std::format("  \"mantle_sources\": {},\n", scene.MantleSources.size());
+            json += std::format("  \"peak_drive_km_per_my\": {:.3f},\n", scene.PeakDriveKmPerMy);
             json += std::format("  \"n_steps\": {},\n", scene.Steps);
             json += std::format("  \"n_frames\": {},\n", result.CapturedTimes.size());
             json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
@@ -737,6 +716,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.NormResult);
         WaitAndDestroy(resources, bufs.PtDv);
         WaitAndDestroy(resources, bufs.Vel);
+        WaitAndDestroy(resources, bufs.MantleSources);
+        WaitAndDestroy(resources, bufs.Drive);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.Edot);

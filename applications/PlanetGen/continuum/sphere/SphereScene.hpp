@@ -24,7 +24,6 @@ namespace continuum::sphere
                                                      double target_water_vol) noexcept;
     [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,
                                                              double target_land_frac) noexcept;
-    [[nodiscard]] double PlumeOnTime(double t0, double t1, double period_my, double on_my) noexcept;
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
                                             const SphereSceneData& scene,
                                             const RunOptions& options,

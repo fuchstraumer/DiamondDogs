@@ -8,7 +8,7 @@ __include Sphere.Common;
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void PostSolveStrainCS(uint3 tid : SV_DispatchThreadID, uniform float driveAlpha)
+void PostSolveStrainCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
@@ -22,8 +22,7 @@ void PostSolveStrainCS(uint3 tid : SV_DispatchThreadID, uniform float driveAlpha
     if (m <= 0.0f)
     {
         // D5: ocean and passive thin crust move with the mantle drive
-        const float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
-        VelRW[idx] = float4(ProjectTangent(drive, CellPosIn[idx].xyz), 0.0f);
+        VelRW[idx] = float4(DriveIn[idx].xyz, 0.0f);
         SmoothOut[idx] = 0.0f;
         return;
     }

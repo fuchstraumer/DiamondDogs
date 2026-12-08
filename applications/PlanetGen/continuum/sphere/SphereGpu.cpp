@@ -310,7 +310,6 @@ namespace continuum::sphere
                         const loom::Graph& graph,
                         const SimBuffers& bufs,
                         const SphereMeshData& mesh,
-                        const SphereSceneData& scene,
                         const UniformsHost& uniforms,
                         const std::filesystem::path& out_dir,
                         float drive_alpha,
@@ -346,22 +345,16 @@ namespace continuum::sphere
             && writeCells(bufs.Edot, "edot.f32")
             && writeCells(bufs.Trait, "trait.f32")
             && ReadbackFloats(resources, graph, bufs.Vel, vecReadback, vecScratch)
-            && WriteBinaryFloats(dir / "vel_pt.f32", vecScratch);
+            && WriteBinaryFloats(dir / "vel_pt.f32", vecScratch)
+            && ReadbackFloats(resources, graph, bufs.Drive, vecReadback, vecScratch)
+            && WriteBinaryFloats(dir / "drive.f32", vecScratch);
 
         if (!WaitAndDestroy(resources, vecReadback))
         {
             std::cerr << "PlanetContinuumSphere: dump readback buffer was not destroyed\n";
         }
 
-        std::vector<float> drive(cells * 4u, 0.0f);
-
-        for (size_t i = 0; i < drive.size(); ++i)
-        {
-            drive[i] = scene.DriveA[i] + (scene.DriveB[i] - scene.DriveA[i]) * drive_alpha;
-        }
-
         ok = ok
-            && WriteBinaryFloats(dir / "drive.f32", drive)
             && WriteBinaryFloats(dir / "cell_pos.f32", mesh.CellPos)
             && WriteBinaryFloats(dir / "edge_normal_len.f32", mesh.EdgeNormalLen)
             && WriteBinaryFloats(dir / "edge_mid_dist.f32", mesh.EdgeMidDist);

@@ -19,6 +19,16 @@ namespace continuum::sphere
 {
     namespace
     {
+        // The sample points of one mantle source: First rotated about Axis by k * StepRad, k < Count.
+        struct MantleArc
+        {
+            Vec3d First;
+            Vec3d Axis;
+            double StepRad;
+            int32_t Count;
+            double Eps;
+        };
+
         uint64_t MixSeed64(uint64_t state) noexcept;
         double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept;
         double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept;
@@ -28,6 +38,17 @@ namespace continuum::sphere
                                  bool traits_enabled,
                                  SphereSceneData& scene);
         std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
+        double SeedUniform(uint64_t& state) noexcept;
+        Vec3d SeedDirection(uint64_t& state) noexcept;
+        std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed, double span_my);
+        std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
+                                                       double period_my, double on_my, double span_my);
+        MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept;
+        void MantleBasis(Vec3d r, const MantleArc& arc, Vec3d& out_toward, Vec3d& out_around) noexcept;
+        double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept;
+        void PackMantleSources(SphereSceneData& scene);
+        double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
+        void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene);
     }
 
     SphereSceneData BuildSphereScene(SphereSceneKind kind,
@@ -45,14 +66,10 @@ namespace continuum::sphere
         scene.DriveA.assign(nCells * 4u, 0.0f);
         scene.DriveB.assign(nCells * 4u, 0.0f);
 
-        // CFL-based dt: Courant ~ 0.35 at 50 km/My for clean SSP-RK2 stability across skewed cells
-        scene.DtMy = 0.35 * mesh.DxKm / k_DriveSpeedKmPerMy;
-
         if (kind == SphereSceneKind::SpinPole)
         {
             scene.Name = "spin_pole";
             const double spanMy = (span_my_override > 0.0) ? span_my_override : 150.0;
-            scene.Steps = std::max(1, static_cast<int32_t>(std::round(spanMy / scene.DtMy)));
             scene.DriveBlendStartMy = 0.0;
             scene.DriveBlendEndMy = 0.0;
 
@@ -95,19 +112,18 @@ namespace continuum::sphere
                 scene.DriveB[i * 4u + 2u] = static_cast<float>(v.Z);
             }
 
-            scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
-
+            FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
             return scene;
         }
 
         // G2 Earth-like 300 My scene: 5 continents (craton cores + soft margins),
         // D4 smooth spherical-harmonic poloidal + toroidal drive with supercontinent assembly -> breakup,
         // and 2 pulsed mantle plumes.
-        // noise_earth has the same drive and plumes; only the continents and their traits come from noise.
+        // noise_earth: continents and traits from noise, and the whole drive from mantle sources (a seeded
+        // supercontinent cycle); its harmonic keyframes stay zero.
         const bool noiseContinents = kind == SphereSceneKind::NoiseEarth;
         scene.Name = noiseContinents ? "noise_earth" : "g2_earth";
         const double spanMy = (span_my_override > 0.0) ? span_my_override : 300.0;
-        scene.Steps = std::max(1, static_cast<int32_t>(std::round(spanMy / scene.DtMy)));
         scene.DriveBlendStartMy = 0.45 * spanMy;
         scene.DriveBlendEndMy = 0.60 * spanMy;
 
@@ -233,6 +249,11 @@ namespace continuum::sphere
                 scene.Trait0[i] = static_cast<float>(tBest * tr);
             }
 
+            if (noiseContinents)
+            {
+                continue;
+            }
+
             const Vec3d vA = Scale3(evalDrive(r, false), scaleA);
             const Vec3d vB = Scale3(evalDrive(r, true), scaleB);
             scene.DriveA[i * 4u + 0u] = static_cast<float>(vA.X);
@@ -246,28 +267,18 @@ namespace continuum::sphere
         if (noiseContinents)
         {
             SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, scene);
+            scene.MantleSources = BuildSupercontinentCycle(seed, spanMy);
+        }
+        else
+        {
+            // Two pulsed mantle plumes (the G2 scene's plumes, now as mantle sources with crust deposit only)
+            const std::vector<MantleSourceSpec> plumeA = BuildPulsedPlume(Norm3({ 0.45, 0.78, 0.42 }), 220.0, 0.70, 40.0, 12.0, spanMy);
+            const std::vector<MantleSourceSpec> plumeB = BuildPulsedPlume(Norm3({ -0.60, -0.55, -0.58 }), 240.0, 0.65, 45.0, 14.0, spanMy);
+            scene.MantleSources.insert(scene.MantleSources.end(), plumeA.begin(), plumeA.end());
+            scene.MantleSources.insert(scene.MantleSources.end(), plumeB.begin(), plumeB.end());
         }
 
-        // Two pulsed mantle plumes
-        scene.Plumes.push_back(SpherePlumeSpec
-        {
-            .Dir = Norm3({ 0.45, 0.78, 0.42 }),
-            .SigmaKm = 220.0,
-            .PeakRateKmPerMy = 0.70,
-            .PeriodMy = 40.0,
-            .OnMy = 12.0,
-        });
-        scene.Plumes.push_back(SpherePlumeSpec
-        {
-            .Dir = Norm3({ -0.60, -0.55, -0.58 }),
-            .SigmaKm = 240.0,
-            .PeakRateKmPerMy = 0.65,
-            .PeriodMy = 45.0,
-            .OnMy = 14.0,
-        });
-
-        scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
-
+        FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
         return scene;
     }
 
@@ -334,33 +345,6 @@ namespace continuum::sphere
         return std::max(elevs[idx], -0.8);
     }
 
-    double PlumeOnTime(double t0, double t1, double period_my, double on_my) noexcept
-    {
-        if (period_my <= 0.0 || on_my <= 0.0)
-        {
-            return 0.0;
-        }
-
-        const int64_t kStart = static_cast<int64_t>(std::floor(t0 / period_my));
-        const int64_t kEnd = static_cast<int64_t>(std::floor(t1 / period_my));
-        double total = 0.0;
-
-        for (int64_t k = kStart; k <= kEnd; ++k)
-        {
-            const double winStart = static_cast<double>(k) * period_my;
-            const double winEnd = winStart + on_my;
-            const double lo = std::max(t0, winStart);
-            const double hi = std::min(t1, winEnd);
-
-            if (hi > lo)
-            {
-                total += (hi - lo);
-            }
-        }
-
-        return total;
-    }
-
     UniformsHost MakeUniforms(const SphereMeshData& mesh,
                               const SphereSceneData& scene,
                               const RunOptions& options,
@@ -420,21 +404,9 @@ namespace continuum::sphere
         u.PtDamp = options.PtDamp;
         u.TraitLog2Span = options.TraitsEnabled ? 2.0f : 0.0f;
 
-        u.PlumeRampLoKm = static_cast<float>(k_PlumeRampLoKm);
-        u.PlumeRampWidthKm = static_cast<float>(k_PlumeRampWidthKm);
-        u.PlumeCount = static_cast<uint32_t>(std::min<size_t>(scene.Plumes.size(), 4u));
-        u.Flags = 0u;
-
-        for (size_t p = 0u; p < scene.Plumes.size() && p < 4u; ++p)
-        {
-            const SpherePlumeSpec& pl = scene.Plumes[p];
-            u.Plumes[p].x = static_cast<float>(pl.Dir.X);
-            u.Plumes[p].y = static_cast<float>(pl.Dir.Y);
-            u.Plumes[p].z = static_cast<float>(pl.Dir.Z);
-            u.Plumes[p].w = static_cast<float>(1.0 / (2.0 * pl.SigmaKm * pl.SigmaKm));
-        }
-
         u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
+        u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSources.size());
+        u.Flags = 0u;
 
         return u;
     }
@@ -660,6 +632,362 @@ namespace continuum::sphere
         }
 
         return steps;
+    }
+
+    double SeedUniform(uint64_t& state) noexcept
+    {
+        state = MixSeed64(state);
+        return static_cast<double>(state >> 11u) * (1.0 / 9007199254740992.0);
+    }
+
+    Vec3d SeedDirection(uint64_t& state) noexcept
+    {
+        const double z = 2.0 * SeedUniform(state) - 1.0;
+        const double phi = 2.0 * std::numbers::pi * SeedUniform(state);
+        const double rho = std::sqrt(std::max(0.0, 1.0 - z * z));
+        return Vec3d{ rho * std::cos(phi), rho * std::sin(phi), z };
+    }
+
+    std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed, double span_my)
+    {
+        uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x6d616e746c65ull);
+        Vec3d gather = SeedDirection(state);
+        Vec3d along = Norm3(Cross3(gather, SeedDirection(state)));
+        const double halfFade = 0.5 * k_CycleFadeMy;
+        const double afterEnd = span_my + k_CycleSwitchRampMy;
+        std::vector<MantleSourceSpec> sources;
+
+        // One source switched on over [start - fade / 2, start + fade / 2] and off over [end - fade / 2, end + fade / 2].
+        // The first cycle's assembly is fully on at t = 0.
+        const auto addSource = [&](Vec3d start_dir, Vec3d end_dir, double radius_km, double speed_km_per_my,
+                                   double swirl_km_per_my, double on_my, double off_my)
+        {
+            const bool fromStart = on_my <= 0.0;
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = start_dir,
+                .End = end_dir,
+                .RadiusKm = radius_km,
+                .UpwellingKmPerMy = speed_km_per_my,
+                .SwirlKmPerMy = swirl_km_per_my,
+                .DepositKm3PerYr = 0.0,
+                .DepositTrait = 0.0,
+                .StartMy = fromStart ? -k_CycleSwitchRampMy : on_my - halfFade,
+                .RampInMy = fromStart ? k_CycleSwitchRampMy : k_CycleFadeMy,
+                .EndMy = std::min(off_my + halfFade, afterEnd),
+                .RampOutMy = (off_my + halfFade < afterEnd) ? k_CycleFadeMy : k_CycleSwitchRampMy,
+            });
+        };
+
+        const double halfArcRad = 0.5 * k_CycleSutureArcDeg * std::numbers::pi / 180.0;
+
+        for (double cycleStart = 0.0; cycleStart < span_my; cycleStart += k_CycleAssemblyMy + k_CycleBreakupMy)
+        {
+            const Vec3d across = Cross3(gather, along);
+            const Vec3d antipode = Scale3(gather, -1.0);
+            const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
+            const double breakupStart = cycleStart + k_CycleAssemblyMy;
+            const double breakupEnd = breakupStart + k_CycleBreakupMy;
+
+            // Degree 1 (assembly): a downwelling arc where the continents gather, a broad upwelling at its antipode
+            const Vec3d sutureStart = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, -std::sin(halfArcRad)));
+            const Vec3d sutureEnd = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, std::sin(halfArcRad)));
+            addSource(sutureStart, sutureEnd, k_CycleSutureRadiusKm, -k_CycleSutureKmPerMy,
+                      swirlSign * k_CycleSutureSwirlKmPerMy, cycleStart, breakupStart);
+            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                      cycleStart, breakupStart);
+
+            if (breakupStart >= span_my)
+            {
+                break;
+            }
+
+            // Degree 2 (breakup): a rift upwelling across the supercontinent, an upwelling at its antipode, and a
+            // downwelling ring between them. The rift runs at a seeded angle through the gathering point.
+            const double riftAngle = std::numbers::pi * SeedUniform(state);
+            const Vec3d riftDir = Add3(Scale3(along, std::cos(riftAngle)), Scale3(across, std::sin(riftAngle)));
+            const double halfRiftRad = 0.5 * k_CycleRiftArcDeg * std::numbers::pi / 180.0;
+            const Vec3d riftStart = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, -std::sin(halfRiftRad)));
+            const Vec3d riftEnd = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, std::sin(halfRiftRad)));
+            addSource(riftStart, riftEnd, k_CycleBreakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, breakupStart, breakupEnd);
+            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                      breakupStart, breakupEnd);
+
+            for (int32_t arc = 0; arc < k_CycleRingArcs; ++arc)
+            {
+                const double a0 = 2.0 * std::numbers::pi * static_cast<double>(arc) / static_cast<double>(k_CycleRingArcs);
+                const double a1 = 2.0 * std::numbers::pi * static_cast<double>(arc + 1) / static_cast<double>(k_CycleRingArcs);
+                const Vec3d ringStart = Add3(Scale3(along, std::cos(a0)), Scale3(across, std::sin(a0)));
+                const Vec3d ringEnd = Add3(Scale3(along, std::cos(a1)), Scale3(across, std::sin(a1)));
+                addSource(ringStart, ringEnd, k_CycleRingRadiusKm, -k_CycleRingKmPerMy, 0.0, breakupStart, breakupEnd);
+            }
+
+            // Breakup flood basalt over the gathering point
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = gather,
+                .End = gather,
+                .RadiusKm = k_CycleLipRadiusKm,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = k_CycleLipKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = breakupStart,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = breakupStart + k_CycleLipDurationMy + k_CycleSwitchRampMy,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+
+            // Orthoversion: the next supercontinent gathers on the ring, 90 degrees from this one
+            const double ringAngle = 2.0 * std::numbers::pi * SeedUniform(state);
+            const Vec3d nextGather = Add3(Scale3(along, std::cos(ringAngle)), Scale3(across, std::sin(ringAngle)));
+            along = Norm3(Cross3(nextGather, SeedDirection(state)));
+            gather = nextGather;
+        }
+
+        for (int32_t h = 0; h < k_CycleHotspotCount; ++h)
+        {
+            const Vec3d dir = SeedDirection(state);
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = dir,
+                .End = dir,
+                .RadiusKm = k_CycleHotspotRadiusKm,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = k_CycleHotspotKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = -k_CycleSwitchRampMy,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = afterEnd,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+        }
+
+        return sources;
+    }
+
+    std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
+                                                   double period_my, double on_my, double span_my)
+    {
+        // The deposit of a Gaussian plume integrates to peak * 2 pi sigma^2 per My
+        const double volumeKm3PerYr = peak_rate_km_per_my * 2.0 * std::numbers::pi * sigma_km * sigma_km / k_YearsPerMy;
+        std::vector<MantleSourceSpec> pulses;
+
+        for (double startMy = 0.0; startMy < span_my; startMy += period_my)
+        {
+            pulses.push_back(MantleSourceSpec
+            {
+                .Start = dir,
+                .End = dir,
+                .RadiusKm = sigma_km,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = volumeKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = startMy,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = startMy + on_my,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+        }
+
+        return pulses;
+    }
+
+    MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept
+    {
+        const Vec3d first = Norm3(spec.Start);
+        const Vec3d last = Norm3(spec.End);
+        const double radiusRad = spec.RadiusKm / k_PlanetRadiusKm;
+        const double arcRad = std::acos(std::clamp(Dot3(first, last), -1.0, 1.0));
+        const double spacingRad = k_MantleArcSpacingPerRadius * radiusRad;
+
+        MantleArc arc
+        {
+            .First = first,
+            .Axis = Vec3d{ 0.0, 0.0, 1.0 },
+            .StepRad = 0.0,
+            .Count = 1,
+            .Eps = 1.0 - std::cos(radiusRad),
+        };
+
+        if (arcRad < spacingRad)
+        {
+            return arc;
+        }
+
+        arc.Axis = Norm3(Cross3(first, last));
+        arc.Count = static_cast<int32_t>(std::ceil(arcRad / spacingRad)) + 1;
+        arc.StepRad = arcRad / static_cast<double>(arc.Count - 1);
+        return arc;
+    }
+
+    void MantleBasis(Vec3d r, const MantleArc& arc, Vec3d& out_toward, Vec3d& out_around) noexcept
+    {
+        out_toward = Vec3d{ 0.0, 0.0, 0.0 };
+        out_around = Vec3d{ 0.0, 0.0, 0.0 };
+
+        for (int32_t k = 0; k < arc.Count; ++k)
+        {
+            const double angle = arc.StepRad * static_cast<double>(k);
+            const Vec3d p = Add3(Scale3(arc.First, std::cos(angle)), Scale3(Cross3(arc.Axis, arc.First), std::sin(angle)));
+            const double cosGamma = Dot3(r, p);
+            const double invDenom = 1.0 / (1.0 - cosGamma + arc.Eps);
+            out_toward = Add3(out_toward, Scale3(Add3(p, Scale3(r, -cosGamma)), invDenom));
+            out_around = Add3(out_around, Scale3(Cross3(p, r), invDenom));
+        }
+    }
+
+    double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept
+    {
+        // The peak lies on the great circle through the arc's midpoint, normal to the arc (any great circle for a point)
+        const double midAngle = 0.5 * arc.StepRad * static_cast<double>(arc.Count - 1);
+        const Vec3d mid = Add3(Scale3(arc.First, std::cos(midAngle)), Scale3(Cross3(arc.Axis, arc.First), std::sin(midAngle)));
+        const Vec3d reference = (std::abs(mid.Z) < 0.5) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
+        const Vec3d normal = (arc.Count > 1) ? arc.Axis : Norm3(Cross3(mid, reference));
+        double best = 0.0;
+
+        for (int32_t s = 1; s < k_MantleProfileSamples; ++s)
+        {
+            const double gamma = std::numbers::pi * static_cast<double>(s) / static_cast<double>(k_MantleProfileSamples);
+            const Vec3d r = Add3(Scale3(mid, std::cos(gamma)), Scale3(normal, std::sin(gamma)));
+            Vec3d toward{};
+            Vec3d aroundVec{};
+            MantleBasis(r, arc, toward, aroundVec);
+            best = std::max(best, Len3(around ? aroundVec : toward));
+        }
+
+        return best;
+    }
+
+    void PackMantleSources(SphereSceneData& scene)
+    {
+        scene.MantleSourceRecords.assign(std::max<size_t>(scene.MantleSources.size(), 1u) * k_MantleSourceStride * 4u, 0.0f);
+
+        for (size_t s = 0; s < scene.MantleSources.size(); ++s)
+        {
+            const MantleSourceSpec& spec = scene.MantleSources[s];
+            const MantleArc arc = MakeMantleArc(spec);
+            const double upScale = (spec.UpwellingKmPerMy != 0.0) ? spec.UpwellingKmPerMy / MaxProfileSpeed(arc, false) : 0.0;
+            const double swirlScale = (spec.SwirlKmPerMy != 0.0) ? spec.SwirlKmPerMy / MaxProfileSpeed(arc, true) : 0.0;
+
+            // A Gaussian deposit of width sigma integrates to 2 pi sigma^2 times its peak; the samples share the volume
+            const double sigmaKm = spec.RadiusKm;
+            const double depositPeak = spec.DepositKm3PerYr * k_YearsPerMy
+                / (2.0 * std::numbers::pi * sigmaKm * sigmaKm * static_cast<double>(arc.Count));
+            const double invTwoSigmaSq = (k_PlanetRadiusKm * k_PlanetRadiusKm) / (2.0 * sigmaKm * sigmaKm);
+            const double mapSign = (spec.UpwellingKmPerMy < 0.0) ? -1.0 : 1.0;
+
+            const std::array<double, k_MantleSourceStride * 4u> record
+            {
+                arc.First.X, arc.First.Y, arc.First.Z, static_cast<double>(arc.Count),
+                arc.Axis.X, arc.Axis.Y, arc.Axis.Z, arc.StepRad,
+                arc.Eps, upScale, swirlScale, 1.0 / arc.Eps,
+                depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
+                spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
+            };
+            const size_t base = s * k_MantleSourceStride * 4u;
+
+            for (size_t f = 0; f < record.size(); ++f)
+            {
+                scene.MantleSourceRecords[base + f] = static_cast<float>(record[f]);
+            }
+        }
+    }
+
+    double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my)
+    {
+        // The drive is affine in time between breakpoints, so its largest speed is at a breakpoint. One cell per
+        // order-6 cell (nested HEALPix: the first child) is fine enough for sources wider than 100 km.
+        const uint32_t sampleOrder = std::min<uint32_t>(mesh.Order, 6u);
+        const size_t stride = size_t{ 1 } << (2u * (mesh.Order - sampleOrder));
+        const size_t sourceCount = scene.MantleSources.size();
+        std::vector<size_t> cells;
+
+        for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); i += stride)
+        {
+            cells.push_back(i);
+        }
+
+        std::vector<Vec3d> basis(cells.size() * sourceCount, Vec3d{ 0.0, 0.0, 0.0 });
+
+        for (size_t s = 0; s < sourceCount; ++s)
+        {
+            const size_t base = s * k_MantleSourceStride * 4u;
+            const double upScale = scene.MantleSourceRecords[base + 9u];
+            const double swirlScale = scene.MantleSourceRecords[base + 10u];
+            const MantleArc arc = MakeMantleArc(scene.MantleSources[s]);
+
+            if (upScale == 0.0 && swirlScale == 0.0)
+            {
+                continue;
+            }
+
+            for (size_t c = 0; c < cells.size(); ++c)
+            {
+                Vec3d toward{};
+                Vec3d around{};
+                MantleBasis(mesh.CellDirs[cells[c]], arc, toward, around);
+                basis[c * sourceCount + s] = Add3(Scale3(toward, -upScale), Scale3(around, swirlScale));
+            }
+        }
+
+        std::vector<double> times{ 0.0, span_my, scene.DriveBlendStartMy, scene.DriveBlendEndMy };
+
+        for (const MantleSourceSpec& spec : scene.MantleSources)
+        {
+            times.insert(times.end(), { spec.StartMy, spec.StartMy + spec.RampInMy, spec.EndMy - spec.RampOutMy, spec.EndMy });
+        }
+
+        double peak = 0.0;
+
+        for (const double rawTime : times)
+        {
+            const double t = std::clamp(rawTime, 0.0, span_my);
+            const double alpha = (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
+                ? std::clamp((t - scene.DriveBlendStartMy) / (scene.DriveBlendEndMy - scene.DriveBlendStartMy), 0.0, 1.0)
+                : 0.0;
+            std::vector<double> envelope(sourceCount, 0.0);
+
+            for (size_t s = 0; s < sourceCount; ++s)
+            {
+                const MantleSourceSpec& spec = scene.MantleSources[s];
+                envelope[s] = std::clamp((t - spec.StartMy) / spec.RampInMy, 0.0, 1.0)
+                    * std::clamp((spec.EndMy - t) / spec.RampOutMy, 0.0, 1.0);
+            }
+
+            for (size_t c = 0; c < cells.size(); ++c)
+            {
+                const size_t i = cells[c];
+                Vec3d v
+                {
+                    scene.DriveA[i * 4u + 0u] + (scene.DriveB[i * 4u + 0u] - scene.DriveA[i * 4u + 0u]) * alpha,
+                    scene.DriveA[i * 4u + 1u] + (scene.DriveB[i * 4u + 1u] - scene.DriveA[i * 4u + 1u]) * alpha,
+                    scene.DriveA[i * 4u + 2u] + (scene.DriveB[i * 4u + 2u] - scene.DriveA[i * 4u + 2u]) * alpha,
+                };
+
+                for (size_t s = 0; s < sourceCount; ++s)
+                {
+                    v = Add3(v, Scale3(basis[c * sourceCount + s], envelope[s]));
+                }
+
+                peak = std::max(peak, Len3(ProjectTangent3(v, mesh.CellDirs[i])));
+            }
+        }
+
+        return peak;
+    }
+
+    void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene)
+    {
+        PackMantleSources(scene);
+        scene.PeakDriveKmPerMy = EvaluatePeakDrive(mesh, scene, span_my);
+
+        // CFL-based dt at the larger of the nominal and the actual peak drive speed (SSP-RK2 across skewed cells)
+        scene.DtMy = k_CourantNumber * mesh.DxKm / std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy);
+        scene.Steps = std::max(1, static_cast<int32_t>(std::round(span_my / scene.DtMy)));
+        scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
     }
 
     }

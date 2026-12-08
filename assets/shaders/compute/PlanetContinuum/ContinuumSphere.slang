@@ -20,3 +20,4 @@ __include Sphere.Surface;
 __include Sphere.Visual;
 __include Sphere.Multigrid;
 __include Sphere.Galerkin;
+__include Sphere.Mantle;

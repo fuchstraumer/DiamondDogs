@@ -83,6 +83,7 @@ namespace continuum::sphere
             .PartialCount = partialCount,
             .SheetWidth = k_SheetWidth,
             .SheetHeight = k_SheetHeight,
+            .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
             .LevelCells = std::move(levelCells),
             .LevelEdges = std::move(levelEdges),
             .LevelRestrictEntries = std::move(levelRestrictEntries),
@@ -117,6 +118,8 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PtDvKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
@@ -293,6 +296,19 @@ namespace continuum::sphere
             {
                 loom::PassGroupScope scope = seq.OpenGroup(PrepGroup);
 
+                const auto mantleDrive = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "MantleDriveCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellPosIn", CellPosKey);
+                    pass.Bind("DriveAIn", DriveAKey);
+                    pass.Bind("DriveBIn", DriveBKey);
+                    pass.Bind("MantleSourcesIn", MantleSourcesKey);
+                    pass.Bind("DriveOut", DriveKey, loom::AccessModifier::WriteOnly);
+                    pass.Params(MantleDrivePushKey);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+
                 const auto prepCells = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PrepCellsCS");
@@ -314,10 +330,8 @@ namespace continuum::sphere
                     pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
                     pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
                     pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("DriveAIn", DriveAKey);
-                    pass.Bind("DriveBIn", DriveBKey);
+                    pass.Bind("DriveIn", DriveKey);
                     pass.Bind("CellForceOut", CellForceKey, loom::AccessModifier::WriteOnly);
-                    pass.Params(PrepForcePushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
@@ -340,6 +354,7 @@ namespace continuum::sphere
                     pass.DispatchThreads(k_ReduceThreads, 1, 1);
                 };
 
+                seq.AddDispatch(makeKey("Sphere.MantleDrive"), k_Trigger, k_Queue, mantleDrive);
                 seq.AddDispatch(makeKey("Sphere.PrepCells"), k_Trigger, k_Queue, prepCells);
                 seq.AddDispatch(makeKey("Sphere.PrepForce"), k_Trigger, k_Queue, prepForce);
                 seq.AddDispatch(makeKey("Sphere.RhsNorm"), k_Trigger, k_Queue, rhsNorm);
@@ -887,14 +902,11 @@ namespace continuum::sphere
                 {
                     pass.Shader("ContinuumSphere", "PostSolveStrainCS");
                     pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
                     pass.Bind("CellCoeffIn", CellCoeffKey);
                     pass.Bind("CellGradIn", CellGradKey);
-                    pass.Bind("DriveAIn", DriveAKey);
-                    pass.Bind("DriveBIn", DriveBKey);
+                    pass.Bind("DriveIn", DriveKey);
                     pass.Bind("VelRW", VelKey);
                     pass.Bind("SmoothOut", SmoothAKey, loom::AccessModifier::WriteOnly);
-                    pass.Params(PostSolvePushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.PostSolveStrain"), k_Trigger, k_Queue, postStrain);
@@ -1107,18 +1119,20 @@ namespace continuum::sphere
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
 
-                // Pulsed mantle plumes
-                const auto plumePass = [&](loom::DispatchBuilder& pass)
+                // Crust deposited by the mantle sources (plumes, flood basalts)
+                const auto depositPass = [&](loom::DispatchBuilder& pass)
                 {
-                    pass.Shader("ContinuumSphere", "PlumeDepositCS");
+                    pass.Shader("ContinuumSphere", "MantleDepositCS");
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
+                    pass.Bind("MantleSourcesIn", MantleSourcesKey);
                     pass.Bind("ThicknessRW", ThicknessKey);
                     pass.Bind("VolcRW", VolcKey);
-                    pass.Params(PlumePushKey);
+                    pass.Bind("TraitRW", TraitKey);
+                    pass.Params(MantleDepositPushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
-                seq.AddDispatch(makeKey("Sphere.PlumeDeposit"), k_Trigger, k_Queue, plumePass);
+                seq.AddDispatch(makeKey("Sphere.MantleDeposit"), k_Trigger, k_Queue, depositPass);
             }
 
             // -----------------------------------------------------------------
@@ -1136,6 +1150,7 @@ namespace continuum::sphere
                     pass.Bind("TraitIn", TraitKey);
                     pass.Bind("EdotIn", EdotKey);
                     pass.Bind("VelIn", VelKey);
+                    pass.Bind("DriveIn", DriveKey);
                     pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);
                     pass.Params(RenderSheetPushKey);
                     pass.DispatchThreads(static_cast<int32_t>(cfg.SheetWidth),

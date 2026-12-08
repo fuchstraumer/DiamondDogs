@@ -46,8 +46,9 @@ Tmax 48.4 km.
 
 ## Scene `noise_earth` (sphere)
 
-`--scene=noise_earth --seed=N --land-fraction=F`: the `g2_earth` drive and plumes, with continents and provinces from
-noise instead of 7 circular lobes (`SeedNoiseContinents`). The noise is the plate generator's (`loom/PlanetPresets.cpp`):
+`--scene=noise_earth --seed=N --land-fraction=F`: continents and provinces from noise (`SeedNoiseContinents`), and a
+drive from mantle sources that the seed also sets (`BuildSupercontinentCycle`, "Mantle sources" below). The noise is
+the plate generator's (`loom/PlanetPresets.cpp`):
 
 - **Continent score:** macro fBm on domain-warped positions (3 warp fields), plus unwarped detail fBm.
 - **Land:** the `F` of cells with the highest score (default 0.30). Thickness rises from 0 at the coast to `T0` over
@@ -59,6 +60,59 @@ The noise is evaluated at cell centres, so a seed gives the same continents at e
 
 The rediscretized multigrid (before the Galerkin change, below) stalled on these states within 5 My (5 of 6 seeds at
 order 6): see "Why Galerkin".
+
+## Mantle sources (sphere, 2026-12-07)
+
+The drive is the mantle flow under the sheet. `MantleDriveCS` writes it every step (`Drive`, xyz = velocity, w = the
+source map for the mantle panel): the scene's harmonic keyframes (`DriveA`, `DriveB`, blended) plus a list of sources.
+The keyframes are zero on `noise_earth`; `g2_earth` and `spin_pole` keep them and have no driving sources.
+
+**A source** (`MantleSourceSpec`) is a point, or a great-circle arc sampled every half radius (a subduction zone or a
+rift). It has a radius, a peak upwelling speed (negative for a downwelling), a peak swirl speed, a crust deposit rate
+(km^3/yr) with the trait of the new crust, and a time window with linear ramps in and out.
+
+**The flow law.** Poloidal flow `u = -grad(Phi)` with `Laplacian(Phi) = q`, a point source `q` at each sample. On the
+unit sphere the Green's function is `-ln(1 - cos(gamma)) / (4 pi)`; the source radius regularizes it:
+`-ln(1 - cos(gamma) + eps)`, `eps = 1 - cos(radius / R)`. Its tangent gradient is `(p - (r.p) r) / (1 - r.p + eps)`, so a
+source pushes flow away from itself and a sink pulls it in. Swirl is the toroidal flow of the same function,
+`(p x r) / (1 - r.p + eps)`. An unbalanced set of sources is legal: the Green's function returns the net volume as a
+uniform flow over the whole sphere. The host scales each source so that its own peak speed equals its stated speed
+(`MaxProfileSpeed`, on the great circle through its midpoint, normal to it): speeds add where sources overlap.
+
+**Time step.** The drive is affine in time between source breakpoints, so its peak speed is at a breakpoint.
+`EvaluatePeakDrive` finds it (on one cell per order 6 cell), and `dt` uses the larger of 50 km/My and that peak.
+
+**Deposit** (`MantleDepositCS`, after transport). A Gaussian of width = the source radius at each sample. The samples
+share the volume rate, `Q / (count * 2 pi sigma^2)` at each peak, so the source adds `Q` per year in total. The crust
+goes everywhere, ocean included (oceanic plateaus, hotspot tracks), with `Volc` and the trait mass. The volume ledger
+counts it. This replaces the earlier plume law, which deposited only on crust thicker than 20 km and was pulsed in
+the shader. The `g2_earth` plumes are now pulse windows of deposit-only sources (1 My ramps, so each pulse adds about
+8% less than before).
+
+**The `noise_earth` schedule** (`BuildSupercontinentCycle`, constants `k_Cycle*`): supercontinent cycles after Zhong et
+al. (2007, EPSL 261), where mantle convection alternates between degree 1 and degree 2.
+
+- **Assembly** (200 My, degree 1): a downwelling arc (50 degrees, 40 km/My, a seeded swirl of 10 km/My) at a seeded
+  gathering point, and a broad upwelling (3000 km, 25 km/My) at its antipode. The continents gather on the arc.
+- **Breakup** (150 My, degree 2): a rift upwelling (60-degree arc at a seeded angle, 35 km/My) across the gathering
+  point, the antipode upwelling, and a downwelling ring (30 km/My) 90 degrees from both. A flood basalt (1.5 km^3/yr
+  for 2 My, about the volume of CAMP, Marzoli et al. 1999) erupts at the gathering point when breakup starts.
+- **The next cycle** gathers at a seeded point on that ring, 90 degrees from the last supercontinent (orthoversion,
+  Mitchell et al. 2012, Nature 482). Phases cross-fade over 50 My. A cycle is 350 My here; Earth's are 400-600 My.
+- **Hotspots:** 3 at seeded points, 150 km, 0.1 km^3/yr for the whole run (Hawaii supplies about 0.2 today).
+
+A point upwelling under the supercontinent was tried first: it stretched the supercontinent radially into a ring of
+thin crust. A rift arc splits it into two blocks that drift apart.
+
+## Captures (sphere)
+
+The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
+the source map (red upwelling, blue downwelling), coastlines, and the drive as arrows (full cell length at 50 km/My).
+The motion panel shows the atlas, dimmed, with the crust velocity as arrows (fainter over ocean, where the crust moves
+with the drive). The final polar sheet shows atlas, motion and mantle for both hemispheres.
+
+`scripts/continuum/make_sheet_video.py <capture dir> <My per frame>` writes `sheet.mp4` (labelled panels, time) and
+`atlas_mantle.gif` (atlas and mantle, every 5th frame) with ffmpeg. Use `--capture-every-my=1` for a smooth video.
 
 ## Velocity solve (sphere)
 

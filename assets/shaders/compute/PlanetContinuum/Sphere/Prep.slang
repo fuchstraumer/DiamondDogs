@@ -49,7 +49,7 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void PrepForceCS(uint3 tid : SV_DispatchThreadID, uniform float driveAlpha)
+void PrepForceCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
@@ -76,7 +76,7 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID, uniform float driveAlpha)
     const float invArea = cellPos.w;
     const uint4 packedEdges = CellEdgesIn[idx];
 
-    const float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
+    const float3 drive = DriveIn[idx].xyz;
 
     float3 gradGpe = float3(0.0f, 0.0f, 0.0f);
     float viscDiag = 0.0f;
