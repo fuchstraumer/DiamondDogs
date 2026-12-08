@@ -27,6 +27,13 @@ namespace ocean_loom
     void SetSimulationParams(loom::Graph& graph, float time_seconds, float choppiness);
 
     inline constexpr loom::FrameTargetKey k_Screen{ "Ocean.Screen" };
+    inline constexpr loom::AnchorKey OceanSimDoneAnchor{ "Ocean.SimDoneAnchor" };
+    inline constexpr loom::AnchorKey OceanFoamDoneAnchor{ "Ocean.FoamDoneAnchor" };
+    inline static int32_t FoamClipmapResolution{ 1024u };
+    inline constexpr int32_t k_FoamClipmapLayers{ 2u };
+
+    // Imports the initial resources and sets up the graph-constant parameters
+    void InitializeGraph(loom::GraphBuilder& graph);
 
     // Declares the screen target and its Output. Without a writer that runs, the screen is cleared to this color.
     void RegisterScreen(loom::GraphBuilder& graph);

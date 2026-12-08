@@ -34,6 +34,8 @@ namespace ocean_loom
         using TickRows = host::OceanFft::OceanTickRowsCS::Params<Profile>;
         using ColumnsResolve = host::OceanFft::OceanColumnsResolveCS::Params<Profile>;
         using SpectrumParameters = host::SpectrumParameters<Profile, lodestone::LayoutRule::Std140>;
+        using FoamStepParameters = host::OceanRender::OceanFoamStepCS::Params<Profile>;
+        using OceanViewParameters = host::OceanViewParameters<Profile, lodestone::LayoutRule::Std140>;
 
         // buffers used during sim: first two are uniform/constant buffers,
         // the next three are simulation buffers
@@ -58,8 +60,17 @@ namespace ocean_loom
         constexpr ParamsKey<TickRows> TickRowsParams{ "Ocean.TickRowsParams" };
         constexpr ParamsKey<ColumnsResolve> ColumnsResolveParams{ "Ocean.ColumnsResolveParams" };
 
+        // OceanFoam passes and resources
+        constexpr ResourceKey<Image> FoamClipmapStorage{ "Ocean.FoamClipmapStorage" };
+        constexpr PassKey FoamStepPass{ "Ocean.FoamStep" };
+        constexpr ParamsKey<FoamStepParameters> FoamStepParams{ "Ocean.FoamStepParams" };
+        constexpr ResourceKey<Buffer> OceanViewParams{ "Ocean.OceanViewParams" };
+
+
         constexpr uint32_t IfftSize{ 512u };
         constexpr uint32_t CascadeCount{ 5u };
+
+        constexpr SequenceKey OceanSimSequence{ "Ocean.SimSequence" };
 
         // Wonderfully, most of the Ifft-declared and used buffers have their sizes entirely
         // governed by the shader reflection data!
@@ -165,6 +176,57 @@ namespace ocean_loom
             return rsrc_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, ImageUsageBits::ComputeShaderSRV);
         }
 
+        ImageDeclaration FoamClipmapDeclaration()
+        {
+            return ImageDeclaration
+            {
+                .Key = FoamClipmapStorage,
+                .Lifetime = ResourceLifetime::Persistent,
+                .Format = lodestone::TextureFormat::R16Float,
+                .Extent = ExtentSource::Fixed(FoamClipmapResolution, FoamClipmapResolution, 1u),
+                .Mips = MipSource::Full(),
+                .Layers = LayerSource::Fixed(k_FoamClipmapLayers),
+                .Cpu = CpuAccess::None,
+                .HistoryDepth = 0, // actually, this will need history
+                .NoHistoryAction = OnNoHistory::Invalid
+            };
+        }
+
+        rhi::ResourceFuture<GraphicsResource> CreateFoamClipmapStorage(ResourceContext& rsrc_context)
+        {
+            constexpr static ImageUsageBits k_UsageBits = ImageUsageBits::ComputeShaderUAV |
+                                                          ImageUsageBits::SampledImage |
+                                                          ImageUsageBits::ComputeShaderSRV |
+                                                          ImageUsageBits::FragmentShaderSRV |
+                                                          ImageUsageBits::VertexShaderSRV | 
+                                                          ImageUsageBits::TransferDestination;
+            ImageViewCreateInfo viewInfo{};
+            viewInfo.ViewType = ImageViewType::Type2DArray;
+            viewInfo.Range.BaseArrayLayer = 0u;
+            viewInfo.Range.LayerCount = k_FoamClipmapLayers;
+            viewInfo.Range.BaseMipLevel = 0u;
+            viewInfo.Range.LevelCount = 1u;
+
+            ImageCreateInfo info
+            {
+                .Domain = ResourceDomain::GPUOnly,
+                .Flags = {},
+                .Type = ImageType::Type2D,
+                .Format = CommonFormats::R16_Float,
+                .Usage = k_UsageBits,
+                .Width = static_cast<uint32_t>(FoamClipmapResolution),
+                .Height = static_cast<uint32_t>(FoamClipmapResolution),
+                .Depth = 1u,
+                .MipLevels = 1u,
+                .ArrayLayers = k_FoamClipmapLayers,
+                .SampleCount = 1u,
+                .ViewInfo = viewInfo,
+                .SamplerInfo = std::nullopt,
+                .Name = "Ocean.FoamClipmapStorage"
+            };
+
+            return rsrc_context.CreateImage(info, {}, k_UsageBits);
+        }
     }
 
     SimulationImports SupplySimulation(loom::Graph& graph, ResourceContext& rsrc_context)
@@ -177,6 +239,7 @@ namespace ocean_loom
         rhi::ResourceFuture<GraphicsResource> spectrumReply =
             CreateUniform(rsrc_context, std::as_bytes(std::span{ &spectrum, 1 }), sizeof(spectrum), "Ocean.SpectrumParams");
         rhi::ResourceFuture<GraphicsResource> lutReply = CreateNormalizationLut(rsrc_context);
+        rhi::ResourceFuture<GraphicsResource> foamClipmapStorageReply = CreateFoamClipmapStorage(rsrc_context);
 
         // Supply takes the future and does not block: the graph waits for it to be ready itself.
         // But SimulationImports needs the handles for teardown, so read them first.
@@ -190,7 +253,42 @@ namespace ocean_loom
         graph.Supply(CascadeParams, std::move(cascadeReply));
         graph.Supply(SpectrumParams, std::move(spectrumReply));
         graph.Supply(NormalizationLut, std::move(lutReply), ImageUsageBits::ComputeShaderSRV);
+        graph.Supply(FoamClipmapStorage, std::move(foamClipmapStorageReply), ImageUsageBits::ComputeShaderSRV);
         return imports;
+    }
+
+    void InitializeGraph(loom::GraphBuilder& graph)
+    {
+        
+        graph.Pin("IFFT_SIZE", AxisValue::Unsigned(IfftSize));
+        graph.Import(BufferImportDeclaration{ .Key = CascadeParams, .ByteSize = sizeof(CascadeParameters) });
+        graph.Import(BufferImportDeclaration{ .Key = SpectrumParams, .ByteSize = sizeof(SpectrumParameters) });
+        graph.Import(BufferImportDeclaration{ .Key = OceanViewParams, .ByteSize = sizeof(OceanViewParameters) });
+        
+        graph.Declare(ShaderSizedBuffer(WaveData, ResourceLifetime::Persistent));
+        graph.Declare(ShaderSizedBuffer(h0K, ResourceLifetime::Persistent));
+        graph.Declare(ShaderSizedBuffer(h0KConjugate, ResourceLifetime::Persistent));
+        graph.Declare(ShaderSizedBuffer(IfftInput, ResourceLifetime::Frame));
+
+        graph.Declare(CascadeImage(Displacement));
+        graph.Declare(CascadeImage(Derivatives));
+        graph.Declare(CascadeImage(Whitecaps));
+
+        // foam resource
+        graph.Declare(FoamClipmapDeclaration());
+
+        // The LUT size comes with the content (DonelanBannerNormLUTWidth x Height in the old code)
+        const ImageExpectation lutExpectation = ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
+        graph.Import(ImportDeclaration{ .Key = NormalizationLut, .Expectation = lutExpectation });
+
+        SamplerCreateInfo lutSampler{};
+        lutSampler.AddressU = SamplerCreateInfo::AddressMode::ClampToEdge;
+        lutSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
+        lutSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
+        lutSampler.Name = "Ocean.NormalizationSampler";
+        graph.Declare(SamplerDeclaration{ .Key = NormalizationSampler, .CreateInfo = lutSampler });
+
+
     }
 
     void RegisterScreen(loom::GraphBuilder& graph)
@@ -205,106 +303,87 @@ namespace ocean_loom
     {
         using namespace ocean_fft_shaders;
 
-        graph.Pin("IFFT_SIZE", AxisValue::Unsigned(IfftSize));
-        graph.Import(BufferImportDeclaration{ .Key = CascadeParams, .ByteSize = sizeof(CascadeParameters) });
-        graph.Import(BufferImportDeclaration{ .Key = SpectrumParams, .ByteSize = sizeof(SpectrumParameters) });
-        graph.Declare(ShaderSizedBuffer(WaveData, ResourceLifetime::Persistent));
-        graph.Declare(ShaderSizedBuffer(h0K, ResourceLifetime::Persistent));
-        graph.Declare(ShaderSizedBuffer(h0KConjugate, ResourceLifetime::Persistent));
-        graph.Declare(ShaderSizedBuffer(IfftInput, ResourceLifetime::Frame));
-
-        graph.Declare(CascadeImage(Displacement));
-        graph.Declare(CascadeImage(Derivatives));
-        graph.Declare(CascadeImage(Whitecaps));
-
-        // The LUT size comes with the content (DonelanBannerNormLUTWidth x Height in the old code)
-        const ImageExpectation lutExpectation = ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
-        graph.Import(ImportDeclaration{ .Key = NormalizationLut, .Expectation = lutExpectation });
-
-        SamplerCreateInfo lutSampler{};
-        lutSampler.AddressU = SamplerCreateInfo::AddressMode::ClampToEdge;
-        lutSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
-        lutSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
-        lutSampler.Name = "Ocean.NormalizationSampler";
-        graph.Declare(SamplerDeclaration{ .Key = NormalizationSampler, .CreateInfo = lutSampler });
-
-        // The shared bindings are all RW in the Slang, so each Bind states what the entry point really does.
-        // Init: h0(k) and the wave data, then the conjugate. Both run again only when a new SpectrumParams or
-        // CascadeParams is supplied. Loom orders them by data flow: Conjugate reads the h0K that Init writes.
-        const auto spectrumInit = [](DispatchBuilder& builder)
+        const auto oceanSimSequence = [&](loom::SequenceBuilder& seq)
         {
-            namespace entryPoint = host::OceanFft::SpectrumInitCS;
-            builder.Shader("OceanFft", "SpectrumInitCS");
-            builder.Bind(entryPoint::CascadeParams, CascadeParams);
-            builder.Bind(entryPoint::SpectrumParams, SpectrumParams);
-            builder.Bind(entryPoint::WaveData, WaveData, AccessModifier::WriteOnly);
-            builder.Bind(entryPoint::h0K, h0K, AccessModifier::WriteOnly);
-            builder.Bind(entryPoint::normTexture, NormalizationLut);
-            builder.Bind(entryPoint::normSampler, NormalizationSampler);
-            // numthreads (8, 8, 5): one thread per texel per cascade
-            builder.DispatchThreads(IfftSize, IfftSize, CascadeCount);
+            seq.SetBindPrefix("Ocean.");
+
+            const auto spectrumInit = [](DispatchBuilder& builder)
+            {
+                namespace entryPoint = host::OceanFft::SpectrumInitCS;
+                builder.Shader("OceanFft", "SpectrumInitCS");
+                builder.BindByName(entryPoint::Bindings);
+                builder.Bind(entryPoint::WaveData, WaveData, AccessModifier::WriteOnly);
+                builder.Bind(entryPoint::h0K, h0K, AccessModifier::WriteOnly);
+                builder.DispatchThreads(IfftSize, IfftSize, CascadeCount);
+            };
+
+            seq.AddDispatch(SpectrumInitPass, RunPolicy::WhenInputsChange, QueueAffinity::Graphics, spectrumInit);
+
+            const auto spectrumConjugate = [](DispatchBuilder& builder)
+            {
+                namespace entryPoint = host::OceanFft::SpectrumConjugateCS;
+                builder.Shader("OceanFft", "SpectrumConjugateCS");
+                builder.BindByName(entryPoint::Bindings);
+                builder.Bind(entryPoint::h0K, h0K, AccessModifier::ReadOnly);
+                builder.Bind(entryPoint::h0KConjugate, h0KConjugate, AccessModifier::WriteOnly);
+                builder.DispatchThreads(IfftSize, IfftSize, CascadeCount);
+            };
+
+            seq.AddDispatch(SpectrumConjugatePass, RunPolicy::WhenInputsChange, QueueAffinity::Graphics, spectrumConjugate);
+
+            const auto tickRows = [](DispatchBuilder& builder)
+            {
+                namespace entryPoint = host::OceanFft::OceanTickRowsCS;
+                // no bindbyname for this one: it narrows the access modifier for nearly every binding, lol
+                builder.Shader("OceanFft", "OceanTickRowsCS");
+                builder.Bind(entryPoint::CascadeParams, CascadeParams);
+                builder.Bind(entryPoint::WaveData, WaveData, AccessModifier::ReadOnly);
+                builder.Bind(entryPoint::h0K, h0K, AccessModifier::ReadOnly);
+                builder.Bind(entryPoint::h0KConjugate, h0KConjugate, AccessModifier::ReadOnly);
+                builder.Bind(entryPoint::IfftInput, IfftInput, AccessModifier::WriteOnly);
+                builder.Params(TickRowsParams);
+                builder.DispatchThreads(1, IfftSize / 4, CascadeCount);
+            };
+
+            seq.AddDispatch(TickRowsPass, RunPolicy::EveryFrame, QueueAffinity::Graphics, tickRows);
+
+            const auto columnsAndResolve = [](DispatchBuilder& builder)
+            {
+                namespace entryPoint = host::OceanFft::OceanColumnsResolveCS;
+                // same deal as tick: every binding is narrowed, so no shortcutting with BindByName here either
+                builder.Shader("OceanFft", "OceanColumnsResolveCS");
+                builder.Bind(entryPoint::Derivatives, Derivatives, AccessModifier::WriteOnly);
+                builder.Bind(entryPoint::Displacement, Displacement, AccessModifier::WriteOnly);
+                builder.Bind(entryPoint::IfftInput, IfftInput, AccessModifier::ReadOnly);
+                builder.Bind(entryPoint::Whitecaps, Whitecaps, AccessModifier::WriteOnly);
+                builder.Params(ColumnsResolveParams);
+                builder.DispatchThreads(1, IfftSize / 4, CascadeCount);
+            };
+
+            seq.AddDispatch(ColumnsResolvePass, RunPolicy::EveryFrame, QueueAffinity::Graphics, columnsAndResolve);
+
+            seq.ExposeAnchor(OceanSimDoneAnchor);
         };
 
-        graph.AddDispatch(SpectrumInitPass,
-                          RunPolicy::WhenInputsChange,
-                          QueueAffinity::Graphics,
-                          spectrumInit);
-
-        const auto spectrumConjugate = [](DispatchBuilder& builder)
-        {
-            namespace entryPoint = host::OceanFft::SpectrumConjugateCS;
-            builder.Shader("OceanFft", "SpectrumConjugateCS");
-            builder.Bind(entryPoint::CascadeParams, CascadeParams);
-            builder.Bind(entryPoint::h0K, h0K, AccessModifier::ReadOnly);
-            builder.Bind(entryPoint::h0KConjugate, h0KConjugate, AccessModifier::WriteOnly);
-            builder.DispatchThreads(IfftSize, IfftSize, CascadeCount);
-        };
-
-        graph.AddDispatch(SpectrumConjugatePass,
-                          RunPolicy::WhenInputsChange,
-                          QueueAffinity::Graphics,
-                          spectrumConjugate);
-
-        const auto tickRows = [](DispatchBuilder& builder)
-        {
-            namespace entryPoint = host::OceanFft::OceanTickRowsCS;
-            // todo: OceanTickRowsCS should have a ::Name field instead of hardcoding the string here
-            builder.Shader("OceanFft", "OceanTickRowsCS");
-            builder.Bind(entryPoint::CascadeParams, CascadeParams);
-            builder.Bind(entryPoint::WaveData, WaveData, AccessModifier::ReadOnly);
-            builder.Bind(entryPoint::h0K, h0K, AccessModifier::ReadOnly);
-            builder.Bind(entryPoint::h0KConjugate, h0KConjugate, AccessModifier::ReadOnly);
-            builder.Bind(entryPoint::IfftInput, IfftInput, AccessModifier::WriteOnly);
-            builder.Params(TickRowsParams);
-            builder.DispatchThreads(1, IfftSize / 4, CascadeCount);
-        };
-
-        graph.AddDispatch(TickRowsPass,
-                          RunPolicy::EveryFrame,
-                          QueueAffinity::Graphics,
-                          tickRows);
-        
-        const auto columnsAndResolve = [](DispatchBuilder& builder)
-        {
-            namespace entryPoint = host::OceanFft::OceanColumnsResolveCS;
-            builder.Shader("OceanFft", "OceanColumnsResolveCS");
-            builder.Bind(entryPoint::Derivatives, Derivatives, AccessModifier::WriteOnly);
-            builder.Bind(entryPoint::Displacement, Displacement, AccessModifier::WriteOnly);
-            builder.Bind(entryPoint::IfftInput, IfftInput, AccessModifier::ReadOnly);
-            builder.Bind(entryPoint::Whitecaps, Whitecaps, AccessModifier::WriteOnly);
-            builder.Params(ColumnsResolveParams);
-            builder.DispatchThreads(1, IfftSize / 4, CascadeCount);
-        };
-
-        graph.AddDispatch(ColumnsResolvePass,
-                          RunPolicy::EveryFrame,
-                          QueueAffinity::Graphics,
-                          columnsAndResolve);
+        graph.AddSequence(OceanSimSequence, oceanSimSequence);
     }
 
     // Old code: foam/OceanFoam.cpp and foam/FoamReplay.cpp
-    void RegisterFoam([[maybe_unused]] loom::GraphBuilder& graph)
+    void RegisterFoam(loom::GraphBuilder& graph)
     {
+        
+        const auto FoamStepDispatch = [](DispatchBuilder& builder)
+        {
+            namespace ep = host::OceanRender::OceanFoamStepCS;
+            builder.After(OceanSimDoneAnchor);
+            builder.Shader("OceanFft", "OceanFoamStepCS");
+            builder.BindByName(ep::Bindings);
+            builder.Params(FoamStepParams);
+            builder.DispatchThreads(FoamClipmapResolution, FoamClipmapResolution, k_FoamClipmapLayers);
+        };
+
+        graph.AddDispatch(FoamStepPass, RunPolicy::EveryFrame, QueueAffinity::Graphics, FoamStepDispatch);
+        
     }
 
     // Old code: environment/OceanAtmosphere.cpp and environment/OceanEnvironment.cpp
