@@ -5,11 +5,15 @@
 namespace ocean
 {
 
-    void WriteMorphConstants(const CdlodSettings& settings, OceanFrameConstants& frame) noexcept
+    MorphConstants ComputeMorphConstants(const CdlodSettings& settings) noexcept
     {
         const float morphRangePerScale = settings.LodDistanceScale * (1.0f - settings.MorphStartRatio);
-        frame.MorphStartPerScale = settings.LodDistanceScale * (1.0f + settings.MorphStartRatio);
-        frame.InvMorphRangePerScale = 1.0f / std::max(morphRangePerScale, 1e-4f);
+
+        return MorphConstants
+        {
+            .StartPerScale = settings.LodDistanceScale * (1.0f + settings.MorphStartRatio),
+            .InvRangePerScale = 1.0f / std::max(morphRangePerScale, 1e-4f),
+        };
     }
 
 }

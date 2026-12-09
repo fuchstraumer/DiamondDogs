@@ -2,7 +2,6 @@
 #ifndef OCEAN_FFT_LOOM_OCEAN_TYPES_HPP
 #define OCEAN_FFT_LOOM_OCEAN_TYPES_HPP
 #include "math/MathStorage.hpp"
-#include <cstddef>
 #include <cstdint>
 
 namespace ocean
@@ -32,38 +31,7 @@ namespace ocean
 
     using OceanPatchVertex = math::Float2;
 
-    struct CdlodPatch
-    {
-        math::Float2 WorldOriginXZ;
-        float PatchScale{ 0.0f };
-        uint32_t LodAndEdgeMask{ 0u };
-    };
-
-    static_assert(sizeof(CdlodPatch) == 16u);
-
     using FrustumPlanesArray = math::Float4[6];
-
-    struct alignas(16) QuadtreeParams
-    {
-        FrustumPlanesArray FrustumPlanes;
-
-        math::Float3 CameraPosition;
-        float WorldExtent;
-
-        math::Float2 RootCenter;
-        float MaxWaveheight{ 20.0f };
-        float MorphStartRatio{ 0.65f };
-
-        uint32_t MaxLevel{ 13u };
-        uint32_t BaseGridCount{ 64u };
-        float LodDistanceScale{ 1.4f };
-        uint32_t MaxNodes{ 131072u };
-
-        uint32_t MaxSelectedPatches{ 16384u };
-        float PlanetRadius{ 6371000.0f };
-        float InvPlanetRadius{ 1.0f / 6371000.0f };
-        uint32_t Pad{ 0u };
-    };
 
     struct alignas(16) CdlodCameraState
     {
@@ -84,84 +52,17 @@ namespace ocean
         uint32_t MaxNodes{ 131072u };
     };
 
-    static_assert(sizeof(math::Float4x4) == 64u);
-
-    /** @brief OceanViewParameters in OceanRenderCommon.slang (std140). The matrices are column-vector matrices that
-     *  the shader declares row_major, so each one is copied row by row with no transpose. */
-    struct alignas(16) OceanViewParameters
+    /** @brief The CDLOD morph of a patch of size S runs from S * StartPerScale to S * (StartPerScale + 1 /
+     *  InvRangePerScale). These are the MorphStartPerScale and InvMorphRangePerScale of FrameConstants. */
+    struct MorphConstants
     {
-        math::Float4x4 ViewProjection;
-        math::Float4x4 InvViewProjection;
-        math::Float4x4 PrevViewProjection;
-        math::Float4 CameraPositionTime;
-        math::Float2 ViewportDims;
-        math::Float2 InvViewportDims;
-        math::Float4 LengthScales[2];
-        math::Float4 CascadeWeights[2];
-        math::Float4 FoamWeights[2];
-        math::Float4 SunDirectionSeabedDepth;
-        math::Float4 LodParameters;
-        math::Float4 WhitecapParameters;
-        math::Float4 PersistentFoamParameters;
-        math::Float4 FoamDrift;
-        math::Float4 FoamResidualParameters;
-        math::Float4 ShadingParameters;
-        math::Float4 FoamTextureParameters;
-        math::Float4 FoamTextureTint;
-        FrustumPlanesArray FrustumPlanes;
+        float StartPerScale{ 0.0f };
+        float InvRangePerScale{ 0.0f };
     };
 
-    static_assert(offsetof(OceanViewParameters, CameraPositionTime) == 192u);
-    static_assert(offsetof(OceanViewParameters, LengthScales) == 224u);
-    static_assert(offsetof(OceanViewParameters, FrustumPlanes) == 464u);
-    static_assert(sizeof(OceanViewParameters) == 560u);
-
-    /** @brief FrameConstants in OceanRenderCommon.slang (std140) */
-    struct alignas(16) OceanFrameConstants
-    {
-        math::Float4 SkyShCoeffs[9];
-        math::Float3 SunRadianceAp1;
-        float FoamRoughnessScale{ 1.0f };
-        math::Float3 WaterScatterColorAp1;
-        float SssStrength{ 0.5f };
-        math::Float3 SeabedTintAp1;
-        float SeabedRoughnessScale{ 1.0f };
-        uint32_t UseCdlod{ 1u };
-        uint32_t UseSkyTexture{ 1u };
-        float SkyIntensityScale{ 1.0f };
-        float LeadrSlopeVarianceScale{ 1.0f };
-        math::Float2 JitterOffsetNdc;
-        math::Float2 PrevJitterOffsetNdc;
-        uint32_t UseBrunetonAtmosphere{ 0u };
-        uint32_t UseDeferredPath{ 1u };
-        uint32_t UseSpecularAa{ 1u };
-        uint32_t UseTaa{ 1u };
-        float SpecularAaStrength{ 1.0f };
-        float SsrIntensity{ 1.0f };
-        float TaaBlendAlpha{ 0.1f };
-        float AutoExposureSpeed{ 1.0f };
-        math::Float3 WaterLeavingReflectanceAp1;
-        float BodyReflectanceScale{ 1.0f };
-        uint32_t UseCrestModulation{ 0u };
-        float CrestModulationStrength{ 0.75f };
-        math::Float2 CrestModulationPadding;
-        float CdlodMinQuadSize{ 0.0f };
-        float CdlodQuadSizePerMeter{ 0.0f };
-        float CdlodMaxHorizDisplacement{ 0.0f };
-        float PlanetRadius{ 6371000.0f };
-        float MorphStartPerScale{ 0.0f };
-        float InvMorphRangePerScale{ 0.0f };
-        math::Float2 MorphPadding;
-    };
-
-    static_assert(offsetof(OceanFrameConstants, JitterOffsetNdc) == 208u);
-    static_assert(offsetof(OceanFrameConstants, UseCrestModulation) == 272u);
-    static_assert(offsetof(OceanFrameConstants, MorphStartPerScale) == 304u);
-    static_assert(sizeof(OceanFrameConstants) == 320u);
-
-    /** @brief Returns the per-scale CDLOD morph constants. A patch of size S starts its morph at S * LodDistanceScale *
-     *  (1 + MorphStartRatio) and ends it at 2 * S * LodDistanceScale, as the quadtree selects. */
-    void WriteMorphConstants(const CdlodSettings& settings, OceanFrameConstants& frame) noexcept;
+    /** @brief Returns the morph constants of the quadtree's selection: a patch of size S starts its morph at
+     *  S * LodDistanceScale * (1 + MorphStartRatio) and ends it at 2 * S * LodDistanceScale. */
+    [[nodiscard]] MorphConstants ComputeMorphConstants(const CdlodSettings& settings) noexcept;
 }
 
 #endif // !OCEAN_FFT_LOOM_OCEAN_TYPES_HPP

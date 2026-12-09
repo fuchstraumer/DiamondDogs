@@ -278,14 +278,30 @@ add_custom_target(OceanFft_package
 add_dependencies(OceanFft_package OceanFft ocean_fft_foam_textures ocean_fft_seabed_textures color_pipe_shaders)
 set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft")
 
+# The GPU-free half of the Loom port: the settings and their descriptors, the frame data builders and the clock.
+# ocean_loom_tests tests it without a device.
+add_library(ocean_loom_frame STATIC
+    "loom/OceanClock.cpp"
+    "loom/OceanClock.hpp"
+    "loom/OceanFrameData.cpp"
+    "loom/OceanFrameData.hpp"
+    "loom/OceanSettings.hpp"
+    "loom/OceanSettings.reflect.hpp"
+    "loom/OceanTypes.cpp"
+    "loom/OceanTypes.hpp")
+target_include_directories(ocean_loom_frame PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/loom"
+    "${CMAKE_CURRENT_BINARY_DIR}/cooked")
+target_link_libraries(ocean_loom_frame PUBLIC ocean_simulation foundation lodestone::client_library)
+add_dependencies(ocean_loom_frame ocean_fft_shaders)
+set_target_properties(ocean_loom_frame PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+
 # OceanFftLoom: the shell of the OceanFft port to Loom (loom/main.cpp). It shares the output folder, the bundle copies
 # and the libraries with OceanFft, and replaces it when the port is done.
 add_executable(OceanFftLoom
     "loom/main.cpp"
     "loom/OceanGraph.cpp"
     "loom/OceanGraph.hpp"
-    "loom/OceanTypes.hpp"
-    "loom/OceanTypes.cpp"
     "loom/CdlodLoom.hpp"
     "loom/CdlodLoom.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
@@ -302,7 +318,7 @@ target_include_directories(OceanFftLoom PRIVATE
     "${OCEAN_FFT_GENERATED_DIR}")
 target_compile_definitions(OceanFftLoom PRIVATE
     "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
-target_link_libraries(OceanFftLoom PRIVATE bootstrap_vulkan loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
+target_link_libraries(OceanFftLoom PRIVATE ocean_loom_frame bootstrap_vulkan loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
     color_pipe imgui_module platform_system ${Vulkan_LIBRARY})
 set_target_properties(OceanFftLoom PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 add_dependencies(OceanFftLoom ocean_fft_bundle_copy)
