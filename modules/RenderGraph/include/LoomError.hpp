@@ -54,6 +54,7 @@ namespace loom
         LM118 = 118, // A view states a range or a format that Loom does not support yet
         LM119 = 119, // Note: an explicit Bind names the key that BindByName would find for the same binding
         LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
+        LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -89,6 +90,7 @@ namespace loom
         LM504 = 504, // Dead write
         LM505 = 505, // Orphan pass
         LM506 = 506, // A BindFrameStart read of a resource with no contents at frame start
+        LM507 = 507, // A RunIf pass writes a resource with history
 
         // Layout
         LM601 = 601, // A device limit is exceeded

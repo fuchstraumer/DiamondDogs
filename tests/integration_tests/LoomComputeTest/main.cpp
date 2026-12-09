@@ -3,7 +3,9 @@
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
 #include "Device.hpp"
+#include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
+#include "DeviceRequirements.hpp"
 #include "FramePlan.hpp"
 #include "GpuTimers.hpp"
 #include "DeviceStage.hpp"
@@ -744,6 +746,129 @@ namespace
         return failures;
     }
 
+    // RunIf on a real device. WriteGate hashes one word into Gate, so word 0 is non-zero, written by the GPU in the
+    // frame. Taken runs when it is non-zero and writes TakenOutput; Skipped runs when it is zero and must leave
+    // SkippedOutput as the sentinel upload left it. Synchronization validation checks the barrier between the write
+    // of Gate and the conditional rendering read.
+    constexpr loom::ResourceKey<loom::Buffer> k_Gate{ "LoomPredicate.Gate" };
+    constexpr loom::ResourceKey<loom::Buffer> k_TakenOutput{ "LoomPredicate.TakenOutput" };
+    constexpr loom::ResourceKey<loom::Buffer> k_SkippedOutput{ "LoomPredicate.SkippedOutput" };
+    constexpr loom::PassKey k_WriteGate{ "LoomPredicate.WriteGate" };
+    constexpr loom::PassKey k_Taken{ "LoomPredicate.Taken" };
+    constexpr loom::PassKey k_Skipped{ "LoomPredicate.Skipped" };
+    constexpr int64_t k_GateBytes = 64;
+
+    uint32_t ExpectedSentinel(uint32_t, bool) noexcept
+    {
+        return k_Sentinel;
+    }
+
+    void AddPredicatedFill(loom::GraphBuilder& graph, loom::PassKey pass_key, loom::ResourceKey<loom::Buffer> output,
+                           loom::PredicateSense sense)
+    {
+        const auto fill = [output, sense](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.Bind("Output", output, loom::AccessModifier::WriteOnly);
+            pass.StaticParams(FillParams{ .seed = k_Seed, .count = k_ElementCount });
+            pass.RunIf(k_Gate, 0, sense);
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        graph.AddDispatch(pass_key, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, fill);
+    }
+
+    void BuildPredicateGraph(loom::GraphBuilder& graph)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = k_Gate,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(k_GateBytes),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        });
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_TakenOutput, .ByteSize = static_cast<int64_t>(k_Bytes) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_SkippedOutput, .ByteSize = static_cast<int64_t>(k_Bytes) });
+
+        const auto writeGate = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.Bind("Output", k_Gate, loom::AccessModifier::WriteOnly);
+            pass.StaticParams(FillParams{ .seed = k_Seed, .count = 1u });
+            pass.DispatchThreads(1, 1, 1);
+        };
+
+        graph.AddDispatch(k_WriteGate, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, writeGate);
+        AddPredicatedFill(graph, k_Taken, k_TakenOutput, loom::PredicateSense::NonZero);
+        AddPredicatedFill(graph, k_Skipped, k_SkippedOutput, loom::PredicateSense::Zero);
+    }
+
+    void DestroyImport(ResourceContext& resources, GraphicsResource resource)
+    {
+        if (!resource)
+        {
+            return;
+        }
+
+        rhi::OperationFuture destroyReply = resources.DestroyResource(resource);
+        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+    }
+
+    int32_t RunPredicated(HeadlessBoot& boot)
+    {
+        constexpr std::string_view k_Name = "RUN_IF";
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::CollectingSink sink;
+
+        loom::GraphBuilder builder{ "LoomPredicate.Graph", "LoomCompute.Shaders" };
+        BuildPredicateGraph(builder);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On,
+                                                               loom::LoomDebugModes{}, k_Name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        graph->Supply(k_TakenOutput, CreateOutput(resources, k_Bytes));
+        graph->Supply(k_SkippedOutput, CreateOutput(resources, k_Bytes));
+
+        int32_t failures = TickFrames(*graph, resources, k_Name, true) ? 0 : 1;
+        const GraphicsResource taken = graph->BufferOf(k_TakenOutput);
+        const GraphicsResource skipped = graph->BufferOf(k_SkippedOutput);
+
+        if (failures == 0)
+        {
+            failures += CheckBuffer(resources, *graph, taken, "TakenOutput", k_Name, &ExpectedOutput, false);
+            failures += CheckBuffer(resources, *graph, skipped, "SkippedOutput", k_Name, &ExpectedSentinel, false);
+            PrintTimings(*graph, k_Name);
+        }
+
+        graph.reset();
+        DestroyImport(resources, taken);
+        DestroyImport(resources, skipped);
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, k_Name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
+    // Shader objects, and conditional rendering for RunIf: what loom::GatherDeviceNeeds returns for the RunIf graph
+    std::vector<bootstrap::Need> TestNeeds()
+    {
+        std::vector<bootstrap::Need> needs;
+        needs.append_range(bootstrap::ShaderObjectNeeds());
+        needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::ConditionalRendering, bootstrap::NeedLevel::Required));
+        return needs;
+    }
+
 }
 
 int main(int argc, char* argv[])
@@ -756,8 +881,9 @@ int main(int argc, char* argv[])
     };
 
     HeadlessBoot boot;
+    const std::vector<bootstrap::Need> needs = TestNeeds();
 
-    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, bootstrap::ShaderObjectNeeds(), config))
+    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config))
     {
         return 1;
     }
@@ -774,6 +900,7 @@ int main(int argc, char* argv[])
     failures += RunAliasing(boot, loom::MemoryAliasing::On);
     failures += RunAliasing(boot, loom::MemoryAliasing::OnPoisoned);
     failures += RunDebugModes(boot);
+    failures += RunPredicated(boot);
 
     if (failures != 0)
     {
@@ -782,6 +909,7 @@ int main(int argc, char* argv[])
     }
 
     std::cout << "LoomComputeTest: both variants match the CPU reference, LM701 caught the short import, and the aliased "
-                 "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame\n";
+                 "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame, "
+                 "and RunIf ran the taken pass and skipped the other\n";
     return 0;
 }

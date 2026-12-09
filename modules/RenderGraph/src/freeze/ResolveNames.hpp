@@ -2,10 +2,21 @@
 #ifndef DIAMOND_DOGS_LOOM_FREEZE_RESOLVE_NAMES_HPP
 #define DIAMOND_DOGS_LOOM_FREEZE_RESOLVE_NAMES_HPP
 #include "freeze/FreezeContext.hpp"
-#include <cstdint>
-#include <source_location>
-#include <string_view>
 #include <vector>
+
+namespace loom
+{
+    struct FrozenAnchorUse;
+    struct FrozenBind;
+    struct FrozenDispatch;
+    struct FrozenPredicate;
+    struct FrozenPass;
+    struct DispatchRecord;
+    struct PassRecord;
+    struct BindRecord;
+    struct AnchorUseRecord;
+    struct KeyRef;
+}
 
 // Step 3: replace every name a record uses with an index into the frozen tables (LM103, LM104, LM107).
 namespace loom::freeze
@@ -23,6 +34,9 @@ namespace loom::freeze
 
     // Exactly one dispatch: none is LM110, two is LM106 with both lines.
     void ResolveDispatchStatement(FreezeContext& context, const PassRecord& pass, FrozenPass& frozen);
+
+    // RunIf: a Record pass is LM122, a second predicate LM113, a bad offset LM109. Empty when the pass has none.
+    FrozenPredicate ResolvePredicate(FreezeContext& context, const PassRecord& pass);
 
     FrozenPass ResolvePass(FreezeContext& context, const PassSource& source);
 

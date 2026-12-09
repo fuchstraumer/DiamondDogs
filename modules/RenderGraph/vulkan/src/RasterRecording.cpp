@@ -145,6 +145,37 @@ namespace
                LoadFunction(device, functions.SetLogicOpEnable, "vkCmdSetLogicOpEnableEXT");
     }
 
+    bool LoadPredicateFunctions(VkDevice device, PredicateFunctions& functions) noexcept
+    {
+        return LoadFunction(device, functions.Begin, "vkCmdBeginConditionalRenderingEXT") &&
+               LoadFunction(device, functions.End, "vkCmdEndConditionalRenderingEXT");
+    }
+
+    void RecordPredicateBegin(const PredicateFunctions& functions, VkCommandBuffer command_buffer, const FrozenPass& pass,
+                              VkBuffer predicate) noexcept
+    {
+        // Vulkan runs the commands when the value is non-zero; the inverted flag runs them when it is zero
+        const VkConditionalRenderingFlagsEXT flags = pass.Predicate.Sense == PredicateSense::Zero ?
+                                                     VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT :
+                                                     VkConditionalRenderingFlagsEXT{ 0 };
+
+        const VkConditionalRenderingBeginInfoEXT beginInfo
+        {
+            .sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT,
+            .pNext = nullptr,
+            .buffer = predicate,
+            .offset = static_cast<VkDeviceSize>(pass.Predicate.Offset),
+            .flags = flags,
+        };
+
+        functions.Begin(command_buffer, &beginInfo);
+    }
+
+    void RecordPredicateEnd(const PredicateFunctions& functions, VkCommandBuffer command_buffer) noexcept
+    {
+        functions.End(command_buffer);
+    }
+
     void RecordDrawState(const RasterFunctions& functions, VkCommandBuffer command_buffer,
                          const PipelineDescription& description, uint32_t color_slots) noexcept
     {

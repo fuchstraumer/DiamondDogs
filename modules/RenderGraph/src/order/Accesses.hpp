@@ -27,6 +27,7 @@ namespace loom
                                 std::vector<PassAccess>& results,
                                 const FrozenPass& pass);
         void AppendDispatchAccesses(std::vector<PassAccess>& results, const FrozenPass& pass);
+        void AppendPredicateAccess(std::vector<PassAccess>& results, const FrozenPass& pass);
         void GatherAccesses(OrderContext& context);
         CollatedAccesses CollateAccessesBySlot(OrderContext& context);
     }

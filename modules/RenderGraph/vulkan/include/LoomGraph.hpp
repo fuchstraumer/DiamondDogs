@@ -119,7 +119,8 @@ namespace loom
         SettleUnset = 14,               // RealizeInputs::TargetSettleSeconds < 0
         DrawStateUnavailable = 15,      // a Draw pass, and the device lacks the dynamic-state entry points
         AliasingUnset = 16,             // RealizeInputs::Aliasing is Invalid
-        DebugModesNotBuilt = 17         // a LoomDebugModes mode is on, and this build has no LOOM_DEBUG_MODES_ENABLED
+        DebugModesNotBuilt = 17,        // a LoomDebugModes mode is on, and this build has no LOOM_DEBUG_MODES_ENABLED
+        ConditionalRenderingUnavailable = 18    // a RunIf pass, and the device has no VK_EXT_conditional_rendering
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;

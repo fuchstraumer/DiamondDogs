@@ -169,7 +169,16 @@ namespace loom
         Index = 4,
         Indirect = 5,
         TransferSource = 6,
-        TransferDestination = 7
+        TransferDestination = 7,
+        Predicate = 8       // the 32-bit value that decides whether a predicated pass runs (RunIf)
+    };
+
+    // Which value of a RunIf predicate runs the pass
+    enum class PredicateSense : uint8_t
+    {
+        Invalid = 0,
+        NonZero = 1,
+        Zero = 2
     };
 
 }

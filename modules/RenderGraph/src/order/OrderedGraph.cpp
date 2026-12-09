@@ -75,6 +75,7 @@ namespace loom
             const std::vector<int32_t> positions = PositionsOf(context, runOrder);
             CheckReadsBeforeWrites(context, collated, positions, hazardSlots);
             CheckFrameStartSources(context, collated);
+            CheckPredicatedHistoryWrites(context);
 
             // if we found hazards, then we can't return a valid ordered graph
             if (context.Sink.ErrorCount() != errorsBefore)

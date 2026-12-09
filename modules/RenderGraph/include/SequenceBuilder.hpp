@@ -36,13 +36,20 @@ namespace loom
         // Closes the group now. A second call does nothing.
         void Close() noexcept;
 
+        // ShaderPassBuilder::RunIf for each pass that this scope adds after the call, until it closes. Call it right
+        // after OpenGroup to predicate the whole group. A pass inside two predicated scopes, or with its own RunIf too,
+        // is LM113; a Record pass is LM122.
+        void RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+                   std::source_location where = std::source_location::current());
+
     private:
         friend class SequenceBuilder;
 
-        PassGroupScope(SequenceBuilder& _sequence, KeyRef _group) noexcept;
+        PassGroupScope(SequenceBuilder& _sequence, KeyRef _group, int32_t _scope) noexcept;
 
         SequenceBuilder* sequence{ nullptr };
         KeyRef group;
+        int32_t scope{ -1 };        // SequenceBuilder::OpenGroupEntry::Scope
     };
 
     // The scope that SequenceBuilder::PauseGroups returns. While it is open, the passes that the sequence adds join no
@@ -158,14 +165,29 @@ namespace loom
         [[nodiscard]] uint32_t beginFamily(PassKey family, uint32_t count, std::source_location where);
         // "<family>.<index>", kept by the graph (CC-R5)
         [[nodiscard]] PassKey iterationKey(PassKey family, uint32_t index);
-        void closeGroup(KeyRef group) noexcept;
+        void closeGroup(int32_t scope) noexcept;
+        void setGroupPredicate(int32_t scope, KeyRef predicate, int64_t byte_offset, PredicateSense sense,
+                               std::source_location where) noexcept;
 
         [[nodiscard]] std::unique_ptr<SequenceRecord> takeRecord() noexcept;
+
+        // One open PassGroupScope. Scope tells nested scopes of one group apart. Predicate is empty until the scope's
+        // RunIf.
+        struct OpenGroupEntry
+        {
+            KeyRef Group;
+            int32_t Scope{ -1 };
+            KeyRef Predicate;
+            int64_t PredicateOffset{ -1 };
+            PredicateSense Sense{ PredicateSense::Invalid };
+            std::source_location PredicateWhere;
+        };
 
         GraphBuilder* graph{ nullptr };
         std::unique_ptr<SequenceRecord> record;
         std::string bindPrefix;
-        std::vector<KeyRef> openGroups;
+        std::vector<OpenGroupEntry> openGroups;
+        int32_t nextScope{ 0 };
         int32_t pauseDepth{ 0 };        // open GroupPause scopes; above 0, no pass joins a group
     };
 

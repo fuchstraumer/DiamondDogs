@@ -12,6 +12,12 @@ namespace
     {
         VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceVulkan12Features.drawIndirectCount" },
     };
+
+    constexpr VulkanEnable k_ConditionalRendering[]
+    {
+        VulkanEnable{ .Kind = NeedKind::DeviceExtension, .Name = "VK_EXT_conditional_rendering" },
+        VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceConditionalRenderingFeaturesEXT.conditionalRendering" },
+    };
 }
 
 namespace bootstrap
@@ -22,6 +28,8 @@ namespace bootstrap
         {
         case DeviceCapability::DrawIndirectCount:
             return k_DrawIndirectCount;
+        case DeviceCapability::ConditionalRendering:
+            return k_ConditionalRendering;
         default:
             return {};
         }

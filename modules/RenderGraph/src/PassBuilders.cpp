@@ -3,6 +3,7 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
+#include <cstddef>
 #include <span>
 #include "utility/Delegate.hpp"
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace loom
 {
@@ -117,6 +119,12 @@ namespace loom
         std::source_location where)
     {
         record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, ToBindNarrowing(access), BindTime::Current, where));
+    }
+
+    void ShaderPassBuilder::RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+        std::source_location where)
+    {
+        record->Predicates.push_back(PredicateRecord{ .Buffer = predicate.ToRef(), .Offset = byte_offset, .Sense = sense, .Where = where });
     }
 
     void ShaderPassBuilder::BindByName(std::span<const std::string_view> binding_names, std::source_location where)

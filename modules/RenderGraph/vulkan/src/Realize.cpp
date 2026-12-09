@@ -447,6 +447,11 @@ namespace
                 usage |= BufferUsageBits::IndexInput;
             }
 
+            if ((use.Scope.Accesses & rhi::Access::ConditionalRenderingRead) != rhi::Access::None)
+            {
+                usage |= BufferUsageBits::ConditionalRendering;
+            }
+
             if ((use.Scope.Accesses & rhi::Access::VertexAttributeRead) != rhi::Access::None)
             {
                 usage |= BufferUsageBits::VertexInput;
@@ -1167,6 +1172,17 @@ namespace
         if (std::ranges::any_of(data.Frozen.Passes, draws) && !LoadRasterFunctions(graph.VulkanDevice, graph.Raster))
         {
             return RealizeError::DrawStateUnavailable;
+        }
+
+        const auto predicated = [](const FrozenPass& pass)
+        {
+            return pass.Predicate.Buffer.IsValid();
+        };
+
+        // the entry points exist only when the device was created with VK_EXT_conditional_rendering
+        if (std::ranges::any_of(data.Frozen.Passes, predicated) && !LoadPredicateFunctions(graph.VulkanDevice, graph.Predicates))
+        {
+            return RealizeError::ConditionalRenderingUnavailable;
         }
 
         return RealizeError::Invalid;

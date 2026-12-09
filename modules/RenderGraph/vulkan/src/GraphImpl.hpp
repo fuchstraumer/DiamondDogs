@@ -209,6 +209,9 @@ namespace loom
         double TimeSeconds{ 0.0 };
         float DeltaSeconds{ 0.0f };
 
+        // RunIf passes: the conditional rendering entry points, loaded at Realize when any pass has a predicate
+        PredicateFunctions Predicates;
+
         // LoomDebugModes (the README, "Debug modes"). DebugBarrierPass[pass] is 1 for each pass that gets the extra
         // barrier. PoisonCopies and PoisonImages are Tick's scratch: the copies to fill or clear in this frame.
         LoomDebugModes Debug{};

@@ -77,6 +77,20 @@ namespace loom::order
                                         .Where = pass.Dispatch.Where });
     }
 
+    // RunIf reads its predicate when the pass starts, so the predicate's writer must come first
+    void AppendPredicateAccess(std::vector<PassAccess>& results, const FrozenPass& pass)
+    {
+        if (!pass.Predicate.Buffer.IsValid())
+        {
+            return;
+        }
+
+        results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Predicate.Buffer),
+                                      .Access = ResourceAccess::Read,
+                                      .Previous = false,
+                                      .Where = pass.Predicate.Where });
+    }
+
     // Keep reads the old contents, and so does any blend but Opaque. Clear and DontCare never read them.
     ResourceAccess ColorTargetAccess(const FrozenColorTarget& color)
     {
@@ -170,6 +184,7 @@ namespace loom::order
             AppendRecordAccesses(context, results, pass);
             AppendDispatchAccesses(results, pass);
             AppendDrawAccesses(context, results, pass);
+            AppendPredicateAccess(results, pass);
         }
     }
 

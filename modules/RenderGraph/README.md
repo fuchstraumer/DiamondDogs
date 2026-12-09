@@ -976,6 +976,38 @@ stay the same.
   poisoned: depth and stencil images, imported images, and images each frame (a fill each frame would need the
   image's current layout).
 
+## GPU-predicated passes (`RunIf`)
+
+`pass.RunIf(predicate, byte_offset, sense)` makes the GPU decide whether a dispatch or draw pass runs: the pass runs
+only when the 32-bit value at `byte_offset` in the `predicate` buffer is non-zero (`PredicateSense::NonZero`) or zero
+(`PredicateSense::Zero`). An earlier pass of the same frame writes the value, so the CPU never waits for a readback.
+The first user is PlanetGen's solve, which stops its iterations once a check pass finds convergence.
+
+- **Group form.** `PassGroupScope::RunIf(...)` predicates each pass that the scope adds after the call, until it
+  closes. Call it right after `OpenGroup` to predicate the whole group. For an `AddIterated` family, call the pass
+  form inside the builder: each iteration then reads the value that the iteration before it wrote.
+- **Rules.**
+  - One predicate per pass, its own or a group's (LM113): Vulkan cannot nest conditional rendering.
+  - A Record pass cannot have one (LM122): Loom cannot put a callback's commands under a predicate.
+  - The offset is a multiple of 4 (LM109), and the buffer holds 4 bytes after it (LM401).
+  - A predicated pass must not write a resource with history (LM507). A skipped pass would leave this frame's copy
+    stale while the ring still advances.
+- **Order and barriers.** The predicate is a read of the buffer (Order puts its writer first, a DataFlow edge for a
+  single writer), with the scope `ConditionalRendering` / `ConditionalRenderingRead`. `PlanBarriers` records the
+  barrier like any other read after a write, and Realize adds `VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT`.
+- **What the CPU knows.** Nothing: `DecideRuns`, persistence and `ExplainLastTick` count a predicated pass as run.
+  What a skipped pass would write keeps its old contents, which is the point for a convergence stop. Declare such a
+  resource `Persistent` when a later frame reads it. `Explain` prints "runs if <key>[<offset>] is <sense>" under the
+  pass.
+- **Recording.** Tick begins conditional rendering after the pass's timer scope and label, and ends it before the
+  scope closes, so a skipped pass shows about zero GPU time. For a draw, the block covers the rendering scope, so the
+  attachment load and store still run.
+- **Device.** A RunIf pass needs `bootstrap::DeviceCapability::ConditionalRendering` (`VK_EXT_conditional_rendering`
+  and its feature); `GatherDeviceNeeds` makes it Required. Realize refuses the graph when the device lacks the entry
+  points (`RealizeError::ConditionalRenderingUnavailable`). WebGPU has no conditional rendering, so its boot refuses
+  the capability. The portable form (a pass that writes zero group counts for an indirect dispatch) is planned with
+  WebGPU parity.
+
 ## Diagnostics
 
 `include/LoomError.hpp` lists the codes. The hundreds digit is the stage (`StageOf`), and `LoomError.cpp` holds the
@@ -1012,6 +1044,7 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 | `test_runtime.cpp` (`LoomHashFill.slang`, `LoomImages.slang`) | `Compile`, `DecideRuns` (pending and failed rows, pending and failed pipelines, `Once`, `WhenInputsChange`, `OnTrigger`, `NoHistory`, Q3g), `PlanBarriers` (level and frame-start batches, write after reads, epochs, image layout changes, history copies, the clear batch), `ParamsStore` (LM703, LM704, the byte compare), `ExplainLastTick`, and aliasing (`Alias.*`: the candidates, the packing with needs written by hand, the takeover barrier), from readiness values written by hand. Runtime keys (`RuntimeKeys.*`, CC-R5): the runtime hash equals the literal hash, bad names are refused, a name is kept once, and a compiled graph keeps its names after the builder and the source strings are gone. |
 | `test_paths.cpp` (`LoomDraw.slang`) | Path lists: the choice by capability, the fallback, forced paths, path-local declarations, a produced key that orders its reader, LM103 for a forced path, LM114, LM115, LM116, LM308 and LM309 on every path, and `GatherDeviceNeeds`. `test_resolve.cpp` covers the choice by shader (LM207 in the trial Resolve). |
 | `test_iteration.cpp` | Pass groups (`OpenGroup` scopes, nesting, `Close`), `AddIterated` keys and indices, `PingPong` and `ResourceRing` turns and chained families, the trigger sets Freeze makes, `TriggerKey` (pass, family, sequence, group, LM706 and LM707 once each), `StaticParams` set at `Prepare`, LM109 for a family or a ring count, LM107 for a family key, LM121, and `PauseGroups`. |
+| `test_predicate.cpp` (`LoomHashFill.slang`) | `RunIf`: the pass and group-scope records, Freeze (LM113, LM122, LM109), the predicate read and its DataFlow edge, the conditional rendering scope and barrier, LM401, LM507, the Required device need, and explain. |
 | `test_draw.cpp` (`LoomDraw.slang`, shared with the step 7 GPU test) | Step 7a: frame-target rows, attachments and their uses (depth read-only, color, Record targets as Keep and Store), indirect draw reads, `DrawIndirectCount` checks (LM109, LM401), `g_LoomFrame` with no `Bind` and its C++ mirror against the cooked layout, the target actions and fallbacks, the frame-end batch, the target clear, and the three target extents. |
 
 `tests/integration_tests/LoomComputeTest` runs on a real device, headless. `HashFillCS` writes `Output` (an imported
@@ -1025,7 +1058,9 @@ descriptor accesses of shader-object dispatches. The `Alias.FirstUseWaitsForTheR
 catches that plant. `DEBUG_MODES` runs the same sequence with aliasing off and every `LoomDebugModes` mode on (full
 barriers on passes 1-2 only): three frames with FillB over all of ScratchB, then three over half. The other half must
 hold `k_DebugPoisonWord` again, which proves the fill each frame. In a build without `LOOM_DEBUG_MODES_ENABLED`, the
-case expects `RealizeError::DebugModesNotBuilt` instead.
+case expects `RealizeError::DebugModesNotBuilt` instead. `RUN_IF` runs `RunIf` on the GPU: a pass hashes one word
+into `Gate` (so word 0 is non-zero, written in the frame), a `NonZero` pass must write its import, and a `Zero` pass
+must leave its import as the sentinel upload left it. The device boots with `ConditionalRendering` Required.
 
 `tests/integration_tests/LoomImageTest` runs step 6 on a real device, headless, for eight Ticks: a storage image
 written, then sampled in the next level; an imported image, uploaded by the test and sampled with a point sampler, whose

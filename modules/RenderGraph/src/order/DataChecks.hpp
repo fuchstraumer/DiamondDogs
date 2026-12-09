@@ -45,6 +45,11 @@ namespace loom::order
     bool HasNoContentsAction(const OrderContext& context, ResourceSlot slot);
     // A declared resource with ResourceLifetime::Frame. Imports and frame targets are not.
     bool IsFrameLifetime(const OrderContext& context, ResourceSlot slot);
+    // LM507: a RunIf pass that writes a resource with history. A skipped pass would leave the ring's copy for this
+    // frame stale, while the ring still advances.
+    void CheckPredicatedHistoryWrites(OrderContext& context);
+    // The ring depth of a declared buffer or image; 0 for an import, a sampler and a frame target
+    int32_t HistoryDepthOfSlot(const OrderContext& context, ResourceSlot slot);
     // A writer whose run policy is not EveryFrame keeps its contents across frames, so they exist at frame start.
     bool HasPersistentWriter(const OrderContext& context, const CollatedAccesses& collated, ResourceSlot slot);
 

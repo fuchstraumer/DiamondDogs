@@ -3,6 +3,7 @@
 #include "bind/BoundGraph.hpp"
 #include "Records.hpp"
 #include "compile/CompiledData.hpp"
+#include "math/MathStorage.hpp"
 #include "order/Accesses.hpp"
 #include "FramePlan.hpp"
 #include "PassStatements.hpp"
@@ -287,6 +288,8 @@ namespace
             return SyncScope{ .Stages = rhi::PipelineStage::AllTransfer, .Accesses = rhi::Access::TransferRead };
         case BufferUse::TransferDestination:
             return SyncScope{ .Stages = rhi::PipelineStage::AllTransfer, .Accesses = rhi::Access::TransferWrite };
+        case BufferUse::Predicate:
+            return SyncScope{ .Stages = rhi::PipelineStage::ConditionalRendering, .Accesses = rhi::Access::ConditionalRenderingRead };
         case BufferUse::Invalid:
             break;
         }
@@ -681,6 +684,11 @@ namespace
             if (frozenPass.Kind == PassKind::Record)
             {
                 GatherRecordUses(data, frozenPass, pass.FirstUse);
+            }
+
+            if (frozenPass.Predicate.Buffer.IsValid())
+            {
+                AddBufferRead(data.Uses, pass.FirstUse, frozenPass.Predicate.Buffer, BufferUse::Predicate);
             }
 
             pass.AttachmentCount = static_cast<int32_t>(data.Attachments.size()) - pass.FirstAttachment;

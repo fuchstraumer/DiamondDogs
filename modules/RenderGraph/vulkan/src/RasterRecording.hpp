@@ -5,7 +5,7 @@
 #include <cstdint>
 
 // RasterRecording.cpp: the raw Vulkan that rhi::CommandBuffer has no call for yet (step 7, her yes): the dynamic state
-// that shader objects need, the indirect draws, and the draw itself. Each gap is listed in the Loom agent's handbook
+// that shader objects need, the indirect draws, the draw itself, and conditional rendering for RunIf. Each gap is listed in the Loom agent's handbook
 // for the RhiSystem agent, so it can move behind RhiSystem later.
 namespace loom
 {
@@ -31,6 +31,22 @@ namespace loom
 
     // False when the device lacks one of them
     [[nodiscard]] bool LoadRasterFunctions(VkDevice device, RasterFunctions& functions) noexcept;
+
+    // The VK_EXT_conditional_rendering entry points, for RunIf passes
+    struct PredicateFunctions
+    {
+        PFN_vkCmdBeginConditionalRenderingEXT Begin{ nullptr };
+        PFN_vkCmdEndConditionalRenderingEXT End{ nullptr };
+    };
+
+    // False when the device was created without the extension
+    [[nodiscard]] bool LoadPredicateFunctions(VkDevice device, PredicateFunctions& functions) noexcept;
+
+    // Starts the pass's conditional rendering block: the commands up to RecordPredicateEnd run only when the value at
+    // the predicate's offset in `predicate` matches its sense
+    void RecordPredicateBegin(const PredicateFunctions& functions, VkCommandBuffer command_buffer, const FrozenPass& pass,
+                              VkBuffer predicate) noexcept;
+    void RecordPredicateEnd(const PredicateFunctions& functions, VkCommandBuffer command_buffer) noexcept;
 
     // Every piece of graphics state that a shader-object draw needs, from the pass's static description (step 7 Q2):
     // topology, polygon mode, cull, front face, depth test, write and compare, blend per color slot. Vertices are

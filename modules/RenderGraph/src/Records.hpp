@@ -223,6 +223,16 @@ namespace loom
         std::source_location Where;
     };
 
+    // RunIf: the pass runs only when the 32-bit value at Offset in Buffer matches Sense. From the pass's own RunIf, or
+    // from the RunIf of a group scope that was open when the pass was added.
+    struct PredicateRecord
+    {
+        KeyRef Buffer;
+        int64_t Offset{ -1 };
+        PredicateSense Sense{ PredicateSense::Invalid };
+        std::source_location Where;
+    };
+
     struct PassRecord
     {
         KeyRef Key;
@@ -254,6 +264,9 @@ namespace loom
         // Record passes
         std::vector<UseRecord> Uses;
         std::vector<RecorderRecord> Recorders;
+
+        // At most one (LM113); a vector lets Freeze see two
+        std::vector<PredicateRecord> Predicates;
 
         // The groups that were open when the pass was added (SequenceBuilder::OpenGroup), in open order.
         std::vector<KeyRef> Groups;

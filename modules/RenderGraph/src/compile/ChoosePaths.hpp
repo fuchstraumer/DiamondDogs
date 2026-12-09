@@ -28,7 +28,7 @@ namespace loom
     };
 
     // The capabilities that a pass's statements need, appended to `capabilities`. A DrawIndirectCount draw needs
-    // DrawIndirectCount. Shader needs are not here: Resolve decides those from the bundle.
+    // DrawIndirectCount, and a RunIf pass needs ConditionalRendering. Shader needs are not here: Resolve decides those from the bundle.
     void AppendStatementCapabilities(const PassRecord& pass, std::vector<bootstrap::DeviceCapability>& capabilities);
 
     // A forced path wins. Otherwise each list takes its first path whose statements the device satisfies; then a trial

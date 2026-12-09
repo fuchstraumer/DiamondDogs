@@ -2,6 +2,7 @@
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
+#include "PassStatements.hpp"
 #include "Records.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -11,13 +12,14 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace loom
 {
 
-    PassGroupScope::PassGroupScope(SequenceBuilder& _sequence, KeyRef _group) noexcept
-        : sequence{ &_sequence }, group{ _group }
+    PassGroupScope::PassGroupScope(SequenceBuilder& _sequence, KeyRef _group, int32_t _scope) noexcept
+        : sequence{ &_sequence }, group{ _group }, scope{ _scope }
     {
     }
 
@@ -33,8 +35,20 @@ namespace loom
             return;
         }
 
-        sequence->closeGroup(group);
+        sequence->closeGroup(scope);
         sequence = nullptr;
+    }
+
+    // A closed scope adds no more passes, so its RunIf has nothing to apply to
+    void PassGroupScope::RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+                               std::source_location where)
+    {
+        if (sequence == nullptr)
+        {
+            return;
+        }
+
+        sequence->setGroupPredicate(scope, predicate.ToRef(), byte_offset, sense, where);
     }
 
     GroupPause::GroupPause(SequenceBuilder& _sequence) noexcept : sequence{ &_sequence }
@@ -92,8 +106,9 @@ namespace loom
 
     PassGroupScope SequenceBuilder::OpenGroup(PassGroupKey group)
     {
-        openGroups.push_back(group.ToRef());
-        return PassGroupScope{ *this, group.ToRef() };
+        const int32_t scope = nextScope++;
+        openGroups.push_back(OpenGroupEntry{ .Group = group.ToRef(), .Scope = scope });
+        return PassGroupScope{ *this, group.ToRef(), scope };
     }
 
     GroupPause SequenceBuilder::PauseGroups()
@@ -102,28 +117,56 @@ namespace loom
         return GroupPause{ *this };
     }
 
-    // Removes the last open entry of the group, so nested scopes of one group close in reverse order.
-    void SequenceBuilder::closeGroup(KeyRef group) noexcept
+    void SequenceBuilder::closeGroup(int32_t scope) noexcept
     {
-        const auto found = std::find(openGroups.rbegin(), openGroups.rend(), group);
+        const auto found = std::ranges::find(openGroups, scope, &OpenGroupEntry::Scope);
 
-        if (found != openGroups.rend())
+        if (found != openGroups.end())
         {
-            openGroups.erase(std::next(found).base());
+            openGroups.erase(found);
         }
+    }
+
+    void SequenceBuilder::setGroupPredicate(int32_t scope, KeyRef predicate, int64_t byte_offset, PredicateSense sense,
+                                            std::source_location where) noexcept
+    {
+        const auto found = std::ranges::find(openGroups, scope, &OpenGroupEntry::Scope);
+
+        if (found == openGroups.end())
+        {
+            return;
+        }
+
+        found->Predicate = predicate;
+        found->PredicateOffset = byte_offset;
+        found->Sense = sense;
+        found->PredicateWhere = where;
     }
 
     void SequenceBuilder::commitPass(PassBuilder& pass)
     {
         std::unique_ptr<PassRecord> passRecord = pass.takeRecord();
-        const std::span<const KeyRef> joined = pauseDepth > 0 ? std::span<const KeyRef>{} : std::span<const KeyRef>{ openGroups };
+        const std::span<const OpenGroupEntry> joined = pauseDepth > 0 ? std::span<const OpenGroupEntry>{} :
+                                                                        std::span<const OpenGroupEntry>{ openGroups };
 
-        // A group opened twice (nested scopes) is one membership
-        for (const KeyRef& group : joined)
+        // A group opened twice (nested scopes) is one membership. Each predicated scope adds its predicate, so that
+        // Freeze sees two when two apply (LM113).
+        for (const OpenGroupEntry& entry : joined)
         {
-            if (std::find(passRecord->Groups.begin(), passRecord->Groups.end(), group) == passRecord->Groups.end())
+            if (std::ranges::find(passRecord->Groups, entry.Group) == passRecord->Groups.end())
             {
-                passRecord->Groups.push_back(group);
+                passRecord->Groups.push_back(entry.Group);
+            }
+
+            if (entry.Sense != PredicateSense::Invalid)
+            {
+                passRecord->Predicates.push_back(PredicateRecord
+                {
+                    .Buffer = entry.Predicate,
+                    .Offset = entry.PredicateOffset,
+                    .Sense = entry.Sense,
+                    .Where = entry.PredicateWhere,
+                });
             }
         }
 

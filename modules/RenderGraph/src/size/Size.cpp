@@ -55,6 +55,8 @@ namespace
     constexpr int64_t k_DrawArgumentBytes = 16;
     constexpr int64_t k_DrawIndexedArgumentBytes = 20;
     constexpr int64_t k_DrawCountBytes = 4;
+    // vkCmdBeginConditionalRenderingEXT reads one 32-bit value
+    constexpr int64_t k_PredicateBytes = 4;
 
     // The bytes a binding states, when the shader states them. DescribeCreation decides whether the shader gives the
     // size at all (G10); the element count or the block size then gives the number.
@@ -102,6 +104,8 @@ namespace
             return lodestone::BufferUsageFlags::CopySource;
         case BufferUse::TransferDestination:
             return lodestone::BufferUsageFlags::CopyDestination;
+        case BufferUse::Predicate:
+            [[fallthrough]];
         case BufferUse::Invalid:
             break;
         }
@@ -184,6 +188,15 @@ namespace
                                                            .Bytes = pass.Draw.CountOffset + k_DrawCountBytes,
                                                            .Pass = pass.Key,
                                                            .Where = pass.Draw.Where });
+            }
+
+            // Lodestone has no usage flag for a predicate; Realize adds the Vulkan usage from the pass's uses
+            if (IsBuffer(frozen, pass.Predicate.Buffer))
+            {
+                facts[pass.Predicate.Buffer.Value].Requirements.push_back(Requirement{ .Kind = Need::AtLeast,
+                                                                                       .Bytes = pass.Predicate.Offset + k_PredicateBytes,
+                                                                                       .Pass = pass.Key,
+                                                                                       .Where = pass.Predicate.Where });
             }
 
             for (const FrozenVertexBuffer& vertices : pass.VertexBuffers)

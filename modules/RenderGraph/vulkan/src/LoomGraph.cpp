@@ -151,6 +151,8 @@ namespace
             return "AliasingUnset";
         case RealizeError::DebugModesNotBuilt:
             return "DebugModesNotBuilt";
+        case RealizeError::ConditionalRenderingUnavailable:
+            return "ConditionalRenderingUnavailable";
         }
 
         return "Invalid";

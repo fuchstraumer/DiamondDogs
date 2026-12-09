@@ -561,6 +561,11 @@ namespace
 
         }
 
+        if (!pass.Predicates.empty())
+        {
+            capabilities.push_back(DeviceCapability::ConditionalRendering);
+        }
+
     }
 
     std::optional<ChosenGraph> ChoosePaths(const GraphRecord& record,

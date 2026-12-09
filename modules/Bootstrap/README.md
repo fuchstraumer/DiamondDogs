@@ -156,7 +156,8 @@ call with no entry point listed.
 
 ### Neutral capabilities
 
-`DeviceCapability` (`DeviceCapability.hpp`) names a capability in no API's vocabulary: `DrawIndirectCount` today, and
+`DeviceCapability` (`DeviceCapability.hpp`) names a capability in no API's vocabulary: `DrawIndirectCount` and
+`ConditionalRendering` (Vulkan: `VK_EXT_conditional_rendering` and its feature; WebGPU cannot provide it) today, and
 mesh shaders, ray query and others as Loom's tiers arrive. The header includes no graphics API and no other Bootstrap
 header, so Loom's core reads it and still links no RHI.
 

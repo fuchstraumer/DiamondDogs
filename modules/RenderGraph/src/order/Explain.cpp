@@ -1,4 +1,5 @@
 #include "order/Explain.hpp"
+#include "PassStatements.hpp"
 #include "order/OrderedGraph.hpp"
 #include "order/OrderContext.hpp"
 #include "order/Sort.hpp"
@@ -98,6 +99,28 @@ namespace loom
                 }
 
                 return frozen.Resources[bind.Resource.Value].Key.Name;
+            }
+
+            std::string_view PredicateSenseName(PredicateSense sense)
+            {
+                switch (sense)
+                {
+                case PredicateSense::NonZero:
+                    return "non-zero";
+                case PredicateSense::Zero:
+                    return "zero";
+                case PredicateSense::Invalid:
+                    break;
+                }
+
+                return "invalid";
+            }
+
+            // "runs if <key>[<offset>] is non-zero": the GPU decides, so the CPU cannot say whether the pass ran
+            std::string FormatPredicate(const FrozenGraph& frozen, const FrozenPredicate& predicate)
+            {
+                return std::format("runs if {}[{}] is {}", frozen.Resources[predicate.Buffer.Value].Key.Name,
+                                   predicate.Offset, PredicateSenseName(predicate.Sense));
             }
 
             // The diagnostics' form, file(line), so an IDE can jump to it. Empty when there is no location.
@@ -307,6 +330,12 @@ namespace loom
             std::format_to(std::back_inserter(out), "  {} {}  {}\n", explained.Position, pass.Key.Name,
                            FormatWhere(pass.Where));
 
+            if (pass.Predicate.Buffer.IsValid())
+            {
+                std::format_to(std::back_inserter(out), "      {}  {}\n", FormatPredicate(frozen, pass.Predicate),
+                               FormatWhere(pass.Predicate.Where));
+            }
+
             for (const ExplainedEdge& edge : explained.Incoming)
             {
                 AppendTextEdge(out, frozen, "      ", "after", edge);
@@ -336,6 +365,12 @@ namespace loom
         std::string out;
         std::format_to(std::back_inserter(out), "{}: position {} of {}  {}\n", frozenPass.Key.Name, found->Position,
                        passes.size(), FormatWhere(frozenPass.Where));
+
+        if (frozenPass.Predicate.Buffer.IsValid())
+        {
+            std::format_to(std::back_inserter(out), "  {}  {}\n", FormatPredicate(frozen, frozenPass.Predicate),
+                           FormatWhere(frozenPass.Predicate.Where));
+        }
 
         for (const ExplainedEdge& edge : found->Incoming)
         {
@@ -375,6 +410,18 @@ namespace loom
             writer.KeyInt("position", explained.Position);
             writer.KeyString("pass", pass.Key.Name);
             WriteJsonWhere(writer, "where", pass.Where);
+
+            if (pass.Predicate.Buffer.IsValid())
+            {
+                writer.Key("runIf");
+                writer.BeginObject();
+                writer.KeyString("key", frozen.Resources[pass.Predicate.Buffer.Value].Key.Name);
+                writer.KeyInt("offset", pass.Predicate.Offset);
+                writer.KeyString("sense", PredicateSenseName(pass.Predicate.Sense));
+                WriteJsonWhere(writer, "where", pass.Predicate.Where);
+                writer.EndObject();
+            }
+
             WriteJsonEdges(writer, frozen, "incoming", explained.Incoming);
             WriteJsonEdges(writer, frozen, "outgoing", explained.Outgoing);
             writer.Key("binds");

@@ -2,6 +2,7 @@
 
 #include "OceanFrameData.hpp"
 #include "OceanSettings.hpp"
+#include "math/Math.hpp"
 
 #include <array>
 #include <cmath>
@@ -112,7 +113,7 @@ namespace
 
     TEST(OceanFrameDataTest, FrustumPlanesKeepAPointInsideAndRejectOneBehind)
     {
-        const std::array<math::Float4, 6> planes = ocean::ExtractFrustumPlanes(TestViewProjection());
+        const std::array<math::Float4, 6> planes = math::ExtractFrustumPlanes(TestViewProjection(), true);
         const math::Float3 inside{ 0.0f, 0.0f, 20.0f };
         const math::Float3 behind{ 0.0f, 0.0f, -20.0f };
         int32_t insideFails = 0;

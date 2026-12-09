@@ -111,6 +111,14 @@ namespace loom
             addStaticParams(std::as_bytes(std::span{ &value, 1u }), static_cast<uint32_t>(alignof(T)), where);
         }
 
+        // The GPU runs the pass only when the 32-bit value at byte_offset in `predicate` matches `sense`, read when the
+        // pass starts (Vulkan conditional rendering). An earlier pass of the frame writes the value, so the GPU decides
+        // and the CPU never waits. The CPU still counts the pass as run: what a skipped pass would write keeps its old
+        // contents. byte_offset is a multiple of 4 (LM109). One RunIf per pass, its own or a group's (LM113). The device
+        // needs the ConditionalRendering capability.
+        void RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+                   std::source_location where = std::source_location::current());
+
     protected:
         using PassBuilder::PassBuilder;
         ~ShaderPassBuilder() = default;

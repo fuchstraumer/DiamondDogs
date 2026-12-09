@@ -65,6 +65,8 @@ namespace loom
                               "An explicit Bind names the key that BindByName finds for the same binding. The Bind can go." },
             CatalogEntry{ LM121, "LM121", k_Error,
                               "A member of a ping-pong or ring has history: HistoryDepth above 0, or a BindPrevious read. Use a history ring for frame-to-frame data." },
+            CatalogEntry{ LM122, "LM122", k_Error,
+                              "A Record pass has a RunIf predicate. Loom cannot put a callback's commands under a predicate: add the pass outside the predicated group scope." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },
@@ -123,6 +125,8 @@ namespace loom
                                "A pass has no path to a root output." },
             CatalogEntry{ LM506, "LM506", k_Error,
                                "BindFrameStart reads a resource that has no contents at frame start: it needs an import, an upload, a writer that is not EveryFrame, or a NoHistoryAction (Clear or Skip), and not a Frame lifetime." },
+            CatalogEntry{ LM507, "LM507", k_Error,
+                               "A RunIf pass writes a resource with history. When the GPU skips the pass, the history ring still advances, and the copy for this frame keeps stale contents." },
 
             CatalogEntry{ LM601, "LM601", k_Error,
                                "A device limit is exceeded." },

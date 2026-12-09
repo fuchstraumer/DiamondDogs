@@ -1732,6 +1732,17 @@ namespace
 
             bool recorded = true;
 
+            // inside the timer scope, so the timestamps stay outside the block: a skipped pass shows about zero time
+            const FrozenPass& frozenPass = data.Frozen.Passes[passIndex];
+            const bool predicated = frozenPass.Predicate.Buffer.IsValid();
+            const VkCommandBuffer vulkanCommandBuffer = command_buffer.Handle().As<VkCommandBuffer>();
+
+            if (predicated)
+            {
+                RecordPredicateBegin(graph.Predicates, vulkanCommandBuffer, frozenPass,
+                                     BufferOfStatement(graph, frozenPass.Predicate.Buffer));
+            }
+
             switch (data.Passes[passIndex].Kind)
             {
             case PassKind::Dispatch:
@@ -1745,6 +1756,11 @@ namespace
                 break;
             case PassKind::Invalid:
                 break;
+            }
+
+            if (predicated)
+            {
+                RecordPredicateEnd(graph.Predicates, vulkanCommandBuffer);
             }
 
             if (!recorded)

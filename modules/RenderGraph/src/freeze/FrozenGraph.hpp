@@ -241,6 +241,15 @@ namespace loom
         std::source_location Where;
     };
 
+    // RunIf. Buffer is invalid when the pass has no predicate.
+    struct FrozenPredicate
+    {
+        ResourceIndex Buffer;
+        int64_t Offset{ 0 };
+        PredicateSense Sense{ PredicateSense::Invalid };
+        std::source_location Where;
+    };
+
     // One row for every pass kind. The fields that belong to another kind keep their invalid values.
     struct FrozenPass
     {
@@ -279,6 +288,8 @@ namespace loom
         // Record passes
         std::vector<FrozenUse> Uses;
         Delegate<void(RecordContext&)> Recorder;
+
+        FrozenPredicate Predicate;
 
         std::vector<KeyRef> Groups;         // SequenceBuilder::OpenGroup
         KeyRef Family;                      // AddIterated: the family's base key; empty otherwise

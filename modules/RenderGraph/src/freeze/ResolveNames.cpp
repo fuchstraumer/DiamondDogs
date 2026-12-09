@@ -1,4 +1,5 @@
 #include "freeze/ResolveNames.hpp"
+#include "PassStatements.hpp"
 #include "freeze/Reports.hpp"
 #include "Declarations.hpp"
 #include "freeze/FreezeContext.hpp"
@@ -274,6 +275,56 @@ namespace loom::freeze
         }
     }
 
+    FrozenPredicate ResolvePredicate(FreezeContext& context, const PassRecord& pass)
+    {
+        if (pass.Predicates.empty())
+        {
+            return FrozenPredicate{};
+        }
+
+        const PredicateRecord& first = pass.Predicates.front();
+
+        // a Record pass's callback records its own commands, so Loom cannot put them under the predicate
+        if (pass.Kind == PassKind::Record)
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM122, first.Where);
+            diag.Pass = pass.Key;
+            diag.OtherWhere = pass.Where;
+            context.Sink.Report(diag);
+            return FrozenPredicate{};
+        }
+
+        // Vulkan cannot nest conditional rendering, so a pass has one predicate
+        for (const PredicateRecord& extra : pass.Predicates | std::views::drop(1))
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM113, extra.Where);
+            diag.OtherWhere = first.Where;
+            diag.Pass = pass.Key;
+            context.Sink.Report(diag);
+        }
+
+        if (first.Sense == PredicateSense::Invalid)
+        {
+            ReportMissing(context, "Sense", first.Where);
+        }
+
+        // vkCmdBeginConditionalRenderingEXT needs a 4-byte aligned offset; whether 4 bytes fit after it waits for Size
+        const bool offsetValid = first.Offset >= 0 && first.Offset % 4 == 0;
+
+        if (!offsetValid)
+        {
+            ReportOutOfRange(context, "PredicateOffset", first.Offset, first.Where);
+        }
+
+        return FrozenPredicate
+        {
+            .Buffer = ResolveResource(context, first.Buffer, KeyClass::Buffer, first.Where),
+            .Offset = first.Offset,
+            .Sense = first.Sense,
+            .Where = first.Where,
+        };
+    }
+
     FrozenPass ResolvePass(FreezeContext& context, const PassSource& source)
     {
         // Build the frozen pass starting now: 
@@ -319,6 +370,7 @@ namespace loom::freeze
             break;
         }
 
+        frozenPass.Predicate = ResolvePredicate(context, *source.Pass);
         return frozenPass;
     }
 

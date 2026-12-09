@@ -1,4 +1,5 @@
 #include "order/DataChecks.hpp"
+#include "PassStatements.hpp"
 #include "Records.hpp"
 #include "Declarations.hpp"
 #include "LoomDiagnostic.hpp"
@@ -327,6 +328,73 @@ namespace loom::order
         }
 
         return false;
+    }
+
+    void CheckPredicatedHistoryWrites(OrderContext& context)
+    {
+        for (int32_t passIdx = 0; passIdx < context.PassCount; ++passIdx)
+        {
+            const FrozenPass& pass = context.Frozen.Passes[passIdx];
+
+            if (!pass.Predicate.Buffer.IsValid())
+            {
+                continue;
+            }
+
+            for (const PassAccess& access : context.PassAccesses[passIdx])
+            {
+                const bool writes = access.Access == ResourceAccess::Write || access.Access == ResourceAccess::ReadWrite;
+
+                if (!writes || access.Previous || HistoryDepthOfSlot(context, access.Slot) == 0)
+                {
+                    continue;
+                }
+
+                const Diagnostic diagnostic
+                {
+                    .Code = DiagnosticCode::LM507,
+                    .Severity = DiagnosticSeverity::Error,
+                    .Where = access.Where,
+                    .OtherWhere = pass.Predicate.Where,
+                    .Pass = pass.Key,
+                    .Resource = ResourceOfSlot(context, access.Slot)
+                };
+
+                context.Sink.Report(diagnostic);
+            }
+        }
+    }
+
+    int32_t HistoryDepthOfSlot(const OrderContext& context, ResourceSlot slot)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        if (slot.Value >= resourceCount)
+        {
+            return 0;
+        }
+
+        const FrozenResource& resource = context.Frozen.Resources[slot.Value];
+
+        // Before the Kind switch: an import's DeclarationIndex points into the imports
+        if (resource.Origin == ResourceOrigin::Imported)
+        {
+            return 0;
+        }
+
+        switch (resource.Kind)
+        {
+        case ResourceKind::Buffer:
+            return context.Frozen.Buffers[resource.DeclarationIndex].HistoryDepth;
+        case ResourceKind::Image:
+            return context.Frozen.Images[resource.DeclarationIndex].Declaration.HistoryDepth;
+        case ResourceKind::Sampler:
+            return 0;
+        case ResourceKind::Invalid:
+            std::unreachable();
+        }
+
+        return 0;
     }
 
     bool HasPersistentWriter(const OrderContext& context, const CollatedAccesses& collated, ResourceSlot slot)
