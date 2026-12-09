@@ -19,7 +19,6 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float tVal = ThicknessIn[idx];
-    const float edot = EdotIn[idx];
     const float landMask = (tVal > Uniforms.EpsKm) ? 1.0f : 0.0f;
     const float th = clamp(tVal / Uniforms.T0Km, 0.0f, 1.0f);
     const float ex = max(tVal - Uniforms.T0Km, 0.0f);
@@ -31,6 +30,12 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
         ? exp2(Uniforms.TraitLog2Span * traitVal)
         : 1.0f;
 
+    // M1 rift damage D = ln(beta) with thermal healing; 30x weakening over [D_w, 3 D_w], D_w = --rift-onset
+    // (a tuning parameter; the README section "Rift damage" says why)
+    const float damageVal = (tVal > k_TracerFloor) ? max(DamageIn[idx] / tVal, 0.0f) : 0.0f;
+    const float damageRamp = smoothstep(Uniforms.DamageW, 3.0f * Uniforms.DamageW, damageVal);
+    const float damageSoft = pow(Uniforms.DamageMaxFactor, damageRamp);
+
     const float lc2 = Uniforms.LcKm * Uniforms.LcKm;
     const float lmin2 = Uniforms.LminKm * Uniforms.LminKm;
     // Membrane stiffness: depth-integrated viscosity is linear in layer thickness. Crust below the rupture
@@ -38,7 +43,7 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     const float ductile = (tVal > Uniforms.RuptureKm) ? th : 0.0f;
     const float rawC = lc2 * ductile * traitScale
         / (1.0f + ex / Uniforms.ExWKm)
-        / (1.0f + edot / Uniforms.EdotYPerMy);
+        / damageSoft;
     const float cVal = max(rawC, lmin2) * landMask;
 
     // Physical Airy GPE: KgOverA0 * max(T^2 - T0^2, 0)
@@ -104,7 +109,7 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
 
         if (mNb > 0.0f)
         {
-            const float cEdge = 0.5f * (cSelf + cNb);
+            const float cEdge = HarmonicEdgeCoeff(cSelf, cNb);
             viscDiag += 4.0f * cEdge * edgeLen / max(dist, k_SmallEps);
         }
     }

@@ -44,6 +44,42 @@ Result (2026-12-07, Earth scene, 1e15 Pa s/m drag, 500 My): every step converges
 iterations per step on average, 34 and 38 at most; order 8 in 161 s); the two orders give the same continents and
 Tmax 48.4 km.
 
+## Rift damage: thinning memory (sphere, M1, 2026-12-08)
+
+The sheet carries a damage value `D` per cell (`Sphere.Damage`, stored as `T * D` and advected with the crust).
+`UpdateEdotCS` steps `dD/dt = div(v) - D / tau_heal` exactly, with `D >= 0`. `div(v)` is the smoothed areal
+divergence (`PostSolveStrainCS`, then the `L_W` smoothing), so `D` is the log stretching factor `ln(beta)` of
+McKenzie (1978) with a memory. `tau_heal = 62.8 My` is McKenzie's lithosphere cooling time: the weakness is the heat
+of the thinned lithosphere, and it decays as the lithosphere cools. `PrepCellsCS` divides `C` by
+`30^smoothstep(D_w, 3 D_w, D)`.
+
+Why divergence and not the strain-rate invariant: the stress of the law at steady state (`D = edot * tau_heal`)
+falls as the strain rate rises over most of the ramp (slope `d ln(stress) / d ln(edot)` down to -4.4). Any region
+that strains in that range splits into slow and fast bands. With the invariant as the source, the compressed plateau
+of `noise_earth` (seed 6, order 7) did this at 500 My (striped thickness, edotMax 1.25 /My). Only extension makes a
+heat anomaly, so compression now removes damage. The plateau stays smooth (edotMax 0.13 /My).
+
+**`--rift-onset=D_w` is a tuning parameter, not a physical value** (default 0.15, `k_DamageSoftScale`; the table
+below says why). The 30x
+weakening over strain 0.5 to 1.5 comes from fault-scale models (Huismans and Beaumont 2003, 2011; Brune et al. 2014).
+A sheet cell is about 50 km wide, and fault strain concentrates in zones a few km wide, so the cell-average strain at
+the onset of weakening is smaller by an unknown factor. At `D_w = 0.5` the ramp engages only after the stretching zone
+is already wide (about 230 My in seed 6, when the stretching zone is about 1500 km wide), so damage follows the
+drive's divergence and does not narrow it.
+
+`D_w` sweep (seed 6, order 7, 500 My, `--basal-drag=1e15`; `scripts/continuum/plot_shelf.py`,
+`compare_runs.py`, captures `2026-12-08/s6_o7_500my_thin_onset*`):
+
+| `D_w` | Peak shelf (% of sphere) | Shelf width at 300 My | Final shelf | Look |
+|---|---|---|---|---|
+| 0.5 | 21.1 | 950 km | 16.5% | wide diffuse stretching zone |
+| 0.15 | 18.6 | 670 km | 14.5% | one linear rift, then breakup |
+| 0.05 | 21.8 | 850 km | 17.5% | weakening starts everywhere, rifts spread |
+
+The response is not monotonic: too high, and weakening starts too late; too low, and all stretching crust weakens at
+once. The 1D prototype (`scripts/continuum/m1_damage_proto.py`) gives the same trend and the same result at 50 km
+and 25 km cells. The knob is an art control for how sharp rifts are. Every value converges (pt_max 30).
+
 ## Scene `noise_earth` (sphere)
 
 `--scene=noise_earth --seed=N --land-fraction=F`: continents and provinces from noise (`SeedNoiseContinents`), and a
@@ -111,8 +147,42 @@ the source map (red upwelling, blue downwelling), coastlines, and the drive as a
 The motion panel shows the atlas, dimmed, with the crust velocity as arrows (fainter over ocean, where the crust moves
 with the drive). The final polar sheet shows atlas, motion and mantle for both hemispheres.
 
+`--sheet-scale=N` (1 to 4) multiplies the sheet size (2304 x 768 at 1); use 2 at order 8, where one 768-pixel panel
+is coarser than a cell. The smallest capture interval is one time step (`dt`: 0.36 My at order 7, about 0.18 My at
+order 8); `--capture-every-my` rounds to steps.
+
 `scripts/continuum/make_sheet_video.py <capture dir> <My per frame>` writes `sheet.mp4` (labelled panels, time) and
 `atlas_mantle.gif` (atlas and mantle, every 5th frame) with ffmpeg. Use `--capture-every-my=1` for a smooth video.
+
+**Shelf measure.** At each capture, `summary.json` gets one `shelf` entry (`MeasureShelf`): land, crust and shelf
+area as fractions of the sphere, shelf area as a fraction of crust area, coast length, and mean shelf width. A shelf
+cell is crust below sea level and above the ocean floor (`k_OceanFloorKm`), with the atlas elevation law. Coast length
+is the sum of the mesh edges between a land cell and a water cell. Mean shelf width is shelf area / coast length.
+The console line prints the final shelf fraction and width. `scripts/continuum/plot_shelf.py <png> <label>=<dir> ...`
+plots the entries over time.
+
+## Slice: erosion on one region (offline experiment, 2026-12-08)
+
+`scripts/continuum/continuum_slice.py` amplifies one region of a sphere run with an erosion layer (fastscapelib,
+GPL-3.0, offline only; the erosion parts come from `scripts/planet_slice.py`).
+
+1. Run the sphere with raw frames around the time you want. Keep the same `--span-my` as the run you picked the
+   region from: `noise_earth` builds its supercontinent cycle from the span. Example:
+   `--order=8 --span-my=500 --capture-every-my=1 --dump-raw-window=76,86` (o8 raw frames are 19 MB each; the window
+   keeps the dump small). The run writes `raw_frames.json` (time and sea level per raw frame).
+2. Save the inspector's ROI text (Shift+Drag, copy) to a file.
+3. `python continuum_slice.py --run <capture dir> --roi <roi file> --params slice_params.json --size 1024 --out <dir>`
+
+Outputs: `0_sheet.png` (the sheet's elevation, bilinear on the cells), `1_fields_uplift_trait_damage.png`,
+`2_eroded.png`, `2b_drowned.png` (the sea raised by `drowning_m`: flooded valley mouths), `3_rock.png` (pink: craton
+basement; strata colours; dark: basalt), `eroded_m.npy`, `slice.json`.
+The uplift rate is the change of `T` between the two raw frames around the ROI time, times `1 - rho_c / rho_m`
+(km/My = mm/yr). The surface relaxes toward the sheet's elevation moved forward at that rate, so the slice follows
+the sheet during the erosion run (a closing strait keeps closing). The coast is free: fractal noise (`noise_m`,
+`noise_hurst`, `noise_largest_km`) goes on land and sea, the sea is 0 m, erosion runs only above it, and rivers grade
+to the shore. Rock types blend over smoothstep ramps with fractal noise on their input (`craton_trait_lo/hi`,
+`volcanic_lo/hi`, `rock_edge_noise`), so their borders are soft and irregular. All of these are art parameters. `slice_params.json` holds the erosion values from the plate-era slice tests (K 4e-6, kd 1.5 m^2/yr,
+MFD 1.1, 3 My). A 1024-pixel patch takes about 6 minutes on the CPU.
 
 ## Velocity solve (sphere)
 
@@ -138,14 +208,47 @@ scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
   so that no matrix row holds two cells of one colour (about 26 colours). Applying the operator to "frame axis k on
   every cell of colour c" then gives column k of every block of colour c, without overlap: 2 x colours applications
   give the whole matrix.
-- **Coarse operators** (`GalRapCS`, every step). `A_{k+1} = R A_k P` with `R = P^T`, row by row, on block patterns that
-  the CPU builds once (`BuildGalerkinPatterns`, the union over all land masks). Each block includes the change between
-  the fine and coarse cells' tangent frames.
-- **Smoother.** Block Jacobi, `x += 0.5 B D^-1 B^T (b - A x)` with `D` the diagonal 2x2 block: matrix-free on level 0
-  (`GalJacobiFineCS`), assembled on coarse levels (`GalResidualCS`, `GalUpdateCS`). 2 sweeps before and 2 after the
-  coarse correction.
-- **Coarsest level** (`GalDirectCS`). Order 1, 96 unknowns: Gauss-Jordan elimination with partial pivoting in one
-  workgroup (groupshared, 37 KB).
+- **Coarse operators** (`GalFrameWeightsCS`, then `GalRapCS`, every step). `A_{k+1} = R A_k P` with `R = P^T`, on block
+  patterns that the CPU builds once (`BuildGalerkinPatterns`, the union over all land masks). Each block includes the
+  change between the fine and coarse cells' tangent frames.
+  - `GalFrameWeightsCS` (one thread per fine cell) stores `W[a, q] = (B_a^T B_c) P[a, c]` for each of the 4
+    prolongation targets `c`, zero when `a` or `c` is ocean. The restriction factor is its transpose,
+    `(B_c^T B_a) P[a, c] = W[a, q]^T`, so one array serves both sides.
+  - `GalRapCS` runs one thread per coarse block `(I, J)`: `A_c[I, J] = sum of W[a, q]^T A[a, b] W[b, q']` over
+    the restriction entries `(a, q)` of row `I`, the fine blocks `(a, b)`, and the slots `q'` of `b` whose target is
+    `J`. The inner loop is an index compare and two 2x2 products. Each thread owns its block, so there are no atomics
+    and the sum order is fixed (the result is deterministic). `GalRowOf` (host, per coarse level) gives each block its
+    row.
+  - Cost (o7, 2026-12-07): the first version (one thread per coarse row, frames rebuilt in the inner loop) took
+    25 ms per step, 63% of the GPU time; the coarse levels ran a few hundred threads at under 1% occupancy. This version
+    takes about 1.5 ms, and o7 100 My runs in 3.9 s instead of 11.5 s. The blocks match the old ones within 2.4e-6 of
+    each level's scale.
+- **Smoother.** l1 block Jacobi, `x += B S^-1 B^T (b - A x)`: matrix-free residual on level 0 (`GalJacobiFineCS`),
+  assembled on coarse levels (`GalResidualCS`, `GalUpdateCS`). 2 sweeps before and 2 after the coarse correction.
+  `S` is the diagonal 2x2 block plus, on each of its two rows, the sum of `|a_ij|` over the off-diagonal blocks of
+  that row (l1 Jacobi; Baker, Falgout, Kolev and Yang 2011, SIAM J. Sci. Comput. 33). `GalSmoothInvCS` stores
+  `S^-1` once per setup. The weight is 1.
+  - Why (2026-12-08): order 8, `noise_earth` seed 6, 500 My diverged at step 1065 (190 My; residual 6.4e3 after 200
+    iterations). One level-1 diagonal block had a negative symmetric eigenvalue (-1.7 against 70.9): its four fine
+    cells are brittle crust (8 to 9 km, `C` at the floor) and two neighbours just above 9 km are 430x stiffer. The
+    bilinear prolongation brings the stiff rows into the coarse block, and the non-symmetric operator makes it
+    indefinite; plain block Jacobi then amplifies the error. The same mechanism caused the 500 My order 7 failure
+    that the harmonic edge mean fixed. The l1 term keeps every smoother block dominant. It changes only the
+    preconditioner, not the solution.
+  - Replay of that step on the GPU's own hierarchy in float64 (`scripts/continuum/gpu_vcycle.py`): block Jacobi 0.5,
+    18 iterations with jumps back to 0.27; l1 0.5, 7; l1 1.0, 5. Order 7, 500 My, seed 6: mean 5.6 and at most 15
+    iterations per step (block Jacobi 0.5: 4.7 and 30), 21.2 s instead of 19.9 s.
+  - Tools: `--dump-groups=<dir> --dump-groups-step=N` also writes each level's block pattern and prolongation;
+    `scripts/continuum/gal_block_report.py` lists the worst diagonal blocks per level with their positions.
+- **Coarsest level** (`GalInvertCS` once per setup, `GalDirectCS` per V-cycle). Order 1, 96 unknowns. The setup
+  builds the dense matrix and inverts it in place (Gauss-Jordan with partial pivoting in one workgroup, groupshared
+  37 KB; the row swaps are undone as column swaps at the end) into `GalInverse`. Each V-cycle multiplies by it. The
+  elimination in every V-cycle took 0.19 ms twice per BiCGStab iteration (about 1.7 ms per o7 step); the product
+  takes a few microseconds. o7 100 My: 3.53 s (was 3.9 s); results match within 2e-6 of scale.
+- **No lag.** The setup must run every step (`--mg-setup-every`, default 1). Rebuilding every 2 steps diverges at
+  the first stale step (o7: level 6 correction 8.7e4, level 0 2e12 after one V-cycle): coefficients change by up to
+  26% per step, and the brittle-crust law changes C by about 260x where crust crosses 9 km, so a stale diagonal block
+  can be far too small and block Jacobi amplifies the error.
 - **Transfers.** Prolongation as before (`MgProlongAddCS`): each fine cell interpolates from its parent and the 3
   nearest coarse cells, weights 9/16, 3/16, 3/16 and 1/16, normalized over land coarse cells. A coarse cell is land when
   any child is land (`MgCoarsenCS`). Restriction (`MgRestrictCS`) is the plain transpose of the prolongation, the same

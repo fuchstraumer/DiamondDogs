@@ -42,6 +42,12 @@ struct SphereUniforms
     float RuptureKm;
     uint MantleSourceCount;
     uint Flags;
+    float DamageHealDecayW;
+
+    float DamageGainMy;
+    float DamageW;
+    float DamageMaxFactor;
+    float DamagePad;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -66,6 +72,9 @@ StructuredBuffer<float> VolcIn;
 
 RWStructuredBuffer<float> TraitRW;
 StructuredBuffer<float> TraitIn;
+
+RWStructuredBuffer<float> DamageRW;
+StructuredBuffer<float> DamageIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;
@@ -150,10 +159,14 @@ RWStructuredBuffer<float> VolcOut;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> TraitOut;
 
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> DamageOut;
+
 // Stage-0 backup for SSP-RK2 Heun blend
 StructuredBuffer<float> ThicknessBaseIn;
 StructuredBuffer<float> VolcBaseIn;
 StructuredBuffer<float> TraitBaseIn;
+StructuredBuffer<float> DamageBaseIn;
 
 // GPU map sheet output (RGBA8_UNORM) for FrameCapture
 [ls_resource_tags("Access:WriteOnly")]
@@ -231,6 +244,11 @@ RWStructuredBuffer<float4> GalFrameWOut;
 // The row of each block of this level's operator (the inverse of GalRowStart)
 [ls_resource_tags("SameAs:GalRowOf")]
 StructuredBuffer<uint> GalRowOfIn;
+// The smoother's block per cell: the inverse of the diagonal block plus the l1 row sums of the off-diagonal blocks
+[ls_resource_tags("Access:WriteOnly SameAs:GalSmoothInv")]
+RWStructuredBuffer<float4> GalSmoothInvOut;
+[ls_resource_tags("SameAs:GalSmoothInv")]
+StructuredBuffer<float4> GalSmoothInvIn;
 // The inverse of the coarsest matrix, row-major, 96 x 96
 [ls_resource_tags("Access:WriteOnly SameAs:GalInverse")]
 RWStructuredBuffer<float> GalInverseOut;

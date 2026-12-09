@@ -67,10 +67,14 @@ namespace continuum::sphere
         bool TraitsEnabled;
         bool ThincEnabled;
         bool DumpRawFrames;
+        double DumpRawFromMy;
+        double DumpRawToMy;
         int32_t DumpSolveStep;
         double SpanMyOverride;
         double CaptureEveryMy;
         double BasalDragPaSPerM;
+        double RiftOnsetStrain;
+        uint32_t SheetScale;
         uint32_t Seed;
         double LandFraction;
         bool LoomFullBarriers;
@@ -179,6 +183,7 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalRowOf;
         loom::ResourceKey<loom::Buffer> GalFrameW;
         loom::ResourceKey<loom::Buffer> GalInverse;
+        loom::ResourceKey<loom::Buffer> GalSmoothInv;
         loom::ResourceKey<loom::Buffer> ProlongIdx;
         loom::ResourceKey<loom::Buffer> ProlongW;
         loom::ResourceKey<loom::Buffer> ProlongNorm;
@@ -197,6 +202,7 @@ namespace continuum::sphere
         GraphicsResource Thickness;
         GraphicsResource Volc;
         GraphicsResource Trait;
+        GraphicsResource Damage;
         GraphicsResource Edot;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
@@ -267,6 +273,9 @@ namespace continuum::sphere
         std::vector<float> CapturedT;
         std::vector<float> CapturedVolc;
         std::vector<float> CapturedTrait;
+        std::vector<float> CapturedDamage;
+        std::vector<double> RawTimes;
+        std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;
         uint32_t PngWritten;
         uint32_t PngFailed;

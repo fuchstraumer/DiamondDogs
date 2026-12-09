@@ -206,8 +206,42 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
     GalBlocksRW[s] = acc;
 }
 
-// Level 0 smoother: x += omega B D^-1 B^T (b - A x), D the probed diagonal block. The edge tractions of x come from the
-// two passes before this one.
+// The l1 smoother block of each row, once per setup: the inverse of D + diag(sum over the off-diagonal blocks of the
+// row of |a_ij|, per scalar row), D the diagonal block (Baker, Falgout, Kolev and Yang 2011). README, "Smoother".
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
+    {
+        GalSmoothInvOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const uint begin = GalRowStartIn[idx];
+    const uint end = GalRowStartIn[idx + 1u];
+    float2 rowAbs = float2(0.0f, 0.0f);
+
+    for (uint s = begin + 1u; s < end; ++s)
+    {
+        const float4 m = GalBlocksIn[s];
+        const float land = (CellCoeffIn[GalColsIn[s]].x > 0.0f) ? 1.0f : 0.0f;
+        rowAbs += land * float2(abs(m.x) + abs(m.y), abs(m.z) + abs(m.w));
+    }
+
+    const float4 d = GalBlocksIn[begin];
+    GalSmoothInvOut[idx] = BlockInverse(float4(d.x + rowAbs.x, d.y, d.z, d.w + rowAbs.y));
+}
+
+// Level 0 smoother: x += omega B S^-1 B^T (b - A x), S the l1 smoother block (GalSmoothInvCS). The edge tractions of x
+// come from the two passes before this one.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
@@ -231,7 +265,7 @@ void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
     const float3 x = MgX[idx].xyz;
     const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
     const float2 r = ToFrame(cellPos.xyz, MgBIn[idx].xyz - ax);
-    const float2 dx = BlockMulVec(BlockInverse(GalBlocksIn[GalRowStartIn[idx]]), r);
+    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], r);
     MgX[idx] = float4(ProjectTangent(x + omega * FromFrame(cellPos.xyz, dx), cellPos.xyz), 0.0f);
 }
 
@@ -267,7 +301,7 @@ void GalResidualCS(uint3 tid : SV_DispatchThreadID)
     MgROut[idx] = float4(FromFrame(r, acc), 0.0f);
 }
 
-// Coarse levels: x += omega B D^-1 B^T r
+// Coarse levels: x += omega B S^-1 B^T r, S the l1 smoother block
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalUpdateCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
@@ -286,7 +320,7 @@ void GalUpdateCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
     }
 
     const float3 r = CellPosIn[idx].xyz;
-    const float2 dx = BlockMulVec(BlockInverse(GalBlocksIn[GalRowStartIn[idx]]), ToFrame(r, MgRIn[idx].xyz));
+    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], ToFrame(r, MgRIn[idx].xyz));
     MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
 }
 

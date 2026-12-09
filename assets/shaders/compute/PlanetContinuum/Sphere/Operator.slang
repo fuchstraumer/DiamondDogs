@@ -105,7 +105,7 @@ void PtEdgeTractionCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float cEdge = 0.5f * (coeffA.z + coeffB.z);
+    const float cEdge = HarmonicEdgeCoeff(coeffA.z, coeffB.z);
     const float4 nLen = EdgeNormalLenIn[eIdx];
     const float4 midDist = EdgeMidDistIn[eIdx];
     const float3 nVec = nLen.xyz;

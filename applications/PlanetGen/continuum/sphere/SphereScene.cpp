@@ -425,6 +425,8 @@ namespace continuum::sphere
             2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (k_Argand * k_ArgandU0));
 
         const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
+        const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);
+        const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
         const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
 
         const double hMeters = k_ChannelHMaxKm * 1000.0;
@@ -473,6 +475,11 @@ namespace continuum::sphere
         u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
         u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSources.size());
         u.Flags = 0u;
+        u.DamageHealDecayW = static_cast<float>(damageHealDecayW);
+        u.DamageGainMy = static_cast<float>(damageGainMy);
+        u.DamageW = static_cast<float>(options.RiftOnsetStrain);
+        u.DamageMaxFactor = static_cast<float>(k_DamageMaxSoftFactor);
+        u.DamagePad = 0.0f;
 
         return u;
     }

@@ -344,6 +344,7 @@ namespace continuum::sphere
         bool ok = writeCells(bufs.Thickness, "thickness.f32")
             && writeCells(bufs.Edot, "edot.f32")
             && writeCells(bufs.Trait, "trait.f32")
+            && writeCells(bufs.Damage, "damage.f32")
             && ReadbackFloats(resources, graph, bufs.Vel, vecReadback, vecScratch)
             && WriteBinaryFloats(dir / "vel_pt.f32", vecScratch)
             && ReadbackFloats(resources, graph, bufs.Drive, vecReadback, vecScratch)
@@ -374,6 +375,8 @@ namespace continuum::sphere
                             uniforms.LcKm, uniforms.LminKm, uniforms.KgOverA0, uniforms.T0Km);
         meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
                             uniforms.EpsKm, uniforms.RuptureKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
+        meta << std::format("  \"damage_w\": {},\n  \"damage_max\": {},\n",
+                            uniforms.DamageW, uniforms.DamageMaxFactor);
         meta << std::format("  \"trait_log2_span\": {},\n  \"drive_alpha\": {},\n  \"pt_iters\": {},\n  \"pt_rel_resid\": {}\n",
                             uniforms.TraitLog2Span, drive_alpha, pt_iters, rel_resid);
         meta << "}\n";

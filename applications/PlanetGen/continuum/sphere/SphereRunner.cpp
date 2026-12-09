@@ -57,6 +57,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, ThicknessKey, std::as_bytes(std::span{ scene.T0 }), "Sphere.Thickness", bufs.Thickness) &&
             CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
+            CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
@@ -163,6 +164,31 @@ namespace continuum::sphere
             }
 
             mgCreated = mgCreated && CreateReadbackBuffer(resources, static_cast<uint64_t>(largest), "Sphere.DumpReadback", out_sim.DumpReadback);
+
+            // The block CSR row offsets per level, so that a reader can find each row's diagonal block (the first)
+            std::error_code dirError{};
+            std::filesystem::create_directories(options.DumpGroupsDir, dirError);
+
+            const auto writeU32 = [&](const std::vector<uint32_t>& values, const std::string& name)
+            {
+                std::ofstream out(options.DumpGroupsDir / name, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(values.data()),
+                          static_cast<std::streamsize>(values.size() * sizeof(uint32_t)));
+            };
+
+            for (size_t level = 0; level < mg.GalRowStart.size(); ++level)
+            {
+                writeU32(mg.GalRowStart[level], std::format("L{}GalRowStart.u32", level));
+                writeU32(mg.GalCols[level], std::format("L{}GalCols.u32", level));
+            }
+
+            for (size_t level = 0; level < mg.ProlongIdx.size(); ++level)
+            {
+                writeU32(mg.ProlongIdx[level], std::format("L{}ProlongIdx.u32", level));
+                std::ofstream weightsOut(options.DumpGroupsDir / std::format("L{}ProlongW.f32", level), std::ios::binary);
+                weightsOut.write(reinterpret_cast<const char*>(mg.ProlongW[level].data()),
+                                 static_cast<std::streamsize>(mg.ProlongW[level].size() * sizeof(float)));
+            }
         }
 
         if (!level_keys.empty())
@@ -276,19 +302,31 @@ namespace continuum::sphere
     std::vector<float> capturedT;
     std::vector<float> capturedVolc;
     std::vector<float> capturedTrait;
+    std::vector<float> capturedDamage;
     std::vector<float> capturedEdot;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
+    std::vector<double> rawTimes;
+    std::vector<double> rawSeaLevels;
     std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
     ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
 
     if (options.DumpRawFrames)
     {
-        const size_t totalFloats = scene.CaptureSteps.size() * static_cast<size_t>(mesh.CellCount);
+        size_t rawFrameCount = 0u;
+
+        for (const int32_t captureStep : scene.CaptureSteps)
+        {
+            const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
+            rawFrameCount += (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy) ? 1u : 0u;
+        }
+
+        const size_t totalFloats = rawFrameCount * static_cast<size_t>(mesh.CellCount);
         capturedT.reserve(totalFloats);
         capturedVolc.reserve(totalFloats);
         capturedTrait.reserve(totalFloats);
+        capturedDamage.reserve(totalFloats);
         capturedEdot.reserve(totalFloats);
     }
 
@@ -480,6 +518,8 @@ namespace continuum::sphere
         totalTimings.VelMs += velMs;
 
         const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
+        const bool rawFrame = options.DumpRawFrames && shouldCapture
+            && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
         const bool isFinal = (step == scene.Steps);
 
         if (shouldCapture || isFinal)
@@ -521,7 +561,7 @@ namespace continuum::sphere
                 finalLandFrac = static_cast<double>(landCells) / static_cast<double>(mesh.CellCount);
             }
 
-            if (options.DumpRawFrames && shouldCapture)
+            if (rawFrame)
             {
                 capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
             }
@@ -543,7 +583,7 @@ namespace continuum::sphere
                 finalPlumeVol *= mesh.CellAreaKm2;
             }
 
-            if (options.DumpRawFrames && shouldCapture)
+            if (rawFrame)
             {
                 capturedVolc.insert(capturedVolc.end(), scratchCell.begin(), scratchCell.end());
             }
@@ -558,7 +598,7 @@ namespace continuum::sphere
                 maxEdotSeen = std::max(maxEdotSeen, eVal);
             }
 
-            if (options.DumpRawFrames && shouldCapture)
+            if (rawFrame)
             {
                 capturedEdot.insert(capturedEdot.end(), scratchCell.begin(), scratchCell.end());
 
@@ -568,6 +608,13 @@ namespace continuum::sphere
                 }
 
                 capturedTrait.insert(capturedTrait.end(), scratchCell.begin(), scratchCell.end());
+
+                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
             }
 
             if (shouldCapture)
@@ -575,14 +622,20 @@ namespace continuum::sphere
                 capturedTimes.push_back(tMy);
                 capturedSeaLevels.push_back(seaLevelKm);
 
+                if (rawFrame)
+                {
+                    rawTimes.push_back(tMy);
+                    rawSeaLevels.push_back(seaLevelKm);
+                }
+
                 if (frameCapture)
                 {
                     const RenderSheetPushParams sheetPush
                     {
                         .sheetParams =
                         {
-                            static_cast<float>(k_SheetWidth),
-                            static_cast<float>(k_SheetHeight),
+                            static_cast<float>(k_SheetWidth * options.SheetScale),
+                            static_cast<float>(k_SheetHeight * options.SheetScale),
                             static_cast<float>(seaLevelKm),
                             0.0f,
                         },
@@ -603,7 +656,7 @@ namespace continuum::sphere
                                                             nextCaptureIdx,
                                                             static_cast<int32_t>(std::round(tMy)));
 
-                    if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth, k_SheetHeight, capName))
+                    if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, capName))
                     {
                         std::cerr << "PlanetContinuumSphere: FrameCapture failed\n";
                         return false;
@@ -615,8 +668,8 @@ namespace continuum::sphere
                         {
                             .sheetParams =
                             {
-                                static_cast<float>(k_SheetWidth),
-                                static_cast<float>(k_SheetHeight),
+                                static_cast<float>(k_SheetWidth * options.SheetScale),
+                                static_cast<float>(k_SheetHeight * options.SheetScale),
                                 static_cast<float>(seaLevelKm),
                                 1.0f,
                             },
@@ -632,7 +685,7 @@ namespace continuum::sphere
 
                         totalTimings.RenderMs += polarMs;
 
-                        if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth, k_SheetHeight, "sheet_polar_final"))
+                        if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, "sheet_polar_final"))
                         {
                             std::cerr << "PlanetContinuumSphere: polar FrameCapture failed\n";
                             return false;
@@ -687,10 +740,13 @@ namespace continuum::sphere
         out_result.PtItersPerStep = std::move(ptItersPerStep);
         out_result.CapturedTimes = std::move(capturedTimes);
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
+        out_result.RawTimes = std::move(rawTimes);
+        out_result.RawSeaLevels = std::move(rawSeaLevels);
         out_result.CapturedShelf = std::move(capturedShelf);
         out_result.CapturedT = std::move(capturedT);
         out_result.CapturedVolc = std::move(capturedVolc);
         out_result.CapturedTrait = std::move(capturedTrait);
+        out_result.CapturedDamage = std::move(capturedDamage);
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
         out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
@@ -728,6 +784,7 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "T_frames.f32", result.CapturedT) &&
                     WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
+                    WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot);
 
                 if (!wrote)
@@ -735,6 +792,19 @@ namespace continuum::sphere
                     std::cerr << "PlanetContinuumSphere: failed to write raw frame binaries\n";
                     return false;
                 }
+
+                // One entry per raw frame: its time and sea level, in the order of the frame binaries
+                std::ofstream rawIndex(options.OutDir / "raw_frames.json");
+                rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n  \"frames\": [\n";
+
+                for (size_t i = 0; i < result.RawTimes.size(); ++i)
+                {
+                    const char* const separator = (i + 1u < result.RawTimes.size()) ? "," : "";
+                    rawIndex << std::format("    {{ \"t_my\": {:.4f}, \"sea_level_km\": {:.6f} }}{}\n",
+                                            result.RawTimes[i], result.RawSeaLevels[i], separator);
+                }
+
+                rawIndex << "  ]\n}\n";
             }
 
             std::string json{};
@@ -845,6 +915,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.Edot);
+        WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);
         WaitAndDestroy(resources, bufs.Volc);
         WaitAndDestroy(resources, bufs.Thickness);

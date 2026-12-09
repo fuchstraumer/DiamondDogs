@@ -104,7 +104,15 @@ void AdvectEdgeFluxCS(uint3 tid : SV_DispatchThreadID)
     const float edgeLen = nLen.w;
     const float dist = EdgeMidDistIn[eIdx].w;
 
-    const float vn = 0.5f * dot(VelIn[cells.x].xyz + VelIn[cells.y].xyz, nVec);
+    const float tA = ThicknessIn[cells.x];
+    const float tB = ThicknessIn[cells.y];
+    const bool landA = (tA > Uniforms.EpsKm);
+    const bool landB = (tB > Uniforms.EpsKm);
+    // An empty ocean cell has no crust to block an advancing coast; use the land velocity on land-ocean edges.
+    const float3 vFace = (landA != landB)
+        ? (landA ? VelIn[cells.x].xyz : VelIn[cells.y].xyz)
+        : (0.5f * (VelIn[cells.x].xyz + VelIn[cells.y].xyz));
+    const float vn = dot(vFace, nVec);
     const float absVn = abs(vn);
 
     if (absVn < 1e-12f)
@@ -215,6 +223,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
     float dT = 0.0f;
     float dVolc = 0.0f;
     float dTrait = 0.0f;
+    float dDamage = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -241,11 +250,13 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         dT += signedDelta;
         dVolc += signedDelta * (VolcIn[up] * invTUp);
         dTrait += signedDelta * (TraitIn[up] * invTUp);
+        dDamage += signedDelta * (DamageIn[up] * invTUp);
     }
 
     const float tEuler = max(ThicknessIn[idx] + dT * invArea, 0.0f);
     const float vEuler = max(VolcIn[idx] + dVolc * invArea, 0.0f);
     const float trEuler = TraitIn[idx] + dTrait * invArea;
+    const float dmgEuler = max(DamageIn[idx] + dDamage * invArea, 0.0f);
 
     if (isStage2 != 0u)
     {
@@ -253,12 +264,14 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         ThicknessOut[idx] = 0.5f * (ThicknessBaseIn[idx] + tEuler);
         VolcOut[idx] = 0.5f * (VolcBaseIn[idx] + vEuler);
         TraitOut[idx] = 0.5f * (TraitBaseIn[idx] + trEuler);
+        DamageOut[idx] = 0.5f * (DamageBaseIn[idx] + dmgEuler);
     }
     else
     {
         ThicknessOut[idx] = tEuler;
         VolcOut[idx] = vEuler;
         TraitOut[idx] = trEuler;
+        DamageOut[idx] = dmgEuler;
     }
 }
 

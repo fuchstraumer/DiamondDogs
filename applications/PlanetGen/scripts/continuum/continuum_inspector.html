@@ -1,0 +1,1147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>PlanetContinuum Capture &amp; Telemetry Inspector</title>
+<style>
+  :root {
+    --bg: #0d1016;
+    --panel: #141922;
+    --panel-alt: #1a212d;
+    --border: #263142;
+    --text: #dce4f0;
+    --muted: #8494aa;
+    --accent: #4aa3ff;
+    --accent-dim: #1d3c60;
+    --warn: #f5a623;
+    --good: #4cd97b;
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px; overflow: hidden;
+    user-select: none;
+  }
+  #app {
+    display: grid;
+    grid-template-rows: 46px 1fr 56px;
+    grid-template-columns: 1fr 340px;
+    width: 100vw; height: 100vh;
+  }
+  /* Top bar */
+  #topbar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 7px;
+    padding: 0 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    overflow-x: auto; white-space: nowrap;
+  }
+  .brand { font-weight: 700; color: var(--accent); letter-spacing: 0.4px; margin-right: 4px; }
+  select, button, input[type="text"], textarea {
+    background: var(--panel-alt); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px;
+    font-family: var(--sans); font-size: 12px;
+  }
+  select { padding: 4px 6px; max-width: 260px; }
+  button { padding: 4px 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
+  .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+  #layer-pills { display: flex; gap: 4px; align-items: center; }
+  .pill { padding: 3px 7px; border-radius: 3px; font-size: 11.5px; font-family: var(--mono); }
+  .pill kbd { opacity: 0.55; font-size: 10px; margin-right: 3px; }
+
+  /* Viewport */
+  #viewport-wrap {
+    position: relative; overflow: hidden; background: #07090d;
+    min-width: 0; min-height: 0;
+    cursor: grab;
+  }
+  #viewport-wrap.panning { cursor: grabbing; }
+  #viewport-wrap.wiping { cursor: ew-resize; }
+  #viewport-wrap.roi-mode { cursor: crosshair; }
+  #canvas { display: block; width: 100%; height: 100%; }
+  #hud-tl, #hud-bl {
+    position: absolute; left: 10px; pointer-events: none;
+    background: rgba(13, 16, 22, 0.84); border: 1px solid var(--border);
+    border-radius: 4px; padding: 5px 8px; font-family: var(--mono); font-size: 11px;
+    line-height: 1.45; backdrop-filter: blur(4px);
+  }
+  #hud-tl { top: 10px; }
+  #hud-bl { bottom: 10px; color: var(--muted); }
+  #wipe-badge {
+    position: absolute; top: 10px; right: 10px; pointer-events: none;
+    background: rgba(13, 16, 22, 0.88); border: 1px solid var(--accent);
+    border-radius: 4px; padding: 4px 8px; font-family: var(--mono); font-size: 11px;
+    display: none;
+  }
+
+  /* Right sidebar */
+  #sidebar {
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow-y: auto;
+    padding: 10px; gap: 10px;
+    user-select: text;
+  }
+  .card {
+    background: var(--panel-alt); border: 1px solid var(--border);
+    border-radius: 6px; padding: 9px 10px;
+  }
+  .card h3 {
+    margin: 0 0 6px 0; font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.7px; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .kv {
+    display: grid; grid-template-columns: 108px 1fr; gap: 3px 8px;
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--text); word-break: break-word; }
+  .badge {
+    display: inline-block; padding: 1px 5px; border-radius: 3px;
+    font-family: var(--mono); font-size: 10px; background: var(--accent-dim); color: #cde6ff;
+  }
+  .badge.warn { background: #3f2d11; color: var(--warn); }
+  .badge.good { background: #143824; color: var(--good); }
+  .legend-desc { font-size: 11px; color: var(--muted); margin-bottom: 6px; line-height: 1.35; }
+  .cbar { height: 12px; border-radius: 3px; border: 1px solid var(--border); width: 100%; margin: 6px 0 3px 0; }
+  .cbar-ticks { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  #shelf-chart { width: 100%; height: 78px; display: block; margin-top: 6px; background: #0b0e14; border: 1px solid var(--border); border-radius: 4px; }
+  textarea#query-preview {
+    width: 100%; height: 112px; resize: vertical;
+    font-family: var(--mono); font-size: 11px; padding: 6px;
+    background: #0b0e14; color: #c8d7ec; line-height: 1.38;
+  }
+  input#query-note { width: 100%; padding: 5px 7px; margin-top: 6px; }
+  .btn-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .btn-primary { background: var(--accent-dim); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+  /* Bottom transport */
+  #transport {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 14px;
+    background: var(--panel); border-top: 1px solid var(--border);
+  }
+  #scrubber { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  #frame-label { font-family: var(--mono); font-size: 12px; min-width: 165px; text-align: right; }
+  #cache-label { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 96px; text-align: right; }
+  kbd {
+    background: #0b0e14; border: 1px solid var(--border); border-radius: 3px;
+    padding: 0 4px; font-family: var(--mono); font-size: 10px; color: var(--text);
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- TOP BAR -->
+  <div id="topbar">
+    <span class="brand">CONTINUUM</span>
+    <select id="run-select" title="Primary capture run"></select>
+    <button id="btn-refresh" title="Rescan capture directory (R)">↻</button>
+    <div class="sep"></div>
+    <div id="layer-pills"></div>
+    <div class="sep"></div>
+    <select id="compare-layer-select" title="Wipe compare against another layer of this run">
+      <option value="">Wipe Layer: Off</option>
+    </select>
+    <select id="compare-run-select" title="Wipe compare against another run at the same timeline position">
+      <option value="">Wipe Run: Off</option>
+    </select>
+    <div class="sep"></div>
+    <button id="btn-nearest" class="active" title="Nearest-neighbor crisp pixels (N)">Crisp</button>
+    <button id="btn-fit" title="Fit to viewport (F)">Fit</button>
+    <button id="btn-1x" title="1:1 native pixel zoom (0)">1:1</button>
+  </div>
+
+  <!-- CANVAS VIEWPORT -->
+  <div id="viewport-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="hud-tl">Loading runs...</div>
+    <div id="wipe-badge"></div>
+    <div id="hud-bl">Wheel: zoom &middot; Drag: pan &middot; Shift+Drag: ROI box &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; &larr;/&rarr;: frame &middot; 1-8: layer &middot; C: copy</div>
+  </div>
+
+  <!-- RIGHT SIDEBAR -->
+  <div id="sidebar">
+    <div class="card">
+      <h3>
+        <span id="legend-title">Layer</span>
+        <span id="legend-badge" class="badge">atlas</span>
+      </h3>
+      <div id="legend-body"></div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Run Summary</span>
+        <span id="run-badge" class="badge">—</span>
+      </h3>
+      <div class="kv" id="summary-kv"></div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Shelf &amp; Coast (at t)</span>
+        <span id="shelf-badge" class="badge">—</span>
+      </h3>
+      <div class="kv" id="shelf-kv"></div>
+      <svg id="shelf-chart" viewBox="0 0 300 78" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="card" id="roi-card" style="display:none;">
+      <h3>
+        <span>ROI Box (Shift+Drag)</span>
+        <button id="btn-clear-roi" style="padding:1px 6px;font-size:10px;">Clear</button>
+      </h3>
+      <div class="kv" id="roi-kv"></div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Cell Probe &amp; Query</span>
+        <span id="probe-badge" class="badge">hover / click</span>
+      </h3>
+      <div class="kv" id="probe-kv">
+        <span class="k">status</span><span class="v">Move cursor over an equirectangular panel</span>
+      </div>
+      <input id="query-note" type="text" placeholder="Optional note (e.g. 'why is this stripe here?')" />
+      <div class="btn-row" style="margin-top:6px;">
+        <button id="btn-copy-probe" class="btn-primary">Copy Query (C)</button>
+        <button id="btn-clear-pin">Unpin</button>
+      </div>
+      <textarea id="query-preview" readonly style="margin-top:6px;"></textarea>
+    </div>
+  </div>
+
+  <!-- BOTTOM TRANSPORT -->
+  <div id="transport">
+    <button id="btn-play" title="Play / Pause (Space)">▶ Play</button>
+    <button id="btn-prev" title="Previous frame (Left)">◀</button>
+    <button id="btn-next" title="Next frame (Right)">▶</button>
+    <select id="fps-select" title="Playback FPS">
+      <option value="5">5 fps</option>
+      <option value="12">12 fps</option>
+      <option value="25" selected>25 fps</option>
+      <option value="50">50 fps</option>
+    </select>
+    <input id="scrubber" type="range" min="0" max="0" value="0" />
+    <span id="frame-label">0 / 0 (0 My)</span>
+    <span id="cache-label">cache: 0</span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const LAYERS = [
+    {
+      id: "atlas", label: "Atlas", key: "1", col: 0, row: 0,
+      desc: "Airy elevation relative to fixed-volume sea level. Blue = ocean, teal = flooded shelf, green/tan/orange = land & plateaus.",
+      grad: "linear-gradient(90deg, #0c2654 0%, #27739e 35%, #4a8d42 52%, #c9b55c 76%, #d96b38 100%)",
+      ticks: ["Ocean", "Shelf", "Coast", "Plateau", "Peak"]
+    },
+    {
+      id: "thickness", label: "Thickness", key: "2", col: 1, row: 0,
+      desc: "Continental crust thickness T (km). Dark = 0 km ocean, blue/teal = brittle (< 9 km) & thin shelf, green = T0 (36 km), yellow/red = 50-65+ km.",
+      grad: "linear-gradient(90deg, #070d1f 0%, #1d4e89 22%, #2fa48b 50%, #d4d94b 78%, #e04726 100%)",
+      ticks: ["0 km", "9 km", "36 km", "50 km", "65+ km"]
+    },
+    {
+      id: "mantle", label: "Mantle", key: "3", col: 2, row: 0,
+      desc: "Mantle source map (red = upwelling / rift, blue = downwelling / suture), white coastlines, and mantle drive arrows (full cell = 50 km/My).",
+      grad: "linear-gradient(90deg, #2b6dff 0%, #242a34 50%, #ff542b 100%)",
+      ticks: ["Downwelling", "Neutral", "Upwelling"]
+    },
+    {
+      id: "trait", label: "Trait", key: "4", col: 0, row: 1,
+      desc: "Advected stiffness trait in [-1, 1] (0.25x soft terrane to 4x stiff craton). Blue = weak/soft, orange/gold = stiff craton.",
+      grad: "linear-gradient(90deg, #3c7dd9 0%, #8a95a3 50%, #e8a435 100%)",
+      ticks: ["-1 (0.25x)", "0 (1.0x)", "+1 (4.0x)"]
+    },
+    {
+      id: "strain", label: "Strain", key: "5", col: 1, row: 1,
+      desc: "Smoothed strain-rate magnitude edot (1/My). Bright pink/yellow = active rifting, collision, or shear zones.",
+      grad: "linear-gradient(90deg, #0e1018 0%, #5c223c 38%, #c93b60 72%, #ffe863 100%)",
+      ticks: ["0", "Low", "Active", "Peak"]
+    },
+    {
+      id: "motion", label: "Motion", key: "6", col: 2, row: 1,
+      desc: "Dimmed atlas with solved crust velocity arrows (bright over land, fainter over ocean where v = mantle drive).",
+      grad: "linear-gradient(90deg, #12283d 0%, #3d5c38 60%, #7d683b 100%)",
+      ticks: ["Ocean drive", "Land solve"]
+    },
+    {
+      id: "sheet", label: "3x2 Sheet", key: "7", col: -1, row: -1,
+      desc: "Full 3x2 composite sheet: Atlas / Thickness / Mantle (top), Trait / Strain / Motion (bottom).",
+      grad: "", ticks: []
+    },
+    {
+      id: "polar", label: "Polar", key: "8", col: -2, row: -2,
+      desc: "Final North & South hemisphere polar projection sheet (polar_final.png, when present).",
+      grad: "", ticks: []
+    }
+  ];
+
+  const state = {
+    runs: [],
+    run: null,
+    compareRun: null,
+    layerId: "atlas",
+    compareLayerId: "",
+    frameIdx: 0,
+    playing: false,
+    fps: 25,
+    lastPlayTs: 0,
+    nearest: true,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    wipeFrac: 0.5,
+    draggingPan: false,
+    draggingWipe: false,
+    draggingRoi: false,
+    roi: null,      // { u0, v0, u1, v1 } in normalized panel UV [0, 1]
+    roiCenterProbe: null,
+    dragStartX: 0,
+    dragStartY: 0,
+    dragPanStartX: 0,
+    dragPanStartY: 0,
+    pinnedProbe: null,
+    lastProbe: null,
+    probePending: false,
+    imgCache: new Map(), // url -> HTMLImageElement
+    maxCache: 120
+  };
+
+  const els = {
+    runSelect: document.getElementById("run-select"),
+    btnRefresh: document.getElementById("btn-refresh"),
+    layerPills: document.getElementById("layer-pills"),
+    compareLayerSelect: document.getElementById("compare-layer-select"),
+    compareRunSelect: document.getElementById("compare-run-select"),
+    btnNearest: document.getElementById("btn-nearest"),
+    btnFit: document.getElementById("btn-fit"),
+    btn1x: document.getElementById("btn-1x"),
+    viewportWrap: document.getElementById("viewport-wrap"),
+    canvas: document.getElementById("canvas"),
+    hudTl: document.getElementById("hud-tl"),
+    wipeBadge: document.getElementById("wipe-badge"),
+    legendTitle: document.getElementById("legend-title"),
+    legendBadge: document.getElementById("legend-badge"),
+    legendBody: document.getElementById("legend-body"),
+    runBadge: document.getElementById("run-badge"),
+    summaryKv: document.getElementById("summary-kv"),
+    shelfBadge: document.getElementById("shelf-badge"),
+    shelfKv: document.getElementById("shelf-kv"),
+    shelfChart: document.getElementById("shelf-chart"),
+    probeBadge: document.getElementById("probe-badge"),
+    probeKv: document.getElementById("probe-kv"),
+    roiCard: document.getElementById("roi-card"),
+    roiKv: document.getElementById("roi-kv"),
+    btnClearRoi: document.getElementById("btn-clear-roi"),
+    queryNote: document.getElementById("query-note"),
+    queryPreview: document.getElementById("query-preview"),
+    btnCopyProbe: document.getElementById("btn-copy-probe"),
+    btnClearPin: document.getElementById("btn-clear-pin"),
+    btnPlay: document.getElementById("btn-play"),
+    btnPrev: document.getElementById("btn-prev"),
+    btnNext: document.getElementById("btn-next"),
+    fpsSelect: document.getElementById("fps-select"),
+    scrubber: document.getElementById("scrubber"),
+    frameLabel: document.getElementById("frame-label"),
+    cacheLabel: document.getElementById("cache-label"),
+  };
+
+  const ctx = els.canvas.getContext("2d");
+
+  function getLayer(id) {
+    return LAYERS.find(l => l.id === id) || LAYERS[0];
+  }
+
+  function fileUrl(runId, file) {
+    return `/api/file?run=${encodeURIComponent(runId)}&file=${encodeURIComponent(file)}`;
+  }
+
+  function loadImage(url, onReady) {
+    const cached = state.imgCache.get(url);
+    if (cached) {
+      state.imgCache.delete(url);
+      state.imgCache.set(url, cached);
+      if (cached.complete && cached.naturalWidth > 0) {
+        return cached;
+      }
+      if (onReady && !cached._hasRenderHook) {
+        cached._hasRenderHook = true;
+        cached.addEventListener("load", () => { cached._hasRenderHook = false; onReady(cached); }, { once: true });
+      }
+      return cached;
+    }
+    const img = new Image();
+    img.decoding = "async";
+    if (onReady) {
+      img._hasRenderHook = true;
+      img.addEventListener("load", () => {
+        img._hasRenderHook = false;
+        updateCacheLabel();
+        onReady(img);
+      }, { once: true });
+    } else {
+      img.addEventListener("load", () => updateCacheLabel(), { once: true });
+    }
+    img.src = url;
+    state.imgCache.set(url, img);
+    while (state.imgCache.size > state.maxCache) {
+      const oldest = state.imgCache.keys().next().value;
+      state.imgCache.delete(oldest);
+    }
+    updateCacheLabel();
+    return img;
+  }
+
+  function updateCacheLabel() {
+    els.cacheLabel.textContent = `cache: ${state.imgCache.size}`;
+  }
+
+  function currentFrameObj(run, idx) {
+    if (!run || !run.frames || run.frames.length === 0) return null;
+    const clamped = Math.max(0, Math.min(idx, run.frames.length - 1));
+    return run.frames[clamped];
+  }
+
+  function matchCompareFrame(compareRun, primaryFrame) {
+    if (!compareRun || !primaryFrame || !compareRun.frames.length) return null;
+    // Match closest time in My
+    let best = compareRun.frames[0];
+    let bestDiff = Math.abs(best.my - primaryFrame.my);
+    for (const f of compareRun.frames) {
+      const d = Math.abs(f.my - primaryFrame.my);
+      if (d < bestDiff) {
+        best = f;
+        bestDiff = d;
+      }
+    }
+    return best;
+  }
+
+  function viewDimensions() {
+    if (!state.run) return { w: 768, h: 384 };
+    const layer = getLayer(state.layerId);
+    if (layer.id === "sheet") return { w: state.run.sheet_w, h: state.run.sheet_h };
+    if (layer.id === "polar") return { w: state.run.sheet_w, h: state.run.sheet_h };
+    return { w: state.run.panel_w, h: state.run.panel_h };
+  }
+
+  function fitView() {
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const { w, h } = viewDimensions();
+    const pad = 20;
+    const scale = Math.min((rect.width - pad) / w, (rect.height - pad) / h);
+    state.zoom = Math.max(0.1, scale);
+    state.panX = (rect.width - w * state.zoom) * 0.5;
+    state.panY = (rect.height - h * state.zoom) * 0.5;
+    render();
+  }
+
+  function reset1x() {
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const { w, h } = viewDimensions();
+    state.zoom = 1.0;
+    state.panX = (rect.width - w) * 0.5;
+    state.panY = (rect.height - h) * 0.5;
+    render();
+  }
+
+  function drawLayerSlice(img, run, layerId, dx, dy, dw, dh) {
+    if (!img || !img.complete || img.naturalWidth === 0) return;
+    const layer = getLayer(layerId);
+    if (layer.id === "sheet" || layer.id === "polar") {
+      ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      return;
+    }
+    const pw = Math.floor(img.naturalWidth / 3);
+    const ph = Math.floor(img.naturalHeight / 2);
+    const sx = layer.col * pw;
+    const sy = layer.row * ph;
+    ctx.drawImage(img, sx, sy, pw, ph, dx, dy, dw, dh);
+  }
+
+  function isWipeActive() {
+    if (state.layerId === "polar") return false;
+    return Boolean(state.compareLayerId || state.compareRun);
+  }
+
+  function render() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const cw = Math.max(1, Math.floor(rect.width * dpr));
+    const ch = Math.max(1, Math.floor(rect.height * dpr));
+    if (els.canvas.width !== cw || els.canvas.height !== ch) {
+      els.canvas.width = cw;
+      els.canvas.height = ch;
+    }
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#07090d";
+    ctx.fillRect(0, 0, rect.width, rect.height);
+    ctx.imageSmoothingEnabled = !state.nearest;
+
+    if (!state.run) {
+      ctx.restore();
+      return;
+    }
+
+    const { w, h } = viewDimensions();
+    const dx = state.panX;
+    const dy = state.panY;
+    const dw = w * state.zoom;
+    const dh = h * state.zoom;
+
+    const frame = currentFrameObj(state.run, state.frameIdx);
+    const primaryFile = (state.layerId === "polar") ? (state.run.polar_file || "sheet_polar_final.png") : (frame ? frame.file : null);
+
+    if (primaryFile) {
+      const imgA = loadImage(fileUrl(state.run.id, primaryFile), () => render());
+      drawLayerSlice(imgA, state.run, state.layerId, dx, dy, dw, dh);
+
+      if (isWipeActive() && frame) {
+        const wipeX = dx + dw * state.wipeFrac;
+        let imgB = imgA;
+        let runB = state.run;
+        let layerB = state.compareLayerId || state.layerId;
+
+        if (state.compareRun) {
+          runB = state.compareRun;
+          const frameB = matchCompareFrame(runB, frame);
+          if (frameB) {
+            imgB = loadImage(fileUrl(runB.id, frameB.file), () => render());
+          }
+        }
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(wipeX, dy, Math.max(0, dx + dw - wipeX), dh);
+        ctx.clip();
+        drawLayerSlice(imgB, runB, layerB, dx, dy, dw, dh);
+        ctx.restore();
+
+        // Wipe divider line
+        ctx.strokeStyle = "#4aa3ff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(wipeX, dy);
+        ctx.lineTo(wipeX, dy + dh);
+        ctx.stroke();
+
+        // Handle pill
+        const midY = dy + dh * 0.5;
+        ctx.fillStyle = "#1d3c60";
+        ctx.strokeStyle = "#4aa3ff";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(wipeX - 10, midY - 16, 20, 32, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#fff";
+        ctx.font = "11px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("↔", wipeX, midY);
+
+        const rightLabel = state.compareRun
+          ? `${state.compareRun.id.split("/").pop()} (${getLayer(layerB).label})`
+          : getLayer(layerB).label;
+        els.wipeBadge.style.display = "block";
+        els.wipeBadge.textContent = `Left: ${getLayer(state.layerId).label}  |  Right: ${rightLabel}`;
+      } else {
+        els.wipeBadge.style.display = "none";
+      }
+
+      // Subtle border around image
+      ctx.strokeStyle = "#263142";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(dx - 0.5, dy - 0.5, dw + 1, dh + 1);
+
+      // Draw ROI box (Shift+Drag) in panel UV space
+      if (state.roi && state.layerId !== "polar") {
+        const uMin = Math.min(state.roi.u0, state.roi.u1);
+        const uMax = Math.max(state.roi.u0, state.roi.u1);
+        const vMin = Math.min(state.roi.v0, state.roi.v1);
+        const vMax = Math.max(state.roi.v0, state.roi.v1);
+        const drawBox = (ox, oy, bw, bh) => {
+          const rx = ox + uMin * bw;
+          const ry = oy + vMin * bh;
+          const rw = (uMax - uMin) * bw;
+          const rh = (vMax - vMin) * bh;
+          ctx.save();
+          ctx.fillStyle = "rgba(245, 166, 35, 0.14)";
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeStyle = "#f5a623";
+          ctx.lineWidth = 1.75;
+          ctx.setLineDash([5, 3]);
+          ctx.strokeRect(rx, ry, rw, rh);
+          ctx.restore();
+        };
+        if (state.layerId === "sheet") {
+          const pw = dw / 3;
+          const ph = dh / 2;
+          for (let r = 0; r < 2; ++r) {
+            for (let c = 0; c < 3; ++c) {
+              drawBox(dx + c * pw, dy + r * ph, pw, ph);
+            }
+          }
+        } else {
+          drawBox(dx, dy, dw, dh);
+        }
+      }
+    }
+
+    ctx.restore();
+    updateHud();
+  }
+
+  function updateHud() {
+    if (!state.run) {
+      els.hudTl.textContent = "No continuum runs found in captures directory.";
+      return;
+    }
+    const frame = currentFrameObj(state.run, state.frameIdx);
+    const layer = getLayer(state.layerId);
+    const tStr = frame ? `${frame.my} My` : "—";
+    const s = state.run.summary || {};
+    const ord = s.order !== undefined ? `o${s.order}` : "";
+    els.hudTl.innerHTML = `<b>${state.run.id}</b> ${ord} &middot; ${layer.label} &middot; <b>t = ${tStr}</b> &middot; ${(state.zoom * 100).toFixed(0)}%`;
+  }
+
+  function buildLayerPills() {
+    els.layerPills.innerHTML = "";
+    els.compareLayerSelect.innerHTML = `<option value="">Wipe Layer: Off</option>`;
+    for (const l of LAYERS) {
+      if (l.id === "polar" && (!state.run || !state.run.has_polar)) continue;
+      const btn = document.createElement("button");
+      btn.className = "pill" + (l.id === state.layerId ? " active" : "");
+      btn.innerHTML = `<kbd>${l.key}</kbd>${l.label}`;
+      btn.addEventListener("click", () => setLayer(l.id));
+      els.layerPills.appendChild(btn);
+
+      if (l.col >= 0) {
+        const opt = document.createElement("option");
+        opt.value = l.id;
+        opt.textContent = `Wipe: ${l.label}`;
+        if (l.id === state.compareLayerId) opt.selected = true;
+        els.compareLayerSelect.appendChild(opt);
+      }
+    }
+  }
+
+  function updateLegend() {
+    const l = getLayer(state.layerId);
+    els.legendTitle.textContent = l.label;
+    els.legendBadge.textContent = l.id;
+    let html = `<div class="legend-desc">${l.desc}</div>`;
+    if (l.grad) {
+      html += `<div class="cbar" style="background:${l.grad};"></div>`;
+      html += `<div class="cbar-ticks">${l.ticks.map(t => `<span>${t}</span>`).join("")}</div>`;
+    }
+    els.legendBody.innerHTML = html;
+  }
+
+  function updateSummary() {
+    const s = (state.run && state.run.summary) || {};
+    els.runBadge.textContent = s.name ? `${s.name} o${s.order ?? "?"}` : "no summary.json";
+    const rows = [
+      ["cells / dx", s.cell_count ? `${s.cell_count.toLocaleString()} (${Number(s.dx_km).toFixed(1)} km)` : "—"],
+      ["dt / steps", s.dt_my ? `${Number(s.dt_my).toFixed(3)} My / ${s.n_steps}` : "—"],
+      ["BiCG iters", s.pt_iters_mean !== undefined ? `mean ${s.pt_iters_mean} / max ${s.pt_iters_max}` : "—"],
+      ["max resid", s.max_rel_resid !== undefined ? Number(s.max_rel_resid).toExponential(2) : "—"],
+      ["Tmax / edot", s.final_tmax !== undefined ? `${Number(s.final_tmax).toFixed(2)} km / ${Number(s.max_edot).toFixed(3)}` : "—"],
+      ["ledger err", s.ledger_rel_err !== undefined ? Number(s.ledger_rel_err).toExponential(2) : "—"],
+      ["wall / raw", `${s.wall_seconds !== undefined ? Number(s.wall_seconds).toFixed(1) + " s" : "—"} / ${state.run && state.run.has_raw ? "yes" : "no"}`]
+    ];
+    els.summaryKv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+  }
+
+  function updateShelfPanel() {
+    const s = (state.run && state.run.summary) || {};
+    const shelf = Array.isArray(s.shelf) ? s.shelf : [];
+    const frame = currentFrameObj(state.run, state.frameIdx);
+    if (!shelf.length || !frame) {
+      els.shelfBadge.textContent = "n/a";
+      els.shelfKv.innerHTML = `<span class="k">status</span><span class="v">No shelf array in summary.json</span>`;
+      els.shelfChart.innerHTML = "";
+      return;
+    }
+
+    let best = shelf[0];
+    let bestDiff = Math.abs(best.t_my - frame.my);
+    let bestIdx = 0;
+    for (let i = 0; i < shelf.length; ++i) {
+      const d = Math.abs(shelf[i].t_my - frame.my);
+      if (d < bestDiff) { best = shelf[i]; bestDiff = d; bestIdx = i; }
+    }
+
+    els.shelfBadge.textContent = `t=${best.t_my.toFixed(0)} My`;
+    const rows = [
+      ["land / crust", `${(best.land_frac * 100).toFixed(1)}% / ${(best.crust_frac * 100).toFixed(1)}%`],
+      ["shelf (sphere)", `${(best.shelf_frac * 100).toFixed(2)}%`],
+      ["shelf / crust", `${(best.shelf_of_crust_frac * 100).toFixed(1)}%`],
+      ["mean width", `${best.mean_shelf_width_km.toFixed(0)} km`],
+      ["coast length", `${(best.coast_km / 1000).toFixed(1)}k km`]
+    ];
+    els.shelfKv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+
+    // Sparkline: shelf_of_crust_frac (cyan) and land_frac (green)
+    const W = 300, H = 78, pad = 6;
+    const maxT = Math.max(1, shelf[shelf.length - 1].t_my);
+    const ptsShelf = shelf.map(e => {
+      const x = pad + (e.t_my / maxT) * (W - 2 * pad);
+      const y = H - pad - Math.min(1, e.shelf_of_crust_frac / 0.6) * (H - 2 * pad);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const ptsLand = shelf.map(e => {
+      const x = pad + (e.t_my / maxT) * (W - 2 * pad);
+      const y = H - pad - Math.min(1, e.land_frac / 0.35) * (H - 2 * pad);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const curX = pad + (best.t_my / maxT) * (W - 2 * pad);
+
+    els.shelfChart.innerHTML = `
+      <polyline fill="none" stroke="#4aa3ff" stroke-width="1.6" points="${ptsShelf}" />
+      <polyline fill="none" stroke="#4cd97b" stroke-width="1.3" opacity="0.85" points="${ptsLand}" />
+      <line x1="${curX.toFixed(1)}" y1="2" x2="${curX.toFixed(1)}" y2="${H - 2}" stroke="#f5a623" stroke-width="1.4" />
+      <text x="6" y="12" fill="#4aa3ff" font-size="9" font-family="monospace">shelf/crust (0-60%)</text>
+      <text x="165" y="12" fill="#4cd97b" font-size="9" font-family="monospace">land (0-35%)</text>
+    `;
+  }
+
+  function setLayer(id) {
+    const prevMode = (state.layerId === "sheet" || state.layerId === "polar");
+    state.layerId = id;
+    const nextMode = (id === "sheet" || id === "polar");
+    buildLayerPills();
+    updateLegend();
+    if (prevMode !== nextMode) fitView();
+    else render();
+  }
+
+  function setFrame(idx) {
+    if (!state.run || !state.run.frames.length) return;
+    const n = state.run.frames.length;
+    state.frameIdx = Math.max(0, Math.min(idx, n - 1));
+    els.scrubber.value = String(state.frameIdx);
+    const f = state.run.frames[state.frameIdx];
+    els.frameLabel.textContent = `${state.frameIdx + 1} / ${n} (${f.my} My)`;
+    updateShelfPanel();
+    render();
+    if (state.roi) updateRoiUi();
+    else updateQueryPreview();
+
+    // Prefetch +-2 neighbors for smooth scrubbing
+    for (const delta of [1, 2, -1]) {
+      const nf = currentFrameObj(state.run, state.frameIdx + delta);
+      if (nf) loadImage(fileUrl(state.run.id, nf.file));
+    }
+  }
+
+  function selectRun(runId) {
+    const r = state.runs.find(x => x.id === runId) || state.runs[0] || null;
+    state.run = r;
+    if (state.compareRun && state.run && state.compareRun.id === state.run.id) {
+      state.compareRun = null;
+      els.compareRunSelect.value = "";
+    }
+    if (r) {
+      els.runSelect.value = r.id;
+      els.scrubber.max = String(Math.max(0, r.frames.length - 1));
+      if (state.layerId === "polar" && !r.has_polar) state.layerId = "atlas";
+      buildLayerPills();
+      updateLegend();
+      updateSummary();
+      setFrame(Math.min(state.frameIdx, Math.max(0, r.frames.length - 1)));
+      fitView();
+    } else {
+      render();
+    }
+  }
+
+  async function fetchRuns(refresh = false) {
+    const res = await fetch(`/api/runs${refresh ? "?refresh=1" : ""}`);
+    const data = await res.json();
+    state.runs = data.runs || [];
+
+    els.runSelect.innerHTML = "";
+    els.compareRunSelect.innerHTML = `<option value="">Wipe Run: Off</option>`;
+    for (const r of state.runs) {
+      const opt = document.createElement("option");
+      opt.value = r.id;
+      opt.textContent = `${r.id} (${r.frame_count}f)`;
+      els.runSelect.appendChild(opt);
+
+      const copt = document.createElement("option");
+      copt.value = r.id;
+      copt.textContent = `Run: ${r.id}`;
+      els.compareRunSelect.appendChild(copt);
+    }
+
+    const keepId = state.run && state.runs.some(x => x.id === state.run.id) ? state.run.id : (state.runs[0] ? state.runs[0].id : null);
+    if (keepId) selectRun(keepId);
+    else render();
+  }
+
+  function screenToPanelUv(clientX, clientY) {
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const { w, h } = viewDimensions();
+    const u = (x - state.panX) / (w * state.zoom);
+    const v = (y - state.panY) / (h * state.zoom);
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+
+    if (state.layerId === "polar") return null;
+    if (state.layerId === "sheet") {
+      // Map 3x2 sheet click into its sub-panel UV
+      const pu = (u * 3) % 1;
+      const pv = (v * 2) % 1;
+      return { u: pu, v: pv };
+    }
+    return { u, v };
+  }
+
+  async function probeAt(clientX, clientY, pin = false) {
+    if (!state.run || state.probePending) return;
+    const uv = screenToPanelUv(clientX, clientY);
+    if (!uv) return;
+    state.probePending = true;
+    try {
+      const url = `/api/probe?run=${encodeURIComponent(state.run.id)}&u=${uv.u.toFixed(5)}&v=${uv.v.toFixed(5)}&frame=${state.frameIdx}`;
+      const res = await fetch(url);
+      const p = await res.json();
+      if (p.ok) {
+        state.lastProbe = p;
+        if (pin) state.pinnedProbe = p;
+        renderProbe(state.pinnedProbe || p, Boolean(state.pinnedProbe));
+      }
+    } finally {
+      state.probePending = false;
+    }
+  }
+
+  function uvToLatLon(u, v) {
+    const lon = (u - 0.5) * 360.0;
+    const lat = (0.5 - v) * 180.0;
+    return { lat, lon };
+  }
+
+  function updateQueryPreview() {
+    if (!state.run) return;
+    const frame = currentFrameObj(state.run, state.frameIdx);
+    const lines = [
+      `run=${state.run.id} frame=${state.frameIdx} (t=${frame ? frame.my : 0} My) layer=${state.layerId}`
+    ];
+    if (state.compareRun) {
+      lines.push(`compare_run=${state.compareRun.id}`);
+    } else if (state.compareLayerId) {
+      lines.push(`compare_layer=${state.compareLayerId}`);
+    }
+    if (state.roi) {
+      const uMin = Math.min(state.roi.u0, state.roi.u1);
+      const uMax = Math.max(state.roi.u0, state.roi.u1);
+      const vMin = Math.min(state.roi.v0, state.roi.v1);
+      const vMax = Math.max(state.roi.v0, state.roi.v1);
+      const tl = uvToLatLon(uMin, vMin);
+      const br = uvToLatLon(uMax, vMax);
+      const pw = state.run.panel_w || 768;
+      const ph = state.run.panel_h || 384;
+      const x0 = Math.round(uMin * pw), x1 = Math.round(uMax * pw);
+      const y0 = Math.round(vMin * ph), y1 = Math.round(vMax * ph);
+      lines.push(`roi_lat=[${br.lat.toFixed(1)}, ${tl.lat.toFixed(1)}] roi_lon=[${tl.lon.toFixed(1)}, ${br.lon.toFixed(1)}] roi_px=[${x0}..${x1}, ${y0}..${y1}]`);
+      if (state.roiCenterProbe) {
+        const cp = state.roiCenterProbe;
+        lines.push(`roi_center: lat=${cp.lat_deg.toFixed(2)} lon=${cp.lon_deg.toFixed(2)} o${cp.order} pix=${cp.pix}`);
+      }
+    }
+    const p = state.pinnedProbe || state.lastProbe;
+    if (p) {
+      lines.push(`probe: lat=${p.lat_deg.toFixed(2)} lon=${p.lon_deg.toFixed(2)} o${p.order} pix=${p.pix}`);
+      if (p.fields) {
+        lines.push(Object.entries(p.fields).map(([k, v]) => `${k}=${v}`).join(" "));
+      }
+    }
+    const note = els.queryNote.value.trim();
+    if (note) lines.push(`note: ${note}`);
+    els.queryPreview.value = lines.join("\n");
+  }
+
+  async function updateRoiUi() {
+    if (!state.roi || !state.run) {
+      els.roiCard.style.display = "none";
+      updateQueryPreview();
+      return;
+    }
+    const uMin = Math.min(state.roi.u0, state.roi.u1);
+    const uMax = Math.max(state.roi.u0, state.roi.u1);
+    const vMin = Math.min(state.roi.v0, state.roi.v1);
+    const vMax = Math.max(state.roi.v0, state.roi.v1);
+    const tl = uvToLatLon(uMin, vMin);
+    const br = uvToLatLon(uMax, vMax);
+    const pw = state.run.panel_w || 768;
+    const ph = state.run.panel_h || 384;
+    const x0 = Math.round(uMin * pw), x1 = Math.round(uMax * pw);
+    const y0 = Math.round(vMin * ph), y1 = Math.round(vMax * ph);
+
+    const cu = 0.5 * (uMin + uMax);
+    const cv = 0.5 * (vMin + vMax);
+    try {
+      const url = `/api/probe?run=${encodeURIComponent(state.run.id)}&u=${cu.toFixed(5)}&v=${cv.toFixed(5)}&frame=${state.frameIdx}`;
+      const res = await fetch(url);
+      const cp = await res.json();
+      if (cp.ok) state.roiCenterProbe = cp;
+    } catch (_) {}
+
+    const cp = state.roiCenterProbe;
+    const rows = [
+      ["lat range", `${br.lat.toFixed(1)}° .. ${tl.lat.toFixed(1)}°`],
+      ["lon range", `${tl.lon.toFixed(1)}° .. ${br.lon.toFixed(1)}°`],
+      ["panel px", `${x0}..${x1}, ${y0}..${y1} (${x1 - x0}×${y1 - y0})`],
+      ["center pix", cp ? `o${cp.order} pix ${cp.pix}` : "—"]
+    ];
+    els.roiKv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+    els.roiCard.style.display = "block";
+    updateQueryPreview();
+  }
+
+  function renderProbe(p, isPinned) {
+    if (!p) return;
+    els.probeBadge.textContent = isPinned ? "pinned" : "live";
+    els.probeBadge.className = "badge" + (isPinned ? " good" : "");
+    const rows = [
+      ["lat / lon", `${p.lat_deg.toFixed(2)}°, ${p.lon_deg.toFixed(2)}°`],
+      ["HEALPix", `o${p.order} pix ${p.pix}`],
+    ];
+    if (p.fields) {
+      for (const [k, v] of Object.entries(p.fields)) {
+        rows.push([k, String(v)]);
+      }
+    } else {
+      rows.push(["raw fields", "not dumped (--dump-raw-frames)"]);
+    }
+    els.probeKv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+    updateQueryPreview();
+  }
+
+  function nearWipeLine(clientX) {
+    if (!isWipeActive()) return false;
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const { w } = viewDimensions();
+    const wipeX = state.panX + w * state.zoom * state.wipeFrac;
+    return Math.abs(x - wipeX) <= 14;
+  }
+
+  // Mouse events
+  els.viewportWrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.shiftKey && state.layerId !== "polar") {
+      const uv = screenToPanelUv(e.clientX, e.clientY);
+      if (uv) {
+        state.draggingRoi = true;
+        state.roi = { u0: uv.u, v0: uv.v, u1: uv.u, v1: uv.v };
+        state.roiCenterProbe = null;
+        els.viewportWrap.classList.add("roi-mode");
+        render();
+        return;
+      }
+    }
+    if (nearWipeLine(e.clientX)) {
+      state.draggingWipe = true;
+      els.viewportWrap.classList.add("wiping");
+      return;
+    }
+    state.draggingPan = true;
+    state.dragStartX = e.clientX;
+    state.dragStartY = e.clientY;
+    state.dragPanStartX = state.panX;
+    state.dragPanStartY = state.panY;
+    els.viewportWrap.classList.add("panning");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (state.draggingRoi && state.roi) {
+      const uv = screenToPanelUv(e.clientX, e.clientY);
+      if (uv) {
+        state.roi.u1 = uv.u;
+        state.roi.v1 = uv.v;
+        render();
+      }
+      return;
+    }
+    if (state.draggingWipe) {
+      const rect = els.viewportWrap.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const { w } = viewDimensions();
+      state.wipeFrac = Math.max(0.02, Math.min(0.98, (x - state.panX) / (w * state.zoom)));
+      render();
+      return;
+    }
+    if (state.draggingPan) {
+      state.panX = state.dragPanStartX + (e.clientX - state.dragStartX);
+      state.panY = state.dragPanStartY + (e.clientY - state.dragStartY);
+      render();
+      return;
+    }
+    if (e.shiftKey && state.layerId !== "polar") els.viewportWrap.classList.add("roi-mode");
+    else els.viewportWrap.classList.remove("roi-mode");
+
+    if (nearWipeLine(e.clientX)) els.viewportWrap.classList.add("wiping");
+    else els.viewportWrap.classList.remove("wiping");
+
+    if (!state.pinnedProbe) probeAt(e.clientX, e.clientY, false);
+  });
+
+  window.addEventListener("mouseup", (e) => {
+    if (state.draggingRoi) {
+      state.draggingRoi = false;
+      els.viewportWrap.classList.remove("roi-mode");
+      if (state.roi && Math.abs(state.roi.u1 - state.roi.u0) < 0.004 && Math.abs(state.roi.v1 - state.roi.v0) < 0.004) {
+        state.roi = null;
+      }
+      updateRoiUi();
+      render();
+      return;
+    }
+    if (state.draggingPan) {
+      const moved = Math.hypot(e.clientX - state.dragStartX, e.clientY - state.dragStartY);
+      if (moved < 4) probeAt(e.clientX, e.clientY, true);
+    }
+    state.draggingPan = false;
+    state.draggingWipe = false;
+    els.viewportWrap.classList.remove("panning", "wiping");
+  });
+
+  els.viewportWrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const newZoom = Math.max(0.15, Math.min(20, state.zoom * factor));
+    const ratio = newZoom / state.zoom;
+    state.panX = mx - (mx - state.panX) * ratio;
+    state.panY = my - (my - state.panY) * ratio;
+    state.zoom = newZoom;
+    render();
+  }, { passive: false });
+
+  // Controls
+  els.runSelect.addEventListener("change", () => selectRun(els.runSelect.value));
+  els.btnRefresh.addEventListener("click", () => fetchRuns(true));
+  els.compareLayerSelect.addEventListener("change", () => {
+    state.compareLayerId = els.compareLayerSelect.value;
+    if (state.compareLayerId) {
+      state.compareRun = null;
+      els.compareRunSelect.value = "";
+    }
+    render();
+  });
+  els.compareRunSelect.addEventListener("change", () => {
+    const id = els.compareRunSelect.value;
+    state.compareRun = state.runs.find(r => r.id === id) || null;
+    if (state.compareRun) {
+      state.compareLayerId = "";
+      els.compareLayerSelect.value = "";
+    }
+    render();
+  });
+  els.btnNearest.addEventListener("click", () => {
+    state.nearest = !state.nearest;
+    els.btnNearest.classList.toggle("active", state.nearest);
+    render();
+  });
+  els.btnFit.addEventListener("click", fitView);
+  els.btn1x.addEventListener("click", reset1x);
+  els.scrubber.addEventListener("input", () => setFrame(Number(els.scrubber.value)));
+  els.btnPrev.addEventListener("click", () => setFrame(state.frameIdx - 1));
+  els.btnNext.addEventListener("click", () => setFrame(state.frameIdx + 1));
+  els.fpsSelect.addEventListener("change", () => { state.fps = Number(els.fpsSelect.value); });
+
+  function togglePlay() {
+    state.playing = !state.playing;
+    els.btnPlay.textContent = state.playing ? "⏸ Pause" : "▶ Play";
+    els.btnPlay.classList.toggle("active", state.playing);
+    state.lastPlayTs = performance.now();
+  }
+  els.btnPlay.addEventListener("click", togglePlay);
+
+  els.btnCopyProbe.addEventListener("click", () => {
+    updateQueryPreview();
+    if (els.queryPreview.value) navigator.clipboard.writeText(els.queryPreview.value);
+  });
+  els.btnClearPin.addEventListener("click", () => {
+    state.pinnedProbe = null;
+    els.probeBadge.textContent = "hover / click";
+    els.probeBadge.className = "badge";
+    updateQueryPreview();
+  });
+  els.btnClearRoi.addEventListener("click", () => {
+    state.roi = null;
+    state.roiCenterProbe = null;
+    updateRoiUi();
+    render();
+  });
+  els.queryNote.addEventListener("input", updateQueryPreview);
+
+  window.addEventListener("keyup", (e) => {
+    if (e.key === "Shift") els.viewportWrap.classList.remove("roi-mode");
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Shift" && state.layerId !== "polar") els.viewportWrap.classList.add("roi-mode");
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT")) return;
+    if (e.key === "Escape") {
+      state.roi = null;
+      state.roiCenterProbe = null;
+      state.pinnedProbe = null;
+      els.probeBadge.textContent = "hover / click";
+      els.probeBadge.className = "badge";
+      updateRoiUi();
+      render();
+      return;
+    }
+    if (e.key === " ") { e.preventDefault(); togglePlay(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); setFrame(state.frameIdx - (e.shiftKey ? 10 : 1)); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); setFrame(state.frameIdx + (e.shiftKey ? 10 : 1)); }
+    else if (e.key === "f" || e.key === "F") fitView();
+    else if (e.key === "0") reset1x();
+    else if (e.key === "n" || e.key === "N") els.btnNearest.click();
+    else if (e.key === "r" || e.key === "R") fetchRuns(true);
+    else if (e.key === "c" || e.key === "C") els.btnCopyProbe.click();
+    else {
+      const match = LAYERS.find(l => l.key === e.key);
+      if (match && (match.id !== "polar" || (state.run && state.run.has_polar))) setLayer(match.id);
+    }
+  });
+
+  window.addEventListener("resize", render);
+
+  function tick(now) {
+    if (state.playing && state.run && state.run.frames.length > 1) {
+      const interval = 1000 / state.fps;
+      if (now - state.lastPlayTs >= interval) {
+        state.lastPlayTs = now;
+        const next = (state.frameIdx + 1) % state.run.frames.length;
+        setFrame(next);
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  fetchRuns(false);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

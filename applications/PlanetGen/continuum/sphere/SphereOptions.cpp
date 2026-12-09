@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,10 +35,14 @@ namespace continuum::sphere
             .TraitsEnabled = true,
             .ThincEnabled = true,
             .DumpRawFrames = false,
+            .DumpRawFromMy = 0.0,
+            .DumpRawToMy = std::numeric_limits<double>::max(),
             .DumpSolveStep = -1,
             .SpanMyOverride = 0.0,
             .CaptureEveryMy = 0.0,
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
+            .RiftOnsetStrain = k_DamageSoftScale,
+            .SheetScale = 1u,
             .Seed = 1u,
             .LandFraction = k_NoiseLandFraction,
             .LoomFullBarriers = false,
@@ -145,6 +150,14 @@ namespace continuum::sphere
             {
                 out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
             }
+            else if (arg.starts_with("--rift-onset="))
+            {
+                out_options.RiftOnsetStrain = std::stod(std::string(arg.substr(13u)));
+            }
+            else if (arg.starts_with("--sheet-scale="))
+            {
+                out_options.SheetScale = static_cast<uint32_t>(std::clamp(std::stoi(std::string(arg.substr(14u))), 1, 4));
+            }
             else if (arg.starts_with("--seed="))
             {
                 out_options.Seed = static_cast<uint32_t>(std::stoul(std::string(arg.substr(7u))));
@@ -168,6 +181,21 @@ namespace continuum::sphere
             else if (arg.starts_with("--dump-solve-step="))
             {
                 out_options.DumpSolveStep = std::stoi(std::string(arg.substr(18u)));
+            }
+            else if (arg.starts_with("--dump-raw-window="))
+            {
+                const std::string window(arg.substr(18u));
+                const size_t comma = window.find(',');
+
+                if (comma == std::string::npos)
+                {
+                    std::cerr << "--dump-raw-window needs <from My>,<to My>\n";
+                    return false;
+                }
+
+                out_options.DumpRawFrames = true;
+                out_options.DumpRawFromMy = std::stod(window.substr(0u, comma));
+                out_options.DumpRawToMy = std::stod(window.substr(comma + 1u));
             }
             else if (arg == "--dump-raw")
             {

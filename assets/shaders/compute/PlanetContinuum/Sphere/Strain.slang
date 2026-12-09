@@ -30,8 +30,8 @@ void PostSolveStrainCS(uint3 tid : SV_DispatchThreadID)
     const float4 g = CellGradIn[idx];
     const float e11 = g.x;
     const float e22 = g.w;
-    const float e12 = 0.5f * (g.y + g.z);
-    SmoothOut[idx] = sqrt(e11 * e11 + e22 * e22 + 2.0f * e12 * e12);
+    // Signed areal divergence, d ln(beta) / dt: the damage source (README, "Rift damage")
+    SmoothOut[idx] = e11 + e22;
 }
 
 [shader("compute")]
@@ -86,14 +86,23 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    const float tVal = ThicknessIn[idx];
+
+    if (CellCoeffIn[idx].x <= 0.0f || tVal <= k_TracerFloor)
     {
         EdotRW[idx] = 0.0f;
+        DamageRW[idx] = 0.0f;
         return;
     }
 
     const float prev = EdotRW[idx];
     const float smoothed = SmoothIn[idx];
-    EdotRW[idx] = Uniforms.EdotDecayW * prev + (1.0f - Uniforms.EdotDecayW) * smoothed;
+    EdotRW[idx] = Uniforms.EdotDecayW * prev + (1.0f - Uniforms.EdotDecayW) * abs(smoothed);
+
+    // Exact exponential step for dD/dt = div(v)_smooth - D / tau_heal, stored T-weighted as T * D.
+    // Compression removes thinning damage; D stays at zero or above.
+    const float prevD = max(DamageRW[idx] / tVal, 0.0f);
+    const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed * Uniforms.DamageGainMy, 0.0f);
+    DamageRW[idx] = nextD * tVal;
 }
 

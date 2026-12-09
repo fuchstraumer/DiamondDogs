@@ -68,6 +68,13 @@ namespace continuum::sphere
     constexpr double k_ArgandU0 = 50.0;
     constexpr double k_LminKm = 28.867513459481287;
     constexpr double k_EdotYPerMy = 0.04;
+    // M1 margin law: advected strain-weakening damage with lithospheric thermal healing memory.
+    // tau_heal = 62.8 My from McKenzie (1978, EPSL 40): a^2 / (pi^2 * kappa) for a = 125 km, kappa = 8e-7 m^2/s.
+    // 30x weakening over D in [D_w, 3 D_w] (fault-scale values: Huismans & Beaumont 2003, 2011; Brune et al. 2014).
+    // k_DamageSoftScale is the default D_w (--rift-onset), a tuning parameter: README, "Rift damage".
+    constexpr double k_DamageHealTauMy = 62.8;
+    constexpr double k_DamageSoftScale = 0.15;
+    constexpr double k_DamageMaxSoftFactor = 30.0;
     constexpr double k_AFloor = 1e-6 / 0.06;
     constexpr double k_TauEMy = 0.45 / std::numbers::ln2;
     constexpr double k_LwKm = 200.0;
@@ -127,7 +134,7 @@ namespace continuum::sphere
     constexpr uint32_t k_MgPostSweeps = 2u;
     // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
     // alike (README "Galerkin multigrid")
-    constexpr float k_GalJacobiOmega = 0.5f;
+    constexpr float k_GalJacobiOmega = 1.0f;
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
     constexpr int32_t k_BicgRestartIters = 10;
@@ -158,6 +165,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> ThicknessKey{ "Sphere.Thickness" };
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
+    constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
@@ -184,9 +192,11 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> ThicknessStage1Key{ "Sphere.ThicknessStage1" };
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
