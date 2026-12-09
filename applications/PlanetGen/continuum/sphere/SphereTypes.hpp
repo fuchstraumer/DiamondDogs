@@ -27,6 +27,12 @@ namespace continuum::sphere
         NoiseEarth = 3,
     };
 
+    enum class AtlasPaletteKind : uint8_t
+    {
+        Earth = 0,
+        Steppes = 1,
+    };
+
     struct Vec3d
     {
         double X;
@@ -75,6 +81,7 @@ namespace continuum::sphere
         double BasalDragPaSPerM;
         double RiftOnsetStrain;
         uint32_t SheetScale;
+        AtlasPaletteKind Palette;
         uint32_t Seed;
         double LandFraction;
         bool LoomFullBarriers;

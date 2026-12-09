@@ -474,7 +474,7 @@ namespace continuum::sphere
 
         u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
         u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSources.size());
-        u.Flags = 0u;
+        u.Flags = static_cast<uint32_t>(options.Palette);
         u.DamageHealDecayW = static_cast<float>(damageHealDecayW);
         u.DamageGainMy = static_cast<float>(damageGainMy);
         u.DamageW = static_cast<float>(options.RiftOnsetStrain);

@@ -114,15 +114,26 @@ void PtEdgeTractionCS(uint3 tid : SV_DispatchThreadID)
     const float dist = midDist.w;
     const float3 tVec = cross(mVec, nVec);
 
-    // Compact 2-point normal derivative across the edge (prevents viscous checkerboarding)
-    const float3 dVdn = (VelIn[cells.y].xyz - VelIn[cells.x].xyz) / max(dist, k_SmallEps);
-    const float dvn_dn = dot(dVdn, nVec);
-    const float dvt_dn = dot(dVdn, tVec);
-
     // Tangential derivative along the edge from averaged cell gradients
     const float3 dVdt = 0.5f * (EvalCellGradAlong(cells.x, tVec) + EvalCellGradAlong(cells.y, tVec));
     const float dvn_dt = dot(dVdt, nVec);
     const float dvt_dt = dot(dVdt, tVec);
+
+    // Compact 2-point chord derivative with FVM non-orthogonal correction (Jasak 1996):
+    // dV/ds_chord = c_n * (dV/dn) + c_t * (dV/dt)  =>  dV/dn = (dV/ds_chord - c_t * dV/dt) / c_n.
+    // On polar HEALPix quads the chord tilts up to 40 deg from nVec; without this correction,
+    // pure rigid-body rotation produces fake normal stress that flips sign across polar face seams.
+    const float3 rA = CellPosIn[cells.x].xyz;
+    const float3 rB = CellPosIn[cells.y].xyz;
+    const float3 chordTang = ProjectTangent(rB - rA, mVec);
+    const float3 eAB = chordTang / max(length(chordTang), k_SmallEps);
+    const float cN = max(dot(eAB, nVec), 0.5f);
+    const float cT = dot(eAB, tVec);
+
+    const float3 dVChord = (VelIn[cells.y].xyz - VelIn[cells.x].xyz) / max(dist, k_SmallEps);
+    const float3 dVdn = (dVChord - cT * dVdt) / cN;
+    const float dvn_dn = dot(dVdn, nVec);
+    const float dvt_dn = dot(dVdn, tVec);
 
     // England & McKenzie (1982): tau = 2*C*(eps + tr(eps)*I)
     const float tauNN = 2.0f * cEdge * (2.0f * dvn_dn + dvt_dt);

@@ -43,6 +43,7 @@ namespace continuum::sphere
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
+            .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
             .LandFraction = k_NoiseLandFraction,
             .LoomFullBarriers = false,
@@ -157,6 +158,24 @@ namespace continuum::sphere
             else if (arg.starts_with("--sheet-scale="))
             {
                 out_options.SheetScale = static_cast<uint32_t>(std::clamp(std::stoi(std::string(arg.substr(14u))), 1, 4));
+            }
+            else if (arg.starts_with("--palette="))
+            {
+                const std::string_view val = arg.substr(10u);
+
+                if (val == "earth")
+                {
+                    out_options.Palette = AtlasPaletteKind::Earth;
+                }
+                else if (val == "steppes")
+                {
+                    out_options.Palette = AtlasPaletteKind::Steppes;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --palette={} (expected earth or steppes)\n", val);
+                    return false;
+                }
             }
             else if (arg.starts_with("--seed="))
             {

@@ -95,6 +95,45 @@ internal float3 AtlasColor(float tVal, float volcVal, float seaLevelKm)
         ? (tVal - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f)
         : -4.0f;
     const float h = elev - seaLevelKm;
+    const uint palette = Uniforms.Flags & 0xFFu;
+
+    if (palette == 1u)
+    {
+        // Steppes key-art palette: steel-blue inland seas, warm ochre/golden straw plains, cool slate-grey inselbergs
+        if (h < 0.0f)
+        {
+            if (tVal > 5.0f)
+            {
+                const float shelf = saturate((tVal - 5.0f) / 25.0f);
+                return lerp(float3(0.14f, 0.26f, 0.40f), float3(0.34f, 0.50f, 0.62f), shelf);
+            }
+
+            return float3(0.08f, 0.16f, 0.28f);
+        }
+
+        const float s = saturate(h / 4.5f);
+        float3 col;
+
+        if (s < 0.18f)
+        {
+            col = lerp(float3(0.64f, 0.44f, 0.18f), float3(0.76f, 0.62f, 0.30f), s / 0.18f);
+        }
+        else if (s < 0.42f)
+        {
+            col = lerp(float3(0.76f, 0.62f, 0.30f), float3(0.56f, 0.50f, 0.36f), (s - 0.18f) / 0.24f);
+        }
+        else if (s < 0.72f)
+        {
+            col = lerp(float3(0.56f, 0.50f, 0.36f), float3(0.33f, 0.36f, 0.42f), (s - 0.42f) / 0.30f);
+        }
+        else
+        {
+            col = lerp(float3(0.33f, 0.36f, 0.42f), float3(0.72f, 0.75f, 0.80f), (s - 0.72f) / 0.28f);
+        }
+
+        const float volcFrac = (tVal > 1.0f) ? saturate(volcVal / tVal * 2.5f) : 0.0f;
+        return lerp(col, float3(0.36f, 0.22f, 0.16f), volcFrac * 0.45f);
+    }
 
     if (h < 0.0f)
     {

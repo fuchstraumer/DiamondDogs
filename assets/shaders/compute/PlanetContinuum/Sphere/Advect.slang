@@ -124,7 +124,6 @@ void AdvectEdgeFluxCS(uint3 tid : SV_DispatchThreadID)
     const bool flowAtoB = (vn >= 0.0f);
     const uint up = flowAtoB ? cells.x : cells.y;
     const uint dn = flowAtoB ? cells.y : cells.x;
-    const float3 dirUpToDn = flowAtoB ? nVec : -nVec;
 
     const float tUp = ThicknessIn[up];
     const float tDn = ThicknessIn[dn];
@@ -164,9 +163,13 @@ void AdvectEdgeFluxCS(uint3 tid : SV_DispatchThreadID)
     }
     else
     {
-        // Per-edge MC slope limiter for smooth interior cells
+        // Per-edge MC slope limiter along the cell-center chord (matches dFwd = tDn - tUp on skewed polar quads)
         const float dFwd = tDn - tUp;
-        const float dCentered = dot(rawGrad, dirUpToDn) * dist;
+        const float3 rUp = CellPosIn[up].xyz;
+        const float3 rDn = CellPosIn[dn].xyz;
+        const float3 chord = ProjectTangent(rDn - rUp, rUp);
+        const float3 chordDir = chord / max(length(chord), k_SmallEps);
+        const float dCentered = dot(rawGrad, chordDir) * dist;
         const float dBwd = 2.0f * dCentered - dFwd;
         const float slope = LimiterMC(dBwd, dFwd);
         tFace = clamp(tUp + 0.5f * (1.0f - cAbs) * slope, tMin, tMax);
