@@ -90,19 +90,6 @@ internal bool IsNodeCulled(in float2 minXz, in float scale)
 // Hidden bit of global state: this writes NodeCounts
 internal void EmitSelectedPatch(uint2 gridPos, float2 rootOrigin, float2 minXz, float nodeScale, uint level)
 {
-    // todo-asap: remove this, precompute
-    float morphStart = 1e30f;
-    float invMorphRange = 0.0f;
-    if (level > 0u)
-    {
-        const float parentScale = nodeScale * 2.0f;
-        const float lodRange = nodeScale * QuadtreeParams.LodDistanceScale;
-        const float parentLodRange = parentScale * QuadtreeParams.LodDistanceScale;
-        morphStart = lerp(lodRange, parentLodRange, QuadtreeParams.MorphStartRatio);
-        const float morphEnd = parentLodRange;
-        invMorphRange = 1.0f / max(morphEnd - morphStart, 1e-4f);
-    }
-
     // todo-ship: add skirts and make this more efficient, to cover cases where fft ocean patches
     // still can diverge enough to make regular CDLOD not work as intended.
     uint edgeMask = 0u;
@@ -177,9 +164,6 @@ internal void EmitSelectedPatch(uint2 gridPos, float2 rootOrigin, float2 minXz, 
         patch.WorldOriginXz = minXz;
         patch.PatchScale = nodeScale;
         patch.LodAndEdgeMask = (level & 0xFu) | ((edgeMask & 0xFu) << 4u);
-        patch.MorphStart = morphStart;
-        patch.InvMorphRange = invMorphRange;
-        patch.Padding = float2(0.0f, 0.0f);
 
         SelectedPatches.Store(patchIdx, patch);
     }

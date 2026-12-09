@@ -167,7 +167,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
             if (!shouldSubdivide)
             {
                 uint4 childNodes;
-                QuadtreeChildrenFromKey(key, childNodes);
+                QuadtreeChildrenFromKey(threadKey, childNodes);
 
                 uint writeIdx = 0u;
                 if (QUADTREE_USE_WAVE_OPS && (QUADTREE_WAVE_SIZE > 0u))
@@ -209,7 +209,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
 
         GroupMemoryBarrierWithGroupSync();
 
-        if (threadID.x == 0u)
+        if (groupThreadID.x == 0u)
         {
             s_ReadBank ^= 1u;
             s_CurrCount = min(s_NextCount, k_MaxGroupNodes);
@@ -224,7 +224,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
 [shader("compute")][numthreads(16, 1, 1)]
 void QuadtreeBuildArgsCS(uint3 threadID : SV_DispatchThreadID)
 {
-    if (dispatchThreadId.x != 0u)
+    if (threadID.x != 0u)
     {
         return;
     }

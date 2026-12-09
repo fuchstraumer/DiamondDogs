@@ -18,8 +18,13 @@ internal static const float DEFERRED_INV_PI = 0.31830988618379067154f;
 
 public struct OceanViewParameters
 {
-    public float4 ViewProjectionRows[4];
+    // must match OceanRenderCommon.slang member for member
+    public row_major float4x4 ViewProjection;
+    public row_major float4x4 InvViewProjection;
+    public row_major float4x4 PrevViewProjection;
     public float4 CameraPositionTime;
+    public float2 ViewportDims;
+    public float2 InvViewportDims;
     public float4 LengthScales[2];
     public float4 CascadeWeights[2];
     public float4 FoamWeights[2];
@@ -32,6 +37,7 @@ public struct OceanViewParameters
     public float4 ShadingParameters;
     public float4 FoamTextureParameters;
     public float4 FoamTextureTint;
+    public float4 FrustumPlanes[6];
 };
 
 public struct FrameConstants
@@ -47,7 +53,6 @@ public struct FrameConstants
     public uint UseSkyTexture;
     public float SkyIntensityScale;
     public float LeadrSlopeVarianceScale;
-    public float4 PrevViewProjectionRows[4];
     public float2 JitterOffsetNdc;
     public float2 PrevJitterOffsetNdc;
     public uint UseBrunetonAtmosphere;
@@ -63,6 +68,13 @@ public struct FrameConstants
     public uint UseCrestModulation;
     public float CrestModulationStrength;
     public float2 CrestModulationPadding;
+    public float CdlodMinQuadSize;
+    public float CdlodQuadSizePerMeter;
+    public float CdLodMaxHorizDisplacement;
+    public float PlanetRadius;
+    public float MorphStartPerScale;
+    public float InvMorphRangePerScale;
+    public float2 MorphPadding;
     public property float3 FoamAlbedoTint
     {
         get
@@ -849,12 +861,7 @@ void OceanDeferredLightingCS(
             const float stepLength = 0.3f * pow(1.3f, float(step));
             rayDist += stepLength;
             const float3 marchPos = oceanWorldPos + reflectDir * rayDist;
-            const float4 marchClip = float4(
-                dot(View.ViewProjectionRows[0], float4(marchPos, 1.0f)),
-                dot(View.ViewProjectionRows[1], float4(marchPos, 1.0f)),
-                dot(View.ViewProjectionRows[2], float4(marchPos, 1.0f)),
-                dot(View.ViewProjectionRows[3], float4(marchPos, 1.0f))
-            );
+            const float4 marchClip = mul(View.ViewProjection, float4(marchPos, 1.0f));
 
             if (marchClip.w <= 0.01f)
             {
@@ -887,7 +894,7 @@ void OceanDeferredLightingCS(
             }
 
             const float3 sceneWorldPos = ClipToWorld(float4(marchNdc, sceneDepth, 1.0f), Push.InvViewProjection);
-            const float sceneViewDepth = dot(View.ViewProjectionRows[3], float4(sceneWorldPos, 1.0f));
+            const float sceneViewDepth = mul(View.ViewProjection, float4(sceneWorldPos, 1.0f)).w;
             const float thicknessMeters = marchClip.w - sceneViewDepth;
             const float thicknessLimit = max(SSR_MIN_THICKNESS_METERS, stepLength);
 

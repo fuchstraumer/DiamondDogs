@@ -285,6 +285,7 @@ add_executable(OceanFftLoom
     "loom/OceanGraph.cpp"
     "loom/OceanGraph.hpp"
     "loom/OceanTypes.hpp"
+    "loom/OceanTypes.cpp"
     "loom/CdlodLoom.hpp"
     "loom/CdlodLoom.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"

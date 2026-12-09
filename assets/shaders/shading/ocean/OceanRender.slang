@@ -4,6 +4,11 @@ import LodestoneAttributes;
 import LodestoneShims;
 import ddEon;
 
+// weirdly, this can't be labeled as a capability axis, it must just be a plain boolean
+// todo: we need a way to exclude entrypoints from cook based on target
+[ls_axis_boolean]
+public extern static const bool OCEAN_USE_MESH_SHADERS = false;
+
 [ls_axis_boolean][ls_axis_kind("capability")]
 public extern static const bool OCEAN_USE_WAVE_OPS = true;
 

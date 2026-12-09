@@ -293,6 +293,7 @@ public struct OceanSurfaceGBufferOutput
 [shader("fragment")]
 OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 {
+    const float3 worldPos = SurfaceWorldPosition(input.SurfaceXZ, float3(input.Displacement.xyz));
     const bool persistent = View.PersistentFoamParameters.x > 0.5f;
     const float storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ) : 0.0f;
     const float thresholdBias = View.PersistentFoamParameters.y * storedFoam;
@@ -302,7 +303,7 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 
     SurfaceSample surface;
     float breaking;
-    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, input.WorldPosition.y, thresholdBias, surface, breaking);
+    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, worldPos.y, thresholdBias, surface, breaking);
 
     const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam) : 0.0f;
     const float candidateFoam = max(breaking, maxResidualArea);
@@ -340,8 +341,11 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 
     const float underwaterFoam = saturate(View.ShadingParameters.x * max(breaking, saturate(View.FoamResidualParameters.x * storedFoam)));
 
-    const float2 currNdc = (input.ClipPosition.xy / max(1e-5f, input.ClipPosition.w)) - Frame.JitterOffsetNdc;
-    const float2 prevNdc = (input.PrevClipPosition.xy / max(1e-5f, input.PrevClipPosition.w)) - Frame.PrevJitterOffsetNdc;
+    // camera motion only: the waves' own motion between frames is not in the vector yet
+    const float4 currClip = WorldToClip(worldPos);
+    const float4 prevClip = PrevWorldToClip(worldPos);
+    const float2 currNdc = (currClip.xy / max(1e-5f, currClip.w)) - Frame.JitterOffsetNdc;
+    const float2 prevNdc = (prevClip.xy / max(1e-5f, prevClip.w)) - Frame.PrevJitterOffsetNdc;
     const float2 motionUv = (currNdc - prevNdc) * float2(0.5f, 0.5f);
 
     const float foamLum = (View.FoamTextureTint.y > 1e-4f) ? (material.Albedo.y / View.FoamTextureTint.y) : material.Albedo.y;

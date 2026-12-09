@@ -7,10 +7,15 @@ public static const uint OCEAN_CASCADE_COUNT = 5u;
 // Per frame. std140: every member is a whole float4
 public struct OceanViewParameters
 {
-    // the rows of the view-projection matrix, so the host and the shader can't disagree on a matrix layout rule
-    public float4 ViewProjectionRows[4];
+    // row_major: the host writes each row of a column-vector matrix in turn. Applied per member, so no compiler
+    // flag can change it. Multiply as mul(M, v)
+    public row_major float4x4 ViewProjection;
+    public row_major float4x4 InvViewProjection;
+    public row_major float4x4 PrevViewProjection;
     // xyz: camera position in world space, w: simulation time in seconds
     public float4 CameraPositionTime;
+    public float2 ViewportDims;
+    public float2 InvViewportDims;
     // the patch size of each cascade in meters, as the simulation was created with. Each per-cascade array holds
     // eight cascades in two float4s, read through the helpers below
     public float4 LengthScales[2];
@@ -46,6 +51,8 @@ public struct OceanViewParameters
     public float4 FoamTextureParameters;
     // rgb: the material's albedo tint (its mean linear color over its mean luminance, printed by the packer), w unused
     public float4 FoamTextureTint;
+    // frustum planes, each as a float4 (normal.xyz, distance) in world space
+    public float4 FrustumPlanes[6];
 };
 
 // Per draw, as push constants. The surface is square tiles of Size meters, each a grid of Resolution x Resolution
@@ -226,6 +233,7 @@ internal float CascadeLod(uint cascade, float spacing)
 
 public ConstantBuffer<OceanViewParameters> View;
 // written by OceanResolveCS: (x, y, z) displacement in meters, w the Jacobian of the horizontal displacement
+// todo-ship: can this be half4? could reduce bandwidth costs considerably
 public Texture2DArray<float4> Displacement;
 // written by OceanResolveCS: (dHeight/dx, dHeight/dz, dDx/dx, dDz/dz)
 public Texture2DArray<float4> Derivatives;
@@ -240,7 +248,7 @@ public Texture2DArray<float4> Whitecaps;
 // fragment stage samples it. Both bind the same image
 [format("r16f")]
 public RWTexture2DArray<float> FoamClipmapStorage;
-[format("r16f")]
+[format("r16f")][ls_resource_tags("SameAs:FoamClipmapStorage")]
 public Texture2DArray<float> FoamClipmap;
 // the foam material, packed by assets/scripts/foam_texture_pack.py. r: opacity mask, histogram-equalized (uniform, so
 // the dissolve keeps area), g: height, b: roughness, a: albedo luminance (linear)
@@ -258,9 +266,6 @@ public struct OceanCdlodPatch
     public float2 WorldOriginXz;
     public float PatchScale;
     public uint LodAndEdgeMask;
-    public float MorphStart;
-    public float InvMorphRange;
-    public float2 Padding;
 };
 
 public extern struct PatchVerticesBuffer : IReadBuffer<OceanPatchVertex>;
@@ -272,33 +277,52 @@ public SelectedPatchesBuffer SelectedPatches;
 public struct FrameConstants
 {
     public float4 SkyShCoeffs[9];
+    //
     public float3 SunRadianceAp1;
     public float FoamRoughnessScale;
+    //
     public float3 WaterScatterColorAp1;
     public float SssStrength;
+    //
     public float3 SeabedTintAp1;
     public float SeabedRoughnessScale;
+    //
     public uint UseCdlod;
     public uint UseSkyTexture;
     public float SkyIntensityScale;
     public float LeadrSlopeVarianceScale;
-    public float4 PrevViewProjectionRows[4];
+    //
     public float2 JitterOffsetNdc;
     public float2 PrevJitterOffsetNdc;
+    //
     public uint UseBrunetonAtmosphere;
     public uint UseDeferredPath;
     public uint UseSpecularAa;
     public uint UseTaa;
+    //
     public float SpecularAaStrength;
     public float SsrIntensity;
     public float TaaBlendAlpha;
     public float AutoExposureSpeed;
+    //
     public float3 WaterLeavingReflectanceAp1;
     public float BodyReflectanceScale;
     // the crest/trough modulation of the fine cascades: on or off (for A/B), and its strength M
     public uint UseCrestModulation;
     public float CrestModulationStrength;
     public float2 CrestModulationPadding;
+    //
+    public float CdlodMinQuadSize;
+    public float CdlodQuadSizePerMeter;
+    public float CdLodMaxHorizDisplacement;
+    public float PlanetRadius;
+    //
+    // the CDLOD morph of a patch of size S runs from S * MorphStartPerScale to S * (MorphStartPerScale + 1 /
+    // InvMorphRangePerScale). The quadtree derives both from LodDistanceScale and MorphStartRatio
+    public float MorphStartPerScale;
+    public float InvMorphRangePerScale;
+    public float2 MorphPadding;
+
     public property float3 FoamAlbedoTint
     {
         get
@@ -323,16 +347,25 @@ public SamplerState SeabedSampler;
 
 internal float4 WorldToClip(float3 world_position)
 {
-    const float4 position = float4(world_position, 1.0f);
-    return float4(dot(View.ViewProjectionRows[0], position), dot(View.ViewProjectionRows[1], position),
-                  dot(View.ViewProjectionRows[2], position), dot(View.ViewProjectionRows[3], position));
+    return mul(View.ViewProjection, float4(world_position, 1.0f));
 }
 
 internal float4 PrevWorldToClip(float3 world_position)
 {
-    const float4 position = float4(world_position, 1.0f);
-    return float4(dot(Frame.PrevViewProjectionRows[0], position), dot(Frame.PrevViewProjectionRows[1], position),
-                  dot(Frame.PrevViewProjectionRows[2], position), dot(Frame.PrevViewProjectionRows[3], position));
+    return mul(View.PrevViewProjection, float4(world_position, 1.0f));
+}
+
+// the drop of a sphere of PlanetRadius below its tangent plane, at a horizontal offset from the tangent point
+internal float PlanetCurvatureDropAtOffset(float2 offset_xz)
+{
+    return 0.5f * dot(offset_xz, offset_xz) / Frame.PlanetRadius;
+}
+
+// rebuilds the displaced world position from the varyings, so that the vertex stage does not have to carry it
+internal float3 SurfaceWorldPosition(float2 surface_xz, float3 displacement)
+{
+    const float curvatureDrop = PlanetCurvatureDropAtOffset(surface_xz - View.CameraPositionTime.xz);
+    return float3(surface_xz.x, -curvatureDrop, surface_xz.y) + displacement;
 }
 
 internal float2 CascadeUv(float2 world_xz, uint cascade)
