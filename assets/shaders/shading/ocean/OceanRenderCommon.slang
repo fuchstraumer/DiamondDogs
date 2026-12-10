@@ -244,8 +244,10 @@ public SamplerState OceanSampler;
 // Derivatives.xy. [IFFT_SIZE, IFFT_SIZE, CASCADE_COUNT]
 [format("rgba16f")]
 public Texture2DArray<float4> Whitecaps;
-// the persistent foam clipmap, one layer per level (OceanFoam.slang): OceanFoamStepCS writes it as storage, the
-// fragment stage samples it. Both bind the same image
+// last step's foam. Loom binds the copy that the previous frame wrote
+[format("r16f")]
+public Texture2DArray<float> FoamClipmapPrevious;
+// this step's foam
 [format("r16f")]
 public RWTexture2DArray<float> FoamClipmapStorage;
 [format("r16f")][ls_resource_tags("SameAs:FoamClipmapStorage")]

@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.10)
 set(OCEAN_LOOM_TEST_SOURCES
     test_main.cpp
     test_clock.cpp
+    test_foam_stepper.cpp
     test_frame_data.cpp
     test_settings.cpp
 )

@@ -69,7 +69,7 @@ void OceanFoamStepCS(uniform OceanFoamStepParameters StepParams, uint3 id : SV_D
     {
         if (!entered)
         {
-            previous = FoamClipmapStorage[id];
+            previous = FoamClipmapPrevious[id];
         }
         else if (level == 0u)
         {
@@ -88,10 +88,10 @@ void OceanFoamStepCS(uniform OceanFoamStepParameters StepParams, uint3 id : SV_D
                 const int2 c01 = (((baseTexel1 + int2(0, 1)) % size) + size) % size;
                 const int2 c11 = (((baseTexel1 + int2(1, 1)) % size) + size) % size;
 
-                const float s00 = FoamClipmapStorage[uint3(uint2(c00), 1u)];
-                const float s10 = FoamClipmapStorage[uint3(uint2(c10), 1u)];
-                const float s01 = FoamClipmapStorage[uint3(uint2(c01), 1u)];
-                const float s11 = FoamClipmapStorage[uint3(uint2(c11), 1u)];
+                const float s00 = FoamClipmapPrevious[uint3(uint2(c00), 1u)];
+                const float s10 = FoamClipmapPrevious[uint3(uint2(c10), 1u)];
+                const float s01 = FoamClipmapPrevious[uint3(uint2(c01), 1u)];
+                const float s11 = FoamClipmapPrevious[uint3(uint2(c11), 1u)];
 
                 previous = lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
             }

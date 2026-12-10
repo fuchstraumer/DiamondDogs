@@ -33,23 +33,21 @@ namespace ocean
 
     using FrustumPlanesArray = math::Float4[6];
 
-    struct alignas(16) CdlodCameraState
+    struct alignas(16) CdlodSettings
     {
         FrustumPlanesArray FrustumPlanes;
         math::Float3 CameraPosition;
-        uint32_t Pad{ 0 };
-    };
-
-    struct alignas(16) CdlodSettings
-    {
         float WorldExtent{ 131072.0f };
+        math::Float2 RootCenter;
         float MaxWaveHeight{ 20.0f };
         float MorphStartRatio{ 0.65f };
         uint32_t MaxLevel{ 13u };
         uint32_t BaseGridCount{ 64u };
         float LodDistanceScale{ 1.4f };
-        uint32_t MaxSelectedPatches{ 16384u };
         uint32_t MaxNodes{ 131072u };
+        uint32_t MaxSelectedPatches{ 16384u };
+        float PlanetRadius{ 6371000.0f };
+        uint32_t Pad{ 0u };
     };
 
     /** @brief The CDLOD morph of a patch of size S runs from S * StartPerScale to S * (StartPerScale + 1 /

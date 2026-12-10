@@ -281,6 +281,8 @@ set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft"
 # The GPU-free half of the Loom port: the settings and their descriptors, the frame data builders and the clock.
 # ocean_loom_tests tests it without a device.
 add_library(ocean_loom_frame STATIC
+    "loom/FoamStepper.cpp"
+    "loom/FoamStepper.hpp"
     "loom/OceanClock.cpp"
     "loom/OceanClock.hpp"
     "loom/OceanFrameData.cpp"
@@ -302,6 +304,8 @@ add_executable(OceanFftLoom
     "loom/main.cpp"
     "loom/OceanGraph.cpp"
     "loom/OceanGraph.hpp"
+    "loom/OceanSimulationLoom.cpp"
+    "loom/OceanSimulationLoom.hpp"
     "loom/CdlodLoom.hpp"
     "loom/CdlodLoom.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
@@ -318,7 +322,7 @@ target_include_directories(OceanFftLoom PRIVATE
     "${OCEAN_FFT_GENERATED_DIR}")
 target_compile_definitions(OceanFftLoom PRIVATE
     "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
-target_link_libraries(OceanFftLoom PRIVATE ocean_loom_frame bootstrap_vulkan loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
+target_link_libraries(OceanFftLoom PRIVATE ocean_loom_frame bootstrap_vulkan gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
     color_pipe imgui_module platform_system ${Vulkan_LIBRARY})
 set_target_properties(OceanFftLoom PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 add_dependencies(OceanFftLoom ocean_fft_bundle_copy)

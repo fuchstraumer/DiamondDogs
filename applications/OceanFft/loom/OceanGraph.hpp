@@ -2,7 +2,9 @@
 #ifndef DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #define DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #include "LoomKeys.hpp"
+#include "OceanSimulationLoom.hpp"
 #include "ResourceTypes.hpp"
+#include <cstdint>
 
 namespace loom
 {
@@ -11,6 +13,11 @@ namespace loom
 }
 
 class ResourceContext;
+
+namespace ocean
+{
+    struct FoamStepResult;
+}
 
 // The OceanFft frame as one Loom graph. Each Register function adds one stage of the frame. The shell fills in only
 // RegisterUi; the other stages are empty, and the port fills them in.
@@ -21,16 +28,14 @@ namespace ocean_loom
         GraphicsResource CascadeParams;
         GraphicsResource SpectrumParams;
         GraphicsResource NormalizationLut;
+        GraphicsResource QuadtreeParams;
     };
 
     [[nodiscard]] SimulationImports SupplySimulation(loom::Graph& graph, ResourceContext& resource_context);
     void SetSimulationParams(loom::Graph& graph, float time_seconds, float choppiness);
+    void ApplyFoamStep(loom::Graph& graph, const ocean::FoamStepResult& step_result);
 
     inline constexpr loom::FrameTargetKey k_Screen{ "Ocean.Screen" };
-    inline constexpr loom::AnchorKey OceanSimDoneAnchor{ "Ocean.SimDoneAnchor" };
-    inline constexpr loom::AnchorKey OceanFoamDoneAnchor{ "Ocean.FoamDoneAnchor" };
-    inline static int32_t FoamClipmapResolution{ 1024u };
-    inline constexpr int32_t k_FoamClipmapLayers{ 2u };
 
     // Imports the initial resources and sets up the graph-constant parameters
     void InitializeGraph(loom::GraphBuilder& graph);
@@ -38,11 +43,11 @@ namespace ocean_loom
     // Declares the screen target and its Output. Without a writer that runs, the screen is cleared to this color.
     void RegisterScreen(loom::GraphBuilder& graph);
 
-    // The spectrum, the per-frame tick, the IFFT cascades, the resolve and the mips (OceanSimulation)
-    void RegisterSimulation(loom::GraphBuilder& graph);
-
-    // The persistent foam clipmap and its step (OceanFoam). The replay is N Ticks with the draw passes disabled.
-    void RegisterFoam(loom::GraphBuilder& graph);
+    // The spectrum, the per-frame tick, the IFFT cascades, the resolve, the mips, and the optional persistent foam
+    void RegisterSimulation(loom::GraphBuilder& graph,
+                            ocean::OceanSimulationMipChains* mip_chains,
+                            ocean::FoamMode foam_mode,
+                            int32_t foam_resolution);
 
     // The atmosphere precompute and the environment (WhenInputsChange)
     void RegisterEnvironment(loom::GraphBuilder& graph);

@@ -1,34 +1,40 @@
+#include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "Device.hpp"
-#include "GraphBuilder.hpp"
-#include "PassBuilders.hpp"
 #include "DeviceConfig.hpp"
 #include "FrameLimit.hpp"
 #include "FrameTarget.hpp"
+#include "GpuPyramid.hpp"
+#include "GraphBuilder.hpp"
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomGraph.hpp"
 #include "OceanGraph.hpp"
+#include "OceanSimulationLoom.hpp"
+#include "PassBuilders.hpp"
 #include "PlatformSystem.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiSystem.hpp"
 #include "ShaderBundle.hpp"
+#include "ShaderLibrary.hpp"
 #include "SpineNeeds.hpp"
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
 #include "WindowedBoot.hpp"
-#include "CommandBuffer.hpp"
 #include <imgui.h>
 #include <vulkan/vulkan.h>
 #include <chrono>
 #include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 
 // OceanFftLoom: the shell of the OceanFft port to Loom. It boots a window, builds the graph from the Register functions
 // in OceanGraph.cpp, and draws ImGui over a cleared screen. --frames=N exits after N submitted frames.
@@ -38,6 +44,7 @@ namespace
     constexpr int32_t k_FrameSlots = 2;
     constexpr double k_SettleSeconds = 0.1;
     constexpr int64_t k_TimeoutNs = 5'000'000'000;
+    constexpr int32_t k_FoamResolution = 1024;
     constexpr loom::PassKey k_UiPass{ "Ocean.Ui" };
 
     constexpr bootstrap::BundleRequest k_Bundles[]
@@ -132,14 +139,15 @@ namespace
         UiPass& Ui;
         loom::CollectingSink& Sink;
         std::span<const loom::FrameTargetBinding> Targets;
+        ocean::OceanSimulationMipChains* MipChains;
     };
 
     std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
     {
         loom::GraphBuilder builder{ "Ocean.Graph", "Ocean.Shaders" };
+        ocean_loom::InitializeGraph(builder);
         ocean_loom::RegisterScreen(builder);
-        ocean_loom::RegisterSimulation(builder);
-        ocean_loom::RegisterFoam(builder);
+        ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
         ocean_loom::RegisterEnvironment(builder);
         ocean_loom::RegisterSurface(builder);
         ocean_loom::RegisterLighting(builder);
@@ -157,6 +165,8 @@ namespace
             .SupportsUser = filter.User,
             .ShaderLimits = loom::ShaderLimitsOf(device),
             .Limits = loom::LayoutLimitsOf(device),
+            .Capabilities = filter.Capabilities,
+            .ForcedPaths = {},
         };
 
         std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, arguments.Sink);
@@ -173,7 +183,7 @@ namespace
             .Resources = arguments.Boot.Gpu.Resources(),
             .Device = device,
             .FrameSlots = k_FrameSlots,
-            .Timestamps = loom::PassTimestamps::Off,
+            .Timestamps = loom::PassTimestamps::Off,
             .Aliasing = loom::MemoryAliasing::On,
             .Sink = arguments.Sink,
             .FrameTargets = arguments.Targets,
@@ -240,7 +250,7 @@ namespace
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
         rhi::RhiSystem& rhiSystem = boot.Device.Rhi();
-        const rhi::Device& device = *rhiSystem.GetDevice();
+        rhi::Device& device = *rhiSystem.GetDevice();
         Swapchain& swapchain = *platform.GetActiveSwapchain();
 
         const ImGuiModuleCreateInfo imguiInfo
@@ -258,6 +268,27 @@ namespace
         ImGuiModule imgui{ imguiInfo };
         UiPass ui{ imgui };
 
+        const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
+        rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library =
+            rhi::ShaderLibrary::Open(bundlePath, rhi::k_SpirvProfileName);
+
+        if (!library.has_value())
+        {
+            std::cerr << std::format("ShaderLibrary open failed: {}\n", rhi::ToString(library.error()));
+            return 1;
+        }
+
+        std::expected<std::unique_ptr<pyramid::MipGenerator>, std::string> mipGenerator =
+            pyramid::MipGenerator::Create(device, **library, pyramid::MipGeneratorCreateInfo{});
+
+        if (!mipGenerator.has_value())
+        {
+            std::cerr << std::format("MipGenerator creation failed: {}\n", mipGenerator.error());
+            return 1;
+        }
+
+        ocean::OceanSimulationMipChains mipChains{ **mipGenerator };
+
         loom::SwapchainFrameTarget target{ device, swapchain };
         const loom::FrameTargetBinding binding{ .Key = ocean_loom::k_Screen, .Target = target };
         loom::CollectingSink sink;
@@ -268,6 +299,7 @@ namespace
             .Ui = ui,
             .Sink = sink,
             .Targets = std::span{ &binding, 1u },
+            .MipChains = &mipChains,
         };
 
         std::unique_ptr<loom::Graph> graph = BuildGraph(arguments);
@@ -279,7 +311,7 @@ namespace
 
         const bool ran = RunFrames(boot, *graph, ui, frame_limit);
 
-        // the graph waits for its own work before ImGui and the target go
+        // the graph waits for its own work before ImGui, mipChains and the target go
         graph.reset();
 
         if (sink.ErrorCount() != 0)
