@@ -1,6 +1,8 @@
 implementing OceanDeferred;
 __include OceanDeferredBindings;
 __include OceanDeferredCommon;
+import ddAlgorithm;
+import ddColor;
 
 // -------------------------------------------------------------------------------------------------
 // 5. OceanAutoExposureCS
@@ -27,29 +29,25 @@ void OceanExposureReduceCS(
     if (all(dispatchId.xy < Push.Dimensions))
     {
         const float3 rgb = HdrResolvedInput.Load(int3(dispatchId.xy, 0)).rgb;
-        const float lum = dot(rgb, float3(0.2722287f, 0.6740818f, 0.0536895f));
-        logLum = clamp(log2(max(1e-4f, lum)), Push.MinLogLum, Push.MaxLogLum);
+        const float lum = Ap1Luminance(rgb);
+        logLum = isfinite(lum) ? clamp(log2(max(1e-4f, lum)), Push.MinLogLum, Push.MaxLogLum) : Push.MinLogLum;
     }
 
-    s_SharedLogLum[threadIdx] = logLum;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    float sharedLogLum = logLum;
+    if (DEFERRED_USE_WAVE_OPS)
     {
-        if (threadIdx < stride)
-        {
-            s_SharedLogLum[threadIdx] += s_SharedLogLum[threadIdx + stride];
-        }
-
-        GroupMemoryBarrierWithGroupSync();
+        sharedLogLum = algorithm::WaveWorkgroupSum256.Reduce(logLum, threadIdx);
+    }
+    else
+    {
+        sharedLogLum = algorithm::SharedMemWorkgroupSum256.Reduce(logLum, threadIdx);
     }
 
     const uint tileIndex = groupId.y * ExposureTileCounts(Push.Dimensions).x + groupId.x;
 
     if ((threadIdx == 0u) && (tileIndex < k_MaxExposureTiles))
     {
-        ExposurePartials[tileIndex] = s_SharedLogLum[0];
+        ExposurePartials[tileIndex] = sharedLogLum;
     }
 }
 
@@ -70,23 +68,20 @@ void OceanAutoExposureCS(
         threadSum += ExposurePartials[tile];
     }
 
-    s_SharedLogLum[threadIdx] = threadSum;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    float sharedLogLum = threadSum;
+    if (DEFERRED_USE_WAVE_OPS)
     {
-        if (threadIdx < stride)
-        {
-            s_SharedLogLum[threadIdx] += s_SharedLogLum[threadIdx + stride];
-        }
-        GroupMemoryBarrierWithGroupSync();
+        sharedLogLum = algorithm::WaveWorkgroupSum256.Reduce(sharedLogLum, threadIdx);
+    }
+    else
+    {
+        sharedLogLum = algorithm::SharedMemWorkgroupSum256.Reduce(sharedLogLum, threadIdx);
     }
 
     if (threadIdx == 0u)
     {
         const float totalPixels = float(Push.Dimensions.x * Push.Dimensions.y);
-        const float avgLogLum = s_SharedLogLum[0] / max(1.0f, totalPixels);
+        const float avgLogLum = sharedLogLum / max(1.0f, totalPixels);
         const float targetLum = exp2(avgLogLum);
 
         const float4 prevState = ExposureStateBuffer[0];

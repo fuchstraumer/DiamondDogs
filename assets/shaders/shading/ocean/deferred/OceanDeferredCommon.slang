@@ -1,6 +1,9 @@
 implementing OceanDeferred;
 __include OceanDeferredBindings;
 
+internal static const float DEFERRED_INV_PI = 0.31830988618379067154f;
+internal static const float k_MiddleGray = 0.18f;
+
 // Push constant definitions
 public struct SpecularAaPushConstants
 {

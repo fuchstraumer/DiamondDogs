@@ -113,6 +113,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
     INCLUDE_DIRS "${OCEAN_FFT_GENERATED_SHADER_DIR}"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/common/Lighting"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean"
+                 "${PROJECT_SOURCE_DIR}/assets/shaders/common"
     DEPENDS ocean_fft_support_data
     OPTIONS --O3 --g3
     MODULES "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"

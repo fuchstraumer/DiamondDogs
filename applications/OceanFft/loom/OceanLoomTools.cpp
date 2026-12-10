@@ -59,6 +59,9 @@
 #include <variant>
 #include <vector>
 
+#include "OceanSettings.reflect.hpp"
+#include "SeaState.reflect.hpp"
+
 namespace ocean_loom
 {
     namespace

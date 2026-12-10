@@ -72,6 +72,9 @@ namespace ocean
             });
         }
 
+        graph.Pin("DEFERRED_USE_WAVE_OPS",
+                  loom::AxisValue::Boolean(declaration.WaveOps == TemporalAutoExposureWaveOps::Enabled));
+
         const auto temporalSequence = [&declaration](loom::SequenceBuilder& sequence)
         {
             if (declaration.AfterDeferred.has_value())
@@ -104,6 +107,7 @@ namespace ocean
 
             if (declaration.AutoExposure == TemporalAutoExposureMode::Enabled)
             {
+                
                 const loom::ResourceKey<loom::Image> resolvedInputKey =
                     (declaration.Taa == TemporalTaaMode::Enabled)
                         ? HdrResolved

@@ -1,5 +1,9 @@
 implementing OceanDeferred;
 
+
+[ls_axis_boolean][ls_axis_kind("capability")]
+public extern static const bool DEFERRED_USE_WAVE_OPS = true;
+
 public struct OceanViewParameters
 {
     // must match OceanRenderCommon.slang member for member
@@ -164,6 +168,3 @@ internal static const uint k_MaxExposureTiles = 131072u;
 
 [ls_element_count("131072")]
 public RWStructuredBuffer<float> ExposurePartials;
-
-internal groupshared float s_SharedLogLum[256];
-internal static const float k_MiddleGray = 0.18f;

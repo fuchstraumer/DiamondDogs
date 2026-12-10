@@ -309,7 +309,7 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     const float candidateFoam = max(breaking, maxResidualArea);
 
     bool needFoamSampling;
-    if (OCEAN_USE_WAVE_OPS && OCEAN_WAVE_SIZE > 0u)
+    if (OCEAN_USE_WAVE_OPS)
     {
         needFoamSampling = WaveActiveAnyTrue(candidateFoam > 1.0e-4f);
     }

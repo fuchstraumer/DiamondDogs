@@ -9,10 +9,10 @@ OceanResolveCS = ["IFFT_USE_WAVE_OPS", "IFFT_WAVE_SIZE"]
 MaxVariants = 64
 
 [OceanRender.InertAxesForEntryPoints]
-OceanSurfaceVS = ["OCEAN_USE_WAVE_OPS", "OCEAN_WAVE_SIZE"]
-OceanFoamStepCS = ["OCEAN_USE_WAVE_OPS", "OCEAN_WAVE_SIZE"]
-SeabedVS = ["OCEAN_USE_WAVE_OPS", "OCEAN_WAVE_SIZE"]
-SeabedFS = ["OCEAN_USE_WAVE_OPS", "OCEAN_WAVE_SIZE"]
+OceanSurfaceVS = ["OCEAN_USE_WAVE_OPS"]
+OceanFoamStepCS = ["OCEAN_USE_WAVE_OPS"]
+SeabedVS = ["OCEAN_USE_WAVE_OPS"]
+SeabedFS = ["OCEAN_USE_WAVE_OPS"]
 
 [OceanRender.targets.spirv]
 MaxVariants = 8

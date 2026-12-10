@@ -1137,9 +1137,7 @@ namespace
         }
 
         // OceanRender wave variant (OCEAN_USE_WAVE_OPS = true, wave size 32)
-        auto renderWaveQuery = renderIndex->Query()
-            .Where("OCEAN_USE_WAVE_OPS", true)
-            .Where("OCEAN_WAVE_SIZE", 32u);
+        auto renderWaveQuery = renderIndex->Query().Where("OCEAN_USE_WAVE_OPS", true)
         auto varSurfaceWave = renderWaveQuery.SingleFor(surfaceEntry);
         check(varSurfaceWave.has_value(), "OceanRender surface resolves with OCEAN_USE_WAVE_OPS=true");
         auto varSeabedWave = renderWaveQuery.SingleFor(seabedEntry);

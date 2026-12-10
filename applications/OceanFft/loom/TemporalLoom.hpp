@@ -34,6 +34,13 @@ namespace ocean
         Enabled = 2,
     };
 
+    enum class TemporalAutoExposureWaveOps : uint8_t
+    {
+        Invalid = 0,
+        Disabled = 1,
+        Enabled = 2,
+    };
+
     struct OceanTemporalDeclaration
     {
         loom::FrameTargetKey ExtentTarget;
@@ -44,6 +51,7 @@ namespace ocean
         std::optional<loom::AnchorKey> AfterDeferred{ std::nullopt };
         TemporalTaaMode Taa{ TemporalTaaMode::Enabled };
         TemporalAutoExposureMode AutoExposure{ TemporalAutoExposureMode::Enabled };
+        TemporalAutoExposureWaveOps WaveOps{ TemporalAutoExposureWaveOps::Enabled };
     };
 
     // Declares the temporal post-lighting compute sequence: optional Karis-weighted YCoCg TAA resolve with a
