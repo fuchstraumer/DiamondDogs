@@ -47,6 +47,7 @@ namespace ocean
     public:
         static void Configure(CdlodWaveOps wave_ops, CdlodMeshShaders mesh_shaders);
         static void Declare(loom::GraphBuilder& builder, const CdlodDeclaration& declaration);
+        [[nodiscard]] static loom::AnchorKey GetAnchor() noexcept;
     };
 }
 

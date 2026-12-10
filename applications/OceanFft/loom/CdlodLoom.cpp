@@ -1,44 +1,41 @@
 #include "CdlodLoom.hpp"
 #include "Declarations.hpp"
-#include "Iteration.hpp"
-#include "LoomKeys.hpp"
 #include "GraphBuilder.hpp"
+#include "LoomKeys.hpp"
 #include "OceanFft.host.hpp"
 #include "PassBuilders.hpp"
 #include "SequenceBuilder.hpp"
-#include <algorithm>
 #include <cstdint>
 
 namespace ocean
 {
     namespace
     {
-        constexpr ocean_fft_shaders::CookProfile Profile = ocean_fft_shaders::CookProfile::Spirv;
         namespace host = ocean_fft_shaders::Quadtree;
         inline constexpr loom::AnchorKey CdlodAnchor{ "Cdlod.Done" };
         inline constexpr loom::SequenceKey CdlodSequence{ "Cdlod.Sequence" };
-        inline constexpr loom::PassKey CdlodUpdate{ "Cdlod.Update" };
-        inline constexpr loom::PassKey CdlodWriteArgs{ "Cdlod.WriteArgs" };
-        inline constexpr loom::ResourceKey<loom::Buffer> CdlodNodes{"Cdlod.Nodes"};
-        inline constexpr loom::ResourceKey<loom::Buffer> CdlodNodeCounts{"Cdlod.NodeCounts"};
+        inline constexpr loom::PassKey CdlodTopLevels{ "Cdlod.TopLevels" };
+        inline constexpr loom::PassKey CdlodSubtrees{ "Cdlod.Subtrees" };
+        inline constexpr loom::PassKey CdlodWriteArgs{ "Cdlod.BuildArgs" };
+        inline constexpr loom::ResourceKey<loom::Buffer> CdlodSubtreeRoots{ "Cdlod.SubtreeRoots" };
+        inline constexpr loom::ResourceKey<loom::Buffer> CdlodSubtreeArgs{ "Cdlod.SubtreeDispatchArgs" };
+        inline constexpr loom::ResourceKey<loom::Buffer> CdlodNodeCounts{ "Cdlod.NodeCounts" };
 
         // toggles to select what variants to pin.
         inline CdlodWaveOps WaveOps{ CdlodWaveOps::Invalid };
         inline CdlodMeshShaders MeshShaders{ CdlodMeshShaders::Invalid };
 
-        struct QuadtreeUpdateParams
+        constexpr loom::BufferDeclaration FrameBuffer(loom::ResourceKey<loom::Buffer> key) noexcept
         {
-            uint32_t CurrentLevel;
-        };
-    }
-
-    constexpr loom::BufferDeclaration NodesDeclaration(const CdlodSettings& settings) noexcept
-    {
-        return loom::BufferDeclaration
-        {
-            .Key = CdlodNodes,
-            .Lifetime = loom::ResourceLifetime::Persistent,
-            .Size = loom::SizeSource::Bytes(settings.MaxNodes * sizeof(uint32_t)),
+            return loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Derived(),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            };
         }
     }
 
@@ -48,57 +45,85 @@ namespace ocean
         MeshShaders = mesh_shaders;
     }
 
-    void QuadtreeCDLOD::Declare(loom::GraphBuilder& graph, const CdlodDeclaration &declaration)
+    void QuadtreeCDLOD::Declare(loom::GraphBuilder& graph, const CdlodDeclaration& declaration)
     {
         graph.Pin("QUADTREE_USE_WAVE_OPS", loom::AxisValue::Boolean(WaveOps == CdlodWaveOps::True));
         graph.Pin("QUADTREE_USE_MESH_SHADERS", loom::AxisValue::Boolean(MeshShaders == CdlodMeshShaders::True));
 
+        graph.Declare(FrameBuffer(CdlodSubtreeRoots));
+        graph.Declare(FrameBuffer(CdlodSubtreeArgs));
+        graph.Declare(FrameBuffer(CdlodNodeCounts));
 
-        const auto quadtreeSequence = [&](loom::SequenceBuilder& seq)
+        const auto quadtreeSequence = [&declaration](loom::SequenceBuilder& seq)
         {
+            seq.SetBindPrefix("Cdlod.");
 
-            loom::PingPong<loom::Buffer> nodes = graph.DeclarePingPong(NodesDeclaration());
-            const auto buildLevel = [&declaration, &nodes](loom::DispatchBuilder& pass, const loom::Iteration& iter)
+            const auto topLevelsBuilder = [&declaration](loom::DispatchBuilder& pass)
             {
-                namespace ep = host::QuadtreeUpdateCS;
-                pass.Shader("Quadtree", "QuadtreeUpdateCS");
-                pass.Bind(ep::QuadtreeParams, declaration.QuadtreeParams);
-                pass.Bind(ep::PrevNodes, nodes.Read(iter), loom::AccessModifier::ReadOnly);
-                pass.Bind(ep::CurrNodes, nodes.Write(iter), loom::AccessModifier::WriteOnly);
-                pass.Bind(ep::NodeCounts, CdlodNodeCounts);
-                pass.Bind(ep::SelectedPatches, declaration.SelectedPatches, loom::AccessModifier::WriteOnly);
-                pass.StaticParams(QuadtreeUpdateParams{ .CurrentLevel = iter.Index });
-                const int32_t maxNodesAtLevel = std::min(static_cast<int32_t>(1u << (2 * iter.Index)),
-                                                         static_cast<int32_t>(declaration.Settings.MaxNodes));
-                pass.DispatchThreads(maxNodesAtLevel, 1, 1);
+                namespace ep = host::QuadtreeTopLevelCS;
+                pass.Shader("Quadtree", "QuadtreeTopLevelCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(host::QuadtreeParams, declaration.QuadtreeParams);
+                pass.Bind(host::SelectedPatches, declaration.SelectedPatches, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(256, 1, 1);
             };
 
-            seq.AddIterated(CdlodUpdate,
-                            declaration.Settings.MaxLevel + 1u,
+            seq.AddDispatch(CdlodTopLevels,
                             loom::RunPolicy::EveryFrame,
                             loom::QueueAffinity::Graphics,
-                            buildLevel);
-            
-            const auto indirectArgs = [&declaration, &nodes](loom::DispatchBuilder& pass)
+                            topLevelsBuilder);
+
+            const auto subtreeBuilder = [&declaration](loom::DispatchBuilder& pass)
             {
-                namespace ep = host::QuadtreeBuildIndirectArgsCS;
-                pass.Shader("Quadtree", "QuadtreeBuildIndirectArgsCS");
-                pass.Bind(ep::CurrNodes, nodes.Last());
-                pass.Bind(ep::NodeCounts, CdlodNodeCounts);
-                pass.Bind(ep::QuadtreeParams, declaration.QuadtreeParams);
+                namespace ep = host::QuadtreeSubtreesCS;
+                pass.Shader("Quadtree", "QuadtreeSubtreesCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(host::QuadtreeParams, declaration.QuadtreeParams);
+                pass.Bind(host::SelectedPatches, declaration.SelectedPatches, loom::AccessModifier::WriteOnly);
+                pass.DispatchIndirect(CdlodSubtreeArgs);
+            };
+
+            seq.AddDispatch(CdlodSubtrees,
+                            loom::RunPolicy::EveryFrame,
+                            loom::QueueAffinity::Graphics,
+                            subtreeBuilder);
+
+            const auto indirectArgsBuilder = [&declaration](loom::DispatchBuilder& pass)
+            {
+                namespace ep = host::QuadtreeBuildArgsCS;
+                pass.Shader("Quadtree", "QuadtreeBuildArgsCS");
+                pass.BindByName(ep::Bindings);
+                pass.Bind(host::QuadtreeParams, declaration.QuadtreeParams);
+
+                if (MeshShaders == CdlodMeshShaders::True)
+                {
+                    pass.Bind(host::IndirectTaskArgs,
+                              declaration.IndirectDrawArgs,
+                              loom::AccessModifier::WriteOnly);
+                }
+                else
+                {
+                    pass.Bind(host::IndirectDrawIndexedArgs,
+                              declaration.IndirectDrawArgs,
+                              loom::AccessModifier::WriteOnly);
+                }
+
                 pass.DispatchThreads(1, 1, 1);
             };
 
             seq.AddDispatch(CdlodWriteArgs,
                             loom::RunPolicy::EveryFrame,
                             loom::QueueAffinity::Graphics,
-                            indirectArgs);
-                
+                            indirectArgsBuilder);
+
             seq.ExposeAnchor(CdlodAnchor);
         };
 
         graph.AddSequence(CdlodSequence, quadtreeSequence);
-
     }
 
+    loom::AnchorKey QuadtreeCDLOD::GetAnchor() noexcept
+    {
+        return CdlodAnchor;
+    }
 }

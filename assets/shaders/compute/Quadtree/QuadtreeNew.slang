@@ -221,7 +221,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
 }
 
 // note tiny dispatch size: only one workgroup, hopefully
-[shader("compute")][numthreads(16, 1, 1)]
+[shader("compute")][numthreads(1, 1, 1)]
 void QuadtreeBuildArgsCS(uint3 threadID : SV_DispatchThreadID)
 {
     if (threadID.x != 0u)
