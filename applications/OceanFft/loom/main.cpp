@@ -1,7 +1,9 @@
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "Device.hpp"
+#include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
+#include "DeviceRequirements.hpp"
 #include "FrameLimit.hpp"
 #include "FrameTarget.hpp"
 #include "GpuPyramid.hpp"
@@ -20,6 +22,7 @@
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
 #include "SpineNeeds.hpp"
+#include "SurfaceLoom.hpp"
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
 #include "WindowedBoot.hpp"
@@ -35,6 +38,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 // OceanFftLoom: the shell of the OceanFft port to Loom. It boots a window, builds the graph from the Register functions
 // in OceanGraph.cpp, and draws ImGui over a cleared screen. --frames=N exits after N submitted frames.
@@ -149,7 +153,7 @@ namespace
         ocean_loom::RegisterScreen(builder);
         ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
         ocean_loom::RegisterEnvironment(builder);
-        ocean_loom::RegisterSurface(builder);
+        ocean_loom::RegisterSurface(builder, ocean::SurfaceMeshShaderMode::Enabled, ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder);
         ocean_loom::RegisterComposite(builder);
         RegisterUi(builder, arguments.Ui);
@@ -322,6 +326,13 @@ namespace
 
         return ran ? 0 : 1;
     }
+    std::vector<bootstrap::Need> AppNeeds()
+    {
+        std::vector<bootstrap::Need> needs;
+        needs.append_range(bootstrap::ShaderObjectNeeds());
+        needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Wanted));
+        return needs;
+    }
 }
 
 int main(int argc, char* argv[])
@@ -346,9 +357,10 @@ int main(int argc, char* argv[])
         .ApplicationName = "OceanFftLoom",
     };
 
+    const std::vector<bootstrap::Need> needs = AppNeeds();
     WindowedBoot boot;
 
-    if (!StartWindowedBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, bootstrap::ShaderObjectNeeds(), config, windowInfo))
+    if (!StartWindowedBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config, windowInfo))
     {
         return 1;
     }

@@ -36,17 +36,20 @@ namespace ocean_loom
         using CascadeParameters = host::CascadeParameters<Profile, lodestone::LayoutRule::Std140>;
         using SpectrumParameters = host::SpectrumParameters<Profile, lodestone::LayoutRule::Std140>;
         using OceanViewParameters = host::OceanViewParameters<Profile, lodestone::LayoutRule::Std140>;
+        using FrameConstantsType = host::FrameConstants<Profile, lodestone::LayoutRule::Std140>;
         using QuadtreeParamsType = host::OceanQuadtreeParams<Profile, lodestone::LayoutRule::Std140>;
 
         constexpr ResourceKey<Buffer> CascadeParams{ "Ocean.CascadeParams" };
         constexpr ResourceKey<Buffer> SpectrumParams{ "Ocean.SpectrumParams" };
         constexpr ResourceKey<Buffer> OceanViewParams{ "Ocean.OceanViewParams" };
+        constexpr ResourceKey<Buffer> OceanFrameConstants{ "Ocean.FrameConstants" };
         constexpr ResourceKey<Image> NormalizationLut{ "Ocean.NormalizationLut" };
+        constexpr ResourceKey<Image> FoamSurfaceTexture{ "Ocean.FoamSurface" };
+        constexpr ResourceKey<Image> FoamNormalTexture{ "Ocean.FoamNormal" };
         constexpr ResourceKey<Sampler> OceanSampler{ "Ocean.OceanSampler" };
 
         constexpr ResourceKey<Buffer> QuadtreeParams{ "Ocean.QuadtreeParams" };
         constexpr ResourceKey<Buffer> SelectedPatches{ "Ocean.SelectedPatches" };
-        constexpr ResourceKey<Buffer> CdlodIndirectArgs{ "Ocean.IndirectDrawArgs" };
 
         constexpr int32_t k_IfftSize = 512;
 
@@ -115,10 +118,19 @@ namespace ocean_loom
         graph.Import(BufferImportDeclaration{ .Key = CascadeParams, .ByteSize = sizeof(CascadeParameters) });
         graph.Import(BufferImportDeclaration{ .Key = SpectrumParams, .ByteSize = sizeof(SpectrumParameters) });
         graph.Import(BufferImportDeclaration{ .Key = OceanViewParams, .ByteSize = sizeof(OceanViewParameters) });
+        graph.Import(BufferImportDeclaration{ .Key = OceanFrameConstants, .ByteSize = sizeof(FrameConstantsType) });
 
         // The LUT size comes with the content (DonelanBannerNormLUTWidth x Height in the old code)
         const ImageExpectation lutExpectation = ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
         graph.Import(ImportDeclaration{ .Key = NormalizationLut, .Expectation = lutExpectation });
+
+        const ImageExpectation foamSurfaceExpectation =
+            ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA8Unorm, 1);
+        graph.Import(ImportDeclaration{ .Key = FoamSurfaceTexture, .Expectation = foamSurfaceExpectation });
+
+        const ImageExpectation foamNormalExpectation =
+            ImageExpectation::AnyExtent(lodestone::TextureFormat::RG8Unorm, 1);
+        graph.Import(ImportDeclaration{ .Key = FoamNormalTexture, .Expectation = foamNormalExpectation });
 
         SamplerCreateInfo oceanSampler{};
         oceanSampler.AddressU = SamplerCreateInfo::AddressMode::Repeat;
@@ -161,8 +173,9 @@ namespace ocean_loom
     {
     }
 
-    // Old code: mesh/OceanCdlod.cpp, and the prepass and GBuffer in OceanScene.cpp (recordCommands)
-    void RegisterSurface(loom::GraphBuilder& graph)
+    void RegisterSurface(loom::GraphBuilder& graph,
+                         ocean::SurfaceMeshShaderMode mesh_shaders,
+                         ocean::SurfaceWireframeMode wireframe)
     {
         graph.Import(loom::BufferImportDeclaration
         {
@@ -171,17 +184,39 @@ namespace ocean_loom
         });
 
         graph.Declare(ShaderSizedBuffer(SelectedPatches, loom::ResourceLifetime::Frame));
-        graph.Declare(ShaderSizedBuffer(CdlodIndirectArgs, loom::ResourceLifetime::Frame));
 
         const ocean::CdlodDeclaration cdlodDecl
         {
             .QuadtreeParams = QuadtreeParams,
             .SelectedPatches = SelectedPatches,
-            .IndirectDrawArgs = CdlodIndirectArgs,
+            .WaveOps = ocean::CdlodWaveOps::Auto,
             .Settings = ocean::CdlodSettings{},
         };
 
-        ocean::QuadtreeCDLOD::Declare(graph, cdlodDecl);
+        ocean::QuadtreeCDLOD::DeclareSelection(graph, cdlodDecl);
+
+        const ocean::OceanSurfaceDeclaration surfaceDecl
+        {
+            .ExtentTarget = k_Screen,
+            .ViewParams = OceanViewParams,
+            .FrameConstants = OceanFrameConstants,
+            .QuadtreeParams = QuadtreeParams,
+            .SelectedPatches = SelectedPatches,
+            .Displacement = ocean::OceanSimulationGraph::DisplacementKey(),
+            .Derivatives = ocean::OceanSimulationGraph::DerivativesKey(),
+            .Whitecaps = ocean::OceanSimulationGraph::WhitecapsKey(),
+            .FoamClipmap = ocean::OceanSimulationGraph::FoamClipmapKey(),
+            .FoamSurface = FoamSurfaceTexture,
+            .FoamNormal = FoamNormalTexture,
+            .OceanSampler = OceanSampler,
+            .AfterSimulation = ocean::OceanSimulationGraph::GetAnchor(),
+            .AfterCdlod = ocean::QuadtreeCDLOD::GetAnchor(),
+            .MeshShaders = mesh_shaders,
+            .WaveOps = ocean::SurfaceWaveOpsMode::Auto,
+            .Wireframe = wireframe,
+        };
+
+        ocean::OceanSurfaceGraph::Declare(graph, surfaceDecl);
     }
 
     // Old code: the deferred, TAA and exposure passes in OceanScene.cpp

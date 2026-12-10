@@ -4,6 +4,7 @@
 #include "LoomKeys.hpp"
 #include "OceanSimulationLoom.hpp"
 #include "ResourceTypes.hpp"
+#include "SurfaceLoom.hpp"
 #include <cstdint>
 
 namespace loom
@@ -52,8 +53,10 @@ namespace ocean_loom
     // The atmosphere precompute and the environment (WhenInputsChange)
     void RegisterEnvironment(loom::GraphBuilder& graph);
 
-    // The CDLOD cull, the depth prepass, the surface and seabed GBuffer, and the Hi-Z
-    void RegisterSurface(loom::GraphBuilder& graph);
+    // The CDLOD cull and the surface G-buffer (mesh-shader path with classic vertex fallback)
+    void RegisterSurface(loom::GraphBuilder& graph,
+                         ocean::SurfaceMeshShaderMode mesh_shaders,
+                         ocean::SurfaceWireframeMode wireframe);
 
     // The deferred light, the TAA resolve (history images), and auto exposure
     void RegisterLighting(loom::GraphBuilder& graph);

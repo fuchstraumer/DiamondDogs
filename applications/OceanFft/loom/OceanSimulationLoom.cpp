@@ -176,6 +176,7 @@ namespace ocean
                 {
                     namespace entryPoint = host::OceanRender::OceanFoamStepCS;
                     pass.Shader("OceanRender", "OceanFoamStepCS");
+                    pass.Pin("OCEAN_USE_MESH_SHADERS", loom::AxisValue::Boolean(false));
                     pass.Bind(entryPoint::View, declaration.ViewParams);
                     pass.Bind(entryPoint::Displacement, Displacement, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::Derivatives, Derivatives, loom::AccessModifier::ReadOnly);
