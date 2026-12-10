@@ -34,6 +34,9 @@ namespace loom
         [[nodiscard]] rhi::CommandBuffer& CommandBuffer() noexcept;
         [[nodiscard]] GraphicsResource BufferOf(ResourceKey<Buffer> resource) const noexcept;
         [[nodiscard]] GraphicsResource ImageOf(ResourceKey<Image> resource) const noexcept;
+        // The facts of the object that ImageOf gives (format, extent, mips, layers, usage). An empty description
+        // (Type Invalid) when ImageOf gives a null resource
+        [[nodiscard]] ResourceDescription ImageInfoOf(ResourceKey<Image> resource) const noexcept;
         // The acquired image of a frame target that the pass declared, or nothing
         [[nodiscard]] std::optional<AcquiredTarget> TargetOf(FrameTargetKey target) const noexcept;
         // The extent of the rendering scope; empty when the pass declared no target

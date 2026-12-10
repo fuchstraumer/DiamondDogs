@@ -11,7 +11,7 @@ ADD_INTEGRATION_TEST(GpuPyramidTest
     "../fixtures/HeadlessBoot.hpp"
     "../fixtures/HeadlessBoot.cpp")
 add_dependencies(GpuPyramidTest gpu_pyramid_test_shaders)
-target_link_libraries(GpuPyramidTest PRIVATE gpu_pyramid bootstrap_vulkan)
+target_link_libraries(GpuPyramidTest PRIVATE gpu_pyramid gpu_pyramid_loom bootstrap_vulkan)
 target_compile_definitions(GpuPyramidTest PRIVATE
     "GPU_PYRAMID_TEST_MANIFEST=\"$<TARGET_PROPERTY:gpu_pyramid_test_shaders,LODESTONE_MANIFEST>\"")
 

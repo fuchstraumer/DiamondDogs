@@ -1897,6 +1897,18 @@ namespace
         return FutureOfCopy(graph, CopyOf(graph.Compiled.Data(), row, graph.FrameIndex, false)).Get();
     }
 
+    ResourceDescription RecordContext::ImageInfoOf(ResourceKey<Image> resource) const noexcept
+    {
+        const int32_t row = graph.Compiled.ResourceIndexOf(resource.ToRef());
+
+        if (!declares(row) || graph.Compiled.Data().Frozen.Resources[row].Kind != ResourceKind::Image)
+        {
+            return ResourceDescription{};
+        }
+
+        return FutureOfCopy(graph, CopyOf(graph.Compiled.Data(), row, graph.FrameIndex, false)).Description();
+    }
+
     std::optional<AcquiredTarget> RecordContext::TargetOf(FrameTargetKey target) const noexcept
     {
         const CompiledData& data = graph.Compiled.Data();

@@ -1,9 +1,24 @@
 #include "CommandBuffer.hpp"
 #include "CommandPool.hpp"
+#include "Compile.hpp"
+#include "CompiledGraph.hpp"
+#include "Declarations.hpp"
 #include "Device.hpp"
+#include "DeviceStage.hpp"
 #include "Fence.hpp"
+#include "FramePlan.hpp"
 #include "GpuPyramid.hpp"
+#include "GpuPyramidLoom.hpp"
+#include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"
+#include "LoomDiagnostic.hpp"
+#include "LoomError.hpp"
+#include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
+#include "PassBuilders.hpp"
+#include "RecordContext.hpp"
+#include "SequenceBuilder.hpp"
+#include "utility/Delegate.hpp"
 #include "Queue.hpp"
 #include "ResourceContext.hpp"
 #include "RhiAssert.hpp"
@@ -21,18 +36,22 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // Runs pyramid::MipGenerator (NvproPyramid, the Slang transcription of NVIDIA's nvpro_pyramid) headless on rgba32f
@@ -260,86 +279,216 @@ namespace
         return error;
     }
 
-    [[nodiscard]] int32_t RunCase(rhi::Device& device, ResourceContext& resources, const pyramid::MipGenerator& generator, const TestCase& test)
+    // The facts that both runs of a case share: its name, the level offsets in the readback, and level 0
+    struct CaseData
     {
-        const uint32_t mipLevels = static_cast<uint32_t>(std::bit_width(std::max(test.Width, test.Height)));
-        const bool half = test.Format == TexelFormat::Rgba16f;
-        const uint64_t channelBytes = half ? sizeof(uint16_t) : sizeof(float);
-        const std::string name = std::format("{}x{}x{} {} {}{}", test.Width, test.Height, test.Layers, half ? "rgba16f" : "rgba32f",
+        std::string Name;
+        uint32_t MipLevels{ 0u };
+        bool Half{ false };
+        uint64_t ChannelBytes{ 0u };
+        // offsets of each level in the readback (and of level 0 in the upload)
+        std::vector<uint64_t> LevelOffsets;
+        uint64_t ReadbackBytes{ 0u };
+        std::vector<float> LevelZero;
+        std::vector<uint16_t> LevelZeroHalves;
+    };
+
+    [[nodiscard]] CaseData MakeCaseData(const TestCase& test, std::string_view prefix)
+    {
+        CaseData data{};
+        data.MipLevels = static_cast<uint32_t>(std::bit_width(std::max(test.Width, test.Height)));
+        data.Half = test.Format == TexelFormat::Rgba16f;
+        data.ChannelBytes = data.Half ? sizeof(uint16_t) : sizeof(float);
+        data.Name = std::format("{}{}x{}x{} {} {}{}", prefix, test.Width, test.Height, test.Layers, data.Half ? "rgba16f" : "rgba32f",
             ReductionName(test.Reduce), test.SharedF16 ? " shared fp16" : "");
 
-        // offsets of each level in the readback (and of level 0 in the upload)
-        std::vector<uint64_t> levelOffsets;
-        uint64_t readbackBytes = 0u;
-
-        for (uint32_t level = 0u; level < mipLevels; ++level)
+        for (uint32_t level = 0u; level < data.MipLevels; ++level)
         {
-            levelOffsets.push_back(readbackBytes);
-            readbackBytes += uint64_t{ LevelSize(test.Width, level) } * LevelSize(test.Height, level) * test.Layers * k_Channels * channelBytes;
+            data.LevelOffsets.push_back(data.ReadbackBytes);
+            data.ReadbackBytes += uint64_t{ LevelSize(test.Width, level) } * LevelSize(test.Height, level) * test.Layers * k_Channels * data.ChannelBytes;
         }
 
         // random level 0, from a fixed seed. Negative values too, so that min and max are not the same test. For
         // rgba16f the values are rounded to halves first, so that the upload is exact
-        std::vector<float> levelZero(uint64_t{ test.Width } * test.Height * test.Layers * k_Channels);
+        data.LevelZero.resize(uint64_t{ test.Width } * test.Height * test.Layers * k_Channels);
         std::mt19937 random(test.Width * 7919u + test.Height * 104729u + test.Layers);
         std::uniform_real_distribution<float> distribution(-2.0f, 2.0f);
-        std::ranges::generate(levelZero, [&]() { return distribution(random); });
-        std::vector<uint16_t> levelZeroHalves;
+        std::ranges::generate(data.LevelZero, [&]() { return distribution(random); });
 
-        if (half)
+        if (data.Half)
         {
-            for (float& value : levelZero)
+            for (float& value : data.LevelZero)
             {
-                levelZeroHalves.push_back(FloatToHalf(value));
-                value = HalfToFloat(levelZeroHalves.back());
+                data.LevelZeroHalves.push_back(FloatToHalf(value));
+                value = HalfToFloat(data.LevelZeroHalves.back());
             }
         }
+
+        return data;
+    }
+
+    // The upload of level 0, the readback of every level, and the image. Null resources when a create failed
+    struct CaseResources
+    {
+        GraphicsResource Upload;
+        GraphicsResource Readback;
+        rhi::ResourceFuture<GraphicsResource> ImageFuture;
+    };
+
+    [[nodiscard]] CaseResources CreateCaseResources(ResourceContext& resources, const TestCase& test, const CaseData& data)
+    {
+        CaseResources created{};
 
         BufferCreateInfo uploadInfo{};
         uploadInfo.Domain = ResourceDomain::CPUToGPU;
         uploadInfo.Usage = BufferUsageBits::TransferSource;
-        uploadInfo.Size = levelZero.size() * channelBytes;
-        const RhiBufferResourceData uploadData{ half ? std::as_bytes(std::span{ levelZeroHalves }) : std::as_bytes(std::span{ levelZero }), 0u };
-        const GraphicsResource upload = WaitForResource(resources, resources.CreateBuffer(uploadInfo, std::span{ &uploadData, 1 }));
+        uploadInfo.Size = data.LevelZero.size() * data.ChannelBytes;
+        const RhiBufferResourceData uploadData{ data.Half ? std::as_bytes(std::span{ data.LevelZeroHalves }) : std::as_bytes(std::span{ data.LevelZero }), 0u };
+        created.Upload = WaitForResource(resources, resources.CreateBuffer(uploadInfo, std::span{ &uploadData, 1 }));
 
         BufferCreateInfo readbackInfo{};
         readbackInfo.Domain = ResourceDomain::GPUToCPU;
         readbackInfo.Usage = BufferUsageBits::TransferDestination;
-        readbackInfo.Size = readbackBytes;
-        const GraphicsResource readback = WaitForResource(resources, resources.CreateBuffer(readbackInfo, {}));
+        readbackInfo.Size = data.ReadbackBytes;
+        created.Readback = WaitForResource(resources, resources.CreateBuffer(readbackInfo, {}));
 
         ImageCreateInfo imageInfo{};
         imageInfo.Domain = ResourceDomain::GPUOnly;
         imageInfo.Usage = ImageUsageBits::ComputeShaderUAV | ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV |
             ImageUsageBits::TransferSource | ImageUsageBits::TransferDestination;
         imageInfo.Type = ImageType::Type2D;
-        imageInfo.Format = half ? CommonFormats::RGBA16_Float : CommonFormats::RGBA32_Float;
+        imageInfo.Format = data.Half ? CommonFormats::RGBA16_Float : CommonFormats::RGBA32_Float;
         imageInfo.Width = test.Width;
         imageInfo.Height = test.Height;
         imageInfo.Depth = 1u;
-        imageInfo.MipLevels = mipLevels;
+        imageInfo.MipLevels = data.MipLevels;
         imageInfo.ArrayLayers = test.Layers;
         imageInfo.ViewInfo = ImageViewCreateInfo{};
         imageInfo.ViewInfo->ViewType = ImageViewType::Type2DArray;
-        imageInfo.ViewInfo->Range.LevelCount = mipLevels;
+        imageInfo.ViewInfo->Range.LevelCount = data.MipLevels;
         imageInfo.ViewInfo->Range.LayerCount = test.Layers;
-        const GraphicsResource image = WaitForResource(resources, resources.CreateImage(imageInfo));
+        created.ImageFuture = resources.CreateImage(imageInfo);
+        (void)resources.Wait(created.ImageFuture, k_TimeoutNs);
+        return created;
+    }
 
-        const auto destroy = [&]()
+    // Every level as floats, from the mapped readback; empty when the map failed. The offsets count bytes
+    [[nodiscard]] std::vector<float> ReadLevels(ResourceContext& resources, GraphicsResource readback, const CaseData& data)
+    {
+        std::vector<float> levels(data.ReadbackBytes / data.ChannelBytes);
+        rhi::ResourceFuture<void*> map = resources.MapBuffer(readback, data.ReadbackBytes, 0u);
+
+        if (resources.Wait(map, k_TimeoutNs) != rhi::FutureState::Complete)
         {
-            for (const GraphicsResource& resource : { upload, readback, image })
+            return {};
+        }
+
+        if (data.Half)
+        {
+            std::vector<uint16_t> halves(levels.size());
+            std::memcpy(halves.data(), map.Get(), data.ReadbackBytes);
+            std::ranges::transform(halves, levels.begin(), HalfToFloat);
+        }
+        else
+        {
+            std::memcpy(levels.data(), map.Get(), data.ReadbackBytes);
+        }
+
+        (void)resources.Wait(resources.UnmapBuffer(readback, data.ReadbackBytes, 0u), k_TimeoutNs);
+        return levels;
+    }
+
+    // Level 0 against the upload, then each level against the CPU reduction of the level above it, as the GPU wrote
+    // it. Returns the failures
+    [[nodiscard]] int32_t CheckLevels(const TestCase& test, const CaseData& data, std::span<const float> levels, std::string_view schedule)
+    {
+        int32_t failures = 0;
+
+        // the upload must have arrived unchanged, or nothing below means anything
+        const std::span<const float> gpuLevelZero = levels.first(data.LevelZero.size());
+
+        if (!std::ranges::equal(gpuLevelZero, data.LevelZero))
+        {
+            std::cerr << std::format("[{}] level 0 does not match the upload\n", data.Name);
+            ++failures;
+        }
+
+        const double tolerance = test.SharedF16 || data.Half ? k_HalfTolerance : k_AverageTolerance;
+        LevelError worst{};
+        uint32_t worstLevel = 0u;
+        bool passed = true;
+
+        for (uint32_t level = 1u; level < data.MipLevels; ++level)
+        {
+            const uint32_t aboveWidth = LevelSize(test.Width, level - 1u);
+            const uint32_t aboveHeight = LevelSize(test.Height, level - 1u);
+            const uint64_t aboveCount = uint64_t{ aboveWidth } * aboveHeight * test.Layers * k_Channels;
+            const uint64_t count = uint64_t{ LevelSize(test.Width, level) } * LevelSize(test.Height, level) * test.Layers * k_Channels;
+            const std::span<const float> above = levels.subspan(data.LevelOffsets[level - 1u] / data.ChannelBytes, aboveCount);
+            const std::span<const float> gpu = levels.subspan(data.LevelOffsets[level] / data.ChannelBytes, count);
+            const std::vector<double> reference = ReduceLevel(above, aboveWidth, aboveHeight, test.Layers, test.Reduce);
+            const LevelError error = Compare(gpu, reference);
+
+            // min and max are exact, unless the fp16 cache rounded a level they read
+            const bool exact = test.Reduce != pyramid::Reduction::Average && !test.SharedF16;
+            const bool levelPassed = error.Finite && (exact ? error.Mismatches == 0u : error.RelativeRms < tolerance);
+
+            if (!levelPassed || error.RelativeRms >= worst.RelativeRms)
             {
-                if (resource)
-                {
-                    (void)resources.Wait(resources.DestroyResource(resource), k_TimeoutNs);
-                }
+                worst = error;
+                worstLevel = level;
             }
-        };
+
+            passed = passed && levelPassed;
+        }
+
+        (passed ? std::cout : std::cerr) << std::format("[{}] {} levels {}: worst level {}, relative RMS error {:.2e}, {} mismatches{}\n",
+            data.Name, data.MipLevels, schedule, worstLevel, worst.RelativeRms, worst.Mismatches, worst.Finite ? "" : ", non-finite values");
+        return failures + (passed ? 0 : 1);
+    }
+
+    // Copies every level of every layer to the readback, then makes the copies visible to the host
+    void RecordLevelCopies(rhi::CommandBuffer& command_buffer, rhi::ImageHandle image, rhi::ImageLayout layout, rhi::BufferHandle readback,
+                           const TestCase& test, const CaseData& data)
+    {
+        for (uint32_t level = 0u; level < data.MipLevels; ++level)
+        {
+            rhi::BufferImageCopy levelRegion{};
+            levelRegion.BufferOffset = data.LevelOffsets[level];
+            levelRegion.MipLevel = level;
+            levelRegion.LayerCount = test.Layers;
+            levelRegion.Width = LevelSize(test.Width, level);
+            levelRegion.Height = LevelSize(test.Height, level);
+            command_buffer.CopyImageToBuffer(image, layout, readback, std::span{ &levelRegion, 1 });
+        }
+
+        const rhi::GlobalBarrier copyToHost{ rhi::PipelineStage::Copy, rhi::Access::TransferWrite, rhi::PipelineStage::Host, rhi::Access::HostRead };
+        command_buffer.Barrier(rhi::DependencyInfo{ std::span{ &copyToHost, 1 }, {}, {} });
+    }
+
+    void DestroyCaseResources(ResourceContext& resources, std::initializer_list<GraphicsResource> created)
+    {
+        for (const GraphicsResource& resource : created)
+        {
+            if (resource)
+            {
+                (void)resources.Wait(resources.DestroyResource(resource), k_TimeoutNs);
+            }
+        }
+    }
+
+    [[nodiscard]] int32_t RunCase(rhi::Device& device, ResourceContext& resources, const pyramid::MipGenerator& generator, const TestCase& test)
+    {
+        const CaseData data = MakeCaseData(test, "");
+        CaseResources created = CreateCaseResources(resources, test, data);
+        const GraphicsResource upload = created.Upload;
+        const GraphicsResource readback = created.Readback;
+        const GraphicsResource image = created.ImageFuture.State() == rhi::FutureState::Complete ? created.ImageFuture.Get() : GraphicsResource::Null();
 
         if (!upload || !readback || !image)
         {
-            std::cerr << std::format("[{}] creating the buffers or the image failed\n", name);
-            destroy();
+            std::cerr << std::format("[{}] creating the buffers or the image failed\n", data.Name);
+            DestroyCaseResources(resources, { upload, readback, image });
             return 1;
         }
 
@@ -347,21 +496,21 @@ namespace
 
         {
             std::expected<std::unique_ptr<pyramid::MipTarget>, std::string> target = generator.CreateTarget(pyramid::MipTargetCreateInfo{
-                reinterpret_cast<VkImage>(image.VkHandle), half ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
-                test.Width, test.Height, mipLevels, test.Layers });
+                reinterpret_cast<VkImage>(image.VkHandle), data.Half ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+                test.Width, test.Height, data.MipLevels, test.Layers });
 
             if (!target.has_value())
             {
-                std::cerr << std::format("[{}] CreateTarget: {}\n", name, target.error());
-                destroy();
+                std::cerr << std::format("[{}] CreateTarget: {}\n", data.Name, target.error());
+                DestroyCaseResources(resources, { upload, readback, image });
                 return 1;
             }
 
             const rhi::ImageHandle imageHandle{ image.VkHandle };
-            const rhi::ImageSubresourceRange allLevels{ rhi::ImageAspect::Color, 0u, mipLevels, 0u, test.Layers };
+            const rhi::ImageSubresourceRange allLevels{ rhi::ImageAspect::Color, 0u, data.MipLevels, 0u, test.Layers };
             const std::array<const pyramid::MipTarget*, 1> targets{ target->get() };
 
-            const bool finished = Submit(device, [&](rhi::CommandBuffer& command_buffer)
+            const auto record = [&](rhi::CommandBuffer& command_buffer)
             {
                 const rhi::ImageBarrier toCopy{ imageHandle, rhi::PipelineStage::None, rhi::Access::None, rhi::PipelineStage::Copy, rhi::Access::TransferWrite,
                     rhi::ImageLayout::Undefined, rhi::ImageLayout::General, allLevels };
@@ -379,98 +528,272 @@ namespace
 
                 const rhi::GlobalBarrier pyramidToCopy{ pyramid::MipGenerator::k_WriteStages, pyramid::MipGenerator::k_WriteAccess, rhi::PipelineStage::Copy, rhi::Access::TransferRead };
                 command_buffer.Barrier(rhi::DependencyInfo{ std::span{ &pyramidToCopy, 1 }, {}, {} });
+                RecordLevelCopies(command_buffer, imageHandle, rhi::ImageLayout::General, rhi::BufferHandle{ readback.VkHandle }, test, data);
+            };
 
-                for (uint32_t level = 0u; level < mipLevels; ++level)
-                {
-                    rhi::BufferImageCopy levelRegion{};
-                    levelRegion.BufferOffset = levelOffsets[level];
-                    levelRegion.MipLevel = level;
-                    levelRegion.LayerCount = test.Layers;
-                    levelRegion.Width = LevelSize(test.Width, level);
-                    levelRegion.Height = LevelSize(test.Height, level);
-                    command_buffer.CopyImageToBuffer(imageHandle, rhi::ImageLayout::General, rhi::BufferHandle{ readback.VkHandle }, std::span{ &levelRegion, 1 });
-                }
-
-                const rhi::GlobalBarrier copyToHost{ rhi::PipelineStage::Copy, rhi::Access::TransferWrite, rhi::PipelineStage::Host, rhi::Access::HostRead };
-                command_buffer.Barrier(rhi::DependencyInfo{ std::span{ &copyToHost, 1 }, {}, {} });
-            });
-
-            if (!finished)
+            if (!Submit(device, record))
             {
-                std::cerr << std::format("[{}] the dispatches did not finish\n", name);
-                destroy();
+                std::cerr << std::format("[{}] the dispatches did not finish\n", data.Name);
+                DestroyCaseResources(resources, { upload, readback, image });
                 return 1;
             }
 
-            // every level as floats; the offsets below count floats, not bytes
-            std::vector<float> levels(readbackBytes / channelBytes);
-            rhi::ResourceFuture<void*> map = resources.MapBuffer(readback, readbackBytes, 0u);
+            const std::vector<float> levels = ReadLevels(resources, readback, data);
 
-            if (resources.Wait(map, k_TimeoutNs) != rhi::FutureState::Complete)
+            if (levels.empty())
             {
-                std::cerr << std::format("[{}] mapping the readback failed\n", name);
-                destroy();
+                std::cerr << std::format("[{}] mapping the readback failed\n", data.Name);
+                DestroyCaseResources(resources, { upload, readback, image });
                 return 1;
             }
 
-            if (half)
+            const std::string schedule = std::format("in {} dispatches ({} fast)", (*target)->DispatchCount(), (*target)->FastDispatchCount());
+            failures += CheckLevels(test, data, levels, schedule);
+        }
+
+        DestroyCaseResources(resources, { upload, readback, image });
+        return failures;
+    }
+
+    // The Loom case: a graph copies level 0 in, the chain fills the rest as one Record pass (pyramid::AddMipChain),
+    // and a last pass copies every level out. Loom records the barriers between the three passes from their uses, so
+    // this proves that the chain's declared use and its own first barrier are enough
+    constexpr loom::ResourceKey<loom::Image> k_LoomImage{ "GpuPyramid.Image" };
+    constexpr loom::SequenceKey k_LoomSequence{ "GpuPyramid.Sequence" };
+    constexpr loom::PassKey k_PaintPass{ "GpuPyramid.Paint" };
+    constexpr loom::PassKey k_ChainPass{ "GpuPyramid.Chain" };
+    constexpr loom::PassKey k_ReadPass{ "GpuPyramid.Read" };
+    constexpr int32_t k_LoomPassCount = 3;
+    constexpr int32_t k_FrameSlots = 2;
+
+    // The two copy passes. Loom knows neither buffer: the test writes the upload before the graph runs, and reads the
+    // readback after the graph is destroyed, which waits for its work
+    struct LoomCopies
+    {
+        const TestCase* Test{ nullptr };
+        const CaseData* Data{ nullptr };
+        GraphicsResource Upload;
+        GraphicsResource Readback;
+
+        void Paint(loom::RecordContext& context)
+        {
+            const GraphicsResource image = context.ImageOf(k_LoomImage);
+            rhi::BufferImageCopy region{};
+            region.LayerCount = Test->Layers;
+            region.Width = Test->Width;
+            region.Height = Test->Height;
+            context.CommandBuffer().CopyBufferToImage(rhi::BufferHandle{ Upload.VkHandle }, rhi::ImageHandle{ image.VkHandle },
+                                                      rhi::ImageLayout::TransferDestination, std::span{ &region, 1 });
+        }
+
+        void Read(loom::RecordContext& context)
+        {
+            const GraphicsResource image = context.ImageOf(k_LoomImage);
+            RecordLevelCopies(context.CommandBuffer(), rhi::ImageHandle{ image.VkHandle }, rhi::ImageLayout::TransferSource,
+                              rhi::BufferHandle{ Readback.VkHandle }, *Test, *Data);
+        }
+    };
+
+    void PrintDiagnostics(const loom::CollectingSink& sink)
+    {
+        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
+        {
+            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
+                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
+                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
+        }
+    }
+
+    [[nodiscard]] std::unique_ptr<loom::Graph> BuildLoomGraph(HeadlessBoot& boot, const TestCase& test, LoomCopies& copies,
+                                                              pyramid::LoomMipChain& chain, loom::CollectingSink& sink)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+
+        loom::GraphBuilder builder{ "GpuPyramid.Graph", "GpuPyramid.Shaders" };
+        const lodestone::TextureFormat format = test.Format == TexelFormat::Rgba16f ? lodestone::TextureFormat::RGBA16Float :
+                                                                                      lodestone::TextureFormat::RGBA32Float;
+        const loom::ImageExpectation expectation = loom::ImageExpectation::AnyExtent(format, static_cast<int32_t>(test.Layers));
+        builder.Import(loom::ImportDeclaration{ .Key = k_LoomImage, .Expectation = expectation });
+
+        const auto paint = [&copies](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_LoomImage, loom::ResourceAccess::Write, loom::ImageUse::TransferDestination);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<LoomCopies, &LoomCopies::Paint>(&copies));
+        };
+
+        const auto read = [&copies](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_LoomImage, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<LoomCopies, &LoomCopies::Read>(&copies));
+        };
+
+        const auto sequence = [&paint, &read, &chain](loom::SequenceBuilder& passes)
+        {
+            passes.AddRecord(k_PaintPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, paint);
+            pyramid::AddMipChain(passes, k_ChainPass, loom::RunPolicy::EveryFrame, chain);
+            passes.AddRecord(k_ReadPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, read);
+        };
+
+        builder.AddSequence(k_LoomSequence, sequence);
+
+        const loom::CompileInputs inputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+            .Capabilities = filter.Capabilities,
+            .ForcedPaths = {},
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            std::cerr << "Compile failed\n";
+            PrintDiagnostics(sink);
+            return nullptr;
+        }
+
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            std::cerr << std::format("Realize refused the graph: {}\n", loom::ToString(realized.error()));
+            return nullptr;
+        }
+
+        return std::move(*realized);
+    }
+
+    // Ticks until a submitted frame ran all three passes. False on a timeout or a failed Tick
+    [[nodiscard]] bool TickUntilAllRan(loom::Graph& graph, ResourceContext& resources)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+
+            const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+            if (result.Status == loom::TickStatus::Submitted && result.Ran == k_LoomPassCount)
             {
-                std::vector<uint16_t> halves(levels.size());
-                std::memcpy(halves.data(), map.Get(), readbackBytes);
-                std::ranges::transform(halves, levels.begin(), HalfToFloat);
+                return true;
             }
-            else
+
+            if (result.Status == loom::TickStatus::Failed || result.Status == loom::TickStatus::TargetNotReady)
             {
-                std::memcpy(levels.data(), map.Get(), readbackBytes);
+                std::cerr << "Tick failed\n" << graph.ExplainLastTick();
+                return false;
             }
 
-            (void)resources.Wait(resources.UnmapBuffer(readback, readbackBytes, 0u), k_TimeoutNs);
-
-            // the upload must have arrived unchanged, or nothing below means anything
-            const std::span<const float> gpuLevelZero = std::span{ levels }.first(levelZero.size());
-
-            if (!std::ranges::equal(gpuLevelZero, levelZero))
+            if (result.Status == loom::TickStatus::NoFrameSlot && !graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
             {
-                std::cerr << std::format("[{}] level 0 does not match the upload\n", name);
+                std::cerr << "the frame slot did not come free\n";
+                return false;
+            }
+
+            std::this_thread::yield();
+        }
+
+        std::cerr << "timed out before a frame ran every pass\n" << graph.ExplainLastTick();
+        return false;
+    }
+
+    [[nodiscard]] int32_t RunLoomCase(HeadlessBoot& boot, const pyramid::MipGenerator& generator, const TestCase& test)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const CaseData data = MakeCaseData(test, "Loom ");
+        CaseResources created = CreateCaseResources(resources, test, data);
+
+        if (!created.Upload || !created.Readback || created.ImageFuture.State() != rhi::FutureState::Complete)
+        {
+            std::cerr << std::format("[{}] creating the buffers or the image failed\n", data.Name);
+            DestroyCaseResources(resources, { created.Upload, created.Readback });
+            return 1;
+        }
+
+        int32_t failures = 0;
+        GraphicsResource image = GraphicsResource::Null();
+        LoomCopies copies{ .Test = &test, .Data = &data, .Upload = created.Upload, .Readback = created.Readback };
+        std::string chainError;
+        uint32_t chainTargets = 0u;
+
+        // The chain outlives the graph, and its views go before the image
+        {
+            pyramid::LoomMipChain chain{ generator, k_LoomImage };
+            loom::CollectingSink sink;
+            std::unique_ptr<loom::Graph> graph = BuildLoomGraph(boot, test, copies, chain, sink);
+
+            if (!graph)
+            {
+                DestroyCaseResources(resources, { created.Upload, created.Readback, created.ImageFuture.Get() });
+                return 1;
+            }
+
+            // a new image has no contents: Discard gives the graph's first barrier an Undefined layout
+            graph->Supply(k_LoomImage, std::move(created.ImageFuture), ImageUsageBits::Discard);
+
+            while (!graph->Ready())
+            {
+                std::this_thread::yield();
+            }
+
+            failures += TickUntilAllRan(*graph, resources) ? 0 : 1;
+            image = graph->ImageOf(k_LoomImage);
+
+            // the graph waits for its work; the test owns the image and both buffers
+            graph.reset();
+
+            if (sink.ErrorCount() != 0)
+            {
+                PrintDiagnostics(sink);
                 ++failures;
             }
 
-            const double tolerance = test.SharedF16 || half ? k_HalfTolerance : k_AverageTolerance;
-            LevelError worst{};
-            uint32_t worstLevel = 0u;
-            bool passed = true;
-
-            for (uint32_t level = 1u; level < mipLevels; ++level)
-            {
-                const uint32_t aboveWidth = LevelSize(test.Width, level - 1u);
-                const uint32_t aboveHeight = LevelSize(test.Height, level - 1u);
-                const uint64_t aboveCount = uint64_t{ aboveWidth } * aboveHeight * test.Layers * k_Channels;
-                const uint64_t count = uint64_t{ LevelSize(test.Width, level) } * LevelSize(test.Height, level) * test.Layers * k_Channels;
-                const std::span<const float> above = std::span{ levels }.subspan(levelOffsets[level - 1u] / channelBytes, aboveCount);
-                const std::span<const float> gpu = std::span{ levels }.subspan(levelOffsets[level] / channelBytes, count);
-                const std::vector<double> reference = ReduceLevel(above, aboveWidth, aboveHeight, test.Layers, test.Reduce);
-                const LevelError error = Compare(gpu, reference);
-
-                // min and max are exact, unless the fp16 cache rounded a level they read
-                const bool exact = test.Reduce != pyramid::Reduction::Average && !test.SharedF16;
-                const bool levelPassed = error.Finite && (exact ? error.Mismatches == 0u : error.RelativeRms < tolerance);
-
-                if (!levelPassed || error.RelativeRms >= worst.RelativeRms)
-                {
-                    worst = error;
-                    worstLevel = level;
-                }
-
-                passed = passed && levelPassed;
-            }
-
-            (passed ? std::cout : std::cerr) << std::format("[{}] {} levels in {} dispatches ({} fast): worst level {}, relative RMS error {:.2e}, {} mismatches{}\n",
-                name, mipLevels, (*target)->DispatchCount(), (*target)->FastDispatchCount(), worstLevel, worst.RelativeRms, worst.Mismatches,
-                worst.Finite ? "" : ", non-finite values");
-            failures += passed ? 0 : 1;
+            chainError = chain.Error();
+            chainTargets = chain.TargetCount();
         }
 
-        destroy();
+        if (!chainError.empty())
+        {
+            std::cerr << std::format("[{}] the chain recorded nothing: {}\n", data.Name, chainError);
+            ++failures;
+        }
+
+        if (failures == 0)
+        {
+            const std::vector<float> levels = ReadLevels(resources, created.Readback, data);
+
+            if (levels.empty())
+            {
+                std::cerr << std::format("[{}] mapping the readback failed\n", data.Name);
+                ++failures;
+            }
+            else
+            {
+                failures += CheckLevels(test, data, levels, std::format("through Loom, {} target(s)", chainTargets));
+            }
+        }
+
+        DestroyCaseResources(resources, { created.Upload, created.Readback, image });
         return failures;
     }
 }
@@ -563,6 +886,28 @@ int main(int argc, char* argv[])
             }
 
             failures += RunCase(device, resources, **generator, test);
+        }
+
+        // the same chain as one Loom Record pass: the ocean's shape, then an odd size that the min/max check is exact on
+        const std::array k_LoomCases
+        {
+            TestCase{ 256u, 256u, 4u, pyramid::Reduction::Average, false, Rgba16f },
+            TestCase{ 255u, 97u, 2u, pyramid::Reduction::Max, false, Rgba32f },
+        };
+
+        for (const TestCase& test : k_LoomCases)
+        {
+            std::expected<std::unique_ptr<pyramid::MipGenerator>, std::string> generator =
+                pyramid::MipGenerator::Create(device, **library, pyramid::MipGeneratorCreateInfo{ test.Reduce, test.SharedF16 });
+
+            if (!generator.has_value())
+            {
+                std::cerr << std::format("MipGenerator::Create ({}): {}\n", ReductionName(test.Reduce), generator.error());
+                ++failures;
+                continue;
+            }
+
+            failures += RunLoomCase(boot, **generator, test);
         }
     }
 

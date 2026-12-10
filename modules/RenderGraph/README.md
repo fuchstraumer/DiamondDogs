@@ -654,8 +654,11 @@ In order:
      when the pass has an `IndexBuffer`), and `EndRendering`. The render area is the smallest of the attachments: a
      frame target's acquired extent, an `OfTarget` image's render extent times its scale, or another image's extent.
    - **Record pass:** with target uses, a rendering scope (Keep, Store) and viewport around the callback, which gets
-     a `RecordContext` (the command buffer and the objects of its declared keys only). After it, all command buffer
-     state counts as unknown: the next pass binds its shaders and state again.
+     a `RecordContext` (the command buffer and the objects of its declared keys only; `ImageInfoOf` gives an
+     image object's format, extent, mips, layers and usage). After it, all command buffer state counts as unknown:
+     the next pass binds its shaders and state again. `gpu_pyramid_loom` (`modules/GpuPyramid/loom`) is a Record
+     pass of this kind: `pyramid::AddMipChain` fills an image's mips with `pyramid::MipGenerator`, from one
+     `ReadWrite` `Storage` use of the whole image.
    - **Last:** the frame-end batch (`k_AfterRuns`).
 9. **Present** (`PresentTargets`) each acquired target, then **commit** (`CommitRuns`) and return `Submitted`.
 

@@ -9,6 +9,14 @@ target_include_directories(gpu_pyramid PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../foundation/include")
 target_link_libraries(gpu_pyramid PUBLIC rhi_resources rhi_system)
 
+# The chain as one Loom Record pass. Separate, so that gpu_pyramid does not depend on Loom
+ADD_MODULE(gpu_pyramid_loom
+    "loom/include/GpuPyramidLoom.hpp"
+    "loom/src/GpuPyramidLoom.cpp")
+
+target_include_directories(gpu_pyramid_loom PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/loom/include")
+target_link_libraries(gpu_pyramid_loom PUBLIC gpu_pyramid loom_vulkan)
+
 # The module has no bundle of its own: a consumer adds this file to the MODULES of its lodestone_add_shader_cook, so
 # one ShaderLibrary serves the consumer's shaders and the pyramid
 set(GPU_PYRAMID_SHADER_MODULE "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Pyramid/NvproPyramid.slang"
