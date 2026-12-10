@@ -421,8 +421,9 @@ namespace continuum::sphere
         const double basalDrag = std::max(options.BasalDragPaSPerM, 1e10);
         const double kgOverA0 = k_GravityMPerS2 * k_RhoCrustKgPerM3 * k_ElevPerT
             / (2.0 * basalDrag) * k_SecondsPerMy;
+        const double argand = std::max(options.Argand, 0.2);
         const double lcKm = std::sqrt(
-            2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (k_Argand * k_ArgandU0));
+            2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
 
         const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
         const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);

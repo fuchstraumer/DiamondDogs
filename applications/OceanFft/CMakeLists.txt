@@ -114,6 +114,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
                  "${PROJECT_SOURCE_DIR}/assets/shaders/common/Lighting"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/common"
+                 "${NOISE_SHADER_DIR}"
     DEPENDS ocean_fft_support_data
     OPTIONS --O3 --g3
     MODULES "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"
@@ -122,6 +123,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanEnvironment.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanAtmosphere.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/HillaireAtmosphere.slang"
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang")
 set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft")
 
@@ -314,6 +316,8 @@ add_executable(OceanFftLoom
     "loom/DeferredLoom.hpp"
     "loom/EnvironmentLoom.cpp"
     "loom/EnvironmentLoom.hpp"
+    "loom/SeaStateMaskLoom.cpp"
+    "loom/SeaStateMaskLoom.hpp"
     "loom/SurfaceLoom.cpp"
     "loom/SurfaceLoom.hpp"
     "loom/TemporalLoom.cpp"

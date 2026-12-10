@@ -64,6 +64,59 @@ struct foundation::reflect::Describe<ocean::FoamSettingsLoom>
 };
 
 template<>
+struct foundation::reflect::Describe<ocean::SeaStateMaskSettings>
+{
+    using T = ocean::SeaStateMaskSettings;
+
+    static constexpr std::string_view Name{ "ocean.SeaStateMaskSettings" };
+    static constexpr std::string_view Doc{ "Large-scale variation of the wind sea's energy: gusts and calm patches" };
+
+    static constexpr std::tuple Fields
+    {
+        Field<T, bool>{ "Enabled", &T::Enabled },
+        Field<T, float>
+        {
+            "WorldSize",
+            &T::WorldSize,
+            { .Unit = "m", .Range = FieldRange{ 1024.0, 65536.0 }, .Doc = "The mask's tile; it repeats at this distance" },
+        },
+        Field<T, float>
+        {
+            "FeatureSize",
+            &T::FeatureSize,
+            {
+                .Unit = "m",
+                .Range = FieldRange{ 300.0, 8192.0 },
+                .Doc = "The first octave's wavelength. Keep it well above the 175 m cascade",
+            },
+        },
+        Field<T, int32_t>{ "OctaveCount", &T::OctaveCount, { .Range = FieldRange{ 1.0, 8.0 } } },
+        Field<T, float>{ "Lacunarity", &T::Lacunarity, { .Range = FieldRange{ 1.5, 3.0 } } },
+        Field<T, float>{ "Gain", &T::Gain, { .Range = FieldRange{ 0.1, 0.9 } } },
+        Field<T, uint32_t>{ "Seed", &T::Seed },
+        Field<T, bool>
+        {
+            "UseBillow",
+            &T::UseBillow,
+            { .Doc = "Billow: rounded calm cells between lanes of wind. Off: fBm, softer and cloudier" },
+        },
+        Field<T, float>
+        {
+            "MinEnergy",
+            &T::MinEnergy,
+            { .Range = FieldRange{ 0.0, 2.0 }, .Doc = "The energy scale at the calmest point; 1 is the authored sea" },
+        },
+        Field<T, float>
+        {
+            "MaxEnergy",
+            &T::MaxEnergy,
+            { .Range = FieldRange{ 0.0, 2.0 }, .Doc = "The energy scale at the gustiest point; 1 is the authored sea" },
+        },
+        Field<T, float>{ "DriftSpeed", &T::DriftSpeed, { .Unit = "m/s", .Range = FieldRange{ 0.0, 30.0 } } },
+    };
+};
+
+template<>
 struct foundation::reflect::Describe<ocean::SeaSettings>
 {
     using T = ocean::SeaSettings;
@@ -90,6 +143,7 @@ struct foundation::reflect::Describe<ocean::SeaSettings>
             { .Doc = "Rotates each cascade's lattice. Also rotates its wave directions: wrong for a wind sea" },
         },
         Field<T, float>{ "SeabedDepth", &T::SeabedDepth, { .Unit = "m", .Range = FieldRange{ 0.1, 1000.0 } } },
+        Field<T, ocean::SeaStateMaskSettings>{ "Mask", &T::Mask },
     };
 };
 

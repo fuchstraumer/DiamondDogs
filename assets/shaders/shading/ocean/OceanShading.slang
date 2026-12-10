@@ -28,6 +28,7 @@ internal void SampleSurfaceAndWhitecaps(
     float2 surface_xz,
     float2 ddxXz,
     float2 ddyXz,
+    float view_distance,
     float wave_height,
     float threshold_bias,
     out SurfaceSample surface,
@@ -39,13 +40,16 @@ internal void SampleSurfaceAndWhitecaps(
     float fineDrawnEnergy = 0.0f;
     float fineHiddenEnergy = 0.0f;
     float2 coarseStretch = float2(0.0f);
-    const float distance = length(surface_xz - View.CameraPositionTime.xz);
+    const float distance = view_distance;
 
     float muA = 0.0f;
     float varA = 0.0f;
     float3 tensor = float3(0.0f);
     const float rest = 1.0f / float(OCEAN_CASCADE_COUNT);
     float finestMipLevel = 0.0f;
+    // the sea-state mask scales the wind sea's energy: its slopes and Jacobians take the square root, its variances
+    // take the energy itself
+    const float seaStateEnergy = SeaStateEnergy(surface_xz);
 
     [unroll]
     for (uint cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)
@@ -55,6 +59,8 @@ internal void SampleSurfaceAndWhitecaps(
         // cascade to the pixel footprint, so no second footprint fade is applied here
         const float weight = CascadeDistanceWeight(cascade, distance);
         const float foamWeight = ViewFoamWeight(cascade);
+        const float cascadeEnergy = CascadeSeaStateEnergy(cascade, seaStateEnergy, distance);
+        const float cascadeAmplitude = sqrt(cascadeEnergy);
 
         const float2 ddxUv = WorldToCascade(ddxXz, cascade) / ViewLengthScale(cascade);
         const float2 ddyUv = WorldToCascade(ddyXz, cascade) / ViewLengthScale(cascade);
@@ -75,7 +81,7 @@ internal void SampleSurfaceAndWhitecaps(
             const float topMip = log2(View.LodParameters.y);
             const float2 slopeSecondMoment =
                 Whitecaps.SampleLevel(OceanSampler, float3(0.5f, 0.5f, float(cascade)), topMip).zw;
-            const float2 cascadeVariance = (enabled * enabled) * slopeSecondMoment;
+            const float2 cascadeVariance = (enabled * enabled * cascadeEnergy) * slopeSecondMoment;
             const float2 cascadeHiddenVariance = CascadeStretchToWorld(cascadeVariance, cascade);
             unresolvedVariance += cascadeHiddenVariance;
 
@@ -103,11 +109,11 @@ internal void SampleSurfaceAndWhitecaps(
                 if (cascade + 2u >= OCEAN_CASCADE_COUNT && Frame.UseCrestModulation != 0u)
                 {
                     const float coarseJacobian = (1.0f + coarseStretch.x) * (1.0f + coarseStretch.y);
-                    crestGain = clamp(1.0f + Frame.CrestModulationStrength * (1.0f - coarseJacobian), 0.4f, 2.5f);
+                    crestGain = clamp(1.0f + Frame.CrestModulationStrength * (1.0f - coarseJacobian), 0.15f, 3.5f);
                 }
 
                 // the mips already average the slope over the footprint, so the normal takes it as sampled
-                const float4 scaledDeriv = derivatives * (weight * sqrt(crestGain));
+                const float4 scaledDeriv = derivatives * (weight * sqrt(crestGain) * cascadeAmplitude);
                 const float2 cascadeSlope = CascadeToWorld(scaledDeriv.xy, cascade);
                 const float2 cascadeStretch = CascadeStretchToWorld(scaledDeriv.zw, cascade);
                 totalSlope += cascadeSlope;
@@ -132,7 +138,8 @@ internal void SampleSurfaceAndWhitecaps(
                 const float2 cascadeVariance = (enabled * enabled) * hiddenVariance + (fadedPart * fadedPart) * (meanSlope * meanSlope);
                 // only the diagonal of the slope covariance is stored, so the rotation drops its off-diagonal term, as
                 // CascadeStretchToWorld does
-                const float2 cascadeHiddenVariance = crestGain * CascadeStretchToWorld(cascadeVariance, cascade);
+                const float2 cascadeHiddenVariance =
+                    (crestGain * cascadeEnergy) * CascadeStretchToWorld(cascadeVariance, cascade);
                 unresolvedVariance += cascadeHiddenVariance;
 
                 if (cascade + 2u >= OCEAN_CASCADE_COUNT)
@@ -147,9 +154,11 @@ internal void SampleSurfaceAndWhitecaps(
                 const float kMean = jacobianDeviation + rest;
                 const float2 stretch = derivatives.zw;
 
-                muA += rest + foamWeight * jacobianDeviation;
-                varA += foamWeight * foamWeight * max(0.0f, moments.x - kMean * kMean);
-                tensor += foamWeight * CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+                // J - 1 is linear in the displacement, so the mask scales it by the amplitude and its variance by
+                // the energy
+                muA += rest + foamWeight * cascadeAmplitude * jacobianDeviation;
+                varA += foamWeight * foamWeight * cascadeEnergy * max(0.0f, moments.x - kMean * kMean);
+                tensor += (foamWeight * cascadeAmplitude) * CascadeTensorToWorld(float3(stretch, moments.y), cascade);
             }
             else
             {
@@ -169,8 +178,16 @@ internal void SampleSurfaceAndWhitecaps(
     const float2 dNy = ddy_fine(surface.Normal.xz);
     const float2 fwidthVariance = float2(dNx.x * dNx.x + dNy.x * dNy.x, dNx.y * dNx.y + dNy.y * dNy.y);
 
-    // the ripples under the finest cascade, as roughness: their slope variance, split evenly over the two axes
-    const float2 baseVariance = (0.5f * Frame.UnresolvedSlopeVariance).xx;
+    // the ripples under the finest cascade, as roughness: their slope variance, split evenly over the two axes.
+    // The ripples are wind sea and steepen on coarse crests / flatten in troughs just like the finest cascades
+    const float rippleEnergy = CascadeSeaStateEnergy(OCEAN_SEA_STATE_FIRST_CASCADE, seaStateEnergy, distance);
+    float rippleCrestGain = 1.0f;
+    if (Frame.UseCrestModulation != 0u)
+    {
+        const float coarseJacobian = (1.0f + coarseStretch.x) * (1.0f + coarseStretch.y);
+        rippleCrestGain = clamp(1.0f + Frame.CrestModulationStrength * (1.0f - coarseJacobian), 0.15f, 3.5f);
+    }
+    const float2 baseVariance = (0.5f * Frame.UnresolvedSlopeVariance * rippleEnergy * rippleCrestGain).xx;
     const float2 leadrVariance = unresolvedVariance * Frame.LeadrSlopeVarianceScale;
     surface.SigmaSq = max(float2(1e-4f), baseVariance + leadrVariance);
     surface.DisplacementY = wave_height;
@@ -315,8 +332,9 @@ public struct OceanSurfaceGBufferOutput
 OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 {
     const float3 worldPos = SurfaceWorldPosition(input.SurfaceXZ, float3(input.Displacement.xyz));
+    const float viewDistance = length(worldPos - View.CameraPositionTime.xyz);
     const bool persistent = View.PersistentFoamParameters.x > 0.5f;
-    const float storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ) : 0.0f;
+    const float storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ, viewDistance) : 0.0f;
     const float thresholdBias = View.PersistentFoamParameters.y * storedFoam;
 
     const float2 ddxXz = ddx(input.SurfaceXZ);
@@ -324,7 +342,7 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 
     SurfaceSample surface;
     float breaking;
-    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, worldPos.y, thresholdBias, surface, breaking);
+    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, viewDistance, input.Displacement.y, thresholdBias, surface, breaking);
 
     const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam) : 0.0f;
     const float candidateFoam = max(breaking, maxResidualArea);

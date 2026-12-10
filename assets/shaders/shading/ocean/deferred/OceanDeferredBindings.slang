@@ -57,14 +57,14 @@ public struct FrameConstants
     public float CrestModulationStrength;
     // the slope variance of the ripples the cascades do not simulate (UnresolvedSlopeVariance in SeaState.hpp)
     public float UnresolvedSlopeVariance;
-    public float CrestModulationPadding;
+    public float SeaStateMaskInvSize;
     public float CdlodMinQuadSize;
     public float CdlodQuadSizePerMeter;
     public float CdLodMaxHorizDisplacement;
     public float PlanetRadius;
     public float MorphStartPerScale;
     public float InvMorphRangePerScale;
-    public float2 MorphPadding;
+    public float2 SeaStateMaskOffset;
     public property float3 FoamAlbedoTint
     {
         get

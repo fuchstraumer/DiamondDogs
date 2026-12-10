@@ -14,6 +14,28 @@ namespace ocean
     // OCEAN_CASCADE_COUNT in OceanRenderCommon.slang
     inline constexpr int32_t k_SurfaceCascadeCount{ 5 };
 
+    // the large-scale variation of the wind sea's energy (gusts, calm patches). A noise pass writes it today; a
+    // weather simulation can write the same texture later
+    struct SeaStateMaskSettings
+    {
+        bool Enabled{ true };
+        // the mask's tile, in meters; it repeats at this distance
+        float WorldSize{ 8192.0f };
+        // the first octave's wavelength, in meters. Keep it well above the 175 m cascade
+        float FeatureSize{ 1200.0f };
+        int32_t OctaveCount{ 4 };
+        float Lacunarity{ 2.0f };
+        float Gain{ 0.5f };
+        uint32_t Seed{ 7u };
+        // billow: rounded calm cells between lanes of wind. Off: fBm, softer and cloudier
+        bool UseBillow{ true };
+        // the energy scale at the calmest and the gustiest point; 1 is the authored sea state
+        float MinEnergy{ 0.20f };
+        float MaxEnergy{ 1.65f };
+        // how fast the patches travel with the wind, in m/s
+        float DriftSpeed{ 3.0f };
+    };
+
     struct SeaSettings
     {
         SeaState State{};
@@ -25,6 +47,7 @@ namespace ocean
         std::array<float, k_SurfaceCascadeCount> FoamWeights{ 1.0f, 1.0f, 1.0f, 0.7f, 0.35f };
         bool RotateCascades{ false };
         float SeabedDepth{ 30.0f };
+        SeaStateMaskSettings Mask{};
     };
 
     struct SurfaceSettings
@@ -40,7 +63,7 @@ namespace ocean
         // on by default: short waves steepen on long-wave crests and flatten in the troughs. It scales the two finest
         // cascades' slope variance in the shading and their amplitude in the vertex stage
         bool UseCrestModulation{ true };
-        float CrestModulationStrength{ 1.5f };
+        float CrestModulationStrength{ 2.2f };
         bool UseSpecularAa{ true };
         float SpecularAaStrength{ 1.0f };
         float FoamRoughnessScale{ 1.0f };
@@ -70,8 +93,8 @@ namespace ocean
         float SunAzimuth{ 2.2f };
         bool UseBrunetonAtmosphere{ true };
         float SkyIntensityScale{ 1.0f };
-        float SssStrength{ 0.5f };
-        float BodyReflectanceScale{ 1.0f };
+        float SssStrength{ 0.15f };
+        float BodyReflectanceScale{ 4.0f };
         float SsrIntensity{ 1.0f };
     };
 

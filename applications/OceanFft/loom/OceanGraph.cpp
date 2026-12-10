@@ -28,6 +28,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
+#include "SeaStateMaskLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "SurfaceLoom.hpp"
@@ -697,6 +698,7 @@ namespace ocean_loom
         };
 
         ocean::QuadtreeCDLOD::DeclareSelection(graph, cdlodDecl);
+        ocean::OceanSeaStateMaskGraph::Declare(graph);
 
         const ocean::OceanSurfaceDeclaration surfaceDecl
         {
@@ -711,6 +713,7 @@ namespace ocean_loom
             .FoamClipmap = ocean::OceanSimulationGraph::FoamClipmapKey(),
             .FoamSurface = FoamSurfaceTexture,
             .FoamNormal = FoamNormalTexture,
+            .SeaStateMask = ocean::OceanSeaStateMaskGraph::MaskKey(),
             .OceanSampler = OceanSampler,
             .AfterSimulation = ocean::OceanSimulationGraph::GetAnchor(),
             .AfterCdlod = ocean::QuadtreeCDLOD::GetAnchor(),

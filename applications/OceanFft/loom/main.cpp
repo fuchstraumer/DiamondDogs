@@ -40,6 +40,7 @@
 #include "RhiFlags.hpp"
 #include "RhiSystem.hpp"
 #include "SeaState.hpp"
+#include "SeaStateMaskLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
@@ -113,7 +114,32 @@ namespace
         std::optional<foundation::PacingMode> Pacing;
         double CadenceHz{ 0.0 };
         uint32_t MaxFramesToDisplay{ k_DefaultFramesToDisplay };
+        color::TonemapperKind Tonemapper{ color::TonemapperKind::AgXPunchy };
     };
+
+    // --tonemapper=agx|punchy|neutral. False for anything else
+    [[nodiscard]] bool ParseTonemapper(std::string_view value, color::TonemapperKind& kind) noexcept
+    {
+        if (value == "agx")
+        {
+            kind = color::TonemapperKind::AgX;
+            return true;
+        }
+
+        if (value == "punchy")
+        {
+            kind = color::TonemapperKind::AgXPunchy;
+            return true;
+        }
+
+        if (value == "neutral")
+        {
+            kind = color::TonemapperKind::KhronosNeutral;
+            return true;
+        }
+
+        return false;
+    }
 
     // --pacing=uncapped|vrr|cadence:<hz>. False for anything else
     [[nodiscard]] bool ParsePacing(std::string_view value, foundation::PacingMode& mode, double& cadence_hz) noexcept
@@ -238,6 +264,19 @@ namespace
                 else
                 {
                     std::cerr << std::format("unknown {} (uncapped, vrr, cadence:<hz>); using the default\n", argument);
+                }
+            }
+            else if (argument.starts_with("--tonemapper="))
+            {
+                color::TonemapperKind kind = color::TonemapperKind::AgXPunchy;
+
+                if (ParseTonemapper(argument.substr(13u), kind))
+                {
+                    cli.Tonemapper = kind;
+                }
+                else
+                {
+                    std::cerr << std::format("unknown {} (agx, punchy, neutral); using punchy\n", argument);
                 }
             }
             else if (argument.starts_with("--latency="))
@@ -554,6 +593,7 @@ namespace
         std::span<const loom::FrameTargetBinding> Targets;
         ocean::OceanSimulationMipChains* MipChains;
         color::DisplayEncoding DisplayEncoding;
+        color::TonemapperKind Tonemapper;
     };
 
     std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
@@ -578,7 +618,7 @@ namespace
             autoExposureMode,
             Delegate<void(loom::RecordContext&)>::Create<ocean_loom::OceanLoomTools,
                                                          &ocean_loom::OceanLoomTools::RecordManualExposure>(&arguments.Tools),
-            color::TonemapperKind::AgXPunchy,
+            arguments.Tonemapper,
             arguments.DisplayEncoding);
         RegisterUi(builder, arguments.Ui);
         arguments.Tools.RegisterCapturePass(builder, k_UiDoneAnchor);
@@ -760,6 +800,13 @@ namespace
             ocean::HostFrameConstants frameConstants =
                 ocean::BuildFrameConstants(viewFrame, settings, lighting);
             frameConstants.UnresolvedSlopeVariance = unresolvedSlopeVariance;
+
+            const ocean::SeaStateMaskSettings& seaStateMask = settings.Sea.Mask;
+            frameConstants.SeaStateMaskInvSize = seaStateMask.Enabled ? 1.0f / std::max(seaStateMask.WorldSize, 1.0f) : 0.0f;
+            frameConstants.SeaStateMaskOffset =
+                ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
+            ocean::OceanSeaStateMaskGraph::SetParams(graph, seaStateMask);
+
             const ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);
 
@@ -938,6 +985,7 @@ namespace
             .Targets = std::span{ &binding, 1u },
             .MipChains = &mipChains,
             .DisplayEncoding = displayTarget.Encoding,
+            .Tonemapper = cli.Tonemapper,
         };
 
         std::unique_ptr<loom::Graph> graph = BuildGraph(arguments);

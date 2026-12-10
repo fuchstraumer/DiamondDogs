@@ -63,7 +63,8 @@
   #viewport-wrap.panning { cursor: grabbing; }
   #viewport-wrap.wiping { cursor: ew-resize; }
   #viewport-wrap.roi-mode { cursor: crosshair; }
-  #canvas { display: block; width: 100%; height: 100%; }
+  #canvas, #globe-canvas { display: block; width: 100%; height: 100%; }
+  #globe-canvas { position: absolute; inset: 0; display: none; }
   #hud-tl, #hud-bl {
     position: absolute; left: 10px; pointer-events: none;
     background: rgba(13, 16, 22, 0.84); border: 1px solid var(--border);
@@ -153,6 +154,8 @@
       <option value="">Wipe Run: Off</option>
     </select>
     <div class="sep"></div>
+    <button id="btn-globe" title="Toggle 3D interactive Globe view (G)">Globe</button>
+    <button id="btn-globe-lit" class="active" title="Toggle orbital lighting &amp; atmosphere on Globe (L)" style="display:none;">Lit</button>
     <button id="btn-nearest" class="active" title="Nearest-neighbor crisp pixels (N)">Crisp</button>
     <button id="btn-fit" title="Fit to viewport (F)">Fit</button>
     <button id="btn-1x" title="1:1 native pixel zoom (0)">1:1</button>
@@ -161,9 +164,10 @@
   <!-- CANVAS VIEWPORT -->
   <div id="viewport-wrap">
     <canvas id="canvas"></canvas>
+    <canvas id="globe-canvas"></canvas>
     <div id="hud-tl">Loading runs...</div>
     <div id="wipe-badge"></div>
-    <div id="hud-bl">Wheel: zoom &middot; Drag: pan &middot; Shift+Drag: ROI box &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; &larr;/&rarr;: frame &middot; 1-8: layer &middot; C: copy</div>
+    <div id="hud-bl">Wheel: zoom &middot; Drag: pan/rotate &middot; G: 3D Globe &middot; L: globe lighting &middot; Shift+Drag: ROI &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; 1-8: layer &middot; C: copy</div>
   </div>
 
   <!-- RIGHT SIDEBAR -->
@@ -286,6 +290,54 @@
     }
   ];
 
+  const VISDEV_LAYERS = [
+    {
+      id: "temp", label: "Temp", key: "1", col: 0, row: 0,
+      desc: "Diffusive EBM surface temperature + elevation lapse rate (-6.5 C/km). Blue = cold polar/highland, orange/red = warm equatorial.",
+      grad: "linear-gradient(90deg, #1f388f 0%, #429ec7 32%, #dbe085 55%, #e0702e 78%, #94141f 100%)",
+      ticks: ["-25 C", "-5 C", "+10 C", "+22 C", "+35 C"]
+    },
+    {
+      id: "wind", label: "Wind", key: "2", col: 1, row: 0,
+      desc: "Poincare-Hopf tangent surface wind (stream function psi + divergent thermal potential phi) with zonal jets and Rossby meanders.",
+      grad: "linear-gradient(90deg, #141f38 0%, #2e6b94 40%, #85c2a3 75%, #f2e085 100%)",
+      ticks: ["Calm", "Moderate", "Strong", "Jet"]
+    },
+    {
+      id: "precip", label: "Precip", key: "3", col: 2, row: 0,
+      desc: "Upwind Smith-Barstad (2004) orographic precipitation & Foehn rain shadows. Brown = arid rain shadow, teal/blue = wet windward slopes.",
+      grad: "linear-gradient(90deg, #8f5c2e 0%, #d1b875 22%, #85c2a8 48%, #2980bd 78%, #143385 100%)",
+      ticks: ["Arid", "Dry", "Moderate", "Wet", "Peak"]
+    },
+    {
+      id: "bathy", label: "Bathy/Lith", key: "4", col: 0, row: 1,
+      desc: "Pass-0 oceanic bathymetry filler + land lithology proxy (blue = soft accreted belts, gold/red = stiff craton shields, dark = volcanics).",
+      grad: "linear-gradient(90deg, #08142e 0%, #337aa3 45%, #6185a3 55%, #bdad8f 78%, #c27061 100%)",
+      ticks: ["Abyssal", "Shelf", "Soft belt", "Neutral", "Craton"]
+    },
+    {
+      id: "whittaker", label: "Whittaker", key: "5", col: 1, row: 1,
+      desc: "Uncompressed Earth Whittaker biome reference (cohesion gamma = 1.0).",
+      grad: "linear-gradient(90deg, #e0e8f0 0%, #386647 35%, #1f6b2e 60%, #d6b87a 100%)",
+      ticks: ["Ice/Tundra", "Boreal", "Forest", "Desert"]
+    },
+    {
+      id: "steppes", label: "ES2 Steppes", key: "6", col: 2, row: 1,
+      desc: "Two-tier Endless Space 2 Steppes 5-facies render: golden grass sea, loess badlands, slate-grey highland inselbergs, alluvial corridors, and steel-blue seas.",
+      grad: "linear-gradient(90deg, #122440 0%, #527d9c 25%, #a6732e 50%, #cca84d 72%, #545c6b 90%, #c2c7d4 100%)",
+      ticks: ["Sea", "Shelf", "Ochre", "Gold", "Slate", "Peak"]
+    },
+    {
+      id: "sheet", label: "3x2 Sheet", key: "7", col: -1, row: -1,
+      desc: "Full 3x2 climate & visdev sheet: Temp / Wind / Precip (top), Bathy+Lith / Whittaker / ES2 Steppes (bottom).",
+      grad: "", ticks: []
+    }
+  ];
+
+  function activeLayers() {
+    return (state.run && state.run.kind === "visdev") ? VISDEV_LAYERS : LAYERS;
+  }
+
   const state = {
     runs: [],
     run: null,
@@ -297,6 +349,11 @@
     fps: 25,
     lastPlayTs: 0,
     nearest: true,
+    globeMode: false,
+    globeLit: true,
+    globeYaw: 0.0,
+    globePitch: 0.25,
+    globeZoom: 1.0,
     zoom: 1,
     panX: 0,
     panY: 0,
@@ -310,6 +367,8 @@
     dragStartY: 0,
     dragPanStartX: 0,
     dragPanStartY: 0,
+    dragYawStart: 0,
+    dragPitchStart: 0,
     pinnedProbe: null,
     lastProbe: null,
     probePending: false,
@@ -323,11 +382,14 @@
     layerPills: document.getElementById("layer-pills"),
     compareLayerSelect: document.getElementById("compare-layer-select"),
     compareRunSelect: document.getElementById("compare-run-select"),
+    btnGlobe: document.getElementById("btn-globe"),
+    btnGlobeLit: document.getElementById("btn-globe-lit"),
     btnNearest: document.getElementById("btn-nearest"),
     btnFit: document.getElementById("btn-fit"),
     btn1x: document.getElementById("btn-1x"),
     viewportWrap: document.getElementById("viewport-wrap"),
     canvas: document.getElementById("canvas"),
+    globeCanvas: document.getElementById("globe-canvas"),
     hudTl: document.getElementById("hud-tl"),
     wipeBadge: document.getElementById("wipe-badge"),
     legendTitle: document.getElementById("legend-title"),
@@ -359,7 +421,261 @@
   const ctx = els.canvas.getContext("2d");
 
   function getLayer(id) {
-    return LAYERS.find(l => l.id === id) || LAYERS[0];
+    const list = activeLayers();
+    return list.find(l => l.id === id) || list[0];
+  }
+
+  // =========================================================================
+  // WebGL1 Ray-Sphere 3D Globe Renderer (samples any active equirect layer)
+  // =========================================================================
+  const globe = {
+    gl: null,
+    prog: null,
+    texA: null,
+    texB: null,
+    offCanvas: document.createElement("canvas"),
+    offCtx: null,
+    keyA: "",
+    keyB: "",
+    locs: null
+  };
+  globe.offCtx = globe.offCanvas.getContext("2d");
+
+  function initGlobeWebGL() {
+    if (globe.gl) return true;
+    const gl = els.globeCanvas.getContext("webgl", { antialias: true, alpha: false, preserveDrawingBuffer: false });
+    if (!gl) return false;
+    const vsSrc = `
+      attribute vec2 aPos;
+      varying vec2 vNdc;
+      void main() {
+        vNdc = aPos;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision highp float;
+      varying vec2 vNdc;
+      uniform sampler2D uTexA;
+      uniform sampler2D uTexB;
+      uniform vec2 uResolution;
+      uniform float uYaw;
+      uniform float uPitch;
+      uniform float uZoom;
+      uniform float uWipeActive;
+      uniform float uWipeX;
+      uniform float uLit;
+
+      const float PI = 3.14159265359;
+
+      void main() {
+        vec2 aspect = vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+        vec2 p = vNdc * aspect / (0.86 * uZoom);
+        float r2 = dot(p, p);
+
+        // Deep space background with subtle atmospheric halo around limb
+        vec3 bg = vec3(0.027, 0.035, 0.055);
+        if (r2 > 1.0) {
+          float dist = sqrt(r2) - 1.0;
+          float halo = exp(-dist * 16.0) * 0.28 * uLit;
+          gl_FragColor = vec4(bg + vec3(0.32, 0.56, 0.92) * halo, 1.0);
+          return;
+        }
+
+        // Point on unit sphere in view space (z toward viewer)
+        vec3 nView = vec3(p.x, p.y, sqrt(max(0.0, 1.0 - r2)));
+
+        // Rotate view -> world (pitch around X, then yaw around Y/Z)
+        float cp = cos(uPitch), sp = sin(uPitch);
+        vec3 v1 = vec3(nView.x, cp * nView.y - sp * nView.z, sp * nView.y + cp * nView.z);
+        float cy = cos(uYaw), sy = sin(uYaw);
+        // World coords: x,y equatorial, z north pole
+        vec3 w = vec3(cy * v1.z - sy * v1.x, sy * v1.z + cy * v1.x, v1.y);
+
+        float lon = atan(w.y, w.x);
+        float lat = asin(clamp(w.z, -1.0, 1.0));
+        vec2 uv = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+
+        float screenX = 0.5 * (vNdc.x + 1.0);
+        vec3 col = (uWipeActive > 0.5 && screenX > uWipeX)
+          ? texture2D(uTexB, uv).rgb
+          : texture2D(uTexA, uv).rgb;
+
+        if (uLit > 0.5) {
+          vec3 lightDir = normalize(vec3(-0.45, 0.40, 0.80));
+          float ndl = max(dot(nView, lightDir), 0.0);
+          float diffuse = 0.34 + 0.72 * pow(ndl, 0.75);
+          float rim = pow(1.0 - nView.z, 3.2);
+          col = col * diffuse + vec3(0.35, 0.60, 0.95) * rim * (0.28 + 0.55 * ndl);
+        }
+
+        // Wipe divider line on globe
+        if (uWipeActive > 0.5) {
+          float pxDist = abs(screenX - uWipeX) * uResolution.x;
+          if (pxDist < 1.25) col = vec3(0.29, 0.64, 1.0);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, "aPos");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    const makeTex = () => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return t;
+    };
+    globe.gl = gl;
+    globe.prog = prog;
+    globe.texA = makeTex();
+    globe.texB = makeTex();
+    globe.locs = {
+      uTexA: gl.getUniformLocation(prog, "uTexA"),
+      uTexB: gl.getUniformLocation(prog, "uTexB"),
+      uResolution: gl.getUniformLocation(prog, "uResolution"),
+      uYaw: gl.getUniformLocation(prog, "uYaw"),
+      uPitch: gl.getUniformLocation(prog, "uPitch"),
+      uZoom: gl.getUniformLocation(prog, "uZoom"),
+      uWipeActive: gl.getUniformLocation(prog, "uWipeActive"),
+      uWipeX: gl.getUniformLocation(prog, "uWipeX"),
+      uLit: gl.getUniformLocation(prog, "uLit"),
+    };
+    return true;
+  }
+
+  function uploadGlobeTexture(unit, tex, img, layerId, cacheProp) {
+    if (!img || !img.complete || img.naturalWidth === 0) return false;
+    const layer = getLayer(layerId);
+    const key = `${img.src}|${layer.id}|${state.nearest}`;
+    const gl = globe.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const filt = state.nearest ? gl.NEAREST : gl.LINEAR;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+    if (globe[cacheProp] === key) return true;
+
+    const pw = Math.floor(img.naturalWidth / 3);
+    const ph = Math.floor(img.naturalHeight / 2);
+    const sx = (layer.col >= 0) ? layer.col * pw : 0;
+    const sy = (layer.row >= 0) ? layer.row * ph : 0;
+    const sw = (layer.col >= 0) ? pw : img.naturalWidth;
+    const sh = (layer.row >= 0) ? ph : img.naturalHeight;
+
+    // WebGL1 REPEAT requires power-of-two width/height: draw into 1024x512 (or 2048x1024 for large o8)
+    const tw = sw > 1024 ? 2048 : 1024;
+    const th = tw >> 1;
+    if (globe.offCanvas.width !== tw || globe.offCanvas.height !== th) {
+      globe.offCanvas.width = tw;
+      globe.offCanvas.height = th;
+    }
+    globe.offCtx.imageSmoothingEnabled = !state.nearest;
+    globe.offCtx.drawImage(img, sx, sy, sw, sh, 0, 0, tw, th);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, globe.offCanvas);
+    globe[cacheProp] = key;
+    return true;
+  }
+
+  function globeScreenToUv(clientX, clientY) {
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / rect.width) * 2.0 - 1.0;
+    const ny = 1.0 - ((clientY - rect.top) / rect.height) * 2.0;
+    const aspectX = rect.width / Math.max(rect.height, 1);
+    const px = (nx * aspectX) / (0.86 * state.globeZoom);
+    const py = ny / (0.86 * state.globeZoom);
+    const r2 = px * px + py * py;
+    if (r2 > 1.0) return null;
+    const pz = Math.sqrt(Math.max(0.0, 1.0 - r2));
+    const cp = Math.cos(state.globePitch), sp = Math.sin(state.globePitch);
+    const v1x = px;
+    const v1y = cp * py - sp * pz;
+    const v1z = sp * py + cp * pz;
+    const cy = Math.cos(state.globeYaw), sy = Math.sin(state.globeYaw);
+    const wx = cy * v1z - sy * v1x;
+    const wy = sy * v1z + cy * v1x;
+    const wz = v1y;
+    const lon = Math.atan2(wy, wx);
+    const lat = Math.asin(Math.max(-1.0, Math.min(1.0, wz)));
+    return { u: lon / (2.0 * Math.PI) + 0.5, v: 0.5 - lat / Math.PI };
+  }
+
+  function renderGlobe() {
+    if (!initGlobeWebGL() || !state.run) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = els.viewportWrap.getBoundingClientRect();
+    const cw = Math.max(1, Math.floor(rect.width * dpr));
+    const ch = Math.max(1, Math.floor(rect.height * dpr));
+    if (els.globeCanvas.width !== cw || els.globeCanvas.height !== ch) {
+      els.globeCanvas.width = cw;
+      els.globeCanvas.height = ch;
+    }
+    const gl = globe.gl;
+    gl.viewport(0, 0, cw, ch);
+
+    const frame = currentFrameObj(state.run, state.frameIdx);
+    if (!frame) return;
+    const activeId = (state.layerId === "sheet" || state.layerId === "polar") ? activeLayers()[0].id : state.layerId;
+    const imgA = loadImage(fileUrl(state.run.id, frame.file), () => render());
+    const readyA = uploadGlobeTexture(0, globe.texA, imgA, activeId, "keyA");
+
+    let wipeOn = false;
+    if (isWipeActive()) {
+      let imgB = imgA;
+      let layerB = state.compareLayerId || activeId;
+      if (state.compareRun) {
+        const frameB = matchCompareFrame(state.compareRun, frame);
+        if (frameB) imgB = loadImage(fileUrl(state.compareRun.id, frameB.file), () => render());
+      }
+      wipeOn = uploadGlobeTexture(1, globe.texB, imgB, layerB, "keyB");
+      const rightLabel = state.compareRun
+        ? `${state.compareRun.id.split("/").pop()} (${getLayer(layerB).label})`
+        : getLayer(layerB).label;
+      els.wipeBadge.style.display = "block";
+      els.wipeBadge.textContent = `Left: ${getLayer(activeId).label}  |  Right: ${rightLabel}`;
+    } else {
+      els.wipeBadge.style.display = "none";
+    }
+
+    if (!readyA) {
+      gl.clearColor(0.027, 0.035, 0.055, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      updateHud();
+      return;
+    }
+
+    gl.useProgram(globe.prog);
+    gl.uniform1i(globe.locs.uTexA, 0);
+    gl.uniform1i(globe.locs.uTexB, 1);
+    gl.uniform2f(globe.locs.uResolution, cw, ch);
+    gl.uniform1f(globe.locs.uYaw, state.globeYaw);
+    gl.uniform1f(globe.locs.uPitch, state.globePitch);
+    gl.uniform1f(globe.locs.uZoom, state.globeZoom);
+    gl.uniform1f(globe.locs.uWipeActive, wipeOn ? 1.0 : 0.0);
+    gl.uniform1f(globe.locs.uWipeX, state.wipeFrac);
+    gl.uniform1f(globe.locs.uLit, state.globeLit ? 1.0 : 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    updateHud();
   }
 
   function fileUrl(runId, file) {
@@ -475,6 +791,12 @@
   }
 
   function render() {
+    els.globeCanvas.style.display = state.globeMode ? "block" : "none";
+    els.canvas.style.display = state.globeMode ? "none" : "block";
+    if (state.globeMode) {
+      renderGlobe();
+      return;
+    }
     const dpr = window.devicePixelRatio || 1;
     const rect = els.viewportWrap.getBoundingClientRect();
     const cw = Math.max(1, Math.floor(rect.width * dpr));
@@ -614,13 +936,13 @@
     const tStr = frame ? `${frame.my} My` : "—";
     const s = state.run.summary || {};
     const ord = s.order !== undefined ? `o${s.order}` : "";
-    els.hudTl.innerHTML = `<b>${state.run.id}</b> ${ord} &middot; ${layer.label} &middot; <b>t = ${tStr}</b> &middot; ${(state.zoom * 100).toFixed(0)}%`;
+    els.hudTl.innerHTML = `<b>${state.run.id}</b> ${ord} &middot; ${layer.label}${state.globeMode ? " (3D Globe)" : ""} &middot; <b>t = ${tStr}</b> &middot; ${((state.globeMode ? state.globeZoom : state.zoom) * 100).toFixed(0)}%`;
   }
 
   function buildLayerPills() {
     els.layerPills.innerHTML = "";
     els.compareLayerSelect.innerHTML = `<option value="">Wipe Layer: Off</option>`;
-    for (const l of LAYERS) {
+    for (const l of activeLayers()) {
       if (l.id === "polar" && (!state.run || !state.run.has_polar)) continue;
       const btn = document.createElement("button");
       btn.className = "pill" + (l.id === state.layerId ? " active" : "");
@@ -757,6 +1079,13 @@
     if (r) {
       els.runSelect.value = r.id;
       els.scrubber.max = String(Math.max(0, r.frames.length - 1));
+      const validIds = new Set(activeLayers().map(l => l.id));
+      if (!validIds.has(state.layerId)) {
+        state.layerId = (r.kind === "visdev") ? "steppes" : "atlas";
+      }
+      if (state.compareLayerId && !validIds.has(state.compareLayerId)) {
+        state.compareLayerId = "";
+      }
       if (state.layerId === "polar" && !r.has_polar) state.layerId = "atlas";
       buildLayerPills();
       updateLegend();
@@ -793,6 +1122,9 @@
   }
 
   function screenToPanelUv(clientX, clientY) {
+    if (state.globeMode) {
+      return globeScreenToUv(clientX, clientY);
+    }
     const rect = els.viewportWrap.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
@@ -937,6 +1269,9 @@
     if (!isWipeActive()) return false;
     const rect = els.viewportWrap.getBoundingClientRect();
     const x = clientX - rect.left;
+    if (state.globeMode) {
+      return Math.abs(x - rect.width * state.wipeFrac) <= 14;
+    }
     const { w } = viewDimensions();
     const wipeX = state.panX + w * state.zoom * state.wipeFrac;
     return Math.abs(x - wipeX) <= 14;
@@ -945,7 +1280,7 @@
   // Mouse events
   els.viewportWrap.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
-    if (e.shiftKey && state.layerId !== "polar") {
+    if (!state.globeMode && e.shiftKey && state.layerId !== "polar") {
       const uv = screenToPanelUv(e.clientX, e.clientY);
       if (uv) {
         state.draggingRoi = true;
@@ -966,6 +1301,8 @@
     state.dragStartY = e.clientY;
     state.dragPanStartX = state.panX;
     state.dragPanStartY = state.panY;
+    state.dragYawStart = state.globeYaw;
+    state.dragPitchStart = state.globePitch;
     els.viewportWrap.classList.add("panning");
   });
 
@@ -982,14 +1319,24 @@
     if (state.draggingWipe) {
       const rect = els.viewportWrap.getBoundingClientRect();
       const x = e.clientX - rect.left;
-      const { w } = viewDimensions();
-      state.wipeFrac = Math.max(0.02, Math.min(0.98, (x - state.panX) / (w * state.zoom)));
+      if (state.globeMode) {
+        state.wipeFrac = Math.max(0.02, Math.min(0.98, x / Math.max(rect.width, 1)));
+      } else {
+        const { w } = viewDimensions();
+        state.wipeFrac = Math.max(0.02, Math.min(0.98, (x - state.panX) / (w * state.zoom)));
+      }
       render();
       return;
     }
     if (state.draggingPan) {
-      state.panX = state.dragPanStartX + (e.clientX - state.dragStartX);
-      state.panY = state.dragPanStartY + (e.clientY - state.dragStartY);
+      if (state.globeMode) {
+        const sens = 0.0055 / Math.max(0.5, state.globeZoom);
+        state.globeYaw = state.dragYawStart - (e.clientX - state.dragStartX) * sens;
+        state.globePitch = Math.max(-1.48, Math.min(1.48, state.dragPitchStart + (e.clientY - state.dragStartY) * sens));
+      } else {
+        state.panX = state.dragPanStartX + (e.clientX - state.dragStartX);
+        state.panY = state.dragPanStartY + (e.clientY - state.dragStartY);
+      }
       render();
       return;
     }
@@ -1024,10 +1371,15 @@
 
   els.viewportWrap.addEventListener("wheel", (e) => {
     e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    if (state.globeMode) {
+      state.globeZoom = Math.max(0.55, Math.min(6.0, state.globeZoom * factor));
+      render();
+      return;
+    }
     const rect = els.viewportWrap.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
     const newZoom = Math.max(0.15, Math.min(20, state.zoom * factor));
     const ratio = newZoom / state.zoom;
     state.panX = mx - (mx - state.panX) * ratio;
@@ -1056,12 +1408,33 @@
     }
     render();
   });
+  function toggleGlobeMode() {
+    state.globeMode = !state.globeMode;
+    els.btnGlobe.classList.toggle("active", state.globeMode);
+    els.btnGlobeLit.style.display = state.globeMode ? "inline-block" : "none";
+    render();
+  }
+  els.btnGlobe.addEventListener("click", toggleGlobeMode);
+  els.btnGlobeLit.addEventListener("click", () => {
+    state.globeLit = !state.globeLit;
+    els.btnGlobeLit.classList.toggle("active", state.globeLit);
+    render();
+  });
   els.btnNearest.addEventListener("click", () => {
     state.nearest = !state.nearest;
     els.btnNearest.classList.toggle("active", state.nearest);
     render();
   });
-  els.btnFit.addEventListener("click", fitView);
+  els.btnFit.addEventListener("click", () => {
+    if (state.globeMode) {
+      state.globeYaw = 0.0;
+      state.globePitch = 0.25;
+      state.globeZoom = 1.0;
+      render();
+    } else {
+      fitView();
+    }
+  });
   els.btn1x.addEventListener("click", reset1x);
   els.scrubber.addEventListener("input", () => setFrame(Number(els.scrubber.value)));
   els.btnPrev.addEventListener("click", () => setFrame(state.frameIdx - 1));
@@ -1114,13 +1487,15 @@
     if (e.key === " ") { e.preventDefault(); togglePlay(); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); setFrame(state.frameIdx - (e.shiftKey ? 10 : 1)); }
     else if (e.key === "ArrowRight") { e.preventDefault(); setFrame(state.frameIdx + (e.shiftKey ? 10 : 1)); }
-    else if (e.key === "f" || e.key === "F") fitView();
+    else if (e.key === "f" || e.key === "F") els.btnFit.click();
+    else if (e.key === "g" || e.key === "G") toggleGlobeMode();
+    else if (e.key === "l" || e.key === "L") { if (state.globeMode) els.btnGlobeLit.click(); }
     else if (e.key === "0") reset1x();
     else if (e.key === "n" || e.key === "N") els.btnNearest.click();
     else if (e.key === "r" || e.key === "R") fetchRuns(true);
     else if (e.key === "c" || e.key === "C") els.btnCopyProbe.click();
     else {
-      const match = LAYERS.find(l => l.key === e.key);
+      const match = activeLayers().find(l => l.key === e.key);
       if (match && (match.id !== "polar" || (state.run && state.run.has_polar))) setLayer(match.id);
     }
   });

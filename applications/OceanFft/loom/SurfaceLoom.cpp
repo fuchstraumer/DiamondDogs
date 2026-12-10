@@ -268,6 +268,7 @@ namespace ocean
             pass.Bind(host::FoamClipmap, declaration.FoamClipmap);
             pass.Bind(host::FoamSurface, declaration.FoamSurface);
             pass.Bind(host::FoamNormal, declaration.FoamNormal);
+            pass.Bind(host::SeaStateMask, declaration.SeaStateMask);
             pass.Bind(host::OceanSampler, declaration.OceanSampler);
         }
 

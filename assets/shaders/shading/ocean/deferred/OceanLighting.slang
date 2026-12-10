@@ -88,12 +88,16 @@ void OceanDeferredLightingCS(
     const float whitecaps = gFoamSss.x;
     const float underwaterFoam = gFoamSss.y;
     const float foamRoughness = gFoamSss.z;
-    const float displacementY = oceanWorldPos.y;
+    const float2 relXz = oceanWorldPos.xz - View.CameraPositionTime.xz;
+    const float curvatureDrop = 0.5f * dot(relXz, relXz) / Frame.PlanetRadius;
+    const float displacementY = oceanWorldPos.y + curvatureDrop;
 
     const float4 gMotionFoam = GBufferMotionFoam.Load(int3(coord, 0));
     const float2 foamNormalXy = gMotionFoam.zw;
 
-    const float3 toCamera = normalize(View.CameraPositionTime.xyz - oceanWorldPos);
+    const float3 toCameraVec = View.CameraPositionTime.xyz - oceanWorldPos;
+    const float viewDistMeters = length(toCameraVec);
+    const float3 toCamera = toCameraVec / max(1e-5f, viewDistMeters);
     normal = RegularizeGrazingNormal(toCamera, normal, sigmaSq);
     const float3 toSun = View.SunDirectionSeabedDepth.xyz;
 
@@ -127,7 +131,7 @@ void OceanDeferredLightingCS(
     const float3 viewAttenuation = exp(-waterExtinction * viewPathLength);
     const float viewTransmission = Ap1Luminance(viewAttenuation);
     float waterOpacity = saturate(1.0f - viewTransmission);
-    waterOpacity = saturate(lerp(waterOpacity, 1.0f, smoothstep(1500.0f, 3000.0f, length(oceanWorldPos.xz - View.CameraPositionTime.xz))));
+    waterOpacity = saturate(lerp(waterOpacity, 1.0f, smoothstep(1500.0f, 3000.0f, viewDistMeters)));
 
     // Sky reflection evaluation
     float3 reflectDir = reflect(-toCamera, normal);
@@ -382,7 +386,6 @@ void OceanDeferredLightingCS(
     // Hillaire (2020) Aerial Perspective
     if (Frame.UseBrunetonAtmosphere != 0u)
     {
-        const float viewDistMeters = length(oceanWorldPos - View.CameraPositionTime.xyz);
         const float4 ap = SampleHillaireAerialPerspective(
             DeferredAerialPerspectiveLut,
             AtmosphereLinearSampler,
@@ -409,8 +412,7 @@ void OceanDeferredLightingCS(
     }
     else
     {
-        const float horizDist = length(oceanWorldPos.xz - View.CameraPositionTime.xz);
-        const float haze = smoothstep(10000.0f, 60000.0f, horizDist);
+        const float haze = smoothstep(10000.0f, 60000.0f, viewDistMeters);
         finalColor = lerp(finalColor, skyRadiance, haze * 0.8f);
     }
 

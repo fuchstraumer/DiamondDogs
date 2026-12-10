@@ -120,7 +120,7 @@ float CrestAmplitudeGain(in float coarse_jacobian_deviation)
         return 1.0f;
     }
 
-    const float varianceGain = clamp(1.0f - Frame.CrestModulationStrength * coarse_jacobian_deviation, 0.4f, 2.5f);
+    const float varianceGain = clamp(1.0f - Frame.CrestModulationStrength * coarse_jacobian_deviation, 0.15f, 3.5f);
     return sqrt(varianceGain);
 }
 
@@ -130,7 +130,9 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
     const float3 undisplacedWorldPos = float3(surfaceXZ.x, -curvatureDrop, surfaceXZ.y);
     const float viewDistance = length(undisplacedWorldPos - View.CameraPositionTime.xyz);
 
-    const float4 first = SampleCascade(0u, surfaceXZ, quadSize, viewDistance);
+    const float seaStateEnergy = SeaStateEnergy(surfaceXZ);
+    const float firstAmplitude = sqrt(CascadeSeaStateEnergy(0u, seaStateEnergy, viewDistance));
+    const float4 first = SampleCascade(0u, surfaceXZ, quadSize, viewDistance) * firstAmplitude;
     float3 displacement = first.xyz;
     // the coarse cascades run first, so their compression is known before the fine ones are scaled by it
     float coarseJacobianDeviation = first.w;
@@ -144,7 +146,8 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
             continue;
         }
 
-        const float4 sampled = SampleCascade(cascade, surfaceXZ, quadSize, viewDistance);
+        const float amplitude = sqrt(CascadeSeaStateEnergy(cascade, seaStateEnergy, viewDistance));
+        const float4 sampled = SampleCascade(cascade, surfaceXZ, quadSize, viewDistance) * amplitude;
 
         if (cascade + 2u >= OCEAN_CASCADE_COUNT)
         {

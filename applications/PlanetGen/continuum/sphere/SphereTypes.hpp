@@ -79,6 +79,7 @@ namespace continuum::sphere
         double SpanMyOverride;
         double CaptureEveryMy;
         double BasalDragPaSPerM;
+        double Argand;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;

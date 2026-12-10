@@ -46,6 +46,8 @@ namespace ocean
         loom::ResourceKey<loom::Image> FoamClipmap;
         loom::ResourceKey<loom::Image> FoamSurface;
         loom::ResourceKey<loom::Image> FoamNormal;
+        // the wind sea's energy scale (OceanSeaStateMaskGraph, or a weather simulation's image)
+        loom::ResourceKey<loom::Image> SeaStateMask;
         loom::ResourceKey<loom::Sampler> OceanSampler;
         loom::AnchorKey AfterSimulation;
         loom::AnchorKey AfterCdlod;

@@ -189,7 +189,7 @@ internal float3 CascadeTensorToWorld(float3 tensor, uint cascade)
                   cross * (tensor.y - tensor.x) + (cosineSq - sineSq) * tensor.z);
 }
 
-// A cascade's weight at a horizontal distance from the camera: the A/B weight, faded out once its waves are far
+// A cascade's weight at a 3D distance from the camera: the A/B weight, faded out once its waves are far
 // below a pixel
 internal float CascadeDistanceWeight(uint cascade, float distance)
 {
@@ -314,7 +314,8 @@ public struct FrameConstants
     public float CrestModulationStrength;
     // the slope variance of the ripples the cascades do not simulate (UnresolvedSlopeVariance in SeaState.hpp)
     public float UnresolvedSlopeVariance;
-    public float CrestModulationPadding;
+    // 1 / the sea-state mask's tile size in meters; 0 turns the mask off
+    public float SeaStateMaskInvSize;
     //
     public float CdlodMinQuadSize;
     public float CdlodQuadSizePerMeter;
@@ -325,7 +326,8 @@ public struct FrameConstants
     // InvMorphRangePerScale). The quadtree derives both from LodDistanceScale and MorphStartRatio
     public float MorphStartPerScale;
     public float InvMorphRangePerScale;
-    public float2 MorphPadding;
+    // the mask's drift along the wind, in meters, wrapped to its tile
+    public float2 SeaStateMaskOffset;
 
     public property float3 FoamAlbedoTint
     {
@@ -348,6 +350,45 @@ public Texture2D<float4> SeabedOrdTexture;
 [ls_extent_2d("2048", "2048")]
 public Texture2D<float2> SeabedNormalTexture;
 public SamplerState SeabedSampler;
+
+// the wind-sea energy scale over a world-space tile (SeaStateMask.slang writes it; a weather simulation may instead).
+// It scales the cascades from OCEAN_SEA_STATE_FIRST_CASCADE on: the swell and the long waves do not feel the local wind
+[format("r16f")]
+public Texture2D<float> SeaStateMask;
+internal static const uint OCEAN_SEA_STATE_FIRST_CASCADE = 2u;
+
+internal float SeaStateEnergy(float2 surface_xz)
+{
+    if (Frame.SeaStateMaskInvSize <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    const float2 uv = (surface_xz - Frame.SeaStateMaskOffset) * Frame.SeaStateMaskInvSize;
+    return max(0.0f, SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f));
+}
+
+// the energy scale of one cascade: full mask for the wind sea (2..4), ramping into the long-wave/swell cascades
+// (1, then 0) at 3D distance/altitude so macro lattices break up from height without distorting near-field swell
+internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_distance)
+{
+    const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
+    const float boostedEnergy = max(0.05f, 1.0f + (energy - 1.0f) * (1.0f + 0.35f * farBlend));
+
+    if (cascade >= OCEAN_SEA_STATE_FIRST_CASCADE)
+    {
+        return boostedEnergy;
+    }
+
+    if (cascade == 1u)
+    {
+        const float strength = 0.55f * smoothstep(1200.0f, 4500.0f, view_distance);
+        return lerp(1.0f, boostedEnergy, strength);
+    }
+
+    const float strength = 0.35f * smoothstep(2500.0f, 8000.0f, view_distance);
+    return lerp(1.0f, boostedEnergy, strength);
+}
 
 internal float4 WorldToClip(float3 world_position)
 {

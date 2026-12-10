@@ -129,8 +129,9 @@ internal float SampleFoamLevelSmooth(float2 uv, uint level, float size)
 }
 
 // the persistent foam at a world position, [0, 1]: level 0 near the window center, level 1 beyond, 0 past level 1.
-// Each level fades out over the outer part of its window, where filtering would reach across the wrap
-internal float SamplePersistentFoam(float2 surface_xz)
+// Each level fades out over the outer part of its window, where filtering would reach across the wrap, and also with
+// 3D view distance so high-altitude views drop sub-pixel clipmap levels instead of sampling them
+internal float SamplePersistentFoam(float2 surface_xz, float view_distance)
 {
     if (View.PersistentFoamParameters.x <= 0.0f)
     {
@@ -153,7 +154,9 @@ internal float SamplePersistentFoam(float2 surface_xz)
     {
         const float extent = FoamTexelSize(level) * size;
         const float2 offset = abs(framePosition - centerFrame) / (0.5f * extent);
-        const float weight = remaining * (1.0f - smoothstep(0.55f, 0.92f, max(offset.x, offset.y)));
+        const float distanceRatio = view_distance / (2.0f * extent);
+        const float edgeMetric = max(max(offset.x, offset.y), distanceRatio);
+        const float weight = remaining * (1.0f - smoothstep(0.55f, 0.92f, edgeMetric));
         if (weight > 0.0f)
         {
             const float2 uv = framePosition / extent;

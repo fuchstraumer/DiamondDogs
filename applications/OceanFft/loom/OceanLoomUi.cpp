@@ -296,6 +296,26 @@ namespace ocean_loom
         (void)ocean::DrawToggle("##rotate_cascades", "Rotate cascades (tiling A/B)", "ALIGNED", "ROTATED",
                                 &sea.RotateCascades);
 
+        // the mask pass reruns only when these change: Loom compares the params bytes each frame
+        ocean::SeaStateMaskSettings& mask = sea.Mask;
+        ocean::DrawSectionLabel("WIND PATCHES (SEA-STATE MASK)");
+
+        (void)ocean::DrawToggle("##mask_enabled", "Wind patches (tiling A/B)", "OFF", "ON", &mask.Enabled);
+
+        (void)ocean::DrawToggle("##mask_billow", "Patch shape", "FBM", "BILLOW", &mask.UseBillow);
+
+        (void)ocean::DrawSlider("##mask_feature", "Patch size", "first octave wavelength", &mask.FeatureSize, 300.0f,
+                                4000.0f, std::format("{:.0f}", mask.FeatureSize), "m", false);
+
+        (void)ocean::DrawSlider("##mask_min", "Calmest", "energy scale", &mask.MinEnergy, 0.0f, 1.0f,
+                                std::format("{:.2f}", mask.MinEnergy), "x", false);
+
+        (void)ocean::DrawSlider("##mask_max", "Gustiest", "energy scale", &mask.MaxEnergy, 1.0f, 2.0f,
+                                std::format("{:.2f}", mask.MaxEnergy), "x", false);
+
+        (void)ocean::DrawSlider("##mask_drift", "Drift", "patch speed along the wind", &mask.DriftSpeed, 0.0f, 15.0f,
+                                std::format("{:.1f}", mask.DriftSpeed), "m/s", false);
+
         ocean::DrawSectionLabel("OCEAN BRDF & SHADING");
         ocean::LightingSettings& lighting = context.Settings.Lighting;
 

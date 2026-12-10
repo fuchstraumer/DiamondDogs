@@ -41,6 +41,7 @@ namespace continuum::sphere
             .SpanMyOverride = 0.0,
             .CaptureEveryMy = 0.0,
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
+            .Argand = k_Argand,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
@@ -150,6 +151,10 @@ namespace continuum::sphere
             else if (arg.starts_with("--basal-drag="))
             {
                 out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
+            }
+            else if (arg.starts_with("--argand="))
+            {
+                out_options.Argand = std::clamp(std::stod(std::string(arg.substr(9u))), 0.2, 20.0);
             }
             else if (arg.starts_with("--rift-onset="))
             {
