@@ -24,6 +24,7 @@ namespace loom
             const lodestone::ManifestIndex* Index{ nullptr };
             int32_t EntryPoint{ k_NoEntryPoint };
             int32_t FragmentEntryPoint{ k_NoEntryPoint };
+            int32_t TaskEntryPoint{ k_NoEntryPoint };
         };
 
         [[nodiscard]] std::optional<PassShader> FindPassShader(ResolveContext& context, const FrozenPass& pass);

@@ -29,6 +29,11 @@ namespace loom::resolve
             names.emplace_back(pass.Shader.FragmentEntryPoint);
         }
 
+        if (!pass.Shader.TaskEntryPoint.empty())
+        {
+            names.emplace_back(pass.Shader.TaskEntryPoint);
+        }
+
         return names;
     }
 

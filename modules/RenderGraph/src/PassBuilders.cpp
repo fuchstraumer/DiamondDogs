@@ -270,6 +270,19 @@ namespace loom
         record->Shaders.push_back(std::move(shader));
     }
 
+    void DrawBuilder::MeshShaders(std::string_view module_name, std::string_view task_entry_point,
+        std::string_view mesh_entry_point, std::string_view fragment_entry_point, std::source_location where)
+    {
+        ShaderRecord shader{};
+        shader.ModuleName = std::string{ module_name };
+        shader.EntryPoint = std::string{ mesh_entry_point };
+        shader.FragmentEntryPoint = std::string{ fragment_entry_point };
+        shader.TaskEntryPoint = std::string{ task_entry_point };
+        shader.Mesh = true;
+        shader.Where = where;
+        record->Shaders.push_back(std::move(shader));
+    }
+
     void DrawBuilder::Color(int32_t slot, ResourceKey<Image> target, ColorLoad load, AttachmentStore store,
         BlendMode blend, std::source_location where)
     {
@@ -357,6 +370,42 @@ namespace loom
     {
         DrawRecord draw{};
         draw.Form = DrawForm::DrawIndirectCount;
+        draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Count = count.ToRef();
+        draw.CountOffset = count_offset;
+        draw.MaxDraws = max_draws;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasks(int32_t group_count_x, int32_t group_count_y, int32_t group_count_z,
+        std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasks;
+        draw.GroupCountX = group_count_x;
+        draw.GroupCountY = group_count_y;
+        draw.GroupCountZ = group_count_z;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasksIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset, std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasksIndirect;
+        draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasksIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset,
+        ResourceKey<Buffer> count, int64_t count_offset, int32_t max_draws, std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasksIndirectCount;
         draw.Arguments = arguments.ToRef();
         draw.ArgumentOffset = byte_offset;
         draw.Count = count.ToRef();

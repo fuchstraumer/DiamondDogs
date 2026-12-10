@@ -153,6 +153,8 @@ namespace
             return "DebugModesNotBuilt";
         case RealizeError::ConditionalRenderingUnavailable:
             return "ConditionalRenderingUnavailable";
+        case RealizeError::MeshShaderUnavailable:
+            return "MeshShaderUnavailable";
         }
 
         return "Invalid";
@@ -614,9 +616,17 @@ namespace
 
     LayoutLimits LayoutLimitsOf(const rhi::Device& device)
     {
-        VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(device.GetPhysicalDevice().As<VkPhysicalDevice>(), &properties);
-        const VkPhysicalDeviceLimits& limits = properties.limits;
+        // the mesh properties only when the device enabled the extension: they stay 0 otherwise
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT };
+        VkPhysicalDeviceProperties2 properties2{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+
+        if (device.HasExtension(VK_EXT_MESH_SHADER_EXTENSION_NAME))
+        {
+            properties2.pNext = &mesh;
+        }
+
+        vkGetPhysicalDeviceProperties2(device.GetPhysicalDevice().As<VkPhysicalDevice>(), &properties2);
+        const VkPhysicalDeviceLimits& limits = properties2.properties.limits;
 
         return LayoutLimits
         {
@@ -636,6 +646,14 @@ namespace
             .MaxImageDimension1D = limits.maxImageDimension1D,
             .MaxImageDimension2D = limits.maxImageDimension2D,
             .MaxImageDimension3D = limits.maxImageDimension3D,
+            .MaxTaskWorkGroupCountX = mesh.maxTaskWorkGroupCount[0],
+            .MaxTaskWorkGroupCountY = mesh.maxTaskWorkGroupCount[1],
+            .MaxTaskWorkGroupCountZ = mesh.maxTaskWorkGroupCount[2],
+            .MaxTaskWorkGroupTotalCount = mesh.maxTaskWorkGroupTotalCount,
+            .MaxMeshWorkGroupCountX = mesh.maxMeshWorkGroupCount[0],
+            .MaxMeshWorkGroupCountY = mesh.maxMeshWorkGroupCount[1],
+            .MaxMeshWorkGroupCountZ = mesh.maxMeshWorkGroupCount[2],
+            .MaxMeshWorkGroupTotalCount = mesh.maxMeshWorkGroupTotalCount,
         };
     }
 

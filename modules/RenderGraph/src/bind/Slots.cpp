@@ -103,7 +103,7 @@ namespace
         {
             const lsm::VariantView variant = environment.VariantAt(variantIndex);
 
-            for (const int32_t entryPoint : { resolved.EntryPoint, resolved.FragmentEntryPoint })
+            for (const int32_t entryPoint : { resolved.EntryPoint, resolved.FragmentEntryPoint, resolved.TaskEntryPoint })
             {
                 if (entryPoint == k_NoEntryPoint)
                 {

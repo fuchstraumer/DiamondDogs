@@ -212,6 +212,9 @@ namespace loom
         // RunIf passes: the conditional rendering entry points, loaded at Realize when any pass has a predicate
         PredicateFunctions Predicates;
 
+        // MeshShaders passes: the mesh draw entry points, loaded at Realize when any pass has a mesh stage
+        MeshFunctions Mesh;
+
         // LoomDebugModes (the README, "Debug modes"). DebugBarrierPass[pass] is 1 for each pass that gets the extra
         // barrier. PoisonCopies and PoisonImages are Tick's scratch: the copies to fill or clear in this frame.
         LoomDebugModes Debug{};

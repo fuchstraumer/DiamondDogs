@@ -1560,8 +1560,14 @@ namespace
         const CompiledPass& pass = data.Passes[pass_index];
         const FrozenPass& frozen = data.Frozen.Passes[pass_index];
         BeginPassRendering(graph, command_buffer, pass_index, RenderAreaOf(graph, pass));
-        RecordDrawCommand(vulkanCommandBuffer, frozen, BufferOfStatement(graph, frozen.Draw.Arguments),
-                          BufferOfStatement(graph, frozen.Draw.Count), BufferOfStatement(graph, frozen.Index.Buffer));
+        const DrawBuffers buffers
+        {
+            .Arguments = BufferOfStatement(graph, frozen.Draw.Arguments),
+            .Count = BufferOfStatement(graph, frozen.Draw.Count),
+            .Indices = BufferOfStatement(graph, frozen.Index.Buffer),
+        };
+
+        RecordDrawCommand(graph.Mesh, vulkanCommandBuffer, frozen, buffers);
         command_buffer.EndRendering();
         return true;
     }

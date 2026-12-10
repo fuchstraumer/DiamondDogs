@@ -122,7 +122,7 @@ namespace loom::order
                                           .Where = pass.Draw.Where });
         }
 
-        if (pass.Draw.Form == DrawForm::DrawIndirectCount)
+        if (IsCountDraw(pass.Draw.Form))
         {
             results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Draw.Count),
                                           .Access = ResourceAccess::Read,

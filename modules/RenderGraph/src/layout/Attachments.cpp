@@ -53,8 +53,9 @@ namespace
             return FragmentOutputs{};
         }
 
+        // the fragment instance is the second: a mesh draw's task instance comes after it (bind::PassInstances)
         const std::vector<lsm::EntryPointInstanceView> instances = bind::PassInstances(resolved);
-        const uint32_t raster = instances.back().Raster();
+        const uint32_t raster = instances[1].Raster();
 
         return FragmentOutputs
         {

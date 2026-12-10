@@ -67,6 +67,8 @@ namespace loom
                               "A member of a ping-pong or ring has history: HistoryDepth above 0, or a BindPrevious read. Use a history ring for frame-to-frame data." },
             CatalogEntry{ LM122, "LM122", k_Error,
                               "A Record pass has a RunIf predicate. Loom cannot put a callback's commands under a predicate: add the pass outside the predicated group scope." },
+            CatalogEntry{ LM123, "LM123", k_Error,
+                              "A draw's form does not fit its shaders: MeshShaders takes a DrawMeshTasks form and no vertex or index buffer, and Shaders takes the other forms." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },

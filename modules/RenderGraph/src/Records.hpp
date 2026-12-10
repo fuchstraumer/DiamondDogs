@@ -67,12 +67,41 @@ namespace loom
         Draw = 1,
         DrawIndexed = 2,
         DrawIndirect = 3,
-        DrawIndirectCount = 4       // the GPU reads the draw count from a second buffer
+        DrawIndirectCount = 4,      // the GPU reads the draw count from a second buffer
+        DrawMeshTasks = 5,          // a mesh draw: task (or mesh) workgroup counts
+        DrawMeshTasksIndirect = 6,
+        DrawMeshTasksIndirectCount = 7
     };
 
+    [[nodiscard]] constexpr bool IsMeshDraw(DrawForm form) noexcept
+    {
+        return form == DrawForm::DrawMeshTasks || form == DrawForm::DrawMeshTasksIndirect ||
+               form == DrawForm::DrawMeshTasksIndirectCount;
+    }
+
+    // The forms that read their arguments from a buffer
     [[nodiscard]] constexpr bool IsIndirectDraw(DrawForm form) noexcept
     {
-        return form == DrawForm::DrawIndirect || form == DrawForm::DrawIndirectCount;
+        return form == DrawForm::DrawIndirect || form == DrawForm::DrawIndirectCount ||
+               form == DrawForm::DrawMeshTasksIndirect || form == DrawForm::DrawMeshTasksIndirectCount;
+    }
+
+    // The forms that read their draw count from a second buffer
+    [[nodiscard]] constexpr bool IsCountDraw(DrawForm form) noexcept
+    {
+        return form == DrawForm::DrawIndirectCount || form == DrawForm::DrawMeshTasksIndirectCount;
+    }
+
+    // The bytes of one draw's arguments: vkCmdDrawIndirect reads four uint32 values, vkCmdDrawIndexedIndirect five,
+    // and vkCmdDrawMeshTasksIndirectEXT three (the group counts)
+    [[nodiscard]] constexpr int64_t DrawArgumentStride(DrawForm form, bool indexed) noexcept
+    {
+        if (IsMeshDraw(form))
+        {
+            return 12;
+        }
+
+        return indexed ? 20 : 16;
     }
 
     // vkCmdDrawIndexed takes a signed vertex offset, so the unset value is one no real draw uses.
@@ -83,8 +112,10 @@ namespace loom
     struct ShaderRecord
     {
         std::string ModuleName;
-        std::string EntryPoint;             // the compute entry point, or the vertex entry point of a draw
+        std::string EntryPoint;             // the compute entry point, or the vertex (or mesh) entry point of a draw
         std::string FragmentEntryPoint;     // empty for a dispatch
+        std::string TaskEntryPoint;         // a mesh draw's task stage; empty for none
+        bool Mesh{ false };                 // MeshShaders: EntryPoint is a mesh stage
         std::source_location Where;
     };
 
@@ -153,6 +184,9 @@ namespace loom
         int32_t FirstVertexOrIndex{ -1 };
         int32_t FirstInstance{ -1 };
         int32_t VertexOffset{ k_UnsetVertexOffset };    // DrawIndexed only. Negative offsets are legal, so -1 is not "unset".
+        int32_t GroupCountX{ -1 };          // DrawMeshTasks only
+        int32_t GroupCountY{ -1 };
+        int32_t GroupCountZ{ -1 };
         std::source_location Where;
     };
 

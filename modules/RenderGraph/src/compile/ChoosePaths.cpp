@@ -554,11 +554,22 @@ namespace
     {
         for (const DrawRecord& draw : pass.Draws)
         {
-            if (draw.Form == DrawForm::DrawIndirectCount)
+            // vkCmdDrawMeshTasksIndirectCountEXT needs the drawIndirectCount feature too
+            if (IsCountDraw(draw.Form))
             {
                 capabilities.push_back(DeviceCapability::DrawIndirectCount);
             }
 
+        }
+
+        const auto meshShaders = [](const ShaderRecord& shader)
+        {
+            return shader.Mesh;
+        };
+
+        if (std::ranges::any_of(pass.Shaders, meshShaders))
+        {
+            capabilities.push_back(DeviceCapability::MeshShader);
         }
 
         if (!pass.Predicates.empty())

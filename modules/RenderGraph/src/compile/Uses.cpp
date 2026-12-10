@@ -32,6 +32,8 @@ namespace
             { lodestone::ShaderStageKind::Fragment, rhi::PipelineStage::FragmentShader },
             { lodestone::ShaderStageKind::Compute, rhi::PipelineStage::ComputeShader },
             { lodestone::ShaderStageKind::Task, rhi::PipelineStage::TaskShader },
+            // Slang's name for the task stage
+            { lodestone::ShaderStageKind::Amplification, rhi::PipelineStage::TaskShader },
             { lodestone::ShaderStageKind::Mesh, rhi::PipelineStage::MeshShader },
         };
 
@@ -422,7 +424,7 @@ namespace
             AddBufferRead(data.Uses, first_use, draw.Arguments, BufferUse::Indirect);
         }
 
-        if (draw.Form == DrawForm::DrawIndirectCount)
+        if (IsCountDraw(draw.Form))
         {
             AddBufferRead(data.Uses, first_use, draw.Count, BufferUse::Indirect);
         }

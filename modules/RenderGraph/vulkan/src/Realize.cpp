@@ -367,6 +367,8 @@ namespace
             { lodestone::ShaderStageKind::Fragment, rhi::PipelineStage::FragmentShader },
             { lodestone::ShaderStageKind::Compute, rhi::PipelineStage::ComputeShader },
             { lodestone::ShaderStageKind::Task, rhi::PipelineStage::TaskShader },
+            // Slang's name for the task stage
+            { lodestone::ShaderStageKind::Amplification, rhi::PipelineStage::TaskShader },
             { lodestone::ShaderStageKind::Mesh, rhi::PipelineStage::MeshShader },
         };
 
@@ -1183,6 +1185,17 @@ namespace
         if (std::ranges::any_of(data.Frozen.Passes, predicated) && !LoadPredicateFunctions(graph.VulkanDevice, graph.Predicates))
         {
             return RealizeError::ConditionalRenderingUnavailable;
+        }
+
+        const auto meshDraws = [](const FrozenPass& pass)
+        {
+            return pass.Kind == PassKind::Draw && pass.Shader.Mesh;
+        };
+
+        // the entry points exist only when the device was created with VK_EXT_mesh_shader
+        if (std::ranges::any_of(data.Frozen.Passes, meshDraws) && !LoadMeshFunctions(graph.VulkanDevice, graph.Mesh))
+        {
+            return RealizeError::MeshShaderUnavailable;
         }
 
         return RealizeError::Invalid;

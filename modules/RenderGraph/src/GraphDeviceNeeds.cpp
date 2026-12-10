@@ -57,6 +57,13 @@ namespace
                 .ShaderModule = shader.ModuleName,
                 .EntryPoint = shader.FragmentEntryPoint,
             });
+
+            AppendEntryPoint(needs.EntryPoints, EntryPointRef
+            {
+                .BundleFile = bundle_file,
+                .ShaderModule = shader.ModuleName,
+                .EntryPoint = shader.TaskEntryPoint,
+            });
         }
 
     }

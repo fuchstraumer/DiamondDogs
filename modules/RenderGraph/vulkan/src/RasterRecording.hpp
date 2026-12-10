@@ -48,16 +48,36 @@ namespace loom
                               VkBuffer predicate) noexcept;
     void RecordPredicateEnd(const PredicateFunctions& functions, VkCommandBuffer command_buffer) noexcept;
 
+    // The VK_EXT_mesh_shader draw entry points, for MeshShaders passes
+    struct MeshFunctions
+    {
+        PFN_vkCmdDrawMeshTasksEXT Draw{ nullptr };
+        PFN_vkCmdDrawMeshTasksIndirectEXT DrawIndirect{ nullptr };
+        PFN_vkCmdDrawMeshTasksIndirectCountEXT DrawIndirectCount{ nullptr };
+    };
+
+    // False when the device was created without the extension
+    [[nodiscard]] bool LoadMeshFunctions(VkDevice device, MeshFunctions& functions) noexcept;
+
     // Every piece of graphics state that a shader-object draw needs, from the pass's static description (step 7 Q2):
     // topology, polygon mode, cull, front face, depth test, write and compare, blend per color slot. Vertices are
-    // pulled, so the vertex input is empty. color_slots is the highest color slot + 1.
+    // pulled, so the vertex input is empty. A mesh draw sets no vertex input, topology or primitive restart: the mesh
+    // stage states its own primitives. color_slots is the highest color slot + 1.
     void RecordDrawState(const RasterFunctions& functions, VkCommandBuffer command_buffer,
                          const PipelineDescription& description, uint32_t color_slots) noexcept;
 
-    // The pass's one draw command. The buffers are the rows' objects: arguments and count for the indirect forms, and
-    // the index buffer when the pass has one (it is bound here).
-    void RecordDrawCommand(VkCommandBuffer command_buffer, const FrozenPass& pass, VkBuffer arguments, VkBuffer count,
-                           VkBuffer indices) noexcept;
+    // The buffers of a draw command: the rows' objects. Arguments and count for the indirect forms, and the index
+    // buffer when the pass has one (RecordDrawCommand binds it).
+    struct DrawBuffers
+    {
+        VkBuffer Arguments{ VK_NULL_HANDLE };
+        VkBuffer Count{ VK_NULL_HANDLE };
+        VkBuffer Indices{ VK_NULL_HANDLE };
+    };
+
+    // The pass's one draw command
+    void RecordDrawCommand(const MeshFunctions& mesh, VkCommandBuffer command_buffer, const FrozenPass& pass,
+                           const DrawBuffers& buffers) noexcept;
 
 }
 

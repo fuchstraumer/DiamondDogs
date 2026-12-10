@@ -19,10 +19,12 @@ namespace bootstrap
         DrawIndirectCount,
         // draws and dispatches that the GPU skips when a 32-bit value in a buffer says so (Loom's RunIf)
         ConditionalRendering,
+        // draws whose geometry a mesh stage (and an optional task stage) makes, with no vertex input
+        MeshShader,
     };
 
     // the last value, so that a loop or a test can visit every capability
-    inline constexpr DeviceCapability k_LastDeviceCapability{ DeviceCapability::ConditionalRendering };
+    inline constexpr DeviceCapability k_LastDeviceCapability{ DeviceCapability::MeshShader };
 
     /** @brief The name of the capability, as a need, a boot failure and DeviceConfig::Declined spell it. Not the name
      *  of any API's extension, feature or shader capability. */
@@ -34,6 +36,8 @@ namespace bootstrap
             return "DrawIndirectCount";
         case DeviceCapability::ConditionalRendering:
             return "ConditionalRendering";
+        case DeviceCapability::MeshShader:
+            return "MeshShader";
         default:
             return "Invalid";
         }
@@ -50,6 +54,11 @@ namespace bootstrap
         if (name == ToString(DeviceCapability::ConditionalRendering))
         {
             return DeviceCapability::ConditionalRendering;
+        }
+
+        if (name == ToString(DeviceCapability::MeshShader))
+        {
+            return DeviceCapability::MeshShader;
         }
 
         return DeviceCapability::Invalid;

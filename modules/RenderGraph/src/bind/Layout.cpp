@@ -57,6 +57,13 @@ namespace
             instances.push_back(variant.EntryPoint(static_cast<uint32_t>(resolved.FragmentEntryPoint)));
         }
 
+        // a mesh draw's task stage comes last, so the first instance stays the one whose workgroup the pass dispatches
+        // with no task stage
+        if (resolved.TaskEntryPoint != k_NoEntryPoint)
+        {
+            instances.push_back(variant.EntryPoint(static_cast<uint32_t>(resolved.TaskEntryPoint)));
+        }
+
         return instances;
     }
 

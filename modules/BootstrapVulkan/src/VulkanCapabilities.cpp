@@ -18,6 +18,14 @@ namespace
         VulkanEnable{ .Kind = NeedKind::DeviceExtension, .Name = "VK_EXT_conditional_rendering" },
         VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceConditionalRenderingFeaturesEXT.conditionalRendering" },
     };
+
+    // task and mesh together: every desktop device with mesh shaders has task shaders too
+    constexpr VulkanEnable k_MeshShader[]
+    {
+        VulkanEnable{ .Kind = NeedKind::DeviceExtension, .Name = "VK_EXT_mesh_shader" },
+        VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader" },
+        VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceMeshShaderFeaturesEXT.taskShader" },
+    };
 }
 
 namespace bootstrap
@@ -30,6 +38,8 @@ namespace bootstrap
             return k_DrawIndirectCount;
         case DeviceCapability::ConditionalRendering:
             return k_ConditionalRendering;
+        case DeviceCapability::MeshShader:
+            return k_MeshShader;
         default:
             return {};
         }

@@ -156,9 +156,10 @@ call with no entry point listed.
 
 ### Neutral capabilities
 
-`DeviceCapability` (`DeviceCapability.hpp`) names a capability in no API's vocabulary: `DrawIndirectCount` and
-`ConditionalRendering` (Vulkan: `VK_EXT_conditional_rendering` and its feature; WebGPU cannot provide it) today, and
-mesh shaders, ray query and others as Loom's tiers arrive. The header includes no graphics API and no other Bootstrap
+`DeviceCapability` (`DeviceCapability.hpp`) names a capability in no API's vocabulary: `DrawIndirectCount`,
+`ConditionalRendering` (Vulkan: `VK_EXT_conditional_rendering` and its feature; WebGPU cannot provide it) and
+`MeshShader` (Vulkan: `VK_EXT_mesh_shader` with the `meshShader` and `taskShader` features; WebGPU cannot provide it)
+today, and ray query and others as Loom's tiers arrive. The header includes no graphics API and no other Bootstrap
 header, so Loom's core reads it and still links no RHI.
 
 - A need carries one as `NeedKind::NeutralCapability`, with `Need::Neutral` set and `Name` set to its neutral name.

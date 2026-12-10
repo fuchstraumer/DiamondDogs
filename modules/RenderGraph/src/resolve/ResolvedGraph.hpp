@@ -45,6 +45,7 @@ namespace loom
         lodestone::VariantKey Variant{ lodestone::INVALID_VARIANT };
         int32_t EntryPoint{ k_NoEntryPoint };           // the compute entry point, or the vertex entry point of a draw
         int32_t FragmentEntryPoint{ k_NoEntryPoint };   // none for a dispatch, or for a depth-only draw
+        int32_t TaskEntryPoint{ k_NoEntryPoint };       // a mesh draw's task stage, if it has one
     };
 
     struct ResolvedGraph

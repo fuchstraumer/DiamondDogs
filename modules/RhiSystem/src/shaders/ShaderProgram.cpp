@@ -90,6 +90,12 @@ namespace rhi
         VK_SHADER_STAGE_MESH_BIT_EXT
     };
 
+    // True when the device was created with VK_EXT_mesh_shader: the device returns its commands only then
+    [[nodiscard]] static bool MeshStagesEnabled(const DeviceHandle& device) noexcept
+    {
+        return vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCmdDrawMeshTasksEXT") != nullptr;
+    }
+
     struct ShaderProgramImpl
     {
         // In order to later discriminate how to handle unbound shader stages during binding, we need to be cognizant
@@ -309,6 +315,13 @@ namespace rhi
                 {
                     Type = ProgramType::Graphics;
                     std::ranges::set_difference(k_VulkanGraphicsStages, sortedUsedStages, std::back_inserter(UnusedStages));
+
+                    // with VK_EXT_mesh_shader enabled, a classic draw must bind null to the task and mesh stages too.
+                    // Without the extension, those stage bits must not appear in the bind at all
+                    if (MeshStagesEnabled(ParentDevice))
+                    {
+                        UnusedStages.append_range(k_VulkanMeshOnlyStages);
+                    }
                 }
                 else
                 {

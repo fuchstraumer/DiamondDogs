@@ -18,6 +18,8 @@ namespace loom
             { lodestone::ShaderStageKind::Compute, VK_SHADER_STAGE_COMPUTE_BIT },
             { lodestone::ShaderStageKind::Mesh, VK_SHADER_STAGE_MESH_BIT_EXT },
             { lodestone::ShaderStageKind::Task, VK_SHADER_STAGE_TASK_BIT_EXT },
+            // Slang's name for the task stage
+            { lodestone::ShaderStageKind::Amplification, VK_SHADER_STAGE_TASK_BIT_EXT },
         };
 
         VkShaderStageFlags result = 0u;
@@ -42,6 +44,8 @@ namespace loom
             { lodestone::ShaderStageKind::Compute, rhi::ShaderStageFlags::Compute },
             { lodestone::ShaderStageKind::Mesh, rhi::ShaderStageFlags::Mesh },
             { lodestone::ShaderStageKind::Task, rhi::ShaderStageFlags::Task },
+            // Slang's name for the task stage
+            { lodestone::ShaderStageKind::Amplification, rhi::ShaderStageFlags::Task },
         };
 
         rhi::ShaderStageFlags result = rhi::ShaderStageFlags::None;

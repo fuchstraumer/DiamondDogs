@@ -55,6 +55,7 @@ namespace loom
         LM119 = 119, // Note: an explicit Bind names the key that BindByName would find for the same binding
         LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
         LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
+        LM123 = 123, // A draw's form does not fit its shaders (mesh and vertex), or a mesh draw has vertex or index buffers
 
         // Resolve
         LM201 = 201, // Unknown module or entry point

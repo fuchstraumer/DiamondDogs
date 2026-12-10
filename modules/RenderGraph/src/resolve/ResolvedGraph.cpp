@@ -64,6 +64,7 @@ namespace loom
             resolved.Variant = *variant;
             resolved.EntryPoint = shader->EntryPoint;
             resolved.FragmentEntryPoint = shader->FragmentEntryPoint;
+            resolved.TaskEntryPoint = shader->TaskEntryPoint;
         }
 
         if (sink.ErrorCount() != errorsBefore)

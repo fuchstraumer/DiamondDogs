@@ -1011,6 +1011,35 @@ The first user is PlanetGen's solve, which stops its iterations once a check pas
   the capability. The portable form (a pass that writes zero group counts for an indirect dispatch) is planned with
   WebGPU parity.
 
+## Mesh draws (`MeshShaders`)
+
+A draw pass states `MeshShaders(module, task, mesh, fragment)` in place of `Shaders`. The task entry point may be
+empty (no task stage), and so may the fragment one (a depth-only draw). Targets, depth, raster state, binds, params
+and `RunIf` work as for any draw. Slang calls the task stage "amplification"; Loom maps both stage kinds to Vulkan's
+task stage.
+
+- **Forms.** `DrawMeshTasks(x, y, z)`, `DrawMeshTasksIndirect(arguments, offset)` and
+  `DrawMeshTasksIndirectCount(arguments, offset, count, count_offset, max_draws)`. The counts are workgroups of the
+  first stage: the task stage, or the mesh stage when there is none.
+- **Freeze.** A mesh form with `Shaders`, a vertex form with `MeshShaders`, or a mesh draw with a vertex or index
+  buffer is LM123. A negative group count is LM109.
+- **Resolve.** The mesh entry point must be a mesh stage, and the task entry point a task or amplification stage
+  (LM202). Each stage's bindings reach the slots with that stage's pipeline stage, so the barriers wait for it.
+- **Size.** 12 bytes of arguments per draw (three uint32 counts), times `MaxDraws` for the count form (LM401).
+- **Layout.** `DrawMeshTasks` counts against `maxTaskWorkGroupCount` and `maxTaskWorkGroupTotalCount`, or the mesh
+  limits with no task stage (LM601; `LayoutLimits` carries them, 0 on a device without mesh shaders). An indirect
+  form's counts come from the GPU. LM603 (vertex inputs) does not apply.
+- **Pipelines.** The stages are in pipeline order (task, mesh, fragment), because a shader object's `nextStage` is
+  the stage after it in the list.
+- **Device.** A mesh draw needs `bootstrap::DeviceCapability::MeshShader` (`VK_EXT_mesh_shader`, `meshShader` and
+  `taskShader`); the count form also needs `DrawIndirectCount`. `GatherDeviceNeeds` makes both Required. Realize
+  refuses the graph without the entry points (`RealizeError::MeshShaderUnavailable`). WebGPU has no mesh shaders; a
+  path list with a vertex-shader path is the fallback, as for `DrawIndirectCount`.
+- **Tick.** A mesh draw sets no topology, primitive restart or vertex input. The draw is `vkCmdDrawMeshTasks*EXT`,
+  raw in `RasterRecording.cpp` like the other draws.
+- **Classic draws on the same device.** With `VK_EXT_mesh_shader` enabled, a classic program binds null to the task
+  and mesh stages (RhiSystem's `ShaderProgram`), so classic and mesh draws mix in one graph. LoomMeshTest proves it.
+
 ## Diagnostics
 
 `include/LoomError.hpp` lists the codes. The hundreds digit is the stage (`StageOf`), and `LoomError.cpp` holds the
@@ -1047,6 +1076,7 @@ When Loom needs something from Lodestone, it stubs it here and adds a row to Lod
 | `test_runtime.cpp` (`LoomHashFill.slang`, `LoomImages.slang`) | `Compile`, `DecideRuns` (pending and failed rows, pending and failed pipelines, `Once`, `WhenInputsChange`, `OnTrigger`, `NoHistory`, Q3g), `PlanBarriers` (level and frame-start batches, write after reads, epochs, image layout changes, history copies, the clear batch), `ParamsStore` (LM703, LM704, the byte compare), `ExplainLastTick`, and aliasing (`Alias.*`: the candidates, the packing with needs written by hand, the takeover barrier), from readiness values written by hand. Runtime keys (`RuntimeKeys.*`, CC-R5): the runtime hash equals the literal hash, bad names are refused, a name is kept once, and a compiled graph keeps its names after the builder and the source strings are gone. |
 | `test_paths.cpp` (`LoomDraw.slang`) | Path lists: the choice by capability, the fallback, forced paths, path-local declarations, a produced key that orders its reader, LM103 for a forced path, LM114, LM115, LM116, LM308 and LM309 on every path, and `GatherDeviceNeeds`. `test_resolve.cpp` covers the choice by shader (LM207 in the trial Resolve). |
 | `test_iteration.cpp` | Pass groups (`OpenGroup` scopes, nesting, `Close`), `AddIterated` keys and indices, `PingPong` and `ResourceRing` turns and chained families, the trigger sets Freeze makes, `TriggerKey` (pass, family, sequence, group, LM706 and LM707 once each), `StaticParams` set at `Prepare`, LM109 for a family or a ring count, LM107 for a family key, LM121, and `PauseGroups`. |
+| `test_mesh.cpp` (`LoomMesh.slang`, shared with LoomMeshTest) | Mesh draws: the three stages in pipeline order with their entry points, the task stage's binding scope, the indirect reads, LM123, LM109, LM202 for the task stage, the 12-byte arguments (LM401), the task and mesh group limits (LM601), and the device needs. |
 | `test_predicate.cpp` (`LoomHashFill.slang`) | `RunIf`: the pass and group-scope records, Freeze (LM113, LM122, LM109), the predicate read and its DataFlow edge, the conditional rendering scope and barrier, LM401, LM507, the Required device need, and explain. |
 | `test_draw.cpp` (`LoomDraw.slang`, shared with the step 7 GPU test) | Step 7a: frame-target rows, attachments and their uses (depth read-only, color, Record targets as Keep and Store), indirect draw reads, `DrawIndirectCount` checks (LM109, LM401), `g_LoomFrame` with no `Bind` and its C++ mirror against the cooked layout, the target actions and fallbacks, the frame-end batch, the target clear, and the three target extents. |
 
@@ -1078,6 +1108,14 @@ of any extent, so the backend sizes the dispatches) and its two plane views. Lum
 DispatchThreadsOver each view, ordered by anchors, and ReadPlanesCS samples both views into buffers (RhiResources has
 no copy path for a multi-planar image). Every byte must match the CPU, with zero validation messages. The device needs
 `shaderStorageImageExtendedFormats` for the R8 and RG8 storage writes.
+
+`tests/integration_tests/LoomMeshTest` runs mesh draws on a real device, headless. MeshTaskAS reads a visibility
+buffer and launches a MeshMS group for the first of two triangles only; the triangles split a 64x64 RGBA8 target along
+its diagonal, so half the target holds MeshPS's color and half the clear value. A Record pass copies the target out,
+and every pixel off the diagonal must match the CPU. Three scenarios: `DrawMeshTasks`, `DrawMeshTasksIndirectCount`,
+and a classic draw with no vertices before the mesh draw (it fails validation, 08689 and 08690, if a classic program
+does not bind null to the task and mesh stages; a plant proved it). The device needs `MeshShader` and
+`DrawIndirectCount`.
 
 `tests/integration_tests/LoomDrawTest` runs step 7 on a real device, headless, into a 64x64 RGBA8
 `OffscreenFrameTarget`. The graph (`LoomDrawGraph.cpp`, shared with LoomTriangleTest) is a compute cull that writes

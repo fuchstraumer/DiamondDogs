@@ -59,6 +59,8 @@ namespace loom
         std::string Variant;                // the variant's suffix: its axis values as names
         std::string EntryPoint;
         std::string FragmentEntryPoint;
+        std::string TaskEntryPoint;         // a mesh draw's task stage, or empty
+        bool Mesh{ false };                 // EntryPoint is a mesh stage: no vertex input state
         foundation::SmallVector<LaidOutColor, 4> Colors; // by slot. 4 is the typical maximum number of color attachments in a pipeline
         lodestone::TextureFormat DepthFormat{ k_NoTextureFormat };
         CompareOp DepthCompare{ CompareOp::Invalid };

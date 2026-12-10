@@ -5,8 +5,10 @@
 #include "compile/CompiledData.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestLayout.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -35,10 +37,41 @@ namespace
         return -1;
     }
 
-    // A draw's instances are the vertex one, then the fragment one (bind::PassInstances).
-    const std::string& EntryPointNameOf(const FrozenPass& pass, size_t instance_index)
+    // A draw's instances are the vertex (or mesh) one, the fragment one, then a mesh draw's task one
+    // (bind::PassInstances), so the stage names the entry point
+    const std::string& EntryPointNameOf(const FrozenPass& pass, lodestone::ShaderStageKind stage)
     {
-        return instance_index == 0u ? pass.Shader.EntryPoint : pass.Shader.FragmentEntryPoint;
+        switch (stage)
+        {
+        case lodestone::ShaderStageKind::Fragment:
+            return pass.Shader.FragmentEntryPoint;
+        case lodestone::ShaderStageKind::Task:
+            [[fallthrough]];
+        case lodestone::ShaderStageKind::Amplification:
+            return pass.Shader.TaskEntryPoint;
+        default:
+            break;
+        }
+
+        return pass.Shader.EntryPoint;
+    }
+
+    // A stage's place in the graphics pipeline. Compute is alone in its pipeline
+    int32_t PipelineOrderOf(const CompiledStage& stage)
+    {
+        switch (stage.Stage)
+        {
+        case lodestone::ShaderStageKind::Task:
+            [[fallthrough]];
+        case lodestone::ShaderStageKind::Amplification:
+            return 0;
+        case lodestone::ShaderStageKind::Fragment:
+            return 2;
+        default:
+            break;
+        }
+
+        return 1;
     }
 
 }
@@ -68,7 +101,7 @@ namespace
                 const lodestone::manifest::EntryPointInstanceView& instance = instances[instanceIndex];
                 CompiledStage& stage = pipeline.Stages.emplace_back();
                 stage.Stage = instance.Stage();
-                stage.EntryPoint = EntryPointNameOf(pass, instanceIndex);
+                stage.EntryPoint = EntryPointNameOf(pass, instance.Stage());
                 assert((spirv && !wgsl) || (!spirv && wgsl));
 
                 if (spirv)
@@ -83,6 +116,10 @@ namespace
                     stage.ShaderCode.assign(bytes.begin(), bytes.end());
                 }
             }
+
+            // the stages in pipeline order (task, then vertex or mesh, then fragment): a shader object's nextStage is
+            // the stage after it in this list
+            std::ranges::stable_sort(pipeline.Stages, std::less{}, &PipelineOrderOf);
 
             if (instances.empty())
             {

@@ -51,6 +51,9 @@ namespace loom::freeze
     // Everything a draw pass states besides its shader, binds and params.
     void ResolveDrawStatements(FreezeContext& context, const PassRecord& pass, FrozenPass& frozen);
 
+    // MeshShaders takes a mesh draw form and no vertex or index buffer; Shaders takes the other forms (LM123).
+    void CheckDrawFitsShaders(FreezeContext& context, const PassRecord& pass);
+
     FrozenUse ResolveUse(FreezeContext& context, const UseRecord& use);
 
     // A Record pass has exactly one recorder (LM105) and no other statements besides its anchors and uses.

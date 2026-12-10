@@ -46,6 +46,16 @@ namespace loom
         uint32_t MaxImageDimension1D{ 0u };
         uint32_t MaxImageDimension2D{ 0u };
         uint32_t MaxImageDimension3D{ 0u };
+        // VkPhysicalDeviceMeshShaderPropertiesEXT: the group counts of a DrawMeshTasks draw, of the task stage when
+        // the draw has one, else of the mesh stage. 0 on a device without mesh shaders
+        uint32_t MaxTaskWorkGroupCountX{ 0u };
+        uint32_t MaxTaskWorkGroupCountY{ 0u };
+        uint32_t MaxTaskWorkGroupCountZ{ 0u };
+        uint32_t MaxTaskWorkGroupTotalCount{ 0u };
+        uint32_t MaxMeshWorkGroupCountX{ 0u };
+        uint32_t MaxMeshWorkGroupCountY{ 0u };
+        uint32_t MaxMeshWorkGroupCountZ{ 0u };
+        uint32_t MaxMeshWorkGroupTotalCount{ 0u };
     };
 
 }

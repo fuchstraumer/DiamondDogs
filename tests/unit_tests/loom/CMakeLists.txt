@@ -20,6 +20,7 @@ set(LOOM_TEST_SOURCES
     test_paths.cpp
     test_iteration.cpp
     test_predicate.cpp
+    test_mesh.cpp
 )
 
 add_unit_test_target(loom_tests
@@ -44,7 +45,8 @@ lodestone_add_shader_cook(loom_test_shaders
     # the runtime tests share the GPU tests' shaders, so the GPU test and the GPU-free one read one source
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomComputeTest/LoomHashFill.slang"
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomImageTest/LoomImages.slang"
-    "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomDrawTest/LoomDraw.slang")
+    "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomDrawTest/LoomDraw.slang"
+    "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomMeshTest/LoomMesh.slang")
 set_target_properties(loom_test_shaders PROPERTIES FOLDER "Tests/Unit Tests")
 add_dependencies(loom_tests loom_test_shaders)
 if(EMSCRIPTEN)

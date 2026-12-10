@@ -16,10 +16,6 @@ namespace
     // Draws from Loom use at most this many color slots; maxColorAttachments is checked at Layout (LM601)
     constexpr uint32_t k_MaxColorSlots = 8u;
 
-    // vkCmdDrawIndirect reads four uint32 values per draw, vkCmdDrawIndexedIndirect five
-    constexpr uint32_t k_DrawStride = 16u;
-    constexpr uint32_t k_DrawIndexedStride = 20u;
-
     template<typename Function>
     bool LoadFunction(VkDevice device, Function& function, const char* name) noexcept
     {
@@ -151,6 +147,13 @@ namespace
                LoadFunction(device, functions.End, "vkCmdEndConditionalRenderingEXT");
     }
 
+    bool LoadMeshFunctions(VkDevice device, MeshFunctions& functions) noexcept
+    {
+        return LoadFunction(device, functions.Draw, "vkCmdDrawMeshTasksEXT") &&
+               LoadFunction(device, functions.DrawIndirect, "vkCmdDrawMeshTasksIndirectEXT") &&
+               LoadFunction(device, functions.DrawIndirectCount, "vkCmdDrawMeshTasksIndirectCountEXT");
+    }
+
     void RecordPredicateBegin(const PredicateFunctions& functions, VkCommandBuffer command_buffer, const FrozenPass& pass,
                               VkBuffer predicate) noexcept
     {
@@ -181,10 +184,13 @@ namespace
     {
         const RasterState& raster = description.Raster;
 
-        // vertices are pulled from buffers (step 7 Q8)
-        vkCmdSetPrimitiveTopology(command_buffer, ToVkTopology(raster.Topology));
-        vkCmdSetPrimitiveRestartEnable(command_buffer, VK_FALSE);
-        functions.SetVertexInput(command_buffer, 0u, nullptr, 0u, nullptr);
+        // vertices are pulled from buffers (step 7 Q8). A mesh stage outputs its own primitives
+        if (!description.Mesh)
+        {
+            vkCmdSetPrimitiveTopology(command_buffer, ToVkTopology(raster.Topology));
+            vkCmdSetPrimitiveRestartEnable(command_buffer, VK_FALSE);
+            functions.SetVertexInput(command_buffer, 0u, nullptr, 0u, nullptr);
+        }
 
         functions.SetDepthClampEnable(command_buffer, VK_FALSE);
         vkCmdSetRasterizerDiscardEnable(command_buffer, VK_FALSE);
@@ -244,20 +250,24 @@ namespace
         vkCmdSetStencilTestEnable(command_buffer, VK_FALSE);
     }
 
-    void RecordDrawCommand(VkCommandBuffer command_buffer, const FrozenPass& pass, VkBuffer arguments, VkBuffer count,
-                           VkBuffer indices) noexcept
+    void RecordDrawCommand(const MeshFunctions& mesh, VkCommandBuffer command_buffer, const FrozenPass& pass,
+                           const DrawBuffers& buffers) noexcept
     {
         const FrozenDraw& draw = pass.Draw;
-        const bool indexed = indices != VK_NULL_HANDLE;
+        const bool indexed = buffers.Indices != VK_NULL_HANDLE;
+        const VkBuffer arguments = buffers.Arguments;
+        const VkBuffer count = buffers.Count;
 
         if (indexed)
         {
             const VkIndexType type = pass.Index.Type == IndexType::UInt16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-            vkCmdBindIndexBuffer(command_buffer, indices, 0u, type);
+            vkCmdBindIndexBuffer(command_buffer, buffers.Indices, 0u, type);
         }
 
         const VkDeviceSize offset = static_cast<VkDeviceSize>(draw.ArgumentOffset);
-        const uint32_t stride = indexed ? k_DrawIndexedStride : k_DrawStride;
+        const VkDeviceSize countOffset = static_cast<VkDeviceSize>(draw.CountOffset);
+        const uint32_t maxDraws = static_cast<uint32_t>(draw.MaxDraws);
+        const uint32_t stride = static_cast<uint32_t>(DrawArgumentStride(draw.Form, indexed));
 
         switch (draw.Form)
         {
@@ -283,9 +293,6 @@ namespace
         }
         case DrawForm::DrawIndirectCount:
         {
-            const VkDeviceSize countOffset = static_cast<VkDeviceSize>(draw.CountOffset);
-            const uint32_t maxDraws = static_cast<uint32_t>(draw.MaxDraws);
-
             if (indexed)
             {
                 vkCmdDrawIndexedIndirectCount(command_buffer, arguments, offset, count, countOffset, maxDraws, stride);
@@ -295,6 +302,16 @@ namespace
             vkCmdDrawIndirectCount(command_buffer, arguments, offset, count, countOffset, maxDraws, stride);
             break;
         }
+        case DrawForm::DrawMeshTasks:
+            mesh.Draw(command_buffer, static_cast<uint32_t>(draw.GroupCountX), static_cast<uint32_t>(draw.GroupCountY),
+                      static_cast<uint32_t>(draw.GroupCountZ));
+            break;
+        case DrawForm::DrawMeshTasksIndirect:
+            mesh.DrawIndirect(command_buffer, arguments, offset, 1u, stride);
+            break;
+        case DrawForm::DrawMeshTasksIndirectCount:
+            mesh.DrawIndirectCount(command_buffer, arguments, offset, count, countOffset, maxDraws, stride);
+            break;
         case DrawForm::Invalid:
             break;
         }

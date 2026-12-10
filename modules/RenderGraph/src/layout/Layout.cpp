@@ -3,6 +3,7 @@
 #include "layout/LaidOutGraph.hpp"
 #include "layout/Layout.hpp"
 #include "layout/Attachments.hpp"
+#include "layout/Diagnostics.hpp"
 #include "layout/Dispatch.hpp"
 #include "layout/Feedback.hpp"
 #include "layout/Limits.hpp"
@@ -14,10 +15,12 @@
 #include "Records.hpp"
 #include "ShaderManifest.hpp"
 #include "ShaderManifestLayout.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -39,7 +42,55 @@ namespace
             .Variant = std::string{ variant.Suffix() },
             .EntryPoint = pass.Shader.EntryPoint,
             .FragmentEntryPoint = pass.Shader.FragmentEntryPoint,
+            .TaskEntryPoint = pass.Shader.TaskEntryPoint,
+            .Mesh = pass.Shader.Mesh,
         };
+    }
+
+    // DrawMeshTasks: the group counts against the first stage's limits, the task stage's when the draw has one. An
+    // indirect form's counts come from the GPU, so the device checks those
+    void CheckMeshGroupLimits(layout::LayoutContext& context, const FrozenPass& pass)
+    {
+        if (pass.Draw.Form != DrawForm::DrawMeshTasks)
+        {
+            return;
+        }
+
+        struct AxisLimit
+        {
+            std::string_view Name;
+            uint32_t Limit{ 0u };
+            int64_t Groups{ 0 };
+        };
+
+        const LayoutLimits& limits = context.Limits;
+        const bool task = !pass.Shader.TaskEntryPoint.empty();
+        const FrozenDraw& draw = pass.Draw;
+        const int64_t total = int64_t{ draw.GroupCountX } * draw.GroupCountY * draw.GroupCountZ;
+
+        const std::array<AxisLimit, 4u> taskAxes
+        {
+            AxisLimit{ "MaxTaskWorkGroupCountX", limits.MaxTaskWorkGroupCountX, draw.GroupCountX },
+            AxisLimit{ "MaxTaskWorkGroupCountY", limits.MaxTaskWorkGroupCountY, draw.GroupCountY },
+            AxisLimit{ "MaxTaskWorkGroupCountZ", limits.MaxTaskWorkGroupCountZ, draw.GroupCountZ },
+            AxisLimit{ "MaxTaskWorkGroupTotalCount", limits.MaxTaskWorkGroupTotalCount, total },
+        };
+
+        const std::array<AxisLimit, 4u> meshAxes
+        {
+            AxisLimit{ "MaxMeshWorkGroupCountX", limits.MaxMeshWorkGroupCountX, draw.GroupCountX },
+            AxisLimit{ "MaxMeshWorkGroupCountY", limits.MaxMeshWorkGroupCountY, draw.GroupCountY },
+            AxisLimit{ "MaxMeshWorkGroupCountZ", limits.MaxMeshWorkGroupCountZ, draw.GroupCountZ },
+            AxisLimit{ "MaxMeshWorkGroupTotalCount", limits.MaxMeshWorkGroupTotalCount, total },
+        };
+
+        for (const AxisLimit& axis : task ? taskAxes : meshAxes)
+        {
+            if (std::cmp_greater(axis.Groups, axis.Limit))
+            {
+                layout::ReportLimit(context, pass.Key, KeyRef{}, draw.Where, axis.Name, axis.Limit, axis.Groups);
+            }
+        }
     }
 
     // The fixed-function state of a draw: its depth target and its raster state. The colors come from
@@ -118,7 +169,16 @@ std::optional<LaidOutGraph> Layout(const FrozenGraph& frozen,
         {
             DescribeDraw(frozen, pass, description);
             description.Colors = layout::CheckAttachments(context, pass, resolvedPass);
-            layout::CheckVertexInputs(context, pass, resolvedPass);
+
+            // a mesh stage has no vertex input to check (LM603)
+            if (pass.Shader.Mesh)
+            {
+                CheckMeshGroupLimits(context, pass);
+            }
+            else
+            {
+                layout::CheckVertexInputs(context, pass, resolvedPass);
+            }
         }
 
         result.Passes[passIndex].Pipeline = PipelineIndexOf(result.Pipelines, std::move(description));

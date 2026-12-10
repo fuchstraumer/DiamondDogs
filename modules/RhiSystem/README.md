@@ -64,6 +64,23 @@ in `VkPhysicalDeviceVulkan12Features`, because device creation must not chain a 
 **The enabled chain starts zeroed.** `FeatureChain` (`src/core/FeatureChain`) holds one heap block per struct, so a
 move keeps the pNext pointers valid. It sets and reads one member by its row in the generated table.
 
+**Every supported feature of an enabled extension is on**, after the needs (`EnableSupportedFeatures`), except the
+members that `IsExcludedFeature` lists: the robustness and protected-memory members (they cost performance),
+`...CaptureReplay`, and members that need a feature of another struct that this pass does not turn on.
+`primitiveFragmentShadingRateMeshShader` is one: it is valid only with `primitiveFragmentShadingRate`
+(`VK_KHR_fragment_shading_rate`), so `VK_EXT_mesh_shader` alone made device creation fail validation (07033). A need
+that names an excluded member still enables it. Add a member to the list when an extension's "all supported" set
+breaks such a rule.
+
+### Shader objects and unused stages
+
+`ShaderProgram` binds null to the stages that a program does not use, because shader objects need every stage of the
+device bound before a draw. A mesh program binds null to the vertex pipeline stages. A classic graphics program binds
+null to the unused classic stages, and to the task and mesh stages when the device enabled `VK_EXT_mesh_shader`
+(`MeshStagesEnabled`: the device returns `vkCmdDrawMeshTasksEXT` only then). Without the extension, those stage bits
+must not appear in the bind. Before this, a classic draw on a device with mesh shaders failed validation (08689,
+08690); LoomMeshTest's mixed scenario covers it.
+
 ### The supports function
 
 `SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from

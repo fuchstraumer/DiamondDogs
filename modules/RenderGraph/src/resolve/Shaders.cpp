@@ -11,7 +11,9 @@
 #include "ShaderManifest.hpp"
 #include "ShaderManifestIndex.hpp"
 #include "resolve/ResolvedGraph.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -41,7 +43,7 @@ namespace
                                           const FrozenPass& pass,
                                           const lodestone::manifest::ModuleView& module,
                                           std::string_view entry_point_name,
-                                          lodestone::ShaderStageKind shader_stage)
+                                          std::initializer_list<lodestone::ShaderStageKind> shader_stages)
     {
         namespace ls = lodestone;
         namespace lsm = lodestone::manifest;
@@ -76,7 +78,12 @@ namespace
 
         const lsm::EntryPoint& entryPoint = entryPoints[idx];
 
-        if (entryPoint.Stage != static_cast<uint32_t>(shader_stage))
+        const auto stageFits = [&entryPoint](lodestone::ShaderStageKind stage)
+        {
+            return entryPoint.Stage == static_cast<uint32_t>(stage);
+        };
+
+        if (std::ranges::none_of(shader_stages, stageFits))
         {
             Diagnostic diag = MakeShaderDiagnostic(DiagnosticCode::LM202, pass, entry_point_name);
             context.Sink.Report(diag);
@@ -110,15 +117,25 @@ std::optional<PassShader> FindPassShader(ResolveContext& context, const FrozenPa
 
     const lsm::ModuleView& module = (*index)->View().Module();
     const bool isDrawPass = (pass.Kind == PassKind::Draw);
+    const bool isMeshPass = isDrawPass && pass.Shader.Mesh;
 
-    const ls::ShaderStageKind firstStage = isDrawPass ? ls::ShaderStageKind::Vertex :
-                                                        ls::ShaderStageKind::Compute;
+    ls::ShaderStageKind firstStage = ls::ShaderStageKind::Compute;
+
+    if (isMeshPass)
+    {
+        firstStage = ls::ShaderStageKind::Mesh;
+    }
+    else if (isDrawPass)
+    {
+        firstStage = ls::ShaderStageKind::Vertex;
+    }
+
     const std::string_view& entryPointName = pass.Shader.EntryPoint;
     const std::optional<int32_t> entryPoint = FindEntryPoint(context,
                                                              pass,
                                                              module,
                                                              entryPointName,
-                                                             firstStage);
+                                                             { firstStage });
 
     if (!entryPoint.has_value())
     {
@@ -143,7 +160,7 @@ std::optional<PassShader> FindPassShader(ResolveContext& context, const FrozenPa
                                                              pass,
                                                              module,
                                                              epName,
-                                                             ls::ShaderStageKind::Fragment);
+                                                             { ls::ShaderStageKind::Fragment });
 
         if (!fragEp.has_value())
         {
@@ -151,6 +168,23 @@ std::optional<PassShader> FindPassShader(ResolveContext& context, const FrozenPa
         }
 
         result.FragmentEntryPoint = *fragEp;
+    }
+
+    // Slang calls the task stage "amplification"; both kinds name the same Vulkan stage
+    if (isMeshPass && !pass.Shader.TaskEntryPoint.empty())
+    {
+        const std::optional<int32_t> taskEp = FindEntryPoint(context,
+                                                             pass,
+                                                             module,
+                                                             pass.Shader.TaskEntryPoint,
+                                                             { ls::ShaderStageKind::Task, ls::ShaderStageKind::Amplification });
+
+        if (!taskEp.has_value())
+        {
+            return std::nullopt;
+        }
+
+        result.TaskEntryPoint = *taskEp;
     }
 
     return result;

@@ -33,6 +33,9 @@ namespace loom::freeze
             .FirstVertexOrIndex = draw.FirstVertexOrIndex,
             .FirstInstance = draw.FirstInstance,
             .VertexOffset = draw.VertexOffset,
+            .GroupCountX = draw.GroupCountX,
+            .GroupCountY = draw.GroupCountY,
+            .GroupCountZ = draw.GroupCountZ,
             .Where = draw.Where
         };
 
@@ -47,7 +50,7 @@ namespace loom::freeze
                 ReportOutOfRange(context, "ArgumentOffset", draw.ArgumentOffset, draw.Where);
             }
 
-            if (draw.Form == DrawForm::DrawIndirect)
+            if (!IsCountDraw(draw.Form))
             {
                 return frozen;
             }
@@ -64,6 +67,20 @@ namespace loom::freeze
             if (draw.MaxDraws < 1)
             {
                 ReportOutOfRange(context, "MaxDraws", draw.MaxDraws, draw.Where);
+            }
+
+            return frozen;
+        }
+
+        // DrawMeshTasks: a group count of 0 draws nothing, but it is legal. The upper limits are the device's (LM601)
+        if (draw.Form == DrawForm::DrawMeshTasks)
+        {
+            for (const int32_t groups : { draw.GroupCountX, draw.GroupCountY, draw.GroupCountZ })
+            {
+                if (groups < 0)
+                {
+                    ReportOutOfRange(context, "GroupCount", groups, draw.Where);
+                }
             }
 
             return frozen;
@@ -306,6 +323,38 @@ namespace loom::freeze
         if (indexed && pass.IndexBuffers.empty())
         {
             ReportMissing(context, "IndexBuffer", pass.Draws.front().Where);
+        }
+
+        CheckDrawFitsShaders(context, pass);
+    }
+
+    void CheckDrawFitsShaders(FreezeContext& context, const PassRecord& pass)
+    {
+        // LM105 reports a pass with no Shaders statement, or with two
+        if (pass.Shaders.size() != 1 || pass.Draws.empty())
+        {
+            return;
+        }
+
+        const bool meshShaders = pass.Shaders.front().Mesh;
+        const DrawRecord& draw = pass.Draws.front();
+
+        if (meshShaders != IsMeshDraw(draw.Form))
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM123, draw.Where);
+            diag.OtherWhere = pass.Shaders.front().Where;
+            context.Sink.Report(diag);
+        }
+
+        // a mesh stage reads no vertex input: it pulls its data from bound buffers
+        if (meshShaders && !pass.VertexBuffers.empty())
+        {
+            context.Sink.Report(MakeDiagnostic(DiagnosticCode::LM123, pass.VertexBuffers.front().Where));
+        }
+
+        if (meshShaders && !pass.IndexBuffers.empty())
+        {
+            context.Sink.Report(MakeDiagnostic(DiagnosticCode::LM123, pass.IndexBuffers.front().Where));
         }
     }
 

@@ -923,6 +923,14 @@ namespace
         // these are all features that have some actual driver cost or performance implications,
         // so unlike most feature toggles in feature/prop structs where leaving them all on is
         // totally fine and dandy, these are the exclusions
+        // a feature that needs another struct's feature: primitiveFragmentShadingRateMeshShader is valid only with
+        // VK_KHR_fragment_shading_rate's primitiveFragmentShadingRate, which this pass does not turn on. A need that
+        // names it still enables it (PlanFeatures does not read this list)
+        if (member_name == "primitiveFragmentShadingRateMeshShader")
+        {
+            return true;
+        }
+
         if (member_name == "robustBufferAccess" ||
             member_name == "robustImageAccess" ||
             member_name == "pipelineRobustness" ||

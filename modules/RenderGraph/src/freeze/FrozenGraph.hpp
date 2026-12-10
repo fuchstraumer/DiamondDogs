@@ -186,6 +186,9 @@ namespace loom
         int32_t FirstVertexOrIndex{ -1 };
         int32_t FirstInstance{ -1 };
         int32_t VertexOffset{ k_UnsetVertexOffset };
+        int32_t GroupCountX{ -1 };          // DrawMeshTasks only
+        int32_t GroupCountY{ -1 };
+        int32_t GroupCountZ{ -1 };
         std::source_location Where;
     };
 

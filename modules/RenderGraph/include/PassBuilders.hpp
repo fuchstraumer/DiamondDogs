@@ -170,6 +170,12 @@ namespace loom
         void Shaders(std::string_view module_name, std::string_view vertex_entry_point,
                      std::string_view fragment_entry_point,
                      std::source_location where = std::source_location::current());
+        // A mesh draw: an optional task stage (empty for none), a mesh stage, and a fragment stage (empty for a
+        // depth-only draw). It takes one of the DrawMeshTasks forms, and no vertex or index buffer (LM123). The device
+        // needs the MeshShader capability.
+        void MeshShaders(std::string_view module_name, std::string_view task_entry_point,
+                         std::string_view mesh_entry_point, std::string_view fragment_entry_point,
+                         std::source_location where = std::source_location::current());
 
         void Color(int32_t slot, ResourceKey<Image> target, ColorLoad load, AttachmentStore store, BlendMode blend,
                    std::source_location where = std::source_location::current());
@@ -202,6 +208,18 @@ namespace loom
         void DrawIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset, ResourceKey<Buffer> count,
                                int64_t count_offset, int32_t max_draws,
                                std::source_location where = std::source_location::current());
+
+        // The mesh draw forms, for MeshShaders only. The counts are workgroups of the first stage: the task stage, or
+        // the mesh stage when there is none. Layout checks them against the device (LM601).
+        void DrawMeshTasks(int32_t group_count_x, int32_t group_count_y, int32_t group_count_z,
+                           std::source_location where = std::source_location::current());
+        // 12 bytes of arguments per draw (three uint32 group counts). byte_offset is a multiple of 4 (LM109).
+        void DrawMeshTasksIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset,
+                                   std::source_location where = std::source_location::current());
+        // As DrawIndirectCount, with 12-byte arguments
+        void DrawMeshTasksIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset, ResourceKey<Buffer> count,
+                                        int64_t count_offset, int32_t max_draws,
+                                        std::source_location where = std::source_location::current());
 
     private:
         friend class GraphBuilder;
