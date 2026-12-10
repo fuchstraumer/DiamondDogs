@@ -57,7 +57,6 @@ namespace ocean
 
         if (declaration.AutoExposure == TemporalAutoExposureMode::Enabled)
         {
-            graph.Declare(PersistentBuffer(ExposureState, loom::OnNoHistory::Clear));
             graph.Declare(PersistentBuffer(CompositeExposureEv, loom::OnNoHistory::Invalid));
         }
 
@@ -103,7 +102,7 @@ namespace ocean
 
                     pass.Shader("OceanDeferred", "OceanAutoExposureCS");
                     pass.Bind(entryPoint::HdrResolvedInput, resolvedInputKey);
-                    pass.BindFrameStart(entryPoint::ExposureStateBuffer, ExposureState);
+                    pass.Bind(entryPoint::ExposureStateBuffer, ExposureState);
                     pass.Bind(entryPoint::CompositeExposureEv,
                               CompositeExposureEv,
                               loom::AccessModifier::WriteOnly);

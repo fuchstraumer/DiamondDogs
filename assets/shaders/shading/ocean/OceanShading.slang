@@ -346,7 +346,7 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     const float4 prevClip = PrevWorldToClip(worldPos);
     const float2 currNdc = (currClip.xy / max(1e-5f, currClip.w)) - Frame.JitterOffsetNdc;
     const float2 prevNdc = (prevClip.xy / max(1e-5f, prevClip.w)) - Frame.PrevJitterOffsetNdc;
-    const float2 motionUv = (currNdc - prevNdc) * float2(0.5f, 0.5f);
+    const float2 motionUv = (currNdc - prevNdc) * float2(0.5f, -0.5f);
 
     const float foamLum = (View.FoamTextureTint.y > 1e-4f) ? (material.Albedo.y / View.FoamTextureTint.y) : material.Albedo.y;
 

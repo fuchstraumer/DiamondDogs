@@ -10,6 +10,7 @@
 #include "ResourceTypes.hpp"
 #include "SurfaceLoom.hpp"
 #include "TemporalLoom.hpp"
+#include "utility/Delegate.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -19,6 +20,7 @@ namespace loom
 {
     class GraphBuilder;
     class Graph;
+    class RecordContext;
 }
 
 class ResourceContext;
@@ -28,6 +30,7 @@ namespace ocean
     struct FoamStepResult;
     class FoamMaterial;
     struct CdlodSettings;
+    struct SeaState;
 }
 
 // The OceanFft frame as one Loom graph. Each Register function adds one stage of the frame.
@@ -47,6 +50,7 @@ namespace ocean_loom
         GraphicsResource CascadeParams{};
         GraphicsResource SpectrumParams{};
         GraphicsResource AtmosphereParams{};
+        GraphicsResource ExposureState{};
         GraphicsResource ManualExposureEv{};
         GraphicsResource PatchVertices{};
         GraphicsResource PatchIndices{};
@@ -64,6 +68,7 @@ namespace ocean_loom
         std::array<GraphicsResource, k_FrameUploadSlots> ViewParamsRing{};
         std::array<GraphicsResource, k_FrameUploadSlots> FrameConstantsRing{};
         std::array<GraphicsResource, k_FrameUploadSlots> QuadtreeParamsRing{};
+        std::array<GraphicsResource, k_FrameUploadSlots> SpectrumParamsRing{};
         std::unique_ptr<ocean::FoamMaterial> FoamMaterial{};
         std::array<float, 3> FoamTint{ 1.0f, 1.0f, 1.0f };
 
@@ -88,6 +93,12 @@ namespace ocean_loom
                              const ocean::HostFrameConstants& frame_constants,
                              const HostQuadtreeParams& quadtree_params);
 
+    void UpdateSpectrumParams(loom::Graph& graph,
+                              ResourceContext& resource_context,
+                              const GraphImports& imports,
+                              int32_t slot_index,
+                              const ocean::SeaState& sea_state);
+
     [[nodiscard]] HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
                                                          const math::Float3& camera_position,
                                                          const ocean::CdlodSettings& settings) noexcept;
@@ -99,6 +110,9 @@ namespace ocean_loom
 
     [[nodiscard]] loom::ParamsKey<HostCompositeParams> CompositeParamsKey() noexcept;
     [[nodiscard]] loom::AnchorKey CompositeDoneAnchor() noexcept;
+    [[nodiscard]] loom::PassKey ManualExposurePassKey() noexcept;
+    [[nodiscard]] loom::ResourceKey<loom::Image> SeabedColorKey() noexcept;
+    [[nodiscard]] loom::ResourceKey<loom::Image> SeabedDepthKey() noexcept;
 
     // Imports the initial resources and sets up the graph-constant parameters
     void InitializeGraph(loom::GraphBuilder& graph);
@@ -131,6 +145,7 @@ namespace ocean_loom
     void RegisterComposite(loom::GraphBuilder& graph,
                            ocean::TemporalTaaMode taa,
                            ocean::TemporalAutoExposureMode auto_exposure,
+                           Delegate<void(loom::RecordContext&)> manual_exposure_record,
                            color::TonemapperKind tonemapper,
                            color::DisplayEncoding encoding);
 }

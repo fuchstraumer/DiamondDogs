@@ -727,7 +727,7 @@ void OceanDeferredLightingCS(
             }
 
             const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
-            const float2 ndc = uv * 2.0f - 1.0f;
+            const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
             const float4 clipFar = float4(ndc.x, ndc.y, 0.0f, 1.0f);
             const float3 worldFar = ClipToWorld(clipFar, Push.InvViewProjection);
             const float3 viewDir = normalize(worldFar - View.CameraPositionTime.xyz);
@@ -749,7 +749,7 @@ void OceanDeferredLightingCS(
     }
 
     const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
-    const float2 ndc = uv * 2.0f - 1.0f;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 oceanClip = float4(ndc.x, ndc.y, oceanDepth, 1.0f);
     const float3 oceanWorldPos = ClipToWorld(oceanClip, Push.InvViewProjection);
 
@@ -869,7 +869,7 @@ void OceanDeferredLightingCS(
             }
 
             const float2 marchNdc = marchClip.xy / marchClip.w;
-            const float2 marchUv = marchNdc * 0.5f + 0.5f;
+            const float2 marchUv = float2(marchNdc.x * 0.5f + 0.5f, 0.5f - marchNdc.y * 0.5f);
             const float marchDepth = marchClip.z / marchClip.w;
 
             if (!all(marchUv >= 0.0f) || !all(marchUv <= 1.0f))

@@ -19,6 +19,7 @@
 #include "OceanClock.hpp"
 #include "OceanFrameData.hpp"
 #include "OceanGraph.hpp"
+#include "OceanLoomTools.hpp"
 #include "OceanSettings.hpp"
 #include "OceanSimulation.hpp"
 #include "OceanSimulationLoom.hpp"
@@ -27,6 +28,7 @@
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiSystem.hpp"
+#include "SequenceBuilder.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
 #include "SpineNeeds.hpp"
@@ -37,6 +39,7 @@
 #include "WindowedBoot.hpp"
 #include <imgui.h>
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -66,7 +69,111 @@ namespace
     constexpr float k_SdrPaperWhiteNits = 200.0f;
     constexpr float k_MinLogLum = -8.0f;
     constexpr float k_MaxLogLum = 4.0f;
+    constexpr float k_RepeatableExposureSpeed = 1000.0f;
+    constexpr int32_t k_RefusedToolPort = -1;
+    constexpr loom::SequenceKey k_UiSequence{ "Ocean.Ui.Sequence" };
     constexpr loom::PassKey k_UiPass{ "Ocean.Ui" };
+    constexpr loom::AnchorKey k_UiDoneAnchor{ "Ocean.Ui.Done" };
+
+    struct AppCommandLine
+    {
+        int32_t FrameLimit{ 0 };
+        int32_t WindowWidth{ 1600 };
+        int32_t WindowHeight{ 900 };
+        PlatformWindowMode WindowMode{ PlatformWindowMode::Windowed };
+        ocean_loom::ValidationMode Validation{ ocean_loom::ValidationMode::Enabled };
+        std::filesystem::path CaptureDirectory{ "captures" };
+        std::optional<int32_t> ToolPort;
+        std::optional<double> FixedDeltaSeconds;
+    };
+
+    [[nodiscard]] bool ParseInt32(std::string_view text, int32_t& out) noexcept
+    {
+        const char* begin = text.data();
+        const char* end = text.data() + text.size();
+        const std::from_chars_result result = std::from_chars(begin, end, out);
+        return result.ec == std::errc{} && result.ptr == end;
+    }
+
+    [[nodiscard]] bool ParseDouble(std::string_view text, double& out) noexcept
+    {
+        const char* begin = text.data();
+        const char* end = text.data() + text.size();
+        const std::from_chars_result result = std::from_chars(begin, end, out);
+        return result.ec == std::errc{} && result.ptr == end;
+    }
+
+    [[nodiscard]] AppCommandLine ParseCommandLine(int argc, char* argv[])
+    {
+        AppCommandLine cli{};
+        cli.FrameLimit = ParseFrameLimit(argc, argv);
+
+        for (int index = 1; index < argc; ++index)
+        {
+            const std::string_view argument{ argv[index] };
+
+            if (argument.starts_with("--tool-port="))
+            {
+                int32_t parsedPort = k_RefusedToolPort;
+
+                if (ParseInt32(argument.substr(12u), parsedPort))
+                {
+                    cli.ToolPort = parsedPort;
+                }
+                else
+                {
+                    cli.ToolPort = k_RefusedToolPort;
+                }
+            }
+            else if (argument == "--validation=off")
+            {
+                cli.Validation = ocean_loom::ValidationMode::Disabled;
+            }
+            else if (argument == "--borderless")
+            {
+                cli.WindowMode = PlatformWindowMode::FullScreenWindowed;
+            }
+            else if (argument.starts_with("--window="))
+            {
+                const std::string_view spec = argument.substr(9u);
+                const size_t cross = spec.find('x');
+
+                if (cross != std::string_view::npos)
+                {
+                    int32_t width = 0;
+                    int32_t height = 0;
+
+                    if (ParseInt32(spec.substr(0u, cross), width) &&
+                        ParseInt32(spec.substr(cross + 1u), height) &&
+                        width > 0 && height > 0)
+                    {
+                        cli.WindowWidth = width;
+                        cli.WindowHeight = height;
+                    }
+                }
+            }
+            else if (argument.starts_with("--capture="))
+            {
+                const std::string_view dir = argument.substr(10u);
+
+                if (!dir.empty())
+                {
+                    cli.CaptureDirectory = std::filesystem::path{ dir };
+                }
+            }
+            else if (argument.starts_with("--dt="))
+            {
+                double dt = 0.0;
+
+                if (ParseDouble(argument.substr(5u), dt) && dt > 0.0)
+                {
+                    cli.FixedDeltaSeconds = dt;
+                }
+            }
+        }
+
+        return cli;
+    }
 
     constexpr bootstrap::BundleRequest k_Bundles[]
     {
@@ -147,8 +254,18 @@ namespace
             }
         }
 
+        void SetHidden(bool hidden) noexcept
+        {
+            hideUi = hidden;
+        }
+
         void Record(loom::RecordContext& context)
         {
+            if (hideUi)
+            {
+                return;
+            }
+
             imgui->Render(context.CommandBuffer().Handle());
             rendered = true;
         }
@@ -159,6 +276,7 @@ namespace
         ArcballCamera* camera;
         ocean::OceanSettings* settings;
         bool rendered{ false };
+        bool hideUi{ false };
     };
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -173,14 +291,21 @@ namespace
 
     void RegisterUi(loom::GraphBuilder& graph, UiPass& ui)
     {
-        const auto build = [&ui](loom::RecordBuilder& pass)
+        const auto uiSequence = [&ui](loom::SequenceBuilder& sequence)
         {
-            pass.After(ocean_loom::CompositeDoneAnchor());
-            pass.Uses(ocean_loom::k_Screen, loom::ResourceAccess::ReadWrite, loom::ImageUse::ColorTarget);
-            pass.Record(Delegate<void(loom::RecordContext&)>::Create<UiPass, &UiPass::Record>(&ui));
+            sequence.After(ocean_loom::CompositeDoneAnchor());
+
+            const auto build = [&ui](loom::RecordBuilder& pass)
+            {
+                pass.Uses(ocean_loom::k_Screen, loom::ResourceAccess::ReadWrite, loom::ImageUse::ColorTarget);
+                pass.Record(Delegate<void(loom::RecordContext&)>::Create<UiPass, &UiPass::Record>(&ui));
+            };
+
+            sequence.AddRecord(k_UiPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, build);
+            sequence.ExposeAnchor(k_UiDoneAnchor);
         };
 
-        graph.AddRecord(k_UiPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, build);
+        graph.AddSequence(k_UiSequence, uiSequence);
     }
 
     ocean::CascadeTerms MakeCascadeTerms() noexcept
@@ -212,6 +337,7 @@ namespace
                                uint32_t height,
                                float delta_seconds,
                                const ocean::OceanSettings& settings,
+                               const ocean_loom::ExposureToolSettings& exposure,
                                const ocean::HostViewParameters& view_params)
     {
         const float invWidth = (width > 0u) ? (1.0f / static_cast<float>(width)) : 0.0f;
@@ -242,11 +368,12 @@ namespace
 
         ocean::HostAutoExposureParams exposureParams{};
         exposureParams.Push.Dimensions = { width, height };
-        exposureParams.Push.DeltaTime = delta_seconds;
-        exposureParams.Push.AdaptationSpeed = settings.Temporal.AutoExposureSpeed;
+        exposureParams.Push.DeltaTime = settings.Temporal.RepeatableFrames ? 1.0f : delta_seconds;
+        exposureParams.Push.AdaptationSpeed =
+            settings.Temporal.RepeatableFrames ? k_RepeatableExposureSpeed : settings.Temporal.AutoExposureSpeed;
         exposureParams.Push.MinLogLum = k_MinLogLum;
         exposureParams.Push.MaxLogLum = k_MaxLogLum;
-        exposureParams.Push.CompensationEv = 0.0f;
+        exposureParams.Push.CompensationEv = exposure.Ev;
         exposureParams.Push.Padding = 0.0f;
         graph.Set(ocean::OceanTemporalGraph::AutoExposureParamsKey(), exposureParams);
 
@@ -262,6 +389,7 @@ namespace
     {
         WindowedBoot& Boot;
         UiPass& Ui;
+        ocean_loom::OceanLoomTools& Tools;
         loom::CollectingSink& Sink;
         std::span<const loom::FrameTargetBinding> Targets;
         ocean::OceanSimulationMipChains* MipChains;
@@ -283,12 +411,16 @@ namespace
                                      ocean::DeferredHiZMode::Enabled,
                                      taaMode,
                                      autoExposureMode);
-        ocean_loom::RegisterComposite(builder,
-                                      taaMode,
-                                      autoExposureMode,
-                                      color::TonemapperKind::AgX,
-                                      color::DisplayEncoding::SrgbNonlinear);
+        ocean_loom::RegisterComposite(
+            builder,
+            taaMode,
+            autoExposureMode,
+            Delegate<void(loom::RecordContext&)>::Create<ocean_loom::OceanLoomTools,
+                                                         &ocean_loom::OceanLoomTools::RecordManualExposure>(&arguments.Tools),
+            color::TonemapperKind::AgX,
+            color::DisplayEncoding::SrgbNonlinear);
         RegisterUi(builder, arguments.Ui);
+        arguments.Tools.RegisterCapturePass(builder, k_UiDoneAnchor);
 
         // One bundle: the ocean shaders, ColorPipe and GpuPyramid, cooked together
         const rhi::Device& device = *arguments.Boot.Device.Rhi().GetDevice();
@@ -319,7 +451,7 @@ namespace
             .Resources = arguments.Boot.Gpu.Resources(),
             .Device = device,
             .FrameSlots = k_FrameSlots,
-            .Timestamps = loom::PassTimestamps::Off,
+            .Timestamps = loom::PassTimestamps::On,
             .Aliasing = loom::MemoryAliasing::On,
             .Sink = arguments.Sink,
             .FrameTargets = arguments.Targets,
@@ -342,10 +474,12 @@ namespace
                    loom::Graph& graph,
                    const ocean_loom::GraphImports& imports,
                    UiPass& ui,
+                   ocean_loom::OceanLoomTools& tools,
                    ocean::OceanClock& clock,
                    ArcballCamera& camera,
                    const ocean::OceanSettings& settings,
-                   int32_t frame_limit)
+                   const ocean_loom::ExposureToolSettings& exposure,
+                   const AppCommandLine& cli)
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
         Swapchain& swapchain = *platform.GetActiveSwapchain();
@@ -359,18 +493,14 @@ namespace
         uint64_t frameNumber = 0u;
         int32_t uploadSlot = 0;
 
-        while (!platform.ShouldWindowClose() && (frame_limit <= 0 || submitted < frame_limit))
+        while (!platform.ShouldWindowClose() &&
+               !tools.QuitRequested() &&
+               (cli.FrameLimit <= 0 || submitted < cli.FrameLimit))
         {
             platform.Update();
             const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
 
-            const auto now = std::chrono::steady_clock::now();
-            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
-            last = now;
-            const double clampedDelta = std::clamp(rawDelta, 0.0, 0.1);
-
-            const ocean::ClockTick clockTick = clock.Advance(clampedDelta, static_cast<double>(settings.Sea.TimeScale));
             const math::Float2 swapExtent = swapchain.GetExtent();
             uint32_t width = static_cast<uint32_t>(std::max(1.0f, swapExtent.x));
             uint32_t height = static_cast<uint32_t>(std::max(1.0f, swapExtent.y));
@@ -381,6 +511,25 @@ namespace
                 width = static_cast<uint32_t>(targetExtents->Render.Width);
                 height = static_cast<uint32_t>(targetExtents->Render.Height);
             }
+
+            tools.BeginFrame(frameNumber, static_cast<int32_t>(width), static_cast<int32_t>(height));
+
+            if (tools.QuitRequested())
+            {
+                break;
+            }
+
+            if (tools.ConsumeSeaStateDirty())
+            {
+                ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea.State);
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
+            last = now;
+            const double clampedDelta = cli.FixedDeltaSeconds.value_or(std::clamp(rawDelta, 0.0, 0.1));
+
+            const ocean::ClockTick clockTick = clock.Advance(clampedDelta, static_cast<double>(settings.Sea.TimeScale));
 
             const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
             const math::Float3 cameraPosition = camera.Position();
@@ -421,7 +570,12 @@ namespace
                                             quadtreeParams);
             ocean_loom::SetSimulationParams(graph, static_cast<float>(clockTick.Time), settings.Sea.Choppiness);
             ocean_loom::ApplyFoamStep(graph, foamStep);
-            SetPerFramePassParams(graph, width, height, static_cast<float>(clampedDelta), settings, viewParams);
+            SetPerFramePassParams(graph, width, height, static_cast<float>(clampedDelta), settings, exposure, viewParams);
+
+            graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
+            graph.Enable(ocean_loom::ManualExposurePassKey(), true);
+            ui.SetHidden(tools.CaptureHidesUi());
+            graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(), tools.HasQueuedCapture());
 
             ui.Begin();
             const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ clampedDelta });
@@ -430,6 +584,7 @@ namespace
             switch (result.Status)
             {
             case loom::TickStatus::Submitted:
+                tools.OnFrameSubmitted(graph.LastSubmit().Value);
                 ++submitted;
                 ++frameNumber;
                 uploadSlot = (uploadSlot + 1) % ocean_loom::k_FrameUploadSlots;
@@ -455,7 +610,7 @@ namespace
         return true;
     }
 
-    int32_t Run(WindowedBoot& boot, const std::filesystem::path& asset_folder, int32_t frame_limit)
+    int32_t Run(WindowedBoot& boot, const std::filesystem::path& asset_folder, const AppCommandLine& cli)
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
         rhi::RhiSystem& rhiSystem = boot.Device.Rhi();
@@ -480,7 +635,23 @@ namespace
         ocean::OceanSettings settings{};
         ocean::OceanClock clock{};
         ArcballCamera camera{};
+        ocean_loom::ExposureToolSettings exposure{};
         UiPass ui{ imgui, clock, camera, settings };
+
+        const ocean_loom::ToolHostContext toolContext
+        {
+            .Device = device,
+            .Resources = resources,
+            .TargetSwapchain = swapchain,
+            .Settings = settings,
+            .Clock = clock,
+            .Camera = camera,
+            .Exposure = exposure,
+            .CaptureDirectory = cli.CaptureDirectory,
+            .ToolPort = cli.ToolPort,
+            .Validation = cli.Validation,
+        };
+        ocean_loom::OceanLoomTools tools{ toolContext };
 
         const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
         rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library =
@@ -511,6 +682,7 @@ namespace
         {
             .Boot = boot,
             .Ui = ui,
+            .Tools = tools,
             .Sink = sink,
             .Targets = std::span{ &binding, 1u },
             .MipChains = &mipChains,
@@ -524,11 +696,21 @@ namespace
         }
 
         ocean_loom::GraphImports imports = ocean_loom::SupplyGraphImports(*graph, resources, asset_folder);
+        tools.AttachGraph(*graph);
 
-        const bool ran = RunFrames(boot, *graph, imports, ui, clock, camera, settings, frame_limit);
+        if (!tools.StartServer())
+        {
+            graph.reset();
+            ocean_loom::DestroyGraphImports(resources, imports);
+            return 1;
+        }
 
-        // the graph waits for its own work before imports, ImGui, mipChains and the target go
+        const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, cli);
+
+        // the graph waits for its own work before captures flush and imports, ImGui, mipChains and the target go
         graph.reset();
+        tools.FlushCaptures();
+        tools.StopServer();
         ocean_loom::DestroyGraphImports(resources, imports);
 
         if (sink.ErrorCount() != 0)
@@ -544,6 +726,7 @@ namespace
     {
         std::vector<bootstrap::Need> needs;
         needs.append_range(bootstrap::ShaderObjectNeeds());
+        needs.append_range(bootstrap::QueryPoolNeeds());
         needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Wanted));
         return needs;
     }
@@ -551,13 +734,15 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    const AppCommandLine cli = ParseCommandLine(argc, argv);
+
     const PlatformWindowCreateInfo windowInfo
     {
         "DiamondDogs - OceanFft (Loom)",
         nullptr, // the primary display
-        PlatformWindowMode::Windowed,
-        1600,
-        900,
+        cli.WindowMode,
+        static_cast<uint32_t>(cli.WindowWidth),
+        static_cast<uint32_t>(cli.WindowHeight),
         100,
         100,
         60.0f,
@@ -567,7 +752,9 @@ int main(int argc, char* argv[])
     const bootstrap::DeviceConfig config
     {
         .ApiVersion = rhi::ApiVersion::Latest,
-        .Validation = rhi::ValidationLayers::Full,
+        .Validation = (cli.Validation == ocean_loom::ValidationMode::Enabled)
+                          ? rhi::ValidationLayers::Full
+                          : rhi::ValidationLayers::None,
         .ApplicationName = "OceanFftLoom",
     };
 
@@ -582,5 +769,5 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    return Run(boot, assetFolder, ParseFrameLimit(argc, argv));
+    return Run(boot, assetFolder, cli);
 }

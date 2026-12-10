@@ -1,7 +1,9 @@
 #include "OceanGraph.hpp"
 #include "../foam/FoamMaterial.hpp"
 #include "../simulation/OceanSimulation.hpp"
+#include "../simulation/SeaState.hpp"
 #include "CdlodLoom.hpp"
+#include "CommandBuffer.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
 #include "DeferredLoom.hpp"
@@ -16,6 +18,7 @@
 #include "OceanTypes.hpp"
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
+#include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
@@ -24,6 +27,7 @@
 #include "SequenceBuilder.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "TemporalLoom.hpp"
+#include "utility/Delegate.hpp"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -77,6 +81,7 @@ namespace ocean_loom
         constexpr ResourceKey<Buffer> SelectedPatches{ "Ocean.SelectedPatches" };
 
         constexpr SequenceKey CompositeSequence{ "Ocean.Composite.Sequence" };
+        constexpr PassKey ManualExposurePass{ "Ocean.ManualExposure" };
         constexpr PassKey CompositePass{ "Ocean.Composite" };
         constexpr AnchorKey CompositeDone{ "Ocean.Composite.Done" };
         constexpr ParamsKey<HostCompositeParams> CompositeParams{ "Ocean.Composite.Params" };
@@ -157,10 +162,13 @@ namespace ocean_loom
                 CreateUniform(resource_context, std::as_bytes(std::span{ &initialFrame, 1 }), sizeof(initialFrame), "Ocean.FrameConstants");
             rhi::ResourceFuture<GraphicsResource> quadtreeFuture =
                 CreateUniform(resource_context, std::as_bytes(std::span{ &initialQuadtree, 1 }), sizeof(initialQuadtree), "Ocean.QuadtreeParams");
+            rhi::ResourceFuture<GraphicsResource> spectrumSlotFuture =
+                CreateUniform(resource_context, std::as_bytes(std::span{ &spectrum, 1 }), sizeof(spectrum), "Ocean.SpectrumParamsRing");
 
             imports.ViewParamsRing[slot] = WaitForFuture(resource_context, viewFuture);
             imports.FrameConstantsRing[slot] = WaitForFuture(resource_context, frameFuture);
             imports.QuadtreeParamsRing[slot] = WaitForFuture(resource_context, quadtreeFuture);
+            imports.SpectrumParamsRing[slot] = WaitForFuture(resource_context, spectrumSlotFuture);
         }
 
         graph.Supply(OceanViewParams, resource_context.ReferenceResource(imports.ViewParamsRing[0]));
@@ -221,6 +229,18 @@ namespace ocean_loom
 
             graph.Supply(ocean::OceanSurfaceGraph::PatchVerticesKey(), std::move(vbFuture));
             graph.Supply(ocean::OceanSurfaceGraph::PatchIndicesKey(), std::move(ibFuture));
+        }
+
+        if (graph.Compiled().ResourceIndexOf(ocean::OceanTemporalGraph::ExposureStateKey().ToRef()) >= 0)
+        {
+            const std::array<float, 4> zeroState{ 0.0f, 0.0f, 0.0f, 0.0f };
+            rhi::ResourceFuture<GraphicsResource> stateFuture =
+                CreateGpuBuffer(resource_context,
+                                std::as_bytes(std::span{ zeroState }),
+                                BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource,
+                                "Ocean.Temporal.ExposureState");
+            imports.ExposureState = WaitForFuture(resource_context, stateFuture);
+            graph.Supply(ocean::OceanTemporalGraph::ExposureStateKey(), std::move(stateFuture));
         }
 
         if (graph.Compiled().ResourceIndexOf(ManualExposureEv.ToRef()) >= 0)
@@ -359,6 +379,7 @@ namespace ocean_loom
         DestroyIfValid(resource_context, imports.CascadeParams);
         DestroyIfValid(resource_context, imports.SpectrumParams);
         DestroyIfValid(resource_context, imports.AtmosphereParams);
+        DestroyIfValid(resource_context, imports.ExposureState);
         DestroyIfValid(resource_context, imports.ManualExposureEv);
         DestroyIfValid(resource_context, imports.PatchVertices);
         DestroyIfValid(resource_context, imports.PatchIndices);
@@ -379,6 +400,7 @@ namespace ocean_loom
             DestroyIfValid(resource_context, imports.ViewParamsRing[slot]);
             DestroyIfValid(resource_context, imports.FrameConstantsRing[slot]);
             DestroyIfValid(resource_context, imports.QuadtreeParamsRing[slot]);
+            DestroyIfValid(resource_context, imports.SpectrumParamsRing[slot]);
         }
     }
 
@@ -422,6 +444,26 @@ namespace ocean_loom
         graph.Supply(OceanViewParams, resource_context.ReferenceResource(imports.ViewParamsRing[slot]));
         graph.Supply(OceanFrameConstants, resource_context.ReferenceResource(imports.FrameConstantsRing[slot]));
         graph.Supply(QuadtreeParams, resource_context.ReferenceResource(imports.QuadtreeParamsRing[slot]));
+    }
+
+    void UpdateSpectrumParams(loom::Graph& graph,
+                              ResourceContext& resource_context,
+                              const GraphImports& imports,
+                              int32_t slot_index,
+                              const ocean::SeaState& sea_state)
+    {
+        const int32_t slot = slot_index % k_FrameUploadSlots;
+        const ocean::SeaStateResult resolved = ocean::ApplySeaState(sea_state, ocean::SpectrumParameters{});
+        const SpectrumParameters hostSpectrum = std::bit_cast<SpectrumParameters>(resolved.Spectrum);
+        const RhiBufferResourceData spectrumData
+        {
+            .Data = std::as_bytes(std::span{ &hostSpectrum, 1 }),
+            .DestinationOffset = 0u,
+        };
+        const rhi::OperationFuture spectrumWrite =
+            resource_context.SetBufferData(imports.SpectrumParamsRing[slot], std::span{ &spectrumData, 1 }, {});
+        (void)resource_context.Wait(spectrumWrite, k_ResourceTimeoutNs);
+        graph.Supply(SpectrumParams, resource_context.ReferenceResource(imports.SpectrumParamsRing[slot]));
     }
 
     HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
@@ -468,12 +510,19 @@ namespace ocean_loom
 
     void ApplyFoamStep(loom::Graph& graph, const ocean::FoamStepResult& step_result)
     {
-        graph.Enable(ocean::OceanSimulationGraph::FoamStepPassKey(), step_result.RunStep);
+        graph.Enable(ocean::OceanSimulationGraph::FoamStepPassKey(), true);
 
         if (step_result.RunStep)
         {
             graph.Set(ocean::OceanSimulationGraph::FoamStepParamsKey(), step_result.Step);
+            return;
         }
+
+        ocean::HostFoamStepParams holdParams = step_result.Step;
+        holdParams.StepParams.PreviousOrigins = step_result.Step.StepParams.WindowOrigins;
+        holdParams.StepParams.DecayFactor = 1.0f;
+        holdParams.StepParams.ProductionStep = 0.0f;
+        graph.Set(ocean::OceanSimulationGraph::FoamStepParamsKey(), holdParams);
     }
 
     loom::ParamsKey<HostCompositeParams> CompositeParamsKey() noexcept
@@ -484,6 +533,21 @@ namespace ocean_loom
     loom::AnchorKey CompositeDoneAnchor() noexcept
     {
         return CompositeDone;
+    }
+
+    loom::PassKey ManualExposurePassKey() noexcept
+    {
+        return ManualExposurePass;
+    }
+
+    loom::ResourceKey<loom::Image> SeabedColorKey() noexcept
+    {
+        return SeabedColorTexture;
+    }
+
+    loom::ResourceKey<loom::Image> SeabedDepthKey() noexcept
+    {
+        return SeabedDepthTexture;
     }
 
     void InitializeGraph(loom::GraphBuilder& graph)
@@ -702,12 +766,22 @@ namespace ocean_loom
             .AutoExposure = auto_exposure,
         };
 
+        if (auto_exposure == ocean::TemporalAutoExposureMode::Enabled)
+        {
+            graph.Import(BufferImportDeclaration
+            {
+                .Key = ocean::OceanTemporalGraph::ExposureStateKey(),
+                .ByteSize = static_cast<int64_t>(sizeof(float) * 4u),
+            });
+        }
+
         ocean::OceanTemporalGraph::Declare(graph, temporalDecl);
     }
 
     void RegisterComposite(loom::GraphBuilder& graph,
                            ocean::TemporalTaaMode taa,
                            ocean::TemporalAutoExposureMode auto_exposure,
+                           Delegate<void(loom::RecordContext&)> manual_exposure_record,
                            color::TonemapperKind tonemapper,
                            color::DisplayEncoding encoding)
     {
@@ -723,9 +797,25 @@ namespace ocean_loom
             graph.Import(BufferImportDeclaration{ .Key = ManualExposureEv, .ByteSize = sizeof(float) });
         }
 
-        const auto compositeSequence = [taa, auto_exposure, tonemapper, encoding](loom::SequenceBuilder& sequence)
+        const auto compositeSequence = [taa, auto_exposure, manual_exposure_record, tonemapper, encoding](loom::SequenceBuilder& sequence)
         {
             sequence.After(ocean::OceanTemporalGraph::GetAnchor());
+
+            if (auto_exposure == ocean::TemporalAutoExposureMode::Enabled && !manual_exposure_record.Empty())
+            {
+                const auto manualExposureRecord = [manual_exposure_record](loom::RecordBuilder& pass)
+                {
+                    pass.Uses(ocean::OceanTemporalGraph::CompositeExposureEvKey(),
+                              loom::ResourceAccess::Write,
+                              loom::BufferUse::TransferDestination);
+                    pass.Record(manual_exposure_record);
+                };
+
+                sequence.AddRecord(ManualExposurePass,
+                                   loom::RunPolicy::EveryFrame,
+                                   loom::QueueAffinity::Graphics,
+                                   manualExposureRecord);
+            }
 
             const auto compositeDraw = [taa, auto_exposure, tonemapper, encoding](loom::DrawBuilder& pass)
             {
@@ -942,7 +1032,7 @@ namespace ocean_loom
                 .Flags = {},
                 .Type = ImageType::Type2D,
                 .Format = format,
-                .Usage = ImageUsageBits::SampledImage | usage_after_upload,
+                .Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferSource | usage_after_upload,
                 .Width = 1u,
                 .Height = 1u,
                 .Depth = 1u,
@@ -977,7 +1067,7 @@ namespace ocean_loom
                 .Flags = {},
                 .Type = ImageType::Type3D,
                 .Format = format,
-                .Usage = ImageUsageBits::SampledImage | usage_after_upload,
+                .Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferSource | usage_after_upload,
                 .Width = 1u,
                 .Height = 1u,
                 .Depth = 1u,
