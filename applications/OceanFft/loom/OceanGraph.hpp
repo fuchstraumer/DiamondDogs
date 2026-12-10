@@ -31,7 +31,7 @@ namespace ocean
     struct FoamStepResult;
     class FoamMaterial;
     struct CdlodSettings;
-    struct SeaState;
+    struct SeaSettings;
     struct AtmosphereSettings;
 }
 
@@ -98,7 +98,7 @@ namespace ocean_loom
                               ResourceContext& resource_context,
                               const GraphImports& imports,
                               int32_t slot_index,
-                              const ocean::SeaState& sea_state);
+                              const ocean::SeaSettings& sea_settings);
 
     void UpdateAtmosphereParams(loom::Graph& graph,
                                 ResourceContext& resource_context,

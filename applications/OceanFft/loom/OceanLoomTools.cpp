@@ -51,6 +51,7 @@
 #include <iostream>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -2608,5 +2609,23 @@ namespace ocean_loom
                 .SamplesUs = std::move(samples_us),
             };
         }
+    }
+}
+
+namespace ocean_loom
+{
+    std::span<const std::string_view> SurfaceDebugModeNames() noexcept
+    {
+        return k_SurfaceDebugModes;
+    }
+
+    std::span<const std::string_view> AtmosphereDebugModeNames() noexcept
+    {
+        return k_AtmosphereDebugModes;
+    }
+
+    std::span<const std::string_view> SsrDebugModeNames() noexcept
+    {
+        return k_SsrDebugModes;
     }
 }

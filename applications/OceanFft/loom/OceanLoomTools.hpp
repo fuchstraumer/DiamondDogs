@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 class ArcballCamera;
@@ -59,6 +60,11 @@ namespace ocean_loom
         std::optional<int32_t> ToolPort;
         ValidationMode Validation{ ValidationMode::Enabled };
     };
+
+    // The names of the SURF_DEBUG_*, atmosphere and SSR debug modes, by index. The tools and the panel share them
+    [[nodiscard]] std::span<const std::string_view> SurfaceDebugModeNames() noexcept;
+    [[nodiscard]] std::span<const std::string_view> AtmosphereDebugModeNames() noexcept;
+    [[nodiscard]] std::span<const std::string_view> SsrDebugModeNames() noexcept;
 
     // Owns the AgentTools server/registry and FrameCapture state for OceanFftLoom. All calls run on the frame thread.
     class OceanLoomTools

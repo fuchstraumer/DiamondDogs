@@ -17,6 +17,8 @@ namespace ocean
     struct SeaSettings
     {
         SeaState State{};
+        // the spectrum fields the sea state does not own: the energy and spreading models and the noise seed
+        SpectrumParameters SpectrumBase{};
         float Choppiness{ 1.0f };
         float TimeScale{ 1.0f };
         std::array<bool, k_SurfaceCascadeCount> CascadeEnabled{ true, true, true, true, true };

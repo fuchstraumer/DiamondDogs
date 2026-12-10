@@ -27,6 +27,7 @@
 #include "OceanFrameData.hpp"
 #include "OceanGraph.hpp"
 #include "OceanLoomTools.hpp"
+#include "OceanLoomUi.hpp"
 #include "OceanSettings.hpp"
 #include "OceanSimulation.hpp"
 #include "OceanSimulationLoom.hpp"
@@ -50,6 +51,7 @@
 #include "TemporalLoom.hpp"
 #include "WindowedBoot.hpp"
 #include "math/MathStorage.hpp"
+#include "timing/FramePacer.hpp"
 #include "utility/Delegate.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -87,6 +89,12 @@ namespace
     constexpr float k_MaxLogLum = 4.0f;
     constexpr float k_RepeatableExposureSpeed = 1000.0f;
     constexpr int32_t k_RefusedToolPort = -1;
+    // At most one presented frame on its way to the display when a frame starts: the lowest latency
+    constexpr uint32_t k_DefaultFramesToDisplay = 1u;
+    // The pacer sleeps to within this of a deadline, then spins
+    constexpr std::chrono::microseconds k_PacerSpinMargin{ 300 };
+    // One present reaches the display within a few refreshes; a second means the wait is broken
+    constexpr std::chrono::nanoseconds k_PresentWaitTimeout{ 1'000'000'000 };
     constexpr loom::SequenceKey k_UiSequence{ "Ocean.Ui.Sequence" };
     constexpr loom::PassKey k_UiPass{ "Ocean.Ui" };
     constexpr loom::AnchorKey k_UiDoneAnchor{ "Ocean.Ui.Done" };
@@ -101,7 +109,47 @@ namespace
         std::filesystem::path CaptureDirectory{ "captures" };
         std::optional<int32_t> ToolPort;
         std::optional<double> FixedDeltaSeconds;
+        // no --pacing: VRR ceiling on an adaptive-sync display, else vsync alone (see PacerSettingsFor)
+        std::optional<foundation::PacingMode> Pacing;
+        double CadenceHz{ 0.0 };
+        uint32_t MaxFramesToDisplay{ k_DefaultFramesToDisplay };
     };
+
+    // --pacing=uncapped|vrr|cadence:<hz>. False for anything else
+    [[nodiscard]] bool ParsePacing(std::string_view value, foundation::PacingMode& mode, double& cadence_hz) noexcept
+    {
+        if (value == "uncapped")
+        {
+            mode = foundation::PacingMode::Uncapped;
+            return true;
+        }
+
+        if (value == "vrr")
+        {
+            mode = foundation::PacingMode::VrrCeiling;
+            return true;
+        }
+
+        constexpr std::string_view k_CadencePrefix{ "cadence:" };
+
+        if (!value.starts_with(k_CadencePrefix))
+        {
+            return false;
+        }
+
+        const std::string_view hzText = value.substr(k_CadencePrefix.size());
+        double hz = 0.0;
+        const std::from_chars_result result = std::from_chars(hzText.data(), hzText.data() + hzText.size(), hz);
+
+        if (result.ec != std::errc{} || result.ptr != hzText.data() + hzText.size() || hz <= 0.0)
+        {
+            return false;
+        }
+
+        mode = foundation::PacingMode::FixedCadence;
+        cadence_hz = hz;
+        return true;
+    }
 
     [[nodiscard]] bool ParseInt32(std::string_view text, int32_t& out) noexcept
     {
@@ -177,6 +225,30 @@ namespace
                     cli.CaptureDirectory = std::filesystem::path{ dir };
                 }
             }
+            else if (argument.starts_with("--pacing="))
+            {
+                foundation::PacingMode mode = foundation::PacingMode::Invalid;
+                double cadenceHz = 0.0;
+
+                if (ParsePacing(argument.substr(9u), mode, cadenceHz))
+                {
+                    cli.Pacing = mode;
+                    cli.CadenceHz = cadenceHz;
+                }
+                else
+                {
+                    std::cerr << std::format("unknown {} (uncapped, vrr, cadence:<hz>); using the default\n", argument);
+                }
+            }
+            else if (argument.starts_with("--latency="))
+            {
+                int32_t frames = 0;
+
+                if (ParseInt32(argument.substr(10u), frames) && frames >= 0)
+                {
+                    cli.MaxFramesToDisplay = static_cast<uint32_t>(frames);
+                }
+            }
             else if (argument.starts_with("--dt="))
             {
                 double dt = 0.0;
@@ -207,13 +279,13 @@ namespace
     {
     public:
         UiPass(ImGuiModule& imgui_module,
-               ocean::OceanClock& _clock,
-               ArcballCamera& _camera,
-               ocean::OceanSettings& _settings) noexcept :
+               ocean_loom::OceanPanel& ocean_panel,
+               const ocean_loom::PanelContext& panel_context,
+               ArcballCamera& _camera) noexcept :
             imgui{ &imgui_module },
-            clock{ &_clock },
-            camera{ &_camera },
-            settings{ &_settings }
+            panel{ &ocean_panel },
+            context{ panel_context },
+            camera{ &_camera }
         {
         }
 
@@ -239,41 +311,11 @@ namespace
                 }
             }
 
-            ImGui::Begin("OceanFft (Loom)");
-            ImGui::Text("%.2f ms (%.1f FPS)", 1000.0f / std::max(io.Framerate, 1.0f), io.Framerate);
-            ImGui::Text("Sim time: %.2f s", clock->Time());
-
-            bool paused = clock->Paused();
-
-            if (ImGui::Checkbox("Pause", &paused))
-            {
-                clock->SetPaused(paused);
-            }
-
-            ImGui::SliderFloat("Choppiness", &settings->Sea.Choppiness, 0.0f, 2.0f);
-            ImGui::SliderFloat("Sun Elevation", &settings->Lighting.SunElevation, -0.1f, 1.5f);
-            ImGui::SliderFloat("Sun Azimuth", &settings->Lighting.SunAzimuth, -3.14f, 3.14f);
-            ImGui::SliderFloat("SSR Intensity", &settings->Lighting.SsrIntensity, 0.0f, 2.0f);
-
-            if (ImGui::CollapsingHeader("Atmosphere (Hillaire 2020)"))
-            {
-                bool changed = false;
-                changed |= ImGui::SliderFloat("Rayleigh Scale", &settings->Atmosphere.RayleighScale, 0.0f, 4.0f);
-                changed |= ImGui::SliderFloat("Mie Scale", &settings->Atmosphere.MieScale, 0.0f, 8.0f);
-                changed |= ImGui::SliderFloat("Ozone Scale", &settings->Atmosphere.OzoneScale, 0.0f, 4.0f);
-                changed |= ImGui::SliderFloat("Mie Anisotropy", &settings->Atmosphere.MieAnisotropy, -0.8f, 0.95f);
-
-                if (changed)
-                {
-                    atmosphereDirty = true;
-                }
-            }
-
-            ImGui::Text("Camera: dist %.1f m, pitch %.2f, yaw %.2f",
-                        camera->Current.Distance,
-                        camera->Current.Pitch,
-                        camera->Current.Yaw);
-            ImGui::End();
+            // the changes of every Begin since the last Consume add up, so a frame that is not submitted loses none
+            const ocean_loom::PanelChanges drawn = panel->Draw(context);
+            changes.SeaState |= drawn.SeaState;
+            changes.Atmosphere |= drawn.Atmosphere;
+            changes.FoamRebuild |= drawn.FoamRebuild;
             rendered = false;
         }
 
@@ -290,11 +332,11 @@ namespace
             hideUi = hidden;
         }
 
-        [[nodiscard]] bool ConsumeAtmosphereDirty() noexcept
+        [[nodiscard]] ocean_loom::PanelChanges ConsumeChanges() noexcept
         {
-            const bool dirty = atmosphereDirty;
-            atmosphereDirty = false;
-            return dirty;
+            const ocean_loom::PanelChanges consumed = changes;
+            changes = ocean_loom::PanelChanges{};
+            return consumed;
         }
 
         void Record(loom::RecordContext& context)
@@ -310,12 +352,12 @@ namespace
 
     private:
         ImGuiModule* imgui;
-        ocean::OceanClock* clock;
+        ocean_loom::OceanPanel* panel;
+        ocean_loom::PanelContext context;
         ArcballCamera* camera;
-        ocean::OceanSettings* settings;
+        ocean_loom::PanelChanges changes{};
         bool rendered{ false };
         bool hideUi{ false };
-        bool atmosphereDirty{ false };
     };
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -382,6 +424,66 @@ namespace
         default:
             return color::DisplayEncoding::SrgbNonlinear;
         }
+    }
+
+    // Binds the swapchain's present wait to the pacer. A wait with nothing to wait for (an id not presented yet, or
+    // one that went to a replaced swapchain) counts as done; only a timeout or an error is a failure
+    class SwapchainPresentWait
+    {
+    public:
+        explicit SwapchainPresentWait(PlatformWindowSystem& window_system) noexcept : platform{ &window_system }
+        {
+        }
+
+        bool Wait(uint64_t present_id, uint64_t timeout_ns)
+        {
+            const PresentWaitStatus status = platform->GetActiveSwapchain()->WaitForPresent(present_id, timeout_ns);
+            return status != PresentWaitStatus::Timeout && status != PresentWaitStatus::Failed;
+        }
+
+    private:
+        PlatformWindowSystem* platform;
+    };
+
+    // The swapchain stays FIFO (vsync) for every mode but uncapped. With no --pacing, an adaptive-sync display gets
+    // the VRR ceiling: frames start no faster than a little under the refresh rate, so FIFO never queues frames and
+    // the display follows the frame rate. A fixed-refresh display gets vsync alone, because a cap below its rate would
+    // repeat frames. Both keep at most MaxFramesToDisplay frames on their way to the display.
+    [[nodiscard]] foundation::FramePacerSettings PacerSettingsFor(const AppCommandLine& cli,
+                                                                  const PlatformWindowSystem& platform) noexcept
+    {
+        const DisplayRefreshRateCapabilities& refresh = platform.GetActiveDisplayInfo().RefreshRateCapabilities;
+        const double activeHz = static_cast<double>(refresh.RefreshRate);
+        const bool canVrr = refresh.DeclaresAdaptiveSync && activeHz > 0.0;
+        const foundation::PacingMode defaultMode =
+            canVrr ? foundation::PacingMode::VrrCeiling : foundation::PacingMode::Uncapped;
+
+        return foundation::FramePacerSettings
+        {
+            .Mode = cli.Pacing.value_or(defaultMode),
+            .CadenceHz = cli.CadenceHz,
+            .VrrMaxHz = activeHz,
+            .VrrGuardHz = foundation::RecommendedVrrGuardHz(activeHz),
+            .MaxFramesToDisplay = cli.MaxFramesToDisplay,
+            .PresentWaitTimeout = k_PresentWaitTimeout,
+        };
+    }
+
+    [[nodiscard]] std::string_view PacingName(foundation::PacingMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case foundation::PacingMode::Uncapped:
+            return "uncapped";
+        case foundation::PacingMode::FixedCadence:
+            return "cadence";
+        case foundation::PacingMode::VrrCeiling:
+            return "vrr";
+        case foundation::PacingMode::Invalid:
+            return "invalid";
+        }
+
+        return "unknown";
     }
 
     void SetPerFramePassParams(loom::Graph& graph,
@@ -548,6 +650,22 @@ namespace
         ocean::FoamStepper foamStepper{};
         ocean::ViewHistory viewHistory{};
 
+        foundation::SystemPacerClock pacerClock{ k_PacerSpinMargin };
+        const foundation::FramePacerSettings pacerSettings = PacerSettingsFor(cli, platform);
+        foundation::FramePacer pacer{ pacerClock, pacerSettings };
+        SwapchainPresentWait displayWait{ platform };
+
+        if (swapchain.PresentWaitTier() != PresentWaitSupport::None)
+        {
+            pacer.SetPresentWait(
+                foundation::PresentWaitDelegate::Create<SwapchainPresentWait, &SwapchainPresentWait::Wait>(&displayWait));
+        }
+
+        std::cout << std::format("pacing: {} ({:.2f} Hz display, latency limit {})\n",
+                                 PacingName(pacerSettings.Mode),
+                                 pacerSettings.VrrMaxHz,
+                                 pacerSettings.MaxFramesToDisplay);
+
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint64_t frameNumber = 0u;
@@ -557,6 +675,8 @@ namespace
                !tools.QuitRequested() &&
                (cli.FrameLimit <= 0 || submitted < cli.FrameLimit))
         {
+            // the pacer decides when the frame starts: before input, so the frame reads the newest input
+            (void)pacer.WaitForFrameStart(platform.GetActiveSwapchain()->LastPresentId());
             platform.Update();
             const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
@@ -579,14 +699,23 @@ namespace
                 break;
             }
 
-            if (tools.ConsumeSeaStateDirty())
+            // the panel's edits come from the last frame's Begin; the first frame uploads the starting sea state
+            const ocean_loom::PanelChanges panelChanges = ui.ConsumeChanges();
+            const bool seaStateDirty = tools.ConsumeSeaStateDirty() || panelChanges.SeaState || (frameNumber == 0u);
+
+            if (seaStateDirty)
             {
-                ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea.State);
+                ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea);
             }
 
-            if (tools.ConsumeAtmosphereDirty() || ui.ConsumeAtmosphereDirty())
+            if (tools.ConsumeAtmosphereDirty() || panelChanges.Atmosphere)
             {
                 ocean_loom::UpdateAtmosphereParams(graph, resources, imports, uploadSlot, settings.Atmosphere);
+            }
+
+            if (panelChanges.FoamRebuild)
+            {
+                foamStepper.Invalidate();
             }
 
             const auto now = std::chrono::steady_clock::now();
@@ -713,7 +842,20 @@ namespace
         ocean::OceanClock clock{};
         ArcballCamera camera{};
         ocean_loom::ExposureToolSettings exposure{};
-        UiPass ui{ imgui, clock, camera, settings };
+
+        ocean::OceanSimulationSettings simulationLabels{};
+        simulationLabels.Size = static_cast<uint32_t>(k_IfftSize);
+        simulationLabels.WaveSize = ocean::PickWaveSize(device);
+
+        const ocean_loom::PanelContext panelContext
+        {
+            .Settings = settings,
+            .Clock = clock,
+            .Exposure = exposure,
+            .Simulation = simulationLabels,
+        };
+        ocean_loom::OceanPanel panel{ imgui.Fonts() };
+        UiPass ui{ imgui, panel, panelContext, camera };
 
         const ocean_loom::ToolHostContext toolContext
         {
@@ -763,6 +905,17 @@ namespace
                                         color::DisplayOverrides{});
 
         loom::SwapchainFrameTarget target{ device, swapchain };
+
+        // uncapped is for measuring: it presents with no vsync, where the surface offers that
+        if (cli.Pacing == foundation::PacingMode::Uncapped)
+        {
+            const PresentModeChange change = target.SetPresentMode(PresentMode::Immediate);
+
+            if (change == PresentModeChange::Unsupported || change == PresentModeChange::Invalid)
+            {
+                std::cerr << "--pacing=uncapped: the surface offers no immediate present; vsync stays on\n";
+            }
+        }
         const loom::FrameTargetBinding binding{ .Key = ocean_loom::k_Screen, .Target = target };
         loom::CollectingSink sink;
 
@@ -786,6 +939,7 @@ namespace
 
         ocean_loom::GraphImports imports = ocean_loom::SupplyGraphImports(*graph, resources, asset_folder);
         tools.AttachGraph(*graph);
+        panel.AttachGraph(*graph);
 
         if (!tools.StartServer())
         {

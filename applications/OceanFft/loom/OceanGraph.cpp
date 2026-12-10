@@ -438,10 +438,10 @@ namespace ocean_loom
                               ResourceContext& resource_context,
                               const GraphImports& imports,
                               int32_t slot_index,
-                              const ocean::SeaState& sea_state)
+                              const ocean::SeaSettings& sea_settings)
     {
         const int32_t slot = slot_index % k_FrameUploadSlots;
-        const ocean::SeaStateResult resolved = ocean::ApplySeaState(sea_state, ocean::SpectrumParameters{});
+        const ocean::SeaStateResult resolved = ocean::ApplySeaState(sea_settings.State, sea_settings.SpectrumBase);
         const SpectrumParameters hostSpectrum = std::bit_cast<SpectrumParameters>(resolved.Spectrum);
         const RhiBufferResourceData spectrumData
         {

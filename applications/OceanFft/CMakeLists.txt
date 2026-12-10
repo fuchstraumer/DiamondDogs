@@ -320,6 +320,11 @@ add_executable(OceanFftLoom
     "loom/TemporalLoom.hpp"
     "loom/CdlodLoom.hpp"
     "loom/CdlodLoom.cpp"
+    "loom/OceanLoomUi.cpp"
+    "loom/OceanLoomUi.hpp"
+    # the old app's telemetry widgets, shared until the engine editor replaces them
+    "OceanUi.cpp"
+    "OceanUi.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
@@ -328,6 +333,7 @@ add_executable(OceanFftLoom
     "${OCEAN_FFT_GENERATED_SOURCES}")
 target_include_directories(OceanFftLoom PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/loom"
+    "${CMAKE_CURRENT_SOURCE_DIR}/environment"
     "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     "${DIAMOND_DOGS_TEST_FIXTURES}"
     "${PROJECT_SOURCE_DIR}/modules/PlatformSystem/include"
