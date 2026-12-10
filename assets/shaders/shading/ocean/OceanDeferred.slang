@@ -12,7 +12,7 @@ import ddEon;
 // 2. OceanHiZDownsampleCS: Reverse-Z hierarchical depth downsampling.
 // 3. OceanDeferredLightingCS: Deferred shading, dual-depth refraction, SSR, and aerial perspective.
 // 4. OceanTaaResolveCS: Variance-clipped Karis-weighted Temporal Antialiasing.
-// 5. OceanAutoExposureCS: Single-pass shared-memory log2 luminance reduction and eye adaptation.
+// 5. OceanExposureReduceCS + OceanAutoExposureCS: two-stage log2 luminance reduction and eye adaptation.
 
 internal static const float DEFERRED_INV_PI = 0.31830988618379067154f;
 
@@ -173,6 +173,13 @@ public RWStructuredBuffer<float4> ExposureStateBuffer;
 // the exposure in stops that the color pipe's composite reads (ColorPipe's ExposureSource::Consumer)
 [ls_element_count("1")]
 public RWStructuredBuffer<float> CompositeExposureEv;
+
+// one partial log2 luminance sum per 16x16 tile, from OceanExposureReduceCS; 131072 tiles cover 33.5 Mpixel
+internal static const uint k_ExposureTileSize = 16u;
+internal static const uint k_MaxExposureTiles = 131072u;
+
+[ls_element_count("131072")]
+public RWStructuredBuffer<float> ExposurePartials;
 
 internal groupshared float s_SharedLogLum[256];
 internal static const float k_MiddleGray = 0.18f;
@@ -1030,7 +1037,53 @@ void OceanTaaResolveCS(
 // Log2 luminance reduction and exponential eye adaptation.
 // -------------------------------------------------------------------------------------------------
 
-// dispatch (1, 1, 1)
+internal uint2 ExposureTileCounts(uint2 dimensions)
+{
+    return (dimensions + (k_ExposureTileSize - 1u).xx) / k_ExposureTileSize;
+}
+
+// stage 1: one thread per pixel, one partial sum per 16x16 tile. dispatch over the HDR image
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void OceanExposureReduceCS(
+    uint3 dispatchId : SV_DispatchThreadID,
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID,
+    uniform AutoExposurePushConstants Push)
+{
+    const uint threadIdx = groupThreadId.y * 16u + groupThreadId.x;
+    float logLum = 0.0f;
+
+    if (all(dispatchId.xy < Push.Dimensions))
+    {
+        const float3 rgb = HdrResolvedInput.Load(int3(dispatchId.xy, 0)).rgb;
+        const float lum = dot(rgb, float3(0.2722287f, 0.6740818f, 0.0536895f));
+        logLum = clamp(log2(max(1e-4f, lum)), Push.MinLogLum, Push.MaxLogLum);
+    }
+
+    s_SharedLogLum[threadIdx] = logLum;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    {
+        if (threadIdx < stride)
+        {
+            s_SharedLogLum[threadIdx] += s_SharedLogLum[threadIdx + stride];
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    const uint tileIndex = groupId.y * ExposureTileCounts(Push.Dimensions).x + groupId.x;
+
+    if ((threadIdx == 0u) && (tileIndex < k_MaxExposureTiles))
+    {
+        ExposurePartials[tileIndex] = s_SharedLogLum[0];
+    }
+}
+
+// stage 2: one group sums the tile partials and adapts. dispatch (1, 1, 1)
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void OceanAutoExposureCS(
@@ -1038,19 +1091,13 @@ void OceanAutoExposureCS(
     uniform AutoExposurePushConstants Push)
 {
     const uint threadIdx = groupThreadId.y * 16u + groupThreadId.x;
+    const uint2 tileCounts = ExposureTileCounts(Push.Dimensions);
+    const uint tileCount = min(tileCounts.x * tileCounts.y, k_MaxExposureTiles);
     float threadSum = 0.0f;
-    uint sampleCount = 0u;
 
-    for (uint y = groupThreadId.y; y < Push.Dimensions.y; y += 16u)
+    for (uint tile = threadIdx; tile < tileCount; tile += 256u)
     {
-        for (uint x = groupThreadId.x; x < Push.Dimensions.x; x += 16u)
-        {
-            const float3 rgb = HdrResolvedInput.Load(int3(x, y, 0)).rgb;
-            const float lum = dot(rgb, float3(0.2722287f, 0.6740818f, 0.0536895f));
-            const float logLum = clamp(log2(max(1e-4f, lum)), Push.MinLogLum, Push.MaxLogLum);
-            threadSum += logLum;
-            sampleCount += 1u;
-        }
+        threadSum += ExposurePartials[tile];
     }
 
     s_SharedLogLum[threadIdx] = threadSum;

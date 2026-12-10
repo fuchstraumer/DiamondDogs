@@ -55,7 +55,7 @@ namespace ocean
     struct SpectrumParameters
     {
         uint32_t NoiseSeed{ 1u };
-        uint32_t DirectionalSpreadingMode{ 0u }; // 0 Mitsuyasu, 1 Hasselman, 2 Donelan-Banner, 3 Elfouhaily, 4 Hybrid, 5 Ewans
+        uint32_t DirectionalSpreadingMode{ 5u }; // 0 Mitsuyasu, 1 Hasselman, 2 Donelan-Banner, 3 Elfouhaily, 4 Hybrid, 5 Ewans
         float WindSpeed{ 10.0f };                // m/s
         float Fetch{ 100.0f };                   // km
         float Depth{ 50.0f };                    // m
@@ -76,7 +76,7 @@ namespace ocean
         float SwellPeakingFactor{ 7.0f };        // a swell is narrow-banded
         float SwellSpread{ 2.0f };               // narrows the swell's spreading lobe, like SwellAmount for the wind sea
         float SwellFadeLength{ 1.0f };           // m: a swell has no short waves
-        uint32_t EnergySpectrumModel{ 0u };      // 0 JONSWAP, 1 Elfouhaily, 2 Bringer
+        uint32_t EnergySpectrumModel{ 2u };      // 0 JONSWAP, 1 Elfouhaily, 2 Bringer
         uint32_t Pad0{0u};
     };
 

@@ -31,7 +31,7 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
     const float2 rootOrigin = QuadtreeParams.RootCenter - (0.50f.xx * QuadtreeParams.WorldExtent);
 
     [unroll]
-    for (uint level = 0; level < k_SplitLevel - 1; ++level)
+    for (uint level = 0; level < k_SplitLevel; ++level)
     {
         const uint currCount = s_CurrCount;
         const uint readOffset = s_ReadBank * k_MaxGroupNodes;
@@ -51,7 +51,7 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
             }
 
             bool shouldSubdivide = NodeSubdivides(minXz, nodeScale, level);
-            if (!shouldSubdivide)
+            if (shouldSubdivide)
             {
                 uint4 childNodes;
                 QuadtreeChildrenFromKey(key, childNodes);
@@ -88,7 +88,7 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
                 }
             }
 
-            if (shouldSubdivide)
+            if (!shouldSubdivide)
             {
                 EmitSelectedPatch(nodePos.xy, rootOrigin, minXz, nodeScale, level);
             }
@@ -164,7 +164,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
             }
 
             bool shouldSubdivide = NodeSubdivides(minXz, nodeScale, level);
-            if (!shouldSubdivide)
+            if (shouldSubdivide)
             {
                 uint4 childNodes;
                 QuadtreeChildrenFromKey(threadKey, childNodes);
@@ -201,7 +201,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
                 }
             }
 
-            if (shouldSubdivide)
+            if (!shouldSubdivide)
             {
                 EmitSelectedPatch(nodePos.xy, rootOrigin, minXz, nodeScale, level);
             }

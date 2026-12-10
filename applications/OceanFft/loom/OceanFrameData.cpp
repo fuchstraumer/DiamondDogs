@@ -166,9 +166,20 @@ namespace ocean
         result.BodyReflectanceScale = light.BodyReflectanceScale;
         result.UseCrestModulation = AsUint(surface.UseCrestModulation);
         result.CrestModulationStrength = surface.CrestModulationStrength;
-        result.CdlodMinQuadSize = surface.CdlodMinQuadSize;
-        result.CdlodQuadSizePerMeter = surface.CdlodQuadSizePerMeter;
-        result.CdLodMaxHorizDisplacement = surface.CdlodMaxHorizDisplacement;
+        const float finestPatchSize =
+            surface.Cdlod.WorldExtent / static_cast<float>(1u << surface.Cdlod.MaxLevel);
+        const float baseGridCount = static_cast<float>(std::max(surface.Cdlod.BaseGridCount, 1u));
+        const float defaultMinQuadSize = finestPatchSize / baseGridCount;
+        const float defaultQuadSizePerMeter =
+            1.0f / (2.0f * std::max(surface.Cdlod.LodDistanceScale, 0.01f) * baseGridCount);
+        const float defaultMaxHorizDisplacement = std::max(surface.Cdlod.MaxWaveHeight, 1.0f);
+
+        result.CdlodMinQuadSize =
+            (surface.CdlodMinQuadSize > 0.0f) ? surface.CdlodMinQuadSize : defaultMinQuadSize;
+        result.CdlodQuadSizePerMeter =
+            (surface.CdlodQuadSizePerMeter > 0.0f) ? surface.CdlodQuadSizePerMeter : defaultQuadSizePerMeter;
+        result.CdLodMaxHorizDisplacement =
+            (surface.CdlodMaxHorizDisplacement > 0.0f) ? surface.CdlodMaxHorizDisplacement : defaultMaxHorizDisplacement;
         result.PlanetRadius = k_EarthRadiusMeters;
         result.MorphStartPerScale = morph.StartPerScale;
         result.InvMorphRangePerScale = morph.InvRangePerScale;

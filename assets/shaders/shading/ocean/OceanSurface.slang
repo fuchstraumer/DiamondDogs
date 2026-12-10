@@ -76,7 +76,7 @@ float2 ComputeCdlodSurfaceXZ(OceanCdlodPatch patch,
         }
     }
 
-    const float2 morphedGridCoord = float2(gridCoord) - morphOffset.xx * morphWeight.xx;
+    const float2 morphedGridCoord = float2(gridCoord) - morphOffset * morphWeight;
     const float2 surfaceXZ =
         patch.WorldOriginXz + (morphedGridCoord * invResolution) * patch.PatchScale;
     // continuous mip quadSize infdependent of patch.PatchScale/level eliminates border +
@@ -179,7 +179,7 @@ public struct OceanAmplificationPayload
     float PatchScale;
     // level in bits 0...3, edge mask in bits 4...7
     uint LodAndEdgeMask;
-    // bit i = (tile (i & 7, i & 3)) is visible
+    // bit i = (tile (i & 7, i >> 3)) is visible
     uint2 VisibleTileMask;
 };
 
@@ -200,13 +200,14 @@ bool IsTileVisible(in float2 tileMinXz, in float2 tileMaxXz)
     const float2 clampedCamXz = clamp(camXz, minXz, maxXz);
     
     const float2 nearDelta = abs(clampedCamXz - camXz);
-    const float minCurvatureDrop = PlanetCurvatureDrop(nearDelta);
+    const float minCurvatureDrop = PlanetCurvatureDropAtOffset(nearDelta);
 
     const float2 farDelta = max(abs(minXz - camXz), abs(maxXz - camXz));
-    const float maxCurvatureDrop = PlanetCurvatureDrop(farDelta);
+    const float maxCurvatureDrop = PlanetCurvatureDropAtOffset(farDelta);
 
+    // the drop lowers the surface: the nearest point is the highest, the farthest the lowest
     const float minY = -Frame.CdLodMaxHorizDisplacement - maxCurvatureDrop;
-    const float maxY = Frame.CdLodMaxHorizDisplacement + minCurvatureDrop;
+    const float maxY = Frame.CdLodMaxHorizDisplacement - minCurvatureDrop;
 
     const float3 center = float3(0.50f * (minXz.x + maxXz.x),
                                  0.50f * (minY + maxY),
@@ -293,6 +294,10 @@ void OceanSurfaceAmplification(uint3 groupID : SV_GroupID, uint3 groupThreadID :
         s_Data.LodAndEdgeMask = patch.LodAndEdgeMask;
         s_Data.VisibleTileMask = mask;
     }
+
+    // every thread passes s_Data to DispatchMesh, so thread 0's writes must be visible first
+    // not required in experiments (at least on nvidia), but this ensures correctness across all hardware
+    GroupMemoryBarrierWithGroupSync();
 
     const uint visibleTileCount = countbits(mask.x) + countbits(mask.y);
     DispatchMesh(visibleTileCount, 1u, 1u, s_Data);

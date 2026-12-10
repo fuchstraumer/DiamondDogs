@@ -17,6 +17,8 @@ namespace ocean
         ocean_fft_shaders::OceanDeferred::OceanTaaResolveCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
     using HostAutoExposureParams =
         ocean_fft_shaders::OceanDeferred::OceanAutoExposureCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+    using HostExposureReduceParams =
+        ocean_fft_shaders::OceanDeferred::OceanExposureReduceCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
 
     enum class TemporalTaaMode : uint8_t
     {
@@ -46,7 +48,8 @@ namespace ocean
 
     // Declares the temporal post-lighting compute sequence: optional Karis-weighted YCoCg TAA resolve with a
     // HistoryDepth = 1 persistent history ring (also read by DeferredLoom SSR via BindPrevious) and optional
-    // single-pass log2 luminance auto-exposure with an in-place persistent adaptation state buffer.
+    // two-stage log2 luminance auto-exposure (per-tile partial sums, then one group adapts) with an in-place
+    // persistent adaptation state buffer.
     class OceanTemporalGraph
     {
     public:
@@ -59,9 +62,11 @@ namespace ocean
 
         [[nodiscard]] static loom::ParamsKey<HostTaaParams> TaaParamsKey() noexcept;
         [[nodiscard]] static loom::ParamsKey<HostAutoExposureParams> AutoExposureParamsKey() noexcept;
+        [[nodiscard]] static loom::ParamsKey<HostExposureReduceParams> ExposureReduceParamsKey() noexcept;
 
         [[nodiscard]] static loom::PassKey TaaResolvePassKey() noexcept;
         [[nodiscard]] static loom::PassKey AutoExposurePassKey() noexcept;
+        [[nodiscard]] static loom::PassKey ExposureReducePassKey() noexcept;
         [[nodiscard]] static loom::AnchorKey GetAnchor() noexcept;
     };
 }

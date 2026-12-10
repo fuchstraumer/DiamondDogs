@@ -26,6 +26,9 @@ namespace ocean
 
         constexpr loom::PassKey TaaResolvePass{ "Ocean.Temporal.TaaResolve" };
         constexpr loom::PassKey AutoExposurePass{ "Ocean.Temporal.AutoExposure" };
+        constexpr loom::PassKey ExposureReducePass{ "Ocean.Temporal.ExposureReduce" };
+        constexpr loom::ResourceKey<loom::Buffer> ExposurePartials{ "Ocean.Temporal.ExposurePartials" };
+        constexpr loom::ParamsKey<HostExposureReduceParams> ExposureReduceParams{ "Ocean.Temporal.ExposureReduceParams" };
 
         constexpr loom::ParamsKey<HostTaaParams> TaaParams{ "Ocean.Temporal.TaaParams" };
         constexpr loom::ParamsKey<HostAutoExposureParams> AutoExposureParams{ "Ocean.Temporal.AutoExposureParams" };
@@ -58,6 +61,15 @@ namespace ocean
         if (declaration.AutoExposure == TemporalAutoExposureMode::Enabled)
         {
             graph.Declare(PersistentBuffer(CompositeExposureEv, loom::OnNoHistory::Invalid));
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = ExposurePartials,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Derived(),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
         }
 
         const auto temporalSequence = [&declaration](loom::SequenceBuilder& sequence)
@@ -92,16 +104,31 @@ namespace ocean
 
             if (declaration.AutoExposure == TemporalAutoExposureMode::Enabled)
             {
-                const auto autoExposure = [&declaration](loom::DispatchBuilder& pass)
+                const loom::ResourceKey<loom::Image> resolvedInputKey =
+                    (declaration.Taa == TemporalTaaMode::Enabled)
+                        ? HdrResolved
+                        : declaration.HdrLighting;
+
+                const auto exposureReduce = [resolvedInputKey](loom::DispatchBuilder& pass)
+                {
+                    namespace entryPoint = host::OceanExposureReduceCS;
+                    pass.Shader("OceanDeferred", "OceanExposureReduceCS");
+                    pass.Bind(entryPoint::HdrResolvedInput, resolvedInputKey);
+                    pass.Bind(entryPoint::ExposurePartials, ExposurePartials, loom::AccessModifier::WriteOnly);
+                    pass.Params(ExposureReduceParams);
+                    pass.DispatchThreadsOver(resolvedInputKey);
+                };
+
+                sequence.AddDispatch(ExposureReducePass,
+                                     loom::RunPolicy::EveryFrame,
+                                     loom::QueueAffinity::Graphics,
+                                     exposureReduce);
+
+                const auto autoExposure = [](loom::DispatchBuilder& pass)
                 {
                     namespace entryPoint = host::OceanAutoExposureCS;
-                    const loom::ResourceKey<loom::Image> resolvedInputKey =
-                        (declaration.Taa == TemporalTaaMode::Enabled)
-                            ? HdrResolved
-                            : declaration.HdrLighting;
-
                     pass.Shader("OceanDeferred", "OceanAutoExposureCS");
-                    pass.Bind(entryPoint::HdrResolvedInput, resolvedInputKey);
+                    pass.Bind(entryPoint::ExposurePartials, ExposurePartials, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::ExposureStateBuffer, ExposureState);
                     pass.Bind(entryPoint::CompositeExposureEv,
                               CompositeExposureEv,
@@ -150,6 +177,16 @@ namespace ocean
     loom::ParamsKey<HostAutoExposureParams> OceanTemporalGraph::AutoExposureParamsKey() noexcept
     {
         return AutoExposureParams;
+    }
+
+    loom::ParamsKey<HostExposureReduceParams> OceanTemporalGraph::ExposureReduceParamsKey() noexcept
+    {
+        return ExposureReduceParams;
+    }
+
+    loom::PassKey OceanTemporalGraph::ExposureReducePassKey() noexcept
+    {
+        return ExposureReducePass;
     }
 
     loom::PassKey OceanTemporalGraph::TaaResolvePassKey() noexcept

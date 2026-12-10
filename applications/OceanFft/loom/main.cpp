@@ -83,7 +83,6 @@ namespace
     constexpr int64_t k_TimeoutNs = 5'000'000'000;
     constexpr int32_t k_IfftSize = 512;
     constexpr int32_t k_FoamResolution = 1024;
-    constexpr float k_SdrPaperWhiteNits = 200.0f;
     constexpr float k_MinLogLum = -8.0f;
     constexpr float k_MaxLogLum = 4.0f;
     constexpr float k_RepeatableExposureSpeed = 1000.0f;
@@ -372,13 +371,27 @@ namespace
         return terms;
     }
 
+    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
+    {
+        switch (swapchain.ColorSpace())
+        {
+        case ColorSpace::Extended_sRGB_Linear:
+            return color::DisplayEncoding::ScRgbLinear;
+        case ColorSpace::HDR10_ST2084:
+            return color::DisplayEncoding::Hdr10Pq;
+        default:
+            return color::DisplayEncoding::SrgbNonlinear;
+        }
+    }
+
     void SetPerFramePassParams(loom::Graph& graph,
                                uint32_t width,
                                uint32_t height,
                                float delta_seconds,
                                const ocean::OceanSettings& settings,
                                const ocean_loom::ExposureToolSettings& exposure,
-                               const ocean::HostViewParameters& view_params)
+                               const ocean::HostViewParameters& view_params,
+                               const color::DisplayTarget& display_target)
     {
         const float invWidth = (width > 0u) ? (1.0f / static_cast<float>(width)) : 0.0f;
         const float invHeight = (height > 0u) ? (1.0f / static_cast<float>(height)) : 0.0f;
@@ -417,10 +430,15 @@ namespace
         exposureParams.Push.Padding = 0.0f;
         graph.Set(ocean::OceanTemporalGraph::AutoExposureParamsKey(), exposureParams);
 
+        // the reduce stage reads the same push block: the dimensions and the log2 luminance clamp
+        ocean::HostExposureReduceParams reduceParams{};
+        reduceParams.Push = exposureParams.Push;
+        graph.Set(ocean::OceanTemporalGraph::ExposureReduceParamsKey(), reduceParams);
+
         ocean_loom::HostCompositeParams compositeParams{};
-        compositeParams.display.PaperWhiteNits = k_SdrPaperWhiteNits;
-        compositeParams.display.PeakNits = k_SdrPaperWhiteNits;
-        compositeParams.display.BlackNits = 0.0f;
+        compositeParams.display.PaperWhiteNits = display_target.PaperWhiteNits;
+        compositeParams.display.PeakNits = display_target.PeakNits;
+        compositeParams.display.BlackNits = display_target.BlackNits;
         compositeParams.display.BloomIntensity = 0.0f;
         graph.Set(ocean_loom::CompositeParamsKey(), compositeParams);
     }
@@ -433,6 +451,7 @@ namespace
         loom::CollectingSink& Sink;
         std::span<const loom::FrameTargetBinding> Targets;
         ocean::OceanSimulationMipChains* MipChains;
+        color::DisplayEncoding DisplayEncoding;
     };
 
     std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
@@ -457,8 +476,8 @@ namespace
             autoExposureMode,
             Delegate<void(loom::RecordContext&)>::Create<ocean_loom::OceanLoomTools,
                                                          &ocean_loom::OceanLoomTools::RecordManualExposure>(&arguments.Tools),
-            color::TonemapperKind::AgX,
-            color::DisplayEncoding::SrgbNonlinear);
+            color::TonemapperKind::AgXPunchy,
+            arguments.DisplayEncoding);
         RegisterUi(builder, arguments.Ui);
         arguments.Tools.RegisterCapturePass(builder, k_UiDoneAnchor);
 
@@ -519,6 +538,7 @@ namespace
                    ArcballCamera& camera,
                    const ocean::OceanSettings& settings,
                    const ocean_loom::ExposureToolSettings& exposure,
+                   const color::DisplayTarget& display_target,
                    const AppCommandLine& cli)
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
@@ -619,8 +639,16 @@ namespace
                                                         viewParams.InvViewProjection,
                                                         cameraPosition,
                                                         lighting.SunDirection);
-            SetPerFramePassParams(graph, width, height, static_cast<float>(clampedDelta), settings, exposure, viewParams);
+            SetPerFramePassParams(graph,
+                                  width,
+                                  height,
+                                  static_cast<float>(clampedDelta),
+                                  settings,
+                                  exposure,
+                                  viewParams,
+                                  display_target);
 
+            graph.Enable(ocean::OceanTemporalGraph::ExposureReducePassKey(), exposure.Auto);
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
             graph.Enable(ocean_loom::ManualExposurePassKey(), true);
             ui.SetHidden(tools.CaptureHidesUi());
@@ -723,6 +751,17 @@ namespace
 
         ocean::OceanSimulationMipChains mipChains{ **mipGenerator };
 
+        const color::SurfaceChoice surfaceChoice
+        {
+            .Format = swapchain.ImageFormat(),
+            .Space = swapchain.ColorSpace(),
+            .Encoding = EncodingForSwapchain(swapchain),
+        };
+        const color::DisplayTarget displayTarget =
+            color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities,
+                                        surfaceChoice,
+                                        color::DisplayOverrides{});
+
         loom::SwapchainFrameTarget target{ device, swapchain };
         const loom::FrameTargetBinding binding{ .Key = ocean_loom::k_Screen, .Target = target };
         loom::CollectingSink sink;
@@ -735,6 +774,7 @@ namespace
             .Sink = sink,
             .Targets = std::span{ &binding, 1u },
             .MipChains = &mipChains,
+            .DisplayEncoding = displayTarget.Encoding,
         };
 
         std::unique_ptr<loom::Graph> graph = BuildGraph(arguments);
@@ -754,7 +794,7 @@ namespace
             return 1;
         }
 
-        const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, cli);
+        const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
 
         // the graph waits for its own work before captures flush and imports, ImGui, mipChains and the target go
         graph.reset();

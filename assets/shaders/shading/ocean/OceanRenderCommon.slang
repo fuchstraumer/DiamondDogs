@@ -228,7 +228,7 @@ internal float3 RegularizeGrazingNormal(float3 V, float3 N, float2 sigmaSq)
 internal float CascadeLod(uint cascade, float spacing)
 {
     const float texelSize = ViewLengthScale(cascade) / View.LodParameters.y;
-    return max(0.0f, log2(spacing / texelSize));
+    return max(0.0f, log2(max(spacing, 1e-6f) / texelSize));
 }
 
 public ConstantBuffer<OceanViewParameters> View;
