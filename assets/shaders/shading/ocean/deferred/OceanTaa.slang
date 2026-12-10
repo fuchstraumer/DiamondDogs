@@ -1,6 +1,8 @@
 implementing OceanDeferred;
 __include OceanDeferredBindings;
 __include OceanDeferredCommon;
+import ddColor;
+
 // -------------------------------------------------------------------------------------------------
 // 4. OceanTaaResolveCS
 // Temporal Antialiasing with Karis weighting and YCoCg variance clipping.
@@ -64,8 +66,8 @@ void OceanTaaResolveCS(
     historyRgb = YCoCgToRgb(historyYCoCg);
 
     // Karis high-contrast luminance weighting
-    const float lumWeights = dot(currentColor.rgb, float3(0.2722287f, 0.6740818f, 0.0536895f));
-    const float histLumWeights = dot(historyRgb, float3(0.2722287f, 0.6740818f, 0.0536895f));
+    const float lumWeights = Ap1Luminance(currentColor.rgb);
+    const float histLumWeights = Ap1Luminance(historyRgb);
     const float wCurrent = 1.0f / (1.0f + max(0.0f, lumWeights));
     const float wHistory = 1.0f / (1.0f + max(0.0f, histLumWeights));
 

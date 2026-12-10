@@ -365,10 +365,12 @@ void OceanDeferredLightingCS(
         }
         else if (surfDebugMode == SURF_DEBUG_SPECULAR_SPLIT)
         {
-            const float3 ap1Lum = float3(0.2722287f, 0.6740818f, 0.0536895f);
-            const float reflLum = dot(reflectionColor * effectiveFresnel, ap1Lum);
-            const float specLum = dot(sunSpecularRadiance * specularMask, ap1Lum);
-            const float sssLum = dot(waterSubsurface * waterOpacity * (1.0f - effectiveFresnel), ap1Lum);
+            const float3 reflRgb = reflectionColor * effectiveFresnel;
+            const float reflLum = Ap1Luminance(reflRgb);
+            const float3 specRgb = sunSpecularRadiance * specularMask;
+            const float specLum = Ap1Luminance(specRgb);
+            const float3 sssRgb = waterSubsurface * waterOpacity * (1.0f - effectiveFresnel);
+            const float sssLum = Ap1Luminance(sssRgb);
             debugColor = float3(saturate(reflLum * 0.5f), saturate(specLum * 0.5f), saturate(sssLum * 4.0f));
         }
 
@@ -394,7 +396,7 @@ void OceanDeferredLightingCS(
             float debugScalar = 0.0f;
             if (debugMode == ATMOS_DEBUG_INSCATTER)
             {
-                debugScalar = dot(ap.rgb, float3(0.2722287f, 0.6740818f, 0.0536895f)) * 0.5f;
+                debugScalar = Ap1Luminance(ap.rgb);
             }
             else if (debugMode == ATMOS_DEBUG_TRANSMITTANCE)
             {
