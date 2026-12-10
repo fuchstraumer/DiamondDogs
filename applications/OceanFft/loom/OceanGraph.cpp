@@ -2,6 +2,7 @@
 #include "../simulation/OceanSimulation.hpp"
 #include "CdlodLoom.hpp"
 #include "Declarations.hpp"
+#include "DeferredLoom.hpp"
 #include "DonelanBannerNormLUT.hpp"
 #include "FoamStepper.hpp"
 #include "GraphBuilder.hpp"
@@ -37,16 +38,27 @@ namespace ocean_loom
         using SpectrumParameters = host::SpectrumParameters<Profile, lodestone::LayoutRule::Std140>;
         using OceanViewParameters = host::OceanViewParameters<Profile, lodestone::LayoutRule::Std140>;
         using FrameConstantsType = host::FrameConstants<Profile, lodestone::LayoutRule::Std140>;
+        using AtmosphereParametersType = host::AtmosphereParameters<Profile, lodestone::LayoutRule::Std140>;
         using QuadtreeParamsType = host::OceanQuadtreeParams<Profile, lodestone::LayoutRule::Std140>;
 
         constexpr ResourceKey<Buffer> CascadeParams{ "Ocean.CascadeParams" };
         constexpr ResourceKey<Buffer> SpectrumParams{ "Ocean.SpectrumParams" };
         constexpr ResourceKey<Buffer> OceanViewParams{ "Ocean.OceanViewParams" };
         constexpr ResourceKey<Buffer> OceanFrameConstants{ "Ocean.FrameConstants" };
+        constexpr ResourceKey<Buffer> AtmosphereParams{ "Ocean.AtmosphereParams" };
         constexpr ResourceKey<Image> NormalizationLut{ "Ocean.NormalizationLut" };
         constexpr ResourceKey<Image> FoamSurfaceTexture{ "Ocean.FoamSurface" };
         constexpr ResourceKey<Image> FoamNormalTexture{ "Ocean.FoamNormal" };
+        constexpr ResourceKey<Image> SeabedColorTexture{ "Ocean.SeabedColor" };
+        constexpr ResourceKey<Image> SeabedDepthTexture{ "Ocean.SeabedDepth" };
+        constexpr ResourceKey<Image> SkyDomeTexture{ "Ocean.SkyDome" };
+        constexpr ResourceKey<Image> HistoryColorPlaceholder{ "Ocean.HistoryColor" };
+        constexpr ResourceKey<Image> TransmittanceLut{ "Ocean.TransmittanceLut" };
+        constexpr ResourceKey<Image> InscatterLut{ "Ocean.InscatterLut" };
         constexpr ResourceKey<Sampler> OceanSampler{ "Ocean.OceanSampler" };
+        constexpr ResourceKey<Sampler> LinearClampSampler{ "Ocean.LinearClampSampler" };
+        constexpr ResourceKey<Sampler> PointClampSampler{ "Ocean.PointClampSampler" };
+        constexpr ResourceKey<Sampler> SkyDomeSampler{ "Ocean.SkyDomeSampler" };
 
         constexpr ResourceKey<Buffer> QuadtreeParams{ "Ocean.QuadtreeParams" };
         constexpr ResourceKey<Buffer> SelectedPatches{ "Ocean.SelectedPatches" };
@@ -119,6 +131,7 @@ namespace ocean_loom
         graph.Import(BufferImportDeclaration{ .Key = SpectrumParams, .ByteSize = sizeof(SpectrumParameters) });
         graph.Import(BufferImportDeclaration{ .Key = OceanViewParams, .ByteSize = sizeof(OceanViewParameters) });
         graph.Import(BufferImportDeclaration{ .Key = OceanFrameConstants, .ByteSize = sizeof(FrameConstantsType) });
+        graph.Import(BufferImportDeclaration{ .Key = AtmosphereParams, .ByteSize = sizeof(AtmosphereParametersType) });
 
         // The LUT size comes with the content (DonelanBannerNormLUTWidth x Height in the old code)
         const ImageExpectation lutExpectation = ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
@@ -132,12 +145,53 @@ namespace ocean_loom
             ImageExpectation::AnyExtent(lodestone::TextureFormat::RG8Unorm, 1);
         graph.Import(ImportDeclaration{ .Key = FoamNormalTexture, .Expectation = foamNormalExpectation });
 
+        const ImageExpectation rgba16Expectation =
+            ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA16Float, 1);
+        const ImageExpectation depth32Expectation =
+            ImageExpectation::AnyExtent(lodestone::TextureFormat::Depth32Float, 1);
+        graph.Import(ImportDeclaration{ .Key = SeabedColorTexture, .Expectation = rgba16Expectation });
+        graph.Import(ImportDeclaration{ .Key = SeabedDepthTexture, .Expectation = depth32Expectation });
+        graph.Import(ImportDeclaration{ .Key = SkyDomeTexture, .Expectation = rgba16Expectation });
+        graph.Import(ImportDeclaration{ .Key = HistoryColorPlaceholder, .Expectation = rgba16Expectation });
+        graph.Import(ImportDeclaration{ .Key = TransmittanceLut, .Expectation = rgba16Expectation });
+        graph.Import(ImportDeclaration{ .Key = InscatterLut, .Expectation = rgba16Expectation });
+
         SamplerCreateInfo oceanSampler{};
         oceanSampler.AddressU = SamplerCreateInfo::AddressMode::Repeat;
         oceanSampler.AddressV = SamplerCreateInfo::AddressMode::Repeat;
         oceanSampler.AddressW = SamplerCreateInfo::AddressMode::Repeat;
         oceanSampler.Name = "Ocean.OceanSampler";
         graph.Declare(SamplerDeclaration{ .Key = OceanSampler, .CreateInfo = oceanSampler });
+
+        SamplerCreateInfo linearClampSampler{};
+        linearClampSampler.MagFilter = ImageFilteringMode::Linear;
+        linearClampSampler.MinFilter = ImageFilteringMode::Linear;
+        linearClampSampler.MipFilter = ImageFilteringMode::Linear;
+        linearClampSampler.AddressU = SamplerCreateInfo::AddressMode::ClampToEdge;
+        linearClampSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
+        linearClampSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
+        linearClampSampler.Name = "Ocean.LinearClampSampler";
+        graph.Declare(SamplerDeclaration{ .Key = LinearClampSampler, .CreateInfo = linearClampSampler });
+
+        SamplerCreateInfo pointClampSampler{};
+        pointClampSampler.MagFilter = ImageFilteringMode::Nearest;
+        pointClampSampler.MinFilter = ImageFilteringMode::Nearest;
+        pointClampSampler.MipFilter = ImageFilteringMode::Nearest;
+        pointClampSampler.AddressU = SamplerCreateInfo::AddressMode::ClampToEdge;
+        pointClampSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
+        pointClampSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
+        pointClampSampler.Name = "Ocean.PointClampSampler";
+        graph.Declare(SamplerDeclaration{ .Key = PointClampSampler, .CreateInfo = pointClampSampler });
+
+        SamplerCreateInfo skyDomeSampler{};
+        skyDomeSampler.MagFilter = ImageFilteringMode::Linear;
+        skyDomeSampler.MinFilter = ImageFilteringMode::Linear;
+        skyDomeSampler.MipFilter = ImageFilteringMode::Linear;
+        skyDomeSampler.AddressU = SamplerCreateInfo::AddressMode::Repeat;
+        skyDomeSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
+        skyDomeSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
+        skyDomeSampler.Name = "Ocean.SkyDomeSampler";
+        graph.Declare(SamplerDeclaration{ .Key = SkyDomeSampler, .CreateInfo = skyDomeSampler });
     }
 
     void RegisterScreen(loom::GraphBuilder& graph)
@@ -219,9 +273,38 @@ namespace ocean_loom
         ocean::OceanSurfaceGraph::Declare(graph, surfaceDecl);
     }
 
-    // Old code: the deferred, TAA and exposure passes in OceanScene.cpp
-    void RegisterLighting([[maybe_unused]] loom::GraphBuilder& graph)
+    void RegisterLighting(loom::GraphBuilder& graph,
+                          ocean::DeferredSpecularAaMode specular_aa,
+                          ocean::DeferredHiZMode hi_z)
     {
+        const ocean::OceanDeferredDeclaration deferredDecl
+        {
+            .ExtentTarget = k_Screen,
+            .ViewParams = OceanViewParams,
+            .FrameConstants = OceanFrameConstants,
+            .AtmosphereParams = AtmosphereParams,
+            .GBufferNormalSigma = ocean::OceanSurfaceGraph::GBufferNormalSigmaKey(),
+            .GBufferFoamSss = ocean::OceanSurfaceGraph::GBufferFoamSssKey(),
+            .GBufferMotionFoam = ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
+            .OceanDepth = ocean::OceanSurfaceGraph::DepthKey(),
+            .SeabedColor = SeabedColorTexture,
+            .SeabedDepth = SeabedDepthTexture,
+            .SkyDome = SkyDomeTexture,
+            .HistoryColor = HistoryColorPlaceholder,
+            .TransmittanceLut = TransmittanceLut,
+            .InscatterLut = InscatterLut,
+            .SkyDomeSampler = SkyDomeSampler,
+            .LinearClampSampler = LinearClampSampler,
+            .PointClampSampler = PointClampSampler,
+            .AtmosphereLinearSampler = LinearClampSampler,
+            .AfterSurface = ocean::OceanSurfaceGraph::GetAnchor(),
+            .AfterEnvironment = std::nullopt,
+            .SpecularAa = specular_aa,
+            .HiZ = hi_z,
+            .HistoryBinding = ocean::DeferredHistoryBinding::Current,
+        };
+
+        ocean::OceanDeferredGraph::Declare(graph, deferredDecl);
     }
 
     // Old code: the ColorPipe composite call in OceanScene.cpp

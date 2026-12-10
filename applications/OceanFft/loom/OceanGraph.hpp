@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #define DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
+#include "DeferredLoom.hpp"
 #include "LoomKeys.hpp"
 #include "OceanSimulationLoom.hpp"
 #include "ResourceTypes.hpp"
@@ -59,7 +60,9 @@ namespace ocean_loom
                          ocean::SurfaceWireframeMode wireframe);
 
     // The deferred light, the TAA resolve (history images), and auto exposure
-    void RegisterLighting(loom::GraphBuilder& graph);
+    void RegisterLighting(loom::GraphBuilder& graph,
+                          ocean::DeferredSpecularAaMode specular_aa,
+                          ocean::DeferredHiZMode hi_z);
 
     // The ColorPipe composite into k_Screen
     void RegisterComposite(loom::GraphBuilder& graph);

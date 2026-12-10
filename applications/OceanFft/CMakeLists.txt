@@ -306,6 +306,8 @@ add_executable(OceanFftLoom
     "loom/OceanGraph.hpp"
     "loom/OceanSimulationLoom.cpp"
     "loom/OceanSimulationLoom.hpp"
+    "loom/DeferredLoom.cpp"
+    "loom/DeferredLoom.hpp"
     "loom/SurfaceLoom.cpp"
     "loom/SurfaceLoom.hpp"
     "loom/CdlodLoom.hpp"

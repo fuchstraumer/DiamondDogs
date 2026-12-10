@@ -1,5 +1,6 @@
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
+#include "DeferredLoom.hpp"
 #include "Device.hpp"
 #include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
@@ -154,7 +155,7 @@ namespace
         ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
         ocean_loom::RegisterEnvironment(builder);
         ocean_loom::RegisterSurface(builder, ocean::SurfaceMeshShaderMode::Enabled, ocean::SurfaceWireframeMode::Fill);
-        ocean_loom::RegisterLighting(builder);
+        ocean_loom::RegisterLighting(builder, ocean::DeferredSpecularAaMode::Enabled, ocean::DeferredHiZMode::Enabled);
         ocean_loom::RegisterComposite(builder);
         RegisterUi(builder, arguments.Ui);
 
