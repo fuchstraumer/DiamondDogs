@@ -66,7 +66,27 @@ internal void SampleSurfaceAndWhitecaps(
             finestMipLevel = max(0.0f, log2(max(1e-6f, rho)));
         }
 
-        if (enabled > 0.0f || foamWeight > 0.0f)
+        // a cascade past its distance fade skips the three footprint fetches and the foam. Its LEAN term with
+        // weight 0 is enabled^2 * E[s^2], and the top mip of the moments holds E[s^2] for the whole cascade
+        const bool inFadeRange = (weight > 0.0f);
+
+        if (!inFadeRange && (enabled > 0.0f))
+        {
+            const float topMip = log2(View.LodParameters.y);
+            const float2 slopeSecondMoment =
+                Whitecaps.SampleLevel(OceanSampler, float3(0.5f, 0.5f, float(cascade)), topMip).zw;
+            const float2 cascadeVariance = (enabled * enabled) * slopeSecondMoment;
+            const float2 cascadeHiddenVariance = CascadeStretchToWorld(cascadeVariance, cascade);
+            unresolvedVariance += cascadeHiddenVariance;
+
+            if (cascade + 2u >= OCEAN_CASCADE_COUNT)
+            {
+                fineHiddenEnergy += cascadeHiddenVariance.x + cascadeHiddenVariance.y;
+            }
+
+            muA += rest;
+        }
+        else if (inFadeRange && (enabled > 0.0f || foamWeight > 0.0f))
         {
             const float3 uvw = float3(CascadeUv(surface_xz, cascade), float(cascade));
             const float4 derivatives = Derivatives.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv);
