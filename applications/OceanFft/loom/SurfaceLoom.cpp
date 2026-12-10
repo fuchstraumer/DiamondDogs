@@ -91,7 +91,6 @@ namespace ocean
                                          "OceanSurfaceAmplification",
                                          "OceanSurfaceMS",
                                          "OceanSurfaceGBufferFS");
-                        pass.Pin("OCEAN_USE_MESH_SHADERS", loom::AxisValue::Boolean(true));
 
                         if (declaration.WaveOps != SurfaceWaveOpsMode::Auto)
                         {
@@ -129,7 +128,6 @@ namespace ocean
                 const auto vertexDraw = [&declaration](loom::DrawBuilder& pass)
                 {
                     pass.Shaders("OceanRender", "OceanSurfaceVS", "OceanSurfaceGBufferFS");
-                    pass.Pin("OCEAN_USE_MESH_SHADERS", loom::AxisValue::Boolean(false));
 
                     if (declaration.WaveOps != SurfaceWaveOpsMode::Auto)
                     {
