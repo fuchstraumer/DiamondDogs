@@ -1,0 +1,415 @@
+implementing OceanDeferred;
+__include OceanDeferredBindings;
+__include OceanDeferredCommon;
+
+import HillaireAtmosphere;
+import ddColor;
+import ddEon;
+
+// -------------------------------------------------------------------------------------------------
+// 3. OceanDeferredLightingCS
+// Deferred shading with dual-depth refraction, wave-crest SSR, EON foam, and aerial perspective.
+// -------------------------------------------------------------------------------------------------
+
+// dispatch ((Push.Dimensions.x + 7) / 8, (Push.Dimensions.y + 7) / 8, 1)
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void OceanDeferredLightingCS(
+    uint3 id : SV_DispatchThreadID,
+    uniform DeferredLightingPushConstants Push)
+{
+    if (id.x >= Push.Dimensions.x || id.y >= Push.Dimensions.y)
+    {
+        return;
+    }
+
+    const int2 coord = int2(id.xy);
+    const float oceanDepth = OceanDepthTexture.Load(int3(coord, 0));
+    const float4 seabedColorSample = SeabedColorTexture.Load(int3(coord, 0));
+
+    if (oceanDepth <= 0.0f)
+    {
+        if (GetSurfaceDebugMode() != SURF_DEBUG_OFF)
+        {
+            HdrLightingOutput[coord] = float4(0.05f, 0.05f, 0.08f, 1.0f);
+            return;
+        }
+
+        if (GetSsrDebugMode() != SSR_DEBUG_OFF)
+        {
+            HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+            return;
+        }
+
+        if (Frame.UseBrunetonAtmosphere != 0u)
+        {
+            if (GetAtmosphereDebugMode() != ATMOS_DEBUG_OFF)
+            {
+                HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+                return;
+            }
+
+            const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
+            const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+            const float4 clipFar = float4(ndc.x, ndc.y, 0.0f, 1.0f);
+            const float3 worldFar = ClipToWorld(clipFar, Push.InvViewProjection);
+            const float3 viewDir = normalize(worldFar - View.CameraPositionTime.xyz);
+            const float3 toSun = View.SunDirectionSeabedDepth.xyz;
+            const float3 skyRadiance = SampleHillaireSkyView(
+                DeferredSkyViewLut,
+                SkyDomeSampler,
+                viewDir);
+            const float3 sunDisk = EvaluateHillaireSunDisk(
+                DeferredTransmittanceLut,
+                AtmosphereLinearSampler,
+                DeferredAtmosphereParams,
+                View.CameraPositionTime.xyz,
+                viewDir,
+                toSun);
+            HdrLightingOutput[coord] = float4((skyRadiance + sunDisk) * Frame.SkyIntensityScale, 1.0f);
+            return;
+        }
+        HdrLightingOutput[coord] = seabedColorSample;
+        return;
+    }
+
+    const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 oceanClip = float4(ndc.x, ndc.y, oceanDepth, 1.0f);
+    const float3 oceanWorldPos = ClipToWorld(oceanClip, Push.InvViewProjection);
+
+    const float4 gNormalSigma = GBufferNormalSigmaFiltered.Load(int3(coord, 0));
+    const float2 normalXz = gNormalSigma.xy;
+    const float normalY = sqrt(max(0.0f, 1.0f - dot(normalXz, normalXz)));
+    float3 normal = normalize(float3(normalXz.x, normalY, normalXz.y));
+    const float2 sigmaSq = gNormalSigma.zw;
+
+    const float4 gFoamSss = GBufferFoamSss.Load(int3(coord, 0));
+    const float whitecaps = gFoamSss.x;
+    const float underwaterFoam = gFoamSss.y;
+    const float foamRoughness = gFoamSss.z;
+    const float displacementY = oceanWorldPos.y;
+
+    const float4 gMotionFoam = GBufferMotionFoam.Load(int3(coord, 0));
+    const float2 foamNormalXy = gMotionFoam.zw;
+
+    const float3 toCamera = normalize(View.CameraPositionTime.xyz - oceanWorldPos);
+    normal = RegularizeGrazingNormal(toCamera, normal, sigmaSq);
+    const float3 toSun = View.SunDirectionSeabedDepth.xyz;
+
+    const float3 tangentX = normalize(abs(normal.y) < 0.999f
+        ? cross(float3(0.0f, 1.0f, 0.0f), normal)
+        : float3(1.0f, 0.0f, 0.0f));
+    const float3 tangentY = cross(normal, tangentX);
+
+    // Dual-depth seabed reconstruction and refracted sampling
+    const float seabedDepth = SeabedDepthTexture.Load(int3(coord, 0));
+    float3 seabedWorldPos;
+    if (seabedDepth > 0.0f)
+    {
+        const float4 seabedClip = float4(ndc.x, ndc.y, seabedDepth, 1.0f);
+        seabedWorldPos = ClipToWorld(seabedClip, Push.InvViewProjection);
+    }
+    else
+    {
+        seabedWorldPos = float3(oceanWorldPos.x, -View.SunDirectionSeabedDepth.w, oceanWorldPos.z);
+    }
+
+    const float waterPathLength = max(0.1f, length(oceanWorldPos - seabedWorldPos));
+    const float2 refractOffset = normalXz * (0.02f * saturate(waterPathLength * 0.1f));
+    const float2 refractedUv = clamp(uv + refractOffset, float2(0.001f), float2(0.999f));
+    const float3 refractedSeabedColor = SeabedColorTexture.SampleLevel(LinearClampSampler, refractedUv, 0.0f).rgb;
+
+    const float depth = max(0.1f, View.SunDirectionSeabedDepth.w);
+    const float3 waterExtinction = float3(0.22f, 0.045f, 0.015f);
+    const float viewPathLength = depth / max(0.01f, toCamera.y);
+    const float3 viewAttenuation = exp(-waterExtinction * viewPathLength);
+    const float viewTransmission = Ap1Luminance(viewAttenuation);
+    float waterOpacity = saturate(1.0f - viewTransmission);
+    waterOpacity = saturate(lerp(waterOpacity, 1.0f, smoothstep(1500.0f, 3000.0f, length(oceanWorldPos.xz - View.CameraPositionTime.xz))));
+
+    // Sky reflection evaluation
+    float3 reflectDir = reflect(-toCamera, normal);
+    reflectDir.y = max(0.01f, reflectDir.y);
+    reflectDir = normalize(reflectDir);
+
+    float3 skyRadiance = float3(0.0f);
+    if (Frame.UseBrunetonAtmosphere != 0u)
+    {
+        skyRadiance = SampleHillaireSkyView(
+            DeferredSkyViewLut,
+            SkyDomeSampler,
+            reflectDir) * Frame.SkyIntensityScale;
+    }
+    else if (Frame.UseSkyTexture != 0u)
+    {
+        const float phi = atan2(reflectDir.z, reflectDir.x);
+        const float theta = acos(clamp(reflectDir.y, -1.0f, 1.0f));
+        const float2 skyUv = float2(phi * (0.5f / 3.14159265f) + 0.5f, theta * (1.0f / 3.14159265f));
+        const float roughnessBias = 0.5f * log2(max(1.0f, (sigmaSq.x + sigmaSq.y) * 128.0f));
+        skyRadiance = SkyDomeTexture.SampleLevel(SkyDomeSampler, skyUv, roughnessBias).rgb * Frame.SkyIntensityScale;
+    }
+    else
+    {
+        // irradiance / pi is the cosine-weighted mean radiance around the reflection direction
+        skyRadiance = EvaluateShIrradiance(reflectDir, Frame.SkyShCoeffs) * (DEFERRED_INV_PI * Frame.SkyIntensityScale);
+    }
+
+    // Screen-space wave crest reflections (SSR). A fixed 12 step linear march of about 22 m along the reflection
+    // ray. It reads the full resolution depth only and never touches the Hi-Z mips. A step hits when the ray is behind
+    // the depth surface by less than a thickness in metres of view depth. The thickness limit is the step length,
+    // with a floor, because a ray that crosses the surface between two steps can be that far behind it. The hit
+    // weight fades by thickness, by ray distance, by screen distance from the shaded pixel and by screen edge, so no
+    // binary boundary remains. SsrIntensity is the maximum weight.
+    float3 reflectionColor = skyRadiance;
+    float ssrDebugHit = 0.0f;
+    float ssrDebugWeight = 0.0f;
+    int ssrDebugStep = -1;
+    float ssrDebugThickness = 0.0f;
+    float ssrDebugDistance = 0.0f;
+    if (Frame.SsrIntensity > 0.0f && reflectDir.y < 0.25f)
+    {
+        float hitWeight = 0.0f;
+        float3 hitColor = float3(0.0f);
+        float rayDist = 0.2f;
+        int hitStep = -1;
+        float hitThicknessMeters = 0.0f;
+
+        [unroll]
+        for (int step = 0; step < SSR_STEP_COUNT; ++step)
+        {
+            const float stepLength = 0.3f * pow(1.3f, float(step));
+            rayDist += stepLength;
+            const float3 marchPos = oceanWorldPos + reflectDir * rayDist;
+            const float4 marchClip = mul(View.ViewProjection, float4(marchPos, 1.0f));
+
+            if (marchClip.w <= 0.01f)
+            {
+                continue;
+            }
+
+            const float2 marchNdc = marchClip.xy / marchClip.w;
+            const float2 marchUv = float2(marchNdc.x * 0.5f + 0.5f, 0.5f - marchNdc.y * 0.5f);
+            const float marchDepth = marchClip.z / marchClip.w;
+
+            if (!all(marchUv >= 0.0f) || !all(marchUv <= 1.0f))
+            {
+                continue;
+            }
+
+            // a ray that stays inside the shaded pixel reads the pixel's own depth, which is a false hit
+            const float pixelDistance = length((marchUv - uv) * float2(Push.Dimensions));
+            const float pixelGate = smoothstep(SSR_PIXEL_GATE_START, SSR_PIXEL_GATE_END, pixelDistance);
+
+            if (pixelGate <= 0.0f)
+            {
+                continue;
+            }
+
+            const float sceneDepth = OceanDepthTexture.SampleLevel(PointClampSampler, marchUv, 0.0f);
+
+            if (sceneDepth <= marchDepth)
+            {
+                continue;
+            }
+
+            const float3 sceneWorldPos = ClipToWorld(float4(marchNdc, sceneDepth, 1.0f), Push.InvViewProjection);
+            const float sceneViewDepth = mul(View.ViewProjection, float4(sceneWorldPos, 1.0f)).w;
+            const float thicknessMeters = marchClip.w - sceneViewDepth;
+            const float thicknessLimit = max(SSR_MIN_THICKNESS_METERS, stepLength);
+
+            if (thicknessMeters <= 0.0f || thicknessMeters >= thicknessLimit)
+            {
+                continue;
+            }
+
+            const float thicknessFade = 1.0f - smoothstep(0.5f * thicknessLimit, thicknessLimit, thicknessMeters);
+            const float distanceFade = 1.0f - smoothstep(SSR_DISTANCE_FADE_START_METERS, SSR_DISTANCE_FADE_END_METERS, rayDist);
+            const float edgeFade = saturate(1.0f - max(abs(marchUv.x * 2.0f - 1.0f), abs(marchUv.y * 2.0f - 1.0f)));
+            const float3 sampledColor = HistoryColorTexture.SampleLevel(LinearClampSampler, marchUv, 0.0f).rgb;
+
+            hitStep = step;
+            hitThicknessMeters = thicknessMeters;
+
+            if (!any(isnan(sampledColor)) && !any(isinf(sampledColor)))
+            {
+                hitColor = max(float3(0.0f), sampledColor);
+                hitWeight = edgeFade * thicknessFade * distanceFade * pixelGate * Frame.SsrIntensity;
+            }
+
+            break;
+        }
+
+        reflectionColor = lerp(skyRadiance, hitColor, hitWeight);
+
+        ssrDebugHit = hitStep >= 0 ? 1.0f : 0.0f;
+        ssrDebugWeight = hitWeight;
+        ssrDebugStep = hitStep;
+        ssrDebugThickness = hitThicknessMeters;
+        ssrDebugDistance = hitStep >= 0 ? rayDist : 0.0f;
+    }
+
+    const uint ssrDebugMode = GetSsrDebugMode();
+    if (ssrDebugMode != SSR_DEBUG_OFF)
+    {
+        const float ssrScalar = EncodeSsrDebugScalar(ssrDebugMode, ssrDebugHit, ssrDebugWeight, ssrDebugStep, ssrDebugThickness, ssrDebugDistance);
+        HdrLightingOutput[coord] = float4(ssrScalar, ssrScalar, ssrScalar, 1.0f);
+        return;
+    }
+
+    const float3 activeSunRadianceAp1 = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SunRadianceAp1.xyz
+        : Frame.SunRadianceAp1;
+    const float4 activeSkyShCoeffs[9] = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SkyShCoeffs
+        : Frame.SkyShCoeffs;
+
+    // Ross-Bruneton-LEADR specular BRDF and Bruneton Fresnel
+    const float effectiveFresnel = EvaluateBrunetonFresnel(toCamera, normal, sigmaSq);
+    const float specularGain = max(0.0f, View.ShadingParameters.y);
+    const float specularSun = EvaluateOceanSpecular(
+        toSun,
+        toCamera,
+        normal,
+        tangentX,
+        tangentY,
+        sigmaSq
+    ) * specularGain;
+    const float3 sunSpecularRadiance = activeSunRadianceAp1 * specularSun;
+
+    const float tUf = 1.0f - underwaterFoam;
+    const float tUf2 = tUf * tUf;
+    const float tUf5 = tUf2 * tUf2 * tUf;
+    const float specularMask = tUf5 * (1.0f - whitecaps);
+
+    // Directional crest SSS and water body scattering
+    const float dSunCam = saturate(dot(-toSun, toCamera));
+    const float dSunCam2 = dSunCam * dSunCam;
+    const float forwardScatter = dSunCam2 * dSunCam2;
+    const float crestFactor = saturate(max(0.0f, displacementY) * 0.8f + 0.1f);
+    // the author's scatter terms from before the deferred pass: the body scatter follows the reflected sky, so the
+    // swells pick up the sky's variation
+    const float3 crestSss = activeSunRadianceAp1 * Frame.WaterScatterColorAp1 * (forwardScatter * crestFactor * Frame.SssStrength);
+    // body radiance = water-leaving reflectance (sr^-1) x downwelling irradiance: the sun on a horizontal surface plus
+    // the sky. The reflectance is that of clear open ocean
+    const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), activeSkyShCoeffs) * Frame.SkyIntensityScale;
+    const float3 downwellingIrradiance = saturate(toSun.y) * activeSunRadianceAp1 + skyDownwelling;
+    const float3 bodyScatter = Frame.WaterLeavingReflectanceAp1 * (Frame.BodyReflectanceScale * downwellingIrradiance);
+
+    const float3 underwaterColor = float3(0.05f, 0.14f, 0.16f);
+    const float3 waterSubsurface = lerp(bodyScatter, underwaterColor * Frame.WaterScatterColorAp1, underwaterFoam) + crestSss;
+
+    const float3 underwaterRadiance = (seabedDepth > 0.0f)
+        ? lerp(refractedSeabedColor, waterSubsurface, waterOpacity)
+        : (waterSubsurface * waterOpacity);
+
+    const float3 waterRadiance = lerp(underwaterRadiance, reflectionColor, effectiveFresnel)
+        + sunSpecularRadiance * specularMask;
+
+    // Portsmouth et al. (2024) EON rough diffuse foam
+    float3 foamRadiance = float3(0.0f);
+    if (whitecaps > 1.0e-4f)
+    {
+        const float3 foamAlbedo = gFoamSss.w * View.FoamTextureTint.xyz;
+        const float3 foamNormal = normalize(normal + View.FoamTextureParameters.y * float3(foamNormalXy.x, 0.0f, foamNormalXy.y));
+        const float3 foamDirect = EvaluateEonDirect(foamAlbedo, foamRoughness, foamNormal, toCamera, toSun) * activeSunRadianceAp1;
+        const float3 skyIrradiance = EvaluateShIrradiance(foamNormal, activeSkyShCoeffs) * Frame.SkyIntensityScale;
+        const float3 foamIbl = EvaluateEonIbl(foamAlbedo, foamRoughness, foamNormal, toCamera, skyIrradiance);
+        foamRadiance = foamDirect + foamIbl;
+    }
+
+    float3 finalColor = lerp(waterRadiance, foamRadiance, whitecaps);
+
+    const uint surfDebugMode = GetSurfaceDebugMode();
+    if (surfDebugMode != SURF_DEBUG_OFF)
+    {
+        float3 debugColor = float3(0.0f);
+        if (surfDebugMode == SURF_DEBUG_NORMAL)
+        {
+            debugColor = float3(normal.x * 0.5f + 0.5f, saturate(normal.y), normal.z * 0.5f + 0.5f);
+        }
+        else if (surfDebugMode == SURF_DEBUG_SLOPE
+              || surfDebugMode == SURF_DEBUG_STRETCH
+              || surfDebugMode == SURF_DEBUG_JACOBIAN
+              || surfDebugMode == SURF_DEBUG_MIP_LEVEL
+              || surfDebugMode == SURF_DEBUG_CASCADE_WEIGHTS
+              || surfDebugMode == SURF_DEBUG_SLOPE_DIRECTION
+              || surfDebugMode == SURF_DEBUG_COMPRESSION
+              || surfDebugMode == SURF_DEBUG_FINE_ENERGY)
+        {
+            debugColor = gFoamSss.xyz;
+        }
+        else if (surfDebugMode == SURF_DEBUG_LEAN_SIGMA)
+        {
+            debugColor = float3(saturate(sigmaSq.x * 10.0f), saturate(sigmaSq.y * 10.0f), 0.0f);
+        }
+        else if (surfDebugMode == SURF_DEBUG_REFLECT_DIR)
+        {
+            const float3 rawReflect = reflect(-toCamera, normal);
+            if (rawReflect.y <= 0.0f)
+            {
+                debugColor = float3(1.0f, 0.0f, 0.0f);
+            }
+            else
+            {
+                const float elev = saturate(sqrt(max(0.0f, rawReflect.y)));
+                debugColor = float3(
+                    (rawReflect.x * 0.5f + 0.5f) * 0.40f,
+                    0.25f + 0.75f * elev,
+                    (rawReflect.z * 0.5f + 0.5f) * 0.80f);
+            }
+        }
+        else if (surfDebugMode == SURF_DEBUG_FOAM_TERMS)
+        {
+            debugColor = float3(saturate(whitecaps), saturate(1.0f - specularMask), 0.0f);
+        }
+        else if (surfDebugMode == SURF_DEBUG_SPECULAR_SPLIT)
+        {
+            const float3 ap1Lum = float3(0.2722287f, 0.6740818f, 0.0536895f);
+            const float reflLum = dot(reflectionColor * effectiveFresnel, ap1Lum);
+            const float specLum = dot(sunSpecularRadiance * specularMask, ap1Lum);
+            const float sssLum = dot(waterSubsurface * waterOpacity * (1.0f - effectiveFresnel), ap1Lum);
+            debugColor = float3(saturate(reflLum * 0.5f), saturate(specLum * 0.5f), saturate(sssLum * 4.0f));
+        }
+
+        HdrLightingOutput[coord] = float4(debugColor, 1.0f);
+        return;
+    }
+
+    // Hillaire (2020) Aerial Perspective
+    if (Frame.UseBrunetonAtmosphere != 0u)
+    {
+        const float viewDistMeters = length(oceanWorldPos - View.CameraPositionTime.xyz);
+        const float4 ap = SampleHillaireAerialPerspective(
+            DeferredAerialPerspectiveLut,
+            AtmosphereLinearSampler,
+            DeferredAtmosphereParams,
+            uv,
+            viewDistMeters);
+        finalColor = finalColor * ap.a + ap.rgb * Frame.SkyIntensityScale;
+
+        const uint debugMode = GetAtmosphereDebugMode();
+        if (debugMode != ATMOS_DEBUG_OFF)
+        {
+            float debugScalar = 0.0f;
+            if (debugMode == ATMOS_DEBUG_INSCATTER)
+            {
+                debugScalar = dot(ap.rgb, float3(0.2722287f, 0.6740818f, 0.0536895f)) * 0.5f;
+            }
+            else if (debugMode == ATMOS_DEBUG_TRANSMITTANCE)
+            {
+                debugScalar = ap.a;
+            }
+            HdrLightingOutput[coord] = float4(debugScalar, debugScalar, debugScalar, 1.0f);
+            return;
+        }
+    }
+    else
+    {
+        const float horizDist = length(oceanWorldPos.xz - View.CameraPositionTime.xz);
+        const float haze = smoothstep(10000.0f, 60000.0f, horizDist);
+        finalColor = lerp(finalColor, skyRadiance, haze * 0.8f);
+    }
+
+    HdrLightingOutput[coord] = float4(finalColor, 1.0f);
+}

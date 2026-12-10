@@ -121,7 +121,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanEnvironment.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanAtmosphere.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/HillaireAtmosphere.slang"
-            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanDeferred.slang")
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang")
 set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft")
 
 add_library(ocean_simulation STATIC
