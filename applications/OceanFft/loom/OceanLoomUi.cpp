@@ -296,6 +296,36 @@ namespace ocean_loom
         (void)ocean::DrawToggle("##rotate_cascades", "Rotate cascades (tiling A/B)", "ALIGNED", "ROTATED",
                                 &sea.RotateCascades);
 
+        ocean::DrawSectionLabel("OCEAN BRDF & SHADING");
+        ocean::LightingSettings& lighting = context.Settings.Lighting;
+
+        (void)ocean::DrawSlider("##sun_specular", "Sun specular", "0 turns the sun highlight off",
+                                &surface.SunSpecular, 0.0f, 2.0f, std::format("{:.2f}", surface.SunSpecular), "x",
+                                false);
+
+        (void)ocean::DrawSlider("##sss_strength", "Subsurface scatter", "forward scattering strength",
+                                &lighting.SssStrength, 0.0f, 2.0f, std::format("{:.2f}", lighting.SssStrength), "",
+                                false);
+
+        (void)ocean::DrawSlider("##body_reflectance", "Body reflectance", "x open-ocean R_rs",
+                                &lighting.BodyReflectanceScale, 0.25f, 4.0f,
+                                std::format("{:.2f}", lighting.BodyReflectanceScale), "", false);
+
+        (void)ocean::DrawSlider("##leadr_variance", "LEADR slope scale", "geometric slope variance scale",
+                                &surface.LeadrSlopeVarianceScale, 0.0f, 3.0f,
+                                std::format("{:.2f}", surface.LeadrSlopeVarianceScale), "", false);
+
+        (void)ocean::DrawToggle("##crest_modulation", "Crest/trough modulation", "OFF", "ON",
+                                &surface.UseCrestModulation);
+
+        (void)ocean::DrawSlider("##crest_modulation_strength", "Crest modulation M",
+                                "fine slope variance gain per unit 1 - J", &surface.CrestModulationStrength, 0.0f, 2.0f,
+                                std::format("{:.2f}", surface.CrestModulationStrength), "", false);
+
+        (void)ocean::DrawSlider("##foam_roughness", "Foam roughness", "whitecap microfacet roughness scale",
+                                &surface.FoamRoughnessScale, 0.1f, 3.0f,
+                                std::format("{:.2f}", surface.FoamRoughnessScale), "", false);
+
         ocean::DrawSectionLabel("CDLOD TERRAIN MESH");
 
         float maxLevel = static_cast<float>(surface.Cdlod.MaxLevel);
@@ -320,7 +350,6 @@ namespace ocean_loom
         ocean::SeaState& seaState = context.Settings.Sea.State;
         ocean::FoamSettingsLoom& foam = context.Settings.Foam;
         ocean::SurfaceSettings& surface = context.Settings.Surface;
-        const ocean::OceanSimulationSettings& simulation = context.Simulation;
 
         (void)ocean::DrawSlider("##whitecap_threshold", "Breaking threshold",
                                 "0: violent breaking only, 1: broad whitecaps", &seaState.WhitecapThreshold, 0.0f,
@@ -334,18 +363,7 @@ namespace ocean_loom
                                 "0: blobs (determinant), 1: sharp crest lines (eigenvalue)", &seaState.CrestSharpness,
                                 0.0f, 1.0f, std::format("{:.2f}", seaState.CrestSharpness), "", false);
 
-        ocean::DrawSectionLabel("PER-CASCADE WEIGHTS");
-
-        for (uint32_t cascade = 0u; cascade < ocean::k_CascadeCount; ++cascade)
-        {
-            float& weight = context.Settings.Sea.FoamWeights[cascade];
-            const std::string sliderId = std::format("##foam_weight_{}", cascade);
-            const std::string sliderLabel = std::format("Foam weight {:.1f} m", simulation.LengthScales[cascade]);
-
-            (void)ocean::DrawSlider(sliderId.c_str(), sliderLabel, "0: cascade adds no foam, 1: as computed", &weight,
-                                    0.0f, 1.5f, std::format("{:.2f}", weight), "x", false);
-        }
-
+        // the per-cascade foam weights stay in OceanSettings (and the agent tools), not in the panel
         ocean::DrawSectionLabel("PERSISTENT FOAM");
 
         (void)DrawFlagToggle("##persistent_foam", "Persistent foam", foam.Enabled);
@@ -388,10 +406,6 @@ namespace ocean_loom
         (void)ocean::DrawSlider("##underwater_foam", "Underwater foam",
                                 "tints the water under the foam and removes its specular", &surface.UnderwaterFoam,
                                 0.0f, 2.0f, std::format("{:.2f}", surface.UnderwaterFoam), "x", false);
-
-        (void)ocean::DrawSlider("##sun_specular", "Sun specular", "0 turns the sun highlight off, for foam lookdev",
-                                &surface.SunSpecular, 0.0f, 2.0f, std::format("{:.2f}", surface.SunSpecular), "x",
-                                false);
 
         (void)ocean::DrawSlider("##foam_albedo", "Foam albedo", "gain on the brightness of the foam texture",
                                 &surface.FoamAlbedoGain, 0.0f, 4.0f, std::format("{:.2f}", surface.FoamAlbedoGain),
@@ -543,31 +557,6 @@ namespace ocean_loom
 
         (void)ocean::DrawSlider("##sky_intensity", "Sky intensity", "radiance multiplier", &lighting.SkyIntensityScale,
                                 0.0f, 10.0f, std::format("{:.2f}", lighting.SkyIntensityScale), "x", false);
-
-        ocean::DrawSectionLabel("OCEAN BRDF & SHADING");
-
-        (void)ocean::DrawSlider("##sss_strength", "Subsurface scatter", "forward scattering strength",
-                                &lighting.SssStrength, 0.0f, 2.0f, std::format("{:.2f}", lighting.SssStrength), "",
-                                false);
-
-        (void)ocean::DrawSlider("##body_reflectance", "Body reflectance", "x open-ocean R_rs",
-                                &lighting.BodyReflectanceScale, 0.25f, 4.0f,
-                                std::format("{:.2f}", lighting.BodyReflectanceScale), "", false);
-
-        (void)ocean::DrawSlider("##leadr_variance", "LEADR slope scale", "geometric slope variance scale",
-                                &surface.LeadrSlopeVarianceScale, 0.0f, 3.0f,
-                                std::format("{:.2f}", surface.LeadrSlopeVarianceScale), "", false);
-
-        (void)ocean::DrawToggle("##crest_modulation", "Crest/trough modulation", "OFF", "ON",
-                                &surface.UseCrestModulation);
-
-        (void)ocean::DrawSlider("##crest_modulation_strength", "Crest modulation M",
-                                "fine slope variance gain per unit 1 - J", &surface.CrestModulationStrength, 0.0f, 2.0f,
-                                std::format("{:.2f}", surface.CrestModulationStrength), "", false);
-
-        (void)ocean::DrawSlider("##foam_roughness", "Foam roughness", "whitecap microfacet roughness scale",
-                                &surface.FoamRoughnessScale, 0.1f, 3.0f,
-                                std::format("{:.2f}", surface.FoamRoughnessScale), "", false);
 
         (void)ocean::DrawSlider("##seabed_roughness", "Seabed roughness", "sand microfacet roughness scale",
                                 &surface.SeabedRoughnessScale, 0.1f, 3.0f,

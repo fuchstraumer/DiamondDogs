@@ -815,25 +815,24 @@ namespace ocean
     {
         bool changed = false;
 
-        constexpr std::array<std::string_view, 3> k_EnergyModels{ "JONSWAP", "ELFOUHAILY", "BRINGER" };
-        int32_t energyModel = static_cast<int32_t>(spectrum.EnergySpectrumModel);
+        // The energy spectrum is not offered: Bringer is the choice (it keeps Elfouhaily's form and corrects its
+        // short-wave part). The spreading choice keeps the three candidates still in question
+        constexpr std::array<std::string_view, 3> k_SpreadingModels{ "ELFOUHAILY", "HYBRID", "EWANS" };
+        // the DirectionalSpreadingMode value of each option: 3 Elfouhaily, 4 Hybrid, 5 Ewans
+        constexpr std::array<uint32_t, 3> k_SpreadingModes{ 3u, 4u, 5u };
+        int32_t spreadingOption = -1;
 
-        if (DrawSelectorRow("##energy_model", "Energy spectrum", k_EnergyModels, energyModel, 3))
+        for (int32_t option = 0; option < static_cast<int32_t>(k_SpreadingModes.size()); ++option)
         {
-            spectrum.EnergySpectrumModel = static_cast<uint32_t>(energyModel);
-            changed = true;
+            if (k_SpreadingModes[static_cast<size_t>(option)] == spectrum.DirectionalSpreadingMode)
+            {
+                spreadingOption = option;
+            }
         }
 
-        constexpr std::array<std::string_view, 6> k_SpreadingModels
+        if (DrawSelectorRow("##spreading_model", "Spreading model", k_SpreadingModels, spreadingOption, 3))
         {
-            "MITSUYASU", "HASSELMANN", "DONELAN", "ELFOUHAILY", "HYBRID", "EWANS",
-        };
-
-        int32_t spreadingModel = static_cast<int32_t>(spectrum.DirectionalSpreadingMode);
-
-        if (DrawSelectorRow("##spreading_model", "Spreading model", k_SpreadingModels, spreadingModel, 3))
-        {
-            spectrum.DirectionalSpreadingMode = static_cast<uint32_t>(spreadingModel);
+            spectrum.DirectionalSpreadingMode = k_SpreadingModes[static_cast<size_t>(spreadingOption)];
             changed = true;
         }
 
