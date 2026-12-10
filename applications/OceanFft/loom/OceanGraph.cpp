@@ -18,6 +18,8 @@
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ShaderLibraryTypes.hpp"
+#include "SurfaceLoom.hpp"
+#include "TemporalLoom.hpp"
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -152,7 +154,6 @@ namespace ocean_loom
         graph.Import(ImportDeclaration{ .Key = SeabedColorTexture, .Expectation = rgba16Expectation });
         graph.Import(ImportDeclaration{ .Key = SeabedDepthTexture, .Expectation = depth32Expectation });
         graph.Import(ImportDeclaration{ .Key = SkyDomeTexture, .Expectation = rgba16Expectation });
-        graph.Import(ImportDeclaration{ .Key = HistoryColorPlaceholder, .Expectation = rgba16Expectation });
         graph.Import(ImportDeclaration{ .Key = TransmittanceLut, .Expectation = rgba16Expectation });
         graph.Import(ImportDeclaration{ .Key = InscatterLut, .Expectation = rgba16Expectation });
 
@@ -275,8 +276,19 @@ namespace ocean_loom
 
     void RegisterLighting(loom::GraphBuilder& graph,
                           ocean::DeferredSpecularAaMode specular_aa,
-                          ocean::DeferredHiZMode hi_z)
+                          ocean::DeferredHiZMode hi_z,
+                          ocean::TemporalTaaMode taa,
+                          ocean::TemporalAutoExposureMode auto_exposure)
     {
+        const bool taaEnabled = taa == ocean::TemporalTaaMode::Enabled;
+
+        if (!taaEnabled)
+        {
+            const ImageExpectation rgba16Expectation =
+                ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA16Float, 1);
+            graph.Import(ImportDeclaration{ .Key = HistoryColorPlaceholder, .Expectation = rgba16Expectation });
+        }
+
         const ocean::OceanDeferredDeclaration deferredDecl
         {
             .ExtentTarget = k_Screen,
@@ -290,7 +302,7 @@ namespace ocean_loom
             .SeabedColor = SeabedColorTexture,
             .SeabedDepth = SeabedDepthTexture,
             .SkyDome = SkyDomeTexture,
-            .HistoryColor = HistoryColorPlaceholder,
+            .HistoryColor = taaEnabled ? ocean::OceanTemporalGraph::HdrHistoryKey() : HistoryColorPlaceholder,
             .TransmittanceLut = TransmittanceLut,
             .InscatterLut = InscatterLut,
             .SkyDomeSampler = SkyDomeSampler,
@@ -301,10 +313,25 @@ namespace ocean_loom
             .AfterEnvironment = std::nullopt,
             .SpecularAa = specular_aa,
             .HiZ = hi_z,
-            .HistoryBinding = ocean::DeferredHistoryBinding::Current,
+            .HistoryBinding = taaEnabled ? ocean::DeferredHistoryBinding::PreviousFrame
+                                         : ocean::DeferredHistoryBinding::Current,
         };
 
         ocean::OceanDeferredGraph::Declare(graph, deferredDecl);
+
+        const ocean::OceanTemporalDeclaration temporalDecl
+        {
+            .ExtentTarget = k_Screen,
+            .FrameConstants = OceanFrameConstants,
+            .HdrLighting = ocean::OceanDeferredGraph::HdrLightingKey(),
+            .GBufferMotionFoam = ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
+            .LinearClampSampler = LinearClampSampler,
+            .AfterDeferred = ocean::OceanDeferredGraph::GetAnchor(),
+            .Taa = taa,
+            .AutoExposure = auto_exposure,
+        };
+
+        ocean::OceanTemporalGraph::Declare(graph, temporalDecl);
     }
 
     // Old code: the ColorPipe composite call in OceanScene.cpp

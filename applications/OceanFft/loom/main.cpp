@@ -26,6 +26,7 @@
 #include "SurfaceLoom.hpp"
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
+#include "TemporalLoom.hpp"
 #include "WindowedBoot.hpp"
 #include <imgui.h>
 #include <vulkan/vulkan.h>
@@ -155,7 +156,11 @@ namespace
         ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
         ocean_loom::RegisterEnvironment(builder);
         ocean_loom::RegisterSurface(builder, ocean::SurfaceMeshShaderMode::Enabled, ocean::SurfaceWireframeMode::Fill);
-        ocean_loom::RegisterLighting(builder, ocean::DeferredSpecularAaMode::Enabled, ocean::DeferredHiZMode::Enabled);
+        ocean_loom::RegisterLighting(builder,
+                                     ocean::DeferredSpecularAaMode::Enabled,
+                                     ocean::DeferredHiZMode::Enabled,
+                                     ocean::TemporalTaaMode::Enabled,
+                                     ocean::TemporalAutoExposureMode::Enabled);
         ocean_loom::RegisterComposite(builder);
         RegisterUi(builder, arguments.Ui);
 

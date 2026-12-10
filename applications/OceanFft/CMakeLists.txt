@@ -310,6 +310,8 @@ add_executable(OceanFftLoom
     "loom/DeferredLoom.hpp"
     "loom/SurfaceLoom.cpp"
     "loom/SurfaceLoom.hpp"
+    "loom/TemporalLoom.cpp"
+    "loom/TemporalLoom.hpp"
     "loom/CdlodLoom.hpp"
     "loom/CdlodLoom.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"

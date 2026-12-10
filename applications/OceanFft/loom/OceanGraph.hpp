@@ -6,6 +6,7 @@
 #include "OceanSimulationLoom.hpp"
 #include "ResourceTypes.hpp"
 #include "SurfaceLoom.hpp"
+#include "TemporalLoom.hpp"
 #include <cstdint>
 
 namespace loom
@@ -62,7 +63,9 @@ namespace ocean_loom
     // The deferred light, the TAA resolve (history images), and auto exposure
     void RegisterLighting(loom::GraphBuilder& graph,
                           ocean::DeferredSpecularAaMode specular_aa,
-                          ocean::DeferredHiZMode hi_z);
+                          ocean::DeferredHiZMode hi_z,
+                          ocean::TemporalTaaMode taa,
+                          ocean::TemporalAutoExposureMode auto_exposure);
 
     // The ColorPipe composite into k_Screen
     void RegisterComposite(loom::GraphBuilder& graph);
