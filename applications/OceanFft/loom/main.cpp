@@ -666,6 +666,11 @@ namespace
                                  pacerSettings.VrrMaxHz,
                                  pacerSettings.MaxFramesToDisplay);
 
+        // the wavenumber above which the cascades simulate nothing, and the slope variance of the ripples there
+        const ocean::CascadeParameters cascadeParameters = ocean::MakeCascadeParameters(static_cast<uint32_t>(k_IfftSize));
+        const float rippleCutoff = cascadeParameters.CutoffsHigh[ocean::k_SurfaceCascadeCount - 1];
+        float unresolvedSlopeVariance = 0.0f;
+
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint64_t frameNumber = 0u;
@@ -706,6 +711,8 @@ namespace
             if (seaStateDirty)
             {
                 ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea);
+                const ocean::SeaStateResult resolved = ocean::ApplySeaState(settings.Sea.State, settings.Sea.SpectrumBase);
+                unresolvedSlopeVariance = ocean::UnresolvedSlopeVariance(resolved.Spectrum, rippleCutoff);
             }
 
             if (tools.ConsumeAtmosphereDirty() || panelChanges.Atmosphere)
@@ -750,8 +757,9 @@ namespace
             const ocean::LightingTerms lighting = MakeConstantSkyLighting(settings.Lighting);
             const ocean::HostViewParameters viewParams =
                 ocean::BuildViewParameters(viewFrame, cameraFrame, clockTick.Time, settings, cascades, foamStep.View, lighting);
-            const ocean::HostFrameConstants frameConstants =
+            ocean::HostFrameConstants frameConstants =
                 ocean::BuildFrameConstants(viewFrame, settings, lighting);
+            frameConstants.UnresolvedSlopeVariance = unresolvedSlopeVariance;
             const ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);
 
@@ -846,6 +854,8 @@ namespace
         ocean::OceanSimulationSettings simulationLabels{};
         simulationLabels.Size = static_cast<uint32_t>(k_IfftSize);
         simulationLabels.WaveSize = ocean::PickWaveSize(device);
+        const ocean::CascadeParameters labelCascades = ocean::MakeCascadeParameters(simulationLabels.Size);
+        std::copy_n(labelCascades.LengthScales.begin(), ocean::k_CascadeCount, simulationLabels.LengthScales.begin());
 
         const ocean_loom::PanelContext panelContext
         {

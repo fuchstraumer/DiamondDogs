@@ -312,7 +312,9 @@ public struct FrameConstants
     // the crest/trough modulation of the fine cascades: on or off (for A/B), and its strength M
     public uint UseCrestModulation;
     public float CrestModulationStrength;
-    public float2 CrestModulationPadding;
+    // the slope variance of the ripples the cascades do not simulate (UnresolvedSlopeVariance in SeaState.hpp)
+    public float UnresolvedSlopeVariance;
+    public float CrestModulationPadding;
     //
     public float CdlodMinQuadSize;
     public float CdlodQuadSizePerMeter;

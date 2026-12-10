@@ -107,6 +107,10 @@ namespace ocean
      *  spreading integrates to 1). Cascade band limits are ignored, so it reads slightly high for very long waves */
     [[nodiscard]] SeaStateReadout MeasureSpectrum(const SpectrumParameters& spectrum) noexcept;
 
+    /** @brief The wind sea's slope variance (both axes together) at wavenumbers above k_cutoff, rad/m: the ripples the
+     *  cascades do not simulate, for the shading roughness. With HeightScale. 0 for JONSWAP, which models no short waves */
+    [[nodiscard]] float UnresolvedSlopeVariance(const SpectrumParameters& spectrum, float k_cutoff) noexcept;
+
     /** @brief The whole pipe: the sea state to the spectrum, plus what it measures */
     struct SeaStateResult
     {

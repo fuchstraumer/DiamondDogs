@@ -37,8 +37,10 @@ namespace ocean
         float CdlodQuadSizePerMeter{ 0.0f };
         float CdlodMaxHorizDisplacement{ 0.0f };
         float LeadrSlopeVarianceScale{ 1.0f };
-        bool UseCrestModulation{ false };
-        float CrestModulationStrength{ 0.75f };
+        // on by default: short waves steepen on long-wave crests and flatten in the troughs. It scales the two finest
+        // cascades' slope variance in the shading and their amplitude in the vertex stage
+        bool UseCrestModulation{ true };
+        float CrestModulationStrength{ 1.5f };
         bool UseSpecularAa{ true };
         float SpecularAaStrength{ 1.0f };
         float FoamRoughnessScale{ 1.0f };

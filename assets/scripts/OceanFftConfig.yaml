@@ -31,8 +31,10 @@ ocean_physical_parameter_ranges:
     # We use a log-space distribution for cascades based on the wavelength range, so that each cascade represents
     # an approx similar range of detail in terms of frequency. Ideally, better distr. than linear cascade spacing
   - name: wavelength
-    min: 0.017 # 1.7cm is where surface tension takes over *entirely*, so stop using spectra here
-    max: 700.0 # Swell waves from strong systems cap out about here
+    # Ripples under 10 cm are not simulated: their slope variance goes to the shading roughness instead
+    # (UnresolvedSlopeVariance in SeaState.hpp). Simulated, they made a 1 m capillary tile that read as noise up close
+    min: 0.1
+    max: 600.0 # a 20 s swell, the longest the editor offers, is about 620 m
     unit: m
 
 # Parameters related to the numerical simulation aspects of the ocean simulation

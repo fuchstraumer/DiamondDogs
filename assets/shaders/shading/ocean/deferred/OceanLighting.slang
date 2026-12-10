@@ -97,9 +97,10 @@ void OceanDeferredLightingCS(
     normal = RegularizeGrazingNormal(toCamera, normal, sigmaSq);
     const float3 toSun = View.SunDirectionSeabedDepth.xyz;
 
-    const float3 tangentX = normalize(abs(normal.y) < 0.999f
-        ? cross(float3(0.0f, 1.0f, 0.0f), normal)
-        : float3(1.0f, 0.0f, 0.0f));
+    // The LEADR variances are along world x and z, so the specular's frame must be too: world x made orthogonal to
+    // the normal. A frame from cross(up, N) turns with the normal's tilt direction, and its switch for near-flat
+    // normals was a hard edge: with anisotropic variance, both drew flat, sharp-edged patches in the sun glint
+    const float3 tangentX = normalize(float3(1.0f, 0.0f, 0.0f) - normal * normal.x);
     const float3 tangentY = cross(normal, tangentX);
 
     // Dual-depth seabed reconstruction and refracted sampling

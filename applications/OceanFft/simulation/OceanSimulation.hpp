@@ -105,7 +105,7 @@ namespace ocean
          *  the subgroup size the IFFT shaders are created with (full subgroups required). See PickWaveSize. */
         uint32_t WaveSize{ 0u };
         /** @brief The patch size of each cascade, in meters, largest first */
-        std::array<float, k_CascadeCount> LengthScales{ 1050.0f, 716.02619f, 78.0563899f, 8.62988965f, 0.964005353f };
+        std::array<float, k_CascadeCount> LengthScales{ 900.0f, 675.0f, 175.271218f, 28.4843925f, 4.67714396f };
         SpectrumParameters Spectrum{};
         float Choppiness{ 1.0f };
         /** @brief true records the two fused kernels (tick + IFFT rows, IFFT columns + resolve) instead of the tick, the

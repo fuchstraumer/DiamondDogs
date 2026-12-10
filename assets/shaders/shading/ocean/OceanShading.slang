@@ -169,7 +169,8 @@ internal void SampleSurfaceAndWhitecaps(
     const float2 dNy = ddy_fine(surface.Normal.xz);
     const float2 fwidthVariance = float2(dNx.x * dNx.x + dNy.x * dNy.x, dNx.y * dNx.y + dNy.y * dNy.y);
 
-    const float2 baseVariance = float2(0.005f, 0.005f);
+    // the ripples under the finest cascade, as roughness: their slope variance, split evenly over the two axes
+    const float2 baseVariance = (0.5f * Frame.UnresolvedSlopeVariance).xx;
     const float2 leadrVariance = unresolvedVariance * Frame.LeadrSlopeVarianceScale;
     surface.SigmaSq = max(float2(1e-4f), baseVariance + leadrVariance);
     surface.DisplacementY = wave_height;

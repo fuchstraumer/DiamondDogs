@@ -93,18 +93,35 @@ float2 ComputeCdlodSurfaceXZ(OceanCdlodPatch patch,
     return surfaceXZ;
 }
 
-float3 SampleCascade(in uint cascade, in float2 surfaceXZ, in float quadSize, in float viewDistance)
+// xyz: the cascade's displacement in meters, w: its Jacobian deviation (J - 1). Both carry the distance fade
+float4 SampleCascade(in uint cascade, in float2 surfaceXZ, in float quadSize, in float viewDistance)
 {
     const float weight = CascadeDistanceWeight(cascade, viewDistance);
+
     if (weight > 0.0f)
     {
         const float3 uvw = float3(CascadeUv(surfaceXZ, cascade), float(cascade));
         const float lod = CascadeLod(cascade, quadSize);
-        const float3 sampled = Displacement.SampleLevel(OceanSampler, uvw, lod).xyz;
+        const float4 sampled = Displacement.SampleLevel(OceanSampler, uvw, lod);
         const float2 horizontal = CascadeToWorld(sampled.xz, cascade);
-        return float3(horizontal.x, sampled.y, horizontal.y) * weight;
+        return float4(horizontal.x, sampled.y, horizontal.y, sampled.w - 1.0f) * weight;
     }
-    return float3(0.0f, 0.0f, 0.0f);
+
+    return float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+// The amplitude gain of the two finest cascades on the coarse waves' crests: the shading's crest/trough modulation
+// scales their slope variance by 1 + M (1 - J), clamped, so the amplitude takes its square root. The vertex reads the
+// coarse compression from the displacement's Jacobian, which it fetches anyway
+float CrestAmplitudeGain(in float coarse_jacobian_deviation)
+{
+    if (Frame.UseCrestModulation == 0u)
+    {
+        return 1.0f;
+    }
+
+    const float varianceGain = clamp(1.0f - Frame.CrestModulationStrength * coarse_jacobian_deviation, 0.4f, 2.5f);
+    return sqrt(varianceGain);
 }
 
 OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float quadSize, in uint activeCascadeMask)
@@ -113,17 +130,31 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
     const float3 undisplacedWorldPos = float3(surfaceXZ.x, -curvatureDrop, surfaceXZ.y);
     const float viewDistance = length(undisplacedWorldPos - View.CameraPositionTime.xyz);
 
-    float3 displacement = SampleCascade(0u, surfaceXZ, quadSize, viewDistance);
+    const float4 first = SampleCascade(0u, surfaceXZ, quadSize, viewDistance);
+    float3 displacement = first.xyz;
+    // the coarse cascades run first, so their compression is known before the fine ones are scaled by it
+    float coarseJacobianDeviation = first.w;
 
     [unroll]
     for (uint cascade = 1u; cascade < OCEAN_CASCADE_COUNT; ++cascade)
     {
-        // break because if cascade 2 goes inactive, so are the rest!
+        // a cascade past its fade adds nothing, and the ones after it are finer and faded too
         if ((activeCascadeMask & (1u << (cascade - 1u))) == 0u)
         {
             continue;
         }
-        displacement += SampleCascade(cascade, surfaceXZ, quadSize, viewDistance);
+
+        const float4 sampled = SampleCascade(cascade, surfaceXZ, quadSize, viewDistance);
+
+        if (cascade + 2u >= OCEAN_CASCADE_COUNT)
+        {
+            displacement += sampled.xyz * CrestAmplitudeGain(coarseJacobianDeviation);
+        }
+        else
+        {
+            displacement += sampled.xyz;
+            coarseJacobianDeviation += sampled.w;
+        }
     }
 
     const float3 worldPosition = undisplacedWorldPos + displacement;
