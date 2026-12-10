@@ -47,12 +47,24 @@ namespace ocean
         float FoamNormalStrength{ 0.5f };
     };
 
+    struct AtmosphereSettings
+    {
+        float RayleighScale{ 1.0f };
+        float MieScale{ 1.0f };
+        float OzoneScale{ 1.0f };
+        float MieAnisotropy{ 0.8f };
+        float GroundAlbedo{ 0.3f };
+        float AerialPerspectiveMaxDistanceKm{ 32.0f };
+        float SolarIlluminance{ 12.0f };
+        float SunDiskMultiplier{ 20.0f };
+    };
+
     struct LightingSettings
     {
         // radians
         float SunElevation{ 0.5f };
         float SunAzimuth{ 2.2f };
-        bool UseBrunetonAtmosphere{ false };
+        bool UseBrunetonAtmosphere{ true };
         float SkyIntensityScale{ 1.0f };
         float SssStrength{ 0.5f };
         float BodyReflectanceScale{ 1.0f };
@@ -82,6 +94,7 @@ namespace ocean
         SeaSettings Sea{};
         FoamSettingsLoom Foam{};
         SurfaceSettings Surface{};
+        AtmosphereSettings Atmosphere{};
         LightingSettings Lighting{};
         TemporalSettings Temporal{};
         DebugSettings Debug{};

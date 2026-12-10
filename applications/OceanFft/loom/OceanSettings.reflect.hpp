@@ -129,6 +129,32 @@ struct foundation::reflect::Describe<ocean::SurfaceSettings>
 };
 
 template<>
+struct foundation::reflect::Describe<ocean::AtmosphereSettings>
+{
+    using T = ocean::AtmosphereSettings;
+
+    static constexpr std::string_view Name{ "ocean.AtmosphereSettings" };
+    static constexpr std::string_view Doc{ "Hillaire (2020) atmospheric medium and aerial perspective parameters" };
+
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "RayleighScale", &T::RayleighScale, { .Range = FieldRange{ 0.0, 10.0 } } },
+        Field<T, float>{ "MieScale", &T::MieScale, { .Range = FieldRange{ 0.0, 20.0 } } },
+        Field<T, float>{ "OzoneScale", &T::OzoneScale, { .Range = FieldRange{ 0.0, 10.0 } } },
+        Field<T, float>{ "MieAnisotropy", &T::MieAnisotropy, { .Range = FieldRange{ -0.95, 0.99 } } },
+        Field<T, float>{ "GroundAlbedo", &T::GroundAlbedo, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, float>
+        {
+            "AerialPerspectiveMaxDistanceKm",
+            &T::AerialPerspectiveMaxDistanceKm,
+            { .Unit = "km", .Range = FieldRange{ 1.0, 200.0 } },
+        },
+        Field<T, float>{ "SolarIlluminance", &T::SolarIlluminance, { .Range = FieldRange{ 0.0, 200.0 } } },
+        Field<T, float>{ "SunDiskMultiplier", &T::SunDiskMultiplier, { .Range = FieldRange{ 0.0, 500.0 } } },
+    };
+};
+
+template<>
 struct foundation::reflect::Describe<ocean::LightingSettings>
 {
     using T = ocean::LightingSettings;
@@ -200,6 +226,7 @@ struct foundation::reflect::Describe<ocean::OceanSettings>
         Field<T, ocean::SeaSettings>{ "Sea", &T::Sea },
         Field<T, ocean::FoamSettingsLoom>{ "Foam", &T::Foam },
         Field<T, ocean::SurfaceSettings>{ "Surface", &T::Surface },
+        Field<T, ocean::AtmosphereSettings>{ "Atmosphere", &T::Atmosphere },
         Field<T, ocean::LightingSettings>{ "Lighting", &T::Lighting },
         Field<T, ocean::TemporalSettings>{ "Temporal", &T::Temporal },
         Field<T, ocean::DebugSettings>{ "Debug", &T::Debug },

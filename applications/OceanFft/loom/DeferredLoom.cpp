@@ -119,7 +119,7 @@ namespace ocean
                 pass.Shader("OceanDeferred", "OceanDeferredLightingCS");
                 pass.Bind(entryPoint::View, declaration.ViewParams);
                 pass.Bind(entryPoint::Frame, declaration.FrameConstants);
-                pass.Bind(entryPoint::Atmosphere, declaration.AtmosphereParams);
+                pass.Bind(entryPoint::DeferredAtmosphereParams, declaration.AtmosphereParams);
                 pass.Bind(entryPoint::GBufferNormalSigmaFiltered, normalSigmaKey);
                 pass.Bind(entryPoint::GBufferFoamSss, declaration.GBufferFoamSss);
                 pass.Bind(entryPoint::GBufferMotionFoam, declaration.GBufferMotionFoam);
@@ -140,8 +140,10 @@ namespace ocean
 
                 pass.Bind(entryPoint::LinearClampSampler, declaration.LinearClampSampler);
                 pass.Bind(entryPoint::PointClampSampler, declaration.PointClampSampler);
-                pass.Bind(entryPoint::TransmittanceLut, declaration.TransmittanceLut);
-                pass.Bind(entryPoint::InscatterLut, declaration.InscatterLut);
+                pass.Bind(entryPoint::DeferredTransmittanceLut, declaration.TransmittanceLut);
+                pass.Bind(entryPoint::DeferredSkyViewLut, declaration.SkyViewLut);
+                pass.Bind(entryPoint::DeferredAerialPerspectiveLut, declaration.AerialPerspectiveLut);
+                pass.Bind(entryPoint::DeferredAtmosphereLighting, declaration.AtmosphereLighting);
                 pass.Bind(entryPoint::AtmosphereLinearSampler, declaration.AtmosphereLinearSampler);
                 pass.Bind(entryPoint::HdrLightingOutput, HdrLighting, loom::AccessModifier::WriteOnly);
                 pass.Params(DeferredLightingParams);

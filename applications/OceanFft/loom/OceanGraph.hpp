@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #include "DeferredLoom.hpp"
 #include "DisplayTarget.hpp"
+#include "EnvironmentLoom.hpp"
 #include "LoomKeys.hpp"
 #include "OceanFft.host.hpp"
 #include "OceanFrameData.hpp"
@@ -31,6 +32,7 @@ namespace ocean
     class FoamMaterial;
     struct CdlodSettings;
     struct SeaState;
+    struct AtmosphereSettings;
 }
 
 // The OceanFft frame as one Loom graph. Each Register function adds one stage of the frame.
@@ -60,8 +62,6 @@ namespace ocean_loom
         GraphicsResource SeabedColor{};
         GraphicsResource SeabedDepth{};
         GraphicsResource SkyDome{};
-        GraphicsResource TransmittanceLut{};
-        GraphicsResource InscatterLut{};
         GraphicsResource UiPlaceholder{};
         GraphicsResource BloomPlaceholder{};
         GraphicsResource HistoryColorPlaceholder{};
@@ -69,6 +69,7 @@ namespace ocean_loom
         std::array<GraphicsResource, k_FrameUploadSlots> FrameConstantsRing{};
         std::array<GraphicsResource, k_FrameUploadSlots> QuadtreeParamsRing{};
         std::array<GraphicsResource, k_FrameUploadSlots> SpectrumParamsRing{};
+        std::array<GraphicsResource, k_FrameUploadSlots> AtmosphereParamsRing{};
         std::unique_ptr<ocean::FoamMaterial> FoamMaterial{};
         std::array<float, 3> FoamTint{ 1.0f, 1.0f, 1.0f };
 
@@ -99,6 +100,12 @@ namespace ocean_loom
                               int32_t slot_index,
                               const ocean::SeaState& sea_state);
 
+    void UpdateAtmosphereParams(loom::Graph& graph,
+                                ResourceContext& resource_context,
+                                const GraphImports& imports,
+                                int32_t slot_index,
+                                const ocean::AtmosphereSettings& atmosphere_settings);
+
     [[nodiscard]] HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
                                                          const math::Float3& camera_position,
                                                          const ocean::CdlodSettings& settings) noexcept;
@@ -126,8 +133,8 @@ namespace ocean_loom
                             ocean::FoamMode foam_mode,
                             int32_t foam_resolution);
 
-    // The atmosphere precompute and the environment (WhenInputsChange)
-    void RegisterEnvironment(loom::GraphBuilder& graph);
+    // The Hillaire (2020) atmosphere LUTs and sky irradiance
+    void RegisterEnvironment(loom::GraphBuilder& graph, ocean::AtmosphereMode mode);
 
     // The CDLOD cull and the surface G-buffer (mesh-shader path with classic vertex fallback)
     void RegisterSurface(loom::GraphBuilder& graph,

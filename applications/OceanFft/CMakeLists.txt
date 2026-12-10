@@ -120,6 +120,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
             "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Quadtree/Quadtree.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanEnvironment.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanAtmosphere.slang"
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/HillaireAtmosphere.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanDeferred.slang")
 set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft")
 
@@ -310,6 +311,8 @@ add_executable(OceanFftLoom
     "loom/OceanSimulationLoom.hpp"
     "loom/DeferredLoom.cpp"
     "loom/DeferredLoom.hpp"
+    "loom/EnvironmentLoom.cpp"
+    "loom/EnvironmentLoom.hpp"
     "loom/SurfaceLoom.cpp"
     "loom/SurfaceLoom.hpp"
     "loom/TemporalLoom.cpp"

@@ -4,6 +4,7 @@
 #include "CompiledGraph.hpp"
 #include "DeferredLoom.hpp"
 #include "Device.hpp"
+#include "EnvironmentLoom.hpp"
 #include "FrameCapture.hpp"
 #include "GpuTimers.hpp"
 #include "GraphBuilder.hpp"
@@ -128,6 +129,9 @@ namespace ocean_loom
             HiZ,
             ExposureState,
             ExposureEv,
+            Transmittance,
+            MultiScatter,
+            SkyView,
         };
 
         struct CaptureTargetEntry
@@ -275,6 +279,39 @@ namespace ocean_loom
                 { 0.0f, 0.0f, 0.0f, 0.0f },
                 { 0.0f, 0.0f, 0.0f, 0.0f },
                 "The exposure in stops that the composite used in this frame.",
+            },
+            CaptureTargetEntry
+            {
+                "transmittance",
+                TargetId::Transmittance,
+                "float16",
+                4,
+                "r,g,b,a",
+                { 1.0f, 1.0f, 1.0f, 0.0f },
+                { 0.0f, 0.0f, 0.0f, 0.0f },
+                "Hillaire (2020) 256x64 atmospheric transmittance LUT (linear Rec.709).",
+            },
+            CaptureTargetEntry
+            {
+                "multi_scatter",
+                TargetId::MultiScatter,
+                "float16",
+                4,
+                "r,g,b,a",
+                { 1.0f, 1.0f, 1.0f, 0.0f },
+                { 0.0f, 0.0f, 0.0f, 0.0f },
+                "Hillaire (2020) 32x32 multiple scattering transfer LUT Psi_ms (linear Rec.709).",
+            },
+            CaptureTargetEntry
+            {
+                "sky_view",
+                TargetId::SkyView,
+                "float16",
+                4,
+                "r,g,b,a",
+                { 1.0f, 1.0f, 1.0f, 0.0f },
+                { 0.0f, 0.0f, 0.0f, 0.0f },
+                "Hillaire (2020) 200x100 Sky-View LUT (scene-linear AP1).",
             },
         };
 
@@ -1437,6 +1474,11 @@ namespace ocean_loom
                 SeaStateDirty = true;
             }
 
+            if (field_path.starts_with("Atmosphere"))
+            {
+                AtmosphereDirty = true;
+            }
+
             if (field_path == "Temporal.AutoExposureSpeed")
             {
                 Exposure.Speed = Settings.Temporal.AutoExposureSpeed;
@@ -1922,6 +1964,18 @@ namespace ocean_loom
                 return makeBufferSource(ocean::OceanTemporalGraph::ExposureStateKey(), sizeof(float) * 4u);
             case TargetId::ExposureEv:
                 return makeBufferSource(ocean::OceanTemporalGraph::CompositeExposureEvKey(), sizeof(float));
+            case TargetId::Transmittance:
+                return makeImageSource(ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
+                                       CommonFormats::RGBA16_Float,
+                                       rhi::ImageAspect::Color);
+            case TargetId::MultiScatter:
+                return makeImageSource(ocean::OceanAtmosphereGraph::MultiScatterLutKey(),
+                                       CommonFormats::RGBA16_Float,
+                                       rhi::ImageAspect::Color);
+            case TargetId::SkyView:
+                return makeImageSource(ocean::OceanAtmosphereGraph::SkyViewLutKey(),
+                                       CommonFormats::RGBA16_Float,
+                                       rhi::ImageAspect::Color);
             }
 
             return std::nullopt;
@@ -2121,6 +2175,7 @@ namespace ocean_loom
         bool ServerRunning{ false };
         bool QuitRequested{ false };
         bool SeaStateDirty{ false };
+        bool AtmosphereDirty{ false };
 
         std::unordered_map<uint64_t, std::string> ScopeNames;
         std::vector<PendingWait> Waits;
@@ -2262,6 +2317,15 @@ namespace ocean_loom
             pass.Uses(ocean::OceanTemporalGraph::CompositeExposureEvKey(),
                       loom::ResourceAccess::Read,
                       loom::BufferUse::TransferSource);
+            pass.Uses(ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
+                      loom::ResourceAccess::Read,
+                      loom::ImageUse::TransferSource);
+            pass.Uses(ocean::OceanAtmosphereGraph::MultiScatterLutKey(),
+                      loom::ResourceAccess::Read,
+                      loom::ImageUse::TransferSource);
+            pass.Uses(ocean::OceanAtmosphereGraph::SkyViewLutKey(),
+                      loom::ResourceAccess::Read,
+                      loom::ImageUse::TransferSource);
             pass.Record(Delegate<void(loom::RecordContext&)>::Create<OceanLoomTools, &OceanLoomTools::RecordCapture>(this));
         };
 
@@ -2317,6 +2381,13 @@ namespace ocean_loom
     {
         const bool dirty = state->SeaStateDirty;
         state->SeaStateDirty = false;
+        return dirty;
+    }
+
+    bool OceanLoomTools::ConsumeAtmosphereDirty() noexcept
+    {
+        const bool dirty = state->AtmosphereDirty;
+        state->AtmosphereDirty = false;
         return dirty;
     }
 

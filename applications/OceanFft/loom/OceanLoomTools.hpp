@@ -87,6 +87,7 @@ namespace ocean_loom
         [[nodiscard]] bool CaptureHidesUi() const noexcept;
         [[nodiscard]] bool QuitRequested() const noexcept;
         [[nodiscard]] bool ConsumeSeaStateDirty() noexcept;
+        [[nodiscard]] bool ConsumeAtmosphereDirty() noexcept;
 
         void RecordCapture(loom::RecordContext& context);
         void RecordManualExposure(loom::RecordContext& context);

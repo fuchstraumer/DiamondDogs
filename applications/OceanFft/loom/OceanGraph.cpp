@@ -7,13 +7,17 @@
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
 #include "DeferredLoom.hpp"
+#include "DisplayTarget.hpp"
 #include "DonelanBannerNormLUT.hpp"
+#include "EnvironmentLoom.hpp"
 #include "FoamStepper.hpp"
 #include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "OceanFft.host.hpp"
+#include "OceanFrameData.hpp"
+#include "OceanSettings.hpp"
 #include "OceanSimulationLoom.hpp"
 #include "OceanTypes.hpp"
 #include "PassBuilders.hpp"
@@ -26,7 +30,9 @@
 #include "RhiResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
 #include "ShaderLibraryTypes.hpp"
+#include "SurfaceLoom.hpp"
 #include "TemporalLoom.hpp"
+#include "math/MathStorage.hpp"
 #include "utility/Delegate.hpp"
 #include <array>
 #include <bit>
@@ -34,8 +40,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -52,7 +62,7 @@ namespace ocean_loom
         using SpectrumParameters = host::SpectrumParameters<Profile, lodestone::LayoutRule::Std140>;
         using OceanViewParameters = host::OceanViewParameters<Profile, lodestone::LayoutRule::Std140>;
         using FrameConstantsType = host::FrameConstants<Profile, lodestone::LayoutRule::Std140>;
-        using AtmosphereParametersType = host::AtmosphereParameters<Profile, lodestone::LayoutRule::Std140>;
+        using AtmosphereParametersType = ocean::HostHillaireAtmosphereParams;
         using OceanCdlodPatchType = host::OceanCdlodPatch<Profile, lodestone::LayoutRule::Std430>;
 
         constexpr ResourceKey<Buffer> CascadeParams{ "Ocean.CascadeParams" };
@@ -68,8 +78,6 @@ namespace ocean_loom
         constexpr ResourceKey<Image> SeabedDepthTexture{ "Ocean.SeabedDepth" };
         constexpr ResourceKey<Image> SkyDomeTexture{ "Ocean.SkyDome" };
         constexpr ResourceKey<Image> HistoryColorPlaceholder{ "Ocean.HistoryColor" };
-        constexpr ResourceKey<Image> TransmittanceLut{ "Ocean.TransmittanceLut" };
-        constexpr ResourceKey<Image> InscatterLut{ "Ocean.InscatterLut" };
         constexpr ResourceKey<Image> UiPlaceholder{ "Ocean.UiPlaceholder" };
         constexpr ResourceKey<Image> BloomPlaceholder{ "Ocean.BloomPlaceholder" };
         constexpr ResourceKey<Sampler> OceanSampler{ "Ocean.OceanSampler" };
@@ -109,11 +117,6 @@ namespace ocean_loom
                                                                                std::span<const std::byte> texel_bytes,
                                                                                ImageUsageBits usage_after_upload,
                                                                                const char* name);
-        [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateSolidImage3D(ResourceContext& rsrc_context,
-                                                                               ImageFormat format,
-                                                                               std::span<const std::byte> texel_bytes,
-                                                                               ImageUsageBits usage_after_upload,
-                                                                               const char* name);
         void DestroyIfValid(ResourceContext& rsrc_context, GraphicsResource& resource);
     }
 
@@ -130,7 +133,7 @@ namespace ocean_loom
 
         const CascadeParameters cascade = MakeCascadeParameters();
         const SpectrumParameters spectrum = std::bit_cast<SpectrumParameters>(ocean::SpectrumParameters{});
-        const AtmosphereParametersType atmosphere{};
+        const AtmosphereParametersType atmosphere = ocean::BuildHillaireAtmosphereParams(ocean::AtmosphereSettings{});
         const OceanViewParameters initialView{};
         const FrameConstantsType initialFrame{};
         const HostQuadtreeParams initialQuadtree =
@@ -164,11 +167,14 @@ namespace ocean_loom
                 CreateUniform(resource_context, std::as_bytes(std::span{ &initialQuadtree, 1 }), sizeof(initialQuadtree), "Ocean.QuadtreeParams");
             rhi::ResourceFuture<GraphicsResource> spectrumSlotFuture =
                 CreateUniform(resource_context, std::as_bytes(std::span{ &spectrum, 1 }), sizeof(spectrum), "Ocean.SpectrumParamsRing");
+            rhi::ResourceFuture<GraphicsResource> atmosphereSlotFuture =
+                CreateUniform(resource_context, std::as_bytes(std::span{ &atmosphere, 1 }), sizeof(atmosphere), "Ocean.AtmosphereParamsRing");
 
             imports.ViewParamsRing[slot] = WaitForFuture(resource_context, viewFuture);
             imports.FrameConstantsRing[slot] = WaitForFuture(resource_context, frameFuture);
             imports.QuadtreeParamsRing[slot] = WaitForFuture(resource_context, quadtreeFuture);
             imports.SpectrumParamsRing[slot] = WaitForFuture(resource_context, spectrumSlotFuture);
+            imports.AtmosphereParamsRing[slot] = WaitForFuture(resource_context, atmosphereSlotFuture);
         }
 
         graph.Supply(OceanViewParams, resource_context.ReferenceResource(imports.ViewParamsRing[0]));
@@ -294,7 +300,6 @@ namespace ocean_loom
         }
 
         const std::array<uint16_t, 4> zeroRgba16{ 0u, 0u, 0u, 0u };
-        const std::array<uint16_t, 4> oneRgba16{ 0x3C00u, 0x3C00u, 0x3C00u, 0x3C00u };
         const std::array<uint8_t, 4> transparentRgba8{ 0u, 0u, 0u, 0u };
         const float zeroDepth = 0.0f;
 
@@ -316,18 +321,6 @@ namespace ocean_loom
                                std::as_bytes(std::span{ zeroRgba16 }),
                                ImageUsageBits::ComputeShaderSRV,
                                "Ocean.SkyDome");
-        rhi::ResourceFuture<GraphicsResource> transmittanceFuture =
-            CreateSolidImage2D(resource_context,
-                               CommonFormats::RGBA16_Float,
-                               std::as_bytes(std::span{ oneRgba16 }),
-                               ImageUsageBits::ComputeShaderSRV,
-                               "Ocean.TransmittanceLut");
-        rhi::ResourceFuture<GraphicsResource> inscatterFuture =
-            CreateSolidImage3D(resource_context,
-                               CommonFormats::RGBA16_Float,
-                               std::as_bytes(std::span{ zeroRgba16 }),
-                               ImageUsageBits::ComputeShaderSRV,
-                               "Ocean.InscatterLut");
         rhi::ResourceFuture<GraphicsResource> uiFuture =
             CreateSolidImage2D(resource_context,
                                CommonFormats::RGBA8_UNorm,
@@ -344,16 +337,12 @@ namespace ocean_loom
         imports.SeabedColor = WaitForFuture(resource_context, seabedColorFuture);
         imports.SeabedDepth = WaitForFuture(resource_context, seabedDepthFuture);
         imports.SkyDome = WaitForFuture(resource_context, skyDomeFuture);
-        imports.TransmittanceLut = WaitForFuture(resource_context, transmittanceFuture);
-        imports.InscatterLut = WaitForFuture(resource_context, inscatterFuture);
         imports.UiPlaceholder = WaitForFuture(resource_context, uiFuture);
         imports.BloomPlaceholder = WaitForFuture(resource_context, bloomFuture);
 
         graph.Supply(SeabedColorTexture, std::move(seabedColorFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(SeabedDepthTexture, std::move(seabedDepthFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(SkyDomeTexture, std::move(skyDomeFuture), ImageUsageBits::ComputeShaderSRV);
-        graph.Supply(TransmittanceLut, std::move(transmittanceFuture), ImageUsageBits::ComputeShaderSRV);
-        graph.Supply(InscatterLut, std::move(inscatterFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(UiPlaceholder, std::move(uiFuture), ImageUsageBits::FragmentShaderSRV);
         graph.Supply(BloomPlaceholder, std::move(bloomFuture), ImageUsageBits::FragmentShaderSRV);
 
@@ -389,8 +378,6 @@ namespace ocean_loom
         DestroyIfValid(resource_context, imports.SeabedColor);
         DestroyIfValid(resource_context, imports.SeabedDepth);
         DestroyIfValid(resource_context, imports.SkyDome);
-        DestroyIfValid(resource_context, imports.TransmittanceLut);
-        DestroyIfValid(resource_context, imports.InscatterLut);
         DestroyIfValid(resource_context, imports.UiPlaceholder);
         DestroyIfValid(resource_context, imports.BloomPlaceholder);
         DestroyIfValid(resource_context, imports.HistoryColorPlaceholder);
@@ -401,6 +388,7 @@ namespace ocean_loom
             DestroyIfValid(resource_context, imports.FrameConstantsRing[slot]);
             DestroyIfValid(resource_context, imports.QuadtreeParamsRing[slot]);
             DestroyIfValid(resource_context, imports.SpectrumParamsRing[slot]);
+            DestroyIfValid(resource_context, imports.AtmosphereParamsRing[slot]);
         }
     }
 
@@ -464,6 +452,25 @@ namespace ocean_loom
             resource_context.SetBufferData(imports.SpectrumParamsRing[slot], std::span{ &spectrumData, 1 }, {});
         (void)resource_context.Wait(spectrumWrite, k_ResourceTimeoutNs);
         graph.Supply(SpectrumParams, resource_context.ReferenceResource(imports.SpectrumParamsRing[slot]));
+    }
+
+    void UpdateAtmosphereParams(loom::Graph& graph,
+                                ResourceContext& resource_context,
+                                const GraphImports& imports,
+                                int32_t slot_index,
+                                const ocean::AtmosphereSettings& atmosphere_settings)
+    {
+        const int32_t slot = slot_index % k_FrameUploadSlots;
+        const AtmosphereParametersType hostAtmo = ocean::BuildHillaireAtmosphereParams(atmosphere_settings);
+        const RhiBufferResourceData atmoData
+        {
+            .Data = std::as_bytes(std::span{ &hostAtmo, 1 }),
+            .DestinationOffset = 0u,
+        };
+        const rhi::OperationFuture atmoWrite =
+            resource_context.SetBufferData(imports.AtmosphereParamsRing[slot], std::span{ &atmoData, 1 }, {});
+        (void)resource_context.Wait(atmoWrite, k_ResourceTimeoutNs);
+        graph.Supply(AtmosphereParams, resource_context.ReferenceResource(imports.AtmosphereParamsRing[slot]));
     }
 
     HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
@@ -577,8 +584,6 @@ namespace ocean_loom
         graph.Import(ImportDeclaration{ .Key = SeabedColorTexture, .Expectation = rgba16Expectation });
         graph.Import(ImportDeclaration{ .Key = SeabedDepthTexture, .Expectation = r32Expectation });
         graph.Import(ImportDeclaration{ .Key = SkyDomeTexture, .Expectation = rgba16Expectation });
-        graph.Import(ImportDeclaration{ .Key = TransmittanceLut, .Expectation = rgba16Expectation });
-        graph.Import(ImportDeclaration{ .Key = InscatterLut, .Expectation = rgba16Expectation });
 
         SamplerCreateInfo oceanSampler{};
         oceanSampler.AddressU = SamplerCreateInfo::AddressMode::Repeat;
@@ -646,9 +651,17 @@ namespace ocean_loom
         ocean::OceanSimulationGraph::Declare(graph, declaration);
     }
 
-    // Placeholder until Hillaire 2020 atmosphere is added
-    void RegisterEnvironment([[maybe_unused]] loom::GraphBuilder& graph)
+    void RegisterEnvironment(loom::GraphBuilder& graph, ocean::AtmosphereMode mode)
     {
+        const ocean::OceanAtmosphereDeclaration declaration
+        {
+            .AtmosphereParams = AtmosphereParams,
+            .LinearClampSampler = LinearClampSampler,
+            .SkyViewSampler = SkyDomeSampler,
+            .Mode = mode,
+        };
+
+        ocean::OceanAtmosphereGraph::Declare(graph, declaration);
     }
 
     void RegisterSurface(loom::GraphBuilder& graph,
@@ -738,14 +751,16 @@ namespace ocean_loom
             .SeabedDepth = SeabedDepthTexture,
             .SkyDome = SkyDomeTexture,
             .HistoryColor = taaEnabled ? ocean::OceanTemporalGraph::HdrHistoryKey() : HistoryColorPlaceholder,
-            .TransmittanceLut = TransmittanceLut,
-            .InscatterLut = InscatterLut,
+            .TransmittanceLut = ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
+            .SkyViewLut = ocean::OceanAtmosphereGraph::SkyViewLutKey(),
+            .AerialPerspectiveLut = ocean::OceanAtmosphereGraph::AerialPerspectiveLutKey(),
+            .AtmosphereLighting = ocean::OceanAtmosphereGraph::AtmosphereLightingKey(),
             .SkyDomeSampler = SkyDomeSampler,
             .LinearClampSampler = LinearClampSampler,
             .PointClampSampler = PointClampSampler,
             .AtmosphereLinearSampler = LinearClampSampler,
             .AfterSurface = ocean::OceanSurfaceGraph::GetAnchor(),
-            .AfterEnvironment = std::nullopt,
+            .AfterEnvironment = ocean::OceanAtmosphereGraph::GetAnchor(),
             .SpecularAa = specular_aa,
             .HiZ = hi_z,
             .HistoryBinding = taaEnabled ? ocean::DeferredHistoryBinding::PreviousFrame
@@ -1031,41 +1046,6 @@ namespace ocean_loom
                 .Domain = ResourceDomain::GPUOnly,
                 .Flags = {},
                 .Type = ImageType::Type2D,
-                .Format = format,
-                .Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferSource | usage_after_upload,
-                .Width = 1u,
-                .Height = 1u,
-                .Depth = 1u,
-                .MipLevels = 1u,
-                .ArrayLayers = 1u,
-                .SampleCount = 1u,
-                .ViewInfo = ImageViewCreateInfo{},
-                .SamplerInfo = std::nullopt,
-                .Name = name,
-            };
-
-            return rsrc_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, usage_after_upload);
-        }
-
-        rhi::ResourceFuture<GraphicsResource> CreateSolidImage3D(ResourceContext& rsrc_context,
-                                                                 ImageFormat format,
-                                                                 std::span<const std::byte> texel_bytes,
-                                                                 ImageUsageBits usage_after_upload,
-                                                                 const char* name)
-        {
-            RhiImageResourceData imageData
-            {
-                .Data = texel_bytes,
-                .Width = 1u,
-                .Height = 1u,
-                .Depth = 1u,
-            };
-
-            ImageCreateInfo imageInfo
-            {
-                .Domain = ResourceDomain::GPUOnly,
-                .Flags = {},
-                .Type = ImageType::Type3D,
                 .Format = format,
                 .Usage = ImageUsageBits::SampledImage | ImageUsageBits::TransferSource | usage_after_upload,
                 .Width = 1u,

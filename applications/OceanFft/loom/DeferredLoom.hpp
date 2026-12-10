@@ -56,7 +56,9 @@ namespace ocean
         loom::ResourceKey<loom::Image> SkyDome;
         loom::ResourceKey<loom::Image> HistoryColor;
         loom::ResourceKey<loom::Image> TransmittanceLut;
-        loom::ResourceKey<loom::Image> InscatterLut;
+        loom::ResourceKey<loom::Image> SkyViewLut;
+        loom::ResourceKey<loom::Image> AerialPerspectiveLut;
+        loom::ResourceKey<loom::Buffer> AtmosphereLighting;
         loom::ResourceKey<loom::Sampler> SkyDomeSampler;
         loom::ResourceKey<loom::Sampler> LinearClampSampler;
         loom::ResourceKey<loom::Sampler> PointClampSampler;

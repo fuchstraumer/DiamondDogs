@@ -2,7 +2,7 @@ module OceanDeferred;
 
 import LodestoneAttributes;
 import LodestoneShims;
-import OceanAtmosphere;
+import HillaireAtmosphere;
 import ddColor;
 import ddEon;
 
@@ -86,7 +86,7 @@ public struct FrameConstants
 
 public ConstantBuffer<OceanViewParameters> View;
 public ConstantBuffer<FrameConstants> Frame;
-public ConstantBuffer<AtmosphereParameters> Atmosphere;
+public ConstantBuffer<HillaireAtmosphereParameters> DeferredAtmosphereParams;
 
 // G-Buffer resources
 [ls_extent_2d("1920", "1080")]
@@ -125,15 +125,18 @@ public Texture2D<float4> HistoryColorTexture;
 public SamplerState LinearClampSampler;
 public SamplerState PointClampSampler;
 
-// Bruneton atmosphere precomputed LUTs
+// Hillaire (2020) atmosphere LUTs and GPU-integrated sky SH + sun radiance
 [ls_extent_2d("256", "64")]
-public Texture2D<float4> TransmittanceLut;
+public Texture2D<float4> DeferredTransmittanceLut;
 
-[ls_extent_2d("64", "16")]
-public Texture2D<float4> IrradianceLut;
+[ls_extent_2d("200", "100")]
+public Texture2D<float4> DeferredSkyViewLut;
 
-[ls_extent_3d("256", "128", "32")]
-public Texture3D<float4> InscatterLut;
+[ls_extent_3d("32", "32", "32")]
+public Texture3D<float4> DeferredAerialPerspectiveLut;
+
+[ls_element_count("1")]
+public StructuredBuffer<HillaireLightingData> DeferredAtmosphereLighting;
 public SamplerState AtmosphereLinearSampler;
 
 // Hi-Z resources
@@ -459,151 +462,6 @@ internal uint GetAtmosphereDebugMode()
 }
 
 // mode 3 and 9: mu of the horizon at a height above the ground, from the height directly: 1 - (R/r)^2 = h (2R + h) / r^2
-internal float HorizonMu(float heightMeters, float groundMeters)
-{
-    const float height = max(heightMeters, 0.0f);
-    return -sqrt(height * (2.0f * groundMeters + height)) / (groundMeters + height);
-}
-
-// The u_mu formula that GetInscatterUV had before the fix: float on r and mu, with r^2 - Rg^2 as a difference of two
-// large squares. Kept here only so that the lutformula mode can show its error. The runtime does not call it.
-internal float OldFloatInscatterMuCoordinate(float r, float mu)
-{
-    const float Rg = Atmosphere.BottomRadiusKm;
-    const float Rt = Atmosphere.TopRadiusKm;
-    const float H = sqrt(max(0.0f, Rt * Rt - Rg * Rg));
-    const float rho = sqrt(max(0.0f, r * r - Rg * Rg));
-    const float mu_horiz = (r > 0.0f) ? (-rho / r) : 0.0f;
-
-    float u_mu;
-
-    if (mu < mu_horiz)
-    {
-        const float delta_g = r * r * (mu * mu - 1.0f) + Rg * Rg;
-        const float d = -r * mu - sqrt(max(0.0f, delta_g));
-        const float d_min = r - Rg;
-        const float d_max = rho;
-        const float denom = max(1e-4f, d_max - d_min);
-        u_mu = clamp(0.5f - 0.5f * ((d - d_min) / denom), 0.0f, 0.499999f);
-    }
-    else
-    {
-        const float delta_t = r * r * (mu * mu - 1.0f) + Rt * Rt;
-        const float d = -r * mu + sqrt(max(0.0f, delta_t));
-        const float d_min = Rt - r;
-        const float d_max = rho + H;
-        const float denom = max(1e-4f, d_max - d_min);
-        u_mu = clamp(0.5f + 0.5f * ((d - d_min) / denom), 0.5f, 1.0f);
-    }
-
-    return u_mu;
-}
-
-// The runtime chain of EvaluateAtmosphereAerialPerspective (the height and r * mu of the target that it looks up),
-// against the same values taken from the target position directly, and the old chain in earth-centred km.
-internal AtmosphereDebugValues ComputeAtmosphereDebugValues(
-    float3 cameraWorld,
-    float3 targetWorld,
-    float3 toSun,
-    AerialPerspectiveResult ap)
-{
-    const float groundKm = Atmosphere.BottomRadiusKm;
-    const float groundMeters = groundKm * 1000.0f;
-
-    // what the runtime looks up
-    const AerialPerspectiveGeometry geometry = ComputeAerialPerspectiveGeometry(Atmosphere, cameraWorld, targetWorld, toSun);
-    const float runtimeTargetHeightMeters = geometry.TargetHeightKm * 1000.0f;
-    const float runtimeTargetRadiusKm = groundKm + geometry.TargetHeightKm;
-    const float runtimeTargetMu = geometry.TargetRadiusTimesMuKm / runtimeTargetRadiusKm;
-    const float runtimeCameraRadiusKm = groundKm + geometry.CameraHeightKm;
-    const float runtimeCameraMu = geometry.CameraRadiusTimesMuKm / runtimeCameraRadiusKm;
-    const float runtimeCoordinate = StableInscatterMuCoordinate(
-        Atmosphere, geometry.TargetHeightKm, geometry.TargetRadiusTimesMuKm, geometry.RayIntersectsGround);
-
-    // the same values from the target position directly
-    const float3 offsetMeters = targetWorld - cameraWorld;
-    const float distanceMeters = max(length(offsetMeters), 1.0e-3f);
-    const float3 exactDir = offsetMeters / distanceMeters;
-    const float targetHeightMeters = ExactHeightMeters(targetWorld, groundMeters);
-    const float targetRadiusTimesMuMeters = dot(targetWorld, exactDir) + groundMeters * exactDir.y;
-    const float directTargetMu = targetRadiusTimesMuMeters / (groundMeters + targetHeightMeters);
-    const float cameraHeightMeters = ExactHeightMeters(cameraWorld, groundMeters);
-    const float exactCoordinate = StableInscatterMuCoordinate(
-        Atmosphere, targetHeightMeters * 0.001f, targetRadiusTimesMuMeters * 0.001f, geometry.RayIntersectsGround);
-
-    // the old chain: positions in earth-centred km, then the old float formula, then the stable formula on the same inputs
-    const float3 cameraPosKm = cameraWorld * 0.001f + float3(0.0f, groundKm, 0.0f);
-    const float3 targetPosKm = targetWorld * 0.001f + float3(0.0f, groundKm, 0.0f);
-    const float3 segment = targetPosKm - cameraPosKm;
-    const float dist = length(segment);
-    const float3 vDir = (dist > 1e-4f) ? (segment / dist) : float3(0.0f, 1.0f, 0.0f);
-    const float oldTargetRadius = length(targetPosKm);
-    const float oldTargetMu = dot(targetPosKm, vDir) / max(1e-4f, oldTargetRadius);
-    const float oldCoordinate = OldFloatInscatterMuCoordinate(oldTargetRadius, oldTargetMu);
-    const float stableOnOldInputs = StableInscatterMuCoordinate(
-        Atmosphere,
-        oldTargetRadius - groundKm,
-        oldTargetRadius * oldTargetMu,
-        RayIntersectsGroundFromHeight(Atmosphere, oldTargetRadius - groundKm, oldTargetRadius * oldTargetMu));
-
-    AtmosphereDebugValues values;
-    values.HeightErrorMeters = abs(runtimeTargetHeightMeters - targetHeightMeters);
-    values.MuError = abs(runtimeTargetMu - directTargetMu);
-    values.MuSeam = runtimeTargetMu - HorizonMu(runtimeTargetHeightMeters, groundMeters);
-    values.MuSeamCamera = runtimeCameraMu - HorizonMu(cameraHeightMeters, groundMeters);
-    values.InscatterLuminance = dot(ap.InscatterAP1, float3(0.2722287f, 0.6740818f, 0.0536895f));
-    values.TransmittanceMean = (ap.Transmittance.x + ap.Transmittance.y + ap.Transmittance.z) * (1.0f / 3.0f);
-    values.LutFormulaTexels = abs(oldCoordinate - stableOnOldInputs) * 127.0f;
-    values.LutTotalTexels = abs(runtimeCoordinate - exactCoordinate) * 127.0f;
-
-    return values;
-}
-
-// returns the gray value s of the mode, in [0, 1]
-internal float EncodeAtmosphereDebugScalar(uint mode, AtmosphereDebugValues values)
-{
-    float scalar = 0.0f;
-
-    if (mode == ATMOS_DEBUG_HEIGHT_ERROR)
-    {
-        scalar = values.HeightErrorMeters / 1.0f;
-    }
-    else if (mode == ATMOS_DEBUG_MU_ERROR)
-    {
-        scalar = values.MuError / 0.0001f;
-    }
-    else if (mode == ATMOS_DEBUG_MU_SEAM)
-    {
-        scalar = 0.5f + values.MuSeam / (2.0f * 0.05f);
-    }
-    else if (mode == ATMOS_DEBUG_INSCATTER)
-    {
-        scalar = values.InscatterLuminance / 2.0f;
-    }
-    else if (mode == ATMOS_DEBUG_TRANSMITTANCE)
-    {
-        scalar = values.TransmittanceMean;
-    }
-    else if (mode == ATMOS_DEBUG_CONSTANT)
-    {
-        scalar = 0.5f;
-    }
-    else if (mode == ATMOS_DEBUG_LUT_FORMULA)
-    {
-        scalar = values.LutFormulaTexels / 64.0f;
-    }
-    else if (mode == ATMOS_DEBUG_LUT_TOTAL)
-    {
-        scalar = values.LutTotalTexels / 64.0f;
-    }
-    else if (mode == ATMOS_DEBUG_MU_SEAM_CAMERA)
-    {
-        scalar = 0.5f + values.MuSeamCamera / (2.0f * 0.05f);
-    }
-
-    return saturate(scalar);
-}
-
 // -------------------------------------------------------------------------------------------------
 // SSR debug modes. View.ShadingParameters.w stores the mode. A mode replaces the lighting output with the gray value
 // s, and a reader decodes value = s * scale. Sky pixels are written magenta so that a reader can mask them. A pixel
@@ -732,16 +590,18 @@ void OceanDeferredLightingCS(
             const float3 worldFar = ClipToWorld(clipFar, Push.InvViewProjection);
             const float3 viewDir = normalize(worldFar - View.CameraPositionTime.xyz);
             const float3 toSun = View.SunDirectionSeabedDepth.xyz;
-            const float3 skyRadiance = EvaluateAtmosphereSkyRadiance(
-                InscatterLut,
-                TransmittanceLut,
+            const float3 skyRadiance = SampleHillaireSkyView(
+                DeferredSkyViewLut,
+                SkyDomeSampler,
+                viewDir);
+            const float3 sunDisk = EvaluateHillaireSunDisk(
+                DeferredTransmittanceLut,
                 AtmosphereLinearSampler,
-                Atmosphere,
+                DeferredAtmosphereParams,
                 View.CameraPositionTime.xyz,
                 viewDir,
-                toSun
-            );
-            HdrLightingOutput[coord] = float4(skyRadiance * Frame.SkyIntensityScale, 1.0f);
+                toSun);
+            HdrLightingOutput[coord] = float4((skyRadiance + sunDisk) * Frame.SkyIntensityScale, 1.0f);
             return;
         }
         HdrLightingOutput[coord] = seabedColorSample;
@@ -811,15 +671,10 @@ void OceanDeferredLightingCS(
     float3 skyRadiance = float3(0.0f);
     if (Frame.UseBrunetonAtmosphere != 0u)
     {
-        skyRadiance = EvaluateAtmosphereSkyRadiance(
-            InscatterLut,
-            TransmittanceLut,
-            AtmosphereLinearSampler,
-            Atmosphere,
-            View.CameraPositionTime.xyz,
-            reflectDir,
-            toSun
-        ) * Frame.SkyIntensityScale;
+        skyRadiance = SampleHillaireSkyView(
+            DeferredSkyViewLut,
+            SkyDomeSampler,
+            reflectDir) * Frame.SkyIntensityScale;
     }
     else if (Frame.UseSkyTexture != 0u)
     {
@@ -937,6 +792,13 @@ void OceanDeferredLightingCS(
         return;
     }
 
+    const float3 activeSunRadianceAp1 = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SunRadianceAp1.xyz
+        : Frame.SunRadianceAp1;
+    const float4 activeSkyShCoeffs[9] = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SkyShCoeffs
+        : Frame.SkyShCoeffs;
+
     // Ross-Bruneton-LEADR specular BRDF and Bruneton Fresnel
     const float effectiveFresnel = EvaluateBrunetonFresnel(toCamera, normal, sigmaSq);
     const float specularGain = max(0.0f, View.ShadingParameters.y);
@@ -948,7 +810,7 @@ void OceanDeferredLightingCS(
         tangentY,
         sigmaSq
     ) * specularGain;
-    const float3 sunSpecularRadiance = Frame.SunRadianceAp1 * specularSun;
+    const float3 sunSpecularRadiance = activeSunRadianceAp1 * specularSun;
 
     const float tUf = 1.0f - underwaterFoam;
     const float tUf2 = tUf * tUf;
@@ -962,11 +824,11 @@ void OceanDeferredLightingCS(
     const float crestFactor = saturate(max(0.0f, displacementY) * 0.8f + 0.1f);
     // the author's scatter terms from before the deferred pass: the body scatter follows the reflected sky, so the
     // swells pick up the sky's variation
-    const float3 crestSss = Frame.SunRadianceAp1 * Frame.WaterScatterColorAp1 * (forwardScatter * crestFactor * Frame.SssStrength);
+    const float3 crestSss = activeSunRadianceAp1 * Frame.WaterScatterColorAp1 * (forwardScatter * crestFactor * Frame.SssStrength);
     // body radiance = water-leaving reflectance (sr^-1) x downwelling irradiance: the sun on a horizontal surface plus
     // the sky. The reflectance is that of clear open ocean
-    const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), Frame.SkyShCoeffs) * Frame.SkyIntensityScale;
-    const float3 downwellingIrradiance = saturate(toSun.y) * Frame.SunRadianceAp1 + skyDownwelling;
+    const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), activeSkyShCoeffs) * Frame.SkyIntensityScale;
+    const float3 downwellingIrradiance = saturate(toSun.y) * activeSunRadianceAp1 + skyDownwelling;
     const float3 bodyScatter = Frame.WaterLeavingReflectanceAp1 * (Frame.BodyReflectanceScale * downwellingIrradiance);
 
     const float3 underwaterColor = float3(0.05f, 0.14f, 0.16f);
@@ -985,8 +847,8 @@ void OceanDeferredLightingCS(
     {
         const float3 foamAlbedo = gFoamSss.w * View.FoamTextureTint.xyz;
         const float3 foamNormal = normalize(normal + View.FoamTextureParameters.y * float3(foamNormalXy.x, 0.0f, foamNormalXy.y));
-        const float3 foamDirect = EvaluateEonDirect(foamAlbedo, foamRoughness, foamNormal, toCamera, toSun) * Frame.SunRadianceAp1;
-        const float3 skyIrradiance = EvaluateShIrradiance(foamNormal, Frame.SkyShCoeffs) * Frame.SkyIntensityScale;
+        const float3 foamDirect = EvaluateEonDirect(foamAlbedo, foamRoughness, foamNormal, toCamera, toSun) * activeSunRadianceAp1;
+        const float3 skyIrradiance = EvaluateShIrradiance(foamNormal, activeSkyShCoeffs) * Frame.SkyIntensityScale;
         const float3 foamIbl = EvaluateEonIbl(foamAlbedo, foamRoughness, foamNormal, toCamera, skyIrradiance);
         foamRadiance = foamDirect + foamIbl;
     }
@@ -1049,25 +911,30 @@ void OceanDeferredLightingCS(
         return;
     }
 
-    // Bruneton (2008) Aerial Perspective
+    // Hillaire (2020) Aerial Perspective
     if (Frame.UseBrunetonAtmosphere != 0u)
     {
-        const AerialPerspectiveResult ap = EvaluateAtmosphereAerialPerspective(
-            InscatterLut,
-            TransmittanceLut,
+        const float viewDistMeters = length(oceanWorldPos - View.CameraPositionTime.xyz);
+        const float4 ap = SampleHillaireAerialPerspective(
+            DeferredAerialPerspectiveLut,
             AtmosphereLinearSampler,
-            Atmosphere,
-            View.CameraPositionTime.xyz,
-            oceanWorldPos,
-            toSun
-        );
-        finalColor = finalColor * ap.Transmittance + ap.InscatterAP1;
+            DeferredAtmosphereParams,
+            uv,
+            viewDistMeters);
+        finalColor = finalColor * ap.a + ap.rgb * Frame.SkyIntensityScale;
 
         const uint debugMode = GetAtmosphereDebugMode();
         if (debugMode != ATMOS_DEBUG_OFF)
         {
-            const AtmosphereDebugValues debugValues = ComputeAtmosphereDebugValues(View.CameraPositionTime.xyz, oceanWorldPos, toSun, ap);
-            const float debugScalar = EncodeAtmosphereDebugScalar(debugMode, debugValues);
+            float debugScalar = 0.0f;
+            if (debugMode == ATMOS_DEBUG_INSCATTER)
+            {
+                debugScalar = dot(ap.rgb, float3(0.2722287f, 0.6740818f, 0.0536895f)) * 0.5f;
+            }
+            else if (debugMode == ATMOS_DEBUG_TRANSMITTANCE)
+            {
+                debugScalar = ap.a;
+            }
             HdrLightingOutput[coord] = float4(debugScalar, debugScalar, debugScalar, 1.0f);
             return;
         }

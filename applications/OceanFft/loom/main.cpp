@@ -1,21 +1,28 @@
 #include "ArcballCamera.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
+#include "CompiledGraph.hpp"
+#include "Declarations.hpp"
 #include "DeferredLoom.hpp"
 #include "Device.hpp"
 #include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
+#include "DeviceFilter.hpp"
 #include "DeviceRequirements.hpp"
 #include "DisplayTarget.hpp"
+#include "EnvironmentLoom.hpp"
 #include "FoamStepper.hpp"
 #include "FrameLimit.hpp"
+#include "FramePlan.hpp"
 #include "FrameTarget.hpp"
 #include "GpuPyramid.hpp"
 #include "GraphBuilder.hpp"
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
+#include "LoomError.hpp"
 #include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
 #include "OceanClock.hpp"
 #include "OceanFrameData.hpp"
 #include "OceanGraph.hpp"
@@ -24,10 +31,14 @@
 #include "OceanSimulation.hpp"
 #include "OceanSimulationLoom.hpp"
 #include "PassBuilders.hpp"
+#include "PassStatements.hpp"
 #include "PlatformSystem.hpp"
+#include "PlatformTypes.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
+#include "RhiFlags.hpp"
 #include "RhiSystem.hpp"
+#include "SeaState.hpp"
 #include "SequenceBuilder.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
@@ -35,8 +46,11 @@
 #include "SurfaceLoom.hpp"
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
+#include "TargetExtents.hpp"
 #include "TemporalLoom.hpp"
 #include "WindowedBoot.hpp"
+#include "math/MathStorage.hpp"
+#include "utility/Delegate.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <charconv>
@@ -53,6 +67,9 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 // OceanFftLoom: the OceanFft demo running on Loom. Boots a window, builds the full ocean graph from OceanGraph.cpp,
@@ -235,9 +252,24 @@ namespace
             }
 
             ImGui::SliderFloat("Choppiness", &settings->Sea.Choppiness, 0.0f, 2.0f);
-            ImGui::SliderFloat("Sun Elevation", &settings->Lighting.SunElevation, 0.02f, 1.5f);
+            ImGui::SliderFloat("Sun Elevation", &settings->Lighting.SunElevation, -0.1f, 1.5f);
             ImGui::SliderFloat("Sun Azimuth", &settings->Lighting.SunAzimuth, -3.14f, 3.14f);
             ImGui::SliderFloat("SSR Intensity", &settings->Lighting.SsrIntensity, 0.0f, 2.0f);
+
+            if (ImGui::CollapsingHeader("Atmosphere (Hillaire 2020)"))
+            {
+                bool changed = false;
+                changed |= ImGui::SliderFloat("Rayleigh Scale", &settings->Atmosphere.RayleighScale, 0.0f, 4.0f);
+                changed |= ImGui::SliderFloat("Mie Scale", &settings->Atmosphere.MieScale, 0.0f, 8.0f);
+                changed |= ImGui::SliderFloat("Ozone Scale", &settings->Atmosphere.OzoneScale, 0.0f, 4.0f);
+                changed |= ImGui::SliderFloat("Mie Anisotropy", &settings->Atmosphere.MieAnisotropy, -0.8f, 0.95f);
+
+                if (changed)
+                {
+                    atmosphereDirty = true;
+                }
+            }
+
             ImGui::Text("Camera: dist %.1f m, pitch %.2f, yaw %.2f",
                         camera->Current.Distance,
                         camera->Current.Pitch,
@@ -259,6 +291,13 @@ namespace
             hideUi = hidden;
         }
 
+        [[nodiscard]] bool ConsumeAtmosphereDirty() noexcept
+        {
+            const bool dirty = atmosphereDirty;
+            atmosphereDirty = false;
+            return dirty;
+        }
+
         void Record(loom::RecordContext& context)
         {
             if (hideUi)
@@ -277,6 +316,7 @@ namespace
         ocean::OceanSettings* settings;
         bool rendered{ false };
         bool hideUi{ false };
+        bool atmosphereDirty{ false };
     };
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -404,7 +444,7 @@ namespace
         ocean_loom::InitializeGraph(builder);
         ocean_loom::RegisterScreen(builder);
         ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
-        ocean_loom::RegisterEnvironment(builder);
+        ocean_loom::RegisterEnvironment(builder, ocean::AtmosphereMode::Hillaire);
         ocean_loom::RegisterSurface(builder, ocean::SurfaceMeshShaderMode::Enabled, ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder,
                                      ocean::DeferredSpecularAaMode::Enabled,
@@ -524,6 +564,11 @@ namespace
                 ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea.State);
             }
 
+            if (tools.ConsumeAtmosphereDirty() || ui.ConsumeAtmosphereDirty())
+            {
+                ocean_loom::UpdateAtmosphereParams(graph, resources, imports, uploadSlot, settings.Atmosphere);
+            }
+
             const auto now = std::chrono::steady_clock::now();
             const double rawDelta = std::chrono::duration<double>{ now - last }.count();
             last = now;
@@ -570,6 +615,10 @@ namespace
                                             quadtreeParams);
             ocean_loom::SetSimulationParams(graph, static_cast<float>(clockTick.Time), settings.Sea.Choppiness);
             ocean_loom::ApplyFoamStep(graph, foamStep);
+            ocean::OceanAtmosphereGraph::SetFrameParams(graph,
+                                                        viewParams.InvViewProjection,
+                                                        cameraPosition,
+                                                        lighting.SunDirection);
             SetPerFramePassParams(graph, width, height, static_cast<float>(clampedDelta), settings, exposure, viewParams);
 
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
