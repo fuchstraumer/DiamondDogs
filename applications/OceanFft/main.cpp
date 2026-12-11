@@ -4,7 +4,9 @@
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
-#include "DeferredLoom.hpp"
+#include "SceneDeferredLoom.hpp"
+#include "SceneGBufferLayout.hpp"
+#include "WaterLoom.hpp"
 #include "Device.hpp"
 #include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
@@ -573,23 +575,63 @@ namespace
         specAaParams.Push.Dimensions = { width, height };
         specAaParams.Push.SpecularAaStrength = settings.Surface.SpecularAaStrength;
         specAaParams.Push.Padding = 0.0f;
-        graph.Set(ocean::OceanDeferredGraph::SpecularAaParamsKey(), specAaParams);
+        graph.Set(ocean::OceanWaterGraph::SpecularAaParamsKey(), specAaParams);
 
-        ocean::HostHiZParams hiZParams{};
-        hiZParams.Push.DstDimensions = { (width + 1u) / 2u, (height + 1u) / 2u };
-        hiZParams.Push.SrcDimensions = { width, height };
-        graph.Set(ocean::OceanDeferredGraph::HiZParamsKey(), hiZParams);
+        // The shared opaque scene: tiles, the depth copy, and the sky and standard lighting classes
+        const math::shader_host::UInt2 tileCounts{ (width + scene::k_TileSize - 1u) / scene::k_TileSize,
+                                      (height + scene::k_TileSize - 1u) / scene::k_TileSize };
+
+        scene::HostSceneClassifyParams classifyParams{};
+        classifyParams.Push.Dimensions = { width, height };
+        classifyParams.Push.TileCounts = tileCounts;
+        graph.Set(scene::SceneDeferredGraph::ClassifyParamsKey(), classifyParams);
+
+        scene::HostSceneDepthCopyParams depthCopyParams{};
+        depthCopyParams.Push.Dimensions = { width, height };
+        depthCopyParams.Push.TileCounts = tileCounts;
+        graph.Set(scene::SceneDeferredGraph::DepthCopyParamsKey(), depthCopyParams);
+
+        const math::Float4 cameraPositionSkyScale{ view_params.CameraPositionTime.x,
+                                                   view_params.CameraPositionTime.y,
+                                                   view_params.CameraPositionTime.z,
+                                                   settings.Lighting.SkyIntensityScale };
+        const math::Float4 sunDirectionUseAtmosphere{ view_params.SunDirectionSeabedDepth.x,
+                                                      view_params.SunDirectionSeabedDepth.y,
+                                                      view_params.SunDirectionSeabedDepth.z,
+                                                      settings.Lighting.UseBrunetonAtmosphere ? 1.0f : 0.0f };
+
+        scene::HostSceneSkyParams skyParams{};
+        static_assert(sizeof(skyParams.Push.InvViewProjection) == sizeof(view_params.InvViewProjection));
+        std::memcpy(skyParams.Push.InvViewProjection, &view_params.InvViewProjection, sizeof(skyParams.Push.InvViewProjection));
+        skyParams.Push.CameraPositionSkyScale = cameraPositionSkyScale;
+        skyParams.Push.SunDirectionUseAtmosphere = sunDirectionUseAtmosphere;
+        skyParams.Push.Dimensions = { width, height };
+        skyParams.Push.InvDimensions = math::Float2{ invWidth, invHeight };
+        graph.Set(scene::SceneDeferredGraph::SkyParamsKey(), skyParams);
+
+        scene::HostSceneStandardParams standardParams{};
+        std::memcpy(standardParams.Push.InvViewProjection,
+                    &view_params.InvViewProjection,
+                    sizeof(standardParams.Push.InvViewProjection));
+        standardParams.Push.CameraPositionSkyScale = cameraPositionSkyScale;
+        standardParams.Push.SunDirectionUseAtmosphere = sunDirectionUseAtmosphere;
+        standardParams.Push.Dimensions = { width, height };
+        standardParams.Push.InvDimensions = math::Float2{ invWidth, invHeight };
+        graph.Set(scene::SceneDeferredGraph::StandardParamsKey(), standardParams);
 
         ocean::HostDeferredLightingParams lightParams{};
         static_assert(sizeof(lightParams.Push.InvViewProjection) == sizeof(view_params.InvViewProjection));
         std::memcpy(lightParams.Push.InvViewProjection, &view_params.InvViewProjection, sizeof(lightParams.Push.InvViewProjection));
         lightParams.Push.Dimensions = { width, height };
         lightParams.Push.InvDimensions = math::Float2{ invWidth, invHeight };
-        graph.Set(ocean::OceanDeferredGraph::DeferredLightingParamsKey(), lightParams);
+        graph.Set(ocean::OceanWaterGraph::DeferredLightingParamsKey(), lightParams);
 
         ocean::HostTaaParams taaParams{};
         taaParams.Push.Dimensions = { width, height };
         taaParams.Push.InvDimensions = math::Float2{ invWidth, invHeight };
+        taaParams.Push.UseTaa = (settings.Temporal.UseTaa && !settings.Temporal.RepeatableFrames) ? 1u : 0u;
+        taaParams.Push.BlendAlpha = settings.Temporal.TaaBlendAlpha;
+        taaParams.Push.Padding = math::Float2{ 0.0f, 0.0f };
         graph.Set(ocean::OceanTemporalGraph::TaaParamsKey(), taaParams);
 
         ocean::HostAutoExposureParams exposureParams{};
@@ -645,7 +687,6 @@ namespace
                                     ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder,
                                      ocean::DeferredSpecularAaMode::Enabled,
-                                     ocean::DeferredHiZMode::Enabled,
                                      taaMode,
                                      autoExposureMode);
         ocean_loom::RegisterComposite(

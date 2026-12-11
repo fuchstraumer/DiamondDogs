@@ -1,13 +1,17 @@
-# Deferred G-buffer post-passes (SpecularAA, reverse-Z Hi-Z downsample, deferred lighting).
-set(SCENE_DEFERRED_SHADER_MODULE "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang"
-    CACHE INTERNAL "The OceanDeferred Slang module")
+# The shared opaque deferred scene (README.md): the GBuffer and its clear, tile classification, the lighting classes,
+# and the temporal passes (TAA, auto exposure).
+set(SCENE_DEFERRED_SHADER_MODULES
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/scene/SceneDeferred.slang"
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/scene/SceneTemporal.slang"
+    CACHE INTERNAL "The SceneDeferred Slang modules")
 
 set(SCENE_DEFERRED_INCLUDE_DIRS
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/scene"
     "${PROJECT_SOURCE_DIR}/assets/shaders/common/Lighting"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean"
     "${PROJECT_SOURCE_DIR}/assets/shaders/common"
     ${COLOR_PIPE_COMPOSITE_INCLUDE_DIRS}
-    CACHE INTERNAL "Include directories needed to cook OceanDeferred")
+    CACHE INTERNAL "Include directories needed to cook the SceneDeferred modules")
 
 lodestone_add_shader_cook(scene_deferred_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
@@ -15,19 +19,20 @@ lodestone_add_shader_cook(scene_deferred_shaders
     TARGETS spirv
     HOST_TYPES "math/ShaderHostTypes.hpp"
     INCLUDE_DIRS ${SCENE_DEFERRED_INCLUDE_DIRS}
-    MODULES "${SCENE_DEFERRED_SHADER_MODULE}")
+    MODULES ${SCENE_DEFERRED_SHADER_MODULES})
 add_dependencies(scene_deferred_shaders color_pipe_shader_data)
 set_target_properties(scene_deferred_shaders PROPERTIES FOLDER "Modules")
 
 diamond_dogs_register_shader_modules(
-    MODULES "${SCENE_DEFERRED_SHADER_MODULE}"
+    MODULES ${SCENE_DEFERRED_SHADER_MODULES}
     INCLUDE_DIRS ${SCENE_DEFERRED_INCLUDE_DIRS}
     DEPENDS color_pipe_shader_data)
 
 ADD_MODULE(scene_deferred_loom
-    "include/DeferredLoom.hpp"
+    "include/SceneDeferredLoom.hpp"
+    "include/SceneGBufferLayout.hpp"
     "include/TemporalLoom.hpp"
-    "src/DeferredLoom.cpp"
+    "src/SceneDeferredLoom.cpp"
     "src/TemporalLoom.cpp")
 
 target_include_directories(scene_deferred_loom PUBLIC

@@ -134,6 +134,30 @@ diamond_dogs_register_shader_modules(
     INCLUDE_DIRS ${OCEAN_SHADER_INCLUDE_DIRS}
     DEPENDS ocean_fft_support_data)
 
+# The water layer (OceanDeferred: specular AA and the water lighting) has a cook of its own, with no options and no
+# policy file. In the ocean_shaders cook, a Lodestone worker sometimes fails to load the IR of HillaireAtmosphere,
+# which OceanDeferred imports ("a worker cannot load the module", ModuleLoadFailed), depending on the load order.
+set(OCEAN_WATER_SHADER_MODULE "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang")
+set(OCEAN_WATER_SHADER_INCLUDE_DIRS
+    "${PROJECT_SOURCE_DIR}/assets/shaders/common/Lighting"
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean"
+    "${PROJECT_SOURCE_DIR}/assets/shaders/common"
+    ${COLOR_PIPE_COMPOSITE_INCLUDE_DIRS})
+lodestone_add_shader_cook(ocean_water_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
+    OUTPUT_NAME OceanWater
+    TARGETS spirv
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    INCLUDE_DIRS ${OCEAN_WATER_SHADER_INCLUDE_DIRS}
+    MODULES "${OCEAN_WATER_SHADER_MODULE}")
+add_dependencies(ocean_water_shaders color_pipe_shader_data)
+set_target_properties(ocean_water_shaders PROPERTIES FOLDER "Modules")
+
+diamond_dogs_register_shader_modules(
+    MODULES "${OCEAN_WATER_SHADER_MODULE}"
+    INCLUDE_DIRS ${OCEAN_WATER_SHADER_INCLUDE_DIRS}
+    DEPENDS color_pipe_shader_data)
+
 ADD_MODULE(ocean_simulation
     "simulation/OceanSimulation.cpp"
     "simulation/OceanSimulation.hpp"
@@ -180,12 +204,14 @@ ADD_MODULE(ocean_loom
     "include/OceanSimulationLoom.hpp"
     "include/SeaStateMaskLoom.hpp"
     "include/SurfaceLoom.hpp"
+    "include/WaterLoom.hpp"
     "src/CdlodLoom.cpp"
     "src/OceanSimulationLoom.cpp"
     "src/SeaStateMaskLoom.cpp"
-    "src/SurfaceLoom.cpp")
+    "src/SurfaceLoom.cpp"
+    "src/WaterLoom.cpp")
 target_include_directories(ocean_loom PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_BINARY_DIR}/cooked")
 target_link_libraries(ocean_loom PUBLIC ocean_loom_frame gpu_pyramid_loom loom_vulkan lodestone::client_library)
-add_dependencies(ocean_loom ocean_shaders)
+add_dependencies(ocean_loom ocean_shaders ocean_water_shaders)

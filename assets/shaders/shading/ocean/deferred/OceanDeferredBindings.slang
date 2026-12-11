@@ -1,9 +1,5 @@
 implementing OceanDeferred;
 
-
-[ls_axis_boolean][ls_axis_kind("capability")]
-public extern static const bool DEFERRED_USE_WAVE_OPS = true;
-
 public struct OceanViewParameters
 {
     // must match OceanRenderCommon.slang member for member
@@ -95,15 +91,16 @@ public Texture2D<float4> GBufferFoamSss;
 [ls_extent_2d("1920", "1080")]
 public Texture2D<float4> GBufferMotionFoam;
 
-// Scene depth and seabed resources
+// The shared scene depth after the water draw, the opaque depth from before it (SceneDeferred's copy), and the lit
+// opaque colour (SceneDeferred's SceneColor). Water is where the scene depth is nearer than the opaque depth.
 [ls_extent_2d("1920", "1080")]
-public Texture2D<float> OceanDepthTexture;
+public Texture2D<float> SceneDepthTexture;
 
 [ls_extent_2d("1920", "1080")]
-public Texture2D<float4> SeabedColorTexture;
+public Texture2D<float> OpaqueDepthTexture;
 
 [ls_extent_2d("1920", "1080")]
-public Texture2D<float> SeabedDepthTexture;
+public Texture2D<float4> OpaqueColorTexture;
 
 // Environment and reflection resources
 [ls_extent_2d("8192", "4096")]
@@ -116,9 +113,6 @@ public SamplerState LinearClampSampler;
 public SamplerState PointClampSampler;
 
 // Hillaire (2020) atmosphere LUTs and GPU-integrated sky SH + sun radiance
-[ls_extent_2d("256", "64")]
-public Texture2D<float4> DeferredTransmittanceLut;
-
 [ls_extent_2d("200", "100")]
 public Texture2D<float4> DeferredSkyViewLut;
 
@@ -129,44 +123,7 @@ public Texture3D<float4> DeferredAerialPerspectiveLut;
 public StructuredBuffer<HillaireLightingData> DeferredAtmosphereLighting;
 public SamplerState AtmosphereLinearSampler;
 
-// Hi-Z resources
-[ls_extent_2d("1920", "1080")]
-public Texture2D<float> SrcDepth;
-
-[format("r32f")]
-[ls_extent_2d("960", "540")]
-public RWTexture2D<float> DstHiZMip;
-
-// HDR Lighting and TAA resources
+// The lit scene colour: the opaque colour with the water over it
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
 public RWTexture2D<float4> HdrLightingOutput;
-
-[ls_extent_2d("1920", "1080")]
-public Texture2D<float4> HdrLightingInput;
-
-[format("rgba16f")]
-[ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> HdrResolvedOutput;
-
-[format("rgba16f")]
-[ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> NextHistoryOutput;
-
-// Auto-exposure resources
-[ls_extent_2d("1920", "1080")]
-public Texture2D<float4> HdrResolvedInput;
-
-[ls_element_count("1")]
-public RWStructuredBuffer<float4> ExposureStateBuffer;
-
-// the exposure in stops that the color pipe's composite reads (ColorPipe's ExposureSource::Consumer)
-[ls_element_count("1")]
-public RWStructuredBuffer<float> CompositeExposureEv;
-
-// one partial log2 luminance sum per 16x16 tile, from OceanExposureReduceCS; 131072 tiles cover 33.5 Mpixel
-internal static const uint k_ExposureTileSize = 16u;
-internal static const uint k_MaxExposureTiles = 131072u;
-
-[ls_element_count("131072")]
-public RWStructuredBuffer<float> ExposurePartials;

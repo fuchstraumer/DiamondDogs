@@ -345,6 +345,8 @@ public struct OceanSurfaceGBufferOutput
     public float4 GBufferNormalSigma : SV_Target0;
     public float4 GBufferFoamSss : SV_Target1;
     public float4 GBufferMotionFoamAlbedo : SV_Target2;
+    // the shared scene GBuffer's motion (SceneDeferred RT3), which TAA reads
+    public float2 SceneMotion : SV_Target3;
 };
 
 [shader("fragment")]
@@ -431,5 +433,6 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
         output.GBufferFoamSss = float4(whitecaps, underwaterFoam, material.Roughness, foamLum);
     }
     output.GBufferMotionFoamAlbedo = float4(motionUv.x, motionUv.y, material.NormalXY.x, material.NormalXY.y);
+    output.SceneMotion = motionUv;
     return output;
 }

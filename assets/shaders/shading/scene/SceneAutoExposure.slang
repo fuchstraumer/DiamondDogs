@@ -1,11 +1,10 @@
-implementing OceanDeferred;
-__include OceanDeferredBindings;
-__include OceanDeferredCommon;
+implementing SceneTemporal;
+__include SceneTemporalBindings;
 import ddAlgorithm;
 import ddColor;
 
 // -------------------------------------------------------------------------------------------------
-// 5. OceanAutoExposureCS
+// 5. SceneAutoExposureCS
 // Log2 luminance reduction and exponential eye adaptation.
 // -------------------------------------------------------------------------------------------------
 
@@ -17,7 +16,7 @@ internal uint2 ExposureTileCounts(uint2 dimensions)
 // stage 1: one thread per pixel, one partial sum per 16x16 tile. dispatch over the HDR image
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void OceanExposureReduceCS(
+void SceneExposureReduceCS(
     uint3 dispatchId : SV_DispatchThreadID,
     uint3 groupId : SV_GroupID,
     uint3 groupThreadId : SV_GroupThreadID,
@@ -54,7 +53,7 @@ void OceanExposureReduceCS(
 // stage 2: one group sums the tile partials and adapts. dispatch (1, 1, 1)
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void OceanAutoExposureCS(
+void SceneAutoExposureCS(
     uint3 groupThreadId : SV_GroupThreadID,
     uniform AutoExposurePushConstants Push)
 {

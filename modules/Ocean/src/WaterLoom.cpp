@@ -1,8 +1,7 @@
-#include "DeferredLoom.hpp"
+#include "WaterLoom.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "SceneDeferred.host.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
@@ -11,22 +10,19 @@ namespace ocean
 {
     namespace
     {
-        namespace host = scene_deferred_shaders::OceanDeferred;
+        namespace host = ocean_water_shaders::OceanDeferred;
 
-        constexpr loom::ResourceKey<loom::Image> GBufferNormalSigmaFiltered{ "Ocean.Deferred.GBufferNormalSigmaFiltered" };
-        constexpr loom::ResourceKey<loom::Image> HiZDepth{ "Ocean.Deferred.HiZDepth" };
-        constexpr loom::ResourceKey<loom::Image> HdrLighting{ "Ocean.Deferred.HdrLighting" };
+        constexpr loom::ResourceKey<loom::Image> GBufferNormalSigmaFiltered{ "Ocean.Water.GBufferNormalSigmaFiltered" };
+        constexpr loom::ResourceKey<loom::Image> HdrLighting{ "Ocean.Water.HdrLighting" };
 
-        constexpr loom::SequenceKey DeferredSequence{ "Ocean.Deferred.Sequence" };
-        constexpr loom::AnchorKey DeferredDoneAnchor{ "Ocean.Deferred.Done" };
+        constexpr loom::SequenceKey DeferredSequence{ "Ocean.Water.Sequence" };
+        constexpr loom::AnchorKey DeferredDoneAnchor{ "Ocean.Water.Done" };
 
-        constexpr loom::PassKey SpecularAaPass{ "Ocean.Deferred.SpecularAa" };
-        constexpr loom::PassKey HiZDownsamplePass{ "Ocean.Deferred.HiZDownsample" };
-        constexpr loom::PassKey DeferredLightingPass{ "Ocean.Deferred.Lighting" };
+        constexpr loom::PassKey SpecularAaPass{ "Ocean.Water.SpecularAa" };
+        constexpr loom::PassKey DeferredLightingPass{ "Ocean.Water.Lighting" };
 
-        constexpr loom::ParamsKey<HostSpecularAaParams> SpecularAaParams{ "Ocean.Deferred.SpecularAaParams" };
-        constexpr loom::ParamsKey<HostHiZParams> HiZParams{ "Ocean.Deferred.HiZParams" };
-        constexpr loom::ParamsKey<HostDeferredLightingParams> DeferredLightingParams{ "Ocean.Deferred.LightingParams" };
+        constexpr loom::ParamsKey<HostSpecularAaParams> SpecularAaParams{ "Ocean.Water.SpecularAaParams" };
+        constexpr loom::ParamsKey<HostDeferredLightingParams> DeferredLightingParams{ "Ocean.Water.LightingParams" };
 
         [[nodiscard]] constexpr loom::ImageDeclaration TargetImage(loom::ResourceKey<loom::Image> key,
                                                                    loom::FrameTargetKey extent_target,
@@ -34,7 +30,7 @@ namespace ocean
                                                                    lodestone::TextureFormat format) noexcept;
     }
 
-    void OceanDeferredGraph::Declare(loom::GraphBuilder& graph, const OceanDeferredDeclaration& declaration)
+    void OceanWaterGraph::Declare(loom::GraphBuilder& graph, const OceanWaterDeclaration& declaration)
     {
         if (declaration.SpecularAa == DeferredSpecularAaMode::Enabled)
         {
@@ -42,14 +38,6 @@ namespace ocean
                                       declaration.ExtentTarget,
                                       1.0f,
                                       lodestone::TextureFormat::RGBA16Float));
-        }
-
-        if (declaration.HiZ == DeferredHiZMode::Enabled)
-        {
-            graph.Declare(TargetImage(HiZDepth,
-                                      declaration.ExtentTarget,
-                                      0.5f,
-                                      lodestone::TextureFormat::R32Float));
         }
 
         graph.Declare(TargetImage(HdrLighting,
@@ -90,24 +78,6 @@ namespace ocean
                                      specularAa);
             }
 
-            if (declaration.HiZ == DeferredHiZMode::Enabled)
-            {
-                const auto hiZDownsample = [&declaration](loom::DispatchBuilder& pass)
-                {
-                    namespace entryPoint = host::OceanHiZDownsampleCS;
-                    pass.Shader("OceanDeferred", "OceanHiZDownsampleCS");
-                    pass.Bind(entryPoint::SrcDepth, declaration.OceanDepth);
-                    pass.Bind(entryPoint::DstHiZMip, HiZDepth, loom::AccessModifier::WriteOnly);
-                    pass.Params(HiZParams);
-                    pass.DispatchThreadsOver(HiZDepth);
-                };
-
-                sequence.AddDispatch(HiZDownsamplePass,
-                                     loom::RunPolicy::EveryFrame,
-                                     loom::QueueAffinity::Graphics,
-                                     hiZDownsample);
-            }
-
             const auto deferredLighting = [&declaration](loom::DispatchBuilder& pass)
             {
                 namespace entryPoint = host::OceanDeferredLightingCS;
@@ -123,9 +93,9 @@ namespace ocean
                 pass.Bind(entryPoint::GBufferNormalSigmaFiltered, normalSigmaKey);
                 pass.Bind(entryPoint::GBufferFoamSss, declaration.GBufferFoamSss);
                 pass.Bind(entryPoint::GBufferMotionFoam, declaration.GBufferMotionFoam);
-                pass.Bind(entryPoint::OceanDepthTexture, declaration.OceanDepth);
-                pass.Bind(entryPoint::SeabedColorTexture, declaration.SeabedColor);
-                pass.Bind(entryPoint::SeabedDepthTexture, declaration.SeabedDepth);
+                pass.Bind(entryPoint::SceneDepthTexture, declaration.SceneDepth);
+                pass.Bind(entryPoint::OpaqueDepthTexture, declaration.OpaqueDepth);
+                pass.Bind(entryPoint::OpaqueColorTexture, declaration.OpaqueColor);
                 pass.Bind(entryPoint::SkyDomeTexture, declaration.SkyDome);
                 pass.Bind(entryPoint::SkyDomeSampler, declaration.SkyDomeSampler);
 
@@ -140,7 +110,6 @@ namespace ocean
 
                 pass.Bind(entryPoint::LinearClampSampler, declaration.LinearClampSampler);
                 pass.Bind(entryPoint::PointClampSampler, declaration.PointClampSampler);
-                pass.Bind(entryPoint::DeferredTransmittanceLut, declaration.TransmittanceLut);
                 pass.Bind(entryPoint::DeferredSkyViewLut, declaration.SkyViewLut);
                 pass.Bind(entryPoint::DeferredAerialPerspectiveLut, declaration.AerialPerspectiveLut);
                 pass.Bind(entryPoint::DeferredAtmosphereLighting, declaration.AtmosphereLighting);
@@ -161,52 +130,37 @@ namespace ocean
         graph.AddSequence(DeferredSequence, deferredSequence);
     }
 
-    loom::ResourceKey<loom::Image> OceanDeferredGraph::GBufferNormalSigmaFilteredKey() noexcept
+    loom::ResourceKey<loom::Image> OceanWaterGraph::GBufferNormalSigmaFilteredKey() noexcept
     {
         return GBufferNormalSigmaFiltered;
     }
 
-    loom::ResourceKey<loom::Image> OceanDeferredGraph::HiZDepthKey() noexcept
-    {
-        return HiZDepth;
-    }
-
-    loom::ResourceKey<loom::Image> OceanDeferredGraph::HdrLightingKey() noexcept
+    loom::ResourceKey<loom::Image> OceanWaterGraph::HdrLightingKey() noexcept
     {
         return HdrLighting;
     }
 
-    loom::ParamsKey<HostSpecularAaParams> OceanDeferredGraph::SpecularAaParamsKey() noexcept
+    loom::ParamsKey<HostSpecularAaParams> OceanWaterGraph::SpecularAaParamsKey() noexcept
     {
         return SpecularAaParams;
     }
 
-    loom::ParamsKey<HostHiZParams> OceanDeferredGraph::HiZParamsKey() noexcept
-    {
-        return HiZParams;
-    }
-
-    loom::ParamsKey<HostDeferredLightingParams> OceanDeferredGraph::DeferredLightingParamsKey() noexcept
+    loom::ParamsKey<HostDeferredLightingParams> OceanWaterGraph::DeferredLightingParamsKey() noexcept
     {
         return DeferredLightingParams;
     }
 
-    loom::PassKey OceanDeferredGraph::SpecularAaPassKey() noexcept
+    loom::PassKey OceanWaterGraph::SpecularAaPassKey() noexcept
     {
         return SpecularAaPass;
     }
 
-    loom::PassKey OceanDeferredGraph::HiZDownsamplePassKey() noexcept
-    {
-        return HiZDownsamplePass;
-    }
-
-    loom::PassKey OceanDeferredGraph::DeferredLightingPassKey() noexcept
+    loom::PassKey OceanWaterGraph::DeferredLightingPassKey() noexcept
     {
         return DeferredLightingPass;
     }
 
-    loom::AnchorKey OceanDeferredGraph::GetAnchor() noexcept
+    loom::AnchorKey OceanWaterGraph::GetAnchor() noexcept
     {
         return DeferredDoneAnchor;
     }

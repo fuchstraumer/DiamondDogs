@@ -1,17 +1,16 @@
-implementing OceanDeferred;
-__include OceanDeferredBindings;
-__include OceanDeferredCommon;
+implementing SceneTemporal;
+__include SceneTemporalBindings;
 import ddColor;
 
 // -------------------------------------------------------------------------------------------------
-// 4. OceanTaaResolveCS
+// 4. SceneTaaResolveCS
 // Temporal Antialiasing with Karis weighting and YCoCg variance clipping.
 // -------------------------------------------------------------------------------------------------
 
 // dispatch ((Push.Dimensions.x + 7) / 8, (Push.Dimensions.y + 7) / 8, 1)
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void OceanTaaResolveCS(
+void SceneTaaResolveCS(
     uint3 id : SV_DispatchThreadID,
     uniform TaaPushConstants Push)
 {
@@ -23,7 +22,7 @@ void OceanTaaResolveCS(
     const int2 coord = int2(id.xy);
     const float4 currentColor = HdrLightingInput.Load(int3(coord, 0));
 
-    if (Frame.UseTaa == 0u)
+    if (Push.UseTaa == 0u)
     {
         HdrResolvedOutput[coord] = currentColor;
         NextHistoryOutput[coord] = currentColor;
@@ -31,8 +30,7 @@ void OceanTaaResolveCS(
     }
 
     const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
-    const float4 motionFoam = GBufferMotionFoam.Load(int3(coord, 0));
-    const float2 motionUv = motionFoam.xy;
+    const float2 motionUv = SceneMotionTexture.Load(int3(coord, 0));
     const float2 historyUv = uv - motionUv;
     const bool offscreen = any(historyUv < float2(0.0f)) || any(historyUv > float2(1.0f));
 
@@ -71,7 +69,7 @@ void OceanTaaResolveCS(
     const float wCurrent = 1.0f / (1.0f + max(0.0f, lumWeights));
     const float wHistory = 1.0f / (1.0f + max(0.0f, histLumWeights));
 
-    const float alpha = (offscreen || Frame.UseTaa == 0u) ? 1.0f : clamp(Frame.TaaBlendAlpha, 0.01f, 0.5f);
+    const float alpha = (offscreen || Push.UseTaa == 0u) ? 1.0f : clamp(Push.BlendAlpha, 0.01f, 0.5f);
     const float3 resolvedRgb = (currentColor.rgb * wCurrent * alpha + historyRgb * wHistory * (1.0f - alpha))
         / max(1e-5f, wCurrent * alpha + wHistory * (1.0f - alpha));
 

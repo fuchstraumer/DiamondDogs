@@ -6,7 +6,8 @@
 #include "CommandBuffer.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
-#include "DeferredLoom.hpp"
+#include "SceneDeferredLoom.hpp"
+#include "WaterLoom.hpp"
 #include "DisplayTarget.hpp"
 #include "DonelanBannerNormLUT.hpp"
 #include "AtmosphereLoom.hpp"
@@ -75,8 +76,6 @@ namespace ocean_loom
         constexpr ResourceKey<Image> NormalizationLut{ "Ocean.NormalizationLut" };
         constexpr ResourceKey<Image> FoamSurfaceTexture{ "Ocean.FoamSurface" };
         constexpr ResourceKey<Image> FoamNormalTexture{ "Ocean.FoamNormal" };
-        constexpr ResourceKey<Image> SeabedColorTexture{ "Ocean.SeabedColor" };
-        constexpr ResourceKey<Image> SeabedDepthTexture{ "Ocean.SeabedDepth" };
         constexpr ResourceKey<Image> SkyDomeTexture{ "Ocean.SkyDome" };
         constexpr ResourceKey<Image> HistoryColorPlaceholder{ "Ocean.HistoryColor" };
         constexpr ResourceKey<Image> UiPlaceholder{ "Ocean.UiPlaceholder" };
@@ -302,20 +301,7 @@ namespace ocean_loom
 
         const std::array<uint16_t, 4> zeroRgba16{ 0u, 0u, 0u, 0u };
         const std::array<uint8_t, 4> transparentRgba8{ 0u, 0u, 0u, 0u };
-        const float zeroDepth = 0.0f;
 
-        rhi::ResourceFuture<GraphicsResource> seabedColorFuture =
-            CreateSolidImage2D(resource_context,
-                               CommonFormats::RGBA16_Float,
-                               std::as_bytes(std::span{ zeroRgba16 }),
-                               ImageUsageBits::ComputeShaderSRV,
-                               "Ocean.SeabedColor");
-        rhi::ResourceFuture<GraphicsResource> seabedDepthFuture =
-            CreateSolidImage2D(resource_context,
-                               CommonFormats::R32_Float,
-                               std::as_bytes(std::span{ &zeroDepth, 1 }),
-                               ImageUsageBits::ComputeShaderSRV,
-                               "Ocean.SeabedDepth");
         rhi::ResourceFuture<GraphicsResource> skyDomeFuture =
             CreateSolidImage2D(resource_context,
                                CommonFormats::RGBA16_Float,
@@ -335,14 +321,10 @@ namespace ocean_loom
                                ImageUsageBits::FragmentShaderSRV,
                                "Ocean.BloomPlaceholder");
 
-        imports.SeabedColor = WaitForFuture(resource_context, seabedColorFuture);
-        imports.SeabedDepth = WaitForFuture(resource_context, seabedDepthFuture);
         imports.SkyDome = WaitForFuture(resource_context, skyDomeFuture);
         imports.UiPlaceholder = WaitForFuture(resource_context, uiFuture);
         imports.BloomPlaceholder = WaitForFuture(resource_context, bloomFuture);
 
-        graph.Supply(SeabedColorTexture, std::move(seabedColorFuture), ImageUsageBits::ComputeShaderSRV);
-        graph.Supply(SeabedDepthTexture, std::move(seabedDepthFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(SkyDomeTexture, std::move(skyDomeFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(UiPlaceholder, std::move(uiFuture), ImageUsageBits::FragmentShaderSRV);
         graph.Supply(BloomPlaceholder, std::move(bloomFuture), ImageUsageBits::FragmentShaderSRV);
@@ -376,8 +358,6 @@ namespace ocean_loom
         DestroyIfValid(resource_context, imports.NormalizationLut);
         DestroyIfValid(resource_context, imports.FallbackFoamSurface);
         DestroyIfValid(resource_context, imports.FallbackFoamNormal);
-        DestroyIfValid(resource_context, imports.SeabedColor);
-        DestroyIfValid(resource_context, imports.SeabedDepth);
         DestroyIfValid(resource_context, imports.SkyDome);
         DestroyIfValid(resource_context, imports.UiPlaceholder);
         DestroyIfValid(resource_context, imports.BloomPlaceholder);
@@ -548,16 +528,6 @@ namespace ocean_loom
         return ManualExposurePass;
     }
 
-    loom::ResourceKey<loom::Image> SeabedColorKey() noexcept
-    {
-        return SeabedColorTexture;
-    }
-
-    loom::ResourceKey<loom::Image> SeabedDepthKey() noexcept
-    {
-        return SeabedDepthTexture;
-    }
-
     void InitializeGraph(loom::GraphBuilder& graph)
     {
         graph.Import(BufferImportDeclaration{ .Key = CascadeParams, .ByteSize = sizeof(CascadeParameters) });
@@ -580,10 +550,6 @@ namespace ocean_loom
 
         const ImageExpectation rgba16Expectation =
             ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA16Float, 1);
-        const ImageExpectation r32Expectation =
-            ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
-        graph.Import(ImportDeclaration{ .Key = SeabedColorTexture, .Expectation = rgba16Expectation });
-        graph.Import(ImportDeclaration{ .Key = SeabedDepthTexture, .Expectation = r32Expectation });
         graph.Import(ImportDeclaration{ .Key = SkyDomeTexture, .Expectation = rgba16Expectation });
 
         SamplerCreateInfo oceanSampler{};
@@ -716,6 +682,9 @@ namespace ocean_loom
             .FoamNormal = FoamNormalTexture,
             .SeaStateMask = ocean::OceanSeaStateMaskGraph::MaskKey(),
             .OceanSampler = OceanSampler,
+            .SceneDepth = scene::SceneDeferredGraph::DepthKey(),
+            .SceneMotion = scene::SceneDeferredGraph::MotionKey(),
+            .AfterOpaque = scene::SceneDeferredGraph::OpaqueLitAnchor(),
             .AfterSimulation = ocean::OceanSimulationGraph::GetAnchor(),
             .AfterCdlod = ocean::QuadtreeCDLOD::GetAnchor(),
             .AfterSeaStateMask = ocean::OceanSeaStateMaskGraph::GetAnchor(),
@@ -729,7 +698,6 @@ namespace ocean_loom
 
     void RegisterLighting(loom::GraphBuilder& graph,
                           ocean::DeferredSpecularAaMode specular_aa,
-                          ocean::DeferredHiZMode hi_z,
                           ocean::TemporalTaaMode taa,
                           ocean::TemporalAutoExposureMode auto_exposure)
     {
@@ -742,7 +710,26 @@ namespace ocean_loom
             graph.Import(ImportDeclaration{ .Key = HistoryColorPlaceholder, .Expectation = rgba16Expectation });
         }
 
-        const ocean::OceanDeferredDeclaration deferredDecl
+        // The shared opaque scene. OceanFft has no opaque producer yet, so the GBuffer stays clear: every pixel is sky.
+        scene::SceneDeferredGraph::DeclareGBuffer(graph, scene::SceneGBufferDeclaration{ .ExtentTarget = k_Screen });
+
+        const scene::SceneLightingDeclaration sceneLightingDecl
+        {
+            .ExtentTarget = k_Screen,
+            .AtmosphereParams = AtmosphereParams,
+            .TransmittanceLut = ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
+            .SkyViewLut = ocean::OceanAtmosphereGraph::SkyViewLutKey(),
+            .AerialPerspectiveLut = ocean::OceanAtmosphereGraph::AerialPerspectiveLutKey(),
+            .AtmosphereLighting = ocean::OceanAtmosphereGraph::AtmosphereLightingKey(),
+            .SkyViewSampler = SkyDomeSampler,
+            .LinearSampler = LinearClampSampler,
+            .AfterEnvironment = ocean::OceanAtmosphereGraph::GetAnchor(),
+            .AfterProducers = {},
+        };
+
+        scene::SceneDeferredGraph::DeclareLighting(graph, sceneLightingDecl);
+
+        const ocean::OceanWaterDeclaration waterDecl
         {
             .ExtentTarget = k_Screen,
             .ViewParams = OceanViewParams,
@@ -751,12 +738,11 @@ namespace ocean_loom
             .GBufferNormalSigma = ocean::OceanSurfaceGraph::GBufferNormalSigmaKey(),
             .GBufferFoamSss = ocean::OceanSurfaceGraph::GBufferFoamSssKey(),
             .GBufferMotionFoam = ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
-            .OceanDepth = ocean::OceanSurfaceGraph::DepthKey(),
-            .SeabedColor = SeabedColorTexture,
-            .SeabedDepth = SeabedDepthTexture,
+            .SceneDepth = scene::SceneDeferredGraph::DepthKey(),
+            .OpaqueDepth = scene::SceneDeferredGraph::OpaqueDepthKey(),
+            .OpaqueColor = scene::SceneDeferredGraph::SceneColorKey(),
             .SkyDome = SkyDomeTexture,
             .HistoryColor = taaEnabled ? ocean::OceanTemporalGraph::HdrHistoryKey() : HistoryColorPlaceholder,
-            .TransmittanceLut = ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
             .SkyViewLut = ocean::OceanAtmosphereGraph::SkyViewLutKey(),
             .AerialPerspectiveLut = ocean::OceanAtmosphereGraph::AerialPerspectiveLutKey(),
             .AtmosphereLighting = ocean::OceanAtmosphereGraph::AtmosphereLightingKey(),
@@ -767,21 +753,19 @@ namespace ocean_loom
             .AfterSurface = ocean::OceanSurfaceGraph::GetAnchor(),
             .AfterEnvironment = ocean::OceanAtmosphereGraph::GetAnchor(),
             .SpecularAa = specular_aa,
-            .HiZ = hi_z,
             .HistoryBinding = taaEnabled ? ocean::DeferredHistoryBinding::PreviousFrame
                                          : ocean::DeferredHistoryBinding::Current,
         };
 
-        ocean::OceanDeferredGraph::Declare(graph, deferredDecl);
+        ocean::OceanWaterGraph::Declare(graph, waterDecl);
 
         const ocean::OceanTemporalDeclaration temporalDecl
         {
             .ExtentTarget = k_Screen,
-            .FrameConstants = OceanFrameConstants,
-            .HdrLighting = ocean::OceanDeferredGraph::HdrLightingKey(),
-            .GBufferMotionFoam = ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
+            .HdrLighting = ocean::OceanWaterGraph::HdrLightingKey(),
+            .SceneMotion = scene::SceneDeferredGraph::MotionKey(),
             .LinearClampSampler = LinearClampSampler,
-            .AfterDeferred = ocean::OceanDeferredGraph::GetAnchor(),
+            .AfterDeferred = ocean::OceanWaterGraph::GetAnchor(),
             .Taa = taa,
             .AutoExposure = auto_exposure,
         };
@@ -843,7 +827,7 @@ namespace ocean_loom
                 const ResourceKey<Image> sceneKey =
                     (taa == ocean::TemporalTaaMode::Enabled)
                         ? ocean::OceanTemporalGraph::HdrResolvedKey()
-                        : ocean::OceanDeferredGraph::HdrLightingKey();
+                        : ocean::OceanWaterGraph::HdrLightingKey();
                 const ResourceKey<Buffer> exposureKey =
                     (auto_exposure == ocean::TemporalAutoExposureMode::Enabled)
                         ? ocean::OceanTemporalGraph::CompositeExposureEvKey()

@@ -28,7 +28,6 @@ namespace ocean
         constexpr loom::ResourceKey<loom::Image> GBufferNormalSigma{ "Ocean.Surface.GBufferNormalSigma" };
         constexpr loom::ResourceKey<loom::Image> GBufferFoamSss{ "Ocean.Surface.GBufferFoamSss" };
         constexpr loom::ResourceKey<loom::Image> GBufferMotionFoam{ "Ocean.Surface.GBufferMotionFoam" };
-        constexpr loom::ResourceKey<loom::Image> OceanDepth{ "Ocean.Surface.Depth" };
 
         constexpr loom::ResourceKey<loom::Buffer> IndirectTaskArgs{ "Ocean.Surface.IndirectTaskArgs" };
         constexpr loom::ResourceKey<loom::Buffer> IndirectDrawIndexedArgs{ "Ocean.Surface.IndirectDrawIndexedArgs" };
@@ -47,7 +46,7 @@ namespace ocean
                                                                    lodestone::TextureFormat format) noexcept;
         [[nodiscard]] constexpr loom::RasterState SurfaceRasterState(SurfaceWireframeMode wireframe) noexcept;
         void BindSharedSurfaceResources(loom::DrawBuilder& pass, const OceanSurfaceDeclaration& declaration);
-        void BindSurfaceAttachments(loom::DrawBuilder& pass, SurfaceWireframeMode wireframe);
+        void BindSurfaceAttachments(loom::DrawBuilder& pass, const OceanSurfaceDeclaration& declaration);
     }
 
     void OceanSurfaceGraph::Declare(loom::GraphBuilder& graph, const OceanSurfaceDeclaration& declaration)
@@ -55,14 +54,19 @@ namespace ocean
         graph.Declare(TargetImage(GBufferNormalSigma, declaration.ExtentTarget, lodestone::TextureFormat::RGBA16Float));
         graph.Declare(TargetImage(GBufferFoamSss, declaration.ExtentTarget, lodestone::TextureFormat::RGBA16Float));
         graph.Declare(TargetImage(GBufferMotionFoam, declaration.ExtentTarget, lodestone::TextureFormat::RGBA16Float));
-        graph.Declare(TargetImage(OceanDepth, declaration.ExtentTarget, lodestone::TextureFormat::Depth32Float));
 
         const auto surfacePaths = [&declaration](loom::PathListBuilder& paths)
         {
             paths.Produces(GBufferNormalSigma);
             paths.Produces(GBufferFoamSss);
             paths.Produces(GBufferMotionFoam);
-            paths.Produces(OceanDepth);
+            paths.Produces(declaration.SceneDepth);
+            paths.Produces(declaration.SceneMotion);
+
+            if (!declaration.AfterOpaque.Name.empty())
+            {
+                paths.After(declaration.AfterOpaque);
+            }
 
             if (!declaration.AfterSimulation.Name.empty())
             {
@@ -104,7 +108,7 @@ namespace ocean
                         }
 
                         BindSharedSurfaceResources(pass, declaration);
-                        BindSurfaceAttachments(pass, declaration.Wireframe);
+                        BindSurfaceAttachments(pass, declaration);
                         pass.DrawMeshTasksIndirect(IndirectTaskArgs, 0);
                     };
 
@@ -144,7 +148,7 @@ namespace ocean
                     pass.Bind(host::PatchVertices, PatchVertices);
                     pass.StaticParams(HostSurfaceVsParams{});
                     pass.IndexBuffer(PatchIndices, loom::IndexType::UInt32);
-                    BindSurfaceAttachments(pass, declaration.Wireframe);
+                    BindSurfaceAttachments(pass, declaration);
                     pass.DrawIndirect(IndirectDrawIndexedArgs);
                 };
 
@@ -175,11 +179,6 @@ namespace ocean
     loom::ResourceKey<loom::Image> OceanSurfaceGraph::GBufferMotionFoamKey() noexcept
     {
         return GBufferMotionFoam;
-    }
-
-    loom::ResourceKey<loom::Image> OceanSurfaceGraph::DepthKey() noexcept
-    {
-        return OceanDepth;
     }
 
     loom::ResourceKey<loom::Buffer> OceanSurfaceGraph::PatchVerticesKey() noexcept
@@ -277,7 +276,7 @@ namespace ocean
             pass.Bind(host::OceanSampler, declaration.OceanSampler);
         }
 
-        void BindSurfaceAttachments(loom::DrawBuilder& pass, SurfaceWireframeMode wireframe)
+        void BindSurfaceAttachments(loom::DrawBuilder& pass, const OceanSurfaceDeclaration& declaration)
         {
             pass.Color(0,
                        GBufferNormalSigma,
@@ -294,12 +293,17 @@ namespace ocean
                        loom::ColorLoad::Clear(0.0f, 0.0f, 0.0f, 0.0f),
                        loom::AttachmentStore::Store,
                        loom::BlendMode::Opaque);
-            pass.Depth(OceanDepth,
-                       loom::DepthLoad::Clear(0.0f),
+            pass.Color(3,
+                       declaration.SceneMotion,
+                       loom::ColorLoad::Keep(),
+                       loom::AttachmentStore::Store,
+                       loom::BlendMode::Opaque);
+            pass.Depth(declaration.SceneDepth,
+                       loom::DepthLoad::Keep(),
                        loom::AttachmentStore::Store,
                        loom::CompareOp::GreaterOrEqual,
                        loom::DepthWrite::Enabled);
-            pass.Raster(SurfaceRasterState(wireframe));
+            pass.Raster(SurfaceRasterState(declaration.Wireframe));
         }
     }
 }

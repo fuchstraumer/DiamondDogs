@@ -3,7 +3,8 @@
 #include "CommandBuffer.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
-#include "DeferredLoom.hpp"
+#include "SceneDeferredLoom.hpp"
+#include "WaterLoom.hpp"
 #include "Device.hpp"
 #include "AtmosphereLoom.hpp"
 #include "FrameCapture.hpp"
@@ -137,10 +138,9 @@ namespace ocean_loom
             NormalSigmaFiltered,
             FoamSss,
             MotionFoam,
-            SeabedColor,
+            OpaqueColor,
             OceanDepth,
-            SeabedDepth,
-            HiZ,
+            OpaqueDepth,
             ExposureState,
             ExposureEv,
             Transmittance,
@@ -230,14 +230,14 @@ namespace ocean_loom
             },
             CaptureTargetEntry
             {
-                "seabed_color",
-                TargetId::SeabedColor,
+                "opaque_color",
+                TargetId::OpaqueColor,
                 "float16",
                 4,
                 "r,g,b,a",
                 { 1.0f, 1.0f, 1.0f, 0.0f },
                 { 0.0f, 0.0f, 0.0f, 0.0f },
-                "The lit seabed image before the water: scene-linear AP1.",
+                "The lit opaque scene before the water (SceneDeferred SceneColor): scene-linear AP1.",
             },
             CaptureTargetEntry
             {
@@ -248,29 +248,18 @@ namespace ocean_loom
                 "depth",
                 { 1.0f, 0.0f, 0.0f, 0.0f },
                 { 0.0f, 0.0f, 0.0f, 0.0f },
-                "The water surface depth buffer. Reverse Z: 1 is near, 0 is far or no water.",
+                "The scene depth after the water draw. Reverse Z: 1 is near, 0 is far or nothing drawn.",
             },
             CaptureTargetEntry
             {
-                "seabed_depth",
-                TargetId::SeabedDepth,
+                "opaque_depth",
+                TargetId::OpaqueDepth,
                 "float32",
                 1,
                 "depth",
                 { 1.0f, 0.0f, 0.0f, 0.0f },
                 { 0.0f, 0.0f, 0.0f, 0.0f },
-                "The seabed depth buffer. Reverse Z: 1 is near, 0 is far.",
-            },
-            CaptureTargetEntry
-            {
-                "hiz",
-                TargetId::HiZ,
-                "float32",
-                1,
-                "depth",
-                { 1.0f, 0.0f, 0.0f, 0.0f },
-                { 0.0f, 0.0f, 0.0f, 0.0f },
-                "Half size: each texel is the nearest (largest, reverse Z) of a 2x2 block of ocean_depth.",
+                "The opaque depth, copied before the water draw. Reverse Z: 1 is near, 0 is far.",
             },
             CaptureTargetEntry
             {
@@ -1939,7 +1928,7 @@ namespace ocean_loom
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::HdrLighting:
-                return makeImageSource(ocean::OceanDeferredGraph::HdrLightingKey(),
+                return makeImageSource(ocean::OceanWaterGraph::HdrLightingKey(),
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::NormalSigma:
@@ -1947,7 +1936,7 @@ namespace ocean_loom
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::NormalSigmaFiltered:
-                return makeImageSource(ocean::OceanDeferredGraph::GBufferNormalSigmaFilteredKey(),
+                return makeImageSource(ocean::OceanWaterGraph::GBufferNormalSigmaFilteredKey(),
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::FoamSss:
@@ -1958,20 +1947,16 @@ namespace ocean_loom
                 return makeImageSource(ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
-            case TargetId::SeabedColor:
-                return makeImageSource(SeabedColorKey(),
+            case TargetId::OpaqueColor:
+                return makeImageSource(scene::SceneDeferredGraph::SceneColorKey(),
                                        CommonFormats::RGBA16_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::OceanDepth:
-                return makeImageSource(ocean::OceanSurfaceGraph::DepthKey(),
+                return makeImageSource(scene::SceneDeferredGraph::DepthKey(),
                                        CommonFormats::Depth32,
                                        rhi::ImageAspect::Depth);
-            case TargetId::SeabedDepth:
-                return makeImageSource(SeabedDepthKey(),
-                                       CommonFormats::R32_Float,
-                                       rhi::ImageAspect::Color);
-            case TargetId::HiZ:
-                return makeImageSource(ocean::OceanDeferredGraph::HiZDepthKey(),
+            case TargetId::OpaqueDepth:
+                return makeImageSource(scene::SceneDeferredGraph::OpaqueDepthKey(),
                                        CommonFormats::R32_Float,
                                        rhi::ImageAspect::Color);
             case TargetId::ExposureState:
@@ -2302,13 +2287,13 @@ namespace ocean_loom
             pass.Uses(ocean::OceanTemporalGraph::HdrResolvedKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
-            pass.Uses(ocean::OceanDeferredGraph::HdrLightingKey(),
+            pass.Uses(ocean::OceanWaterGraph::HdrLightingKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
             pass.Uses(ocean::OceanSurfaceGraph::GBufferNormalSigmaKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
-            pass.Uses(ocean::OceanDeferredGraph::GBufferNormalSigmaFilteredKey(),
+            pass.Uses(ocean::OceanWaterGraph::GBufferNormalSigmaFilteredKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
             pass.Uses(ocean::OceanSurfaceGraph::GBufferFoamSssKey(),
@@ -2317,12 +2302,13 @@ namespace ocean_loom
             pass.Uses(ocean::OceanSurfaceGraph::GBufferMotionFoamKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
-            pass.Uses(SeabedColorKey(), loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
-            pass.Uses(ocean::OceanSurfaceGraph::DepthKey(),
+            pass.Uses(scene::SceneDeferredGraph::SceneColorKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
-            pass.Uses(SeabedDepthKey(), loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
-            pass.Uses(ocean::OceanDeferredGraph::HiZDepthKey(),
+            pass.Uses(scene::SceneDeferredGraph::DepthKey(),
+                      loom::ResourceAccess::Read,
+                      loom::ImageUse::TransferSource);
+            pass.Uses(scene::SceneDeferredGraph::OpaqueDepthKey(),
                       loom::ResourceAccess::Read,
                       loom::ImageUse::TransferSource);
             pass.Uses(ocean::OceanTemporalGraph::ExposureStateKey(),

@@ -12,7 +12,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = scene_deferred_shaders::OceanDeferred;
+        namespace host = scene_deferred_shaders::SceneTemporal;
 
         constexpr int32_t k_AutoExposureGroupSize = 16;
 
@@ -86,10 +86,9 @@ namespace ocean
             {
                 const auto taaResolve = [&declaration](loom::DispatchBuilder& pass)
                 {
-                    namespace entryPoint = host::OceanTaaResolveCS;
-                    pass.Shader("OceanDeferred", "OceanTaaResolveCS");
-                    pass.Bind(entryPoint::Frame, declaration.FrameConstants);
-                    pass.Bind(entryPoint::GBufferMotionFoam, declaration.GBufferMotionFoam);
+                    namespace entryPoint = host::SceneTaaResolveCS;
+                    pass.Shader("SceneTemporal", "SceneTaaResolveCS");
+                    pass.Bind(entryPoint::SceneMotionTexture, declaration.SceneMotion);
                     pass.Bind(entryPoint::HdrLightingInput, declaration.HdrLighting);
                     pass.BindPrevious(entryPoint::HistoryColorTexture, HdrHistory);
                     pass.Bind(entryPoint::LinearClampSampler, declaration.LinearClampSampler);
@@ -107,7 +106,6 @@ namespace ocean
 
             if (declaration.AutoExposure == TemporalAutoExposureMode::Enabled)
             {
-                
                 const loom::ResourceKey<loom::Image> resolvedInputKey =
                     (declaration.Taa == TemporalTaaMode::Enabled)
                         ? HdrResolved
@@ -115,8 +113,8 @@ namespace ocean
 
                 const auto exposureReduce = [resolvedInputKey](loom::DispatchBuilder& pass)
                 {
-                    namespace entryPoint = host::OceanExposureReduceCS;
-                    pass.Shader("OceanDeferred", "OceanExposureReduceCS");
+                    namespace entryPoint = host::SceneExposureReduceCS;
+                    pass.Shader("SceneTemporal", "SceneExposureReduceCS");
                     pass.Bind(entryPoint::HdrResolvedInput, resolvedInputKey);
                     pass.Bind(entryPoint::ExposurePartials, ExposurePartials, loom::AccessModifier::WriteOnly);
                     pass.Params(ExposureReduceParams);
@@ -130,8 +128,8 @@ namespace ocean
 
                 const auto autoExposure = [](loom::DispatchBuilder& pass)
                 {
-                    namespace entryPoint = host::OceanAutoExposureCS;
-                    pass.Shader("OceanDeferred", "OceanAutoExposureCS");
+                    namespace entryPoint = host::SceneAutoExposureCS;
+                    pass.Shader("SceneTemporal", "SceneAutoExposureCS");
                     pass.Bind(entryPoint::ExposurePartials, ExposurePartials, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::ExposureStateBuffer, ExposureState);
                     pass.Bind(entryPoint::CompositeExposureEv,

@@ -49,6 +49,11 @@ namespace ocean
         // the wind sea's energy scale (OceanSeaStateMaskGraph, or a weather simulation's image)
         loom::ResourceKey<loom::Image> SeaStateMask;
         loom::ResourceKey<loom::Sampler> OceanSampler;
+        // The shared scene depth and motion (SceneDeferred). The water tests against the opaque depth and writes both.
+        loom::ResourceKey<loom::Image> SceneDepth;
+        loom::ResourceKey<loom::Image> SceneMotion;
+        // SceneDeferred's OpaqueLit: the water draws after the opaque scene is lit and its depth is copied
+        loom::AnchorKey AfterOpaque;
         loom::AnchorKey AfterSimulation;
         loom::AnchorKey AfterCdlod;
         loom::AnchorKey AfterSeaStateMask;
@@ -57,7 +62,8 @@ namespace ocean
         SurfaceWireframeMode Wireframe{ SurfaceWireframeMode::Fill };
     };
 
-    // Declares the ocean surface G-buffer pass and its Loom PathList. When MeshShaders is Enabled, both the task/mesh
+    // Declares the ocean surface G-buffer pass and its Loom PathList. The ocean's own G-buffer is private to the water
+    // layer; the depth and motion are the shared scene targets. When MeshShaders is Enabled, both the task/mesh
     // path and the classic indexed-indirect vertex path are registered; Loom picks the mesh path at compile time when
     // the device supports DeviceCapability::MeshShader, and falls back to the vertex path otherwise.
     class OceanSurfaceGraph
@@ -68,7 +74,6 @@ namespace ocean
         [[nodiscard]] static loom::ResourceKey<loom::Image> GBufferNormalSigmaKey() noexcept;
         [[nodiscard]] static loom::ResourceKey<loom::Image> GBufferFoamSssKey() noexcept;
         [[nodiscard]] static loom::ResourceKey<loom::Image> GBufferMotionFoamKey() noexcept;
-        [[nodiscard]] static loom::ResourceKey<loom::Image> DepthKey() noexcept;
 
         // Path-local imports, required only when Compile chooses VertexPathKey()
         [[nodiscard]] static loom::ResourceKey<loom::Buffer> PatchVerticesKey() noexcept;

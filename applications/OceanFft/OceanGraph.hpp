@@ -1,7 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #define DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
-#include "DeferredLoom.hpp"
+#include "WaterLoom.hpp"
 #include "DisplayTarget.hpp"
 #include "AtmosphereLoom.hpp"
 #include "LoomKeys.hpp"
@@ -64,8 +64,6 @@ namespace ocean_loom
         GraphicsResource NormalizationLut{};
         GraphicsResource FallbackFoamSurface{};
         GraphicsResource FallbackFoamNormal{};
-        GraphicsResource SeabedColor{};
-        GraphicsResource SeabedDepth{};
         GraphicsResource SkyDome{};
         GraphicsResource UiPlaceholder{};
         GraphicsResource BloomPlaceholder{};
@@ -123,8 +121,6 @@ namespace ocean_loom
     [[nodiscard]] loom::ParamsKey<HostCompositeParams> CompositeParamsKey() noexcept;
     [[nodiscard]] loom::AnchorKey CompositeDoneAnchor() noexcept;
     [[nodiscard]] loom::PassKey ManualExposurePassKey() noexcept;
-    [[nodiscard]] loom::ResourceKey<loom::Image> SeabedColorKey() noexcept;
-    [[nodiscard]] loom::ResourceKey<loom::Image> SeabedDepthKey() noexcept;
 
     // Imports the initial resources and sets up the graph-constant parameters
     void InitializeGraph(loom::GraphBuilder& graph);
@@ -150,7 +146,6 @@ namespace ocean_loom
     // The deferred light, the TAA resolve (history images), and auto exposure
     void RegisterLighting(loom::GraphBuilder& graph,
                           ocean::DeferredSpecularAaMode specular_aa,
-                          ocean::DeferredHiZMode hi_z,
                           ocean::TemporalTaaMode taa,
                           ocean::TemporalAutoExposureMode auto_exposure);
 

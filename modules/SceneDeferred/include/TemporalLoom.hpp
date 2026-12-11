@@ -14,11 +14,11 @@ namespace loom
 namespace ocean
 {
     using HostTaaParams =
-        scene_deferred_shaders::OceanDeferred::OceanTaaResolveCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::SceneTemporal::SceneTaaResolveCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostAutoExposureParams =
-        scene_deferred_shaders::OceanDeferred::OceanAutoExposureCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::SceneTemporal::SceneAutoExposureCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostExposureReduceParams =
-        scene_deferred_shaders::OceanDeferred::OceanExposureReduceCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::SceneTemporal::SceneExposureReduceCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
 
     enum class TemporalTaaMode : uint8_t
     {
@@ -44,9 +44,8 @@ namespace ocean
     struct OceanTemporalDeclaration
     {
         loom::FrameTargetKey ExtentTarget;
-        loom::ResourceKey<loom::Buffer> FrameConstants;
         loom::ResourceKey<loom::Image> HdrLighting;
-        loom::ResourceKey<loom::Image> GBufferMotionFoam;
+        loom::ResourceKey<loom::Image> SceneMotion;
         loom::ResourceKey<loom::Sampler> LinearClampSampler;
         std::optional<loom::AnchorKey> AfterDeferred{ std::nullopt };
         TemporalTaaMode Taa{ TemporalTaaMode::Enabled };
@@ -55,7 +54,7 @@ namespace ocean
     };
 
     // Declares the temporal post-lighting compute sequence: optional Karis-weighted YCoCg TAA resolve with a
-    // HistoryDepth = 1 persistent history ring (also read by DeferredLoom SSR via BindPrevious) and optional
+    // HistoryDepth = 1 persistent history ring (the ocean water layer's SSR also reads it with BindPrevious) and optional
     // two-stage log2 luminance auto-exposure (per-tile partial sums, then one group adapts) with an in-place
     // persistent adaptation state buffer.
     class OceanTemporalGraph

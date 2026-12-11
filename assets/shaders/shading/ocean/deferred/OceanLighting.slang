@@ -24,10 +24,11 @@ void OceanDeferredLightingCS(
     }
 
     const int2 coord = int2(id.xy);
-    const float oceanDepth = OceanDepthTexture.Load(int3(coord, 0));
-    const float4 seabedColorSample = SeabedColorTexture.Load(int3(coord, 0));
+    const float oceanDepth = SceneDepthTexture.Load(int3(coord, 0));
+    const float opaqueDepth = OpaqueDepthTexture.Load(int3(coord, 0));
 
-    if (oceanDepth <= 0.0f)
+    // Reverse-Z: the water drew here only if the scene depth is nearer than the opaque depth.
+    if (oceanDepth <= opaqueDepth)
     {
         if (GetSurfaceDebugMode() != SURF_DEBUG_OFF)
         {
@@ -41,35 +42,13 @@ void OceanDeferredLightingCS(
             return;
         }
 
-        if (Frame.UseBrunetonAtmosphere != 0u)
+        if ((Frame.UseBrunetonAtmosphere != 0u) && (GetAtmosphereDebugMode() != ATMOS_DEBUG_OFF))
         {
-            if (GetAtmosphereDebugMode() != ATMOS_DEBUG_OFF)
-            {
-                HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
-                return;
-            }
-
-            const float2 uv = (float2(coord) + 0.5f) * Push.InvDimensions;
-            const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-            const float4 clipFar = float4(ndc.x, ndc.y, 0.0f, 1.0f);
-            const float3 worldFar = ClipToWorld(clipFar, Push.InvViewProjection);
-            const float3 viewDir = normalize(worldFar - View.CameraPositionTime.xyz);
-            const float3 toSun = View.SunDirectionSeabedDepth.xyz;
-            const float3 skyRadiance = SampleHillaireSkyView(
-                DeferredSkyViewLut,
-                SkyDomeSampler,
-                viewDir);
-            const float3 sunDisk = EvaluateHillaireSunDisk(
-                DeferredTransmittanceLut,
-                AtmosphereLinearSampler,
-                DeferredAtmosphereParams,
-                View.CameraPositionTime.xyz,
-                viewDir,
-                toSun);
-            HdrLightingOutput[coord] = float4((skyRadiance + sunDisk) * Frame.SkyIntensityScale, 1.0f);
+            HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
             return;
         }
-        HdrLightingOutput[coord] = seabedColorSample;
+
+        HdrLightingOutput[coord] = OpaqueColorTexture.Load(int3(coord, 0));
         return;
     }
 
@@ -108,11 +87,10 @@ void OceanDeferredLightingCS(
     const float3 tangentY = cross(normal, tangentX);
 
     // Dual-depth seabed reconstruction and refracted sampling
-    const float seabedDepth = SeabedDepthTexture.Load(int3(coord, 0));
     float3 seabedWorldPos;
-    if (seabedDepth > 0.0f)
+    if (opaqueDepth > 0.0f)
     {
-        const float4 seabedClip = float4(ndc.x, ndc.y, seabedDepth, 1.0f);
+        const float4 seabedClip = float4(ndc.x, ndc.y, opaqueDepth, 1.0f);
         seabedWorldPos = ClipToWorld(seabedClip, Push.InvViewProjection);
     }
     else
@@ -123,7 +101,12 @@ void OceanDeferredLightingCS(
     const float waterPathLength = max(0.1f, length(oceanWorldPos - seabedWorldPos));
     const float2 refractOffset = normalXz * (0.02f * saturate(waterPathLength * 0.1f));
     const float2 refractedUv = clamp(uv + refractOffset, float2(0.001f), float2(0.999f));
-    const float3 refractedSeabedColor = SeabedColorTexture.SampleLevel(LinearClampSampler, refractedUv, 0.0f).rgb;
+    // Only opaque geometry shows through the water: where the refracted ray finds none (the cleared depth), the water
+    // is deep, and the colour is black, not the sky behind it
+    const float refractedOpaqueDepth = OpaqueDepthTexture.SampleLevel(PointClampSampler, refractedUv, 0.0f);
+    const float3 refractedSeabedColor = (refractedOpaqueDepth > 0.0f)
+        ? OpaqueColorTexture.SampleLevel(LinearClampSampler, refractedUv, 0.0f).rgb
+        : float3(0.0f);
 
     const float depth = max(0.1f, View.SunDirectionSeabedDepth.w);
     const float3 waterExtinction = float3(0.22f, 0.045f, 0.015f);
@@ -226,7 +209,7 @@ void OceanDeferredLightingCS(
                 continue;
             }
 
-            const float sceneDepth = OceanDepthTexture.SampleLevel(PointClampSampler, marchUv, 0.0f);
+            const float sceneDepth = SceneDepthTexture.SampleLevel(PointClampSampler, marchUv, 0.0f);
 
             if (sceneDepth <= marchDepth)
             {
@@ -324,7 +307,7 @@ void OceanDeferredLightingCS(
     const float3 underwaterColor = float3(0.05f, 0.14f, 0.16f);
     const float3 waterSubsurface = lerp(bodyScatter, underwaterColor * Frame.WaterScatterColorAp1, underwaterFoam) + crestSss;
 
-    const float3 underwaterRadiance = (seabedDepth > 0.0f)
+    const float3 underwaterRadiance = (opaqueDepth > 0.0f)
         ? lerp(refractedSeabedColor, waterSubsurface, waterOpacity)
         : (waterSubsurface * waterOpacity);
 

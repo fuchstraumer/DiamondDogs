@@ -611,7 +611,7 @@ def build_server(owner):
         return await owner.run(capture, "capture.region", capture_arguments, name, include_image)
 
     @tool("Copies one intermediate image or buffer of the frame unchanged, at the end of a frame: the HDR scene, the "
-          "G-buffer, depth, Hi-Z, or the auto exposure. Returns its type, shape, and the min, max, mean and NaN count "
+          "G-buffer, depth, the opaque depth, or the auto exposure. Returns its type, shape, and the min, max, mean and NaN count "
           "of each channel, and writes a .bin with a JSON header. With pixel_x and pixel_y, returns that texel's "
           "values. The picture shows each channel as clamp(value x scale + bias), with the scale and bias that the "
           "engine declares for the target. A wrong target name fails, and the error lists the targets.")

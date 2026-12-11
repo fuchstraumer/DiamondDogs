@@ -2,7 +2,6 @@ implementing OceanDeferred;
 __include OceanDeferredBindings;
 
 internal static const float DEFERRED_INV_PI = 0.31830988618379067154f;
-internal static const float k_MiddleGray = 0.18f;
 
 // Push constant definitions
 public struct SpecularAaPushConstants
@@ -12,35 +11,11 @@ public struct SpecularAaPushConstants
     public float Padding;
 };
 
-public struct HiZPushConstants
-{
-    public uint2 DstDimensions;
-    public uint2 SrcDimensions;
-};
-
 public struct DeferredLightingPushConstants
 {
     public float4 InvViewProjection[4];
     public uint2 Dimensions;
     public float2 InvDimensions;
-};
-
-public struct TaaPushConstants
-{
-    public uint2 Dimensions;
-    public float2 InvDimensions;
-};
-
-public struct AutoExposurePushConstants
-{
-    public uint2 Dimensions;
-    public float DeltaTime;
-    public float AdaptationSpeed;
-    public float MinLogLum;
-    public float MaxLogLum;
-    // stops added to the metered exposure
-    public float CompensationEv;
-    public float Padding;
 };
 
 internal float3 ClipToWorld(float4 clip, float4 invVp[4])
@@ -145,24 +120,6 @@ internal float3 RegularizeGrazingNormal(float3 V, float3 N, float2 sigmaSq)
 
     const float2 maskedXz = nPerpXz + nvMasked * vDirXz;
     return normalize(float3(maskedXz.x, max(0.25f, N.y), maskedXz.y));
-}
-
-internal float3 RgbToYCoCg(float3 c)
-{
-    return float3(
-        0.25f * c.r + 0.5f * c.g + 0.25f * c.b,
-        0.5f * c.r - 0.5f * c.b,
-       -0.25f * c.r + 0.5f * c.g - 0.25f * c.b
-    );
-}
-
-internal float3 YCoCgToRgb(float3 c)
-{
-    return float3(
-        c.x + c.y - c.z,
-        c.x + c.z,
-        c.x - c.y - c.z
-    );
 }
 
 // -------------------------------------------------------------------------------------------------
