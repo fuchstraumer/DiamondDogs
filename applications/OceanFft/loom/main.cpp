@@ -805,7 +805,7 @@ namespace
             frameConstants.SeaStateMaskInvSize = seaStateMask.Enabled ? 1.0f / std::max(seaStateMask.WorldSize, 1.0f) : 0.0f;
             frameConstants.SeaStateMaskOffset =
                 ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
-            ocean::OceanSeaStateMaskGraph::SetParams(graph, seaStateMask);
+            ocean::OceanSeaStateMaskGraph::SetParams(graph, seaStateMask, windDirectionRadians);
 
             const ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);

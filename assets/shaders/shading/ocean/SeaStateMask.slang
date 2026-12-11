@@ -25,27 +25,44 @@ public struct SeaStateMaskPushConstants
     // the energy scale at noise -1 and +1
     public float MinEnergy;
     public float MaxEnergy;
-    public float2 Padding;
+    // wind direction in radians (x = cos, z = sin) and along-wind stretch factor (>= 1)
+    public float WindDirectionRadians;
+    public float Anisotropy;
 };
 
 [format("r16f")]
 public RWTexture2D<float> SeaStateMaskOut;
 
+float2 WindStretchedPosition(float2 position_meters, SeaStateMaskPushConstants push)
+{
+    float sine;
+    float cosine;
+    sincos(push.WindDirectionRadians, sine, cosine);
+    const float along = position_meters.x * cosine + position_meters.y * sine;
+    const float across = -position_meters.x * sine + position_meters.y * cosine;
+    const float invAniso = 1.0f / max(push.Anisotropy, 1.0f);
+    return float2(along * invAniso, across);
+}
+
 float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
 {
-    const float3 position = float3(position_meters.x, 0.0f, position_meters.y);
+    const float2 stretched = WindStretchedPosition(position_meters, push);
 
-    if (push.UseBillow != 0)
-    {
-        Fractal<Simplex3, Billow> billow;
-        billow.rule.gain = push.Gain;
-        billow.frequency = push.Frequency;
-        billow.lacunarity = push.Lacunarity;
-        billow.octaveCount = push.OctaveCount;
-        billow.seed = push.Seed;
-        billow.rotateOctaves = 1;
-        return billow.eval(position);
-    }
+    // Low-frequency domain warp bends straight wind streaks into sinuous lanes and curving slicks
+    Fractal<Simplex3, Fbm> warpField;
+    warpField.rule.gain = 0.5f;
+    warpField.frequency = push.Frequency * 0.45f;
+    warpField.lacunarity = 2.0f;
+    warpField.octaveCount = 2;
+    warpField.rotateOctaves = 1;
+
+    warpField.seed = push.Seed ^ 0x9E3779B9u;
+    const float wx = warpField.eval(float3(stretched.x, 0.0f, stretched.y));
+    warpField.seed = push.Seed ^ 0x85EBCA6Bu;
+    const float wz = warpField.eval(float3(stretched.x + 137.0f, 0.0f, stretched.y - 89.0f));
+
+    const float warpAmplitude = 0.55f / max(push.Frequency, 1e-6f);
+    const float3 warpedPos = float3(stretched.x + wx * warpAmplitude, 0.0f, stretched.y + wz * warpAmplitude);
 
     Fractal<Simplex3, Fbm> fbm;
     fbm.rule.gain = push.Gain;
@@ -54,7 +71,26 @@ float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
     fbm.octaveCount = push.OctaveCount;
     fbm.seed = push.Seed;
     fbm.rotateOctaves = 1;
-    return fbm.eval(position);
+    const float baseFbm = fbm.eval(warpedPos);
+
+    if (push.UseBillow != 0)
+    {
+        // Swiss turbulence adds filamented wind-shear ridges without the polka-dot cells of isotropic billow
+        Fractal<Simplex3, Swiss> swiss;
+        swiss.rule.gain = push.Gain;
+        swiss.rule.warpStrength = 0.15f;
+        swiss.rule.compoundingWarp = 0;
+        swiss.rule.warpFalloff = 1;
+        swiss.rule.smoothClamp = 1;
+        swiss.frequency = push.Frequency * 1.15f;
+        swiss.lacunarity = push.Lacunarity;
+        swiss.octaveCount = push.OctaveCount;
+        swiss.seed = push.Seed ^ 0xC2B2AE35u;
+        swiss.rotateOctaves = 1;
+        return lerp(baseFbm, swiss.eval(warpedPos), 0.40f);
+    }
+
+    return baseFbm;
 }
 
 // billow is 2|n| - 1, so its mean is below 0. Every texel averages the same fixed samples, far from the tile and

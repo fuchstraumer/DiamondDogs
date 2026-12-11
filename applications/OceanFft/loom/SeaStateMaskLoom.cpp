@@ -63,7 +63,9 @@ namespace ocean
         graph.AddSequence(MaskSequence, maskSequence);
     }
 
-    void OceanSeaStateMaskGraph::SetParams(loom::Graph& graph, const SeaStateMaskSettings& settings)
+    void OceanSeaStateMaskGraph::SetParams(loom::Graph& graph,
+                                           const SeaStateMaskSettings& settings,
+                                           float wind_direction_radians)
     {
         HostSeaStateMaskParams params{};
         params.Push.WorldSizeMeters = settings.WorldSize;
@@ -76,6 +78,8 @@ namespace ocean
         params.Push.UseBillow = settings.UseBillow ? 1 : 0;
         params.Push.MinEnergy = settings.MinEnergy;
         params.Push.MaxEnergy = settings.MaxEnergy;
+        params.Push.WindDirectionRadians = wind_direction_radians;
+        params.Push.Anisotropy = 3.2f;
         graph.Set(MaskParams, params);
     }
 

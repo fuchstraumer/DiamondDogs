@@ -27,7 +27,9 @@ namespace ocean
         static void Declare(loom::GraphBuilder& graph);
 
         // the noise params; Loom compares the bytes, so setting the same values every frame does not rerun the pass
-        static void SetParams(loom::Graph& graph, const SeaStateMaskSettings& settings);
+        static void SetParams(loom::Graph& graph,
+                              const SeaStateMaskSettings& settings,
+                              float wind_direction_radians);
 
         // the drift along the wind at a simulation time, wrapped to the tile: the FrameConstants offset. A function of
         // the time alone, so a held time always shows the same mask

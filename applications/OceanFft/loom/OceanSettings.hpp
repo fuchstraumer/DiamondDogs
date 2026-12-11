@@ -30,8 +30,8 @@ namespace ocean
         // billow: rounded calm cells between lanes of wind. Off: fBm, softer and cloudier
         bool UseBillow{ true };
         // the energy scale at the calmest and the gustiest point; 1 is the authored sea state
-        float MinEnergy{ 0.20f };
-        float MaxEnergy{ 1.65f };
+        float MinEnergy{ 0.40f };
+        float MaxEnergy{ 1.45f };
         // how fast the patches travel with the wind, in m/s
         float DriftSpeed{ 3.0f };
     };

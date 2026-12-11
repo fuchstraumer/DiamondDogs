@@ -47,7 +47,7 @@ public struct OceanViewParameters
     // its specular), y: sun specular scale (0 turns the sun's highlight off), zw unused
     public float4 ShadingParameters;
     // the foam material (FoamSurface, FoamNormal). x: albedo gain on the texture's luminance, y: normal strength,
-    // zw unused
+    // z: cascade 0 dominant propagation angle (rad, energy-weighted wind/swell), w: cascade 1 wind direction (rad)
     public float4 FoamTextureParameters;
     // rgb: the material's albedo tint (its mean linear color over its mean luminance, printed by the packer), w unused
     public float4 FoamTextureTint;
@@ -373,7 +373,7 @@ internal float SeaStateEnergy(float2 surface_xz)
 internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_distance)
 {
     const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
-    const float boostedEnergy = max(0.05f, 1.0f + (energy - 1.0f) * (1.0f + 0.35f * farBlend));
+    const float boostedEnergy = max(0.25f, 1.0f + (energy - 1.0f) * (1.0f + 0.15f * farBlend));
 
     if (cascade >= OCEAN_SEA_STATE_FIRST_CASCADE)
     {
@@ -382,11 +382,11 @@ internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_dist
 
     if (cascade == 1u)
     {
-        const float strength = 0.55f * smoothstep(1200.0f, 4500.0f, view_distance);
+        const float strength = 0.45f * smoothstep(1200.0f, 4500.0f, view_distance);
         return lerp(1.0f, boostedEnergy, strength);
     }
 
-    const float strength = 0.35f * smoothstep(2500.0f, 8000.0f, view_distance);
+    const float strength = 0.25f * smoothstep(2500.0f, 8000.0f, view_distance);
     return lerp(1.0f, boostedEnergy, strength);
 }
 
@@ -413,9 +413,68 @@ internal float3 SurfaceWorldPosition(float2 surface_xz, float3 displacement)
     return float3(surface_xz.x, -curvatureDrop, surface_xz.y) + displacement;
 }
 
+// Propagation-aligned cross-wave phase shift for the macro cascades (0: 900 m, 1: 675 m).
+// Shifts the sample position forward/backward along the dominant travel direction u as a smooth function of the
+// cross-wave coordinate (x . v, v perp u). Because the shift is along u and varies only along v, the Jacobian is
+// triangular with det(J) = 1: wavelength and phase speed along the travel direction are 100% preserved, while
+// straight crest lines gently curve and neighboring tiles shift out of phase.
+internal float2 MacroPropagationWarp(float2 world_xz, uint cascade)
+{
+    const float tile = ViewLengthScale(cascade);
+    const float invTile = 1.0f / max(tile, 1e-4f);
+    const float angle = (cascade == 0u) ? View.FoamTextureParameters.z : View.FoamTextureParameters.w;
+
+    float s, c;
+    sincos(angle, s, c);
+    const float2 travelDir = float2(c, s);
+    const float2 crossDir = float2(-s, c);
+    const float crossCoord = dot(world_xz, crossDir);
+
+    // Two incommensurate cross-wave wavelengths per cascade (~5 L and ~3 L); max shear slope ~0.10-0.14 (~6-8 deg)
+    const float k0 = ((cascade == 0u) ? 1.185f : 1.282f) * invTile;
+    const float k1 = ((cascade == 0u) ? 2.027f : 2.167f) * invTile;
+    const float phaseOffset0 = (cascade == 0u) ? 0.0f : 1.91f;
+    const float phaseOffset1 = (cascade == 0u) ? 1.37f : 3.43f;
+
+    const float shift = tile * (0.080f * sin(crossCoord * k0 + phaseOffset0)
+                              + 0.035f * sin(crossCoord * k1 + phaseOffset1));
+    return travelDir * shift;
+}
+
+// Per-cascade divergence-free LFO UV warp for the wind-sea cascades (2..4: 175 m, 28.5 m, 4.68 m).
+// Each cascade gets two incommensurate orthogonal sine shears scaled to its own tile size (~5.1 L and ~3.2 L,
+// amplitudes 0.14 L and 0.07 L; max shear ~10 deg, unit Jacobian) so mid-altitude lattices break up with 0 extra fetches.
+internal float2 WindSeaLfoWarp(float2 world_xz, uint cascade)
+{
+    const float tile = ViewLengthScale(cascade);
+    const float invTile = 1.0f / max(tile, 1e-4f);
+    const float c = float(cascade - OCEAN_SEA_STATE_FIRST_CASCADE);
+
+    // Golden-angle per cascade so cascades 2, 3 and 4 warp along different axes
+    const float a0 = 0.61f + c * 2.39996323f;
+    const float a1 = a0 + 1.87f;
+
+    float s0, c0, s1, c1;
+    sincos(a0, s0, c0);
+    sincos(a1, s1, c1);
+
+    // k is along (c, s); orthogonal displacement dir is (-s, c) so div(warp) == 0
+    const float2 k0 = float2(c0, s0) * (1.23f * invTile); // wavelength ~5.1 * tile
+    const float2 k1 = float2(c1, s1) * (1.96f * invTile); // wavelength ~3.2 * tile
+    const float2 dir0 = float2(-s0, c0);
+    const float2 dir1 = float2(-s1, c1);
+
+    const float phase0 = dot(world_xz, k0) + c * 1.73f;
+    const float phase1 = dot(world_xz, k1) + c * 3.11f;
+    return dir0 * (0.14f * tile * sin(phase0)) + dir1 * (0.07f * tile * sin(phase1));
+}
+
 internal float2 CascadeUv(float2 world_xz, uint cascade)
 {
-    return WorldToCascade(world_xz, cascade) / ViewLengthScale(cascade) + CascadeOffset(cascade);
+    const float2 warp = (cascade < OCEAN_SEA_STATE_FIRST_CASCADE)
+        ? MacroPropagationWarp(world_xz, cascade)
+        : WindSeaLfoWarp(world_xz, cascade);
+    return WorldToCascade(world_xz + warp, cascade) / ViewLengthScale(cascade) + CascadeOffset(cascade);
 }
 
 // Six vertices per quad, two triangles, no vertex or index buffer. Returns the quad corner in [0, 1]^2

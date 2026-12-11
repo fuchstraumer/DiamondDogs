@@ -32,6 +32,40 @@ namespace ocean
             return temporal.UseTaa && !temporal.RepeatableFrames;
         }
 
+        float ComputeCascade0WarpAngle(const SeaState& state) noexcept
+        {
+            constexpr float k_DegToRad = 3.14159265358979323846f / 180.0f;
+            const float windRad = state.WindDirection * k_DegToRad;
+            const float swellRad = state.SwellDirection * k_DegToRad;
+            const float swellEnergy = std::max(0.0f, state.SwellHeight) * std::max(0.0f, state.SwellHeight);
+
+            if (swellEnergy <= 1.0e-6f)
+            {
+                return windRad;
+            }
+
+            const WindSeaPhysics wind = ResolveWind(state);
+            const float u10 = std::max(0.0f, wind.WindSpeed);
+            // Deep-water Pierson-Moskowitz height and peak wavelength estimate, damped by fetch openness
+            const float opennessScale = 0.45f + 0.55f * std::clamp(state.Openness, 0.0f, 1.0f);
+            const float windHeight = 0.0246f * u10 * u10 * opennessScale;
+            const float windPeakWavelength = 0.85f * u10 * u10 * opennessScale;
+            // Cascade 0 covers 105-600 m; weight wind energy by how much of its peak reaches this band
+            const float bandWeight = std::clamp((windPeakWavelength - 55.0f) / (140.0f - 55.0f), 0.0f, 1.0f);
+            const float windEnergy0 = windHeight * windHeight * bandWeight;
+
+            // Double-angle orientation average: invariant to 180-degree flips (wind vs opposing swell share an axis)
+            const float c2 = windEnergy0 * std::cos(2.0f * windRad) + swellEnergy * std::cos(2.0f * swellRad);
+            const float s2 = windEnergy0 * std::sin(2.0f * windRad) + swellEnergy * std::sin(2.0f * swellRad);
+
+            if ((c2 * c2 + s2 * s2) > 1.0e-8f)
+            {
+                return 0.5f * std::atan2(s2, c2);
+            }
+
+            return (swellEnergy > windEnergy0) ? swellRad : windRad;
+        }
+
         // packs up to eight per-cascade values into the shader's float4[2]
         void PackCascadeValues(const std::array<float, k_SurfaceCascadeCount>& values, math::Float4 (&packed)[2]) noexcept
         {
@@ -120,7 +154,11 @@ namespace ocean
         result.FoamResidualParameters = foam.FoamResidualParameters;
         result.ShadingParameters = math::Float4{ surface.UnderwaterFoam, surface.SunSpecular,
             static_cast<float>(debug.AtmosphereDebugMode), static_cast<float>(debug.SsrDebugMode) };
-        result.FoamTextureParameters = math::Float4{ surface.FoamAlbedoGain, surface.FoamNormalStrength, 0.0f, 0.0f };
+        constexpr float k_DegToRad = 3.14159265358979323846f / 180.0f;
+        const float cascade0WarpAngle = ComputeCascade0WarpAngle(settings.Sea.State);
+        const float cascade1WarpAngle = settings.Sea.State.WindDirection * k_DegToRad;
+        result.FoamTextureParameters = math::Float4{ surface.FoamAlbedoGain, surface.FoamNormalStrength,
+            cascade0WarpAngle, cascade1WarpAngle };
         result.FoamTextureTint = math::Float4{ foam.MaterialTint.x, foam.MaterialTint.y, foam.MaterialTint.z, 0.0f };
 
         // culling uses the camera's own frustum, not the jittered one
