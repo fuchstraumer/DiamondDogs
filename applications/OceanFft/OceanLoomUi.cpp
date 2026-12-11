@@ -604,6 +604,8 @@ namespace ocean_loom
         (void)ocean::DrawToggle("##debug_taa", "Temporal AA", "OFF", "ON", &context.Settings.Temporal.UseTaa);
         (void)ocean::DrawToggle("##debug_repeatable", "Repeatable frames", "OFF", "ON",
                                 &context.Settings.Temporal.RepeatableFrames);
+        (void)ocean::DrawToggle("##debug_freeze_lod", "Freeze LOD & culling", "LIVE", "FROZEN",
+                                &debug.FreezeLodAndCulling);
 
         ocean::DrawSectionLabel("CASCADE BANDS");
         ocean::DrawCascadeBandStrip(context.Simulation.LengthScales, context.Settings.Sea.CascadeEnabled);

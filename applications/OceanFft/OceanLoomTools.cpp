@@ -85,7 +85,7 @@ namespace ocean_loom
         constexpr bool k_OptimizedBuild = false;
 #endif
 
-        constexpr std::array<std::string_view, 14> k_SurfaceDebugModes
+        constexpr std::array<std::string_view, 15> k_SurfaceDebugModes
         {
             "off",
             "normal",
@@ -101,6 +101,7 @@ namespace ocean_loom
             "slopedir",
             "compression",
             "fineenergy",
+            "wireframe",
         };
 
         constexpr std::array<std::string_view, 10> k_AtmosphereDebugModes

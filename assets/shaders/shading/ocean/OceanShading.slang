@@ -249,7 +249,8 @@ internal bool IsGBufferSurfaceDebugMode(uint mode)
         || mode == SURF_DEBUG_CASCADE_WEIGHTS
         || mode == SURF_DEBUG_SLOPE_DIRECTION
         || mode == SURF_DEBUG_COMPRESSION
-        || mode == SURF_DEBUG_FINE_ENERGY;
+        || mode == SURF_DEBUG_FINE_ENERGY
+        || mode == SURF_DEBUG_WIREFRAME;
 }
 
 internal float3 HueToRgb(float hue)
@@ -410,7 +411,18 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     OceanSurfaceGBufferOutput output;
     output.GBufferNormalSigma = float4(surface.Normal.x, surface.Normal.z, surface.SigmaSq.x, surface.SigmaSq.y);
     const uint surfDebugMode = GetSurfaceDebugMode();
-    if (IsGBufferSurfaceDebugMode(surfDebugMode))
+    if (surfDebugMode == SURF_DEBUG_WIREFRAME)
+    {
+        const float qSize = max(input.QuadSize, 1.0e-3f);
+        const float2 grid = input.SurfaceXZ / qSize;
+        const float2 dGrid = max(fwidth(grid), float2(1.0e-5f));
+        const float2 edge = smoothstep(float2(0.0f), dGrid * 1.5f, abs(frac(grid - 0.5f) - 0.5f));
+        const float wire = 1.0f - min(edge.x, edge.y);
+        const float lodHue = frac(max(0.0f, log2(qSize)) * 0.14f);
+        const float3 wireColor = lerp(float3(0.04f, 0.08f, 0.14f), HueToRgb(lodHue), wire);
+        output.GBufferFoamSss = float4(wireColor, 1.0f);
+    }
+    else if (IsGBufferSurfaceDebugMode(surfDebugMode))
     {
         output.GBufferFoamSss = float4(EvaluateGBufferSurfaceDebug(surfDebugMode, surface), 1.0f);
     }

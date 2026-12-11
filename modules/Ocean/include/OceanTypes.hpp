@@ -37,11 +37,11 @@ namespace ocean
     {
         FrustumPlanesArray FrustumPlanes;
         math::Float3 CameraPosition;
-        float WorldExtent{ 131072.0f };
+        float WorldExtent{ 1048576.0f };
         math::Float2 RootCenter;
         float MaxWaveHeight{ 20.0f };
         float MorphStartRatio{ 0.65f };
-        uint32_t MaxLevel{ 13u };
+        uint32_t MaxLevel{ 14u };
         uint32_t BaseGridCount{ 64u };
         float LodDistanceScale{ 1.4f };
         uint32_t MaxNodes{ 131072u };

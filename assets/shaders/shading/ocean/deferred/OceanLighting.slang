@@ -360,7 +360,8 @@ void OceanDeferredLightingCS(
               || surfDebugMode == SURF_DEBUG_CASCADE_WEIGHTS
               || surfDebugMode == SURF_DEBUG_SLOPE_DIRECTION
               || surfDebugMode == SURF_DEBUG_COMPRESSION
-              || surfDebugMode == SURF_DEBUG_FINE_ENERGY)
+              || surfDebugMode == SURF_DEBUG_FINE_ENERGY
+              || surfDebugMode == SURF_DEBUG_WIREFRAME)
         {
             debugColor = gFoamSss.xyz;
         }
@@ -413,6 +414,13 @@ void OceanDeferredLightingCS(
             uv,
             viewDistMeters);
         finalColor = finalColor * ap.a + ap.rgb * Frame.SkyIntensityScale;
+
+        // Analytical far-horizon sky-haze blend beyond the 32-slice AP LUT range: dissolves the crisp
+        // horizon seam out to 500+ km with zero slice banding.
+        const float apMaxDistMeters = max(1000.0f, DeferredAtmosphereParams.PlanetAndRange.z * 1000.0f);
+        const float extraDistKm = max(0.0f, (viewDistMeters - apMaxDistMeters) * 0.001f);
+        const float farTransmittance = exp(-extraDistKm / 90.0f);
+        finalColor = lerp(skyRadiance, finalColor, farTransmittance);
 
         const uint debugMode = GetAtmosphereDebugMode();
         if (debugMode != ATMOS_DEBUG_OFF)

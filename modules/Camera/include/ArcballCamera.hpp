@@ -49,8 +49,8 @@ public:
 
     float FovY{ 0.9f };
     float NearPlane{ 0.25f };
-    // far enough for a camera at MaxDistance looking at the whole ring grid around it
-    float FarPlane{ 100000.0f };
+    // far enough for a camera at MaxDistance (20 km) to see past Earth's ~505 km horizon
+    float FarPlane{ 600000.0f };
     // the height of the plane that picking, panning and re-seating use: the mean sea level
     float ReferencePlaneY{ 0.0f };
     State Current;

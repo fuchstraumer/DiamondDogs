@@ -126,6 +126,7 @@ internal static const uint SURF_DEBUG_SPECULAR_SPLIT = 10u;
 internal static const uint SURF_DEBUG_SLOPE_DIRECTION = 11u;
 internal static const uint SURF_DEBUG_COMPRESSION = 12u;
 internal static const uint SURF_DEBUG_FINE_ENERGY = 13u;
+internal static const uint SURF_DEBUG_WIREFRAME = 14u;
 
 internal uint GetSurfaceDebugMode()
 {

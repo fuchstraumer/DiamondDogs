@@ -725,6 +725,8 @@ namespace
         const ocean::CascadeTerms cascades = MakeCascadeTerms();
         ocean::FoamStepper foamStepper{};
         ocean::ViewHistory viewHistory{};
+        std::optional<ocean_loom::HostQuadtreeParams> frozenQuadtreeParams{};
+        std::optional<std::array<math::Float4, 6>> frozenFrustumPlanes{};
 
         foundation::SystemPacerClock pacerClock{ k_PacerSpinMargin };
         const foundation::FramePacerSettings pacerSettings = PacerSettingsFor(cli, platform);
@@ -831,7 +833,7 @@ namespace
             foamStep.View.MaterialTint = math::Float3{ imports.FoamTint[0], imports.FoamTint[1], imports.FoamTint[2] };
 
             const ocean::LightingTerms lighting = MakeConstantSkyLighting(settings.Lighting);
-            const ocean::HostViewParameters viewParams =
+            ocean::HostViewParameters viewParams =
                 ocean::BuildViewParameters(viewFrame, cameraFrame, clockTick.Time, settings, cascades, foamStep.View, lighting);
             ocean::HostFrameConstants frameConstants =
                 ocean::BuildFrameConstants(viewFrame, settings, lighting);
@@ -843,8 +845,36 @@ namespace
                 ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
             ocean::OceanSeaStateMaskGraph::SetParams(graph, seaStateMask, windDirectionRadians);
 
-            const ocean_loom::HostQuadtreeParams quadtreeParams =
+            ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);
+
+            if (settings.Debug.FreezeLodAndCulling)
+            {
+                if (!frozenQuadtreeParams.has_value())
+                {
+                    frozenQuadtreeParams = quadtreeParams;
+                    std::array<math::Float4, 6> planes{};
+
+                    for (size_t i = 0; i < 6u; ++i)
+                    {
+                        planes[i] = viewParams.FrustumPlanes[i];
+                    }
+
+                    frozenFrustumPlanes = planes;
+                }
+
+                quadtreeParams = *frozenQuadtreeParams;
+
+                for (size_t i = 0; i < 6u; ++i)
+                {
+                    viewParams.FrustumPlanes[i] = (*frozenFrustumPlanes)[i];
+                }
+            }
+            else
+            {
+                frozenQuadtreeParams.reset();
+                frozenFrustumPlanes.reset();
+            }
 
             ocean_loom::UpdateFrameUniforms(graph,
                                             resources,

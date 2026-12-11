@@ -26,6 +26,7 @@ public struct OceanSurfaceVaryings
     // the undisplaced grid position: the textures are indexed by it, not by the displaced one
     public float2 SurfaceXZ : SURFACE_XZ;
     public float3 Displacement : DISPLACEMENT;
+    public float QuadSize : QUAD_SIZE;
 };
 
 float PlanetCurvatureDrop(float2 surfaceXZ)
@@ -165,6 +166,7 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
     result.Position = WorldToClip(worldPosition);
     result.SurfaceXZ = surfaceXZ;
     result.Displacement = displacement;
+    result.QuadSize = quadSize;
     return result;
 }
 

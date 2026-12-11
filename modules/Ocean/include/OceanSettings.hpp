@@ -103,6 +103,7 @@ namespace ocean
         int32_t AtmosphereDebugMode{ 0 };
         int32_t SsrDebugMode{ 0 };
         bool Wireframe{ false };
+        bool FreezeLodAndCulling{ false };
     };
 
     struct OceanSettings
