@@ -88,7 +88,7 @@ namespace ocean
         params.Push.MinEnergy = settings.MinEnergy;
         params.Push.MaxEnergy = settings.MaxEnergy;
         params.Push.WindDirectionRadians = wind_direction_radians;
-        params.Push.Anisotropy = 3.2f;
+        params.Push.Anisotropy = 4.5f;
         graph.Set(MaskParams, params);
     }
 

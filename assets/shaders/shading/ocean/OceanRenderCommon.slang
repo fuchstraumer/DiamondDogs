@@ -381,26 +381,52 @@ internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
     return max(0.0f, SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv));
 }
 
-// the energy scale of one cascade: full mask for the wind sea (2..4), ramping into the long-wave/swell cascades
-// (1, then 0) at 3D distance/altitude so macro lattices break up from height without distorting near-field swell
+// Frequency-dependent energy scale of one cascade: surfactant slicks and wind lulls damp waves roughly as k^2,
+// collapsing short gravity-capillary ripples (cascades 3-4) toward mirror-smooth while longer waves (cascade 2)
+// and swell (0-1) roll through intact. At 3D distance/altitude, macro cascades gently pick up the mask for breakup.
 internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_distance)
 {
     const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
-    const float boostedEnergy = max(0.25f, 1.0f + (energy - 1.0f) * (1.0f + 0.15f * farBlend));
+    const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
+    const float calmBand = smoothstep(0.56f, 0.96f, energy);
 
     if (cascade >= OCEAN_SEA_STATE_FIRST_CASCADE)
     {
-        return boostedEnergy;
+        float calmFloor = 0.60f;
+
+        if (cascade == 3u)
+        {
+            calmFloor = 0.22f;
+        }
+        else if (cascade >= 4u)
+        {
+            calmFloor = 0.04f;
+        }
+
+        const float calmEnergy = lerp(calmFloor, 1.0f, calmBand);
+        return (energy < 1.0f) ? calmEnergy : gustEnergy;
     }
+
+    const float macroEnergy = (energy < 1.0f) ? lerp(0.55f, 1.0f, calmBand) : gustEnergy;
 
     if (cascade == 1u)
     {
         const float strength = 0.45f * smoothstep(1200.0f, 4500.0f, view_distance);
-        return lerp(1.0f, boostedEnergy, strength);
+        return lerp(1.0f, macroEnergy, strength);
     }
 
     const float strength = 0.25f * smoothstep(2500.0f, 8000.0f, view_distance);
-    return lerp(1.0f, boostedEnergy, strength);
+    return lerp(1.0f, macroEnergy, strength);
+}
+
+// Capillary ripple (< 10 cm) energy scale: deepest slick collapse so calm ribbons go genuinely glassy
+internal float CapillarySeaStateEnergy(float energy, float view_distance)
+{
+    const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
+    const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
+    const float calmBand = smoothstep(0.56f, 0.96f, energy);
+    const float calmEnergy = lerp(0.015f, 1.0f, calmBand * calmBand);
+    return (energy < 1.0f) ? calmEnergy : gustEnergy;
 }
 
 internal float4 WorldToClip(float3 world_position)

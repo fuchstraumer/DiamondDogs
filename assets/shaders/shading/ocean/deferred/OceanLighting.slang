@@ -133,18 +133,33 @@ void OceanDeferredLightingCS(
     float waterOpacity = saturate(1.0f - viewTransmission);
     waterOpacity = saturate(lerp(waterOpacity, 1.0f, smoothstep(1500.0f, 3000.0f, viewDistMeters)));
 
+    const float3 activeSunRadianceAp1 = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SunRadianceAp1.xyz
+        : Frame.SunRadianceAp1;
+    const float4 activeSkyShCoeffs[9] = (Frame.UseBrunetonAtmosphere != 0u)
+        ? DeferredAtmosphereLighting[0].SkyShCoeffs
+        : Frame.SkyShCoeffs;
+    const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), activeSkyShCoeffs) * Frame.SkyIntensityScale;
+
     // Sky reflection evaluation
+    // Rough microfacets scatter the reflection cone upward toward the darker zenith and toward hemispherical sky
+    // radiance, while calm slicks (low sigmaSq) stay mirror-tight on the brighter lower sky / horizon.
     float3 reflectDir = reflect(-toCamera, normal);
     reflectDir.y = max(0.01f, reflectDir.y);
     reflectDir = normalize(reflectDir);
 
+    const float roughSigma = sqrt(max(0.0f, sigmaSq.x + sigmaSq.y));
+
     float3 skyRadiance = float3(0.0f);
     if (Frame.UseBrunetonAtmosphere != 0u)
     {
-        skyRadiance = SampleHillaireSkyView(
+        const float3 skyReflectDir = normalize(lerp(reflectDir, float3(0.0f, 1.0f, 0.0f), saturate(roughSigma * 0.65f)));
+        const float3 specularSky = SampleHillaireSkyView(
             DeferredSkyViewLut,
             SkyDomeSampler,
-            reflectDir) * Frame.SkyIntensityScale;
+            skyReflectDir) * Frame.SkyIntensityScale;
+        const float3 diffuseSky = skyDownwelling * DEFERRED_INV_PI;
+        skyRadiance = lerp(specularSky, diffuseSky, saturate(roughSigma * 1.1f) * 0.45f);
     }
     else if (Frame.UseSkyTexture != 0u)
     {
@@ -262,13 +277,6 @@ void OceanDeferredLightingCS(
         return;
     }
 
-    const float3 activeSunRadianceAp1 = (Frame.UseBrunetonAtmosphere != 0u)
-        ? DeferredAtmosphereLighting[0].SunRadianceAp1.xyz
-        : Frame.SunRadianceAp1;
-    const float4 activeSkyShCoeffs[9] = (Frame.UseBrunetonAtmosphere != 0u)
-        ? DeferredAtmosphereLighting[0].SkyShCoeffs
-        : Frame.SkyShCoeffs;
-
     // Ross-Bruneton-LEADR specular BRDF and Bruneton Fresnel
     const float effectiveFresnel = EvaluateBrunetonFresnel(toCamera, normal, sigmaSq);
     const float specularGain = max(0.0f, View.ShadingParameters.y);
@@ -298,7 +306,8 @@ void OceanDeferredLightingCS(
     const float vDotScatter = saturate(dot(toCamera, scatterDir));
     const float vDotScatter2 = vDotScatter * vDotScatter;
     const float forwardScatter = vDotScatter2 * vDotScatter2 * offAxisFade;
-    const float crestHeight = smoothstep(-0.35f, 2.2f, displacementY);
+    const float steepness = saturate(1.0f - normal.y);
+    const float crestHeight = smoothstep(-0.35f, 2.0f, displacementY + steepness * 1.2f);
     const float flankHeight = smoothstep(-1.2f, 1.5f, displacementY);
     const float grazingThickness = saturate(1.15f - 0.85f * toCamera.y);
     const float wrapBacklit = saturate(dot(normal, -toSun) * 0.5f + 0.5f);
@@ -309,7 +318,6 @@ void OceanDeferredLightingCS(
         * (Frame.WaterScatterColorAp1 * thinWeight + deepScatterColor * broadBounce);
     // body radiance = water-leaving reflectance (sr^-1) x downwelling irradiance: the sun on a horizontal surface plus
     // the sky. The reflectance is that of clear open ocean
-    const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), activeSkyShCoeffs) * Frame.SkyIntensityScale;
     const float3 downwellingIrradiance = saturate(toSun.y) * activeSunRadianceAp1 + skyDownwelling;
     const float3 bodyScatter = Frame.WaterLeavingReflectanceAp1 * (Frame.BodyReflectanceScale * downwellingIrradiance);
 

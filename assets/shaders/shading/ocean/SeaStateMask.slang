@@ -73,6 +73,17 @@ float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
     fbm.rotateOctaves = 1;
     const float baseFbm = fbm.eval(warpedPos);
 
+    // Medium-scale (~2.2x frequency) elongated slick bands so ship-bridge / low-oblique views see distinct calm
+    // pools nearby, not only kilometer-scale wind lanes near the horizon
+    Fractal<Simplex3, Fbm> midSlick;
+    midSlick.rule.gain = 0.45f;
+    midSlick.frequency = push.Frequency * 2.2f;
+    midSlick.lacunarity = 2.0f;
+    midSlick.octaveCount = 2;
+    midSlick.seed = push.Seed ^ 0x27D4EB2Du;
+    midSlick.rotateOctaves = 1;
+    const float layeredFbm = lerp(baseFbm, midSlick.eval(warpedPos), 0.30f);
+
     if (push.UseBillow != 0)
     {
         // Swiss turbulence adds filamented wind-shear ridges without the polka-dot cells of isotropic billow
@@ -87,10 +98,10 @@ float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
         swiss.octaveCount = push.OctaveCount;
         swiss.seed = push.Seed ^ 0xC2B2AE35u;
         swiss.rotateOctaves = 1;
-        return lerp(baseFbm, swiss.eval(warpedPos), 0.40f);
+        return lerp(layeredFbm, swiss.eval(warpedPos), 0.35f);
     }
 
-    return baseFbm;
+    return layeredFbm;
 }
 
 // billow is 2|n| - 1, so its mean is below 0. Every texel averages the same fixed samples, far from the tile and

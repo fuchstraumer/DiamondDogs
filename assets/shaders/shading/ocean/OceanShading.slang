@@ -186,8 +186,8 @@ internal void SampleSurfaceAndWhitecaps(
     const float2 fwidthVariance = float2(dNx.x * dNx.x + dNy.x * dNy.x, dNx.y * dNx.y + dNy.y * dNy.y);
 
     // the ripples under the finest cascade, as roughness: their slope variance, split evenly over the two axes.
-    // The ripples are wind sea and steepen on coarse crests / flatten in troughs just like the finest cascades
-    const float rippleEnergy = CascadeSeaStateEnergy(OCEAN_SEA_STATE_FIRST_CASCADE, seaStateEnergy, distance);
+    // The ripples are capillary/short wind sea: they collapse deepest in calm slicks and steepen on coarse crests
+    const float rippleEnergy = CapillarySeaStateEnergy(seaStateEnergy, distance);
     float rippleCrestGain = 1.0f;
     if (Frame.UseCrestModulation != 0u)
     {
