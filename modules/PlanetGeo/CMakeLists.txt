@@ -9,3 +9,7 @@ ADD_MODULE(planet_geo
 
 target_include_directories(planet_geo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/foundation/include")
 target_link_libraries(planet_geo PUBLIC foundation)
+
+# ddHealpix: the float face map for the GPU. A cook that imports it adds this folder to INCLUDE_DIRS
+set(PLANET_GEO_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/common/Geo"
+    CACHE INTERNAL "The folder of the ddHealpix Slang module")

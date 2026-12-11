@@ -138,6 +138,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `color_pipe_tests` | The double-precision color reference (gamuts, adaptation, transfer functions, Kelvin), `ChooseSurface` and `ResolveDisplayTarget` on the author's real display pairs, and the CPU model of the composite. |
 | `ColorMathTest` | Every `ddColor` Slang function against the double reference, on the GPU. |
+| `PlanetGeoGpuTest` | ddHealpix (`assets/shaders/common/Geo`) on the GPU, headless: the float patch offsets at quadtree levels 0 to 22, polar corner patches included, within 1e-6 of the patch width of planet_geo's double map, and the absolute directions. |
 | `ColorPipeTest` | The HDR composite, headless: each tonemapper x encoding against the CPU model of the whole composite, within about one code value. |
 | `DisplayProbe` | Not a test: prints the display's Vulkan surface pairs, DXGI and DisplayConfig data, read-only. `--platform` adds PlatformSystem's view. |
 | `check_engine.py <OceanFft.exe> checks` | Not a CMake target (`scripts/agent_sidecar`). OceanFft through the MCP sidecar: captures, repeatable time, raw targets, auto exposure and GPU timings, against numpy. Run it with `C:\Python315\python.exe`. |

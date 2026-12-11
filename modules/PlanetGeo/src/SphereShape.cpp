@@ -55,6 +55,22 @@ namespace geo
         return radius_m;
     }
 
+    SpherePatchReference SphereShape::PatchReference(const PatchAddress& patch) const noexcept
+    {
+        const SurfacePoint centre = PatchPoint(patch, 0.5, 0.5);
+        const math::Float2 refXY(static_cast<float>(centre.U), static_cast<float>(centre.V));
+
+        // the exact position of the rounded point, so that the GPU offsets start from where the CPU says they do
+        const HealpixFacePoint refPoint{ .Face = patch.Root, .X = refXY.x, .Y = refXY.y };
+        return SpherePatchReference
+        {
+            .Face = patch.Root,
+            .RefXY = refXY,
+            .CenterFromRef = math::Float2(static_cast<float>(centre.U - refXY.x), static_cast<float>(centre.V - refXY.y)),
+            .Position = HealpixFaceToDirection(refPoint) * radius_m,
+        };
+    }
+
     uint64_t SphereShape::ToHealpix(const PatchAddress& patch) noexcept
     {
         const HealpixFacePixel pixel{ .Face = patch.Root, .X = patch.X, .Y = patch.Y };

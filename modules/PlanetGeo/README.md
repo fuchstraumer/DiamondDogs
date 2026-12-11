@@ -50,6 +50,33 @@ around, and up points toward the spin axis, because centrifugal gravity points a
 round need an arbitrary base mesh (Benyoub and Dupuy 2024, concurrent binary trees on any base mesh) and do not fit
 this interface yet.
 
+## GPU (`assets/shaders/common/Geo/ddHealpix.slang`)
+
+The same face map in float, for shaders. A cook that imports `ddHealpix` adds `PLANET_GEO_SHADER_DIR` to its
+`INCLUDE_DIRS`.
+
+- `HealpixFaceToDirection(face, xy)`: the absolute unit direction. Use it for directions (up, normals, tile lookups).
+  Do not use it for positions: one float step at Earth radius is about 0.5 m.
+- `HealpixFaceOffset(face, ref, delta)`: P(ref + delta) - P(ref) on the unit sphere. Every term is written as a
+  difference that is small by itself, so the float error scales with the patch, not with the planet. A step across
+  |z| = 2/3 is split at the zone boundary. Small half angles use a series sine, because GPU `sin` has only an absolute
+  error bound.
+
+**How a vertex is placed.** The CPU calls `SphereShape::PatchReference(patch)`: the patch centre rounded to float
+face coordinates (`RefXY`), the remainder to the true centre (`CenterFromRef`), and the exact double position of the
+rounded point. The CPU sends `Position - camera` as float. The shader computes
+`delta = CenterFromRef + ((du, dv) - 0.5) / 2^level` and places the vertex at
+`(Position - camera) + radius * HealpixFaceOffset(Face, RefXY, delta)`, then displaces it along
+`HealpixFaceToDirection`.
+
+**Why not interpolate control points.** A 4 x 4 bicubic grid per patch (the usual answer) was measured first. It fails
+near the poles and across the kink: 266 m of error in a 39 km patch, and kilometres in coarse patches. The difference
+form is exact at every level, so there is one path for all levels.
+
+**Checks** (`PlanetGeoGpuTest`): 1024 vertices per level, levels 0 to 22, every third patch at a pole, against the
+double map. The offset error is 5e-7 to 8e-7 of the patch width at every level (0.9 mm in a 1.6 km patch at Earth
+radius; 3.6 m for a whole face). Absolute directions are within 1e-6.
+
 ## Precision
 
 Positions are `math::Double3` (`math/MathDouble.hpp`). Leave double early: subtract two positions (a point minus the
