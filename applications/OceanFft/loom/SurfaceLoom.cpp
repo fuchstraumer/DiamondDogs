@@ -74,6 +74,11 @@ namespace ocean
                 paths.After(declaration.AfterCdlod);
             }
 
+            if (!declaration.AfterSeaStateMask.Name.empty())
+            {
+                paths.After(declaration.AfterSeaStateMask);
+            }
+
             if (declaration.MeshShaders == SurfaceMeshShaderMode::Enabled)
             {
                 const auto meshPath = [&declaration](loom::PathBuilder& path)

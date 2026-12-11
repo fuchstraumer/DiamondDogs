@@ -39,7 +39,7 @@ internal void SampleSurfaceAndWhitecaps(
     float2 unresolvedVariance = float2(0.0f);
     float fineDrawnEnergy = 0.0f;
     float fineHiddenEnergy = 0.0f;
-    float2 coarseStretch = float2(0.0f);
+    float3 coarseTensor = float3(0.0f);
     const float distance = view_distance;
 
     float muA = 0.0f;
@@ -49,7 +49,7 @@ internal void SampleSurfaceAndWhitecaps(
     float finestMipLevel = 0.0f;
     // the sea-state mask scales the wind sea's energy: its slopes and Jacobians take the square root, its variances
     // take the energy itself
-    const float seaStateEnergy = SeaStateEnergy(surface_xz);
+    const float seaStateEnergy = SeaStateEnergy(surface_xz, ddxXz, ddyXz);
 
     [unroll]
     for (uint cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)
@@ -94,7 +94,9 @@ internal void SampleSurfaceAndWhitecaps(
         }
         else if (inFadeRange && (enabled > 0.0f || foamWeight > 0.0f))
         {
-            const float3 uvw = float3(CascadeUv(surface_xz, cascade), float(cascade));
+            float2 warpJtRow0;
+            float2 warpJtRow1;
+            const float3 uvw = float3(CascadeUv(surface_xz, cascade, warpJtRow0, warpJtRow1), float(cascade));
             const float4 derivatives = Derivatives.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv);
             const float4 moments = Whitecaps.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv);
 
@@ -102,19 +104,23 @@ internal void SampleSurfaceAndWhitecaps(
             {
                 // crest/trough modulation of the two finest cascades: short waves are steeper on long-wave crests and
                 // flatter in troughs. Field MTF magnitude 2 to 4, in phase with the crest (Hara et al. 2003). Its input
-                // is 1 - J of the coarse cascades, which the loop finishes before the fine cascades. The gain scales
+                // is 1 - J of the coarse cascades (full 2x2 determinant including off-diagonal dDx/dz from moments.y,
+                // matching the vertex stage's exact Displacement.w Jacobian without extra fetches). The gain scales
                 // the slope variance, so the slopes take its square root
                 float crestGain = 1.0f;
 
                 if (cascade + 2u >= OCEAN_CASCADE_COUNT && Frame.UseCrestModulation != 0u)
                 {
-                    const float coarseJacobian = (1.0f + coarseStretch.x) * (1.0f + coarseStretch.y);
+                    const float coarseJacobian =
+                        (1.0f + coarseTensor.x) * (1.0f + coarseTensor.y) - coarseTensor.z * coarseTensor.z;
                     crestGain = clamp(1.0f + Frame.CrestModulationStrength * (1.0f - coarseJacobian), 0.15f, 3.5f);
                 }
 
-                // the mips already average the slope over the footprint, so the normal takes it as sampled
+                // the mips already average the slope over the footprint, so the normal takes it as sampled.
+                // Chain rule for UV warp p(x) = x + w(x): grad_x h(p(x)) = J_p^T * grad_p h(p(x))
                 const float4 scaledDeriv = derivatives * (weight * sqrt(crestGain) * cascadeAmplitude);
-                const float2 cascadeSlope = CascadeToWorld(scaledDeriv.xy, cascade);
+                const float2 unwarpedSlope = CascadeToWorld(scaledDeriv.xy, cascade);
+                const float2 cascadeSlope = float2(dot(warpJtRow0, unwarpedSlope), dot(warpJtRow1, unwarpedSlope));
                 const float2 cascadeStretch = CascadeStretchToWorld(scaledDeriv.zw, cascade);
                 totalSlope += cascadeSlope;
                 totalStretch += cascadeStretch;
@@ -125,7 +131,8 @@ internal void SampleSurfaceAndWhitecaps(
                 }
                 else
                 {
-                    coarseStretch += cascadeStretch;
+                    const float coarseScale = weight * cascadeAmplitude;
+                    coarseTensor += coarseScale * CascadeTensorToWorld(float3(derivatives.zw, moments.y), cascade);
                 }
 
                 // LEAN mapping (Olano and Baker 2010): the mean of the squared slope minus the square of the mean slope
@@ -184,7 +191,8 @@ internal void SampleSurfaceAndWhitecaps(
     float rippleCrestGain = 1.0f;
     if (Frame.UseCrestModulation != 0u)
     {
-        const float coarseJacobian = (1.0f + coarseStretch.x) * (1.0f + coarseStretch.y);
+        const float coarseJacobian =
+            (1.0f + coarseTensor.x) * (1.0f + coarseTensor.y) - coarseTensor.z * coarseTensor.z;
         rippleCrestGain = clamp(1.0f + Frame.CrestModulationStrength * (1.0f - coarseJacobian), 0.15f, 3.5f);
     }
     const float2 baseVariance = (0.5f * Frame.UnresolvedSlopeVariance * rippleEnergy * rippleCrestGain).xx;
@@ -201,7 +209,7 @@ internal void SampleSurfaceAndWhitecaps(
         CascadeDistanceWeight(4u, distance));
     surface.FineDrawnEnergy = fineDrawnEnergy;
     surface.FineHiddenEnergy = fineHiddenEnergy;
-    surface.CoarseStretch = coarseStretch;
+    surface.CoarseStretch = coarseTensor.xy;
 
     // Crest sharpness
     const float jxx = 1.0f + tensor.x;

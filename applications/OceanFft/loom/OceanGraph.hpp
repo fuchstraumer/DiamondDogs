@@ -24,6 +24,11 @@ namespace loom
     class RecordContext;
 }
 
+namespace pyramid
+{
+    class LoomMipChain;
+}
+
 class ResourceContext;
 
 namespace ocean
@@ -138,6 +143,7 @@ namespace ocean_loom
 
     // The CDLOD cull and the surface G-buffer (mesh-shader path with classic vertex fallback)
     void RegisterSurface(loom::GraphBuilder& graph,
+                         pyramid::LoomMipChain* sea_state_mask_mips,
                          ocean::SurfaceMeshShaderMode mesh_shaders,
                          ocean::SurfaceWireframeMode wireframe);
 

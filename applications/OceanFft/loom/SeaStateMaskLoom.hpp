@@ -11,6 +11,11 @@ namespace loom
     class GraphBuilder;
 }
 
+namespace pyramid
+{
+    class LoomMipChain;
+}
+
 namespace ocean
 {
     struct SeaStateMaskSettings;
@@ -24,7 +29,7 @@ namespace ocean
     class OceanSeaStateMaskGraph
     {
     public:
-        static void Declare(loom::GraphBuilder& graph);
+        static void Declare(loom::GraphBuilder& graph, pyramid::LoomMipChain* mip_chain);
 
         // the noise params; Loom compares the bytes, so setting the same values every frame does not rerun the pass
         static void SetParams(loom::Graph& graph,

@@ -592,6 +592,7 @@ namespace
         loom::CollectingSink& Sink;
         std::span<const loom::FrameTargetBinding> Targets;
         ocean::OceanSimulationMipChains* MipChains;
+        pyramid::LoomMipChain* SeaStateMaskMips;
         color::DisplayEncoding DisplayEncoding;
         color::TonemapperKind Tonemapper;
     };
@@ -606,7 +607,10 @@ namespace
         ocean_loom::RegisterScreen(builder);
         ocean_loom::RegisterSimulation(builder, arguments.MipChains, ocean::FoamMode::On, k_FoamResolution);
         ocean_loom::RegisterEnvironment(builder, ocean::AtmosphereMode::Hillaire);
-        ocean_loom::RegisterSurface(builder, ocean::SurfaceMeshShaderMode::Enabled, ocean::SurfaceWireframeMode::Fill);
+        ocean_loom::RegisterSurface(builder,
+                                    arguments.SeaStateMaskMips,
+                                    ocean::SurfaceMeshShaderMode::Enabled,
+                                    ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder,
                                      ocean::DeferredSpecularAaMode::Enabled,
                                      ocean::DeferredHiZMode::Enabled,
@@ -949,6 +953,7 @@ namespace
         }
 
         ocean::OceanSimulationMipChains mipChains{ **mipGenerator };
+        pyramid::LoomMipChain seaStateMaskMips{ **mipGenerator, ocean::OceanSeaStateMaskGraph::MaskKey() };
 
         const color::SurfaceChoice surfaceChoice
         {
@@ -984,6 +989,7 @@ namespace
             .Sink = sink,
             .Targets = std::span{ &binding, 1u },
             .MipChains = &mipChains,
+            .SeaStateMaskMips = &seaStateMaskMips,
             .DisplayEncoding = displayTarget.Encoding,
             .Tonemapper = cli.Tonemapper,
         };

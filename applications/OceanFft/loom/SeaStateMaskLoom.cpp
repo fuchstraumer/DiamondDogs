@@ -1,5 +1,6 @@
 #include "SeaStateMaskLoom.hpp"
 #include "Declarations.hpp"
+#include "GpuPyramidLoom.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
@@ -22,26 +23,29 @@ namespace ocean
         constexpr loom::ResourceKey<loom::Image> SeaStateMask{ "Ocean.SeaStateMask" };
         constexpr loom::SequenceKey MaskSequence{ "Ocean.SeaStateMask.Sequence" };
         constexpr loom::PassKey MaskPass{ "Ocean.SeaStateMask.Generate" };
+        constexpr loom::PassKey MaskMipsPass{ "Ocean.SeaStateMask.Mips" };
         constexpr loom::AnchorKey MaskDoneAnchor{ "Ocean.SeaStateMask.Done" };
         constexpr loom::ParamsKey<HostSeaStateMaskParams> MaskParams{ "Ocean.SeaStateMask.Params" };
     }
 
-    void OceanSeaStateMaskGraph::Declare(loom::GraphBuilder& graph)
+    void OceanSeaStateMaskGraph::Declare(loom::GraphBuilder& graph, pyramid::LoomMipChain* mip_chain)
     {
+        const loom::MipSource mips = (mip_chain != nullptr) ? loom::MipSource::Full() : loom::MipSource::One();
+
         graph.Declare(loom::ImageDeclaration
         {
             .Key = SeaStateMask,
             .Lifetime = loom::ResourceLifetime::Persistent,
             .Format = lodestone::TextureFormat::R16Float,
             .Extent = loom::ExtentSource::Fixed(k_MaskResolution, k_MaskResolution, 1),
-            .Mips = loom::MipSource::One(),
+            .Mips = mips,
             .Layers = loom::LayerSource::Fixed(1),
             .Cpu = loom::CpuAccess::None,
             .HistoryDepth = 0,
             .NoHistoryAction = loom::OnNoHistory::Invalid,
         });
 
-        const auto maskSequence = [](loom::SequenceBuilder& sequence)
+        const auto maskSequence = [mip_chain](loom::SequenceBuilder& sequence)
         {
             const auto generate = [](loom::DispatchBuilder& pass)
             {
@@ -56,6 +60,11 @@ namespace ocean
                                  loom::RunPolicy::WhenInputsChange,
                                  loom::QueueAffinity::Graphics,
                                  generate);
+
+            if (mip_chain != nullptr)
+            {
+                pyramid::AddMipChain(sequence, MaskMipsPass, loom::RunPolicy::WhenInputsChange, *mip_chain);
+            }
 
             sequence.ExposeAnchor(MaskDoneAnchor);
         };

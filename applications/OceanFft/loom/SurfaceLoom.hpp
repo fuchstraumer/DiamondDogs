@@ -51,6 +51,7 @@ namespace ocean
         loom::ResourceKey<loom::Sampler> OceanSampler;
         loom::AnchorKey AfterSimulation;
         loom::AnchorKey AfterCdlod;
+        loom::AnchorKey AfterSeaStateMask;
         SurfaceMeshShaderMode MeshShaders{ SurfaceMeshShaderMode::Enabled };
         SurfaceWaveOpsMode WaveOps{ SurfaceWaveOpsMode::Auto };
         SurfaceWireframeMode Wireframe{ SurfaceWireframeMode::Fill };

@@ -666,6 +666,7 @@ namespace ocean_loom
     }
 
     void RegisterSurface(loom::GraphBuilder& graph,
+                         pyramid::LoomMipChain* sea_state_mask_mips,
                          ocean::SurfaceMeshShaderMode mesh_shaders,
                          ocean::SurfaceWireframeMode wireframe)
     {
@@ -698,7 +699,7 @@ namespace ocean_loom
         };
 
         ocean::QuadtreeCDLOD::DeclareSelection(graph, cdlodDecl);
-        ocean::OceanSeaStateMaskGraph::Declare(graph);
+        ocean::OceanSeaStateMaskGraph::Declare(graph, sea_state_mask_mips);
 
         const ocean::OceanSurfaceDeclaration surfaceDecl
         {
@@ -717,6 +718,7 @@ namespace ocean_loom
             .OceanSampler = OceanSampler,
             .AfterSimulation = ocean::OceanSimulationGraph::GetAnchor(),
             .AfterCdlod = ocean::QuadtreeCDLOD::GetAnchor(),
+            .AfterSeaStateMask = ocean::OceanSeaStateMaskGraph::GetAnchor(),
             .MeshShaders = mesh_shaders,
             .WaveOps = ocean::SurfaceWaveOpsMode::Auto,
             .Wireframe = wireframe,

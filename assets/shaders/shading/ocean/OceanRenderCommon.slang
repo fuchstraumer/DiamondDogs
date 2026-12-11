@@ -368,6 +368,19 @@ internal float SeaStateEnergy(float2 surface_xz)
     return max(0.0f, SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f));
 }
 
+internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
+{
+    if (Frame.SeaStateMaskInvSize <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    const float2 uv = (surface_xz - Frame.SeaStateMaskOffset) * Frame.SeaStateMaskInvSize;
+    const float2 ddxUv = ddx_xz * Frame.SeaStateMaskInvSize;
+    const float2 ddyUv = ddy_xz * Frame.SeaStateMaskInvSize;
+    return max(0.0f, SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv));
+}
+
 // the energy scale of one cascade: full mask for the wind sea (2..4), ramping into the long-wave/swell cascades
 // (1, then 0) at 3D distance/altitude so macro lattices break up from height without distorting near-field swell
 internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_distance)
@@ -418,7 +431,7 @@ internal float3 SurfaceWorldPosition(float2 surface_xz, float3 displacement)
 // cross-wave coordinate (x . v, v perp u). Because the shift is along u and varies only along v, the Jacobian is
 // triangular with det(J) = 1: wavelength and phase speed along the travel direction are 100% preserved, while
 // straight crest lines gently curve and neighboring tiles shift out of phase.
-internal float2 MacroPropagationWarp(float2 world_xz, uint cascade)
+internal float2 MacroPropagationWarp(float2 world_xz, uint cascade, out float2 warp_jt_row0, out float2 warp_jt_row1)
 {
     const float tile = ViewLengthScale(cascade);
     const float invTile = 1.0f / max(tile, 1e-4f);
@@ -431,20 +444,27 @@ internal float2 MacroPropagationWarp(float2 world_xz, uint cascade)
     const float crossCoord = dot(world_xz, crossDir);
 
     // Two incommensurate cross-wave wavelengths per cascade (~5 L and ~3 L); max shear slope ~0.10-0.14 (~6-8 deg)
-    const float k0 = ((cascade == 0u) ? 1.185f : 1.282f) * invTile;
-    const float k1 = ((cascade == 0u) ? 2.027f : 2.167f) * invTile;
+    const float k0Tile = (cascade == 0u) ? 1.185f : 1.282f;
+    const float k1Tile = (cascade == 0u) ? 2.027f : 2.167f;
     const float phaseOffset0 = (cascade == 0u) ? 0.0f : 1.91f;
     const float phaseOffset1 = (cascade == 0u) ? 1.37f : 3.43f;
 
-    const float shift = tile * (0.080f * sin(crossCoord * k0 + phaseOffset0)
-                              + 0.035f * sin(crossCoord * k1 + phaseOffset1));
+    float s0, c0, s1, c1;
+    sincos(crossCoord * (k0Tile * invTile) + phaseOffset0, s0, c0);
+    sincos(crossCoord * (k1Tile * invTile) + phaseOffset1, s1, c1);
+
+    const float shift = tile * (0.080f * s0 + 0.035f * s1);
+    // J_p = I + f'(cross) * (travelDir * crossDir^T), so J_p^T = I + f'(cross) * (crossDir * travelDir^T)
+    const float shearSlope = 0.080f * k0Tile * c0 + 0.035f * k1Tile * c1;
+    warp_jt_row0 = float2(1.0f, 0.0f) + (crossDir.x * shearSlope) * travelDir;
+    warp_jt_row1 = float2(0.0f, 1.0f) + (crossDir.y * shearSlope) * travelDir;
     return travelDir * shift;
 }
 
 // Per-cascade divergence-free LFO UV warp for the wind-sea cascades (2..4: 175 m, 28.5 m, 4.68 m).
 // Each cascade gets two incommensurate orthogonal sine shears scaled to its own tile size (~5.1 L and ~3.2 L,
 // amplitudes 0.14 L and 0.07 L; max shear ~10 deg, unit Jacobian) so mid-altitude lattices break up with 0 extra fetches.
-internal float2 WindSeaLfoWarp(float2 world_xz, uint cascade)
+internal float2 WindSeaLfoWarp(float2 world_xz, uint cascade, out float2 warp_jt_row0, out float2 warp_jt_row1)
 {
     const float tile = ViewLengthScale(cascade);
     const float invTile = 1.0f / max(tile, 1e-4f);
@@ -458,23 +478,40 @@ internal float2 WindSeaLfoWarp(float2 world_xz, uint cascade)
     sincos(a0, s0, c0);
     sincos(a1, s1, c1);
 
-    // k is along (c, s); orthogonal displacement dir is (-s, c) so div(warp) == 0
-    const float2 k0 = float2(c0, s0) * (1.23f * invTile); // wavelength ~5.1 * tile
-    const float2 k1 = float2(c1, s1) * (1.96f * invTile); // wavelength ~3.2 * tile
+    // kHat is along (c, s); orthogonal displacement dir is (-s, c) so div(warp) == 0
+    const float2 k0Hat = float2(c0, s0);
+    const float2 k1Hat = float2(c1, s1);
     const float2 dir0 = float2(-s0, c0);
     const float2 dir1 = float2(-s1, c1);
 
-    const float phase0 = dot(world_xz, k0) + c * 1.73f;
-    const float phase1 = dot(world_xz, k1) + c * 3.11f;
-    return dir0 * (0.14f * tile * sin(phase0)) + dir1 * (0.07f * tile * sin(phase1));
+    const float k0Tile = 1.23f; // wavelength ~5.1 * tile
+    const float k1Tile = 1.96f; // wavelength ~3.2 * tile
+
+    float sp0, cp0, sp1, cp1;
+    sincos(dot(world_xz, k0Hat) * (k0Tile * invTile) + c * 1.73f, sp0, cp0);
+    sincos(dot(world_xz, k1Hat) * (k1Tile * invTile) + c * 3.11f, sp1, cp1);
+
+    // J_p = I + sum_i (amp_i * k_i * cos(phase_i)) * (dir_i * kHat_i^T)
+    const float g0 = 0.14f * k0Tile * cp0;
+    const float g1 = 0.07f * k1Tile * cp1;
+    warp_jt_row0 = float2(1.0f, 0.0f) + (k0Hat.x * g0) * dir0 + (k1Hat.x * g1) * dir1;
+    warp_jt_row1 = float2(0.0f, 1.0f) + (k0Hat.y * g0) * dir0 + (k1Hat.y * g1) * dir1;
+    return dir0 * (0.14f * tile * sp0) + dir1 * (0.07f * tile * sp1);
+}
+
+internal float2 CascadeUv(float2 world_xz, uint cascade, out float2 warp_jt_row0, out float2 warp_jt_row1)
+{
+    const float2 warp = (cascade < OCEAN_SEA_STATE_FIRST_CASCADE)
+        ? MacroPropagationWarp(world_xz, cascade, warp_jt_row0, warp_jt_row1)
+        : WindSeaLfoWarp(world_xz, cascade, warp_jt_row0, warp_jt_row1);
+    return WorldToCascade(world_xz + warp, cascade) / ViewLengthScale(cascade) + CascadeOffset(cascade);
 }
 
 internal float2 CascadeUv(float2 world_xz, uint cascade)
 {
-    const float2 warp = (cascade < OCEAN_SEA_STATE_FIRST_CASCADE)
-        ? MacroPropagationWarp(world_xz, cascade)
-        : WindSeaLfoWarp(world_xz, cascade);
-    return WorldToCascade(world_xz + warp, cascade) / ViewLengthScale(cascade) + CascadeOffset(cascade);
+    float2 unusedRow0;
+    float2 unusedRow1;
+    return CascadeUv(world_xz, cascade, unusedRow0, unusedRow1);
 }
 
 // Six vertices per quad, two triangles, no vertex or index buffer. Returns the quad corner in [0, 1]^2
