@@ -330,6 +330,8 @@ public struct FrameConstants
     // the mask's drift along the wind, in meters, wrapped to its tile
     public float2 SeaStateMaskOffset;
 
+    public float4 SeaStateMaskWorldToUV;
+
     public property float3 FoamAlbedoTint
     {
         get
@@ -358,14 +360,22 @@ public SamplerState SeabedSampler;
 public Texture2D<float> SeaStateMask;
 internal static const uint OCEAN_SEA_STATE_FIRST_CASCADE = 2u;
 
+internal float2 WorldToSeaStateUV(float2 xz)
+{
+    return float2(
+        dot(Frame.SeaStateMaskWorldToUV.xy, xz),
+        dot(Frame.SeaStateMaskWorldToUV.zw, xz)
+    );
+}
+
 internal float SeaStateEnergy(float2 surface_xz)
 {
     if (Frame.SeaStateMaskInvSize <= 0.0f)
-    {
+    {   
         return 1.0f;
     }
 
-    const float2 uv = (surface_xz - Frame.SeaStateMaskOffset) * Frame.SeaStateMaskInvSize;
+    const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
     return max(0.0f, SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f));
 }
 
@@ -376,9 +386,9 @@ internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
         return 1.0f;
     }
 
-    const float2 uv = (surface_xz - Frame.SeaStateMaskOffset) * Frame.SeaStateMaskInvSize;
-    const float2 ddxUv = ddx_xz * Frame.SeaStateMaskInvSize;
-    const float2 ddyUv = ddy_xz * Frame.SeaStateMaskInvSize;
+    const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
+    const float2 ddxUv = WorldToSeaStateUV(ddx_xz);
+    const float2 ddyUv = WorldToSeaStateUV(ddy_xz);
     return max(0.0f, SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv));
 }
 
@@ -389,7 +399,7 @@ internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_dist
 {
     const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
     const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
-    const float calmBand = smoothstep(0.56f, 0.96f, energy);
+    const float calmBand = smoothstep(0.42f, 0.96f, energy);
 
     if (cascade >= OCEAN_SEA_STATE_FIRST_CASCADE)
     {
@@ -425,7 +435,7 @@ internal float CapillarySeaStateEnergy(float energy, float view_distance)
 {
     const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
     const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
-    const float calmBand = smoothstep(0.56f, 0.96f, energy);
+    const float calmBand = smoothstep(0.42f, 0.96f, energy);
     const float calmEnergy = lerp(0.015f, 1.0f, calmBand * calmBand);
     return (energy < 1.0f) ? calmEnergy : gustEnergy;
 }

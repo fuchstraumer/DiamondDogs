@@ -113,6 +113,12 @@ struct foundation::reflect::Describe<ocean::SeaStateMaskSettings>
             { .Range = FieldRange{ 0.0, 2.0 }, .Doc = "The energy scale at the gustiest point; 1 is the authored sea" },
         },
         Field<T, float>{ "DriftSpeed", &T::DriftSpeed, { .Unit = "m/s", .Range = FieldRange{ 0.0, 30.0 } } },
+        Field<T, float>
+        {
+            "Anisotropy",
+            &T::Anisotropy,
+            { .Range = FieldRange{ 1.0, 16.0 }, .Doc = "Along-wind stretch factor (>= 1) for the slicks" },
+        },
     };
 };
 

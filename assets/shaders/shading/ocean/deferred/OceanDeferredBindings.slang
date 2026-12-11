@@ -61,6 +61,7 @@ public struct FrameConstants
     public float MorphStartPerScale;
     public float InvMorphRangePerScale;
     public float2 SeaStateMaskOffset;
+    public float4 SeaStateMaskWorldToUV;
     public property float3 FoamAlbedoTint
     {
         get

@@ -24,9 +24,9 @@ namespace ocean
         float WorldSize{ 8192.0f };
         // the first octave's wavelength, in meters. Keep it well above the 175 m cascade
         float FeatureSize{ 1200.0f };
-        int32_t OctaveCount{ 4 };
+        int32_t OctaveCount{ 3 };
         float Lacunarity{ 2.0f };
-        float Gain{ 0.5f };
+        float Gain{ 0.35f };
         uint32_t Seed{ 7u };
         // billow: rounded calm cells between lanes of wind. Off: fBm, softer and cloudier
         bool UseBillow{ true };
@@ -35,6 +35,8 @@ namespace ocean
         float MaxEnergy{ 1.45f };
         // how fast the patches travel with the wind, in m/s
         float DriftSpeed{ 3.0f };
+        // along-wind stretch factor (>= 1) for the slicks
+        float Anisotropy{ 8.0f };
     };
 
     struct SeaSettings

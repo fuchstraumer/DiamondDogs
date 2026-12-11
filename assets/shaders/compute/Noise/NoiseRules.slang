@@ -159,8 +159,8 @@ public struct Swiss : IOctaveRule
         }
         else
         {
-            const float nextFrequency = context.frequency * context.lacunarity;
-            state.sampleOffset = warpStrength * state.warpSum * nextFrequency;
+            const float nextRelativeFrequency = pow(context.lacunarity, float(context.octave + 1));
+            state.sampleOffset = warpStrength * state.warpSum * nextRelativeFrequency;
         }
 
         // the sum is never negative here, so only the upper clamp matters

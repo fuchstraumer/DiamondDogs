@@ -884,6 +884,10 @@ namespace
             frameConstants.SeaStateMaskInvSize = seaStateMask.Enabled ? 1.0f / std::max(seaStateMask.WorldSize, 1.0f) : 0.0f;
             frameConstants.SeaStateMaskOffset =
                 ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
+            const float windCos = std::cos(windDirectionRadians) * frameConstants.SeaStateMaskInvSize;
+            const float windSin = std::sin(windDirectionRadians) * frameConstants.SeaStateMaskInvSize;
+            frameConstants.SeaStateMaskWorldToUV = math::Float4{ windCos, windSin, -windSin, windCos };
+
             ocean::OceanSeaStateMaskGraph::SetParams(graph, seaStateMask, windDirectionRadians);
 
             ocean_loom::HostQuadtreeParams quadtreeParams =

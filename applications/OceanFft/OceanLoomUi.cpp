@@ -307,6 +307,26 @@ namespace ocean_loom
         (void)ocean::DrawSlider("##mask_feature", "Patch size", "first octave wavelength", &mask.FeatureSize, 300.0f,
                                 4000.0f, std::format("{:.0f}", mask.FeatureSize), "m", false);
 
+        float maskFreqPerKm = 1000.0f / std::max(mask.FeatureSize, 1.0f);
+        if (ocean::DrawSlider("##mask_frequency", "Frequency", "first octave frequency (1000 / patch size)",
+                              &maskFreqPerKm, 0.1f, 5.0f, std::format("{:.3f}", maskFreqPerKm), "cyc/km", false))
+        {
+            mask.FeatureSize = 1000.0f / std::max(maskFreqPerKm, 1e-3f);
+        }
+
+        float maskOctaves = static_cast<float>(mask.OctaveCount);
+        if (ocean::DrawSlider("##mask_octaves", "Octave count", "fractal octaves", &maskOctaves, 1.0f, 8.0f,
+                              std::format("{:.0f}", maskOctaves), "", false))
+        {
+            mask.OctaveCount = static_cast<int32_t>(std::round(maskOctaves));
+        }
+
+        (void)ocean::DrawSlider("##mask_lacunarity", "Lacunarity", "frequency multiplier per octave",
+                                &mask.Lacunarity, 1.0f, 4.0f, std::format("{:.2f}", mask.Lacunarity), "x", false);
+
+        (void)ocean::DrawSlider("##mask_gain", "Gain", "amplitude multiplier per octave", &mask.Gain, 0.05f, 1.0f,
+                                std::format("{:.2f}", mask.Gain), "", false);
+
         (void)ocean::DrawSlider("##mask_min", "Calmest", "energy scale", &mask.MinEnergy, 0.0f, 1.0f,
                                 std::format("{:.2f}", mask.MinEnergy), "x", false);
 
@@ -315,6 +335,9 @@ namespace ocean_loom
 
         (void)ocean::DrawSlider("##mask_drift", "Drift", "patch speed along the wind", &mask.DriftSpeed, 0.0f, 15.0f,
                                 std::format("{:.1f}", mask.DriftSpeed), "m/s", false);
+
+        (void)ocean::DrawSlider("##mask_anisotropy", "Anisotropy", "along-wind stretch factor", &mask.Anisotropy, 1.0f,
+                                12.0f, std::format("{:.2f}", mask.Anisotropy), "x", false);
 
         ocean::DrawSectionLabel("OCEAN BRDF & SHADING");
         ocean::LightingSettings& lighting = context.Settings.Lighting;

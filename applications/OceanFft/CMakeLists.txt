@@ -18,6 +18,24 @@ target_link_libraries(OceanFftBenchmark PRIVATE ocean_simulation bootstrap_vulka
 set_target_properties(OceanFftBenchmark PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(OceanFftBenchmark LIBRARY)
 
+# SeaStateMaskDump: headless Loom compute runner that dumps SeaStateMaskCS output as raw R16F for offline tuning.
+add_executable(SeaStateMaskDump
+    "tools/SeaStateMaskDump.cpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/HeadlessBoot.cpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/HeadlessBoot.hpp")
+target_include_directories(SeaStateMaskDump PRIVATE
+    "${DIAMOND_DOGS_TEST_FIXTURES}")
+target_compile_definitions(SeaStateMaskDump PRIVATE
+    "SEA_STATE_MASK_DUMP_MANIFEST=\"$<TARGET_PROPERTY:ocean_shaders,LODESTONE_MANIFEST>\"")
+target_link_libraries(SeaStateMaskDump PRIVATE
+    bootstrap_vulkan
+    loom_vulkan
+    ocean_loom
+    ocean_loom_frame
+    ${Vulkan_LIBRARY})
+set_target_properties(SeaStateMaskDump PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+add_dependencies(SeaStateMaskDump ocean_shaders)
+
 # Copy the cooked bundles, fonts, and packed foam/seabed textures next to the executable.
 set(OCEAN_FFT_BUNDLE "$<TARGET_PROPERTY:ocean_fft_shaders,LODESTONE_MANIFEST>")
 set(OCEAN_FFT_BUNDLE_COPY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/OceanFft.ldmanifest")
