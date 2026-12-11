@@ -2,7 +2,7 @@
 #ifndef OCEAN_FFT_LOOM_FOAM_STEPPER_HPP
 #define OCEAN_FFT_LOOM_FOAM_STEPPER_HPP
 #include "OceanClock.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "OceanFrameData.hpp"
 #include "OceanTypes.hpp"
 #include "math/MathStorage.hpp"
@@ -12,7 +12,7 @@
 namespace ocean
 {
     using HostFoamStepParameters =
-        ocean_fft_shaders::OceanRender::OceanFoamStepCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        ocean_shaders::OceanRender::OceanFoamStepCS::Params<ocean_shaders::CookProfile::Spirv>;
 
     struct FoamStepResult
     {

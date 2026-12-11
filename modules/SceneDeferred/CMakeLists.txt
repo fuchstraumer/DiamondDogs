@@ -26,7 +26,9 @@ diamond_dogs_register_shader_modules(
 
 ADD_MODULE(scene_deferred_loom
     "include/DeferredLoom.hpp"
-    "src/DeferredLoom.cpp")
+    "include/TemporalLoom.hpp"
+    "src/DeferredLoom.cpp"
+    "src/TemporalLoom.cpp")
 
 target_include_directories(scene_deferred_loom PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

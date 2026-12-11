@@ -2,7 +2,7 @@
 #ifndef OCEAN_FFT_LOOM_TEMPORAL_LOOM_HPP
 #define OCEAN_FFT_LOOM_TEMPORAL_LOOM_HPP
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "SceneDeferred.host.hpp"
 #include <cstdint>
 #include <optional>
 
@@ -14,11 +14,11 @@ namespace loom
 namespace ocean
 {
     using HostTaaParams =
-        ocean_fft_shaders::OceanDeferred::OceanTaaResolveCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanTaaResolveCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostAutoExposureParams =
-        ocean_fft_shaders::OceanDeferred::OceanAutoExposureCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanAutoExposureCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostExposureReduceParams =
-        ocean_fft_shaders::OceanDeferred::OceanExposureReduceCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanExposureReduceCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
 
     enum class TemporalTaaMode : uint8_t
     {

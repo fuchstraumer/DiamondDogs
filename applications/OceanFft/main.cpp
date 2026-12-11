@@ -1,4 +1,5 @@
 #include "ArcballCamera.hpp"
+#include "ArcballController.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -332,23 +333,52 @@ namespace
         {
             imgui->BeginFrame();
             ImGuiIO& io = ImGui::GetIO();
+            const CameraViewport viewport{ io.DisplaySize.x, io.DisplaySize.y };
+
+            const bool anyDragButton = ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+                                       ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+                                       ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+            const bool wantDrag = !io.WantCaptureMouse && anyDragButton;
+
+            if (wantDrag && !dragging)
+            {
+                controller.BeginManipulation(*camera);
+                dragging = true;
+            }
+            else if (!wantDrag && dragging)
+            {
+                controller.EndManipulation();
+                dragging = false;
+            }
 
             if (!io.WantCaptureMouse)
             {
+                const ImVec2 delta = io.MouseDelta;
+                const math::Float2 cursor{ io.MousePos.x, io.MousePos.y };
+                const math::Float2 previousCursor{ io.MousePos.x - delta.x, io.MousePos.y - delta.y };
+
                 if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
                 {
-                    const ImVec2 delta = io.MouseDelta;
-                    camera->Orbit(-delta.x * 0.005f, delta.y * 0.005f);
+                    controller.Orbit(*camera, -delta.x * 0.005f, delta.y * 0.005f, CameraMotionKind::Drag);
+                }
+                else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
+                         ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
+                {
+                    controller.PanScreen(*camera, previousCursor, cursor, viewport);
                 }
 
                 if (std::abs(io.MouseWheel) > 0.0f)
                 {
-                    const float nextDistance = camera->Current.Distance * std::exp(-io.MouseWheel * 0.15f);
-                    ArcballCamera::State nextState = camera->Current;
-                    nextState.Distance = nextDistance;
-                    camera->SetState(nextState);
+                    controller.ZoomAt(*camera, io.MouseWheel * 0.15f, cursor, viewport, CameraMotionKind::Step);
+                }
+
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                {
+                    controller.Focus(*camera, cursor, viewport, 0.35f);
                 }
             }
+
+            controller.Update(*camera, io.DeltaTime);
 
             // the changes of every Begin since the last Consume add up, so a frame that is not submitted loses none
             const ocean_loom::PanelChanges drawn = panel->Draw(context);
@@ -394,7 +424,9 @@ namespace
         ocean_loom::OceanPanel* panel;
         ocean_loom::PanelContext context;
         ArcballCamera* camera;
+        ArcballController controller{};
         ocean_loom::PanelChanges changes{};
+        bool dragging{ false };
         bool rendered{ false };
         bool hideUi{ false };
     };

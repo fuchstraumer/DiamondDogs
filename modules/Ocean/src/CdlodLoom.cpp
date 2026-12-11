@@ -2,7 +2,7 @@
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "PassBuilders.hpp"
 #include "PathListBuilder.hpp"
 #include "SequenceBuilder.hpp"
@@ -12,7 +12,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::Quadtree;
+        namespace host = ocean_shaders::Quadtree;
 
         constexpr loom::AnchorKey CdlodAnchor{ "Cdlod.Done" };
         constexpr loom::SequenceKey CdlodSequence{ "Cdlod.Sequence" };

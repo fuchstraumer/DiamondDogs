@@ -3,7 +3,7 @@
 #include "GpuPyramidLoom.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceTypes.hpp"
@@ -14,7 +14,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders;
+        namespace host = ocean_shaders;
 
         constexpr int32_t k_CascadeCount = 5;
         constexpr int32_t k_FoamClipmapLayers = 2;

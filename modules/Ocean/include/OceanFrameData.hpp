@@ -1,7 +1,7 @@
 #pragma once
 #ifndef OCEAN_FFT_LOOM_OCEAN_FRAME_DATA_HPP
 #define OCEAN_FFT_LOOM_OCEAN_FRAME_DATA_HPP
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "OceanSettings.hpp"
 #include "math/MathStorage.hpp"
 #include <array>
@@ -12,9 +12,9 @@
 namespace ocean
 {
     using HostViewParameters =
-        ocean_fft_shaders::OceanViewParameters<ocean_fft_shaders::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
+        ocean_shaders::OceanViewParameters<ocean_shaders::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
     using HostFrameConstants =
-        ocean_fft_shaders::FrameConstants<ocean_fft_shaders::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
+        ocean_shaders::FrameConstants<ocean_shaders::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
 
     struct CameraFrame
     {

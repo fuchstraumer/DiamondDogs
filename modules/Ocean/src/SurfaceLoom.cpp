@@ -3,7 +3,7 @@
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "OceanTypes.hpp"
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
@@ -15,9 +15,9 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::OceanRender;
+        namespace host = ocean_shaders::OceanRender;
         using HostSurfaceVsParams =
-            host::OceanSurfaceVS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+            host::OceanSurfaceVS::Params<ocean_shaders::CookProfile::Spirv>;
 
         constexpr int64_t k_PatchGridQuads = 64;
         constexpr int64_t k_PatchGridVertices = (k_PatchGridQuads + 1) * (k_PatchGridQuads + 1);

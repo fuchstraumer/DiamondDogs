@@ -61,7 +61,7 @@ namespace ocean_loom
         constexpr host::CookProfile Profile = host::CookProfile::Spirv;
         using CascadeParameters = host::CascadeParameters<Profile, lodestone::LayoutRule::Std140>;
         using SpectrumParameters = host::SpectrumParameters<Profile, lodestone::LayoutRule::Std140>;
-        using OceanViewParameters = host::OceanViewParameters<Profile, lodestone::LayoutRule::Std140>;
+        using OceanViewParameters = ocean::HostViewParameters;
         using FrameConstantsType = host::FrameConstants<Profile, lodestone::LayoutRule::Std140>;
         using AtmosphereParametersType = ocean::HostHillaireAtmosphereParams;
         using OceanCdlodPatchType = host::OceanCdlodPatch<Profile, lodestone::LayoutRule::Std430>;

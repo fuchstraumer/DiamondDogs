@@ -3,7 +3,7 @@
 #define OCEAN_FFT_LOOM_OCEAN_SIMULATION_LOOM_HPP
 #include "GpuPyramidLoom.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include <cstdint>
 
 namespace loom
@@ -19,11 +19,11 @@ namespace pyramid
 namespace ocean
 {
     using HostTickRowsParams =
-        ocean_fft_shaders::OceanFft::OceanTickRowsCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        ocean_shaders::OceanFft::OceanTickRowsCS::Params<ocean_shaders::CookProfile::Spirv>;
     using HostColumnsResolveParams =
-        ocean_fft_shaders::OceanFft::OceanColumnsResolveCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        ocean_shaders::OceanFft::OceanColumnsResolveCS::Params<ocean_shaders::CookProfile::Spirv>;
     using HostFoamStepParams =
-        ocean_fft_shaders::OceanRender::OceanFoamStepCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        ocean_shaders::OceanRender::OceanFoamStepCS::Params<ocean_shaders::CookProfile::Spirv>;
 
     enum class FoamMode : uint8_t
     {

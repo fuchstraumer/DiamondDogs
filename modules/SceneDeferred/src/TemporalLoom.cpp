@@ -2,7 +2,7 @@
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "SceneDeferred.host.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
@@ -12,7 +12,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::OceanDeferred;
+        namespace host = scene_deferred_shaders::OceanDeferred;
 
         constexpr int32_t k_AutoExposureGroupSize = 16;
 

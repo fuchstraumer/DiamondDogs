@@ -68,6 +68,10 @@ else()
     add_subdirectory(VideoEncode)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
     add_subdirectory(NoiseGraph)
+    # arcball camera and controller
+    add_subdirectory(Camera)
+    # core ocean FFT simulation, SeaState, FoamMaterial, and Loom subgraphs
+    add_subdirectory(Ocean)
     # This module provides imgui as a basic debugging UI
     # that sits just BARELY over the resource and rendering contexts
     add_subdirectory(ImGuiModule)

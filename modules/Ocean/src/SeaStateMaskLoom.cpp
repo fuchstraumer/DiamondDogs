@@ -15,7 +15,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::SeaStateMask;
+        namespace host = ocean_shaders::SeaStateMask;
 
         // 32 m texels over the default 8192 m tile: the mask's smallest features are hundreds of meters
         constexpr int32_t k_MaskResolution = 256;

@@ -2,7 +2,7 @@
 #ifndef OCEAN_FFT_LOOM_SEA_STATE_MASK_LOOM_HPP
 #define OCEAN_FFT_LOOM_SEA_STATE_MASK_LOOM_HPP
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "Ocean.host.hpp"
 #include "math/Math.hpp"
 
 namespace loom
@@ -21,7 +21,7 @@ namespace ocean
     struct SeaStateMaskSettings;
 
     using HostSeaStateMaskParams =
-        ocean_fft_shaders::SeaStateMask::SeaStateMaskCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        ocean_shaders::SeaStateMask::SeaStateMaskCS::Params<ocean_shaders::CookProfile::Spirv>;
 
     // The sea-state mask: the wind sea's energy scale over a world-space tile, which the surface and the G-buffer read
     // (SeaStateMask in OceanRenderCommon.slang). This class declares the image and the noise pass that writes it, which
