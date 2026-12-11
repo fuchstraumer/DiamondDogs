@@ -2,7 +2,7 @@
 #ifndef OCEAN_FFT_LOOM_OCEAN_LOOM_UI_HPP
 #define OCEAN_FFT_LOOM_OCEAN_LOOM_UI_HPP
 // the old app's widget library, one folder up
-#include "../OceanUi.hpp"
+#include "OceanUi.hpp"
 #include "SeaState.hpp"
 #include <cstdint>
 #include <string>

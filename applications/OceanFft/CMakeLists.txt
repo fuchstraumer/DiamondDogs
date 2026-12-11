@@ -144,15 +144,10 @@ add_dependencies(ocean_simulation ocean_fft_shaders)
 set_target_properties(ocean_simulation PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(ocean_simulation LIBRARY)
 
-# ocean_foam is the persistent foam: the clipmap, its compute step, and the replay that rebuilds it. It is a library on its
-# own so that a test can link it without the demo.
+# ocean_foam holds the packed foam material loader (FoamMaterial).
 add_library(ocean_foam STATIC
-    "foam/OceanFoam.cpp"
-    "foam/OceanFoam.hpp"
     "foam/FoamMaterial.cpp"
-    "foam/FoamMaterial.hpp"
-    "foam/FoamReplay.cpp"
-    "foam/FoamReplay.hpp")
+    "foam/FoamMaterial.hpp")
 target_include_directories(ocean_foam PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/foam")
 target_include_directories(ocean_foam PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 target_link_libraries(ocean_foam PUBLIC ocean_simulation PRIVATE gli)
@@ -171,60 +166,7 @@ target_link_libraries(ocean_camera PUBLIC foundation)
 set_target_properties(ocean_camera PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(ocean_camera LIBRARY)
 
-# The demo itself. It borrows the VulkanScene frame loop from the integration test fixtures until there is an
-# application framework to put it in.
 set(DIAMOND_DOGS_TEST_FIXTURES "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-add_executable(OceanFft
-    "main.cpp"
-    "ArcballCamera.cpp"
-    "ArcballCamera.hpp"
-    "OceanScene.cpp"
-    "OceanScene.hpp"
-    "OceanSceneTools.cpp"
-    "OceanUi.cpp"
-    "OceanUi.hpp"
-    "SceneCommands.cpp"
-    "SceneCommands.hpp"
-    "SeabedMaterial.cpp"
-    "SeabedMaterial.hpp"
-    "ShaderObjectState.cpp"
-    "ShaderObjectState.hpp"
-    "mesh/OceanCdlod.cpp"
-    "mesh/OceanCdlod.hpp"
-    "environment/ExrLoader.cpp"
-    "environment/ExrLoader.hpp"
-    "environment/OceanEnvironment.cpp"
-    "environment/OceanEnvironment.hpp"
-    "environment/OceanAtmosphere.cpp"
-    "environment/OceanAtmosphere.hpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/VulkanScene.cpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/VulkanScene.hpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.hpp")
-# platform_system does not export its include folder (ADD_INTEGRATION_TEST adds it by hand, too)
-target_include_directories(OceanFft PRIVATE
-    "${DIAMOND_DOGS_TEST_FIXTURES}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/mesh"
-    "${CMAKE_CURRENT_SOURCE_DIR}/environment"
-    "${PROJECT_SOURCE_DIR}/modules/ColorPipe/include"
-    "${PROJECT_SOURCE_DIR}/modules/PlatformSystem/include"
-    "${CMAKE_BINARY_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/third_party/json/include"
-    "${PROJECT_SOURCE_DIR}/third_party/basis_universal/encoder"
-    "${PROJECT_SOURCE_DIR}/third_party/basis_universal/encoder/3rdparty")
-target_compile_definitions(OceanFft PRIVATE
-    "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\""
-    "OCEAN_FFT_FOAM_DIR=\"${OCEAN_FFT_FOAM_DIR}\""
-    "OCEAN_FFT_FOAM_NAME=\"${OCEAN_FFT_FOAM_MATERIAL_NAME}\""
-    "OCEAN_FFT_SEABED_DIR=\"${OCEAN_FFT_SEABED_DIR}\""
-    "OCEAN_FFT_SEABED_NAME=\"${OCEAN_FFT_SEABED_MATERIAL_NAME}\""
-    "OCEAN_FFT_COLOR_PIPE_MANIFEST=\"$<TARGET_PROPERTY:color_pipe_shaders,LODESTONE_MANIFEST>\"")
-target_link_libraries(OceanFft PRIVATE agent_tools bootstrap_vulkan ocean_simulation ocean_foam color_pipe frame_capture imgui_module platform_system input_system glfw gli ${Vulkan_LIBRARY})
-set_target_properties(OceanFft PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
-diamond_dogs_add_pch(OceanFft LIBRARY)
-if (DIAMOND_DOGS_COMPILER_IS_CL)
-    target_compile_options(OceanFft PRIVATE "/MP")
-endif()
 
 # OceanFftBenchmark: GPU time per compute pass, for every IFFT size, radix and wave-op setting. Headless and
 # unvalidated; it measures only where GPU timers are compiled in (Debug, RelWithDebInfo)
@@ -252,7 +194,6 @@ add_custom_command(
     VERBATIM)
 add_custom_target(ocean_fft_bundle_copy DEPENDS "${OCEAN_FFT_BUNDLE_COPY}" "${OCEAN_FFT_COLOR_PIPE_BUNDLE_COPY}")
 set_target_properties(ocean_fft_bundle_copy PROPERTIES FOLDER "Applications/OceanFft")
-add_dependencies(OceanFft ocean_fft_bundle_copy)
 
 # OceanFft_package: a folder to copy to another machine, in build/<preset>/package/OceanFft-<config>. It holds the
 # executable, the shader bundle, the foam textures, the seabed textures and, with a DLL C runtime, the release VC++ runtime DLLs (app-local deployment,
@@ -282,51 +223,50 @@ add_custom_target(OceanFft_package
 add_dependencies(OceanFft_package OceanFft ocean_fft_foam_textures ocean_fft_seabed_textures color_pipe_shaders)
 set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft")
 
-# The GPU-free half of the Loom port: the settings and their descriptors, the frame data builders and the clock.
+# The GPU-free half of the ocean app: the settings and their descriptors, the frame data builders and the clock.
 # ocean_loom_tests tests it without a device.
 add_library(ocean_loom_frame STATIC
-    "loom/FoamStepper.cpp"
-    "loom/FoamStepper.hpp"
-    "loom/OceanClock.cpp"
-    "loom/OceanClock.hpp"
-    "loom/OceanFrameData.cpp"
-    "loom/OceanFrameData.hpp"
-    "loom/OceanSettings.hpp"
-    "loom/OceanSettings.reflect.hpp"
-    "loom/OceanTypes.cpp"
-    "loom/OceanTypes.hpp")
+    "FoamStepper.cpp"
+    "FoamStepper.hpp"
+    "OceanClock.cpp"
+    "OceanClock.hpp"
+    "OceanFrameData.cpp"
+    "OceanFrameData.hpp"
+    "OceanSettings.hpp"
+    "OceanSettings.reflect.hpp"
+    "OceanTypes.cpp"
+    "OceanTypes.hpp")
 target_include_directories(ocean_loom_frame PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/loom"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/cooked")
 target_link_libraries(ocean_loom_frame PUBLIC ocean_simulation foundation lodestone::client_library)
 add_dependencies(ocean_loom_frame ocean_fft_shaders)
 set_target_properties(ocean_loom_frame PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 
-# OceanFftLoom: the shell of the OceanFft port to Loom (loom/main.cpp). It shares the output folder, the bundle copies
-# and the libraries with OceanFft, and replaces it when the port is done.
-add_executable(OceanFftLoom
-    "loom/main.cpp"
-    "loom/OceanGraph.cpp"
-    "loom/OceanGraph.hpp"
-    "loom/OceanLoomTools.cpp"
-    "loom/OceanLoomTools.hpp"
-    "loom/OceanSimulationLoom.cpp"
-    "loom/OceanSimulationLoom.hpp"
-    "loom/DeferredLoom.cpp"
-    "loom/DeferredLoom.hpp"
-    "loom/EnvironmentLoom.cpp"
-    "loom/EnvironmentLoom.hpp"
-    "loom/SeaStateMaskLoom.cpp"
-    "loom/SeaStateMaskLoom.hpp"
-    "loom/SurfaceLoom.cpp"
-    "loom/SurfaceLoom.hpp"
-    "loom/TemporalLoom.cpp"
-    "loom/TemporalLoom.hpp"
-    "loom/CdlodLoom.hpp"
-    "loom/CdlodLoom.cpp"
-    "loom/OceanLoomUi.cpp"
-    "loom/OceanLoomUi.hpp"
-    # the old app's telemetry widgets, shared until the engine editor replaces them
+# OceanFft: the Loom-based ocean demo.
+add_executable(OceanFft
+    "main.cpp"
+    "OceanGraph.cpp"
+    "OceanGraph.hpp"
+    "OceanLoomTools.cpp"
+    "OceanLoomTools.hpp"
+    "OceanSimulationLoom.cpp"
+    "OceanSimulationLoom.hpp"
+    "DeferredLoom.cpp"
+    "DeferredLoom.hpp"
+    "EnvironmentLoom.cpp"
+    "EnvironmentLoom.hpp"
+    "SeaStateMaskLoom.cpp"
+    "SeaStateMaskLoom.hpp"
+    "SurfaceLoom.cpp"
+    "SurfaceLoom.hpp"
+    "TemporalLoom.cpp"
+    "TemporalLoom.hpp"
+    "CdlodLoom.hpp"
+    "CdlodLoom.cpp"
+    "OceanLoomUi.cpp"
+    "OceanLoomUi.hpp"
+    # the telemetry widgets, shared until the engine editor replaces them
     "OceanUi.cpp"
     "OceanUi.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
@@ -335,16 +275,18 @@ add_executable(OceanFftLoom
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.hpp"
     "${CMAKE_BINARY_DIR}/include"
     "${OCEAN_FFT_GENERATED_SOURCES}")
-target_include_directories(OceanFftLoom PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/loom"
-    "${CMAKE_CURRENT_SOURCE_DIR}/environment"
+target_include_directories(OceanFft PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     "${DIAMOND_DOGS_TEST_FIXTURES}"
     "${PROJECT_SOURCE_DIR}/modules/PlatformSystem/include"
     "${OCEAN_FFT_GENERATED_DIR}")
-target_compile_definitions(OceanFftLoom PRIVATE
+target_compile_definitions(OceanFft PRIVATE
     "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
-target_link_libraries(OceanFftLoom PRIVATE agent_tools frame_capture ocean_loom_frame ocean_camera bootstrap_vulkan gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
+target_link_libraries(OceanFft PRIVATE agent_tools frame_capture ocean_loom_frame ocean_camera bootstrap_vulkan gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
     color_pipe imgui_module platform_system ${Vulkan_LIBRARY})
-set_target_properties(OceanFftLoom PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
-add_dependencies(OceanFftLoom ocean_fft_bundle_copy)
+set_target_properties(OceanFft PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+if (DIAMOND_DOGS_COMPILER_IS_CL)
+    target_compile_options(OceanFft PRIVATE "/MP")
+endif()
+add_dependencies(OceanFft ocean_fft_bundle_copy)

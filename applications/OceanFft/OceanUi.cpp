@@ -666,42 +666,6 @@ namespace ocean
         return true;
     }
 
-    bool DrawSkyPresetSelector(OceanSkyPreset& active_preset)
-    {
-        constexpr std::array<OceanSkyPreset, 6> k_Presets
-        {
-            OceanSkyPreset::AnalyticPreetham,
-            OceanSkyPreset::BrightDay,
-            OceanSkyPreset::Twilight,
-            OceanSkyPreset::OvercastEvening,
-            OceanSkyPreset::StarryNight,
-            OceanSkyPreset::AuroralNight,
-        };
-
-        constexpr std::array<std::string_view, 6> k_Names
-        {
-            "Preetham", "Bright Day", "Twilight", "Overcast", "Starry Night", "Auroral",
-        };
-
-        int32_t selected = -1;
-
-        for (int32_t index = 0; index < static_cast<int32_t>(k_Presets.size()); ++index)
-        {
-            if (k_Presets[static_cast<size_t>(index)] == active_preset)
-            {
-                selected = index;
-            }
-        }
-
-        if (!DrawSelector("##sky_presets", k_Names, selected, 3))
-        {
-            return false;
-        }
-
-        active_preset = k_Presets[static_cast<size_t>(selected)];
-        return true;
-    }
-
     bool DrawTonemapperSelector(color::TonemapperKind& active_tonemapper)
     {
         constexpr std::array<color::TonemapperKind, 5> k_Kinds
