@@ -1,8 +1,8 @@
 #pragma once
-#ifndef OCEAN_FFT_LOOM_ENVIRONMENT_LOOM_HPP
-#define OCEAN_FFT_LOOM_ENVIRONMENT_LOOM_HPP
+#ifndef DIAMOND_DOGS_ATMOSPHERE_LOOM_HPP
+#define DIAMOND_DOGS_ATMOSPHERE_LOOM_HPP
+#include "Atmosphere.host.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
 #include "math/Math.hpp"
 #include <cstdint>
 
@@ -14,20 +14,30 @@ namespace loom
 
 namespace ocean
 {
-    struct AtmosphereSettings;
+    struct AtmosphereSettings
+    {
+        float RayleighScale{ 1.0f };
+        float MieScale{ 1.0f };
+        float OzoneScale{ 1.0f };
+        float MieAnisotropy{ 0.8f };
+        float GroundAlbedo{ 0.3f };
+        float AerialPerspectiveMaxDistanceKm{ 32.0f };
+        float SolarIlluminance{ 12.0f };
+        float SunDiskMultiplier{ 20.0f };
+    };
 
     using HostHillaireAtmosphereParams =
-        ocean_fft_shaders::HillaireAtmosphereParameters<ocean_fft_shaders::CookProfile::Spirv,
-                                                        lodestone::LayoutRule::Std140>;
+        atmosphere_shaders::HillaireAtmosphereParameters<atmosphere_shaders::CookProfile::Spirv,
+                                                         lodestone::LayoutRule::Std140>;
     using HostHillaireLightingData =
-        ocean_fft_shaders::HillaireLightingData<ocean_fft_shaders::CookProfile::Spirv,
-                                                lodestone::LayoutRule::Std430>;
+        atmosphere_shaders::HillaireLightingData<atmosphere_shaders::CookProfile::Spirv,
+                                                 lodestone::LayoutRule::Std430>;
     using HostSkyViewParams =
-        ocean_fft_shaders::HillaireAtmosphere::HillaireSkyViewCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        atmosphere_shaders::HillaireAtmosphere::HillaireSkyViewCS::Params<atmosphere_shaders::CookProfile::Spirv>;
     using HostAerialPerspectiveParams =
-        ocean_fft_shaders::HillaireAtmosphere::HillaireAerialPerspectiveCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        atmosphere_shaders::HillaireAtmosphere::HillaireAerialPerspectiveCS::Params<atmosphere_shaders::CookProfile::Spirv>;
     using HostSkyIrradianceParams =
-        ocean_fft_shaders::HillaireAtmosphere::HillaireSkyIrradianceCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        atmosphere_shaders::HillaireAtmosphere::HillaireSkyIrradianceCS::Params<atmosphere_shaders::CookProfile::Spirv>;
 
     enum class AtmosphereMode : uint8_t
     {
@@ -74,4 +84,4 @@ namespace ocean
     };
 }
 
-#endif // !OCEAN_FFT_LOOM_ENVIRONMENT_LOOM_HPP
+#endif // !DIAMOND_DOGS_ATMOSPHERE_LOOM_HPP

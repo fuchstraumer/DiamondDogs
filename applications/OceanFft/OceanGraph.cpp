@@ -9,7 +9,7 @@
 #include "DeferredLoom.hpp"
 #include "DisplayTarget.hpp"
 #include "DonelanBannerNormLUT.hpp"
-#include "EnvironmentLoom.hpp"
+#include "AtmosphereLoom.hpp"
 #include "FoamStepper.hpp"
 #include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"

@@ -10,7 +10,7 @@
 #include "DeviceFilter.hpp"
 #include "DeviceRequirements.hpp"
 #include "DisplayTarget.hpp"
-#include "EnvironmentLoom.hpp"
+#include "AtmosphereLoom.hpp"
 #include "FoamStepper.hpp"
 #include "FrameLimit.hpp"
 #include "FramePlan.hpp"

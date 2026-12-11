@@ -1,9 +1,8 @@
-#include "EnvironmentLoom.hpp"
+#include "AtmosphereLoom.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
-#include "OceanSettings.hpp"
 #include "PassBuilders.hpp"
 #include "SequenceBuilder.hpp"
 #include <cstdint>
@@ -13,7 +12,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::HillaireAtmosphere;
+        namespace host = atmosphere_shaders::HillaireAtmosphere;
 
         constexpr int32_t k_TransmittanceWidth = 256;
         constexpr int32_t k_TransmittanceHeight = 64;

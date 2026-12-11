@@ -2,7 +2,7 @@
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "SceneDeferred.host.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
@@ -11,7 +11,7 @@ namespace ocean
 {
     namespace
     {
-        namespace host = ocean_fft_shaders::OceanDeferred;
+        namespace host = scene_deferred_shaders::OceanDeferred;
 
         constexpr loom::ResourceKey<loom::Image> GBufferNormalSigmaFiltered{ "Ocean.Deferred.GBufferNormalSigmaFiltered" };
         constexpr loom::ResourceKey<loom::Image> HiZDepth{ "Ocean.Deferred.HiZDepth" };

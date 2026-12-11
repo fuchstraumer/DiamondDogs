@@ -2,7 +2,7 @@
 #ifndef OCEAN_FFT_LOOM_DEFERRED_LOOM_HPP
 #define OCEAN_FFT_LOOM_DEFERRED_LOOM_HPP
 #include "LoomKeys.hpp"
-#include "OceanFft.host.hpp"
+#include "SceneDeferred.host.hpp"
 #include <cstdint>
 #include <optional>
 
@@ -14,11 +14,11 @@ namespace loom
 namespace ocean
 {
     using HostSpecularAaParams =
-        ocean_fft_shaders::OceanDeferred::OceanSpecularAaCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanSpecularAaCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostHiZParams =
-        ocean_fft_shaders::OceanDeferred::OceanHiZDownsampleCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanHiZDownsampleCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
     using HostDeferredLightingParams =
-        ocean_fft_shaders::OceanDeferred::OceanDeferredLightingCS::Params<ocean_fft_shaders::CookProfile::Spirv>;
+        scene_deferred_shaders::OceanDeferred::OceanDeferredLightingCS::Params<scene_deferred_shaders::CookProfile::Spirv>;
 
     enum class DeferredSpecularAaMode : uint8_t
     {

@@ -1,6 +1,7 @@
 #pragma once
 #ifndef OCEAN_FFT_LOOM_OCEAN_SETTINGS_HPP
 #define OCEAN_FFT_LOOM_OCEAN_SETTINGS_HPP
+#include "AtmosphereLoom.hpp"
 #include "OceanTypes.hpp"
 #include "SeaState.hpp"
 #include <array>
@@ -72,18 +73,6 @@ namespace ocean
         float SunSpecular{ 1.0f };
         float FoamAlbedoGain{ 2.3f };
         float FoamNormalStrength{ 0.5f };
-    };
-
-    struct AtmosphereSettings
-    {
-        float RayleighScale{ 1.0f };
-        float MieScale{ 1.0f };
-        float OzoneScale{ 1.0f };
-        float MieAnisotropy{ 0.8f };
-        float GroundAlbedo{ 0.3f };
-        float AerialPerspectiveMaxDistanceKm{ 32.0f };
-        float SolarIlluminance{ 12.0f };
-        float SunDiskMultiplier{ 20.0f };
     };
 
     struct LightingSettings

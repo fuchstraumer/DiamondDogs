@@ -122,9 +122,7 @@ diamond_dogs_add_shader_cook(ocean_fft_shaders
             "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Quadtree/Quadtree.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanEnvironment.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanAtmosphere.slang"
-            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/HillaireAtmosphere.slang"
-            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang"
-            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang")
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang")
 set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft")
 
 add_library(ocean_simulation STATIC
@@ -239,7 +237,7 @@ add_library(ocean_loom_frame STATIC
 target_include_directories(ocean_loom_frame PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/cooked")
-target_link_libraries(ocean_loom_frame PUBLIC ocean_simulation foundation lodestone::client_library)
+target_link_libraries(ocean_loom_frame PUBLIC atmosphere_loom ocean_simulation foundation lodestone::client_library)
 add_dependencies(ocean_loom_frame ocean_fft_shaders)
 set_target_properties(ocean_loom_frame PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 
@@ -252,10 +250,6 @@ add_executable(OceanFft
     "OceanLoomTools.hpp"
     "OceanSimulationLoom.cpp"
     "OceanSimulationLoom.hpp"
-    "DeferredLoom.cpp"
-    "DeferredLoom.hpp"
-    "EnvironmentLoom.cpp"
-    "EnvironmentLoom.hpp"
     "SeaStateMaskLoom.cpp"
     "SeaStateMaskLoom.hpp"
     "SurfaceLoom.cpp"
@@ -283,7 +277,7 @@ target_include_directories(OceanFft PRIVATE
     "${OCEAN_FFT_GENERATED_DIR}")
 target_compile_definitions(OceanFft PRIVATE
     "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
-target_link_libraries(OceanFft PRIVATE agent_tools frame_capture ocean_loom_frame ocean_camera bootstrap_vulkan gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
+target_link_libraries(OceanFft PRIVATE agent_tools frame_capture ocean_loom_frame ocean_camera bootstrap_vulkan atmosphere_loom scene_deferred_loom gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
     color_pipe imgui_module platform_system ${Vulkan_LIBRARY})
 set_target_properties(OceanFft PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 if (DIAMOND_DOGS_COMPILER_IS_CL)

@@ -5,7 +5,7 @@
 #include "Declarations.hpp"
 #include "DeferredLoom.hpp"
 #include "Device.hpp"
-#include "EnvironmentLoom.hpp"
+#include "AtmosphereLoom.hpp"
 #include "FrameCapture.hpp"
 #include "FrameTarget.hpp"
 #include "GpuTimers.hpp"

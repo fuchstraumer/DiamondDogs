@@ -60,6 +60,10 @@ else()
     add_subdirectory(FrameCapture)
     # fills mip chains with compute shaders (NvproPyramid)
     add_subdirectory(GpuPyramid)
+    # Hillaire (2020) planetary atmosphere Loom subgraph
+    add_subdirectory(Atmosphere)
+    # deferred G-buffer post-passes (SpecularAA, Hi-Z, deferred lighting)
+    add_subdirectory(SceneDeferred)
     # HEVC encode on the Vulkan video encode queue, and the RGB to NV12 conversion as a Loom pass
     add_subdirectory(VideoEncode)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds

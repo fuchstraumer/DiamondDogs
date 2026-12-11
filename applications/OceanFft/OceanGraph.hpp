@@ -3,7 +3,7 @@
 #define DIAMOND_DOGS_OCEAN_LOOM_GRAPH_HPP
 #include "DeferredLoom.hpp"
 #include "DisplayTarget.hpp"
-#include "EnvironmentLoom.hpp"
+#include "AtmosphereLoom.hpp"
 #include "LoomKeys.hpp"
 #include "OceanFft.host.hpp"
 #include "OceanFrameData.hpp"
