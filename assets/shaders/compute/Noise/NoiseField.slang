@@ -112,6 +112,19 @@ public struct OctaveState : IDifferentiable
     public float3 dampSum;
 }
 
+/// The 4D counterpart of OctaveState, with the same fields and 4D vectors.
+public struct OctaveState4 : IDifferentiable
+{
+    public float sum;
+    public float amplitude;
+    public float envelope;
+    public float range;
+    public float weight;
+    public float4 sampleOffset;
+    public float4 warpSum;
+    public float4 dampSum;
+}
+
 /// What the fractal loop tells a rule about the current octave.
 public struct OctaveContext
 {
@@ -135,6 +148,23 @@ public interface IOctaveRule
     /// Returns the sum, normalized to about [-1, 1].
     [Differentiable]
     float finish(OctaveState state);
+}
+
+/// The 4D counterpart of IOctaveRule. The fractal loop owns the frequency, the seed and the rotation; the rule owns
+/// the sum, the amplitude and the warp.
+public interface IOctaveRule4
+{
+    [Differentiable]
+    OctaveState4 begin();
+
+    /// Adds one octave. noise is the basis value and gradient (with respect to the scaled, unrotated position) at
+    /// this octave.
+    [Differentiable]
+    void step(inout OctaveState4 state, no_diff OctaveContext context, ValueGradient4 noise);
+
+    /// Returns the sum, normalized to about [-1, 1].
+    [Differentiable]
+    float finish(OctaveState4 state);
 }
 
 // fwd_diff(field.eval) on a value of a generic type fails inside Slang v2026.19 (an internal assert in

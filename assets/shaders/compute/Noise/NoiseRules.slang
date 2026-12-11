@@ -115,6 +115,7 @@ public struct RidgedMulti : IOctaveRule
     }
 }
 
+public static const float k_SwissClampSmoothing = 0.25;
 /// Swiss turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012). Ridged turbulence, with two
 /// additions: each octave samples at a position moved along the accumulated noise gradient, weighted by -n, and the
 /// amplitude is scaled by the clamped running sum, so detail stays near peaks and fades in valleys.
@@ -175,12 +176,11 @@ public struct Swiss : IOctaveRule
     }
 }
 
-static const float k_SwissClampSmoothing = 0.25;
 
 /// The polynomial smooth minimum (Inigo Quilez): equal to min(a, b) when |a - b| >= k, with a continuous slope
 /// across the blend.
 [Differentiable]
-float SmoothMin(float a, float b, no_diff float k)
+public float SmoothMin(float a, float b, no_diff float k)
 {
     const float h = max(k - abs(a - b), 0.0) / k;
     return min(a, b) - h * h * k * 0.25;
