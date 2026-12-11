@@ -121,7 +121,8 @@ internal void SampleSurfaceAndWhitecaps(
                 const float4 scaledDeriv = derivatives * (weight * sqrt(crestGain) * cascadeAmplitude);
                 const float2 unwarpedSlope = CascadeToWorld(scaledDeriv.xy, cascade);
                 const float2 cascadeSlope = float2(dot(warpJtRow0, unwarpedSlope), dot(warpJtRow1, unwarpedSlope));
-                const float2 cascadeStretch = CascadeStretchToWorld(scaledDeriv.zw, cascade);
+                const float2 cascadeStretch =
+                    WarpTensor(float3(CascadeStretchToWorld(scaledDeriv.zw, cascade), 0.0f), warpJtRow0, warpJtRow1).xy;
                 totalSlope += cascadeSlope;
                 totalStretch += cascadeStretch;
 
@@ -132,7 +133,8 @@ internal void SampleSurfaceAndWhitecaps(
                 else
                 {
                     const float coarseScale = weight * cascadeAmplitude;
-                    coarseTensor += coarseScale * CascadeTensorToWorld(float3(derivatives.zw, moments.y), cascade);
+                    const float3 coarseWorld = CascadeTensorToWorld(float3(derivatives.zw, moments.y), cascade);
+                    coarseTensor += coarseScale * WarpTensor(coarseWorld, warpJtRow0, warpJtRow1);
                 }
 
                 // LEAN mapping (Olano and Baker 2010): the mean of the squared slope minus the square of the mean slope
@@ -146,7 +148,8 @@ internal void SampleSurfaceAndWhitecaps(
                 // only the diagonal of the slope covariance is stored, so the rotation drops its off-diagonal term, as
                 // CascadeStretchToWorld does
                 const float2 cascadeHiddenVariance =
-                    (crestGain * cascadeEnergy) * CascadeStretchToWorld(cascadeVariance, cascade);
+                    (crestGain * cascadeEnergy)
+                    * WarpVarianceDiagonal(CascadeStretchToWorld(cascadeVariance, cascade), warpJtRow0, warpJtRow1);
                 unresolvedVariance += cascadeHiddenVariance;
 
                 if (cascade + 2u >= OCEAN_CASCADE_COUNT)
@@ -157,15 +160,22 @@ internal void SampleSurfaceAndWhitecaps(
 
             if (foamWeight > 0.0f)
             {
-                const float jacobianDeviation = Displacement.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv).w - 1.0f;
-                const float kMean = jacobianDeviation + rest;
+                // Displacement.w is det(I + T) at the warped point; the warped surface has det(I + T J_p), so the
+                // difference of the two determinants corrects it
                 const float2 stretch = derivatives.zw;
+                const float3 unwarpedTensor = CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+                const float3 warpedTensor = WarpTensor(unwarpedTensor, warpJtRow0, warpJtRow1);
+                const float unwarpedDet = (1.0f + unwarpedTensor.x) * (1.0f + unwarpedTensor.y) - unwarpedTensor.z * unwarpedTensor.z;
+                const float warpedDet = (1.0f + warpedTensor.x) * (1.0f + warpedTensor.y) - warpedTensor.z * warpedTensor.z;
+                const float sampledJacobian = Displacement.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv).w;
+                const float jacobianDeviation = sampledJacobian + (warpedDet - unwarpedDet) - 1.0f;
+                const float kMean = jacobianDeviation + rest;
 
                 // J - 1 is linear in the displacement, so the mask scales it by the amplitude and its variance by
                 // the energy
                 muA += rest + foamWeight * cascadeAmplitude * jacobianDeviation;
                 varA += foamWeight * foamWeight * cascadeEnergy * max(0.0f, moments.x - kMean * kMean);
-                tensor += (foamWeight * cascadeAmplitude) * CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+                tensor += (foamWeight * cascadeAmplitude) * warpedTensor;
             }
             else
             {

@@ -469,7 +469,8 @@ internal float2 MacroPropagationWarp(float2 world_xz, uint cascade, out float2 w
     const float2 crossDir = float2(-s, c);
     const float crossCoord = dot(world_xz, crossDir);
 
-    // Two incommensurate cross-wave wavelengths per cascade (~5 L and ~3 L); max shear slope ~0.10-0.14 (~6-8 deg)
+    // Two incommensurate cross-wave wavelengths per cascade (~5 L and ~3 L); peak shear slope 0.17 (cascade 0)
+    // and 0.18 (cascade 1), about 10 deg, where both cosines peak together
     const float k0Tile = (cascade == 0u) ? 1.185f : 1.282f;
     const float k1Tile = (cascade == 0u) ? 2.027f : 2.167f;
     const float phaseOffset0 = (cascade == 0u) ? 0.0f : 1.91f;
@@ -489,7 +490,9 @@ internal float2 MacroPropagationWarp(float2 world_xz, uint cascade, out float2 w
 
 // Per-cascade divergence-free LFO UV warp for the wind-sea cascades (2..4: 175 m, 28.5 m, 4.68 m).
 // Each cascade gets two incommensurate orthogonal sine shears scaled to its own tile size (~5.1 L and ~3.2 L,
-// amplitudes 0.14 L and 0.07 L; max shear ~10 deg, unit Jacobian) so mid-altitude lattices break up with 0 extra fetches.
+// amplitudes 0.14 L and 0.07 L) so mid-altitude lattices break up with 0 extra fetches. Each shear alone has det 1;
+// the two together give det(J_p) = 1 + g0 g1 sin^2(1.87), within 1 +/- 0.022. Peak shear slope 0.17 + 0.14 = 0.31
+// (about 17 deg) where both cosines peak together.
 internal float2 WindSeaLfoWarp(float2 world_xz, uint cascade, out float2 warp_jt_row0, out float2 warp_jt_row1)
 {
     const float tile = ViewLengthScale(cascade);
@@ -531,6 +534,27 @@ internal float2 CascadeUv(float2 world_xz, uint cascade, out float2 warp_jt_row0
         ? MacroPropagationWarp(world_xz, cascade, warp_jt_row0, warp_jt_row1)
         : WindSeaLfoWarp(world_xz, cascade, warp_jt_row0, warp_jt_row1);
     return WorldToCascade(world_xz + warp, cascade) / ViewLengthScale(cascade) + CascadeOffset(cascade);
+}
+
+// The horizontal displacement's Jacobian tensor (xx, zz, xz) after the warp. The map x + D(p(x)) has the Jacobian
+// I + T J_p, which is not symmetric; its symmetric part keeps the trace and the determinant to first order in the shear
+internal float3 WarpTensor(float3 tensor, float2 warp_jt_row0, float2 warp_jt_row1)
+{
+    // J_p's rows are the columns of J_p^T
+    const float2 jpRow0 = float2(warp_jt_row0.x, warp_jt_row1.x);
+    const float2 jpRow1 = float2(warp_jt_row0.y, warp_jt_row1.y);
+    const float a00 = tensor.x * jpRow0.x + tensor.z * jpRow1.x;
+    const float a01 = tensor.x * jpRow0.y + tensor.z * jpRow1.y;
+    const float a10 = tensor.z * jpRow0.x + tensor.y * jpRow1.x;
+    const float a11 = tensor.z * jpRow0.y + tensor.y * jpRow1.y;
+    return float3(a00, a11, 0.5f * (a01 + a10));
+}
+
+// A diagonal slope variance after the warp: the covariance becomes J_p^T S J_p. Only the diagonal is stored, so the
+// off-diagonal term is dropped, as CascadeStretchToWorld does
+internal float2 WarpVarianceDiagonal(float2 variance, float2 warp_jt_row0, float2 warp_jt_row1)
+{
+    return float2(dot(warp_jt_row0 * warp_jt_row0, variance), dot(warp_jt_row1 * warp_jt_row1, variance));
 }
 
 internal float2 CascadeUv(float2 world_xz, uint cascade)

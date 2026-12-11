@@ -58,12 +58,25 @@ namespace ocean
             const float c2 = windEnergy0 * std::cos(2.0f * windRad) + swellEnergy * std::cos(2.0f * swellRad);
             const float s2 = windEnergy0 * std::sin(2.0f * windRad) + swellEnergy * std::sin(2.0f * swellRad);
 
+            float axis = (swellEnergy > windEnergy0) ? swellRad : windRad;
+
             if ((c2 * c2 + s2 * s2) > 1.0e-8f)
             {
-                return 0.5f * std::atan2(s2, c2);
+                axis = 0.5f * std::atan2(s2, c2);
             }
 
-            return (swellEnergy > windEnergy0) ? swellRad : windRad;
+            // the average gives an axis, wrapped to (-90, 90] degrees. The warp is not symmetric under a half turn, so
+            // take the direction on that axis nearest the wind: the angle then moves smoothly with the sliders and
+            // matches the no-swell result
+            constexpr float k_Pi = 3.14159265358979323846f;
+            const float offWind = std::remainder(axis - windRad, 2.0f * k_Pi);
+
+            if (std::abs(offWind) > 0.5f * k_Pi)
+            {
+                axis += k_Pi;
+            }
+
+            return windRad + std::remainder(axis - windRad, 2.0f * k_Pi);
         }
 
         // packs up to eight per-cascade values into the shader's float4[2]
