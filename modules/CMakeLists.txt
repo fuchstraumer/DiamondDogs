@@ -47,6 +47,8 @@ add_subdirectory(ContentCompiler)
 add_subdirectory(PlatformSystem)
 # color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double
 add_subdirectory(ColorPipe)
+# HEALPix and body surface shapes in double, no GPU; PlanetView uses it
+add_subdirectory(PlanetGeo)
 
 if(EMSCRIPTEN)
     # the device stages on WebGPU

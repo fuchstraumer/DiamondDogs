@@ -795,7 +795,14 @@ namespace continuum::sphere
 
                 // One entry per raw frame: its time and sea level, in the order of the frame binaries
                 std::ofstream rawIndex(options.OutDir / "raw_frames.json");
-                rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n  \"frames\": [\n";
+                rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n";
+
+                // The elevation law, so that readers (PlanetView, the slice) need no copy of these constants: land
+                // (T > land_eps_km) stands at (T - t0_km) * elev_per_t, the rest at ocean_floor_km, minus the sea level
+                rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
+                                        "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
+                                        k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
+                rawIndex << "  \"frames\": [\n";
 
                 for (size_t i = 0; i < result.RawTimes.size(); ++i)
                 {

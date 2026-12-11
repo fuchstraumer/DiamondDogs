@@ -169,7 +169,8 @@ GPL-3.0, offline only; the erosion parts come from `scripts/planet_slice.py`).
 1. Run the sphere with raw frames around the time you want. Keep the same `--span-my` as the run you picked the
    region from: `noise_earth` builds its supercontinent cycle from the span. Example:
    `--order=8 --span-my=500 --capture-every-my=1 --dump-raw-window=76,86` (o8 raw frames are 19 MB each; the window
-   keeps the dump small). The run writes `raw_frames.json` (time and sea level per raw frame).
+   keeps the dump small). The run writes `raw_frames.json`: time and sea level per raw frame, and the elevation
+   law, so that readers such as PlanetView keep no copy of its constants.
 2. Save the inspector's ROI text (Shift+Drag, copy) to a file.
 3. `python continuum_slice.py --run <capture dir> --roi <roi file> --params slice_params.json --size 1024 --out <dir>`
 

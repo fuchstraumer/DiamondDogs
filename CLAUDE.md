@@ -12,7 +12,7 @@ Write your text in ASD-STE100 (Simplified Technical English), as the style file 
 DiamondDogs is a Vulkan engine that the author uses for research. Its current job is to host the noise graph and
 planet generator (the plan is in `C:\SoftwareDev\CUDA_Noise\noise-audit-and-slang-plan.md`). The live modules are
 `foundation`, `ShaderBundle`, `Bootstrap`, `BootstrapVulkan`, `RhiSystem`, `PlatformSystem`, `RhiResources`, `RenderGraph` (Loom), `FrameCapture`, `GpuPyramid`,
-`ColorPipe`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
+`ColorPipe`, `PlanetGeo`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
 `VtfModule` and `modules/old` are out of the build; `docs/audit.md` section 6 says which to keep. OceanFft
 (`applications/OceanFft`) is the main application, and the test bed for the agent tools.
 
@@ -134,6 +134,8 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
 | `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
+| `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). |
+| `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `color_pipe_tests` | The double-precision color reference (gamuts, adaptation, transfer functions, Kelvin), `ChooseSurface` and `ResolveDisplayTarget` on the author's real display pairs, and the CPU model of the composite. |
 | `ColorMathTest` | Every `ddColor` Slang function against the double reference, on the GPU. |
 | `ColorPipeTest` | The HDR composite, headless: each tonemapper x encoding against the CPU model of the whole composite, within about one code value. |
@@ -153,6 +155,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/RhiResources/` | `ResourceContext`: buffers, images, samplers, uploads, through messages to a worker thread and a transfer thread. Also `WriteManifestDescriptors`, which writes a descriptor set from the names, bindings and array counts that the cook reflected. |
 | `modules/GpuPyramid/` | `pyramid::MipGenerator`: fills mip chains with compute shaders. The shaders, `assets/shaders/compute/Pyramid`, are a Slang transcription of NVIDIA's nvpro_pyramid (Apache 2.0, attribution in each file). A consumer cooks `GPU_PYRAMID_SHADER_MODULE` into its own bundle. |
 | `modules/ColorPipe/` | The HDR color pipe. `color_math` is the double-precision CPU reference. `color_pipe` is the runtime: the scene and UI targets, and the composite (exposure, tonemapper, display primaries, encode). `README.md` explains it. |
+| `modules/PlanetGeo/` | `planet_geo` (namespace `geo`): HEALPix in the nested scheme and the surface shape interface, in double (`math/MathDouble.hpp`). `README.md` explains the conventions. |
 | `modules/ImGuiModule/` | Dear ImGui on `imgui_impl_glfw` and `imgui_impl_vulkan`. |
 | `modules/RenderGraph/` | Loom, the render graph (namespace `loom`): the builders, the diagnostics, and the Compile stages (Freeze, Resolve, Bind, Size, Order). `README.md` maps the pipeline. The author designs it. |
 | `modules/FrameCapture/` | Copies images and buffers out to PNG and raw files, for screenshots and the agent tools. `src/CaptureConversion` holds the CPU conversions. |

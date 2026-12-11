@@ -1,0 +1,56 @@
+# PlanetGeo (`planet_geo`)
+
+Geometry for bodies at planet scale, in double precision, with no GPU. Namespace `geo`. PlanetView uses it.
+
+## HEALPix (`geo/Healpix.hpp`)
+
+HEALPix (Gorski et al. 2005) splits the sphere into 12 base faces of equal area. Each face is split into
+Nside x Nside pixels, Nside = 2^order. We use the nested scheme only: a pixel's index shifted right by 2 is its
+parent, so the pixels of each face form a quadtree, and a run of 4^k indices is one compact patch.
+
+**Face coordinates.** A point on a face is (face, x, y) with x and y in [0, 1], along the face's HEALPix x and y axes.
+Pixel (ix, iy) covers x in [ix / Nside, (ix + 1) / Nside). This is the same convention as the `dx`, `dy` offsets of
+astropy-healpix (`healpix_to_lonlat(index, dx=, dy=)`).
+
+**The continuous map** `HealpixFaceToDirection` is the closed form of Calabretta and Roukema (2007), as in the HEALPix
+C++ library (`xyf2loc`). `HealpixDirectionToFace` is its inverse. Two changes keep positions accurate near the poles,
+where 1 - |z| loses digits:
+
+- Face to direction: in a polar cap, sin(theta) comes from the ring distance from the pole, not from sqrt(1 - z^2).
+- Direction to face: the distance from the pole is sqrt(3 sin^2(theta) / (1 + |z|)), not sqrt(3 (1 - |z|)).
+
+**The map is not smooth everywhere.** Inside the 8 polar faces, along |z| = 2/3, its derivative jumps. Positions are
+continuous, so a surface made from it has no cracks, but the density of points changes there. Compute normals from
+displaced positions, not from the map's derivatives.
+
+**Neighbours** `HealpixNeighbors8` returns W, NW, N, NE, E, SE, S, SW (W = -x, N = +y), the same order as
+astropy-healpix. At the 8 face corners where only 3 faces meet, one diagonal is missing (`k_HealpixNoNeighbor`).
+
+**Checks** (`planet_geo_tests`): against `tests/unit_tests/planet_geo/healpix_reference.txt`, which
+`make_healpix_reference.py` writes from astropy-healpix (an independent implementation), orders 0 to 10. Directions
+agree to 1e-13; the inverse gives the same face and coordinates to 1e-12 and the same nested index; neighbours agree
+exactly, with every pixel checked at orders 0 to 2. A round trip near the north pole stays under 0.1 mm at Earth
+radius.
+
+## Surface shapes (`geo/SurfaceShape.hpp`, `geo/SphereShape.hpp`)
+
+A body's surface without its terrain:
+
+- **Root quads**, each with (U, V) in [0, 1] and a quadtree of patches (`PatchAddress`: root, level, x, y).
+- **A map** from (root, U, V) to a base position in the body frame, in metres.
+- **An up field**, defined at every point, on or off the surface. Heights displace along it.
+- **Locate** (a position to the surface point below it) and **Altitude**.
+
+LOD, tiles, the camera's local vertical and collision use only this interface, so a body need not be a sphere.
+`SphereShape` is the only shape today: root = HEALPix face, (U, V) = face (x, y), up = radial out. A patch at level L
+is the nested pixel at order L (`ToHealpix`, `FromHealpix`), so sphere tiles and simulation cells share one address.
+
+Shapes we keep possible but have not built: spun cylinders (O'Neill habitats) and ringworlds. For these, U wraps
+around, and up points toward the spin axis, because centrifugal gravity points away from it. Bodies that are not
+round need an arbitrary base mesh (Benyoub and Dupuy 2024, concurrent binary trees on any base mesh) and do not fit
+this interface yet.
+
+## Precision
+
+Positions are `math::Double3` (`math/MathDouble.hpp`). Leave double early: subtract two positions (a point minus the
+camera, a vertex minus its patch origin), then convert the small result to float.

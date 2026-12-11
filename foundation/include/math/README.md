@@ -76,4 +76,16 @@ Float4x4 f4x4 = FromMatrix<Float4x4>(m); // Explicit template required for Matri
     * World Space is strictly Right-Handed (+X Right, +Y Up, -Z Forward). Do not invert Z when adapting academic equations.
     * Exercise caution when referencing D3D or LH-coordinate-system maths, as conversion will be needed there.
 
+## 7. Double precision
+
+`MathDouble.hpp` has `Double3`, a storage type with scalar operations (`+`, `-`, scale, `Dot`, `Cross`,
+`Length`, `Normalized`, `ToFloat3`). It has no SIMD backend.
+
+*   **Use it for** positions at planet or solar-system scale. float has a 24-bit mantissa: one float step at Earth
+    radius (6.4e6 m) is about 0.5 m, and at 1 AU it is about 10 km.
+*   **Leave double early.** Subtract two `Double3` positions (for example a point minus the camera), then convert the
+    small result with `ToFloat3()` and continue with `Vector` and `Matrix`.
+*   **Hot loops:** if a loop over many `Double3` values is hot, write a file-local AVX2 (`__m256d`) kernel in the
+    `.cpp`. The maintainer moves proven kernels into this library, with a scalar WASM fallback.
+
 Note that all matrix types are default-initialized (when not given constructor arguments) as identity matrices.
