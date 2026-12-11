@@ -7,10 +7,17 @@
 #include <cstdint>
 #include <memory>
 
-#include <vulkan/vulkan_core.h>
-
 namespace rhi
 {
+
+    /** @brief Backend wait hook for GPU transfer timeline completion. Implemented by backend-specific TUs. */
+    [[nodiscard]] bool WaitForTransferTimeline(void* wait_device,
+                                               TimelineSemaphoreHandle transfer_timeline,
+                                               uint64_t wait_value,
+                                               uint64_t timeout_ns) noexcept;
+
+    /** @brief Returns true when the backend supports blocking CPU waits on futures. WebGPU returns false. */
+    [[nodiscard]] bool WaitCanBlock() noexcept;
 
     /** @brief The fixed table of slots behind every future of one ResourceContext. ResourceContext allocates a slot on
      *  the calling thread, the worker and the transfer thread write it, and the future reads it and releases it. */
@@ -24,7 +31,7 @@ namespace rhi
 
         /** @brief Allocates the slots. `capacity` counts the slot that full-table futures share, so the table holds
          *  `_capacity - 1` live futures. */
-        void Initialize(int32_t _capacity, VkDevice _device, VkSemaphore transfer_timeline);
+        void Initialize(int32_t _capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device);
 
         // any thread. a full table returns a future that is already Failed with FutureTableFull
         [[nodiscard]] OperationFuture AllocateOperation() noexcept;
@@ -39,13 +46,14 @@ namespace rhi
 
         // the producers: the context worker, and the transfer thread. after a final state, the producer must not
         // touch the slot again, because the owner may have freed it
-        /** @brief Stores the resource without a state change. The next SetTransferring publishes it. */
-        void StoreResource(int32_t slot_index, const GraphicsResource& resource) noexcept;
+        /** @brief Stores the resource and its description without a state change. The next SetTransferring publishes
+         *  them. */
+        void StoreResource(int32_t slot_index, const GraphicsResource& resource, const ResourceDescription& description) noexcept;
         /** @brief Stores the ticket, then publishes Created. */
         void SetTransferring(int32_t slot_index, uint64_t ticket) noexcept;
         void SetSubmitted(int32_t slot_index) noexcept;
         void Complete(int32_t slot_index) noexcept;
-        void CompleteWithResource(int32_t slot_index, const GraphicsResource& resource) noexcept;
+        void CompleteWithResource(int32_t slot_index, const GraphicsResource& resource, const ResourceDescription& description) noexcept;
         void CompleteWithPointer(int32_t slot_index, void* pointer) noexcept;
         void Fail(int32_t slot_index, ResourceError error) noexcept;
 
@@ -54,6 +62,8 @@ namespace rhi
         [[nodiscard]] ResourceError Error(int32_t slot_index) const noexcept;
         [[nodiscard]] GpuWait Completion(int32_t slot_index) const noexcept;
         [[nodiscard]] const GraphicsResource& Resource(int32_t slot_index) const noexcept;
+        /** @brief Valid once the state is Created or Complete. The producer writes it before it publishes the state. */
+        [[nodiscard]] const ResourceDescription& Description(int32_t slot_index) const noexcept;
         [[nodiscard]] void* const& Pointer(int32_t slot_index) const noexcept;
         /** @brief Blocks until the future is done or the timeout passes. Returns the state at that moment. */
         [[nodiscard]] FutureState Wait(int32_t slot_index, uint64_t timeout_ns) const noexcept;
@@ -88,6 +98,8 @@ namespace rhi
         void freeSlot(int32_t slot_index) noexcept;
 
         std::unique_ptr<FutureSlot[]> slots;
+        // beside the slots, not in them: a FutureSlot is one cache line. same index, same capacity
+        std::unique_ptr<ResourceDescription[]> descriptions;
         int32_t capacity{ 0 };
         // the free list is a Treiber stack. the high 32 bits are a tag that changes on every pop and push, so that a
         // pop that read a stale head fails its compare-exchange
@@ -95,8 +107,11 @@ namespace rhi
         std::atomic<int64_t> liveCount{ 0 };
         std::atomic<int64_t> fullCount{ 0 };
 
-        VkDevice device{ VK_NULL_HANDLE };
-        VkSemaphore transferTimeline{ VK_NULL_HANDLE };
+        void* waitDevice{ nullptr };
+        TimelineSemaphoreHandle transferTimeline{};
+#ifndef NDEBUG
+        mutable std::atomic<bool> loggedNonBlockingWait{ false };
+#endif
     };
 
 }

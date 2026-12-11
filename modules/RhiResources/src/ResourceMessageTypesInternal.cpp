@@ -2,11 +2,13 @@
 #include "ResourceTypes.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 DebugName::DebugName(std::string_view name) noexcept
@@ -41,10 +43,92 @@ bool DebugName::Empty() const noexcept
 }
 
 
+template<typename Region>
+RegionBlock<Region>::RegionBlock(std::span<const Region> regions) :
+    Items{ std::make_unique<Region[]>(regions.size()) },
+    Count{ static_cast<int32_t>(regions.size()) }
+{
+    std::ranges::copy(regions, Items.get());
+}
+
+template<typename Region>
+std::span<const Region> RegionBlock<Region>::View() const noexcept
+{
+    if (Items == nullptr)
+    {
+        return {};
+    }
+
+    return std::span<const Region>(Items.get(), static_cast<size_t>(Count));
+}
+
+template struct RegionBlock<BufferCopyRegion>;
+template struct RegionBlock<BufferImageRegion>;
+template struct RegionBlock<ImageCopyRegion>;
+
+TransferSetBlock::TransferSetBlock(std::span<const TransferSetOp> ops, std::span<const int32_t> range_ends) :
+    OpCount{ static_cast<int32_t>(ops.size()) },
+    RangeCount{ static_cast<int32_t>(range_ends.size()) }
+{
+    // the op is 8-byte aligned and its size is a multiple of 8, so the range ends that follow the ops are 4-byte aligned
+    static_assert(alignof(TransferSetOp) >= alignof(int32_t));
+    static_assert(sizeof(TransferSetOp) % alignof(int32_t) == 0u);
+    static_assert(std::is_trivially_copyable_v<TransferSetOp>);
+
+    const size_t opBytes = ops.size() * sizeof(TransferSetOp);
+    const size_t rangeBytes = range_ends.size() * sizeof(int32_t);
+    Storage = std::make_unique<std::byte[]>(opBytes + rangeBytes);
+    std::memcpy(Storage.get(), ops.data(), opBytes);
+    std::memcpy(Storage.get() + opBytes, range_ends.data(), rangeBytes);
+}
+
+std::span<const TransferSetOp> TransferSetBlock::Ops() const noexcept
+{
+    if (Storage == nullptr)
+    {
+        return {};
+    }
+
+    return std::span<const TransferSetOp>(reinterpret_cast<const TransferSetOp*>(Storage.get()), static_cast<size_t>(OpCount));
+}
+
+std::span<const int32_t> TransferSetBlock::RangeEnds() const noexcept
+{
+    if (Storage == nullptr)
+    {
+        return {};
+    }
+
+    const size_t opBytes = static_cast<size_t>(OpCount) * sizeof(TransferSetOp);
+    return std::span<const int32_t>(reinterpret_cast<const int32_t*>(Storage.get() + opBytes), static_cast<size_t>(RangeCount));
+}
+
+ByteBlock::ByteBlock(std::span<const std::byte> bytes) :
+    Size{ static_cast<uint64_t>(bytes.size()) }
+{
+    if (bytes.empty())
+    {
+        return;
+    }
+
+    Items = std::make_unique<std::byte[]>(bytes.size());
+    std::memcpy(Items.get(), bytes.data(), bytes.size());
+}
+
+std::span<const std::byte> ByteBlock::View() const noexcept
+{
+    if (Items == nullptr)
+    {
+        return {};
+    }
+
+    return std::span<const std::byte>(Items.get(), static_cast<size_t>(Size));
+}
+
 InternalResourceDataContainer::BufferData::BufferData(const RhiBufferResourceData& _data) :
     Data{ std::make_unique<std::byte[]>(_data.Data.size()) },
     Size{ _data.Data.size() },
-    Alignment{ _data.DataAlignment }
+    DestinationOffset{ _data.DestinationOffset }
 {
     std::memcpy(Data.get(), _data.Data.data(), _data.Data.size());
 }
@@ -52,10 +136,10 @@ InternalResourceDataContainer::BufferData::BufferData(const RhiBufferResourceDat
 InternalResourceDataContainer::BufferData::BufferData(BufferData&& other) noexcept :
     Data{ std::move(other.Data) },
     Size{ other.Size },
-    Alignment{ other.Alignment }
+    DestinationOffset{ other.DestinationOffset }
 {}
 
-InternalResourceDataContainer::BufferData::BufferData() noexcept : Data{ nullptr }, Size{ 0 }, Alignment{ 0 }
+InternalResourceDataContainer::BufferData::BufferData() noexcept : Data{ nullptr }
 {}
 
 InternalResourceDataContainer::InternalResourceDataContainer::BufferData& InternalResourceDataContainer::BufferData::operator=(BufferData&& other) noexcept
@@ -66,7 +150,7 @@ InternalResourceDataContainer::InternalResourceDataContainer::BufferData& Intern
     }
     Data = std::move(other.Data);
     Size = other.Size;
-    Alignment = other.Alignment;
+    DestinationOffset = other.DestinationOffset;
     return *this;
 }
 
@@ -75,6 +159,10 @@ InternalResourceDataContainer::ImageData::ImageData(const RhiImageResourceData& 
     Size{ _data.Data.size() },
     Width{ _data.Width },
     Height{ _data.Height },
+    Depth{ _data.Depth },
+    X{ _data.X },
+    Y{ _data.Y },
+    Z{ _data.Z },
     ArrayLayer{ _data.ArrayLayer },
     NumLayers{ _data.NumLayers },
     MipLevel{ _data.MipLevel }
@@ -87,6 +175,10 @@ InternalResourceDataContainer::ImageData::ImageData(ImageData&& other) noexcept 
     Size{ other.Size },
     Width{ other.Width },
     Height{ other.Height },
+    Depth{ other.Depth },
+    X{ other.X },
+    Y{ other.Y },
+    Z{ other.Z },
     ArrayLayer{ other.ArrayLayer },
     NumLayers{ other.NumLayers },
     MipLevel{ other.MipLevel }
@@ -94,12 +186,7 @@ InternalResourceDataContainer::ImageData::ImageData(ImageData&& other) noexcept 
 
 InternalResourceDataContainer::ImageData::ImageData() noexcept :
     Data{ nullptr },
-    Size{ 0 },
-    Width{ 0 },
-    Height{ 0 },
-    ArrayLayer{ 0 },
-    NumLayers{ 1 },
-    MipLevel{ 0 }
+    NumLayers{ 1 }
 {}
 
 InternalResourceDataContainer::InternalResourceDataContainer::ImageData& InternalResourceDataContainer::ImageData::operator=(ImageData&& other) noexcept
@@ -112,6 +199,10 @@ InternalResourceDataContainer::InternalResourceDataContainer::ImageData& Interna
     Size = other.Size;
     Width = other.Width;
     Height = other.Height;
+    Depth = other.Depth;
+    X = other.X;
+    Y = other.Y;
+    Z = other.Z;
     ArrayLayer = other.ArrayLayer;
     NumLayers = other.NumLayers;
     MipLevel = other.MipLevel;
@@ -124,7 +215,11 @@ InternalResourceDataContainer::InternalResourceDataContainer() noexcept :
 
 InternalResourceDataContainer::InternalResourceDataContainer(std::span<const RhiImageResourceData> data)
 {
-    NumLayers = data[0].NumLayers;
+    if (!data.empty())
+    {
+        NumLayers = static_cast<uint32_t>(data[0].NumLayers);
+    }
+
     ImageDataVector imageData(data.size());
     for (size_t i = 0; i < data.size(); ++i)
     {

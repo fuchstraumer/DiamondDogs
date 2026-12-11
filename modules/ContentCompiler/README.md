@@ -1,10 +1,12 @@
 # ContentCompiler: kinds, recipes and ingestion
 
-Namespace `cc`. This module is the T3 slice of the content compiler. It turns an authored graph into recipes. A recipe
-is a node with a key. The key is a hash of everything that decides the node's result. The executor (T4) is not here.
+Namespace `cc`. This module is the CPU core of the content compiler. It reads an authored graph from a file, turns it
+into recipes, and runs them. A recipe is a node with a key. The key is a hash of everything that decides the node's
+result.
 
 The module depends on `foundation` only. It has no Vulkan, no `rhi` and no Loom. The key and descriptor code is in
-`foundation/include/content` (see its README).
+`foundation/include/content` (see its README). The GPU half is a separate target, `content_compiler_gpu` (see "GPU
+kinds").
 
 ## The idea
 
@@ -21,14 +23,20 @@ The module depends on `foundation` only. It has no Vulkan, no `rhi` and no Loom.
 | `ContentDiagnostic.hpp` | `Severity`, `DiagnosticCode`, `Diagnostic`. |
 | `ExecutorTypes.hpp` | What a kind's `Run` sees: `Inputs`, `Context`, `KindResult`, `Artifact`, `ArtifactRef`, `ContentError`. |
 | `ArtifactTable.hpp` | `ArtifactTable`: every artifact, by slot and generation, with a holder count. |
-| `Executor.hpp` | `Executor`, `Root`, `RootView`, `Transience`. A skeleton: see "Executor". |
+| `Executor.hpp` | `Executor`, `Root`, `RootView`, `Transience`. See "Executor". |
 | `src/NodeRow.hpp` | `NodeRow` and `NodeState`: one row per recipe. |
 | `ParamsBox.hpp` | `ParamsBox`: one kind's params, type-erased. |
 | `KindRegistry.hpp` | The `Kind` concept, `KindOps`, `KindRegistry`. |
 | `RecipeParams.hpp` | `RecipeParams<P>`: the struct that a recipe key encodes as its parameters. |
 | `RecipeTable.hpp` | `Recipe`, `RecipeTable`: the interner. |
 | `Ingest.hpp` | `AuthoredGraph`, `Ingest`. |
+| `GraphJson.hpp` | `ReadGraphJson`, `GraphFile`: an authored graph from a JSON file. See "Graph files". |
+| `FieldKinds.hpp` | `field.Const`, `field.ScaleBias`, `field.Add`, and the field artifact. See "Field kinds". |
 | `src/IngestValidation.*` | Phase 1 of `Ingest`: every refusal, and the topological sort. |
+| `gpu/include/GpuKindTypes.hpp` | The types between a GPU kind and the batch: `GpuImageShape`, `GpuKindOps`, `GpuProgramId`, `GpuArtifactFacts`, `GpuRecordRequest`, `GpuRecordResult`. |
+| `gpu/include/GpuBatch.hpp` | `GpuBatch`: the Loom programs, the GPU artifact table, the claims, `Record` and `Tick`. See "GPU kinds". |
+| `gpu/include/GpuKind.hpp` | The `GpuKind` concept, `RegisterGpuKind<K>`, and `GpuRun<K>`, the body of each GPU kind's `Run`. |
+| `gpu/include/GpuFieldKinds.hpp` | `gpufield.Const`, `gpufield.ScaleBias`, `gpufield.Add`, and `RegisterGpuFieldKinds`. |
 
 ## What a kind author writes
 
@@ -73,7 +81,9 @@ has no runtime error for these.
 
 `Register<K>` is the only template that touches a kind. It builds a `KindOps` table. The table stores the name, the
 version, a span over the kind's static slot array, a span over its static output array, the identity of the params
-type, and a `Run` function pointer. The pointer takes the params as `const void*`. T3 never calls `Run`.
+type, a `Run` function pointer, and a `DecodeParams` function pointer. `Run` takes the params as `const void*`.
+`DecodeParams` decodes JSON into a default `Params` value and boxes it; the graph file reader calls it, because only
+the kind knows its params type. The `Kind` concept therefore also needs a default-constructible `Params`.
 
 A second `Register` of one name returns `DuplicateKindName`. `Register` after `Freeze` asserts.
 
@@ -168,16 +178,250 @@ A cycle diagnostic lists one cycle, not every node that Kahn's algorithm left. N
 are not on it. The walk goes backward from the lowest unsorted node along the lowest unsorted predecessor until a node
 repeats.
 
+## Graph files
+
+`ReadGraphJson(text, registry)` reads an authored graph from JSON. It checks the file, not the graph: a cycle, an
+unknown slot or a missing input is for `Ingest` to find. The format, version 1:
+
+```json
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "ground", "kind": "field.Const", "params": { "Width": 4, "Height": 2, "Value": 1.0 } },
+      { "name": "raised", "kind": "field.ScaleBias", "params": { "Scale": 2.0, "Bias": 0.5 } },
+      { "name": "total", "kind": "field.Add" }
+    ],
+    "edges": [
+      { "from": "ground", "output": "Field", "to": "raised", "slot": "Source" },
+      { "from": "ground", "output": "Field", "to": "total", "slot": "Left" },
+      { "from": "raised", "output": "Field", "to": "total", "slot": "Right" }
+    ]
+  }
+}
+```
+
+- **Nodes have names, edges use the names.** A name is for the file only. `GraphFile::NodeNames` keeps them in authored
+  order, so a diagnostic from `Ingest` (which holds node indices) can name the node. The name is not in the recipe key:
+  renaming a node changes no key.
+- **The structure members are lower case, like the `foundation::content` document envelope (`schema`, `version`,
+  `data`).** The members inside `params` are the field names from the kind's `Describe`.
+- **`params` is optional.** A node without it gets the default value of its params type. The reader decodes `{}` for
+  it, so both cases take one path.
+- **The params decode is strict.** An unknown field is an error, because a misspelled field would otherwise keep its
+  default value without a word. A missing field keeps its default value. A warning from the decode is also an error.
+- **Every member is checked.** An unknown member anywhere in the structure is `MalformedGraphFile`.
+- **Every edge names its output**, as in `AuthoredEdge`, also for a kind with one output.
+- **The reader parses with nlohmann::json, privately.** No `cc` header includes it. Each node's `params` object is
+  written back to text and given to `DecodeParams`, because `DecodeJsonErased` takes text. That parses each params
+  object twice. A graph has hundreds of nodes, not millions, so v0 accepts it.
+
+Like `Ingest`, the reader collects every diagnostic and gives no graph when it found one. It stops early only when the
+envelope is wrong (not JSON, a wrong schema or version, no `data`, or no `nodes` and `edges` arrays).
+
+| Code | When | `Nodes` holds |
+|---|---|---|
+| `MalformedGraphFile` | not JSON, a missing member, a member of the wrong JSON type, or an unknown member | the node, for a node; else none |
+| `UnsupportedGraphFile` | the schema is not `cc.AuthoredGraph`, or the version is not 1 | none |
+| `DuplicateNodeName` | two nodes have one name | both nodes, the first one first |
+| `UnknownKind` | the kind is not registered | the node |
+| `UnknownNodeName` | an edge names a node that the file does not have | none; the message gives the edge index |
+| `InvalidParams` | the params do not decode as the kind's params type | the node; `FieldPath` is the decode path |
+
+## Field kinds
+
+`FieldKinds.hpp` holds three CPU kinds on a 2D grid of float samples. They prove the chain from a graph file to a
+result with no GPU (phase 2 of the roadmap), and they are the CPU reference for the GPU field kinds that come later.
+`RegisterFieldKinds(registry)` registers them, and returns the diagnostic of each kind that did not register.
+
+A field artifact is `CpuBytes`: `Width` and `Height` as `uint32_t`, then `Width * Height` float samples, row by row.
+`MakeFieldArtifact` writes it, and `ReadFieldArtifact` checks the header against the byte count and copies the samples
+out (a copy, so that no code reads a float through a byte pointer).
+
+| Kind | Params | Slots | Output `Field` |
+|---|---|---|---|
+| `field.Const` | `Width`, `Height` (both 0 by default), `Value` | none | every sample is `Value` |
+| `field.ScaleBias` | `Scale` (1), `Bias` (0) | `Source` | `Source * Scale + Bias` |
+| `field.Add` | none | `Left`, `Right` | `Left + Right` |
+
+A run fails (`KindFailed`, with an error diagnostic) when:
+
+- `field.Const` has a side of 0, or more than `k_MaxSampleCount` (4096 x 4096) samples. The default size is 0 on
+  purpose: a node that leaves out its size fails instead of making a 1 x 1 field without a word.
+- `field.Add` gets two fields of different sizes.
+- an input does not hold a field (a wrong byte count, or a header larger than `k_MaxSampleCount`).
+
+The grid is a v0 stand-in. A real field kind gets its domain (the lat-lon grid, a tile) from its input or its params
+in phase 4, and the GPU kinds make `GpuImage` artifacts.
+
+## GPU kinds (phase 3)
+
+A GPU kind records a compute dispatch into a Loom graph. The `cc` core stays foundation-only: the GPU half is its own
+target, `content_compiler_gpu` (`gpu/`), which links `content_compiler`, `loom_vulkan` and `rhi_resources`, the way
+Loom splits `loom` and `loom_vulkan`.
+
+**State (2026-11-28):** the core seam, the `gpu/` target, the shaders
+(`assets/shaders/compute/ContentCompiler/ContentFields.slang`) and `ContentGpuTest` are built and tested, on clang-cl
+Debug. A re-supply of a cached image works through `ResourceContext::ReferenceResource`.
+
+### One Loom graph per authored graph shape
+
+The author chose this granularity on 2026-11-27. A `GpuProgram` is one Loom graph made from the GPU nodes of one
+authored graph:
+
+| Authored | Loom (runtime keys, `FromName`) |
+|---|---|
+| GPU node `n` | dispatch pass `Cc<p>.Node<n>`, `RunPolicy::OnTrigger` |
+| output `o` of node `n` | imported image `Cc<p>.Node<n>Out<o>`, `AnyExtent`; the pass writes it and dispatches over it |
+| edge into slot `s` of node `n` | the pass binds the producer's output image to the slot's binding |
+| the node's params | `ParamsKey` `Cc<p>.Node<n>Params`, when the kind has shader params |
+
+`p` is the program id. A params edit keeps the shape, so it needs no new graph: the run supplies a new output image,
+sets the params and triggers the pass. A structure edit (a node or an edge added or removed) needs a new program:
+Compile and Realize again, new shader objects included, so its passes skip `PipelinePending` for a Tick or two. That
+costs latency, not a hitch. Loom plans pipeline caches and better threading for Realize; they are not in scope now.
+
+`GpuBatch::AddProgram(graph, registry)` builds and realizes a program. `GpuBatch::Bind(program, graph, ingest)` maps
+each recipe of one ingest to its node in the program, and refuses a graph whose shape differs. Call it after each
+`Ingest` of that graph, before a root wants its recipes.
+
+### The seam in the core
+
+- `Artifact::Gpu` is a `GpuArtifactId`, an index into the batch's artifact table. The core never reads it.
+- `GpuArtifactOwner` is an interface with one call, `ReleaseGpuArtifact`. The artifact table calls it when the last
+  holder of a GPU artifact releases it, so the core frees GPU objects without knowing what they are.
+- `GpuSeam` holds the batch (a forward-declared `GpuBatch*`, never dereferenced by the core) and the owner. The
+  executor overload that takes it passes the owner to its artifact table and the batch to each `Context`.
+- `Context::Recipe()` gives a run its recipe id, so a GPU kind finds its node in the program.
+- A run that fails or leaves an output unset gives its GPU outputs back to the owner, so a failed run leaks nothing.
+
+### A run records; it does not wait for the GPU
+
+`GpuRun<K>` (the body of each GPU kind's `Run`) does this, with no wait:
+
+1. Find the program and node of the recipe.
+2. Check the claims (below). When a row it needs is claimed by work that has not run yet, yield one Tick and try
+   again.
+3. For each output: create an image through `ResourceContext` (`R32Float`, storage usage, the extent that the kind
+   computes from its params and its inputs' extents), and supply its create future to the output's import, in the
+   `Discard` usage (it has no contents).
+4. Set the params, trigger the pass, and set each output to a `GpuImage` artifact whose entry is `Recorded`.
+
+The run then succeeds, so its dependents start in the same scheduler Tick and record into the same Loom Tick. Loom
+orders them by their reads and writes and places every barrier. `GpuBatch::Tick` ticks each program's graph. After a
+`Submitted` Tick it reads `LastPlan()`: for each triggered pass that ran, each output entry becomes `Ready`, with the
+image from `ImageOf` and the wait `{timeline, value, Submitted}`. A pass that skipped for a reason that passes
+(`NotCreated`, `PipelinePending`, `Propagated`) keeps its trigger, and its entries stay `Recorded`. A pass that skipped
+for good (`Failed`, `PipelineFailed`) makes its entries `Failed`, with a diagnostic in the batch.
+
+That last case is the cost of recording without a wait: the `cc` run succeeded, and the GPU failed later. The row
+stays `Succeeded`; a viewer reads the entry's state through `GpuBatch::FactsOf` and shows the failure. It is rare (an
+allocation that fails, a shader that does not compile) and it is a known gap of v0.
+
+### Claims: one artifact per import row per Tick
+
+An import row holds one image at a time, and a triggered pass reads its rows when Loom runs it, maybe Ticks later. So
+each row has a holding (the artifact it holds now) and a claim count. A run claims each output row and each input row
+it reads, and the claims stay until its pass ran or failed. A run may supply a row only when nobody claims it, and may
+read a row only when the row holds its input artifact or nobody claims it. A run that cannot claim yields and tries
+again next Tick. A pass that is still triggered is busy: a second recipe at the same node waits for it.
+
+### Supplying a cached artifact again
+
+An input row can hold another artifact than the one the run reads. For example, an edit makes a new result of the
+producer, and an undo then brings back the old result from the cache. The run must then supply the cached image to
+the row again. `Supply` takes a future, and the create future went to the graph long ago.
+`ResourceContext::ReferenceResource(GraphicsResource)` gives a new future for a live resource, so `GpuBatch::Record`
+does this in its commit step, for each input row that holds another artifact and has no claims:
+
+- Supply the reference, in the usage `ComputeShaderUAV` (the image is in `General`; see "The v0 conventions").
+- Pass the artifact's `Ready` wait (the submit of the pass that wrote it), so that every submit that reads it waits
+  for that submit.
+- Set the row's holding to the artifact.
+
+Ownership does not move. The batch still destroys the image when the artifact table releases the artifact. A claimed
+row is never supplied, so no pass that is still triggered reads a replaced image. The reference future is pending
+until the worker resolves it, so the pass can skip `NotCreated` for a Tick; its trigger stays, and it runs on a later
+Tick. Every check in `Record` comes before the commit, so a `Blocked` or `Failed` record changes no row.
+
+### The v0 conventions
+
+- **Fields are `R32Float` images, and every GPU field kind binds its images as storage** (`RWTexture2D`, a `ReadOnly`
+  bind for inputs). So a field image is always in `General` between submits, and a supplier states
+  `ComputeShaderUAV`, the usage of `General`, without asking Loom where it left the image. A sampled read would leave
+  it in `ShaderReadOnly`; that needs Loom to report or fix an import's layout after its last use (a later request).
+- A GPU node's inputs come from GPU nodes of the same program. `AddProgram` refuses a CPU node that feeds a GPU node.
+- The kind's shader params are a plain C++ struct that the kind writes out, with the layout of the Slang uniforms.
+  Loom checks the size and the alignment at `Set` (LM704).
+- The app cooks the kinds' Slang module (`CC_GPU_FIELD_SHADER_MODULE`) into its own bundle, as with GpuPyramid.
+
+### Tick order and teardown
+
+Each frame: `scheduler.Tick()` (the runs record), `batch.Tick(dt)` (the Loom submits), then `ResourceContext::Tick`
+with each program's timeline. Teardown: `Shutdown` and tick until `Idle`, destroy the roots, then the executor (its
+artifact table releases every GPU artifact to the batch, which destroys each image behind the graphs' registered
+timelines), then the batch (each graph waits for its last submit).
+
 ## Tests
 
 `content_compiler_tests` covers the proofs of the T3 brief. The test kinds are in `test_kinds.hpp`. Their `Run`
 functions exist only so that the kinds register.
 
-## Executor (T4, skeleton, 2026-11-07)
+`test_graph_json.cpp` (11 tests) and `test_field_kinds.cpp` (14 tests) cover the graph file reader, the field kinds and
+the chain from a file to a result. Each test was seen to fail with a planted fault. Three tests carry the point of the
+chain:
 
-The types, the artifact table, `Root`, and the run coroutine are written. The four parts that decide correctness are
-stubs that assert: `want`, `unwant`, `cancel` and `complete`. Their contracts are comments in `src/Executor.cpp`. No
-test runs the executor yet. The artifact table has no test yet either; it gets one with the executor tests.
+- **A file reads, ingests and runs to a field** (`RunsStarted` is 3).
+- **An edit runs only the nodes that changed.** A second read with a new `Scale` keeps the `RecipeId` of the node
+  upstream of the edit, and `RunsStarted` grows by 2, not 3. The planted fault starts a `Succeeded` row again in
+  `addWant`.
+- **A rename changes no recipe and runs nothing.** This one has no planted fault: the name never reaches
+  `AuthoredNode`.
+
+The test kinds `fieldtest.Ramp` (sample `i` is `i`) and `fieldtest.Bytes` (bytes that are not a field) live in
+`test_field_kinds.cpp`.
+
+`test_gpu_seam.cpp` (5 tests) covers the GPU seam of the core with no GPU: a recording `GpuArtifactOwner` and a
+stand-in batch address. The last release of a GPU artifact reaches the owner once, a CPU artifact never does, a run
+sees its recipe and the batch, and a run that fails or leaves an output unset gives its GPU outputs back at once.
+Each test was seen to fail with a planted fault.
+
+`ContentGpuTest` (integration, headless, synchronization validation on) runs the `gpufield.` kinds through the
+executor and a `GpuBatch`, and compares every sample with the `field.` kinds on the same file:
+
+1. The first run: a chain of three nodes, three runs.
+2. An edit of `Scale`: the node upstream keeps its recipe, the edited node gets a new one, two nodes run again.
+3. An undo: every recipe is cached, nothing runs, and the root shows the first result again.
+4. Two edits in one frame: the second run finds its node busy, yields, and records on the next Tick.
+5. A structure change: `Bind` refuses it, a new program runs it, and an `Add` of 4 x 4 and 2 x 2 fails with both sizes.
+6. A re-supply: a cached producer whose row holds a newer image. Only the consumer runs, and it reads the cached
+   image (12.5 in every sample).
+
+## Executor (T4)
+
+The types, the artifact table, `Root`, the run coroutine, and the four parts that decide correctness (`want`,
+`unwant`, `cancel`, `complete`) are written. "How want walks" below traces `want`.
+
+Three helpers are shared by the four parts:
+
+- `drainUnwants` takes a list of rows, takes 1 from each row's `Wanted`, and cancels each `Waiting` row that reaches 0.
+  A cancel adds the row's inputs to the same list. So a cancel cascade is a loop over a list, not a recursion.
+- `releaseInputs` is called once for each row that leaves `Waiting`, `Ready` or `Running`. The row leaves the
+  `Dependents` of each input that has not finished, and each input goes on the unwant list.
+- `failDependents` starts from a row that is `Failed`. Every row that waits on it fails with `InputFailed` and the same
+  `Origin`, and releases its inputs.
+
+**Counts are per edge.** A row that reads two outputs of one input is in that input's `Dependents` twice, and counts 2
+in its `Wanted` and in its own `Unresolved`. Every part counts the same way, so the numbers always match.
+
+**Unwants wait until a walk ends.** `complete` and `want` collect their unwants in a list and drain it at the end.
+During `want`, an early unwant could cancel a row that is still on the walk's stack, before that row has wanted its
+own inputs. Its cancel would then release inputs that it never wanted.
+
+**A status that is not `Succeeded` is a failure**, `Invalid` included. A `Succeeded` run with an output that is unset,
+or that has another kind than the output declares, fails with `MissingOutput`. The diagnostics of each failure go into
+the failure memo under a new `FailureId`, and every row that fails because of it shares that id.
 
 **One row per recipe.** `rows[recipeId]` grows beside the recipe table. The row is the in-flight entry, the memory
 cache and the failure memo, so no second table can disagree with it.
@@ -201,9 +445,84 @@ cache and the failure memo, so no second table can disagree with it.
 Two old rules come free from `Wanted`. A running node pins its inputs, because it still counts in their `Wanted`. A
 shared node is not cancelled by one requester, because the other requester still counts.
 
+### How want walks
+
+`want(recipe, transience)` adds one reason to keep a row. When that is the row's first reason, the row starts, and it
+wants its own inputs, which may start them in turn. So one call can start a whole subgraph. It has three steps.
+
+1. **`addWant`** on the target: `Wanted` plus 1, and the stronger transience kept. If `Wanted` went 0 to 1 on an `Idle`
+   row, the row becomes `Waiting` at once and goes on the `starting` list.
+2. **The loop.** Pop a row from `starting` and call **`startRow`** on it, until the list is empty:
+   - If any input is `Failed`, the row fails now with `InputFailed` and that input's `Origin`. It wants none of its
+     inputs. `failDependents` fails every row that already waits on it.
+   - Else, for each input edge: if the input has not succeeded, the row joins the input's `Dependents` and its own
+     `Unresolved` goes up by 1. Then `addWant` on the input, which may put the input on `starting`.
+   - If `Unresolved` is 0 (every input had succeeded already), the row is spawned: `Ready`.
+3. **After the loop:** drain the unwants that the failures collected, then tell the roots about each row that failed.
+
+Every walk list (`starting`, the unwants, the finished rows, `failDependents`' pending rows) is a `RecipeList`, a
+`foundation::SmallVector<RecipeId, 16>`: 16 ids fill the 64 bytes that SmallVector copies inline, so a short walk makes
+no heap allocation. `NodeRow::Dependents` stays a `std::vector`, because an inline buffer there grows every row (about
+80 bytes now, 136 with 16 inline ids), and the right size waits for a count of dependents on a real graph.
+
+The `starting` list is the explicit stack of an iterative depth-first walk. A recursive walk would use one machine
+stack frame per row, and a chain of 10,000 rows would overflow it in Debug.
+
+**The diamond.** `A` feeds `B` and `C`; `B` and `C` feed `D`. Nothing is cached. A root calls `want(D)`.
+
+| Step | What runs | `starting` after | A | B | C | D |
+|---|---|---|---|---|---|---|
+| 1 | `addWant(D)`: 0 to 1, `Idle`, so `Waiting` | D | | | | W1 Waiting |
+| 2 | pop D. B not done: D joins B's dependents, D.U 1, `addWant(B)` starts B. Same for C. D.U is 2, not 0 | B, C | | W1 Waiting | W1 Waiting | U2 |
+| 3 | pop C. A not done: C joins A's dependents, C.U 1, `addWant(A)` starts A | B, A | W1 Waiting | | U1 | |
+| 4 | pop A. No inputs, so A.U is 0: spawned | B | Ready | | | |
+| 5 | pop B. A is `Ready`, not done: B joins A's dependents, B.U 1, `addWant(A)`: W 2, A is not `Idle`, so nothing more | (empty) | W2 | U1 | | |
+
+`A` is on `starting` once, because only the 0-to-1 want of an `Idle` row pushes it. That is single-flight without an
+in-flight table. Then `A` runs, and `complete` takes the rest: `B` and `C` reach `U0` and spawn in the same `Tick`,
+then `D`.
+
+**Why a row is `Waiting` before it is popped.** Suppose `P` reads `S` and `R`, in that slot order. `startRow(P)` pushes
+`S`, then `R`, so `R` is popped first. `R` fails at once (its input failed long ago). `failDependents` fails `P`, and `releaseInputs(P)`
+must take `P` out of `S`'s dependents. It looks only in inputs that are `Waiting`, `Ready` or `Running`. `S` has not
+been popped yet, so if it were still `Idle`, `P` would stay in its dependents: a stale entry that `complete` would later
+trip on.
+
+**Why the unwants wait until the loop ends.** In the same case, `P`'s failure also unwants `S`. `S`'s count goes back to
+0. If that unwant ran now, `S` would be cancelled while it is still on `starting`, before it had wanted its own inputs,
+and its cancel would release inputs it never wanted: their counts would go below 0. After the loop, `S` has wanted its
+inputs, so the cancel undoes exactly what the start did. `S` started for nothing, which costs a little work and no
+correctness.
+
+**Counts are per edge.** A row that reads outputs `A` and `B` of one `Pair` row is in the pair's dependents twice, and
+counts 2 in the pair's `Wanted` and in its own `Unresolved`. `complete` takes 1 per dependents entry, and
+`releaseInputs` releases once per edge, so every count returns to where it was.
+
+**Transience.** Each row whose `Wanted` this call raises keeps the stronger of its old transience and the request's.
+Rows below a row that had already started are not reached, so they keep theirs. Nothing reads transience yet: it is
+for the transient tier's eviction, which is not designed in code.
+
 **What a kind writes.** `Run(const Params&, Inputs, Context&)` returns `foundation::Task<KindResult>`. It sets each
 output with `context.SetOutput(index, artifact)` and reports diagnostics with `context.Report`. `KindResult` holds
 only a status, so it is trivially copyable. A failure's diagnostics stay in the executor under a `FailureId`.
 
 **Teardown.** Destroy every `Root` first. Then call `Shutdown()`, tick the scheduler until `Idle()`, and destroy the
-executor. The destructor asserts `Idle()`.
+executor. The destructor asserts `Idle()`, then releases each row's outputs. The artifact table's destructor runs
+after that and asserts that no artifact is left: a hold that remains is a leak in a row or a root. Both asserts are
+Debug only.
+
+## Executor tests
+
+`test_executor.cpp` (16 tests) and `test_artifact_table.cpp` (4) run the executor on the CPU, with the kinds in
+`test_executor_kinds.*` (`exec.Number`, `Sum`, `Offset`, `Pair`, `Fail`, `Forget`, `Slow`). Each kind counts its runs
+and logs its identifying number, so a test sees how often and in which order the executor ran it. `Slow` yields once,
+so it stays `Running` across a `Tick`. Every test was proven able to fail with a planted fault (brief T4b).
+
+Two proofs are weaker than the rest. "A retarget keeps the rows that the old and the new target share" sees a cancel
+and restart only through the order of the runs, so it depends on the scheduler starting spawned roots first in, first
+out. The generation bumps in `Add` and in `Release` cover each other: a test fails only when both are gone.
+
+"A failure that fans out past the inline list size" fails a `Fail` node with 24 consumers, each with a consumer of
+its own, so the lists of `failDependents` and `drainUnwants` grow past 16 and move to the heap.
+
+`test_main.cpp` sends a Debug `assert` to stderr and exits (code 3) with no dialog, so an unattended run cannot block.

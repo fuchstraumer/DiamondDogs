@@ -1,7 +1,7 @@
 #include "Device.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceContextFixture.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourcePlacement.hpp"
 #include "ResourceTypes.hpp"
@@ -447,7 +447,7 @@ namespace
     {
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::GPUOnly;
-        info.Usage = BufferUsageBits::CopySource | BufferUsageBits::CopyDestination;
+        info.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
         info.Size = size;
         return info;
     }

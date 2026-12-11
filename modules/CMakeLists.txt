@@ -29,24 +29,44 @@ function(add_module NAME)
     diamond_dogs_add_pch(${NAME} LIBRARY)
 endfunction()
 
+# reads cooked Lodestone bundles with no graphics device; rhi_system links it
+add_subdirectory(ShaderBundle)
+# the boot stages that need no RHI: launch, core, content; bootstrap_vulkan adds the device stages
+add_subdirectory(Bootstrap)
+# exposes plain RHI/resource vocabulary targets (`rhi_types`, `rhi_resource_types`, `rhi_resource_barriers`) everywhere;
+# full backend targets gate inside their own CMakeLists
 add_subdirectory(RhiSystem)
-add_subdirectory(PlatformSystem)
+add_subdirectory(RhiContext)
 add_subdirectory(RhiResources)
 add_subdirectory(RenderGraph)
-# copies rendered images out to PNG files
-add_subdirectory(FrameCapture)
-# fills mip chains with compute shaders (NvproPyramid)
-add_subdirectory(GpuPyramid)
-# color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double
-add_subdirectory(ColorPipe)
-# the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
-add_subdirectory(NoiseGraph)
-# This module provides imgui as a basic debugging UI
-# that sits just BARELY over the resource and rendering contexts
-add_subdirectory(ImGuiModule)
 # input control space, frame assembly, and record and replay; no platform source yet
 add_subdirectory(InputSystem)
 # recipes, kinds and ingestion of the content compiler; depends on foundation only
 add_subdirectory(ContentCompiler)
-# the self-describing tool surface for agents; depends on foundation only
-add_subdirectory(AgentTools)
+# exposes `platform_types` on both native and Emscripten; full `platform_system` is native only
+add_subdirectory(PlatformSystem)
+# color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double
+add_subdirectory(ColorPipe)
+
+if(EMSCRIPTEN)
+    # the device stages on WebGPU
+    add_subdirectory(BootstrapWebGpu)
+else()
+    # the device stages on Vulkan: window, device, GPU
+    add_subdirectory(BootstrapVulkan)
+    # copies rendered images out to PNG files
+    add_subdirectory(FrameCapture)
+    # fills mip chains with compute shaders (NvproPyramid)
+    add_subdirectory(GpuPyramid)
+    # HEVC encode on the Vulkan video encode queue, and the RGB to NV12 conversion as a Loom pass
+    add_subdirectory(VideoEncode)
+    # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
+    add_subdirectory(NoiseGraph)
+    # This module provides imgui as a basic debugging UI
+    # that sits just BARELY over the resource and rendering contexts
+    add_subdirectory(ImGuiModule)
+    # RAII layout containers, telemetry theme, and reusable editor controls over ImGui
+    add_subdirectory(EditorUi)
+    # the self-describing tool surface for agents; depends on foundation only
+    add_subdirectory(AgentTools)
+endif()

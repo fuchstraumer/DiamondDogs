@@ -1,6 +1,7 @@
 #include "VulkanConversions.hpp"
 #include "ImageDataFormatsVulkan.hpp"
-#include "ResourceFlags.hpp"
+#include "ResourceBarriers.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceTypes.hpp"
 #include "vulkan/vulkan_core.h"
 #include <algorithm>
@@ -14,65 +15,151 @@ namespace
     [[nodiscard]] bool HasAny(ResourceCreationFlags flags, ResourceCreationFlags mask) noexcept;
     [[nodiscard]] VkComponentSwizzle ToVkSwizzle(ComponentSwizzle swizzle) noexcept;
 
-    constexpr BufferUsageBits k_RaytracingUsages =
-        BufferUsageBits::AccelerationStructureBuild |
+    // each of these needs a device feature or extension that the context does not enable today
+    constexpr BufferUsageBits k_FeatureGatedBufferUsages =
+        BufferUsageBits::AllAccelerationStructure |
+        BufferUsageBits::AllMicromap |
         BufferUsageBits::ShaderBindingTable |
-        BufferUsageBits::AccelerationStructureBuildScratch;
+        BufferUsageBits::TransformFeedback |
+        BufferUsageBits::TransformFeedbackCounter |
+        BufferUsageBits::GeneratedCommandsInput |
+        BufferUsageBits::GeneratedCommandsPreprocess;
+
+    // VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT is not a valid usage unless the extension is enabled
+    constexpr ImageUsageBits k_FeatureGatedImageUsages = ImageUsageBits::FragmentDensityMapRead;
 }
 
 bool BufferUsageIsSupported(BufferUsageBits usage, bool device_addresses_enabled) noexcept
 {
-    if (HasAny(usage, k_RaytracingUsages))
+    if (HasAny(usage, k_FeatureGatedBufferUsages))
     {
         return false;
     }
 
-    return device_addresses_enabled || !HasAny(usage, BufferUsageBits::DeviceAddressBuffer);
+    return device_addresses_enabled || !HasAny(usage, BufferUsageBits::DeviceAddress);
+}
+
+bool ImageUsageIsSupported(ImageUsageBits usage) noexcept
+{
+    return !HasAny(usage, k_FeatureGatedImageUsages);
+}
+
+bool BufferUsageNeedsVideoProfile(BufferUsageBits usage) noexcept
+{
+    return HasAny(usage, BufferUsageBits::VideoEncodeDestination);
+}
+
+bool ImageUsageNeedsVideoProfile(ImageUsageBits usage) noexcept
+{
+    return HasAny(usage, ImageUsageBits::VideoEncodeSource | ImageUsageBits::VideoEncodeDpb);
 }
 
 VkBufferUsageFlags ToVkBufferUsage(BufferUsageBits usage, bool has_texel_view) noexcept
 {
     VkBufferUsageFlags result = 0u;
-    if (HasAny(usage, BufferUsageBits::CopySource))
+    if (HasAny(usage, BufferUsageBits::TransferSource))
     {
         result |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     }
-    if (HasAny(usage, BufferUsageBits::CopyDestination))
+
+    if (HasAny(usage, BufferUsageBits::TransferDestination))
     {
         result |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     }
+
     if (HasAny(usage, BufferUsageBits::AllShaderUBO))
     {
         result |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     }
-    if (HasAny(usage, BufferUsageBits::AllShaderSRV | BufferUsageBits::AllShaderUAV))
+
+    if (HasAny(usage, BufferUsageBits::AllShaderStorage))
     {
         result |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     }
+
     if (has_texel_view && HasAny(usage, BufferUsageBits::AllShaderSRV | BufferUsageBits::AllShaderUBO))
     {
         result |= VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
     }
+
     if (has_texel_view && HasAny(usage, BufferUsageBits::AllShaderUAV))
     {
         result |= VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
     }
-    if (HasAny(usage, BufferUsageBits::VertexOrIndex))
+
+    if (HasAny(usage, BufferUsageBits::IndexInput))
     {
-        result |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        result |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     }
-    if (HasAny(usage, BufferUsageBits::AllIndirect))
+
+    if (HasAny(usage, BufferUsageBits::VertexInput))
+    {
+        result |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    }
+
+    // device-generated commands read their command stream through the indirect buffer usage. The preprocess buffer of
+    // VK_EXT_device_generated_commands needs the 64-bit usage word, and the create refuses these bits today
+    if (HasAny(usage, BufferUsageBits::AllIndirect | BufferUsageBits::GeneratedCommandsInput | BufferUsageBits::GeneratedCommandsPreprocess))
     {
         result |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     }
+
     if (HasAny(usage, BufferUsageBits::ConditionalRendering))
     {
         result |= VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT;
     }
-    if (HasAny(usage, BufferUsageBits::DeviceAddressBuffer))
+
+    if (HasAny(usage, BufferUsageBits::TransformFeedback))
+    {
+        result |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+    }
+
+    if (HasAny(usage, BufferUsageBits::TransformFeedbackCounter))
+    {
+        result |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    }
+
+    if (HasAny(usage, BufferUsageBits::AccelerationStructureStorage))
+    {
+        result |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
+    }
+
+    if (HasAny(usage, BufferUsageBits::AccelerationStructureBuildInput))
+    {
+        result |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    }
+
+    // a scratch buffer is a storage buffer that the build reaches by address
+    if (HasAny(usage, BufferUsageBits::AccelerationStructureBuildScratch))
+    {
+        result |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    }
+
+    if (HasAny(usage, BufferUsageBits::ShaderBindingTable))
+    {
+        result |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
+    }
+
+    if (HasAny(usage, BufferUsageBits::MicromapStorage))
+    {
+        result |= VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT;
+    }
+
+    if (HasAny(usage, BufferUsageBits::MicromapBuildInput))
+    {
+        result |= VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT;
+    }
+
+    if (HasAny(usage, BufferUsageBits::DeviceAddress))
     {
         result |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     }
+
+    if (HasAny(usage, BufferUsageBits::VideoEncodeDestination))
+    {
+        result |= VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR;
+    }
+
     return result;
 }
 
@@ -83,7 +170,7 @@ VkImageUsageFlags ToVkImageUsage(ImageUsageBits usage) noexcept
     {
         result |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
-    
+
     if (HasAny(usage, ImageUsageBits::TransferDestination))
     {
         result |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -109,10 +196,31 @@ VkImageUsageFlags ToVkImageUsage(ImageUsageBits usage) noexcept
         result |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
 
-    if (HasAny(usage, ImageUsageBits::ShadingRateImage))
+    if (HasAny(usage, ImageUsageBits::InputAttachmentRead))
+    {
+        result |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    }
+
+    if (HasAny(usage, ImageUsageBits::ShadingRateRead))
     {
         result |= VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
     }
+
+    if (HasAny(usage, ImageUsageBits::FragmentDensityMapRead))
+    {
+        result |= VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
+    }
+
+    if (HasAny(usage, ImageUsageBits::VideoEncodeSource))
+    {
+        result |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
+    }
+
+    if (HasAny(usage, ImageUsageBits::VideoEncodeDpb))
+    {
+        result |= VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR;
+    }
+
     return result;
 }
 
@@ -135,11 +243,19 @@ VkImageCreateInfo ToVkImageCreateInfo(const ImageCreateInfo& create_info, std::s
 {
     const bool isCube = create_info.ViewInfo.has_value() && create_info.ViewInfo->ViewType == ImageViewType::Cube;
 
+    // a multi-planar image is viewed one plane at a time, in the format of that plane, and a plane can have usage
+    // (storage) that the multi-planar format has not. so it always has both flags
+    VkImageCreateFlags flags = isCube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u;
+    if (IsMultiPlanarFormat(create_info.Format))
+    {
+        flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    }
+
     return VkImageCreateInfo
     {
         VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         nullptr,
-        isCube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u,
+        flags,
         ToVkImageType(create_info.Type),
         ToVkFormat(create_info.Format),
         VkExtent3D{ create_info.Width, std::max(create_info.Height, 1u), std::max(create_info.Depth, 1u) },
@@ -219,6 +335,14 @@ VkImageAspectFlags ToVkImageAspect(ImageAspectFlags aspect) noexcept
     {
         result |= VK_IMAGE_ASPECT_STENCIL_BIT;
     }
+    if ((aspect & ImageAspectFlags::Plane0) != ImageAspectFlags::None)
+    {
+        result |= VK_IMAGE_ASPECT_PLANE_0_BIT;
+    }
+    if ((aspect & ImageAspectFlags::Plane1) != ImageAspectFlags::None)
+    {
+        result |= VK_IMAGE_ASPECT_PLANE_1_BIT;
+    }
     return result;
 }
 
@@ -245,10 +369,10 @@ VkComponentMapping ToVkComponentMapping(const ImageComponentMapping& mapping) no
 {
     return VkComponentMapping
     {
-        ToVkSwizzle(mapping.R),
-        ToVkSwizzle(mapping.G),
-        ToVkSwizzle(mapping.B),
-        ToVkSwizzle(mapping.A),
+        ToVkSwizzle(mapping.Red()),
+        ToVkSwizzle(mapping.Green()),
+        ToVkSwizzle(mapping.Blue()),
+        ToVkSwizzle(mapping.Alpha()),
     };
 }
 
@@ -361,49 +485,8 @@ VkSamplerCreateInfo ToVkSamplerCreateInfo(const SamplerCreateInfo& create_info) 
 
 VkImageLayout ImageLayoutFromUsageBits(ImageUsageBits bits) noexcept
 {
-    if (HasAny(bits, ImageUsageBits::Discard))
-    {
-        return VK_IMAGE_LAYOUT_UNDEFINED;
-    }
-    else if (HasAny(bits, ImageUsageBits::PresentSource))
-    {
-        return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    }
-    // as of VK_KHR_synchronization2, we can use VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL for all read-only usages of our attachments and driver will distinguish between depth/RTV
-    else if (HasAny(bits, ImageUsageBits::AllAttachmentRead) && !HasAny(bits, ImageUsageBits::AllAttachmentWrite))
-    {
-        return VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-    }
-    else if (HasAny(bits, ImageUsageBits::AllAttachmentWrite))
-    {
-        // If any attachment write flag is set, we use the VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL layout introduced in Vulkan 1.2 and synchronization2.
-        return VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
-    }
-    else if (HasAny(bits, ImageUsageBits::AllShaderUAV))
-    {
-        // storage images must be in GENERAL. this is checked before the read-only case, so that an image that is
-        // both sampled and written by shaders stays in a layout that permits both
-        return VK_IMAGE_LAYOUT_GENERAL;
-    }
-    else if (HasAny(bits, ImageUsageBits::AllShaderSRV | ImageUsageBits::SampledImage))
-    {
-        return VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-    }
-    else if (HasAny(bits, ImageUsageBits::ShadingRateImage))
-    {
-        return VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
-    }
-    // the transfer bits come last: they name a layout only when they are the whole usage. an uploaded texture also
-    // carries TransferDestination, and its resting layout is the shader one
-    else if (HasAny(bits, ImageUsageBits::TransferDestination))
-    {
-        return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    }
-    else if (HasAny(bits, ImageUsageBits::TransferSource))
-    {
-        return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    }
-    return VK_IMAGE_LAYOUT_UNDEFINED;
+    // rhi::ImageLayout holds the VkImageLayout values (the RhiSystem conversions check that), so this is a cast
+    return static_cast<VkImageLayout>(ToUnderlying(ImageLayoutOfUsage(bits)));
 }
 
 VmaMemoryUsage ToVmaMemoryUsage(ResourceDomain domain) noexcept
@@ -489,6 +572,10 @@ namespace
             return VK_COMPONENT_SWIZZLE_B;
         case ComponentSwizzle::Alpha:
             return VK_COMPONENT_SWIZZLE_A;
+        case ComponentSwizzle::Zero:
+            return VK_COMPONENT_SWIZZLE_ZERO;
+        case ComponentSwizzle::One:
+            return VK_COMPONENT_SWIZZLE_ONE;
         default:
             return VK_COMPONENT_SWIZZLE_IDENTITY;
         }

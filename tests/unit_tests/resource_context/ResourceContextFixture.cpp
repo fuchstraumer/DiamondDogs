@@ -1,21 +1,51 @@
 #include "ResourceContextFixture.hpp"
 #include "Device.hpp"
+#include "RhiContextVulkan.hpp"
+#include "RhiSystemStart.hpp"
+#include "StartTestRhi.hpp"
+#include <algorithm>
 #include <cstring>
+#include <format>
+#include <iostream>
 
 std::unique_ptr<rhi::RhiSystem> ResourceContextTest::rhiSystem = nullptr;
+rhi::RhiContext ResourceContextTest::rhiContext{};
+
+namespace
+{
+    // the block-compressed region tests skip themselves when the device lacks this
+    constexpr rhi::DeviceNeed k_BlockCompressionFeatures[]
+    {
+        rhi::DeviceNeed{ .Name = "VkPhysicalDeviceFeatures.textureCompressionBC", .Level = rhi::DeviceNeedLevel::Wanted },
+    };
+}
 
 void ResourceContextTest::SetUpTestSuite()
 {
-    rhi::RhiSystemCreateInfo createInfo{};
-    createInfo.ApplicationName = "ResourceContextTests";
-    createInfo.VkVersion = rhi::ApiVersion::Latest;
-    createInfo.ValidationLevel = rhi::ValidationLayers::Full;
-    createInfo.RequiredInstanceExtensions = { "VK_EXT_debug_utils" };
-    rhiSystem = std::make_unique<rhi::RhiSystem>(createInfo);
+    const test_rhi::Needs needs
+    {
+        .DeviceExtensions = test_rhi::k_MemoryBudgetExtension,
+        .Features = k_BlockCompressionFeatures,
+    };
+
+    rhiSystem = std::make_unique<rhi::RhiSystem>();
+
+    const rhi::RhiSystemResult started = test_rhi::StartTestRhi(*rhiSystem, "ResourceContextTests", rhi::ApiVersion::Latest, rhi::ValidationLayers::Full, needs);
+
+    // SetUp asserts on a null system, so every test reports the failure
+    if (!started.Succeeded())
+    {
+        std::cerr << std::format("ResourceContextTests: RhiSystem did not start: {}: {}\n", started.Subject, started.Detail);
+        rhiSystem.reset();
+        return;
+    }
+
+    rhiContext = rhi::MakeVulkanRhiContext(*rhiSystem, true);
 }
 
 void ResourceContextTest::TearDownTestSuite()
 {
+    rhiContext = rhi::RhiContext{};
     rhiSystem.reset();
 }
 
@@ -40,15 +70,14 @@ void ResourceContextTest::RecreateContextWithRing(int32_t max_futures, uint64_t 
 {
     context.reset();
     context = std::make_unique<ResourceContext>();
+    // Initialize refuses an upload size above the ring, so a small ring takes a smaller one
     const ResourceContextCreateInfo createInfo
     {
-        rhiSystem->GetInstance(),
-        rhiSystem->GetDevice(),
-        rhiSystem->GetVulkanApiVersion(),
-        true,
-        false,
-        max_futures,
-        staging_ring_size
+        .Context = &rhiContext,
+        .DeviceAddressesEnabled = false,
+        .MaxFutures = max_futures,
+        .StagingRingSize = staging_ring_size,
+        .UploadBytesPerTick = std::min(k_DefaultUploadBytesPerTick, staging_ring_size),
     };
     ASSERT_EQ(context->Initialize(createInfo), ResourceContextError::Success);
 }
@@ -77,7 +106,7 @@ GraphicsResource ResourceContextTest::CreateReadbackBuffer(size_t size_bytes)
 {
     BufferCreateInfo readbackInfo{};
     readbackInfo.Domain = ResourceDomain::GPUToCPU;
-    readbackInfo.Usage = BufferUsageBits::CopyDestination;
+    readbackInfo.Usage = BufferUsageBits::TransferDestination;
     readbackInfo.Size = size_bytes;
     return CreateBufferAndWait(readbackInfo, {});
 }

@@ -8,6 +8,7 @@
 #include "RecipeTable.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include "containers/SmallVector.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -19,6 +20,8 @@
 namespace
 {
     int32_t SlotIndexOf(std::span<const cc::Slot> slots, std::string_view name);
+    bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made);
+    cc::Transience Stronger(cc::Transience current, cc::Transience offered);
 }
 
 namespace cc
@@ -27,6 +30,15 @@ namespace cc
         : scheduler{ &_scheduler }, registry{ &_registry }, recipes{ &_recipes }, failures(1)
     {
         assert(_registry.IsFrozen() && "Freeze the registry before the executor uses it");
+    }
+
+    Executor::Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes,
+                       GpuSeam _gpu)
+        : scheduler{ &_scheduler }, registry{ &_registry }, recipes{ &_recipes }, gpu{ _gpu },
+          artifacts{ *_gpu.Owner }, failures(1)
+    {
+        assert(_registry.IsFrozen() && "Freeze the registry before the executor uses it");
+        assert(_gpu.Batch != nullptr && _gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
     }
 
     Executor::~Executor()
@@ -59,6 +71,11 @@ namespace cc
         return readyCount == 0 && runningCount == 0;
     }
 
+    uint64_t Executor::RunsStarted() const noexcept
+    {
+        return runsStarted;
+    }
+
     const ArtifactTable& Executor::Artifacts() const noexcept
     {
         return artifacts;
@@ -84,50 +101,290 @@ namespace cc
         roots.erase(removed.begin(), removed.end());
     }
 
-    // QUESTION (want). Contract:
-    // - Iterative, with an explicit stack: a chain of 10,000 rows must not overflow the stack.
-    // - Every row it reaches keeps the strongest transience of its requesters (E6).
-    // - Wanted 0 to 1 on an Idle row: the row becomes Waiting. For each input: add this row to the input's Dependents
-    //   if the input has not succeeded, add 1 to the input's Wanted (which may start the input in turn), and count
-    //   the unfinished inputs into Unresolved. With Unresolved 0 the row is spawned (spawnRun).
-    // - An input that is already Failed (a memo from an earlier run) never finishes again, so it must not be waited
-    //   on: the row fails at once with InputFailed and that input's Origin. A row that fails this way during the walk
-    //   may already be in the Dependents of the row that wanted it, so the failure cascades as in complete. Share
-    //   that cascade with complete; do not write it twice.
-    // - A Waiting, Ready, Running, Succeeded or Failed row only gains the count.
-    void Executor::want(RecipeId /*_recipe*/, Transience /*_transience*/)
+    // The module README, "How want walks", traces this function on the diamond.
+    void Executor::want(RecipeId _recipe, Transience _transience)
     {
-        assert(false && "want is not written yet");
+        // the first rowOf grows the rows to cover every recipe, so no row moves during the walk
+        NodeRow& target = rowOf(_recipe);
+
+        RecipeList starting;
+        RecipeList unwants;
+        RecipeList finished;
+
+        addWant(_recipe, target, _transience, starting);
+
+        while (!starting.empty())
+        {
+            const RecipeId current = starting.back();
+            starting.pop_back();
+
+            startRow(current, _transience, starting, unwants, finished);
+        }
+
+        // only now: an earlier unwant could cancel a row that is still on the starting list
+        drainUnwants(unwants);
+
+        for (const RecipeId done : finished)
+        {
+            notifyRoots(done);
+        }
     }
 
-    // QUESTION (unwant). Contract:
-    // - Takes 1 from the row's Wanted. At 0: a Waiting row is cancelled (cancel). A Ready row is left for its run to
-    //   cancel when it starts. A Running row finishes. A Succeeded row stays cached.
-    // - The cancel cascades down through cancel and unwant, so it must be iterative too.
-    void Executor::unwant(RecipeId /*_recipe*/)
+    void Executor::addWant(RecipeId _recipe, NodeRow& _row, Transience _transience, RecipeList& _starting)
     {
-        assert(false && "unwant is not written yet");
+        ++_row.Wanted;
+        _row.Strongest = Stronger(_row.Strongest, _transience);
+
+        // Waiting at once, not when it is popped: a row that fails during the walk must find it in releaseInputs
+        if (_row.Wanted == 1 && _row.State == NodeState::Idle)
+        {
+            _row.State = NodeState::Waiting;
+            _starting.push_back(_recipe);
+        }
     }
 
-    // QUESTION (cancel). Contract:
-    // - Only for a Waiting row, or a Ready row whose run is starting with Wanted 0. The row becomes Idle.
-    // - Remove the row from the Dependents of each input that has not finished, then unwant each input.
-    void Executor::cancel(RecipeId /*_recipe*/)
+    void Executor::startRow(RecipeId _recipe, Transience _transience, RecipeList& _starting,
+                            RecipeList& _unwants, RecipeList& _finished)
     {
-        assert(false && "cancel is not written yet");
+        NodeRow& row = rowOf(_recipe);
+        assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a row that addWant started is set up");
+
+        const Recipe& recipe = recipes->Get(_recipe);
+        const NodeRow* failedInput = nullptr;
+
+        // a Failed input never finishes again, so the row fails now and wants none of its inputs
+        for (const RecipeInputRef& input : recipe.Inputs)
+        {
+            const NodeRow& source = rowOf(input.Source);
+
+            if (source.State == NodeState::Failed)
+            {
+                failedInput = &source;
+                break;
+            }
+        }
+
+        if (failedInput != nullptr)
+        {
+            row.State = NodeState::Failed;
+            row.Error = ContentError
+            {
+                .Code = ContentErrorCode::InputFailed,
+                .Origin = failedInput->Error.Origin,
+                .Failure = failedInput->Error.Failure,
+            };
+
+            // the row that wanted this one may already wait on it
+            failDependents(_recipe, _unwants, _finished);
+            return;
+        }
+
+        // one count for each edge, so a source that feeds two slots counts twice
+        for (const RecipeInputRef& input : recipe.Inputs)
+        {
+            NodeRow& source = rowOf(input.Source);
+
+            if (source.State != NodeState::Succeeded)
+            {
+                source.Dependents.push_back(_recipe);
+                ++row.Unresolved;
+            }
+
+            addWant(input.Source, source, _transience, _starting);
+        }
+
+        if (row.Unresolved == 0)
+        {
+            spawnRun(_recipe);
+        }
     }
 
-    // QUESTION (complete). Contract:
-    // - Succeeded needs every output set, each with the kind that the output declares; otherwise the row fails with
-    //   MissingOutput. The row adds each output to the artifact table and holds it.
-    // - Failed: store the context's diagnostics as a new FailureId; Error = { KindFailed, this recipe, that id }.
-    // - Each dependent: on success, Unresolved minus 1, and spawnRun at 0 if it is still wanted. On failure, the
-    //   dependent fails at once with InputFailed and the same Origin, without running, and that cascades.
-    // - Then unwant each input of this row: a finished row no longer needs them.
-    // - Then notifyRoots for every row that finished here.
-    void Executor::complete(RecipeId /*_recipe*/, KindResult /*_result*/, Context& /*_context*/)
+    void Executor::unwant(RecipeId _recipe)
     {
-        assert(false && "complete is not written yet");
+        RecipeList unwants{ _recipe };
+        drainUnwants(unwants);
+    }
+
+    void Executor::cancel(RecipeId _recipe, RecipeList& _unwants)
+    {
+        NodeRow& row = rowOf(_recipe);
+        const bool cancellable = row.State == NodeState::Waiting || row.State == NodeState::Ready;
+        assert(cancellable && row.Wanted == 0 && "only a Waiting or Ready row that nobody wants is cancelled");
+        assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
+
+        row.State = NodeState::Idle;
+        row.Unresolved = 0;
+        row.Strongest = Transience::Invalid;
+
+        releaseInputs(_recipe, _unwants);
+    }
+
+    void Executor::complete(RecipeId _recipe, KindResult _result, Context& _context)
+    {
+        const Recipe& recipe = recipes->Get(_recipe);
+        const KindOps& kind = registry->Ops(recipe.Kind);
+        ContentErrorCode code = ContentErrorCode::Invalid;
+
+        // a status that is not Succeeded, Invalid included, is a failure: bad content degrades and never crashes
+        if (!_result.Succeeded())
+        {
+            code = ContentErrorCode::KindFailed;
+        }
+        else if (!OutputsMatch(kind.Outputs, _context.Outputs()))
+        {
+            code = ContentErrorCode::MissingOutput;
+        }
+
+        RecipeList unwants;
+        RecipeList finished;
+        NodeRow& row = rowOf(_recipe);
+        assert(row.State == NodeState::Running && "only a Running row completes");
+
+        if (code == ContentErrorCode::Invalid)
+        {
+            for (Artifact& output : _context.Outputs())
+            {
+                // the table's first holder is the row; the destructor releases it
+                row.Outputs.push_back(artifacts.Add(std::move(output)));
+            }
+
+            row.State = NodeState::Succeeded;
+            const std::vector<RecipeId> dependents = std::move(row.Dependents);
+            row.Dependents.clear();
+
+            releaseInputs(_recipe, unwants);
+            finished.push_back(_recipe);
+
+            for (const RecipeId dependent : dependents)
+            {
+                NodeRow& dependentRow = rowOf(dependent);
+                assert(dependentRow.State == NodeState::Waiting && dependentRow.Unresolved > 0);
+
+                --dependentRow.Unresolved;
+
+                // a Waiting row is still wanted: cancel takes it out of every Dependents list
+                if (dependentRow.Unresolved == 0)
+                {
+                    spawnRun(dependent);
+                }
+            }
+        }
+        else
+        {
+            const std::span<const Diagnostic> diagnostics = _context.Diagnostics();
+            const FailureId failure{ static_cast<uint32_t>(failures.size()) };
+            failures.emplace_back(diagnostics.begin(), diagnostics.end());
+
+            row.State = NodeState::Failed;
+            row.Error = ContentError{ .Code = code, .Origin = _recipe, .Failure = failure };
+
+            // the outputs of a failed run never reach the table, so their GPU objects go back to the owner here
+            for (const Artifact& output : _context.Outputs())
+            {
+                if (output.Gpu.IsValid())
+                {
+                    assert(gpu.Owner != nullptr && "a GPU artifact needs an executor with a GPU seam");
+                    gpu.Owner->ReleaseGpuArtifact(output.Gpu);
+                }
+            }
+
+            releaseInputs(_recipe, unwants);
+            failDependents(_recipe, unwants, finished);
+        }
+
+        drainUnwants(unwants);
+
+        for (const RecipeId done : finished)
+        {
+            notifyRoots(done);
+        }
+    }
+
+    void Executor::drainUnwants(RecipeList& _unwants)
+    {
+        while (!_unwants.empty())
+        {
+            const RecipeId current = _unwants.back();
+            _unwants.pop_back();
+
+            NodeRow& row = rowOf(current);
+            assert(row.Wanted > 0 && "an unwant needs a matching want");
+
+            --row.Wanted;
+
+            // a Ready row is cancelled by its run when it starts; Running, Succeeded and Failed rows keep their state
+            if (row.Wanted == 0 && row.State == NodeState::Waiting)
+            {
+                cancel(current, _unwants);
+            }
+        }
+    }
+
+    void Executor::releaseInputs(RecipeId _recipe, RecipeList& _unwants)
+    {
+        const Recipe& recipe = recipes->Get(_recipe);
+
+        for (const RecipeInputRef& input : recipe.Inputs)
+        {
+            NodeRow& source = rowOf(input.Source);
+            const bool unfinished = source.State == NodeState::Waiting || source.State == NodeState::Ready ||
+                                    source.State == NodeState::Running;
+
+            // one entry for each edge, so a source that feeds two slots loses one entry here for each
+            if (unfinished)
+            {
+                const auto found = std::ranges::find(source.Dependents, _recipe);
+                assert(found != source.Dependents.end() && "an unfinished input lists each row that waits on it");
+
+                source.Dependents.erase(found);
+            }
+
+            _unwants.push_back(input.Source);
+        }
+    }
+
+    void Executor::failDependents(RecipeId _failed, RecipeList& _unwants, RecipeList& _finished)
+    {
+        RecipeList pending{ _failed };
+
+        while (!pending.empty())
+        {
+            const RecipeId current = pending.back();
+            pending.pop_back();
+            _finished.push_back(current);
+
+            NodeRow& row = rowOf(current);
+            assert(row.State == NodeState::Failed && "failDependents starts from a Failed row");
+
+            const ContentError inherited
+            {
+                .Code = ContentErrorCode::InputFailed,
+                .Origin = row.Error.Origin,
+                .Failure = row.Error.Failure,
+            };
+            const std::vector<RecipeId> dependents = std::move(row.Dependents);
+            row.Dependents.clear();
+
+            for (const RecipeId dependent : dependents)
+            {
+                NodeRow& dependentRow = rowOf(dependent);
+
+                // a row that reads two outputs of this row is listed twice, and fails on the first entry
+                if (dependentRow.State == NodeState::Failed)
+                {
+                    continue;
+                }
+
+                assert(dependentRow.State == NodeState::Waiting && "only a Waiting row waits on an unfinished input");
+
+                dependentRow.State = NodeState::Failed;
+                dependentRow.Error = inherited;
+                dependentRow.Unresolved = 0;
+
+                releaseInputs(dependent, _unwants);
+                pending.push_back(dependent);
+            }
+        }
     }
 
     NodeRow& Executor::rowOf(RecipeId _recipe)
@@ -161,12 +418,16 @@ namespace cc
         // cooperative cancellation: the last check before any work
         if (readyRow.Wanted == 0)
         {
-            cancel(_recipe);
+            RecipeList unwants;
+            cancel(_recipe, unwants);
+            drainUnwants(unwants);
+
             co_return;
         }
 
         readyRow.State = NodeState::Running;
         ++runningCount;
+        ++runsStarted;
 
         const Recipe& recipe = recipes->Get(_recipe);
         const KindOps& kind = registry->Ops(recipe.Kind);
@@ -183,7 +444,7 @@ namespace cc
             inputRefs[slot] = source.Outputs[input.Output];
         }
 
-        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()) };
+        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), _recipe, gpu.Batch };
         const Inputs inputs{ artifacts, inputRefs };
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
@@ -307,5 +568,31 @@ namespace
         assert(found != slots.end() && "ingestion checked every slot name");
 
         return static_cast<int32_t>(found - slots.begin());
+    }
+
+    // An output that Run did not set keeps the kind Invalid, so it fails the comparison too.
+    bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made)
+    {
+        assert(declared.size() == made.size() && "the context has one artifact for each output of the kind");
+
+        for (size_t index = 0; index < declared.size(); ++index)
+        {
+            if (made[index].Kind != declared[index].Produces)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // E6: Committed wins over Transient, and either wins over Invalid
+    cc::Transience Stronger(cc::Transience current, cc::Transience offered)
+    {
+        assert(offered != cc::Transience::Invalid && "a request needs a transience");
+
+        const bool stronger = static_cast<uint8_t>(offered) > static_cast<uint8_t>(current);
+
+        return stronger ? offered : current;
     }
 }

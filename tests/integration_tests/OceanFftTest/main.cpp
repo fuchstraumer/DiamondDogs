@@ -9,6 +9,7 @@
 #include "SeaState.hpp"
 #include "RhiAssert.hpp"
 #include "RhiSystem.hpp"
+#include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
 #include "ShaderManifestIndex.hpp"
 #include "OceanCdlod.hpp"
@@ -17,9 +18,18 @@
 #include "OceanAtmosphere.hpp"
 #include "ManifestDescriptors.hpp"
 #include "ImageDataFormats.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceTypes.hpp"
 #include "ResourceFuture.hpp"
+#include "BootResult.hpp"
+#include "DeviceConfig.hpp"
+#include "HeadlessBoot.hpp"
+#include "LoadedBundle.hpp"
+#include "ModuleDescriptor.hpp"
+#include "SpineNeeds.hpp"
+#include "QueryPool.hpp"
+#include "ShaderProgram.hpp"
+#include <filesystem>
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <array>
@@ -94,7 +104,7 @@ namespace
         {
             BufferCreateInfo info{};
             info.Domain = ResourceDomain::GPUToCPU;
-            info.Usage = BufferUsageBits::CopyDestination;
+            info.Usage = BufferUsageBits::TransferDestination;
             info.Size = bytes;
             rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
             if (resources.Wait(reply, k_TimeoutNs) == rhi::FutureState::Complete)
@@ -1127,9 +1137,7 @@ namespace
         }
 
         // OceanRender wave variant (OCEAN_USE_WAVE_OPS = true, wave size 32)
-        auto renderWaveQuery = renderIndex->Query()
-            .Where("OCEAN_USE_WAVE_OPS", true)
-            .Where("OCEAN_WAVE_SIZE", 32u);
+        auto renderWaveQuery = renderIndex->Query().Where("OCEAN_USE_WAVE_OPS", true)
         auto varSurfaceWave = renderWaveQuery.SingleFor(surfaceEntry);
         check(varSurfaceWave.has_value(), "OceanRender surface resolves with OCEAN_USE_WAVE_OPS=true");
         auto varSeabedWave = renderWaveQuery.SingleFor(seabedEntry);
@@ -1576,13 +1584,13 @@ namespace
             return autoDestroy(WaitForResource(context.Resources, context.Resources.CreateImage(info)));
         };
 
-        GraphicsResource gbufferNormalSigmaIn = createImage(ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader | ImageUsageBits::TransferDestination, "TestNormalSigmaIn");
-        GraphicsResource gbufferNormalSigmaOut = createImage(ImageUsageBits::UavComputeShader | ImageUsageBits::TransferSource, "TestNormalSigmaOut");
-        GraphicsResource gbufferMotionFoam = createImage(ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader | ImageUsageBits::TransferDestination, "TestMotionFoam");
-        GraphicsResource hdrLightingInput = createImage(ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader | ImageUsageBits::TransferDestination, "TestHdrLightingInput");
-        GraphicsResource historyImage = createImage(ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader | ImageUsageBits::TransferDestination, "TestHistoryImage");
-        GraphicsResource hdrResolvedOutput = createImage(ImageUsageBits::UavComputeShader | ImageUsageBits::TransferSource, "TestHdrResolvedOutput");
-        GraphicsResource nextHistoryOutput = createImage(ImageUsageBits::UavComputeShader | ImageUsageBits::TransferSource, "TestNextHistoryOutput");
+        GraphicsResource gbufferNormalSigmaIn = createImage(ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::TransferDestination, "TestNormalSigmaIn");
+        GraphicsResource gbufferNormalSigmaOut = createImage(ImageUsageBits::ComputeShaderUAV | ImageUsageBits::TransferSource, "TestNormalSigmaOut");
+        GraphicsResource gbufferMotionFoam = createImage(ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::TransferDestination, "TestMotionFoam");
+        GraphicsResource hdrLightingInput = createImage(ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::TransferDestination, "TestHdrLightingInput");
+        GraphicsResource historyImage = createImage(ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::TransferDestination, "TestHistoryImage");
+        GraphicsResource hdrResolvedOutput = createImage(ImageUsageBits::ComputeShaderUAV | ImageUsageBits::TransferSource, "TestHdrResolvedOutput");
+        GraphicsResource nextHistoryOutput = createImage(ImageUsageBits::ComputeShaderUAV | ImageUsageBits::TransferSource, "TestNextHistoryOutput");
 
         // Prepare synthetic test pattern
         std::vector<uint16_t> normalUploadData(k_TestDim * k_TestDim * 4u);
@@ -1620,7 +1628,7 @@ namespace
 
         BufferCreateInfo uploadInfo{};
         uploadInfo.Domain = ResourceDomain::CPUToGPU;
-        uploadInfo.Usage = BufferUsageBits::CopySource;
+        uploadInfo.Usage = BufferUsageBits::TransferSource;
         uploadInfo.Size = imageBytes * 4u;
 
         std::vector<uint16_t> combinedUpload;
@@ -1822,20 +1830,66 @@ namespace
     }
 }
 
-int main()
+namespace
 {
-    rhi::RhiSystemCreateInfo createInfo{};
-    createInfo.ApplicationName = "OceanFftTest";
-    createInfo.VkVersion = rhi::ApiVersion::Latest;
-    createInfo.ValidationLevel = rhi::ValidationLayers::Full;
-    createInfo.RequiredInstanceExtensions = { "VK_EXT_debug_utils" };
-    createInfo.RequiredDeviceExtensions = { "VK_EXT_shader_object" };
-    auto rhiSystem = std::make_unique<rhi::RhiSystem>(createInfo);
+    constexpr bootstrap::BundleRequest k_Bundles[]
+    {
+        bootstrap::BundleRequest
+        {
+            .FileName = "ShaderLibrary.ldmanifest",
+            .BuildTreePath = OCEAN_FFT_MANIFEST,
+            .Profile = rhi::k_SpirvProfileName,
+        },
+    };
 
-    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(OCEAN_FFT_MANIFEST);
+    // shader objects and GPU timers
+    constexpr bootstrap::Need k_AppNeeds[]
+    {
+        bootstrap::Need
+        {
+            .Name = rhi::k_ShaderObjectFeature,
+            .Kind = bootstrap::NeedKind::DeviceFeature,
+            .Level = bootstrap::NeedLevel::Required,
+        },
+        bootstrap::Need
+        {
+            .Name = rhi::k_QueryPoolFeature,
+            .Kind = bootstrap::NeedKind::DeviceFeature,
+            .Level = bootstrap::NeedLevel::Required,
+        },
+        // the bundle lists UniformAndStorageBuffer16BitAccess, which implicitly declares this one, and the cook does
+        // not list implied capabilities yet
+        bootstrap::Need
+        {
+            .Name = "StorageBuffer16BitAccess",
+            .Kind = bootstrap::NeedKind::Capability,
+            .Level = bootstrap::NeedLevel::Required,
+        },
+    };
+}
+
+int main(int argc, char* argv[])
+{
+    const bootstrap::DeviceConfig config
+    {
+        .ApiVersion = rhi::ApiVersion::Latest,
+        .Validation = rhi::ValidationLayers::Full,
+        .ApplicationName = "OceanFftTest",
+    };
+    HeadlessBoot boot;
+
+    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, k_AppNeeds, config))
+    {
+        return 1;
+    }
+
+    // the content stage found the bundle, so the library opens that same file
+    const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
+    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(bundlePath, rhi::k_SpirvProfileName);
+
     if (!library.has_value())
     {
-        std::cerr << std::format("Failed to open {}: {}\n", OCEAN_FFT_MANIFEST, rhi::ToString(library.error()));
+        std::cerr << std::format("Failed to open {}: {}\n", bundlePath.string(), rhi::ToString(library.error()));
         return 1;
     }
 
@@ -1845,15 +1899,9 @@ int main()
     failures += TestComputeCdlodMaxLevel();
     failures += TestExrLoader();
     {
-        ResourceContext resources;
-        const ResourceContextError resourcesResult = resources.Initialize(ResourceContextCreateInfo{ rhiSystem->GetInstance(), rhiSystem->GetDevice(), rhiSystem->GetVulkanApiVersion(), true });
-        if (resourcesResult != ResourceContextError::Success)
-        {
-            std::cerr << std::format("OceanFftTest: ResourceContext::Initialize failed: {}\n", ToString(resourcesResult));
-            return 1;
-        }
+        ResourceContext& resources = boot.Gpu.Resources();
 
-        const TestContext context{ *rhiSystem->GetDevice(), resources, **library, ocean::PickWaveSize(*rhiSystem->GetDevice()) };
+        const TestContext context{ *boot.Device.Rhi().GetDevice(), resources, **library, ocean::PickWaveSize(*boot.Device.Rhi().GetDevice()) };
         failures += TestShaderVariants(context);
         failures += TestOceanCdlod(context);
         failures += TestDeferredAndAtmosphere(context);

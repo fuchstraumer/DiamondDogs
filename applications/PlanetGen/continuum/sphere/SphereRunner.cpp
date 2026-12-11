@@ -1,0 +1,929 @@
+#include "SphereRunner.hpp"
+#include "LoomKeys.hpp"
+#include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
+#include "SphereConstants.hpp"
+#include "SphereGpu.hpp"
+#include "SphereScene.hpp"
+#include "Device.hpp"
+#include "FrameCapture.hpp"
+#include "LoomGraph.hpp"
+#include "ResourceContext.hpp"
+#include "SphereTypes.hpp"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace continuum::sphere
+{
+    bool CreateSimResources(ResourceContext& resources,
+                            loom::Graph& graph,
+                            const SphereMeshData& mesh,
+                            const SphereSceneData& scene,
+                            const MultigridData& mg,
+                            const GraphConfig& cfg,
+                            const RunOptions& options,
+                            std::span<const MgLevelKeys> level_keys,
+                            UniformsHost& out_uniforms,
+                            SimResources& out_sim)
+    {
+        const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
+        const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
+        const std::vector<float> zeroNorm(1u, 0.0f);
+        out_uniforms = MakeUniforms(mesh, scene, options, cfg.SmoothSweeps, cfg.ChannelSubsteps);
+
+        SimBuffers& bufs = out_sim.Buffers;
+        const bool created =
+            CreateAndSupplyUniformBuffer(resources, graph, ParamsKey, out_uniforms, bufs.Params) &&
+            CreateAndSupplyBufferBytes(resources, graph, CellPosKey, std::as_bytes(std::span{ mesh.CellPos }), "Sphere.CellPos", bufs.CellPos) &&
+            CreateAndSupplyBufferBytes(resources, graph, CellEdgesKey, std::as_bytes(std::span{ mesh.CellEdges }), "Sphere.CellEdges", bufs.CellEdges) &&
+            CreateAndSupplyBufferBytes(resources, graph, EdgeCellsKey, std::as_bytes(std::span{ mesh.EdgeCells }), "Sphere.EdgeCells", bufs.EdgeCells) &&
+            CreateAndSupplyBufferBytes(resources, graph, EdgeNormalLenKey, std::as_bytes(std::span{ mesh.EdgeNormalLen }), "Sphere.EdgeNormalLen", bufs.EdgeNormalLen) &&
+            CreateAndSupplyBufferBytes(resources, graph, EdgeMidDistKey, std::as_bytes(std::span{ mesh.EdgeMidDist }), "Sphere.EdgeMidDist", bufs.EdgeMidDist) &&
+            CreateAndSupplyBufferBytes(resources, graph, ThicknessKey, std::as_bytes(std::span{ scene.T0 }), "Sphere.Thickness", bufs.Thickness) &&
+            CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
+            CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
+            CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
+            CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
+            CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
+            CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
+            CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
+            CreateAndSupplyBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
+            CreateAndSupplyBufferBytes(resources, graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
+            CreateAndSupplyBufferBytes(resources, graph, PtDvKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.PtDv", bufs.PtDv) &&
+            CreateAndSupplyBufferBytes(resources, graph, NormResultKey, std::as_bytes(std::span{ zeroNorm }), "Sphere.NormResult", bufs.NormResult) &&
+            CreateReadbackBuffer(resources, sizeof(float), "Sphere.NormReadback", bufs.NormReadback) &&
+            CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback);
+
+        bool mgCreated = true;
+        const auto supplyBytes = [&](loom::ResourceKey<loom::Buffer> key, std::span<const std::byte> bytes, const std::string& name)
+        {
+            GraphicsResource handle{};
+            mgCreated = mgCreated && CreateAndSupplyBufferBytes(resources, graph, key, bytes, name, handle);
+            out_sim.MgImports.push_back(handle);
+        };
+
+        for (size_t level = 0; level < level_keys.size(); ++level)
+        {
+            const MgLevelKeys& keys = level_keys[level];
+
+            if (level > 0u)
+            {
+                const SphereMeshData& coarse = mg.CoarseMeshes[level - 1u];
+                const UniformsHost levelUniforms = MakeUniforms(coarse, scene, options, cfg.SmoothSweeps, cfg.ChannelSubsteps);
+                GraphicsResource params{};
+                mgCreated = mgCreated && CreateAndSupplyUniformBuffer(resources, graph, keys.Params, levelUniforms, params);
+                out_sim.MgImports.push_back(params);
+                supplyBytes(keys.CellPos, std::as_bytes(std::span{ coarse.CellPos }), keys.Prefix + "CellPos");
+                supplyBytes(keys.RestrictStart, std::as_bytes(std::span{ mg.RestrictStart[level] }), keys.Prefix + "RestrictStart");
+                supplyBytes(keys.RestrictList, std::as_bytes(std::span{ mg.RestrictList[level] }), keys.Prefix + "RestrictList");
+            }
+            else
+            {
+                supplyBytes(GalColourKey, std::as_bytes(std::span{ mg.Colour }), "Sphere.GalColour");
+            }
+
+            supplyBytes(keys.GalRowStart, std::as_bytes(std::span{ mg.GalRowStart[level] }), keys.Prefix + "GalRowStart");
+            supplyBytes(keys.GalCols, std::as_bytes(std::span{ mg.GalCols[level] }), keys.Prefix + "GalCols");
+
+            if (level > 0u)
+            {
+                const std::vector<uint32_t>& rowStart = mg.GalRowStart[level];
+                std::vector<uint32_t> rowOf(mg.GalCols[level].size(), 0u);
+
+                for (size_t row = 0; row + 1u < rowStart.size(); ++row)
+                {
+                    for (uint32_t s = rowStart[row]; s < rowStart[row + 1u]; ++s)
+                    {
+                        rowOf[s] = static_cast<uint32_t>(row);
+                    }
+                }
+
+                supplyBytes(keys.GalRowOf, std::as_bytes(std::span{ rowOf }), keys.Prefix + "GalRowOf");
+            }
+
+            if (level + 1u < level_keys.size())
+            {
+                supplyBytes(keys.ProlongIdx, std::as_bytes(std::span{ mg.ProlongIdx[level] }), keys.Prefix + "ProlongIdx");
+                supplyBytes(keys.ProlongW, std::as_bytes(std::span{ mg.ProlongW[level] }), keys.Prefix + "ProlongW");
+            }
+        }
+
+        const std::vector<float> zeroScalars(static_cast<size_t>(k_BicgScalarCount), 0.0f);
+
+        for (size_t level = 0; level < level_keys.size(); ++level)
+        {
+            const MgLevelKeys& keys = level_keys[level];
+            const int64_t cells = (level == 0u) ? mesh.CellCount : mg.CoarseMeshes[level - 1u].CellCount;
+            const int64_t vecBytes = cells * 16;
+            const int64_t galBytes = static_cast<int64_t>(mg.GalCols[level].size()) * 16;
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "CellCoeff", keys.CellCoeff, vecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "GalBlocks", keys.GalBlocks, galBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgX", keys.MgX, vecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgB", keys.MgB, vecBytes });
+
+            if (level + 1u < level_keys.size())
+            {
+                out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgR", keys.MgR, vecBytes });
+            }
+        }
+
+        if (!level_keys.empty())
+        {
+            const int64_t cellVecBytes = static_cast<int64_t>(mesh.CellCount) * 16;
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiR", BiRKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiP", BiPKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiV", BiVKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiS", BiSKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiT", BiTKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiPh", BiPhKey, cellVecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiSh", BiShKey, cellVecBytes });
+        }
+
+        if (!options.DumpGroupsDir.empty())
+        {
+            int64_t largest = 0;
+
+            for (const DumpBuffer& entry : out_sim.DumpBuffers)
+            {
+                largest = std::max(largest, entry.Bytes);
+            }
+
+            mgCreated = mgCreated && CreateReadbackBuffer(resources, static_cast<uint64_t>(largest), "Sphere.DumpReadback", out_sim.DumpReadback);
+
+            // The block CSR row offsets per level, so that a reader can find each row's diagonal block (the first)
+            std::error_code dirError{};
+            std::filesystem::create_directories(options.DumpGroupsDir, dirError);
+
+            const auto writeU32 = [&](const std::vector<uint32_t>& values, const std::string& name)
+            {
+                std::ofstream out(options.DumpGroupsDir / name, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(values.data()),
+                          static_cast<std::streamsize>(values.size() * sizeof(uint32_t)));
+            };
+
+            for (size_t level = 0; level < mg.GalRowStart.size(); ++level)
+            {
+                writeU32(mg.GalRowStart[level], std::format("L{}GalRowStart.u32", level));
+                writeU32(mg.GalCols[level], std::format("L{}GalCols.u32", level));
+            }
+
+            for (size_t level = 0; level < mg.ProlongIdx.size(); ++level)
+            {
+                writeU32(mg.ProlongIdx[level], std::format("L{}ProlongIdx.u32", level));
+                std::ofstream weightsOut(options.DumpGroupsDir / std::format("L{}ProlongW.f32", level), std::ios::binary);
+                weightsOut.write(reinterpret_cast<const char*>(mg.ProlongW[level].data()),
+                                 static_cast<std::streamsize>(mg.ProlongW[level].size() * sizeof(float)));
+            }
+        }
+
+        if (!level_keys.empty())
+        {
+            mgCreated = mgCreated
+                && CreateAndSupplyBufferBytes(resources, graph, BicgScalarsKey, std::as_bytes(std::span{ zeroScalars }), "Sphere.BicgScalars", out_sim.BicgScalars)
+                && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", out_sim.BicgScalarsReadback);
+        }
+
+        if (!created || !mgCreated)
+        {
+            std::cerr << "PlanetContinuumSphere: buffer creation failed\n";
+            return false;
+        }
+
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (!graph.Ready() && std::chrono::steady_clock::now() < readyDeadline)
+        {
+            std::this_thread::yield();
+        }
+
+        if (!graph.Ready())
+        {
+            std::cerr << "PlanetContinuumSphere: graph did not become ready\n";
+            return false;
+        }
+
+        return true;
+    }
+
+    // --dump-groups: every DumpBuffers entry as <dir>/<stage>/<name>.f32
+    bool DumpGraphBuffers(ResourceContext& resources,
+                          const loom::Graph& graph,
+                          std::span<const DumpBuffer> buffers,
+                          GraphicsResource staging,
+                          const std::filesystem::path& dir)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+
+        for (const DumpBuffer& entry : buffers)
+        {
+            const GraphicsResource src = graph.BufferOf(entry.Key);
+
+            if (!src)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: no object for {}\n", entry.Name);
+                return false;
+            }
+
+            std::vector<float> values(static_cast<size_t>(entry.Bytes) / sizeof(float), 0.0f);
+
+            if (!ReadbackFloats(resources, graph, src, staging, values) || !WriteBinaryFloats(dir / (entry.Name + ".f32"), values))
+            {
+                std::cerr << std::format("PlanetContinuumSphere: dump of {} failed\n", entry.Name);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool RunSimulationLoop(const rhi::Device& device,
+                           ResourceContext& resources,
+                           loom::Graph& graph_ref,
+                           const SphereMeshData& mesh,
+                           const SphereSceneData& scene,
+                           const RunOptions& options,
+                           const UniformsHost& initialUniforms,
+                           const SimResources& sim,
+                           RunResult& out_result)
+    {
+        loom::Graph* const graph = &graph_ref;
+        const SimBuffers& bufs = sim.Buffers;
+        const GraphicsResource bicgScalars = sim.BicgScalars;
+        const GraphicsResource bicgScalarsReadback = sim.BicgScalarsReadback;
+
+    std::unique_ptr<capture::FrameCapture> frameCapture;
+
+    if (!options.OutDir.empty())
+    {
+        std::error_code ec{};
+        std::filesystem::create_directories(options.OutDir, ec);
+
+        if (ec)
+        {
+            std::cerr << std::format("PlanetContinuumSphere: failed to create {}\n", options.OutDir.string());
+            return false;
+        }
+
+        frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
+    }
+
+    // Initial volume and D9 fixed water volume (~30% land at start for Earth scene; sea level 0 for SpinPole)
+    double v0 = 0.0;
+
+    for (const float tVal : scene.T0)
+    {
+        v0 += static_cast<double>(tVal);
+    }
+
+    v0 *= mesh.CellAreaKm2;
+
+    const double initialSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
+        ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
+        : -0.5;
+    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, mesh.CellAreaKm2, initialSeaLevel);
+
+    std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> capturedT;
+    std::vector<float> capturedVolc;
+    std::vector<float> capturedTrait;
+    std::vector<float> capturedDamage;
+    std::vector<float> capturedEdot;
+    std::vector<double> capturedTimes;
+    std::vector<double> capturedSeaLevels;
+    std::vector<double> rawTimes;
+    std::vector<double> rawSeaLevels;
+    std::vector<ShelfStats> capturedShelf;
+    std::vector<int32_t> ptItersPerStep;
+    ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+
+    if (options.DumpRawFrames)
+    {
+        size_t rawFrameCount = 0u;
+
+        for (const int32_t captureStep : scene.CaptureSteps)
+        {
+            const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
+            rawFrameCount += (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy) ? 1u : 0u;
+        }
+
+        const size_t totalFloats = rawFrameCount * static_cast<size_t>(mesh.CellCount);
+        capturedT.reserve(totalFloats);
+        capturedVolc.reserve(totalFloats);
+        capturedTrait.reserve(totalFloats);
+        capturedDamage.reserve(totalFloats);
+        capturedEdot.reserve(totalFloats);
+    }
+
+    StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0 };
+    double maxRelResid = 0.0;
+    float maxEdotSeen = 0.0f;
+    float finalTMax = 0.0f;
+    float finalTMin = 0.0f;
+    double finalVol = v0;
+    double finalPlumeVol = 0.0;
+    double finalLandFrac = 0.0;
+    size_t nextCaptureIdx = 0u;
+
+    const auto wallStart = std::chrono::steady_clock::now();
+
+    for (int32_t step = 0; step <= scene.Steps; ++step)
+    {
+        const double tMy = static_cast<double>(step) * scene.DtMy;
+        float driveAlpha = 0.0f;
+
+        if (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
+        {
+            const double alphaD = (tMy - scene.DriveBlendStartMy) / (scene.DriveBlendEndMy - scene.DriveBlendStartMy);
+            driveAlpha = static_cast<float>(std::clamp(alphaD, 0.0, 1.0));
+        }
+
+        const MantleDrivePushParams drivePush{ .timeMy = static_cast<float>(tMy), .driveAlpha = driveAlpha };
+        graph->Set(MantleDrivePushKey, drivePush);
+
+        double prepMs = 0.0;
+
+        if (!TickGroup(*graph, resources, PrepGroup, prepMs))
+        {
+            return false;
+        }
+
+        totalTimings.PrepMs += prepMs;
+
+        int32_t iters = 0;
+        double relResid = 1.0;
+        float solveTol = options.PtTol;
+
+        if (options.Solver == SolverKind::Multigrid)
+        {
+            double setupMs = 0.0;
+            double initMs = 0.0;
+
+            const bool runSetup = (step % options.MgSetupEvery) == 0;
+
+            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, setupMs)) || !TickGroup(*graph, resources, BicgInitGroup, initMs))
+            {
+                return false;
+            }
+
+            totalTimings.PtMs += setupMs + initMs;
+            const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
+
+            if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
+            {
+                return false;
+            }
+            std::array<float, k_BicgScalarCount> scalars{};
+
+            if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
+            {
+                return false;
+            }
+
+            const double fNorm = std::sqrt(std::max(static_cast<double>(scalars[k_SlotFF]), 1e-30));
+            relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
+
+            while (!(relResid <= static_cast<double>(solveTol)) && iters < options.MgMaxIters)
+            {
+                double iterMs = 0.0;
+
+                // Restart from the true residual: in float32 the updated residual drifts from b - A x, and the
+                // iteration stalls just above the tolerance (order 8, Earth scene, 150 My)
+                if (iters > 0 && iters % k_BicgRestartIters == 0)
+                {
+                    double restartMs = 0.0;
+
+                    if (!TickGroup(*graph, resources, BicgInitGroup, restartMs))
+                    {
+                        return false;
+                    }
+
+                    totalTimings.PtMs += restartMs;
+                }
+
+                if (!TickGroup(*graph, resources, BicgIterGroup, iterMs))
+                {
+                    return false;
+                }
+
+                totalTimings.PtMs += iterMs;
+                ++iters;
+
+                if (dumpGroups && iters <= k_DumpGroupIters
+                    && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / std::format("after_iter{}", iters)))
+                {
+                    return false;
+                }
+
+                if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
+                {
+                    return false;
+                }
+
+                relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
+            }
+
+            double finalMs = 0.0;
+
+            if (!TickGroup(*graph, resources, SolveFinalGroup, finalMs))
+            {
+                return false;
+            }
+
+            totalTimings.PtMs += finalMs;
+        }
+        else
+        {
+            float bNormSq = 0.0f;
+
+            if (!ReadbackFloats(resources, *graph, bufs.NormResult, bufs.NormReadback, std::span{ &bNormSq, 1u }))
+            {
+                return false;
+            }
+
+            const double bNorm = std::sqrt(std::max(static_cast<double>(bNormSq), 1e-30));
+
+            while (iters < options.PtMaxIters)
+            {
+                double ptMs = 0.0;
+
+                if (!TickGroup(*graph, resources, PtBatchGroup, ptMs))
+                {
+                    return false;
+                }
+
+                totalTimings.PtMs += ptMs;
+                iters += k_PtBatchSize;
+
+                float rNormSq = 0.0f;
+
+                if (!ReadbackFloats(resources, *graph, bufs.NormResult, bufs.NormReadback, std::span{ &rNormSq, 1u }))
+                {
+                    return false;
+                }
+
+                relResid = std::sqrt(std::max(static_cast<double>(rNormSq), 0.0)) / bNorm;
+
+                if (relResid <= static_cast<double>(options.PtTol))
+                {
+                    break;
+                }
+            }
+        }
+
+        ptItersPerStep.push_back(iters);
+        maxRelResid = std::max(maxRelResid, relResid);
+
+        // Solver prototype input (multigrid work): the mesh, the solve inputs and the PT velocity of one step.
+        if (step == options.DumpSolveStep && !options.OutDir.empty())
+        {
+            if (!DumpSolveState(resources, *graph, bufs, mesh, initialUniforms, options.OutDir, driveAlpha, iters, relResid))
+            {
+                return false;
+            }
+        }
+
+        // A solve that misses its tolerance stops the run: its velocity is wrong, and its frames would look valid
+        if (!(relResid <= static_cast<double>(solveTol)))
+        {
+            std::cerr << std::format(
+                "PlanetContinuumSphere: velocity solve did not converge at step {} (t = {:.2f} My): relative residual "
+                "{:.3e} after {} iterations, tolerance {:.1e}\n",
+                step, tMy, relResid, iters, solveTol);
+            return false;
+        }
+
+        double velMs = 0.0;
+
+        if (!TickGroup(*graph, resources, VelAndEdotGroup, velMs))
+        {
+            return false;
+        }
+
+        totalTimings.VelMs += velMs;
+
+        const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
+        const bool rawFrame = options.DumpRawFrames && shouldCapture
+            && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
+        const bool isFinal = (step == scene.Steps);
+
+        if (shouldCapture || isFinal)
+        {
+            if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
+            {
+                return false;
+            }
+
+            const double seaLevelKm = (options.Scene == SphereSceneKind::G2Earth)
+                ? SolveSeaLevelForWaterVolume(scratchCell, mesh.CellAreaKm2, targetWaterVolume)
+                : initialSeaLevel;
+            capturedShelf.push_back(MeasureShelf(scratchCell, mesh, seaLevelKm, tMy));
+
+            if (isFinal)
+            {
+                finalVol = 0.0;
+                finalTMax = 0.0f;
+                finalTMin = 1e9f;
+                int32_t landCells = 0;
+
+                for (const float tVal : scratchCell)
+                {
+                    finalVol += static_cast<double>(tVal);
+                    finalTMax = std::max(finalTMax, tVal);
+                    finalTMin = std::min(finalTMin, tVal);
+
+                    const double elev = (tVal > static_cast<float>(k_EpsKm))
+                        ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
+                        : k_OceanFloorKm;
+
+                    if (elev >= seaLevelKm)
+                    {
+                        ++landCells;
+                    }
+                }
+
+                finalVol *= mesh.CellAreaKm2;
+                finalLandFrac = static_cast<double>(landCells) / static_cast<double>(mesh.CellCount);
+            }
+
+            if (rawFrame)
+            {
+                capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
+            }
+
+            if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
+            {
+                return false;
+            }
+
+            if (isFinal)
+            {
+                finalPlumeVol = 0.0;
+
+                for (const float vVal : scratchCell)
+                {
+                    finalPlumeVol += static_cast<double>(vVal);
+                }
+
+                finalPlumeVol *= mesh.CellAreaKm2;
+            }
+
+            if (rawFrame)
+            {
+                capturedVolc.insert(capturedVolc.end(), scratchCell.begin(), scratchCell.end());
+            }
+
+            if (!ReadbackFloats(resources, *graph, bufs.Edot, bufs.CellReadback, scratchCell))
+            {
+                return false;
+            }
+
+            for (const float eVal : scratchCell)
+            {
+                maxEdotSeen = std::max(maxEdotSeen, eVal);
+            }
+
+            if (rawFrame)
+            {
+                capturedEdot.insert(capturedEdot.end(), scratchCell.begin(), scratchCell.end());
+
+                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedTrait.insert(capturedTrait.end(), scratchCell.begin(), scratchCell.end());
+
+                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
+            }
+
+            if (shouldCapture)
+            {
+                capturedTimes.push_back(tMy);
+                capturedSeaLevels.push_back(seaLevelKm);
+
+                if (rawFrame)
+                {
+                    rawTimes.push_back(tMy);
+                    rawSeaLevels.push_back(seaLevelKm);
+                }
+
+                if (frameCapture)
+                {
+                    const RenderSheetPushParams sheetPush
+                    {
+                        .sheetParams =
+                        {
+                            static_cast<float>(k_SheetWidth * options.SheetScale),
+                            static_cast<float>(k_SheetHeight * options.SheetScale),
+                            static_cast<float>(seaLevelKm),
+                            0.0f,
+                        },
+                    };
+                    graph->Set(RenderSheetPushKey, sheetPush);
+
+                    double renderMs = 0.0;
+
+                    if (!TickGroup(*graph, resources, RenderSheetGroup, renderMs))
+                    {
+                        return false;
+                    }
+
+                    totalTimings.RenderMs += renderMs;
+
+                    const GraphicsResource sheetImage = graph->ImageOf(SheetImageKey);
+                    const std::string capName = std::format("sheet_{:03d}_{:03d}my",
+                                                            nextCaptureIdx,
+                                                            static_cast<int32_t>(std::round(tMy)));
+
+                    if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, capName))
+                    {
+                        std::cerr << "PlanetContinuumSphere: FrameCapture failed\n";
+                        return false;
+                    }
+
+                    if (isFinal)
+                    {
+                        const RenderSheetPushParams polarPush
+                        {
+                            .sheetParams =
+                            {
+                                static_cast<float>(k_SheetWidth * options.SheetScale),
+                                static_cast<float>(k_SheetHeight * options.SheetScale),
+                                static_cast<float>(seaLevelKm),
+                                1.0f,
+                            },
+                        };
+                        graph->Set(RenderSheetPushKey, polarPush);
+
+                        double polarMs = 0.0;
+
+                        if (!TickGroup(*graph, resources, RenderSheetGroup, polarMs))
+                        {
+                            return false;
+                        }
+
+                        totalTimings.RenderMs += polarMs;
+
+                        if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, "sheet_polar_final"))
+                        {
+                            std::cerr << "PlanetContinuumSphere: polar FrameCapture failed\n";
+                            return false;
+                        }
+                    }
+                }
+
+                ++nextCaptureIdx;
+            }
+        }
+
+        if (isFinal)
+        {
+            break;
+        }
+
+        const MantleDepositPushParams depositPush
+        {
+            .timeMidMy = static_cast<float>(tMy + 0.5 * scene.DtMy),
+            .dtMy = static_cast<float>(scene.DtMy),
+        };
+        graph->Set(MantleDepositPushKey, depositPush);
+
+        double transportMs = 0.0;
+
+        if (!TickGroup(*graph, resources, TransportGroup, transportMs))
+        {
+            return false;
+        }
+
+        totalTimings.TransportMs += transportMs;
+    }
+
+    const auto wallEnd = std::chrono::steady_clock::now();
+    const double wallSeconds = std::chrono::duration<double>(wallEnd - wallStart).count();
+
+    if (frameCapture)
+    {
+        frameCapture->Flush();
+    }
+
+        out_result.V0Km3 = v0;
+        out_result.FinalVolKm3 = finalVol;
+        out_result.FinalPlumeVolKm3 = finalPlumeVol;
+        out_result.FinalTMaxKm = finalTMax;
+        out_result.FinalTMinKm = finalTMin;
+        out_result.FinalLandFrac = finalLandFrac;
+        out_result.MaxEdot = maxEdotSeen;
+        out_result.MaxRelResid = maxRelResid;
+        out_result.WallSeconds = wallSeconds;
+        out_result.Timings = totalTimings;
+        out_result.PtItersPerStep = std::move(ptItersPerStep);
+        out_result.CapturedTimes = std::move(capturedTimes);
+        out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
+        out_result.RawTimes = std::move(rawTimes);
+        out_result.RawSeaLevels = std::move(rawSeaLevels);
+        out_result.CapturedShelf = std::move(capturedShelf);
+        out_result.CapturedT = std::move(capturedT);
+        out_result.CapturedVolc = std::move(capturedVolc);
+        out_result.CapturedTrait = std::move(capturedTrait);
+        out_result.CapturedDamage = std::move(capturedDamage);
+        out_result.CapturedEdot = std::move(capturedEdot);
+        out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
+        out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
+        frameCapture.reset();
+        return true;
+    }
+
+    bool WriteAndPrintSummary(const SphereMeshData& mesh,
+                              const SphereSceneData& scene,
+                              const RunOptions& options,
+                              const RunResult& result)
+    {
+        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3)
+            / std::max(result.V0Km3, 1e-12);
+        int64_t totalPtIters = 0;
+        int32_t maxPtIters = 0;
+
+        for (const int32_t it : result.PtItersPerStep)
+        {
+            totalPtIters += static_cast<int64_t>(it);
+            maxPtIters = std::max(maxPtIters, it);
+        }
+
+        const double stepCountD = static_cast<double>(scene.Steps + 1);
+        const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
+        const double totalGpuMs = result.Timings.PrepMs + result.Timings.PtMs
+            + result.Timings.VelMs + result.Timings.TransportMs;
+        const double gpuMsPerStep = totalGpuMs / stepCountD;
+
+        if (!options.OutDir.empty())
+        {
+            if (options.DumpRawFrames)
+            {
+                const bool wrote =
+                    WriteBinaryFloats(options.OutDir / "T_frames.f32", result.CapturedT) &&
+                    WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
+                    WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
+                    WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
+                    WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot);
+
+                if (!wrote)
+                {
+                    std::cerr << "PlanetContinuumSphere: failed to write raw frame binaries\n";
+                    return false;
+                }
+
+                // One entry per raw frame: its time and sea level, in the order of the frame binaries
+                std::ofstream rawIndex(options.OutDir / "raw_frames.json");
+                rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n  \"frames\": [\n";
+
+                for (size_t i = 0; i < result.RawTimes.size(); ++i)
+                {
+                    const char* const separator = (i + 1u < result.RawTimes.size()) ? "," : "";
+                    rawIndex << std::format("    {{ \"t_my\": {:.4f}, \"sea_level_km\": {:.6f} }}{}\n",
+                                            result.RawTimes[i], result.RawSeaLevels[i], separator);
+                }
+
+                rawIndex << "  ]\n}\n";
+            }
+
+            std::string json{};
+            json.reserve(4096u);
+            json += "{\n";
+            json += std::format("  \"name\": \"{}\",\n", scene.Name);
+            json += std::format("  \"order\": {},\n", mesh.Order);
+            json += std::format("  \"cell_count\": {},\n", mesh.CellCount);
+            json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);
+            json += std::format("  \"dx_km\": {:.4f},\n", mesh.DxKm);
+            json += std::format("  \"dt_my\": {:.6f},\n", scene.DtMy);
+            json += std::format("  \"mantle_sources\": {},\n", scene.MantleSources.size());
+            json += std::format("  \"peak_drive_km_per_my\": {:.3f},\n", scene.PeakDriveKmPerMy);
+            json += std::format("  \"n_steps\": {},\n", scene.Steps);
+            json += std::format("  \"n_frames\": {},\n", result.CapturedTimes.size());
+            json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
+            json += std::format("  \"pt_iters_mean\": {:.2f},\n", meanPtIters);
+            json += std::format("  \"pt_iters_max\": {},\n", maxPtIters);
+            json += std::format("  \"max_rel_resid\": {:.6e},\n", result.MaxRelResid);
+            json += std::format("  \"max_edot\": {:.6e},\n", result.MaxEdot);
+            json += std::format("  \"gpu_ms_per_step\": {:.4f},\n", gpuMsPerStep);
+            json += std::format("  \"gpu_ms_prep\": {:.4f},\n", result.Timings.PrepMs / stepCountD);
+            json += std::format("  \"gpu_ms_pt\": {:.4f},\n", result.Timings.PtMs / stepCountD);
+            json += std::format("  \"gpu_ms_vel\": {:.4f},\n", result.Timings.VelMs / stepCountD);
+            json += std::format("  \"gpu_ms_transport\": {:.4f},\n", result.Timings.TransportMs / stepCountD);
+            json += std::format("  \"wall_seconds\": {:.3f},\n", result.WallSeconds);
+            json += std::format("  \"final_tmax\": {:.4f},\n", result.FinalTMaxKm);
+            json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
+            json += std::format("  \"final_land_frac\": {:.4f},\n", result.FinalLandFrac);
+            json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
+            json += std::format("  \"png_written\": {},\n", result.PngWritten);
+            json += std::format("  \"png_failed\": {},\n", result.PngFailed);
+            json += "  \"shelf\": [\n";
+
+            for (size_t i = 0; i < result.CapturedShelf.size(); ++i)
+            {
+                const ShelfStats& shelf = result.CapturedShelf[i];
+                const bool last = (i + 1u == result.CapturedShelf.size());
+                json += std::format("    {{\"t_my\": {:.3f}, \"land_frac\": {:.5f}, \"crust_frac\": {:.5f}, "
+                                    "\"shelf_frac\": {:.5f}, \"shelf_of_crust_frac\": {:.5f}, \"coast_km\": {:.1f}, "
+                                    "\"mean_shelf_width_km\": {:.1f}}}{}\n",
+                                    shelf.TimeMy, shelf.LandFrac, shelf.CrustFrac, shelf.ShelfFrac,
+                                    shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm, last ? "" : ",");
+            }
+
+            json += "  ]\n";
+            json += "}\n";
+
+            std::ofstream summaryFile(options.OutDir / "summary.json", std::ios::binary);
+            summaryFile.write(json.data(), static_cast<std::streamsize>(json.size()));
+        }
+
+        const ShelfStats finalShelf = result.CapturedShelf.empty() ? ShelfStats{} : result.CapturedShelf.back();
+
+        std::cout << std::format(
+            "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
+            "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
+            "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f}) wall={:.2f}s pngs={}\n",
+            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
+            result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0,
+            finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
+            meanPtIters, maxPtIters, result.MaxRelResid, gpuMsPerStep,
+            result.Timings.PrepMs / stepCountD, result.Timings.PtMs / stepCountD,
+            result.Timings.VelMs / stepCountD, result.Timings.TransportMs / stepCountD,
+            result.WallSeconds, result.PngWritten);
+        return true;
+    }
+
+    void DestroySimResources(ResourceContext& resources,
+                             std::unique_ptr<loom::Graph>& graph,
+                             SimResources& sim,
+                             bool has_mg_levels)
+    {
+        if (graph)
+        {
+            const rhi::GpuWait finalWait = graph->LastSubmit();
+
+            if (finalWait.Semaphore.Get() != 0u)
+            {
+                const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
+                resources.Tick(std::span{ &pending, 1u });
+                [[maybe_unused]] const bool waited = graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
+            }
+
+            graph.reset();
+        }
+
+        for (const GraphicsResource handle : sim.MgImports)
+        {
+            WaitAndDestroy(resources, handle);
+        }
+
+        if (has_mg_levels)
+        {
+            WaitAndDestroy(resources, sim.BicgScalarsReadback);
+            WaitAndDestroy(resources, sim.DumpReadback);
+            WaitAndDestroy(resources, sim.BicgScalars);
+        }
+
+        SimBuffers& bufs = sim.Buffers;
+        WaitAndDestroy(resources, bufs.CellReadback);
+        WaitAndDestroy(resources, bufs.NormReadback);
+        WaitAndDestroy(resources, bufs.NormResult);
+        WaitAndDestroy(resources, bufs.PtDv);
+        WaitAndDestroy(resources, bufs.Vel);
+        WaitAndDestroy(resources, bufs.MantleSources);
+        WaitAndDestroy(resources, bufs.Drive);
+        WaitAndDestroy(resources, bufs.DriveB);
+        WaitAndDestroy(resources, bufs.DriveA);
+        WaitAndDestroy(resources, bufs.Edot);
+        WaitAndDestroy(resources, bufs.Damage);
+        WaitAndDestroy(resources, bufs.Trait);
+        WaitAndDestroy(resources, bufs.Volc);
+        WaitAndDestroy(resources, bufs.Thickness);
+        WaitAndDestroy(resources, bufs.EdgeMidDist);
+        WaitAndDestroy(resources, bufs.EdgeNormalLen);
+        WaitAndDestroy(resources, bufs.EdgeCells);
+        WaitAndDestroy(resources, bufs.CellEdges);
+        WaitAndDestroy(resources, bufs.CellPos);
+        WaitAndDestroy(resources, bufs.Params);
+    }
+}

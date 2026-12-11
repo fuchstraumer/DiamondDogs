@@ -136,6 +136,7 @@ TEST(LoomBuilder, RecordsWhatEachCallSaid)
     EXPECT_EQ(pass.Dispatches[0].Z, 1);
     EXPECT_EQ(pass.Dispatches[1].Form, loom::DispatchForm::Indirect);
     EXPECT_EQ(pass.Dispatches[1].Resource.Hash, k_Args.Hash);
+    EXPECT_EQ(pass.Dispatches[1].ArgumentOffset, 0);
 }
 
 TEST(LoomBuilder, SequenceKeepsSourceOrderAndAnchorPositions)
@@ -219,6 +220,6 @@ TEST(LoomBuilder, MissingFieldsKeepTheirUnsetValues)
     EXPECT_EQ(image.Lifetime, loom::ResourceLifetime::Invalid);
     EXPECT_EQ(image.Extent.Kind, loom::ExtentSource::Kind::Invalid);
     EXPECT_EQ(image.Mips.Kind, loom::MipSource::Kind::Invalid);
-    EXPECT_EQ(image.Layers, -1);
+    EXPECT_EQ(image.Layers.Kind, loom::LayerSource::Kind::Invalid);
     EXPECT_EQ(image.Cpu, loom::CpuAccess::Invalid);
 }

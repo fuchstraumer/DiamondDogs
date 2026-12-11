@@ -1,12 +1,15 @@
 #include <gtest/gtest.h>
 #include "CommandBuffer.hpp"
 #include "CommandPool.hpp"
+#include "CountingAllocator.hpp"
 #include "Device.hpp"
 #include "Fence.hpp"
 #include "Queue.hpp"
 #include "RhiFlags.hpp"
 #include "RhiResult.hpp"
 #include "RhiSystem.hpp"
+#include "RhiSystemStart.hpp"
+#include "StartTestRhi.hpp"
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
 #include <array>
@@ -44,14 +47,13 @@ class CommandBufferTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        rhi::RhiSystemCreateInfo createInfo{};
-        createInfo.ApplicationName = "CommandBufferTest";
-        createInfo.EngineName = "DiamondDogsTestEngine";
-        createInfo.VkVersion = rhi::ApiVersion::Vulkan13;
-        createInfo.ValidationLevel = rhi::ValidationLayers::WithSynchronization;
-        createInfo.RequiredInstanceExtensions = { "VK_EXT_debug_utils" };
-        createInfo.ShaderCacheDir = (std::filesystem::temp_directory_path() / "DiamondDogsUnitTesting" / "ShaderCache").string();
-        rhiSystem = std::make_unique<rhi::RhiSystem>(createInfo);
+        const test_rhi::Needs needs{};
+
+        rhiSystem = std::make_unique<rhi::RhiSystem>();
+
+        const rhi::RhiSystemResult started = test_rhi::StartTestRhi(*rhiSystem, "CommandBufferTest", rhi::ApiVersion::Vulkan13, rhi::ValidationLayers::WithSynchronization, needs);
+
+        ASSERT_TRUE(started.Succeeded()) << started.Subject << ": " << started.Detail;
         device = rhiSystem->GetDevice();
         ASSERT_NE(device, nullptr);
         vkDevice = device->Handle().As<VkDevice>();
@@ -265,4 +267,91 @@ TEST_F(CommandBufferTest, BatchesChainThroughTimelineWaits)
     ASSERT_TRUE(timeline.GetValue(value).IsSuccess());
     EXPECT_EQ(value, 2u);
     EXPECT_TRUE(rhi::QueueWaitIdle(queue).IsSuccess());
+}
+
+namespace
+{
+    // one batch of barriers of each kind, on distinct buffers and images
+    struct BarrierBatch
+    {
+        std::vector<rhi::GlobalBarrier> Globals;
+        std::vector<rhi::BufferBarrier> Buffers;
+        std::vector<rhi::ImageBarrier> Images;
+    };
+}
+
+TEST_F(CommandBufferTest, SmallBarrierBatchesAllocateNothing)
+{
+    // the counter must see a plain allocation, or a count of zero below proves nothing
+    test_alloc::StartCounting();
+    int32_t* probe = new int32_t{ 0 };
+    delete probe;
+    ASSERT_EQ(test_alloc::StopCounting(), 1);
+
+    constexpr int32_t k_BatchSize = 16;
+    BarrierBatch batch;
+
+    for (int32_t index = 0; index < k_BatchSize; ++index)
+    {
+        const TestBuffer& buffer = createBuffer(256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const TestImage& image = createColorImage(4, 4);
+
+        batch.Globals.push_back(rhi::GlobalBarrier{ rhi::PipelineStage::AllTransfer, rhi::Access::TransferWrite, rhi::PipelineStage::ComputeShader, rhi::Access::ShaderStorageRead });
+        batch.Buffers.push_back(rhi::BufferBarrier{ buffer.Handle(), rhi::PipelineStage::AllTransfer, rhi::Access::TransferWrite, rhi::PipelineStage::ComputeShader, rhi::Access::ShaderStorageRead });
+        batch.Images.push_back(rhi::ImageBarrier
+        {
+            rhi::ImageHandle{ reinterpret_cast<uint64_t>(image.Image) },
+            rhi::PipelineStage::None, rhi::Access::None,
+            rhi::PipelineStage::AllTransfer, rhi::Access::TransferRead,
+            rhi::ImageLayout::Undefined, rhi::ImageLayout::TransferSource
+        });
+    }
+
+    rhi::CommandBuffer cmd(commandPool->GetCommandBuffer(0));
+    ASSERT_TRUE(cmd.Begin().IsSuccess());
+
+    test_alloc::StartCounting();
+    cmd.Barrier(rhi::DependencyInfo{ batch.Globals, batch.Buffers, batch.Images });
+    const int64_t allocationCount = test_alloc::StopCounting();
+
+    EXPECT_EQ(allocationCount, 0);
+    ASSERT_TRUE(cmd.End().IsSuccess());
+
+    rhi::Fence fence(device->Handle());
+    const rhi::CommandBufferHandle cmdHandle = cmd.Handle();
+    ASSERT_TRUE(rhi::QueueSubmit(queue, rhi::SubmitInfo{ {}, std::span{ &cmdHandle, 1 }, {} }, fence.Handle()).IsSuccess());
+    ASSERT_TRUE(fence.Wait(k_TimeoutNs));
+}
+
+TEST_F(CommandBufferTest, LargeBarrierBatchesStillRecord)
+{
+    // 17 of each kind passes the inline capacity, so this batch may allocate. It must still record and submit cleanly
+    constexpr int32_t k_BatchSize = 17;
+    BarrierBatch batch;
+
+    for (int32_t index = 0; index < k_BatchSize; ++index)
+    {
+        const TestBuffer& buffer = createBuffer(256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const TestImage& image = createColorImage(4, 4);
+
+        batch.Globals.push_back(rhi::GlobalBarrier{ rhi::PipelineStage::AllTransfer, rhi::Access::TransferWrite, rhi::PipelineStage::ComputeShader, rhi::Access::ShaderStorageRead });
+        batch.Buffers.push_back(rhi::BufferBarrier{ buffer.Handle(), rhi::PipelineStage::AllTransfer, rhi::Access::TransferWrite, rhi::PipelineStage::ComputeShader, rhi::Access::ShaderStorageRead });
+        batch.Images.push_back(rhi::ImageBarrier
+        {
+            rhi::ImageHandle{ reinterpret_cast<uint64_t>(image.Image) },
+            rhi::PipelineStage::None, rhi::Access::None,
+            rhi::PipelineStage::AllTransfer, rhi::Access::TransferRead,
+            rhi::ImageLayout::Undefined, rhi::ImageLayout::TransferSource
+        });
+    }
+
+    rhi::CommandBuffer cmd(commandPool->GetCommandBuffer(0));
+    ASSERT_TRUE(cmd.Begin().IsSuccess());
+    cmd.Barrier(rhi::DependencyInfo{ batch.Globals, batch.Buffers, batch.Images });
+    ASSERT_TRUE(cmd.End().IsSuccess());
+
+    rhi::Fence fence(device->Handle());
+    const rhi::CommandBufferHandle cmdHandle = cmd.Handle();
+    ASSERT_TRUE(rhi::QueueSubmit(queue, rhi::SubmitInfo{ {}, std::span{ &cmdHandle, 1 }, {} }, fence.Handle()).IsSuccess());
+    ASSERT_TRUE(fence.Wait(k_TimeoutNs));
 }

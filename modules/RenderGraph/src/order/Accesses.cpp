@@ -1,7 +1,8 @@
+#include "order/Accesses.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
-#include "order/OrderContext.hpp"
 #include "freeze/FrozenGraph.hpp"
+#include "order/OrderContext.hpp"
 #include "order/OrderedGraph.hpp"
 #include <cassert>
 #include <cstdint>
@@ -20,11 +21,19 @@ namespace loom::order
         {
             const ResourceSlot slot = SlotOfResource(binding.Resource);
             const ResourceAccess& access = inputs[bindIdx];
+
+            // Bind gives Invalid to a bind whose binding is in other variants only: this pass does not touch it
+            if (access == ResourceAccess::Invalid)
+            {
+                continue;
+            }
+
             PassAccess result
             {
                 .Slot = slot,
                 .Access = access,
                 .Previous = binding.Previous,
+                .FrameStart = binding.FrameStart,
                 .Where = binding.Where
             };
             results.emplace_back(result);
@@ -68,6 +77,20 @@ namespace loom::order
                                         .Where = pass.Dispatch.Where });
     }
 
+    // RunIf reads its predicate when the pass starts, so the predicate's writer must come first
+    void AppendPredicateAccess(std::vector<PassAccess>& results, const FrozenPass& pass)
+    {
+        if (!pass.Predicate.Buffer.IsValid())
+        {
+            return;
+        }
+
+        results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Predicate.Buffer),
+                                      .Access = ResourceAccess::Read,
+                                      .Previous = false,
+                                      .Where = pass.Predicate.Where });
+    }
+
     // Keep reads the old contents, and so does any blend but Opaque. Clear and DontCare never read them.
     ResourceAccess ColorTargetAccess(const FrozenColorTarget& color)
     {
@@ -91,28 +114,36 @@ namespace loom::order
 
     void AppendDrawAccesses(const OrderContext& context, std::vector<PassAccess>& results, const FrozenPass& pass)
     {
-        if (pass.Draw.Form == DrawForm::DrawIndirect)
+        if (IsIndirectDraw(pass.Draw.Form))
         {
             results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Draw.Arguments),
-                                            .Access = ResourceAccess::Read,
-                                            .Previous = false,
-                                            .Where = pass.Draw.Where });
+                                          .Access = ResourceAccess::Read,
+                                          .Previous = false,
+                                          .Where = pass.Draw.Where });
+        }
+
+        if (IsCountDraw(pass.Draw.Form))
+        {
+            results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Draw.Count),
+                                          .Access = ResourceAccess::Read,
+                                          .Previous = false,
+                                          .Where = pass.Draw.Where });
         }
 
         for (const FrozenVertexBuffer& vertex : pass.VertexBuffers)
         {
             results.push_back(PassAccess{ .Slot = SlotOfResource(vertex.Buffer),
-                                            .Access = ResourceAccess::Read,
-                                            .Previous = false,
-                                            .Where = vertex.Where });
+                                          .Access = ResourceAccess::Read,
+                                          .Previous = false,
+                                          .Where = vertex.Where });
         }
 
         if (pass.Index.Buffer.IsValid())
         {
             results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Index.Buffer),
-                                            .Access = ResourceAccess::Read,
-                                            .Previous = false,
-                                            .Where = pass.Index.Where });
+                                          .Access = ResourceAccess::Read,
+                                          .Previous = false,
+                                          .Where = pass.Index.Where });
         }
 
         for (const FrozenColorTarget& color : pass.Colors)
@@ -122,17 +153,17 @@ namespace loom::order
                                             : SlotOfResource(color.Image);
 
             results.push_back(PassAccess{ .Slot = slot,
-                                            .Access = ColorTargetAccess(color),
-                                            .Previous = false,
-                                            .Where = color.Where });
+                                          .Access = ColorTargetAccess(color),
+                                          .Previous = false,
+                                          .Where = color.Where });
         }
 
         if (pass.Depth.Image.IsValid())
         {
             results.push_back(PassAccess{ .Slot = SlotOfResource(pass.Depth.Image),
-                                            .Access = DepthTargetAccess(pass.Depth),
-                                            .Previous = false,
-                                            .Where = pass.Depth.Where });
+                                          .Access = DepthTargetAccess(pass.Depth),
+                                          .Previous = false,
+                                          .Where = pass.Depth.Where });
         }
     }
 
@@ -153,6 +184,7 @@ namespace loom::order
             AppendRecordAccesses(context, results, pass);
             AppendDispatchAccesses(results, pass);
             AppendDrawAccesses(context, results, pass);
+            AppendPredicateAccess(results, pass);
         }
     }
 
@@ -162,17 +194,25 @@ namespace loom::order
         CollatedAccesses collated;
         collated.Readers.resize(context.SlotCount);
         collated.Writers.resize(context.SlotCount);
+        collated.FrameStartReaders.resize(context.SlotCount);
 
         for (int32_t passIdx = 0; passIdx < context.PassCount; ++passIdx)
         {
             for (auto&& [accessIdx, access] : std::views::enumerate(context.PassAccesses[passIdx]))
             {
                 const int32_t slotIdx = access.Slot.Value;
-                std::vector<AccessRef>& readers = collated.Readers[slotIdx];
-                std::vector<AccessRef>& writers = collated.Writers[slotIdx];
+                auto& readers = collated.Readers[slotIdx];
+                auto& writers = collated.Writers[slotIdx];
 
                 if (access.Previous)
                 {
+                    continue;
+                }
+
+                // Bind gives a frame-start read the access Read, by its ReadOnly narrowing
+                if (access.FrameStart)
+                {
+                    collated.FrameStartReaders[slotIdx].push_back({ .PassIdx = passIdx, .AccessIdx = static_cast<int32_t>(accessIdx) });
                     continue;
                 }
 

@@ -10,7 +10,6 @@
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <memory>
-#include <string_view>
 
 class ResourceContext;
 class Swapchain;

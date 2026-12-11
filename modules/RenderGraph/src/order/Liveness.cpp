@@ -1,9 +1,12 @@
+#include "order/Liveness.hpp"
+#include "containers/SmallVector.hpp"
+#include "order/DataChecks.hpp"
 #include "Records.hpp"
-#include "order/OrderContext.hpp"
 #include "Declarations.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "freeze/FrozenGraph.hpp"
+#include "order/OrderContext.hpp"
 #include "order/OrderedGraph.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -99,8 +102,8 @@ namespace loom::order
 
         Liveness liveness
         {
-            .Feeders = std::vector<std::vector<int32_t>>(context.PassCount),
-            .Roots = std::vector<uint8_t>(context.PassCount, 0)
+            .Feeders = decltype(liveness.Feeders)(context.PassCount),
+            .Roots = decltype(liveness.Roots)(context.PassCount, 0)
         };
 
         const auto positionOf = [&positions](const AccessRef& ref)
@@ -161,6 +164,16 @@ namespace loom::order
                     isLive = true;
                 }
 
+                // The last write is next frame's frame-start contents: its BindFrameStart readers read it then
+                if (isLast)
+                {
+                    for (const AccessRef& frameStartReader : collated.FrameStartReaders[slot])
+                    {
+                        liveness.Feeders[frameStartReader.PassIdx].push_back(writer.PassIdx);
+                        isLive = true;
+                    }
+                }
+
                 if (!isLive)
                 {
                     static constexpr AccessRef k_NoWriter{ -1, -1 };
@@ -176,7 +189,7 @@ namespace loom::order
     void CheckOrphans(OrderContext& context, const Liveness& liveness)
     {
         // Mark: every pass that a root reaches, walking from each reader back to the writers that feed it
-        std::vector<uint8_t> marked = liveness.Roots;
+        foundation::SmallVector<uint8_t, 64> marked = liveness.Roots;
         std::vector<int32_t> worklist;
 
         for (int32_t pass = 0; pass < context.PassCount; ++pass)

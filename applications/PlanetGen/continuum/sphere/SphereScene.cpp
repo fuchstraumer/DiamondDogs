@@ -1,0 +1,1068 @@
+#include "SphereScene.hpp"
+#include "SphereConstants.hpp"
+#include "SphereMesh.hpp"
+#include "SphereTypes.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <numbers>
+#include <queue>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace continuum::sphere
+{
+    namespace
+    {
+        // The sample points of one mantle source: First rotated about Axis by k * StepRad, k < Count.
+        struct MantleArc
+        {
+            Vec3d First;
+            Vec3d Axis;
+            double StepRad;
+            int32_t Count;
+            double Eps;
+        };
+
+        uint64_t MixSeed64(uint64_t state) noexcept;
+        double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept;
+        double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept;
+        void SeedNoiseContinents(const SphereMeshData& mesh,
+                                 uint32_t seed,
+                                 double land_fraction,
+                                 bool traits_enabled,
+                                 SphereSceneData& scene);
+        std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
+        double SeedUniform(uint64_t& state) noexcept;
+        Vec3d SeedDirection(uint64_t& state) noexcept;
+        std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed, double span_my);
+        std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
+                                                       double period_my, double on_my, double span_my);
+        MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept;
+        void MantleBasis(Vec3d r, const MantleArc& arc, Vec3d& out_toward, Vec3d& out_around) noexcept;
+        double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept;
+        void PackMantleSources(SphereSceneData& scene);
+        double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
+        void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene);
+    }
+
+    SphereSceneData BuildSphereScene(SphereSceneKind kind,
+                                     const SphereMeshData& mesh,
+                                     bool traits_enabled,
+                                     double span_my_override,
+                                     double capture_every_my,
+                                     uint32_t seed,
+                                     double land_fraction)
+    {
+        SphereSceneData scene{};
+        const size_t nCells = static_cast<size_t>(mesh.CellCount);
+        scene.T0.assign(nCells, 0.0f);
+        scene.Trait0.assign(nCells, 0.0f);
+        scene.DriveA.assign(nCells * 4u, 0.0f);
+        scene.DriveB.assign(nCells * 4u, 0.0f);
+
+        if (kind == SphereSceneKind::SpinPole)
+        {
+            scene.Name = "spin_pole";
+            const double spanMy = (span_my_override > 0.0) ? span_my_override : 150.0;
+            scene.DriveBlendStartMy = 0.0;
+            scene.DriveBlendEndMy = 0.0;
+
+            // Place an asymmetric continent (main disc + attached peninsula) across a polar seam and 7-neighbor corner
+            const Vec3d cMain = Norm3({ 0.55, 0.55, 0.63 });
+            const Vec3d cPen = Norm3({ 0.25, 0.72, 0.65 });
+            const double rMainKm = 2100.0;
+            const double rPenKm = 950.0;
+            const double rampKm = 180.0;
+
+            // Rigid-body rotation axis tilted so the continent sweeps directly across the North Pole and seams
+            const Vec3d omegaDir = Norm3({ 0.82, -0.57, 0.0 });
+            const double omegaRadPerMy = k_DriveSpeedKmPerMy / k_PlanetRadiusKm;
+            const Vec3d omega = Scale3(omegaDir, omegaRadPerMy);
+
+            for (size_t i = 0u; i < nCells; ++i)
+            {
+                const Vec3d r = mesh.CellDirs[i];
+                const double dMain = GeodesicKm(r, cMain);
+                const double dPen = GeodesicKm(r, cPen);
+
+                const double tMain = k_T0Km * std::clamp((rMainKm - dMain) / rampKm, 0.0, 1.0);
+                const double tPen = k_T0Km * std::clamp((rPenKm - dPen) / rampKm, 0.0, 1.0);
+                const double tVal = std::max(tMain, tPen);
+                scene.T0[i] = static_cast<float>(tVal);
+
+                if (traits_enabled && tVal > 0.0)
+                {
+                    const double traitVal = (dMain < 1400.0) ? 0.85 : -0.65;
+                    scene.Trait0[i] = static_cast<float>(tVal * traitVal);
+                }
+
+                // Pure rigid rotation v = omega x (R * r)
+                const Vec3d v = Cross3(omega, Scale3(r, k_PlanetRadiusKm));
+                scene.DriveA[i * 4u + 0u] = static_cast<float>(v.X);
+                scene.DriveA[i * 4u + 1u] = static_cast<float>(v.Y);
+                scene.DriveA[i * 4u + 2u] = static_cast<float>(v.Z);
+                scene.DriveB[i * 4u + 0u] = static_cast<float>(v.X);
+                scene.DriveB[i * 4u + 1u] = static_cast<float>(v.Y);
+                scene.DriveB[i * 4u + 2u] = static_cast<float>(v.Z);
+            }
+
+            FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
+            return scene;
+        }
+
+        // G2 Earth-like 300 My scene: 5 continents (craton cores + soft margins),
+        // D4 smooth spherical-harmonic poloidal + toroidal drive with supercontinent assembly -> breakup,
+        // and 2 pulsed mantle plumes.
+        // noise_earth: continents and traits from noise, and the whole drive from mantle sources (a seeded
+        // supercontinent cycle); its harmonic keyframes stay zero.
+        const bool noiseContinents = kind == SphereSceneKind::NoiseEarth;
+        scene.Name = noiseContinents ? "noise_earth" : "g2_earth";
+        const double spanMy = (span_my_override > 0.0) ? span_my_override : 300.0;
+        scene.DriveBlendStartMy = 0.45 * spanMy;
+        scene.DriveBlendEndMy = 0.60 * spanMy;
+
+        // Smooth low-degree spherical-harmonic continent seed (independent of HEALPix order -> exact G2b invariance)
+        struct ContLobe
+        {
+            Vec3d Center;
+            double RadiusKm;
+            double Trait;
+        };
+
+        const std::array<ContLobe, 7> lobes
+        {{
+            { Norm3({  0.85,  0.35,  0.38 }), 3100.0,  0.85 }, // Northern craton A
+            { Norm3({  0.65,  0.68,  0.33 }), 1650.0, -0.75 }, // Soft peninsula on A
+            { Norm3({ -0.30,  0.88,  0.37 }), 2850.0,  0.75 }, // Eastern craton B
+            { Norm3({ -0.82,  0.22, -0.52 }), 3200.0,  0.80 }, // Southern craton C
+            { Norm3({ -0.55, -0.72, -0.42 }), 1750.0, -0.70 }, // Soft belt on C
+            { Norm3({  0.42, -0.84, -0.34 }), 2650.0,  0.65 }, // Western continent D
+            { Norm3({  0.15, -0.25,  0.95 }), 1500.0, -0.85 }, // Polar terrane E (tests pole crossing!)
+        }};
+
+        const double rampKm = 260.0;
+        const std::span<const ContLobe> activeLobes = noiseContinents
+            ? std::span<const ContLobe>{}
+            : std::span<const ContLobe>{ lobes };
+
+        // D4 smooth poloidal (Phi) + toroidal (Psi) potentials evaluated analytically from low-degree harmonics
+        // (zero toroidal l=1, pure l=2..4 spherical harmonics -> completely resolution-independent).
+        const auto evalDrive = [](Vec3d r, bool breakupPhase) -> Vec3d
+        {
+            const double x = r.X;
+            const double y = r.Y;
+            const double z = r.Z;
+
+            // Analytic gradients of smooth l=2,3 spherical harmonics on the unit sphere (grad_s f = ProjectTangent(grad f, r))
+            Vec3d gradPhi{};
+            Vec3d gradPsi{};
+
+            if (!breakupPhase)
+            {
+                // Assembly: downwelling near (+0.2, +0.9, +0.2) and (-0.2, -0.9, -0.2) + toroidal shear/spin
+                // Phi1 = x*y + 0.6*y*z + 0.4*(3*z^2 - 1)/2 + 0.5*(x^2 - y^2)
+                gradPhi =
+                {
+                    y + 1.0 * x - 0.8 * z,
+                    x + 0.6 * z - 1.0 * y + 0.9 * (1.0 - 2.0 * y * y),
+                    0.6 * y + 1.2 * z - 0.8 * x,
+                };
+                // Toroidal Psi (l=2,3 only, zero l=1): gives continent rotation and oblique collision
+                gradPsi =
+                {
+                    0.7 * z - 0.5 * y,
+                    0.7 * z - 0.5 * x,
+                    0.7 * (x + y) + 0.6 * (x * x - y * y),
+                };
+            }
+            else
+            {
+                // Breakup: upwelling under assembled supercontinent + new orthogonal convergence
+                gradPhi =
+                {
+                    -0.9 * x - 0.7 * y + 0.6 * z,
+                    -0.7 * x + 1.1 * y - 0.8 * z,
+                    0.6 * x - 0.8 * y - 0.9 * z,
+                };
+                gradPsi =
+                {
+                    -0.6 * z + 0.8 * y,
+                    0.8 * x + 0.5 * z,
+                    -0.6 * x + 0.5 * y - 0.5 * (x * x - y * y),
+                };
+            }
+
+            const Vec3d uPol = ProjectTangent3(gradPhi, r);
+            const Vec3d uTor = Cross3(r, ProjectTangent3(gradPsi, r));
+            return Add3(Scale3(uPol, 28.0), Scale3(uTor, 22.0));
+        };
+
+        // Normalize peak drive speed to 50 km/My so CFL is exact
+        double maxSpeedA = 1.0;
+        double maxSpeedB = 1.0;
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            maxSpeedA = std::max(maxSpeedA, Len3(evalDrive(mesh.CellDirs[i], false)));
+            maxSpeedB = std::max(maxSpeedB, Len3(evalDrive(mesh.CellDirs[i], true)));
+        }
+
+        const double scaleA = k_DriveSpeedKmPerMy / maxSpeedA;
+        const double scaleB = k_DriveSpeedKmPerMy / maxSpeedB;
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const Vec3d r = mesh.CellDirs[i];
+
+            // Perturb radius slightly with smooth l=3,4 harmonics so coastlines are organic (not circles)
+            const double coastWarpKm = 280.0 * (r.X * r.Y * r.Z * 3.0 + 0.35 * (r.X * r.X - r.Y * r.Y) * r.Z);
+
+            double tBest = 0.0;
+            double traitWeighted = 0.0;
+            double weightSum = 0.0;
+
+            for (const ContLobe& lobe : activeLobes)
+            {
+                const double d = GeodesicKm(r, lobe.Center) + coastWarpKm;
+                const double tLobe = k_T0Km * std::clamp((lobe.RadiusKm - d) / rampKm, 0.0, 1.0);
+
+                if (tLobe > 0.0)
+                {
+                    tBest = std::max(tBest, tLobe);
+                    const double w = tLobe * tLobe;
+                    traitWeighted += w * lobe.Trait;
+                    weightSum += w;
+                }
+            }
+
+            scene.T0[i] = static_cast<float>(tBest);
+
+            if (traits_enabled && tBest > 0.0 && weightSum > 0.0)
+            {
+                const double tr = std::clamp(traitWeighted / weightSum, -1.0, 1.0);
+                scene.Trait0[i] = static_cast<float>(tBest * tr);
+            }
+
+            if (noiseContinents)
+            {
+                continue;
+            }
+
+            const Vec3d vA = Scale3(evalDrive(r, false), scaleA);
+            const Vec3d vB = Scale3(evalDrive(r, true), scaleB);
+            scene.DriveA[i * 4u + 0u] = static_cast<float>(vA.X);
+            scene.DriveA[i * 4u + 1u] = static_cast<float>(vA.Y);
+            scene.DriveA[i * 4u + 2u] = static_cast<float>(vA.Z);
+            scene.DriveB[i * 4u + 0u] = static_cast<float>(vB.X);
+            scene.DriveB[i * 4u + 1u] = static_cast<float>(vB.Y);
+            scene.DriveB[i * 4u + 2u] = static_cast<float>(vB.Z);
+        }
+
+        if (noiseContinents)
+        {
+            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, scene);
+            scene.MantleSources = BuildSupercontinentCycle(seed, spanMy);
+        }
+        else
+        {
+            // Two pulsed mantle plumes (the G2 scene's plumes, now as mantle sources with crust deposit only)
+            const std::vector<MantleSourceSpec> plumeA = BuildPulsedPlume(Norm3({ 0.45, 0.78, 0.42 }), 220.0, 0.70, 40.0, 12.0, spanMy);
+            const std::vector<MantleSourceSpec> plumeB = BuildPulsedPlume(Norm3({ -0.60, -0.55, -0.58 }), 240.0, 0.65, 45.0, 14.0, spanMy);
+            scene.MantleSources.insert(scene.MantleSources.end(), plumeA.begin(), plumeA.end());
+            scene.MantleSources.insert(scene.MantleSources.end(), plumeB.begin(), plumeB.end());
+        }
+
+        FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
+        return scene;
+    }
+
+
+    double CellElevationKm(float thickness_km) noexcept
+    {
+        return (thickness_km > static_cast<float>(k_EpsKm))
+            ? (static_cast<double>(thickness_km) - k_T0Km) * k_ElevPerT
+            : k_OceanFloorKm;
+    }
+
+    ShelfStats MeasureShelf(std::span<const float> thickness,
+                            const SphereMeshData& mesh,
+                            double sea_level_km,
+                            double time_my)
+    {
+        std::vector<uint8_t> isLand(thickness.size(), 0u);
+        int64_t landCells = 0;
+        int64_t crustCells = 0;
+        int64_t shelfCells = 0;
+
+        for (size_t i = 0; i < thickness.size(); ++i)
+        {
+            const double elev = CellElevationKm(thickness[i]);
+            const bool crust = thickness[i] > static_cast<float>(k_EpsKm);
+
+            if (elev >= sea_level_km)
+            {
+                isLand[i] = 1u;
+                ++landCells;
+            }
+            else if (crust && elev > k_OceanFloorKm)
+            {
+                ++shelfCells;
+            }
+
+            if (crust)
+            {
+                ++crustCells;
+            }
+        }
+
+        double coastKm = 0.0;
+
+        for (int32_t e = 0; e < mesh.EdgeCount; ++e)
+        {
+            const size_t eBase = static_cast<size_t>(e);
+            const uint32_t a = mesh.EdgeCells[eBase * 2u + 0u];
+            const uint32_t b = mesh.EdgeCells[eBase * 2u + 1u];
+
+            if (isLand[a] != isLand[b])
+            {
+                coastKm += static_cast<double>(mesh.EdgeNormalLen[eBase * 4u + 3u]);
+            }
+        }
+
+        const double cellCount = static_cast<double>(thickness.size());
+        const double shelfAreaKm2 = static_cast<double>(shelfCells) * mesh.CellAreaKm2;
+
+        ShelfStats stats{};
+        stats.TimeMy = time_my;
+        stats.LandFrac = static_cast<double>(landCells) / cellCount;
+        stats.CrustFrac = static_cast<double>(crustCells) / cellCount;
+        stats.ShelfFrac = static_cast<double>(shelfCells) / cellCount;
+        stats.ShelfOfCrustFrac = (crustCells > 0) ? static_cast<double>(shelfCells) / static_cast<double>(crustCells) : 0.0;
+        stats.CoastKm = coastKm;
+        stats.MeanShelfWidthKm = (coastKm > 0.0) ? shelfAreaKm2 / coastKm : 0.0;
+        return stats;
+    }
+
+    double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept
+    {
+        double vol = 0.0;
+
+        for (const float tVal : thickness)
+        {
+            const double elev = (tVal > static_cast<float>(k_EpsKm))
+                ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
+                : k_OceanFloorKm;
+
+            if (sea_level_km > elev)
+            {
+                vol += (sea_level_km - elev);
+            }
+        }
+
+        return vol * cell_area_km2;
+    }
+
+    double SolveSeaLevelForWaterVolume(std::span<const float> thickness, double cell_area_km2, double target_water_vol) noexcept
+    {
+        double lo = -6.0;
+        double hi = 10.0;
+
+        for (int32_t it = 0; it < 40; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            const double vol = ComputeWaterVolumeForSeaLevel(thickness, cell_area_km2, mid);
+
+            if (vol < target_water_vol)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return 0.5 * (lo + hi);
+    }
+
+    double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness, double target_land_frac) noexcept
+    {
+        std::vector<double> elevs;
+        elevs.reserve(thickness.size());
+
+        for (const float tVal : thickness)
+        {
+            const double elev = (tVal > static_cast<float>(k_EpsKm))
+                ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
+                : k_OceanFloorKm;
+            elevs.push_back(elev);
+        }
+
+        std::ranges::sort(elevs);
+        const size_t idx = std::min(
+            elevs.size() - 1u,
+            static_cast<size_t>(std::round((1.0 - target_land_frac) * static_cast<double>(elevs.size()))));
+        return std::max(elevs[idx], -0.8);
+    }
+
+    UniformsHost MakeUniforms(const SphereMeshData& mesh,
+                              const SphereSceneData& scene,
+                              const RunOptions& options,
+                              int32_t smooth_sweeps,
+                              int32_t channel_substeps)
+    {
+        // Physical Airy GPE: KgOverA0 = g * rho_c * (1 - rho_c / rho_m) / (2 * a0_eff) * sec_per_My
+        const double basalDrag = std::max(options.BasalDragPaSPerM, 1e10);
+        const double kgOverA0 = k_GravityMPerS2 * k_RhoCrustKgPerM3 * k_ElevPerT
+            / (2.0 * basalDrag) * k_SecondsPerMy;
+        const double argand = std::max(options.Argand, 0.2);
+        const double lcKm = std::sqrt(
+            2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
+
+        const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
+        const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);
+        const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
+        const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
+
+        const double hMeters = k_ChannelHMaxKm * 1000.0;
+        const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters)
+            / (12.0 * k_ChannelMuPaS);
+        const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
+        const double channelKSub = (scene.DtMy / static_cast<double>(channel_substeps)) * kFull;
+
+        UniformsHost u{};
+        u.CellCount = static_cast<uint32_t>(mesh.CellCount);
+        u.EdgeCount = static_cast<uint32_t>(mesh.EdgeCount);
+        u.Order = mesh.Order;
+        u.PlanetRadiusKm = static_cast<float>(k_PlanetRadiusKm);
+
+        u.CellAreaKm2 = static_cast<float>(mesh.CellAreaKm2);
+        u.InvCellAreaKm2 = static_cast<float>(1.0 / mesh.CellAreaKm2);
+        u.DxKm = static_cast<float>(mesh.DxKm);
+        u.DtMy = static_cast<float>(scene.DtMy);
+
+        u.T0Km = static_cast<float>(k_T0Km);
+        u.EpsKm = static_cast<float>(k_EpsKm);
+        u.ExWKm = static_cast<float>(k_ExWKm);
+        u.LcKm = static_cast<float>(lcKm);
+
+        u.LminKm = static_cast<float>(k_LminKm);
+        u.KgOverA0 = static_cast<float>(kgOverA0);
+        u.EdotYPerMy = static_cast<float>(k_EdotYPerMy);
+        u.AFloor = static_cast<float>(k_AFloor);
+
+        u.EdotDecayW = static_cast<float>(edotDecayW);
+        u.SmoothK = static_cast<float>(smoothK);
+        u.ThincBeta = static_cast<float>(k_ThincBeta);
+        // A sea level below every thickness turns THINC off: no coast cell passes the test in AdvectEdgeFluxCS.
+        u.ThincSeaKm = options.ThincEnabled ? static_cast<float>(k_ThincSeaKm) : -1.0f;
+
+        u.ChannelKSub = static_cast<float>(channelKSub);
+        u.ChannelOnsetKm = static_cast<float>(k_ChannelOnsetKm);
+        u.ChannelHMaxKm = static_cast<float>(k_ChannelHMaxKm);
+        u.ChannelRecvLoKm = static_cast<float>(k_ChannelRecvLoKm);
+
+        u.ChannelRecvHiKm = static_cast<float>(k_ChannelRecvHiKm);
+        u.PtCfl = options.PtCfl;
+        u.PtDamp = options.PtDamp;
+        u.TraitLog2Span = options.TraitsEnabled ? 2.0f : 0.0f;
+
+        u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
+        u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSources.size());
+        u.Flags = static_cast<uint32_t>(options.Palette);
+        u.DamageHealDecayW = static_cast<float>(damageHealDecayW);
+        u.DamageGainMy = static_cast<float>(damageGainMy);
+        u.DamageW = static_cast<float>(options.RiftOnsetStrain);
+        u.DamageMaxFactor = static_cast<float>(k_DamageMaxSoftFactor);
+        u.DamagePad = 0.0f;
+
+        return u;
+    }
+
+
+    namespace
+    {
+    uint64_t MixSeed64(uint64_t state) noexcept
+    {
+        state += 0x9e3779b97f4a7c15ull;
+        state = (state ^ (state >> 30u)) * 0xbf58476d1ce4e5b9ull;
+        state = (state ^ (state >> 27u)) * 0x94d049bb133111ebull;
+        return state ^ (state >> 31u);
+    }
+
+    double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept
+    {
+        const double fx = std::floor(x);
+        const double fy = std::floor(y);
+        const double fz = std::floor(z);
+        const int32_t ix = static_cast<int32_t>(fx);
+        const int32_t iy = static_cast<int32_t>(fy);
+        const int32_t iz = static_cast<int32_t>(fz);
+
+        const double tx = x - fx;
+        const double ty = y - fy;
+        const double tz = z - fz;
+        const double ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
+        const double uy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
+        const double uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0);
+
+        const auto corner = [seed](int32_t cx, int32_t cy, int32_t cz) noexcept -> double
+        {
+            const uint32_t hx = static_cast<uint32_t>(cx) * 374761393u;
+            const uint32_t hy = static_cast<uint32_t>(cy) * 668265263u;
+            const uint32_t hz = static_cast<uint32_t>(cz) * 2147483647u;
+            uint32_t h = hx ^ hy ^ hz ^ (seed * 1664525u + 1013904223u);
+            h = (h ^ (h >> 13u)) * 1274126177u;
+            h = h ^ (h >> 16u);
+            return static_cast<double>(h & 0x00ffffffu) / 16777215.0;
+        };
+
+        const double x00 = corner(ix, iy, iz) + (corner(ix + 1, iy, iz) - corner(ix, iy, iz)) * ux;
+        const double x10 = corner(ix, iy + 1, iz) + (corner(ix + 1, iy + 1, iz) - corner(ix, iy + 1, iz)) * ux;
+        const double x01 = corner(ix, iy, iz + 1) + (corner(ix + 1, iy, iz + 1) - corner(ix, iy, iz + 1)) * ux;
+        const double x11 = corner(ix, iy + 1, iz + 1) + (corner(ix + 1, iy + 1, iz + 1) - corner(ix, iy + 1, iz + 1)) * ux;
+        const double y0 = x00 + (x10 - x00) * uy;
+        const double y1 = x01 + (x11 - x01) * uy;
+        return y0 + (y1 - y0) * uz;
+    }
+
+    double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept
+    {
+        double sum = 0.0;
+        double norm = 0.0;
+        double amp = 1.0;
+        double freq = 1.0;
+
+        for (int32_t o = 0; o < octaves; ++o)
+        {
+            sum += amp * ValueNoise3D(p.X * freq, p.Y * freq, p.Z * freq, seed + static_cast<uint32_t>(o) * 97u);
+            norm += amp;
+            amp *= k_NoiseGain;
+            freq *= k_NoiseLacunarity;
+        }
+
+        return (norm > 0.0) ? (sum / norm) : 0.0;
+    }
+
+    void SeedNoiseContinents(const SphereMeshData& mesh,
+                             uint32_t seed,
+                             double land_fraction,
+                             bool traits_enabled,
+                             SphereSceneData& scene)
+    {
+        const size_t nCells = static_cast<size_t>(mesh.CellCount);
+        const uint32_t noiseSeed = static_cast<uint32_t>(MixSeed64(seed) & 0xffffffffu);
+        std::vector<double> score(nCells, 0.0);
+        std::vector<double> province(nCells, 0.0);
+
+        // Continent score: domain-warped macro fBm plus unwarped detail. Provinces: an independent warped fBm.
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const Vec3d r = mesh.CellDirs[i];
+            const Vec3d pw = Scale3(r, k_NoiseWarpFreq);
+            const Vec3d warp
+            {
+                Fbm3D(Add3(pw, Vec3d{ 3.1, -1.7, 0.5 }), noiseSeed + 101u, k_NoiseWarpOctaves) - 0.5,
+                Fbm3D(Add3(pw, Vec3d{ -4.3, 2.9, -1.2 }), noiseSeed + 202u, k_NoiseWarpOctaves) - 0.5,
+                Fbm3D(Add3(pw, Vec3d{ 1.4, 3.7, 2.3 }), noiseSeed + 303u, k_NoiseWarpOctaves) - 0.5,
+            };
+            const Vec3d w = Norm3(Add3(r, Scale3(warp, k_NoiseWarpAmp)));
+
+            const double macro = Fbm3D(Scale3(w, k_NoiseMacroFreq), noiseSeed + 707u, k_NoiseMacroOctaves);
+            const double detail = Fbm3D(Scale3(r, k_NoiseDetailFreq), noiseSeed + 808u, k_NoiseDetailOctaves);
+            score[i] = k_NoiseMacroWeight * macro + (1.0 - k_NoiseMacroWeight) * detail;
+            province[i] = Fbm3D(Scale3(w, k_NoiseProvinceFreq), noiseSeed + 909u, k_NoiseProvinceOctaves);
+        }
+
+        // Land is the land_fraction of cells with the highest score
+        std::vector<double> sorted = score;
+        const size_t landCount = static_cast<size_t>(std::clamp(land_fraction, 0.0, 1.0) * static_cast<double>(nCells));
+        const size_t threshIdx = nCells - std::max<size_t>(landCount, 1u);
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(threshIdx), sorted.end());
+        const double threshold = sorted[threshIdx];
+
+        // Distance from each land cell to the nearest ocean cell (Dijkstra over cell centres)
+        using QueueEntry = std::pair<double, uint32_t>;
+        std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> frontier;
+        std::vector<double> coastKm(nCells, std::numeric_limits<double>::infinity());
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            if (score[i] < threshold)
+            {
+                coastKm[i] = 0.0;
+                frontier.emplace(0.0, static_cast<uint32_t>(i));
+            }
+        }
+
+        while (!frontier.empty())
+        {
+            const auto [dist, cell] = frontier.top();
+            frontier.pop();
+
+            if (dist > coastKm[cell])
+            {
+                continue;
+            }
+
+            for (uint32_t k = 0u; k < 4u; ++k)
+            {
+                const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+                const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 0u];
+                const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+                const uint32_t nb = (a == cell) ? b : a;
+                const double next = dist + static_cast<double>(mesh.EdgeMidDist[static_cast<size_t>(edge) * 4u + 3u]);
+
+                if (next < coastKm[nb])
+                {
+                    coastKm[nb] = next;
+                    frontier.emplace(next, nb);
+                }
+            }
+        }
+
+        // Province rank among land cells sets the trait: uniform in [-1, 1], independent of the noise amplitude
+        std::vector<uint32_t> landCells;
+        landCells.reserve(landCount);
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const double tVal = k_T0Km * std::clamp(coastKm[i] / k_NoiseCoastRampKm, 0.0, 1.0);
+            scene.T0[i] = static_cast<float>(tVal);
+            scene.Trait0[i] = 0.0f;
+
+            if (tVal > 0.0)
+            {
+                landCells.push_back(static_cast<uint32_t>(i));
+            }
+        }
+
+        if (!traits_enabled || landCells.size() < 2u)
+        {
+            return;
+        }
+
+        const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
+        {
+            return province[lhs] < province[rhs];
+        };
+        std::sort(landCells.begin(), landCells.end(), byProvince);
+        const double rankScale = 2.0 / static_cast<double>(landCells.size() - 1u);
+
+        for (size_t rank = 0u; rank < landCells.size(); ++rank)
+        {
+            const uint32_t i = landCells[rank];
+            const double trait = static_cast<double>(rank) * rankScale - 1.0;
+            scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+        }
+    }
+
+
+    std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my)
+    {
+        std::vector<int32_t> steps;
+
+        if (capture_every_my > 0.0 && dt_my > 0.0)
+        {
+            const double spanMy = static_cast<double>(total_steps) * dt_my;
+            const int32_t count = std::max(1, static_cast<int32_t>(std::floor(spanMy / capture_every_my + 1e-6)));
+            steps.reserve(static_cast<size_t>(count) + 2u);
+
+            for (int32_t f = 0; f <= count; ++f)
+            {
+                const int32_t st = std::clamp(
+                    static_cast<int32_t>(std::round(static_cast<double>(f) * capture_every_my / dt_my)),
+                    0,
+                    total_steps);
+
+                if (steps.empty() || steps.back() != st)
+                {
+                    steps.push_back(st);
+                }
+            }
+
+            if (steps.empty() || steps.back() != total_steps)
+            {
+                steps.push_back(total_steps);
+            }
+
+            return steps;
+        }
+
+        const int32_t frameCount = 7;
+        steps.reserve(static_cast<size_t>(frameCount));
+
+        for (int32_t f = 0; f < frameCount; ++f)
+        {
+            const int32_t st = static_cast<int32_t>(std::round(
+                static_cast<double>(f) * static_cast<double>(total_steps) / static_cast<double>(frameCount - 1)));
+            steps.push_back(st);
+        }
+
+        return steps;
+    }
+
+    double SeedUniform(uint64_t& state) noexcept
+    {
+        state = MixSeed64(state);
+        return static_cast<double>(state >> 11u) * (1.0 / 9007199254740992.0);
+    }
+
+    Vec3d SeedDirection(uint64_t& state) noexcept
+    {
+        const double z = 2.0 * SeedUniform(state) - 1.0;
+        const double phi = 2.0 * std::numbers::pi * SeedUniform(state);
+        const double rho = std::sqrt(std::max(0.0, 1.0 - z * z));
+        return Vec3d{ rho * std::cos(phi), rho * std::sin(phi), z };
+    }
+
+    std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed, double span_my)
+    {
+        uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x6d616e746c65ull);
+        Vec3d gather = SeedDirection(state);
+        Vec3d along = Norm3(Cross3(gather, SeedDirection(state)));
+        const double halfFade = 0.5 * k_CycleFadeMy;
+        const double afterEnd = span_my + k_CycleSwitchRampMy;
+        std::vector<MantleSourceSpec> sources;
+
+        // One source switched on over [start - fade / 2, start + fade / 2] and off over [end - fade / 2, end + fade / 2].
+        // The first cycle's assembly is fully on at t = 0.
+        const auto addSource = [&](Vec3d start_dir, Vec3d end_dir, double radius_km, double speed_km_per_my,
+                                   double swirl_km_per_my, double on_my, double off_my)
+        {
+            const bool fromStart = on_my <= 0.0;
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = start_dir,
+                .End = end_dir,
+                .RadiusKm = radius_km,
+                .UpwellingKmPerMy = speed_km_per_my,
+                .SwirlKmPerMy = swirl_km_per_my,
+                .DepositKm3PerYr = 0.0,
+                .DepositTrait = 0.0,
+                .StartMy = fromStart ? -k_CycleSwitchRampMy : on_my - halfFade,
+                .RampInMy = fromStart ? k_CycleSwitchRampMy : k_CycleFadeMy,
+                .EndMy = std::min(off_my + halfFade, afterEnd),
+                .RampOutMy = (off_my + halfFade < afterEnd) ? k_CycleFadeMy : k_CycleSwitchRampMy,
+            });
+        };
+
+        const double halfArcRad = 0.5 * k_CycleSutureArcDeg * std::numbers::pi / 180.0;
+
+        for (double cycleStart = 0.0; cycleStart < span_my; cycleStart += k_CycleAssemblyMy + k_CycleBreakupMy)
+        {
+            const Vec3d across = Cross3(gather, along);
+            const Vec3d antipode = Scale3(gather, -1.0);
+            const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
+            const double breakupStart = cycleStart + k_CycleAssemblyMy;
+            const double breakupEnd = breakupStart + k_CycleBreakupMy;
+
+            // Degree 1 (assembly): a downwelling arc where the continents gather, a broad upwelling at its antipode
+            const Vec3d sutureStart = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, -std::sin(halfArcRad)));
+            const Vec3d sutureEnd = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, std::sin(halfArcRad)));
+            addSource(sutureStart, sutureEnd, k_CycleSutureRadiusKm, -k_CycleSutureKmPerMy,
+                      swirlSign * k_CycleSutureSwirlKmPerMy, cycleStart, breakupStart);
+            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                      cycleStart, breakupStart);
+
+            if (breakupStart >= span_my)
+            {
+                break;
+            }
+
+            // Degree 2 (breakup): a rift upwelling across the supercontinent, an upwelling at its antipode, and a
+            // downwelling ring between them. The rift runs at a seeded angle through the gathering point.
+            const double riftAngle = std::numbers::pi * SeedUniform(state);
+            const Vec3d riftDir = Add3(Scale3(along, std::cos(riftAngle)), Scale3(across, std::sin(riftAngle)));
+            const double halfRiftRad = 0.5 * k_CycleRiftArcDeg * std::numbers::pi / 180.0;
+            const Vec3d riftStart = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, -std::sin(halfRiftRad)));
+            const Vec3d riftEnd = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, std::sin(halfRiftRad)));
+            addSource(riftStart, riftEnd, k_CycleBreakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, breakupStart, breakupEnd);
+            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                      breakupStart, breakupEnd);
+
+            for (int32_t arc = 0; arc < k_CycleRingArcs; ++arc)
+            {
+                const double a0 = 2.0 * std::numbers::pi * static_cast<double>(arc) / static_cast<double>(k_CycleRingArcs);
+                const double a1 = 2.0 * std::numbers::pi * static_cast<double>(arc + 1) / static_cast<double>(k_CycleRingArcs);
+                const Vec3d ringStart = Add3(Scale3(along, std::cos(a0)), Scale3(across, std::sin(a0)));
+                const Vec3d ringEnd = Add3(Scale3(along, std::cos(a1)), Scale3(across, std::sin(a1)));
+                addSource(ringStart, ringEnd, k_CycleRingRadiusKm, -k_CycleRingKmPerMy, 0.0, breakupStart, breakupEnd);
+            }
+
+            // Breakup flood basalt over the gathering point
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = gather,
+                .End = gather,
+                .RadiusKm = k_CycleLipRadiusKm,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = k_CycleLipKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = breakupStart,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = breakupStart + k_CycleLipDurationMy + k_CycleSwitchRampMy,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+
+            // Orthoversion: the next supercontinent gathers on the ring, 90 degrees from this one
+            const double ringAngle = 2.0 * std::numbers::pi * SeedUniform(state);
+            const Vec3d nextGather = Add3(Scale3(along, std::cos(ringAngle)), Scale3(across, std::sin(ringAngle)));
+            along = Norm3(Cross3(nextGather, SeedDirection(state)));
+            gather = nextGather;
+        }
+
+        for (int32_t h = 0; h < k_CycleHotspotCount; ++h)
+        {
+            const Vec3d dir = SeedDirection(state);
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = dir,
+                .End = dir,
+                .RadiusKm = k_CycleHotspotRadiusKm,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = k_CycleHotspotKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = -k_CycleSwitchRampMy,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = afterEnd,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+        }
+
+        return sources;
+    }
+
+    std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
+                                                   double period_my, double on_my, double span_my)
+    {
+        // The deposit of a Gaussian plume integrates to peak * 2 pi sigma^2 per My
+        const double volumeKm3PerYr = peak_rate_km_per_my * 2.0 * std::numbers::pi * sigma_km * sigma_km / k_YearsPerMy;
+        std::vector<MantleSourceSpec> pulses;
+
+        for (double startMy = 0.0; startMy < span_my; startMy += period_my)
+        {
+            pulses.push_back(MantleSourceSpec
+            {
+                .Start = dir,
+                .End = dir,
+                .RadiusKm = sigma_km,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = volumeKm3PerYr,
+                .DepositTrait = 0.0,
+                .StartMy = startMy,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = startMy + on_my,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+        }
+
+        return pulses;
+    }
+
+    MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept
+    {
+        const Vec3d first = Norm3(spec.Start);
+        const Vec3d last = Norm3(spec.End);
+        const double radiusRad = spec.RadiusKm / k_PlanetRadiusKm;
+        const double arcRad = std::acos(std::clamp(Dot3(first, last), -1.0, 1.0));
+        const double spacingRad = k_MantleArcSpacingPerRadius * radiusRad;
+
+        MantleArc arc
+        {
+            .First = first,
+            .Axis = Vec3d{ 0.0, 0.0, 1.0 },
+            .StepRad = 0.0,
+            .Count = 1,
+            .Eps = 1.0 - std::cos(radiusRad),
+        };
+
+        if (arcRad < spacingRad)
+        {
+            return arc;
+        }
+
+        arc.Axis = Norm3(Cross3(first, last));
+        arc.Count = static_cast<int32_t>(std::ceil(arcRad / spacingRad)) + 1;
+        arc.StepRad = arcRad / static_cast<double>(arc.Count - 1);
+        return arc;
+    }
+
+    void MantleBasis(Vec3d r, const MantleArc& arc, Vec3d& out_toward, Vec3d& out_around) noexcept
+    {
+        out_toward = Vec3d{ 0.0, 0.0, 0.0 };
+        out_around = Vec3d{ 0.0, 0.0, 0.0 };
+
+        for (int32_t k = 0; k < arc.Count; ++k)
+        {
+            const double angle = arc.StepRad * static_cast<double>(k);
+            const Vec3d p = Add3(Scale3(arc.First, std::cos(angle)), Scale3(Cross3(arc.Axis, arc.First), std::sin(angle)));
+            const double cosGamma = Dot3(r, p);
+            const double invDenom = 1.0 / (1.0 - cosGamma + arc.Eps);
+            out_toward = Add3(out_toward, Scale3(Add3(p, Scale3(r, -cosGamma)), invDenom));
+            out_around = Add3(out_around, Scale3(Cross3(p, r), invDenom));
+        }
+    }
+
+    double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept
+    {
+        // The peak lies on the great circle through the arc's midpoint, normal to the arc (any great circle for a point)
+        const double midAngle = 0.5 * arc.StepRad * static_cast<double>(arc.Count - 1);
+        const Vec3d mid = Add3(Scale3(arc.First, std::cos(midAngle)), Scale3(Cross3(arc.Axis, arc.First), std::sin(midAngle)));
+        const Vec3d reference = (std::abs(mid.Z) < 0.5) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
+        const Vec3d normal = (arc.Count > 1) ? arc.Axis : Norm3(Cross3(mid, reference));
+        double best = 0.0;
+
+        for (int32_t s = 1; s < k_MantleProfileSamples; ++s)
+        {
+            const double gamma = std::numbers::pi * static_cast<double>(s) / static_cast<double>(k_MantleProfileSamples);
+            const Vec3d r = Add3(Scale3(mid, std::cos(gamma)), Scale3(normal, std::sin(gamma)));
+            Vec3d toward{};
+            Vec3d aroundVec{};
+            MantleBasis(r, arc, toward, aroundVec);
+            best = std::max(best, Len3(around ? aroundVec : toward));
+        }
+
+        return best;
+    }
+
+    void PackMantleSources(SphereSceneData& scene)
+    {
+        scene.MantleSourceRecords.assign(std::max<size_t>(scene.MantleSources.size(), 1u) * k_MantleSourceStride * 4u, 0.0f);
+
+        for (size_t s = 0; s < scene.MantleSources.size(); ++s)
+        {
+            const MantleSourceSpec& spec = scene.MantleSources[s];
+            const MantleArc arc = MakeMantleArc(spec);
+            const double upScale = (spec.UpwellingKmPerMy != 0.0) ? spec.UpwellingKmPerMy / MaxProfileSpeed(arc, false) : 0.0;
+            const double swirlScale = (spec.SwirlKmPerMy != 0.0) ? spec.SwirlKmPerMy / MaxProfileSpeed(arc, true) : 0.0;
+
+            // A Gaussian deposit of width sigma integrates to 2 pi sigma^2 times its peak; the samples share the volume
+            const double sigmaKm = spec.RadiusKm;
+            const double depositPeak = spec.DepositKm3PerYr * k_YearsPerMy
+                / (2.0 * std::numbers::pi * sigmaKm * sigmaKm * static_cast<double>(arc.Count));
+            const double invTwoSigmaSq = (k_PlanetRadiusKm * k_PlanetRadiusKm) / (2.0 * sigmaKm * sigmaKm);
+            const double mapSign = (spec.UpwellingKmPerMy < 0.0) ? -1.0 : 1.0;
+
+            const std::array<double, k_MantleSourceStride * 4u> record
+            {
+                arc.First.X, arc.First.Y, arc.First.Z, static_cast<double>(arc.Count),
+                arc.Axis.X, arc.Axis.Y, arc.Axis.Z, arc.StepRad,
+                arc.Eps, upScale, swirlScale, 1.0 / arc.Eps,
+                depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
+                spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
+            };
+            const size_t base = s * k_MantleSourceStride * 4u;
+
+            for (size_t f = 0; f < record.size(); ++f)
+            {
+                scene.MantleSourceRecords[base + f] = static_cast<float>(record[f]);
+            }
+        }
+    }
+
+    double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my)
+    {
+        // The drive is affine in time between breakpoints, so its largest speed is at a breakpoint. One cell per
+        // order-6 cell (nested HEALPix: the first child) is fine enough for sources wider than 100 km.
+        const uint32_t sampleOrder = std::min<uint32_t>(mesh.Order, 6u);
+        const size_t stride = size_t{ 1 } << (2u * (mesh.Order - sampleOrder));
+        const size_t sourceCount = scene.MantleSources.size();
+        std::vector<size_t> cells;
+
+        for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); i += stride)
+        {
+            cells.push_back(i);
+        }
+
+        std::vector<Vec3d> basis(cells.size() * sourceCount, Vec3d{ 0.0, 0.0, 0.0 });
+
+        for (size_t s = 0; s < sourceCount; ++s)
+        {
+            const size_t base = s * k_MantleSourceStride * 4u;
+            const double upScale = scene.MantleSourceRecords[base + 9u];
+            const double swirlScale = scene.MantleSourceRecords[base + 10u];
+            const MantleArc arc = MakeMantleArc(scene.MantleSources[s]);
+
+            if (upScale == 0.0 && swirlScale == 0.0)
+            {
+                continue;
+            }
+
+            for (size_t c = 0; c < cells.size(); ++c)
+            {
+                Vec3d toward{};
+                Vec3d around{};
+                MantleBasis(mesh.CellDirs[cells[c]], arc, toward, around);
+                basis[c * sourceCount + s] = Add3(Scale3(toward, -upScale), Scale3(around, swirlScale));
+            }
+        }
+
+        std::vector<double> times{ 0.0, span_my, scene.DriveBlendStartMy, scene.DriveBlendEndMy };
+
+        for (const MantleSourceSpec& spec : scene.MantleSources)
+        {
+            times.insert(times.end(), { spec.StartMy, spec.StartMy + spec.RampInMy, spec.EndMy - spec.RampOutMy, spec.EndMy });
+        }
+
+        double peak = 0.0;
+
+        for (const double rawTime : times)
+        {
+            const double t = std::clamp(rawTime, 0.0, span_my);
+            const double alpha = (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
+                ? std::clamp((t - scene.DriveBlendStartMy) / (scene.DriveBlendEndMy - scene.DriveBlendStartMy), 0.0, 1.0)
+                : 0.0;
+            std::vector<double> envelope(sourceCount, 0.0);
+
+            for (size_t s = 0; s < sourceCount; ++s)
+            {
+                const MantleSourceSpec& spec = scene.MantleSources[s];
+                envelope[s] = std::clamp((t - spec.StartMy) / spec.RampInMy, 0.0, 1.0)
+                    * std::clamp((spec.EndMy - t) / spec.RampOutMy, 0.0, 1.0);
+            }
+
+            for (size_t c = 0; c < cells.size(); ++c)
+            {
+                const size_t i = cells[c];
+                Vec3d v
+                {
+                    scene.DriveA[i * 4u + 0u] + (scene.DriveB[i * 4u + 0u] - scene.DriveA[i * 4u + 0u]) * alpha,
+                    scene.DriveA[i * 4u + 1u] + (scene.DriveB[i * 4u + 1u] - scene.DriveA[i * 4u + 1u]) * alpha,
+                    scene.DriveA[i * 4u + 2u] + (scene.DriveB[i * 4u + 2u] - scene.DriveA[i * 4u + 2u]) * alpha,
+                };
+
+                for (size_t s = 0; s < sourceCount; ++s)
+                {
+                    v = Add3(v, Scale3(basis[c * sourceCount + s], envelope[s]));
+                }
+
+                peak = std::max(peak, Len3(ProjectTangent3(v, mesh.CellDirs[i])));
+            }
+        }
+
+        return peak;
+    }
+
+    void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene)
+    {
+        PackMantleSources(scene);
+        scene.PeakDriveKmPerMy = EvaluatePeakDrive(mesh, scene, span_my);
+
+        // CFL-based dt at the larger of the nominal and the actual peak drive speed (SSP-RK2 across skewed cells)
+        scene.DtMy = k_CourantNumber * mesh.DxKm / std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy);
+        scene.Steps = std::max(1, static_cast<int32_t>(std::round(span_my / scene.DtMy)));
+        scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
+    }
+
+    }
+}

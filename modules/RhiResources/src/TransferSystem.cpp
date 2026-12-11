@@ -10,9 +10,11 @@
 #include "ResourceTypes.hpp"
 #include "RhiResult.hpp"
 #include "RhiSystem.hpp"
+#include "TransferSystemMessagesInternal.hpp"
 #include "UploadBuffer.hpp"
 #include "VulkanConversions.hpp"
 #include "containers/RingAllocator.hpp"
+#include "containers/SmallVector.hpp"
 #include "containers/mwsrQueue.hpp"
 #include "vulkan/vulkan_core.h"
 
@@ -22,11 +24,14 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -54,25 +59,87 @@ namespace
     constexpr uint64_t k_BufferStagingAlignment = 16u;
 
     void RecordTransferOrderingBarrier(VkCommandBuffer cmd) noexcept;
-    void RecordImageLayoutTransition(
+    /** @brief Records one barrier for each range, all in one command. A call with more than k_MaxTransferRegions ranges
+     *  records them in several commands. The ranges must not name one subresource twice. */
+    void RecordImageLayoutTransitions(
         VkCommandBuffer cmd,
         VkImage image,
-        const VkImageSubresourceRange& range,
+        std::span<const VkImageSubresourceRange> ranges,
         VkImageLayout old_layout,
         VkImageLayout new_layout,
         VkPipelineStageFlags2 src_stage,
         VkAccessFlags2 src_access,
         VkPipelineStageFlags2 dst_stage,
         VkAccessFlags2 dst_access) noexcept;
+    /** @brief Returns every aspect that the format has. A barrier names all of them. */
     [[nodiscard]] VkImageAspectFlags AspectMaskForImage(const ImageCreateInfo& create_info) noexcept;
-    [[nodiscard]] VkImageSubresourceRange WholeImageRange(const ImageCreateInfo& create_info) noexcept;
-    [[nodiscard]] VkExtent3D ImageExtent(const ImageCreateInfo& create_info) noexcept;
+    /** @brief Returns the one aspect that a copy between a buffer and the image can use: the depth aspect when the image
+     *  has depth and stencil. */
+    [[nodiscard]] VkImageAspectFlags BufferCopyAspect(VkImageAspectFlags image_aspect) noexcept;
+    [[nodiscard]] VkImageSubresourceRange TouchedRangeOf(VkImageAspectFlags aspect, int32_t mip_level, int32_t base_layer, int32_t layer_count) noexcept;
+    /** @brief Sorts the ranges, and merges the ones that share a mip level and have layers that overlap or touch. The
+     *  merged ranges are written to the start of `ranges`. Returns how many there are. Allocates nothing. */
+    [[nodiscard]] int32_t MergeTouchedRanges(std::span<VkImageSubresourceRange> ranges) noexcept;
+    [[nodiscard]] VkBufferImageCopy ToVkBufferImageCopy(const BufferImageRegion& region, VkImageAspectFlags aspect) noexcept;
+    [[nodiscard]] VkImageCopy ToVkImageCopy(const ImageCopyRegion& region, VkImageAspectFlags src_aspect, VkImageAspectFlags dst_aspect) noexcept;
     /** @brief Writes one wait info for each distinct semaphore into `out`, with the largest value that any wait gives
      *  for it, and returns the count. A timeline that two waits name needs only the larger value. */
     [[nodiscard]] uint32_t MergeWaits(
         const std::array<rhi::TransferWait, rhi::k_MaxTransferWaits>& waits,
         int32_t wait_count,
         std::array<VkSemaphoreSubmitInfo, rhi::k_MaxTransferWaits>& out) noexcept;
+
+    // an op of a set has at most two image sides, and each side is one subresource range
+    constexpr size_t k_MaxSetTransitions = 2u * static_cast<size_t>(k_MaxTransferSetOps);
+
+    enum class SetBarrierPhase : uint8_t
+    {
+        Before,
+        After,
+    };
+
+    /** @brief One layout transition that a transfer set op needs on one subresource range of an image. */
+    struct SetTransition
+    {
+        uint64_t Image;
+        VkImageSubresourceRange Range;
+        VkImageLayout OldLayout;
+        VkImageLayout NewLayout;
+        // true when the op reads the image (TRANSFER_SRC), false when it writes it (TRANSFER_DST)
+        bool IsRead;
+    };
+
+    /** @brief The arrays that recording one range needs, on the stack. They are not initialized: each function fills
+     *  only the entries that it uses. */
+    struct SetBarrierScratch
+    {
+        std::array<SetTransition, k_MaxSetTransitions> Transitions;
+        std::array<VkImageSubresourceRange, k_MaxSetTransitions> Ranges;
+        std::array<VkImageMemoryBarrier2, k_MaxSetTransitions> Barriers;
+    };
+
+    [[nodiscard]] SetTransition MakeSetTransition(VkImage image, const VkImageSubresourceRange& range, VkImageLayout caller_layout, bool is_read, SetBarrierPhase phase) noexcept;
+    /** @brief Writes the transitions of the image sides of every op into `out` and returns how many. `out` needs room for
+     *  two for each op. */
+    [[nodiscard]] size_t CollectSetTransitions(std::span<const ResolvedTransferOp> range_ops, SetBarrierPhase phase, std::span<SetTransition> out) noexcept;
+    [[nodiscard]] bool SetTransitionIsBefore(const SetTransition& first, const SetTransition& second) noexcept;
+    /** @brief Returns true when the two transitions can share a barrier: one image, the same layouts and the same role. */
+    [[nodiscard]] bool SetTransitionsShareBarrier(const SetTransition& first, const SetTransition& second) noexcept;
+    [[nodiscard]] VkImageMemoryBarrier2 MakeSetImageBarrier(const SetTransition& transition, const VkImageSubresourceRange& range, SetBarrierPhase phase) noexcept;
+    /** @brief Builds one barrier for each group of transitions that share an image, layouts and role, with their ranges
+     *  merged. Returns the barriers, which are in `scratch`. Allocates nothing. */
+    [[nodiscard]] std::span<const VkImageMemoryBarrier2> BuildSetImageBarriers(std::span<const ResolvedTransferOp> range_ops, SetBarrierPhase phase, SetBarrierScratch& scratch) noexcept;
+    /** @brief Records one vkCmdPipelineBarrier2 with the image barriers, and with a memory barrier from transfer writes
+     *  to later transfer reads and writes when `include_memory_barrier` is true. */
+    void RecordSetDependency(VkCommandBuffer cmd, bool include_memory_barrier, std::span<const VkImageMemoryBarrier2> image_barriers) noexcept;
+    void RecordTransferSetOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept;
+    void RecordUploadBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept;
+    void RecordUploadImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept;
+    void RecordFillBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept;
+    void RecordCopyBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept;
+    void RecordCopyBufferToImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept;
+    void RecordCopyImageToBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept;
+    void RecordCopyImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept;
 }
 
 ResourceTransferSystem::ResourceTransferSystem() = default;
@@ -159,7 +226,7 @@ ResourceContextError ResourceTransferSystem::Initialize(
         return ResourceContextError::TransferSetupFailed;
     }
 
-    rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
+    (void)device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
 
     freeBatches.reserve(k_BatchCount);
     inflightBatches.reserve(k_BatchCount);
@@ -209,7 +276,9 @@ TransferSystemCounters ResourceTransferSystem::Counters() const noexcept
         messageQueue.BlockedPushCount(),
         ringStalls.load(std::memory_order_relaxed),
         dedicatedUploads.load(std::memory_order_relaxed),
-        ringBytesInUse.load(std::memory_order_relaxed)
+        ringBytesInUse.load(std::memory_order_relaxed),
+        transferSetsRecorded.load(std::memory_order_relaxed),
+        barriersRecorded.load(std::memory_order_relaxed)
     };
 }
 
@@ -250,7 +319,7 @@ ResourceContextError ResourceTransferSystem::createStagingRing(uint64_t size)
 
     ringMapped = std::span<std::byte>(mappedPtr, mappedSize);
     ring.emplace(size, k_MaxRingRanges);
-    rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(ringBuffer), "ResourceContext_StagingRing");
+    (void)device->SetObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(ringBuffer), "ResourceContext_StagingRing");
     return ResourceContextError::Success;
 }
 
@@ -418,6 +487,7 @@ std::optional<ResourceTransferSystem::StagingGrant> ResourceTransferSystem::crea
         return std::nullopt;
     }
 
+    (void)device->SetObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(grant.Dedicated->Buffer), "TransferSystem_UploadBuffer");
     grant.Destination = grant.Dedicated->Destination();
     grant.Size = size;
     dedicatedUploads.fetch_add(1, std::memory_order_relaxed);
@@ -779,7 +849,7 @@ void ResourceTransferSystem::processMessage(TransferSystemSetBufferDataMessage&&
         return;
     }
 
-    const std::vector<VkBufferCopy> bufferCopies = WriteBufferData(staging->Destination, dataVector);
+    const foundation::SmallVector<VkBufferCopy, 2> bufferCopies = WriteBufferData(staging->Destination, dataVector);
     flushStaging(*staging);
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
@@ -800,10 +870,21 @@ void ResourceTransferSystem::processMessage(TransferSystemSetImageDataMessage&& 
 {
     const ImageCreateInfo& imageInfo = message.ImageInfo.CreateInfo;
     const VkImage imageHandle = message.ImageInfo.ImageHandle;
-    const VkImageSubresourceRange range = WholeImageRange(imageInfo);
+    const VkImageAspectFlags barrierAspect = AspectMaskForImage(imageInfo);
+    const VkImageAspectFlags copyAspect = BufferCopyAspect(barrierAspect);
     const VkImageLayout finalLayout = message.ImageInfo.AfterLayout;
 
     InternalResourceDataContainer::ImageDataVector& imageDataVector = std::get<InternalResourceDataContainer::ImageDataVector>(message.Data.DataVector);
+
+    // only the subresources that the pieces write change layout. the others can be in use, in any layout
+    foundation::SmallVector<VkImageSubresourceRange, 16> touchedRanges(imageDataVector.size());
+    for (auto&& [index, piece] : std::views::enumerate(imageDataVector))
+    {
+        touchedRanges[static_cast<size_t>(index)] = TouchedRangeOf(barrierAspect, piece.MipLevel, piece.ArrayLayer, piece.NumLayers);
+    }
+
+    const int32_t touchedCount = MergeTouchedRanges(touchedRanges);
+    const std::span<const VkImageSubresourceRange> touched(touchedRanges.data(), static_cast<size_t>(touchedCount));
 
     const uint64_t stagingAlignment = ImageStagingAlignment(imageInfo.Format);
     std::optional<StagingGrant> staging = acquireStaging(StagedImageSize(imageDataVector, stagingAlignment), stagingAlignment, message.Ticket);
@@ -813,7 +894,8 @@ void ResourceTransferSystem::processMessage(TransferSystemSetImageDataMessage&& 
         return;
     }
 
-    const std::vector<VkBufferImageCopy> bufferImageCopies = WriteImageData(staging->Destination, imageDataVector, range.aspectMask, stagingAlignment);
+    const foundation::SmallVector<VkBufferImageCopy, 16> bufferImageCopies =
+        WriteImageData(staging->Destination, imageDataVector, copyAspect, stagingAlignment);
     flushStaging(*staging);
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
@@ -824,7 +906,7 @@ void ResourceTransferSystem::processMessage(TransferSystemSetImageDataMessage&& 
     }
 
     // required, unlike with buffers. forces a layout transition. stages are limited to the ones a transfer queue has
-    RecordImageLayoutTransition(cmd, imageHandle, range,
+    RecordImageLayoutTransitions(cmd, imageHandle, touched,
         message.ImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -835,7 +917,7 @@ void ResourceTransferSystem::processMessage(TransferSystemSetImageDataMessage&& 
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         static_cast<uint32_t>(bufferImageCopies.size()),
         bufferImageCopies.data());
-    RecordImageLayoutTransition(cmd, imageHandle, range,
+    RecordImageLayoutTransitions(cmd, imageHandle, touched,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, finalLayout,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
@@ -859,13 +941,13 @@ void ResourceTransferSystem::processMessage(TransferSystemFillBufferMessage&& me
 
 void ResourceTransferSystem::processMessage(TransferSystemCopyBufferToBufferMessage&& message)
 {
-    // the context worker checked that the source fits in the destination
-    const VkBufferCopy copy
+    // the context worker checked every region
+    const std::span<const BufferCopyRegion> regions = message.Regions.View();
+    std::array<VkBufferCopy, k_MaxTransferRegions> copies{};
+    for (auto&& [index, region] : std::views::enumerate(regions))
     {
-        0u,
-        0u,
-        message.SrcBufferInfo.CreateInfo.Size
-    };
+        copies[static_cast<size_t>(index)] = VkBufferCopy{ region.SourceOffset, region.DestinationOffset, region.Size };
+    }
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
     if (cmd == VK_NULL_HANDLE)
@@ -874,38 +956,71 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyBufferToBufferMess
         return;
     }
 
-    vkCmdCopyBuffer(cmd, message.SrcBufferInfo.BufferHandle, message.DstBufferInfo.BufferHandle, 1, &copy);
+    vkCmdCopyBuffer(cmd, message.SrcBufferInfo.BufferHandle, message.DstBufferInfo.BufferHandle, static_cast<uint32_t>(regions.size()), copies.data());
     endTransfer(message.Future, StagingGrant{}, message.Ticket, message.Waits);
 }
 
 void ResourceTransferSystem::processMessage(TransferSystemCopyImageToImageMessage&& message)
 {
-    // the context worker checked that the two images have the same shape
+    // the context worker checked every region
     const ImageCreateInfo& srcInfo = message.SrcImageInfo.CreateInfo;
     const ImageCreateInfo& dstInfo = message.DstImageInfo.CreateInfo;
     const VkImage srcHandle = message.SrcImageInfo.ImageHandle;
     const VkImage dstHandle = message.DstImageInfo.ImageHandle;
-    const VkImageSubresourceRange srcRange = WholeImageRange(srcInfo);
-    const VkImageSubresourceRange dstRange = WholeImageRange(dstInfo);
+    const VkImageAspectFlags srcAspect = AspectMaskForImage(srcInfo);
+    const VkImageAspectFlags dstAspect = AspectMaskForImage(dstInfo);
+    const std::span<const ImageCopyRegion> regions = message.Regions.View();
+    const size_t regionCount = regions.size();
 
-    const VkExtent3D extent = ImageExtent(srcInfo);
-    std::vector<VkImageCopy> imageCopies;
-    imageCopies.reserve(srcInfo.MipLevels);
-    for (uint32_t mip = 0; mip < srcInfo.MipLevels; ++mip)
+    // the first half of the ranges is the source side, and the second half is the destination side
+    std::array<VkImageCopy, static_cast<size_t>(k_MaxTransferRegions)> copies{};
+    std::array<VkImageSubresourceRange, 2u * static_cast<size_t>(k_MaxTransferRegions)> ranges{};
+    for (auto&& [index, region] : std::views::enumerate(regions))
     {
-        // all layers of a mip level go in one region
-        const VkExtent3D mipExtent
-        {
-            std::max(extent.width >> mip, 1u),
-            std::max(extent.height >> mip, 1u),
-            std::max(extent.depth >> mip, 1u)
-        };
-        const VkImageSubresourceLayers subresource{ srcRange.aspectMask, mip, 0u, srcInfo.ArrayLayers };
-        imageCopies.push_back(VkImageCopy{ subresource, VkOffset3D{ 0, 0, 0 }, subresource, VkOffset3D{ 0, 0, 0 }, mipExtent });
+        const size_t regionIndex = static_cast<size_t>(index);
+        copies[regionIndex] = ToVkImageCopy(region, srcAspect, dstAspect);
+        ranges[regionIndex] = TouchedRangeOf(srcAspect, region.Source.MipLevel, region.Source.BaseArrayLayer, region.Source.LayerCount);
+        ranges[regionCount + regionIndex] = TouchedRangeOf(dstAspect, region.Destination.MipLevel, region.Destination.BaseArrayLayer, region.Source.LayerCount);
     }
 
     const VkImageLayout srcFinal = message.SrcImageInfo.AfterLayout;
     const VkImageLayout dstFinal = message.DstImageInfo.AfterLayout;
+
+    if (srcHandle == dstHandle)
+    {
+        // one image has one layout during the copy, and the worker made the two usages equal
+        const int32_t touchedCount = MergeTouchedRanges(std::span<VkImageSubresourceRange>(ranges.data(), 2u * regionCount));
+        const std::span<const VkImageSubresourceRange> touched(ranges.data(), static_cast<size_t>(touchedCount));
+
+        const VkCommandBuffer cmd = beginTransfer(message.Waits);
+        if (cmd == VK_NULL_HANDLE)
+        {
+            failTransfer(message.Future, message.Ticket, rhi::ResourceError::RecordingFailed);
+            return;
+        }
+
+        RecordImageLayoutTransitions(cmd, srcHandle, touched,
+            message.SrcImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        vkCmdCopyImage(
+            cmd,
+            srcHandle, VK_IMAGE_LAYOUT_GENERAL,
+            dstHandle, VK_IMAGE_LAYOUT_GENERAL,
+            static_cast<uint32_t>(regionCount), copies.data());
+        RecordImageLayoutTransitions(cmd, srcHandle, touched,
+            VK_IMAGE_LAYOUT_GENERAL, srcFinal,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
+
+        endTransfer(message.Future, StagingGrant{}, message.Ticket, message.Waits);
+        return;
+    }
+
+    const int32_t srcTouchedCount = MergeTouchedRanges(std::span<VkImageSubresourceRange>(ranges.data(), regionCount));
+    const int32_t dstTouchedCount = MergeTouchedRanges(std::span<VkImageSubresourceRange>(ranges.data() + regionCount, regionCount));
+    const std::span<const VkImageSubresourceRange> srcTouched(ranges.data(), static_cast<size_t>(srcTouchedCount));
+    const std::span<const VkImageSubresourceRange> dstTouched(ranges.data() + regionCount, static_cast<size_t>(dstTouchedCount));
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
     if (cmd == VK_NULL_HANDLE)
@@ -914,11 +1029,11 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToImageMessag
         return;
     }
 
-    RecordImageLayoutTransition(cmd, srcHandle, srcRange,
+    RecordImageLayoutTransitions(cmd, srcHandle, srcTouched,
         message.SrcImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    RecordImageLayoutTransition(cmd, dstHandle, dstRange,
+    RecordImageLayoutTransitions(cmd, dstHandle, dstTouched,
         message.DstImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -927,12 +1042,12 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToImageMessag
         cmd,
         srcHandle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         dstHandle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        static_cast<uint32_t>(imageCopies.size()), imageCopies.data());
-    RecordImageLayoutTransition(cmd, srcHandle, srcRange,
+        static_cast<uint32_t>(regionCount), copies.data());
+    RecordImageLayoutTransitions(cmd, srcHandle, srcTouched,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcFinal,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_NONE,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
-    RecordImageLayoutTransition(cmd, dstHandle, dstRange,
+    RecordImageLayoutTransitions(cmd, dstHandle, dstTouched,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dstFinal,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
@@ -942,21 +1057,24 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToImageMessag
 
 void ResourceTransferSystem::processMessage(TransferSystemCopyImageToBufferMessage&& message)
 {
+    // the context worker checked every region
     const ImageCreateInfo& srcInfo = message.ImageInfo.CreateInfo;
     const VkImage srcHandle = message.ImageInfo.ImageHandle;
-    const VkImageSubresourceRange srcRange = WholeImageRange(srcInfo);
+    const VkImageAspectFlags barrierAspect = AspectMaskForImage(srcInfo);
+    const VkImageAspectFlags copyAspect = BufferCopyAspect(barrierAspect);
+    const std::span<const BufferImageRegion> regions = message.Regions.View();
 
-    // the mirror of the buffer to image copy: mip 0 of every layer, tightly packed from offset 0. the caller sizes the
-    // buffer (width * height * depth * layers * texel size); there is no format size table to check it here
-    const VkBufferImageCopy copyParams
+    std::array<VkBufferImageCopy, static_cast<size_t>(k_MaxTransferRegions)> copies{};
+    std::array<VkImageSubresourceRange, static_cast<size_t>(k_MaxTransferRegions)> ranges{};
+    for (auto&& [index, region] : std::views::enumerate(regions))
     {
-        0u,
-        0u,
-        0u,
-        VkImageSubresourceLayers{ srcRange.aspectMask, 0u, 0u, srcInfo.ArrayLayers },
-        VkOffset3D{ 0, 0, 0 },
-        ImageExtent(srcInfo)
-    };
+        const size_t regionIndex = static_cast<size_t>(index);
+        copies[regionIndex] = ToVkBufferImageCopy(region, copyAspect);
+        ranges[regionIndex] = TouchedRangeOf(barrierAspect, region.Image.MipLevel, region.Image.BaseArrayLayer, region.Image.LayerCount);
+    }
+
+    const int32_t touchedCount = MergeTouchedRanges(std::span<VkImageSubresourceRange>(ranges.data(), regions.size()));
+    const std::span<const VkImageSubresourceRange> touched(ranges.data(), static_cast<size_t>(touchedCount));
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
     if (cmd == VK_NULL_HANDLE)
@@ -965,12 +1083,12 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToBufferMessa
         return;
     }
 
-    RecordImageLayoutTransition(cmd, srcHandle, srcRange,
+    RecordImageLayoutTransitions(cmd, srcHandle, touched,
         message.ImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    vkCmdCopyImageToBuffer(cmd, srcHandle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, message.BufferInfo.BufferHandle, 1u, &copyParams);
-    RecordImageLayoutTransition(cmd, srcHandle, srcRange,
+    vkCmdCopyImageToBuffer(cmd, srcHandle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, message.BufferInfo.BufferHandle, static_cast<uint32_t>(regions.size()), copies.data());
+    RecordImageLayoutTransitions(cmd, srcHandle, touched,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, message.ImageInfo.AfterLayout,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_NONE,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
@@ -982,20 +1100,24 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToBufferMessa
 
 void ResourceTransferSystem::processMessage(TransferSystemCopyBufferToImageMessage&& message)
 {
+    // the context worker checked every region
     const ImageCreateInfo& dstInfo = message.ImageInfo.CreateInfo;
     const VkImage dstHandle = message.ImageInfo.ImageHandle;
-    const VkImageSubresourceRange dstRange = WholeImageRange(dstInfo);
+    const VkImageAspectFlags barrierAspect = AspectMaskForImage(dstInfo);
+    const VkImageAspectFlags copyAspect = BufferCopyAspect(barrierAspect);
+    const std::span<const BufferImageRegion> regions = message.Regions.View();
 
-    // copies the whole buffer into mip 0 of every layer, tightly packed
-    const VkBufferImageCopy copyParams
+    std::array<VkBufferImageCopy, static_cast<size_t>(k_MaxTransferRegions)> copies{};
+    std::array<VkImageSubresourceRange, static_cast<size_t>(k_MaxTransferRegions)> ranges{};
+    for (auto&& [index, region] : std::views::enumerate(regions))
     {
-        0u,
-        0u,
-        0u,
-        VkImageSubresourceLayers{ dstRange.aspectMask, 0u, 0u, dstInfo.ArrayLayers },
-        VkOffset3D{ 0, 0, 0 },
-        ImageExtent(dstInfo)
-    };
+        const size_t regionIndex = static_cast<size_t>(index);
+        copies[regionIndex] = ToVkBufferImageCopy(region, copyAspect);
+        ranges[regionIndex] = TouchedRangeOf(barrierAspect, region.Image.MipLevel, region.Image.BaseArrayLayer, region.Image.LayerCount);
+    }
+
+    const int32_t touchedCount = MergeTouchedRanges(std::span<VkImageSubresourceRange>(ranges.data(), regions.size()));
+    const std::span<const VkImageSubresourceRange> touched(ranges.data(), static_cast<size_t>(touchedCount));
 
     const VkCommandBuffer cmd = beginTransfer(message.Waits);
     if (cmd == VK_NULL_HANDLE)
@@ -1004,18 +1126,95 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyBufferToImageMessa
         return;
     }
 
-    RecordImageLayoutTransition(cmd, dstHandle, dstRange,
+    RecordImageLayoutTransitions(cmd, dstHandle, touched,
         message.ImageInfo.BeforeLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     // fixed: the copy named the usage layout instead of TRANSFER_DST_OPTIMAL
-    vkCmdCopyBufferToImage(cmd, message.BufferInfo.BufferHandle, dstHandle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copyParams);
-    RecordImageLayoutTransition(cmd, dstHandle, dstRange,
+    vkCmdCopyBufferToImage(cmd, message.BufferInfo.BufferHandle, dstHandle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), copies.data());
+    RecordImageLayoutTransitions(cmd, dstHandle, touched,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, message.ImageInfo.AfterLayout,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
 
     endTransfer(message.Future, StagingGrant{}, message.Ticket, message.Waits);
+}
+
+void ResourceTransferSystem::processMessage(TransferSystemTransferSetMessage&& message)
+{
+    // the data of the set is staged once, and each upload op reads its part by offset. a set with no data stages nothing
+    std::optional<StagingGrant> staging;
+    if (message.Data.Size > 0u)
+    {
+        staging = acquireStaging(message.Data.Size, message.StagingAlignment, message.Ticket);
+        if (!staging.has_value())
+        {
+            failTransfer(message.Future, message.Ticket, rhi::ResourceError::StagingFailed);
+            return;
+        }
+
+        std::memcpy(staging->Destination.Mapped.data(), message.Data.Items.get(), static_cast<size_t>(message.Data.Size));
+        flushStaging(*staging);
+    }
+
+    const VkCommandBuffer cmd = beginTransfer(message.Waits);
+    if (cmd == VK_NULL_HANDLE)
+    {
+        failTransfer(message.Future, message.Ticket, rhi::ResourceError::RecordingFailed);
+        return;
+    }
+
+    const StagingDestination destination = staging.has_value() ? staging->Destination : StagingDestination{};
+    recordTransferSet(cmd, message, destination);
+    transferSetsRecorded.fetch_add(1, std::memory_order_relaxed);
+
+    // the batch counts the whole set as one transfer
+    endTransfer(message.Future, staging.has_value() ? std::move(*staging) : StagingGrant{}, message.Ticket, message.Waits);
+}
+
+void ResourceTransferSystem::recordTransferSet(VkCommandBuffer cmd, const TransferSystemTransferSetMessage& message, const StagingDestination& staging)
+{
+    const std::span<const ResolvedTransferOp> ops(message.Ops.get(), static_cast<size_t>(message.OpCount));
+    const std::span<const int32_t> rangeEnds = message.Set.RangeEnds();
+    const int32_t rangeCount = static_cast<int32_t>(rangeEnds.size());
+    int32_t rangeStart = 0;
+
+    for (int32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex)
+    {
+        const int32_t rangeEnd = rangeEnds[static_cast<size_t>(rangeIndex)];
+        const std::span<const ResolvedTransferOp> rangeOps = ops.subspan(static_cast<size_t>(rangeStart), static_cast<size_t>(rangeEnd - rangeStart));
+        recordTransferSetRange(cmd, rangeOps, staging, rangeIndex == rangeCount - 1);
+        rangeStart = rangeEnd;
+    }
+}
+
+void ResourceTransferSystem::recordTransferSetRange(VkCommandBuffer cmd, std::span<const ResolvedTransferOp> range_ops, const StagingDestination& staging, bool is_last_range)
+{
+    SetBarrierScratch scratch;
+
+    // a range with no image to transition needs no barrier before it: the barrier after the range before it (or the
+    // ordering barrier, for the first range) already made its writes visible
+    const std::span<const VkImageMemoryBarrier2> beforeBarriers = BuildSetImageBarriers(range_ops, SetBarrierPhase::Before, scratch);
+    if (!beforeBarriers.empty())
+    {
+        RecordSetDependency(cmd, false, beforeBarriers);
+        barriersRecorded.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    for (const ResolvedTransferOp& op : range_ops)
+    {
+        RecordTransferSetOp(cmd, op, staging);
+    }
+
+    // the next range reads what this range wrote, so the writes must be visible. the last range needs no memory
+    // barrier: the ordering barrier of the next transfer covers it
+    const bool includeMemoryBarrier = !is_last_range;
+    const std::span<const VkImageMemoryBarrier2> afterBarriers = BuildSetImageBarriers(range_ops, SetBarrierPhase::After, scratch);
+    if (!afterBarriers.empty() || includeMemoryBarrier)
+    {
+        RecordSetDependency(cmd, includeMemoryBarrier, afterBarriers);
+        barriersRecorded.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void ResourceTransferSystem::processMessage([[maybe_unused]] TransferSystemExitMessage&& message) noexcept
@@ -1040,10 +1239,10 @@ namespace
         vkCmdPipelineBarrier2(cmd, &dependency);
     }
 
-    void RecordImageLayoutTransition(
+    void RecordImageLayoutTransitions(
         VkCommandBuffer cmd,
         VkImage image,
-        const VkImageSubresourceRange& range,
+        std::span<const VkImageSubresourceRange> ranges,
         VkImageLayout old_layout,
         VkImageLayout new_layout,
         VkPipelineStageFlags2 src_stage,
@@ -1051,23 +1250,33 @@ namespace
         VkPipelineStageFlags2 dst_stage,
         VkAccessFlags2 dst_access) noexcept
     {
-        const VkImageMemoryBarrier2 barrier
+        std::array<VkImageMemoryBarrier2, static_cast<size_t>(k_MaxTransferRegions)> barriers{};
+
+        for (size_t first = 0u; first < ranges.size(); first += barriers.size())
         {
-            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            nullptr,
-            src_stage,
-            src_access,
-            dst_stage,
-            dst_access,
-            old_layout,
-            new_layout,
-            VK_QUEUE_FAMILY_IGNORED,
-            VK_QUEUE_FAMILY_IGNORED,
-            image,
-            range
-        };
-        const VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, 1, &barrier };
-        vkCmdPipelineBarrier2(cmd, &dependency);
+            const size_t count = std::min(barriers.size(), ranges.size() - first);
+            for (size_t index = 0u; index < count; ++index)
+            {
+                barriers[index] = VkImageMemoryBarrier2
+                {
+                    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                    nullptr,
+                    src_stage,
+                    src_access,
+                    dst_stage,
+                    dst_access,
+                    old_layout,
+                    new_layout,
+                    VK_QUEUE_FAMILY_IGNORED,
+                    VK_QUEUE_FAMILY_IGNORED,
+                    image,
+                    ranges[first + index]
+                };
+            }
+
+            const VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr, 0, 0, nullptr, 0, nullptr, static_cast<uint32_t>(count), barriers.data() };
+            vkCmdPipelineBarrier2(cmd, &dependency);
+        }
     }
 
     VkImageAspectFlags AspectMaskForImage(const ImageCreateInfo& create_info) noexcept
@@ -1075,14 +1284,78 @@ namespace
         return ToVkImageAspect(AspectFromVkFormat(ToVkFormat(create_info.Format)));
     }
 
-    VkImageSubresourceRange WholeImageRange(const ImageCreateInfo& create_info) noexcept
+    VkImageAspectFlags BufferCopyAspect(VkImageAspectFlags image_aspect) noexcept
     {
-        return VkImageSubresourceRange{ AspectMaskForImage(create_info), 0u, create_info.MipLevels, 0u, create_info.ArrayLayers };
+        const bool hasDepthAndStencil = (image_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0u && (image_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0u;
+        return hasDepthAndStencil ? VK_IMAGE_ASPECT_DEPTH_BIT : image_aspect;
     }
 
-    VkExtent3D ImageExtent(const ImageCreateInfo& create_info) noexcept
+    VkImageSubresourceRange TouchedRangeOf(VkImageAspectFlags aspect, int32_t mip_level, int32_t base_layer, int32_t layer_count) noexcept
     {
-        return VkExtent3D{ create_info.Width, std::max(create_info.Height, 1u), std::max(create_info.Depth, 1u) };
+        return VkImageSubresourceRange{ aspect, static_cast<uint32_t>(mip_level), 1u, static_cast<uint32_t>(base_layer), static_cast<uint32_t>(layer_count) };
+    }
+
+    int32_t MergeTouchedRanges(std::span<VkImageSubresourceRange> ranges) noexcept
+    {
+        if (ranges.empty())
+        {
+            return 0;
+        }
+
+        const auto isBefore = [](const VkImageSubresourceRange& first, const VkImageSubresourceRange& second)
+        {
+            return first.baseMipLevel != second.baseMipLevel ? first.baseMipLevel < second.baseMipLevel : first.baseArrayLayer < second.baseArrayLayer;
+        };
+        std::ranges::sort(ranges, isBefore);
+
+        size_t mergedCount = 0u;
+        for (const VkImageSubresourceRange& range : ranges.subspan(1u))
+        {
+            VkImageSubresourceRange& open = ranges[mergedCount];
+            const bool sharesMip = open.baseMipLevel == range.baseMipLevel;
+            const bool touchesOpenRange = range.baseArrayLayer <= open.baseArrayLayer + open.layerCount;
+            if (!sharesMip || !touchesOpenRange)
+            {
+                ++mergedCount;
+                ranges[mergedCount] = range;
+                continue;
+            }
+
+            const uint32_t openEnd = open.baseArrayLayer + open.layerCount;
+            const uint32_t rangeEnd = range.baseArrayLayer + range.layerCount;
+            open.layerCount = std::max(openEnd, rangeEnd) - open.baseArrayLayer;
+        }
+
+        return static_cast<int32_t>(mergedCount + 1u);
+    }
+
+    VkBufferImageCopy ToVkBufferImageCopy(const BufferImageRegion& region, VkImageAspectFlags aspect) noexcept
+    {
+        const ImageRegion& image = region.Image;
+        return VkBufferImageCopy
+        {
+            region.BufferOffset,
+            static_cast<uint32_t>(region.BufferRowTexels),
+            static_cast<uint32_t>(region.BufferImageRows),
+            VkImageSubresourceLayers{ aspect, static_cast<uint32_t>(image.MipLevel), static_cast<uint32_t>(image.BaseArrayLayer), static_cast<uint32_t>(image.LayerCount) },
+            VkOffset3D{ image.X, image.Y, image.Z },
+            VkExtent3D{ static_cast<uint32_t>(image.Width), static_cast<uint32_t>(image.Height), static_cast<uint32_t>(image.Depth) }
+        };
+    }
+
+    VkImageCopy ToVkImageCopy(const ImageCopyRegion& region, VkImageAspectFlags src_aspect, VkImageAspectFlags dst_aspect) noexcept
+    {
+        const ImageRegion& source = region.Source;
+        const ImageRegion& destination = region.Destination;
+        const uint32_t layerCount = static_cast<uint32_t>(source.LayerCount);
+        return VkImageCopy
+        {
+            VkImageSubresourceLayers{ src_aspect, static_cast<uint32_t>(source.MipLevel), static_cast<uint32_t>(source.BaseArrayLayer), layerCount },
+            VkOffset3D{ source.X, source.Y, source.Z },
+            VkImageSubresourceLayers{ dst_aspect, static_cast<uint32_t>(destination.MipLevel), static_cast<uint32_t>(destination.BaseArrayLayer), layerCount },
+            VkOffset3D{ destination.X, destination.Y, destination.Z },
+            VkExtent3D{ static_cast<uint32_t>(source.Width), static_cast<uint32_t>(source.Height), static_cast<uint32_t>(source.Depth) }
+        };
     }
 
     uint32_t MergeWaits(
@@ -1124,5 +1397,234 @@ namespace
         }
 
         return merged;
+    }
+
+    SetTransition MakeSetTransition(VkImage image, const VkImageSubresourceRange& range, VkImageLayout caller_layout, bool is_read, SetBarrierPhase phase) noexcept
+    {
+        const VkImageLayout transferLayout = is_read ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        const bool isBefore = phase == SetBarrierPhase::Before;
+        return SetTransition
+        {
+            reinterpret_cast<uint64_t>(image),
+            range,
+            isBefore ? caller_layout : transferLayout,
+            isBefore ? transferLayout : caller_layout,
+            is_read
+        };
+    }
+
+    size_t CollectSetTransitions(std::span<const ResolvedTransferOp> range_ops, SetBarrierPhase phase, std::span<SetTransition> out) noexcept
+    {
+        const bool isBefore = phase == SetBarrierPhase::Before;
+        size_t count = 0u;
+
+        for (const ResolvedTransferOp& op : range_ops)
+        {
+            const bool writesImageFromBuffer = op.Kind == TransferOpKind::UploadImage || op.Kind == TransferOpKind::CopyBufferToImage;
+            if (writesImageFromBuffer)
+            {
+                const ImageRegion& box = op.BufferImage.Image;
+                const VkImageSubresourceRange range = TouchedRangeOf(op.DestinationAspect, box.MipLevel, box.BaseArrayLayer, box.LayerCount);
+                const VkImageLayout layout = isBefore ? op.DestinationBeforeLayout : op.DestinationAfterLayout;
+                out[count] = MakeSetTransition(op.DestinationImage, range, layout, false, phase);
+                ++count;
+            }
+
+            if (op.Kind == TransferOpKind::CopyImageToBuffer)
+            {
+                const ImageRegion& box = op.BufferImage.Image;
+                const VkImageSubresourceRange range = TouchedRangeOf(op.SourceAspect, box.MipLevel, box.BaseArrayLayer, box.LayerCount);
+                const VkImageLayout layout = isBefore ? op.SourceBeforeLayout : op.SourceAfterLayout;
+                out[count] = MakeSetTransition(op.SourceImage, range, layout, true, phase);
+                ++count;
+            }
+
+            if (op.Kind == TransferOpKind::CopyImage)
+            {
+                const ImageRegion& source = op.Image.Source;
+                const ImageRegion& destination = op.Image.Destination;
+                const VkImageSubresourceRange sourceRange = TouchedRangeOf(op.SourceAspect, source.MipLevel, source.BaseArrayLayer, source.LayerCount);
+                const VkImageSubresourceRange destinationRange = TouchedRangeOf(op.DestinationAspect, destination.MipLevel, destination.BaseArrayLayer, source.LayerCount);
+                out[count] = MakeSetTransition(op.SourceImage, sourceRange, isBefore ? op.SourceBeforeLayout : op.SourceAfterLayout, true, phase);
+                ++count;
+                out[count] = MakeSetTransition(op.DestinationImage, destinationRange, isBefore ? op.DestinationBeforeLayout : op.DestinationAfterLayout, false, phase);
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    bool SetTransitionIsBefore(const SetTransition& first, const SetTransition& second) noexcept
+    {
+        const auto firstKey = std::tie(first.Image, first.OldLayout, first.NewLayout, first.IsRead, first.Range.baseMipLevel, first.Range.baseArrayLayer);
+        const auto secondKey = std::tie(second.Image, second.OldLayout, second.NewLayout, second.IsRead, second.Range.baseMipLevel, second.Range.baseArrayLayer);
+        return firstKey < secondKey;
+    }
+
+    bool SetTransitionsShareBarrier(const SetTransition& first, const SetTransition& second) noexcept
+    {
+        return first.Image == second.Image && first.OldLayout == second.OldLayout && first.NewLayout == second.NewLayout && first.IsRead == second.IsRead;
+    }
+
+    VkImageMemoryBarrier2 MakeSetImageBarrier(const SetTransition& transition, const VkImageSubresourceRange& range, SetBarrierPhase phase) noexcept
+    {
+        // the stages and accesses are the ones of the single transfers. stages are limited to the ones a transfer queue has
+        const bool isBefore = phase == SetBarrierPhase::Before;
+        const VkAccessFlags2 beforeDestinationAccess = transition.IsRead ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        const VkAccessFlags2 afterSourceAccess = transition.IsRead ? VK_ACCESS_2_NONE : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+
+        return VkImageMemoryBarrier2
+        {
+            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            nullptr,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            isBefore ? VK_ACCESS_2_TRANSFER_WRITE_BIT : afterSourceAccess,
+            isBefore ? VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            isBefore ? beforeDestinationAccess : VK_ACCESS_2_NONE,
+            transition.OldLayout,
+            transition.NewLayout,
+            VK_QUEUE_FAMILY_IGNORED,
+            VK_QUEUE_FAMILY_IGNORED,
+            reinterpret_cast<VkImage>(transition.Image),
+            range
+        };
+    }
+
+    std::span<const VkImageMemoryBarrier2> BuildSetImageBarriers(std::span<const ResolvedTransferOp> range_ops, SetBarrierPhase phase, SetBarrierScratch& scratch) noexcept
+    {
+        const size_t transitionCount = CollectSetTransitions(range_ops, phase, scratch.Transitions);
+        const std::span<SetTransition> transitions(scratch.Transitions.data(), transitionCount);
+        std::ranges::sort(transitions, SetTransitionIsBefore);
+
+        for (size_t index = 0u; index < transitionCount; ++index)
+        {
+            scratch.Ranges[index] = transitions[index].Range;
+        }
+
+        size_t barrierCount = 0u;
+        size_t groupStart = 0u;
+        while (groupStart < transitionCount)
+        {
+            size_t groupEnd = groupStart + 1u;
+            while (groupEnd < transitionCount && SetTransitionsShareBarrier(transitions[groupStart], transitions[groupEnd]))
+            {
+                ++groupEnd;
+            }
+
+            // ranges of one image that touch merge, so that no subresource is in two barriers of one call
+            const std::span<VkImageSubresourceRange> groupRanges(scratch.Ranges.data() + groupStart, groupEnd - groupStart);
+            const size_t mergedCount = static_cast<size_t>(MergeTouchedRanges(groupRanges));
+            for (size_t mergedIndex = 0u; mergedIndex < mergedCount; ++mergedIndex)
+            {
+                scratch.Barriers[barrierCount] = MakeSetImageBarrier(transitions[groupStart], groupRanges[mergedIndex], phase);
+                ++barrierCount;
+            }
+
+            groupStart = groupEnd;
+        }
+
+        return std::span<const VkImageMemoryBarrier2>(scratch.Barriers.data(), barrierCount);
+    }
+
+    void RecordSetDependency(VkCommandBuffer cmd, bool include_memory_barrier, std::span<const VkImageMemoryBarrier2> image_barriers) noexcept
+    {
+        const VkMemoryBarrier2 memoryBarrier
+        {
+            VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+            nullptr,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT
+        };
+        const VkDependencyInfo dependency
+        {
+            VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            nullptr,
+            0,
+            include_memory_barrier ? 1u : 0u,
+            include_memory_barrier ? &memoryBarrier : nullptr,
+            0,
+            nullptr,
+            static_cast<uint32_t>(image_barriers.size()),
+            image_barriers.data()
+        };
+        vkCmdPipelineBarrier2(cmd, &dependency);
+    }
+
+    void RecordTransferSetOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept
+    {
+        switch (op.Kind)
+        {
+        case TransferOpKind::UploadBuffer:
+            RecordUploadBufferOp(cmd, op, staging);
+            break;
+        case TransferOpKind::UploadImage:
+            RecordUploadImageOp(cmd, op, staging);
+            break;
+        case TransferOpKind::FillBuffer:
+            RecordFillBufferOp(cmd, op);
+            break;
+        case TransferOpKind::CopyBuffer:
+            RecordCopyBufferOp(cmd, op);
+            break;
+        case TransferOpKind::CopyBufferToImage:
+            RecordCopyBufferToImageOp(cmd, op);
+            break;
+        case TransferOpKind::CopyImageToBuffer:
+            RecordCopyImageToBufferOp(cmd, op);
+            break;
+        case TransferOpKind::CopyImage:
+            RecordCopyImageOp(cmd, op);
+            break;
+        case TransferOpKind::Invalid:
+            break;
+        }
+    }
+
+    void RecordUploadBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept
+    {
+        // the source offset of the op is an offset into the data, which starts at the start of the staging range
+        const VkBufferCopy copy{ staging.Offset + op.Buffer.SourceOffset, op.Buffer.DestinationOffset, op.Buffer.Size };
+        vkCmdCopyBuffer(cmd, staging.Buffer, op.DestinationBuffer, 1u, &copy);
+    }
+
+    void RecordUploadImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op, const StagingDestination& staging) noexcept
+    {
+        BufferImageRegion region = op.BufferImage;
+        region.BufferOffset += staging.Offset;
+
+        const VkBufferImageCopy copy = ToVkBufferImageCopy(region, BufferCopyAspect(op.DestinationAspect));
+        vkCmdCopyBufferToImage(cmd, staging.Buffer, op.DestinationImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copy);
+    }
+
+    void RecordFillBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept
+    {
+        vkCmdFillBuffer(cmd, op.DestinationBuffer, op.Buffer.DestinationOffset, op.Buffer.Size, op.FillValue);
+    }
+
+    void RecordCopyBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept
+    {
+        const VkBufferCopy copy{ op.Buffer.SourceOffset, op.Buffer.DestinationOffset, op.Buffer.Size };
+        vkCmdCopyBuffer(cmd, op.SourceBuffer, op.DestinationBuffer, 1u, &copy);
+    }
+
+    void RecordCopyBufferToImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept
+    {
+        const VkBufferImageCopy copy = ToVkBufferImageCopy(op.BufferImage, BufferCopyAspect(op.DestinationAspect));
+        vkCmdCopyBufferToImage(cmd, op.SourceBuffer, op.DestinationImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copy);
+    }
+
+    void RecordCopyImageToBufferOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept
+    {
+        const VkBufferImageCopy copy = ToVkBufferImageCopy(op.BufferImage, BufferCopyAspect(op.SourceAspect));
+        vkCmdCopyImageToBuffer(cmd, op.SourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, op.DestinationBuffer, 1u, &copy);
+    }
+
+    void RecordCopyImageOp(VkCommandBuffer cmd, const ResolvedTransferOp& op) noexcept
+    {
+        const VkImageCopy copy = ToVkImageCopy(op.Image, op.SourceAspect, op.DestinationAspect);
+        vkCmdCopyImage(cmd, op.SourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, op.DestinationImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copy);
     }
 }

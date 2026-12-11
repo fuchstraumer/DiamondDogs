@@ -38,9 +38,9 @@ namespace rhi
         WrongResourceKind = 5,
         /** @brief An invalid domain, a size of zero, an extent of zero, or an invalid format. */
         InvalidCreateInfo = 6,
-        /** @brief DeviceAddressBuffer usage on a context without device addresses, or a raytracing usage. */
+        /** @brief DeviceAddress usage on a context without device addresses, or a usage that needs a device feature that the context does not enable (ray tracing, micromaps, transform feedback, generated commands, fragment density maps). */
         UnsupportedUsage = 7,
-        /** @brief The resource lacks the CopySource, CopyDestination, TransferSource or TransferDestination usage. */
+        /** @brief The resource lacks the TransferSource or TransferDestination usage. */
         MissingTransferUsage = 8,
         /** @brief A fill offset or size that is not a multiple of 4. */
         InvalidFillRange = 9,
@@ -82,6 +82,26 @@ namespace rhi
         InvalidPlacement = 29,
         /** @brief A destroy of a heap that still has placed resources that are not freed yet. The heap stays alive. */
         HeapInUse = 30,
+        /** @brief A region call or an upload with a bad range. The causes for buffers are a size of 0 (regions only); a
+         *  range outside the source or the destination; an offset or a size that is not a multiple of 4; two ranges that
+         *  overlap (in a copy inside one buffer, or two upload pieces in the destination); no region; and more than
+         *  k_MaxTransferRegions regions. The causes for images are an extent or a layer count of 0; a mip level, a layer
+         *  range or a box outside the image; a box of a block-compressed format that is off the block edges; a buffer
+         *  offset that is not a multiple of the staging alignment of the format; a row length or an image height that
+         *  is too small or not a multiple of the block size; a box whose texels end outside the buffer (or outside the
+         *  data of an upload piece); two boxes that touch the same texels in a copy inside one image; and `Discard` as
+         *  `Before` with a box that does not cover its whole subresource. A copy inside one image whose two usages
+         *  differ also fails with it. The whole call fails and nothing is recorded or written. */
+        InvalidRegion = 31,
+        /** @brief A transfer set that the context cannot take. The causes are a set with no op or with more than
+         *  k_MaxTransferSetOps ops; range ends that are empty, not rising, or whose last value is not the op count; an
+         *  op of an invalid kind; an upload whose bytes are not inside `TransferSetDesc::Data`; a destination in
+         *  host-visible memory (a set is device side only); and a copy that reads and writes one resource. The whole
+         *  set fails and nothing is recorded. */
+        InvalidTransferSet = 32,
+        /** @brief Two ops of one range that write one resource, or that read and write one resource. Debug builds
+         *  only: a release build does not look for it. */
+        RangeHazard = 33,
     };
 
     [[nodiscard]] std::string_view ToString(ResourceError error) noexcept;
@@ -154,6 +174,10 @@ namespace rhi
         /** @brief Returns the value. Valid in the Created and Complete states only, so check State() first. The
          *  reference stays valid while this future lives. */
         [[nodiscard]] const T& Get() const noexcept;
+        /** @brief Returns the facts that the creating call set, for ResourceFuture<GraphicsResource> only. Valid in the
+         *  Created and Complete states only, as Get() is. The reference stays valid while this future lives. It takes
+         *  no lock and no wait. */
+        [[nodiscard]] const ResourceDescription& Description() const noexcept;
 
     private:
         friend class FutureTable;
@@ -164,6 +188,8 @@ namespace rhi
     const GraphicsResource& ResourceFuture<GraphicsResource>::Get() const noexcept;
     template<>
     void* const& ResourceFuture<void*>::Get() const noexcept;
+    template<>
+    const ResourceDescription& ResourceFuture<GraphicsResource>::Description() const noexcept;
 
     extern template class ResourceFuture<GraphicsResource>;
     extern template class ResourceFuture<void*>;

@@ -455,6 +455,8 @@ def generate_cascade_tables(config_args: dict) -> list:
     m_min = float(margin_bounds.min)
     m_max = float(margin_bounds.max)
 
+    # the largest a tile may be, as a fraction of the tile before it
+    max_tile_ratio = 0.75
     edges = lam_max * (lam_min / lam_max) ** (np.arange(n + 1, dtype=np.float64) / n)
 
     tables = []
@@ -475,6 +477,12 @@ def generate_cascade_tables(config_args: dict) -> list:
             L = math.sqrt(L_lo * L_hi)
             if j == 0:
                 L = min(L, 1.5 * lam_max)
+            else:
+                # Each tile must be smaller than the one before: the shaders fade a cascade at a multiple of its tile
+                # size, so a larger tile would fade out after the cascade above it. L_lo still holds W waves
+                L = max(min(L, max_tile_ratio * length_scales[j - 1]), L_lo)
+                if L >= length_scales[j - 1]:
+                    print(f"WARNING: N={N} cascade {j}: tile {L:.1f} m is not smaller than the one before")
             k_low = 0.0001 if j == 0 else (2.0 * math.pi / lam_long)
             k_high = 2.0 * math.pi / lam_short
             length_scales.append(L)

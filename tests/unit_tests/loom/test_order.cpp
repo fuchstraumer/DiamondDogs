@@ -1,4 +1,6 @@
 #include "Declarations.hpp"
+#include "PassStatements.hpp"
+#include "ResourceFlags.hpp"
 #include "freeze/FrozenGraph.hpp"
 #include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"
@@ -8,10 +10,13 @@
 #include "PassBuilders.hpp"
 #include "freeze_test_helpers.hpp"
 #include "order/OrderContext.hpp"
+#include "order/Sort.hpp"
 #include "order/OrderedGraph.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <source_location>
+#include <utility>
 #include <vector>
 #include <gtest/gtest.h>
 
@@ -459,6 +464,24 @@ TEST(Order, PreviousReadGetsNoEdge)
     ASSERT_TRUE(ordered.has_value()) << sink.Diagnostics().size() << " diagnostics";
     EXPECT_TRUE(DataFlowEdges(*ordered).empty());
     EXPECT_EQ(PassOrder(*ordered), (std::vector<int32_t>{ 0, 1 }));
+}
+
+// When no explicit Sequence or anchor orders them, an imported buffer with one writer still orders writer -> reader via DataFlow.
+TEST(Order, ImportedSingleWriterUnorderedStillOrdersWriterFirst)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Data, .ByteSize = 64 });
+
+    graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
+    graph.AddDispatch(k_Second, k_EveryFrame, k_Graphics, BindData);
+
+    loom::CollectingSink sink;
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrderWithAccesses(graph, sink, { { k_Read }, { k_Write } });
+
+    ASSERT_TRUE(ordered.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    EXPECT_EQ(sink.ErrorCount(), 0);
+    EXPECT_EQ(DataFlowEdges(*ordered).size(), 1u);
+    EXPECT_EQ(PassOrder(*ordered), (std::vector<int32_t>{ 1, 0 }));
 }
 
 // The anchors put the reader before the writer, and the data puts it after. The graph never picks one in silence (Q3b):
@@ -1024,7 +1047,7 @@ TEST(Order, UploadBufferNeedsNoWriter)
 TEST(Order, ImportNeedsNoWriter)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
-    const ImageFormat format{ ImageComponentFormats::R8, ImageDataType::UNorm };
+    const lodestone::TextureFormat format = lodestone::TextureFormat::R8Unorm;
     graph.Import(loom::ImportDeclaration{ .Key = k_DataAsImage, .Expectation = loom::ImageExpectation::AnyExtent(format, 1) });
 
     auto readImport = [](loom::DispatchBuilder& pass)
@@ -1290,7 +1313,7 @@ TEST(Order, ReadbackKeepsTheLastWriteLive)
 TEST(Order, ImportKeepsTheLastWriteLive)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
-    const ImageFormat format{ ImageComponentFormats::R8, ImageDataType::UNorm };
+    const lodestone::TextureFormat format = lodestone::TextureFormat::R8Unorm;
     graph.Import(loom::ImportDeclaration{ .Key = k_DataAsImage, .Expectation = loom::ImageExpectation::AnyExtent(format, 1) });
 
     auto writeImport = [](loom::DispatchBuilder& pass)

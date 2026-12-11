@@ -24,6 +24,8 @@ RWStructuredBuffer<float4> PqDecodeOut;
 RWStructuredBuffer<float4> ScRgbEncodeOut;
 RWStructuredBuffer<float4> ScRgbDecodeOut;
 RWStructuredBuffer<float4> KelvinOut;
+RWStructuredBuffer<float4> Bt709YCbCrOut;
+RWStructuredBuffer<float4> LimitedRange8Out;
 
 // the samples span [0, 64], and a decode function reads a signal in [0, 1]
 static const float k_SampleRange = 64.0;
@@ -64,4 +66,9 @@ void ColorMathCS(uint3 threadId : SV_DispatchThreadID)
     ScRgbDecodeOut[index] = float4(ScRgbDecode(inputRgb), 0.0);
 
     KelvinOut[index] = float4(KelvinToAp1(kelvin), 0.0);
+
+    // Y'CbCr reads a signal in [0, 1], like the decode functions
+    const float3 ycbcr = Bt709RgbToYCbCr(signal);
+    Bt709YCbCrOut[index] = float4(ycbcr, 0.0);
+    LimitedRange8Out[index] = float4(YCbCrToLimitedRange8(ycbcr), 0.0);
 }

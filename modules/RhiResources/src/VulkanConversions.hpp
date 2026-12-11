@@ -1,7 +1,7 @@
 #pragma once
 #ifndef RESOURCE_CONTEXT_VULKAN_CONVERSIONS_HPP
 #define RESOURCE_CONTEXT_VULKAN_CONVERSIONS_HPP
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceTypes.hpp"
 #include <cstdint>
 #include <span>
@@ -14,12 +14,23 @@
     work left is translating those into Vulkan values at the point of creation.
 */
 
-/** @brief Returns false for the raytracing usages, which are refused until raytracing is designed. Returns false for
- *  DeviceAddressBuffer when the context was created without device addresses: VMA asserts on that buffer. */
+/** @brief Returns false for the usages that need a device feature that the context does not enable: acceleration
+ *  structures, micromaps, shader binding tables, transform feedback and generated commands. Returns false for
+ *  DeviceAddress when the context was created without device addresses: VMA asserts on that buffer. */
 [[nodiscard]] bool BufferUsageIsSupported(BufferUsageBits usage, bool device_addresses_enabled) noexcept;
 
-/** @brief Returns the Vulkan usage flags for the usage bits. Transfer usage comes only from CopySource and
- *  CopyDestination: the flags have a cost on some hardware, so they are not added to every buffer. */
+/** @brief Returns false for the image usages that need a device extension that the context does not enable
+ *  (FragmentDensityMapRead). */
+[[nodiscard]] bool ImageUsageIsSupported(ImageUsageBits usage) noexcept;
+
+/** @brief Returns true when the usage has a video bit. Vulkan then needs a VkVideoProfileListInfoKHR in the pNext chain of
+ *  the create info. */
+[[nodiscard]] bool BufferUsageNeedsVideoProfile(BufferUsageBits usage) noexcept;
+/** @brief As BufferUsageNeedsVideoProfile, for an image. */
+[[nodiscard]] bool ImageUsageNeedsVideoProfile(ImageUsageBits usage) noexcept;
+
+/** @brief Returns the Vulkan usage flags for the usage bits. Transfer usage comes only from TransferSource and
+ *  TransferDestination: the flags have a cost on some hardware, so they are not added to every buffer. */
 [[nodiscard]] VkBufferUsageFlags ToVkBufferUsage(BufferUsageBits usage, bool has_texel_view) noexcept;
 /** @brief Returns the Vulkan usage flags for the usage bits. Transfer usage comes only from TransferSource and
  *  TransferDestination. */
@@ -29,8 +40,9 @@
  *  this, so that a query answers for the buffer that the create makes. The result points into `queue_family_indices`,
  *  which must outlive it. */
 [[nodiscard]] VkBufferCreateInfo ToVkBufferCreateInfo(const BufferCreateInfo& create_info, std::span<const uint32_t> queue_family_indices) noexcept;
-/** @brief As ToVkBufferCreateInfo, for an image. Adds the cube-compatible flag for a cube view, concurrent sharing
- *  across the queue families, optimal tiling and the sample count. */
+/** @brief As ToVkBufferCreateInfo, for an image. Adds the cube-compatible flag for a cube view, the mutable-format and
+ *  extended-usage flags for a multi-planar format, concurrent sharing across the queue families, optimal tiling and the
+ *  sample count. The pNext chain is empty: a video create sets it after the call. */
 [[nodiscard]] VkImageCreateInfo ToVkImageCreateInfo(const ImageCreateInfo& create_info, std::span<const uint32_t> queue_family_indices) noexcept;
 
 [[nodiscard]] VkImageType ToVkImageType(ImageType type) noexcept;
@@ -49,8 +61,8 @@
 [[nodiscard]] VkCompareOp ToVkCompareOp(ImageCompareOp op) noexcept;
 [[nodiscard]] VkSamplerCreateInfo ToVkSamplerCreateInfo(const SamplerCreateInfo& create_info) noexcept;
 
-/** @brief Returns the image layout that the usage bits need. Used by the barriers and by the context, which derives
- *  the layouts of a transfer from the caller's usages. */
+/** @brief Returns the image layout that the usage bits need, as a cast of `ImageLayoutOfUsage`, so that one table
+ *  exists. Used by the context, which derives the layouts of a transfer from the caller's usages. */
 [[nodiscard]] VkImageLayout ImageLayoutFromUsageBits(ImageUsageBits bits) noexcept;
 
 [[nodiscard]] VmaMemoryUsage ToVmaMemoryUsage(ResourceDomain domain) noexcept;

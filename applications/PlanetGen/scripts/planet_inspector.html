@@ -1,0 +1,1476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>PlanetGen Capture &amp; Telemetry Inspector</title>
+<style>
+  :root {
+    --bg: #0d1016;
+    --panel: #141922;
+    --panel-alt: #1a212d;
+    --border: #263142;
+    --text: #dce4f0;
+    --muted: #8494aa;
+    --accent: #4aa3ff;
+    --accent-dim: #1d3c60;
+    --warn: #f5a623;
+    --good: #4cd97b;
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px; overflow: hidden;
+    user-select: none;
+  }
+  #app {
+    display: grid;
+    grid-template-rows: 44px 1fr 56px;
+    grid-template-columns: 1fr 340px;
+    width: 100vw; height: 100vh;
+  }
+  /* Top bar */
+  #topbar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    overflow-x: auto; white-space: nowrap;
+  }
+  .brand { font-weight: 700; color: var(--accent); letter-spacing: 0.4px; margin-right: 4px; }
+  select, button, input[type="text"], textarea {
+    background: var(--panel-alt); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px;
+    font-family: var(--sans); font-size: 12px;
+  }
+  select { padding: 4px 6px; max-width: 310px; }
+  button { padding: 4px 9px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
+  .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+  #layer-pills { display: flex; gap: 4px; align-items: center; }
+  .pill { padding: 3px 8px; border-radius: 3px; font-size: 12px; font-family: var(--mono); }
+  .pill kbd { opacity: 0.55; font-size: 10px; margin-right: 4px; }
+
+  /* Viewport */
+  #viewport-wrap {
+    position: relative; overflow: hidden; background: #07090d;
+    cursor: grab;
+  }
+  #viewport-wrap.panning { cursor: grabbing; }
+  #viewport-wrap.roi-mode { cursor: crosshair; }
+  #canvas { display: block; width: 100%; height: 100%; }
+  #hud-tl, #hud-bl {
+    position: absolute; left: 10px; pointer-events: none;
+    background: rgba(13, 16, 22, 0.82); border: 1px solid var(--border);
+    border-radius: 4px; padding: 5px 8px; font-family: var(--mono); font-size: 11px;
+    line-height: 1.45; backdrop-filter: blur(4px);
+  }
+  #hud-tl { top: 10px; }
+  #hud-bl { bottom: 10px; color: var(--muted); }
+  #wipe-badge {
+    position: absolute; top: 10px; right: 10px; pointer-events: none;
+    background: rgba(13, 16, 22, 0.85); border: 1px solid var(--accent);
+    border-radius: 4px; padding: 4px 8px; font-family: var(--mono); font-size: 11px;
+    display: none;
+  }
+
+  /* Right sidebar */
+  #sidebar {
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow-y: auto;
+    padding: 10px; gap: 10px;
+    user-select: text;
+  }
+  .card {
+    background: var(--panel-alt); border: 1px solid var(--border);
+    border-radius: 6px; padding: 9px 10px;
+  }
+  .card h3 {
+    margin: 0 0 6px 0; font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.7px; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .kv {
+    display: grid; grid-template-columns: 98px 1fr; gap: 3px 8px;
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--text); word-break: break-word; }
+  .badge {
+    display: inline-block; padding: 1px 5px; border-radius: 3px;
+    font-family: var(--mono); font-size: 10px; background: var(--accent-dim); color: #cde6ff;
+  }
+  .badge.warn { background: #3f2d11; color: var(--warn); }
+  .badge.good { background: #143824; color: var(--good); }
+  textarea#query-preview {
+    width: 100%; height: 155px; resize: vertical;
+    font-family: var(--mono); font-size: 11px; padding: 6px;
+    background: #0b0e14; color: #c8d7ec; line-height: 1.38;
+  }
+  input#query-note { width: 100%; padding: 5px 7px; margin-bottom: 6px; }
+  .btn-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .btn-primary { background: var(--accent-dim); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+  /* Bottom transport */
+  #transport {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 14px;
+    background: var(--panel); border-top: 1px solid var(--border);
+  }
+  #scrubber { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  #frame-label { font-family: var(--mono); font-size: 12px; min-width: 145px; text-align: right; }
+  #cache-label { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 110px; text-align: right; }
+  .keys-help { font-size: 11px; color: var(--muted); line-height: 1.5; font-family: var(--mono); }
+  kbd {
+    background: #0b0e14; border: 1px solid var(--border); border-radius: 3px;
+    padding: 0 4px; font-family: var(--mono); font-size: 10px; color: var(--text);
+  }
+  /* Layer legend colorbar + live stats pips */
+  .legend-desc { font-size: 11px; color: var(--muted); margin-bottom: 8px; line-height: 1.35; }
+  .cbar-wrap { position: relative; margin: 16px 2px 6px 2px; }
+  .cbar { height: 14px; border-radius: 3px; border: 1px solid var(--border); width: 100%; }
+  .cbar-ticks { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 3px; }
+  .pip {
+    position: absolute; top: -11px; transform: translateX(-50%);
+    width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 7px solid #fff; pointer-events: auto; cursor: help;
+  }
+  .pip-line {
+    position: absolute; top: 0; width: 1.5px; height: 14px; transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .pip-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; font-family: var(--mono); font-size: 10.5px; color: var(--text); }
+  .pip-tag { display: inline-flex; align-items: center; gap: 4px; }
+  .pip-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .swatch-list { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+  .swatch-row { display: flex; align-items: center; gap: 7px; }
+  .swatch { width: 12px; height: 12px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.2); flex: none; }
+  #hidden-videos { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; overflow: hidden; }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- TOP BAR -->
+  <div id="topbar">
+    <span class="brand">PLANETGEN</span>
+    <select id="run-select" title="Capture run"></select>
+    <button id="btn-refresh" title="Rescan capture directory (R)">↻</button>
+    <select id="proj-select" title="Projection / Resolution"></select>
+    <div class="sep"></div>
+    <div id="layer-pills"></div>
+    <div class="sep"></div>
+    <select id="compare-select" title="Split-wipe comparison layer">
+      <option value="">Compare: Off</option>
+    </select>
+    <button id="btn-nearest" class="active" title="Nearest-neighbor pixel rendering (N)">Pixel Crisp</button>
+    <button id="btn-fit" title="Fit to view (F)">Fit</button>
+    <button id="btn-1x" title="1:1 native pixel zoom (0)">1:1</button>
+  </div>
+
+  <!-- CANVAS VIEWPORT -->
+  <div id="viewport-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="hud-tl">Loading runs...</div>
+    <div id="wipe-badge"></div>
+    <div id="hud-bl">Wheel: zoom &middot; Drag: pan &middot; Click: probe cell &middot; Shift+Drag: ROI box &middot; &larr;/&rarr;: frame &middot; 1-9: layer &middot; C: copy query</div>
+  </div>
+
+  <!-- RIGHT INSPECTOR SIDEBAR -->
+  <div id="sidebar">
+    <div class="card" id="legend-card">
+      <h3>
+        <span id="legend-title">Layer Key</span>
+        <span id="legend-badge" class="badge">—</span>
+      </h3>
+      <div id="legend-body"></div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Cell Probe</span>
+        <span id="probe-badge" class="badge">click map</span>
+      </h3>
+      <div class="kv" id="probe-kv">
+        <span class="k">status</span><span class="v">Hover or click on the map</span>
+      </div>
+    </div>
+
+    <div class="card" id="roi-card" style="display:none;">
+      <h3>
+        <span>ROI Box (Shift+Drag)</span>
+        <button id="btn-clear-roi" style="padding:1px 6px;font-size:10px;">Clear</button>
+      </h3>
+      <div class="kv" id="roi-kv"></div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Agent Query Builder</span>
+        <span id="copy-status" class="badge good" style="display:none;">Copied!</span>
+      </h3>
+      <input id="query-note" type="text" placeholder="Optional note (e.g. 'why is this ridge one-sided?')" />
+      <textarea id="query-preview" readonly></textarea>
+      <div class="btn-row">
+        <button id="btn-copy-query" class="btn-primary">Copy Query (C)</button>
+        <button id="btn-clear-pin">Clear Pin</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><span>Shortcuts</span></h3>
+      <div class="keys-help">
+        <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> Prev / Next frame (<kbd>Shift</kbd> &times;5)<br/>
+        <kbd>Space</kbd> Play / Pause &middot; <kbd>Home</kbd>/<kbd>End</kbd> First/Last<br/>
+        <kbd>1</kbd>–<kbd>9</kbd> Switch layer &middot; <kbd>Q</kbd>/<kbd>E</kbd> Cycle layer<br/>
+        <kbd>S</kbd> Toggle compare wipe &middot; <kbd>N</kbd> Pixel crisp<br/>
+        <kbd>F</kbd> Fit view &middot; <kbd>0</kbd> 1:1 pixels &middot; <kbd>C</kbd> Copy query
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM TRANSPORT BAR -->
+  <div id="transport">
+    <button id="btn-prev" title="Previous frame">&lsaquo;</button>
+    <button id="btn-play" title="Play/Pause (Space)">Play</button>
+    <button id="btn-next" title="Next frame">&rsaquo;</button>
+    <select id="fps-select" title="Playback FPS">
+      <option value="2">2 fps</option>
+      <option value="5">5 fps</option>
+      <option value="10" selected>10 fps</option>
+      <option value="20">20 fps</option>
+      <option value="30">30 fps</option>
+    </select>
+    <input id="scrubber" type="range" min="0" max="0" value="0" step="1" />
+    <span id="frame-label">—</span>
+    <span id="cache-label">cache: 0</span>
+  </div>
+</div>
+
+<div id="hidden-videos">
+  <video id="video-primary" muted playsinline preload="auto"></video>
+  <video id="video-compare" muted playsinline preload="auto"></video>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("canvas");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const wrap = $("viewport-wrap");
+  const vidPrimary = $("video-primary");
+  const vidCompare = $("video-compare");
+
+  // Application state
+  const state = {
+    runs: [],
+    run: null,
+    proj: "",
+    layer: "",
+    compareLayer: "",
+    framePos: 0,
+    indices: [],
+    // View transform: screen = offset + img * zoom
+    zoom: 1.0,
+    offX: 0.0,
+    offY: 0.0,
+    imgW: 1024,
+    imgH: 512,
+    nearest: true,
+    wipeX: 0.5, // normalized viewport X [0..1]
+    draggingWipe: false,
+    panning: false,
+    panStartX: 0, panStartY: 0,
+    panOrigX: 0, panOrigY: 0,
+    roiDragging: false,
+    roi: null,      // { x0, y0, x1, y1 } in image pixel coords
+    roiData: null,
+    pin: null,      // { px, py, u, v, data }
+    hover: null,    // { px, py, u, v, data }
+    playing: false,
+    playTimer: null,
+    // Video mode fields
+    videoStepSec: 1.0 / 30.0,
+    videoDuration: 0,
+  };
+
+  // Off-thread decoded ImageBitmap LRU cache
+  const MAX_CACHE = 160;
+  const bitmapCache = new Map(); // url -> { bitmap, w, h }
+  const inflight = new Map();    // url -> Promise
+  let scrubAbort = null;
+  let prefetchToken = 0;
+  let settleTimer = null;
+  let scrubRaf = 0;
+  let pendingScrubVal = null;
+  let videoSeeking = false;
+  let pendingVideoSeek = null;
+
+  function touchCache(url, entry) {
+    bitmapCache.delete(url);
+    bitmapCache.set(url, entry);
+    while (bitmapCache.size > MAX_CACHE) {
+      const oldestKey = bitmapCache.keys().next().value;
+      const old = bitmapCache.get(oldestKey);
+      if (old && old.bitmap && old.bitmap.close) old.bitmap.close();
+      bitmapCache.delete(oldestKey);
+    }
+    $("cache-label").textContent = `cache: ${bitmapCache.size}`;
+  }
+
+  function loadBitmap(url, signal = null) {
+    if (!url) return Promise.resolve(null);
+    if (bitmapCache.has(url)) {
+      const entry = bitmapCache.get(url);
+      touchCache(url, entry);
+      return Promise.resolve(entry);
+    }
+    if (!signal && inflight.has(url)) return inflight.get(url);
+    const p = fetch(url, signal ? { signal } : undefined)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => (b ? createImageBitmap(b) : null))
+      .then((bmp) => {
+        if (inflight.get(url) === p) inflight.delete(url);
+        if (!bmp) return null;
+        const entry = { bitmap: bmp, w: bmp.width, h: bmp.height };
+        touchCache(url, entry);
+        return entry;
+      })
+      .catch(() => {
+        if (inflight.get(url) === p) inflight.delete(url);
+        return null;
+      });
+    if (!signal) inflight.set(url, p);
+    return p;
+  }
+
+  function fileUrl(runId, fname) {
+    return `/api/file?run=${encodeURIComponent(runId)}&name=${encodeURIComponent(fname)}`;
+  }
+
+  function currentFrameFile(layerName, pos = state.framePos) {
+    if (!state.run || state.run.kind !== "sequence") return null;
+    const pObj = state.run.projections[state.proj];
+    if (!pObj) return null;
+    const idx = state.indices[pos];
+    if (idx === undefined) return null;
+    const fMap = pObj.files[layerName];
+    if (!fMap) return null;
+    return fMap[String(idx)] || null;
+  }
+
+  function currentIdx() {
+    return state.indices[state.framePos];
+  }
+
+  function prefetchNeighborhood() {
+    if (!state.run || state.run.kind !== "sequence") return;
+    const pObj = state.run.projections[state.proj];
+    if (!pObj) return;
+    const token = ++prefetchToken;
+    const queue = [];
+    const seen = new Set();
+    const enqueue = (fname) => {
+      if (!fname) return;
+      const url = fileUrl(state.run.id, fname);
+      if (seen.has(url) || bitmapCache.has(url) || inflight.has(url)) return;
+      seen.add(url);
+      queue.push(url);
+    };
+
+    // Prioritize nearby frames of the active + compare layers, then sibling layers on current frame
+    const offsets = [1, -1, 2, -2, 3, 4, -3, 5, 6];
+    for (const d of offsets) {
+      const p = state.framePos + d;
+      if (p < 0 || p >= state.indices.length) continue;
+      enqueue(currentFrameFile(state.layer, p));
+      if (state.compareLayer) enqueue(currentFrameFile(state.compareLayer, p));
+    }
+    for (const lyr of pObj.layers) {
+      if (lyr !== state.layer) enqueue(currentFrameFile(lyr, state.framePos));
+    }
+
+    // Keep background prefetch bounded to 3 workers so interactive loads stay snappy
+    const MAX_PREFETCH_WORKERS = 3;
+    let cursor = 0;
+    const worker = async () => {
+      while (token === prefetchToken && cursor < queue.length) {
+        const url = queue[cursor++];
+        if (!bitmapCache.has(url)) await loadBitmap(url);
+      }
+    };
+    const count = Math.min(MAX_PREFETCH_WORKERS, queue.length);
+    for (let i = 0; i < count; ++i) worker();
+  }
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = wrap.getBoundingClientRect();
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    render();
+  }
+
+  function fitView() {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = canvas.width / dpr;
+    const ch = canvas.height / dpr;
+    const pad = 20;
+    const scale = Math.min((cw - pad * 2) / Math.max(state.imgW, 1), (ch - pad * 2) / Math.max(state.imgH, 1));
+    state.zoom = Math.max(0.05, scale);
+    state.offX = (cw - state.imgW * state.zoom) * 0.5;
+    state.offY = (ch - state.imgH * state.zoom) * 0.5;
+    render();
+  }
+
+  function zoom1x() {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = canvas.width / dpr;
+    const ch = canvas.height / dpr;
+    const cxImg = (cw * 0.5 - state.offX) / state.zoom;
+    const cyImg = (ch * 0.5 - state.offY) / state.zoom;
+    state.zoom = 1.0;
+    state.offX = cw * 0.5 - cxImg;
+    state.offY = ch * 0.5 - cyImg;
+    render();
+  }
+
+  function screenToImg(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const ix = (sx - state.offX) / state.zoom;
+    const iy = (sy - state.offY) / state.zoom;
+    return { sx, sy, ix, iy };
+  }
+
+  let activePrimaryEntry = null;
+  let activeCompareEntry = null;
+
+  function schedulePostScrubWork() {
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = null;
+      refreshLayerLegend(false);
+      prefetchNeighborhood();
+      if (state.pin) runProbe(state.pin.px, state.pin.py, true);
+      if (state.roi) runProbeBox();
+      updateQueryText();
+    }, 120);
+  }
+
+  async function syncFrameDisplay(fitIfFirst = false, isScrub = false) {
+    if (!state.run) return;
+    if (state.run.kind === "video") {
+      render();
+      updateHud(isScrub);
+      updateQueryText();
+      return;
+    }
+
+    const f1 = currentFrameFile(state.layer);
+    const f2 = state.compareLayer ? currentFrameFile(state.compareLayer) : null;
+    const u1 = f1 ? fileUrl(state.run.id, f1) : null;
+    const u2 = f2 ? fileUrl(state.run.id, f2) : null;
+
+    if (isScrub) {
+      // Cancel pending background prefetches and stale uncached scrub fetches so active frame wins immediately
+      ++prefetchToken;
+      if (scrubAbort) scrubAbort.abort();
+      scrubAbort = new AbortController();
+    }
+
+    const has1 = !!(u1 && bitmapCache.has(u1));
+    const has2 = !u2 || bitmapCache.has(u2);
+
+    // Draw cached immediately if available
+    if (has1) activePrimaryEntry = bitmapCache.get(u1);
+    if (u2 && bitmapCache.has(u2)) activeCompareEntry = bitmapCache.get(u2);
+    else if (!u2) activeCompareEntry = null;
+    render();
+    updateHud(isScrub);
+
+    if (!has1 || !has2) {
+      const sig = isScrub && scrubAbort ? scrubAbort.signal : null;
+      const [e1, e2] = await Promise.all([loadBitmap(u1, sig), loadBitmap(u2, sig)]);
+      // Verify user hasn't scrubbed away
+      if (currentFrameFile(state.layer) !== f1) return;
+      if (e1) {
+        const sizeChanged = (e1.w !== state.imgW || e1.h !== state.imgH);
+        activePrimaryEntry = e1;
+        state.imgW = e1.w;
+        state.imgH = e1.h;
+        if (fitIfFirst || sizeChanged) fitView();
+      }
+      activeCompareEntry = e2 || null;
+      render();
+      updateHud(isScrub);
+    } else if (fitIfFirst && activePrimaryEntry) {
+      state.imgW = activePrimaryEntry.w;
+      state.imgH = activePrimaryEntry.h;
+      fitView();
+    }
+
+    if (isScrub) {
+      schedulePostScrubWork();
+      return;
+    }
+
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    prefetchNeighborhood();
+
+    // Refresh pinned probe / ROI for the new timestamp!
+    if (state.pin) runProbe(state.pin.px, state.pin.py, true);
+    if (state.roi) runProbeBox();
+    updateQueryText();
+  }
+
+  function render() {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = canvas.width / dpr;
+    const ch = canvas.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#07090d";
+    ctx.fillRect(0, 0, cw, ch);
+
+    const smooth = !state.nearest || state.zoom < 1.0;
+    ctx.imageSmoothingEnabled = smooth;
+
+    let srcPrimary = null;
+    let srcCompare = null;
+    if (state.run && state.run.kind === "video") {
+      if (vidPrimary.readyState >= 2) srcPrimary = vidPrimary;
+      if (state.compareLayer && vidCompare.readyState >= 2) srcCompare = vidCompare;
+    } else {
+      if (activePrimaryEntry) srcPrimary = activePrimaryEntry.bitmap;
+      if (activeCompareEntry) srcCompare = activeCompareEntry.bitmap;
+    }
+
+    if (srcPrimary) {
+      ctx.drawImage(srcPrimary, state.offX, state.offY, state.imgW * state.zoom, state.imgH * state.zoom);
+    }
+
+    // Split-wipe compare
+    const wipeBadge = $("wipe-badge");
+    if (srcCompare && state.compareLayer) {
+      const splitPx = state.wipeX * cw;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(splitPx, 0, cw - splitPx, ch);
+      ctx.clip();
+      ctx.drawImage(srcCompare, state.offX, state.offY, state.imgW * state.zoom, state.imgH * state.zoom);
+      ctx.restore();
+
+      ctx.strokeStyle = "#4aa3ff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(splitPx, 0);
+      ctx.lineTo(splitPx, ch);
+      ctx.stroke();
+
+      wipeBadge.style.display = "block";
+      wipeBadge.textContent = `LEFT: ${state.layer}  |  RIGHT: ${state.compareLayer} (drag blue bar)`;
+    } else {
+      wipeBadge.style.display = "none";
+    }
+
+    // Draw ROI box
+    if (state.roi) {
+      const x0 = state.offX + Math.min(state.roi.x0, state.roi.x1) * state.zoom;
+      const y0 = state.offY + Math.min(state.roi.y0, state.roi.y1) * state.zoom;
+      const rw = Math.abs(state.roi.x1 - state.roi.x0) * state.zoom;
+      const rh = Math.abs(state.roi.y1 - state.roi.y0) * state.zoom;
+      ctx.fillStyle = "rgba(74, 163, 255, 0.12)";
+      ctx.fillRect(x0, y0, rw, rh);
+      ctx.strokeStyle = "#4aa3ff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0, y0, rw, rh);
+    }
+
+    // Draw pinned probe crosshair
+    if (state.pin) {
+      const cx = state.offX + (state.pin.px + 0.5) * state.zoom;
+      const cy = state.offY + (state.pin.py + 0.5) * state.zoom;
+      ctx.strokeStyle = "#ff5c7c";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy);
+      ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // Layer color legends (matching RenderMap.slang ramps) + live .pghp stats pips
+  const frameStatsCache = new Map();
+  let lastLegendKey = "";
+
+  const LAYER_LEGENDS = {
+    age: {
+      title: "Ocean Age (My)",
+      desc: "Young spreading ridges (0 My) yellow-red → old ocean (120+ My) dark blue. Continents muted gray.",
+      gradient: "linear-gradient(90deg, rgb(235,56,36) 0%, rgb(242,214,46) 25%, rgb(46,199,107) 50%, rgb(15,115,184) 75%, rgb(13,15,61) 100%)",
+      min: 0, max: 120, unit: "My",
+      ticks: ["0 My", "30", "60", "90", "120+"],
+      statKey: "age",
+    },
+    atlas: {
+      title: "Atlas Elevation (km)",
+      desc: "Continuous bathymetry/topography with NW hillshade, 1 km contours, coastline & 30° graticule.",
+      gradient: "linear-gradient(90deg, rgb(8,18,51) 0%, rgb(15,43,102) 14%, rgb(31,84,148) 34%, rgb(92,163,199) 45%, rgb(77,128,69) 45.2%, rgb(140,158,92) 49%, rgb(194,173,117) 57%, rgb(153,115,84) 69%, rgb(168,161,156) 83%, rgb(247,247,250) 100%)",
+      min: -6.5, max: 8.0, unit: "km",
+      ticks: ["-6.5", "-3", "0 (sea)", "+4", "+8 km"],
+      statKey: "elevation",
+    },
+    elevation: {
+      title: "Elevation (km)",
+      desc: "Bathymetry + topography with coastal/atoll shaping & trench depression.",
+      gradient: "linear-gradient(90deg, rgb(8,20,56) 0%, rgb(15,51,112) 16%, rgb(31,107,158) 32%, rgb(71,168,189) 45%, rgb(56,122,61) 45.2%, rgb(117,148,71) 55%, rgb(173,143,87) 70%, rgb(122,97,82) 85%, rgb(240,245,250) 100%)",
+      min: -6.5, max: 8.0, unit: "km",
+      ticks: ["-6.5", "-3", "0", "+4", "+8 km"],
+      statKey: "elevation",
+    },
+    relief: {
+      title: "Uplift Relief (km)",
+      desc: "Tectonic + volcanic relief above base crust (0 → 6+ km). Zero-relief interiors muted.",
+      gradient: "linear-gradient(90deg, rgb(13,15,61) 0%, rgb(15,115,184) 25%, rgb(46,199,107) 50%, rgb(242,214,46) 75%, rgb(235,56,36) 100%)",
+      min: 0, max: 6.0, unit: "km",
+      ticks: ["0 km", "1.5", "3.0", "4.5", "6+"],
+      statKey: "relief",
+    },
+    plumes: {
+      title: "Mantle Plumes & Tracks",
+      desc: "Cyan rings = active conduit & swell radius. Tracks fade yellow (0 My) → orange → purple (80+ My).",
+      gradient: "linear-gradient(90deg, rgb(255,245,140) 0%, rgb(242,82,31) 25%, rgb(92,31,138) 100%)",
+      min: 0, max: 80, unit: "My",
+      ticks: ["0 My (active)", "20", "40", "60", "80+ (old)"],
+      statKey: "plumes_age",
+    },
+    fronts: {
+      title: "Tectonic Fronts",
+      desc: "Active subduction/collision boundaries & distance-to-front field used by uplift.",
+      swatches: [
+        ["rgb(242,38,38)", "Subduction front (trench / slab)"],
+        ["rgb(245,217,38)", "Collision front / non-subducting overlap"],
+        ["rgb(25,199,235)", "Near-front distance gradient (0 → 1800 km)"],
+        ["rgb(61,66,61)", "Continental interior (> 1800 km)"],
+        ["rgb(20,26,36)", "Oceanic interior (> 1800 km)"],
+      ],
+    },
+    coherence: {
+      title: "Isochron Coherence (planet_ocean_order.py)",
+      desc: "Do nearby isochrons run parallel? Teal = ordered flow, yellow → orange → pink = directions disagree (kinks, swirls, clutter). Navy = flat crust (no age gradient). Gradients only within one plate, ~125 km smoothing at order 8. Parallel fake stripes still score as ordered: use the isochron layer for those.",
+      gradient: "linear-gradient(90deg, rgb(255,40,120) 0%, rgb(255,120,40) 30%, rgb(235,210,70) 50%, rgb(60,140,130) 70%, rgb(18,52,70) 100%)",
+      min: 0, max: 1, unit: "",
+      ticks: ["0 (buzz)", "0.3", "0.5", "0.7", "1 (ordered)"],
+      statKey: "coherence",
+    },
+    isochron: {
+      title: "Isochron Fragments (planet_ocean_order.py)",
+      desc: "Ocean age in 10 My bands (alternating blues, like tree rings). Red = a band piece smaller than 64 cells (~10,000 km² at order 9): fake ridges, stranded shards, strips.",
+      swatches: [
+        ["rgb(38,74,118)", "Even 10 My band"],
+        ["rgb(70,118,160)", "Odd 10 My band"],
+        ["rgb(255,70,50)", "Fragment (< 64 connected cells)"],
+        ["rgb(72,72,72)", "Continental crust"],
+      ],
+      statKey: "isochron",
+    },
+    defects: {
+      title: "Isochron Defects (planet_ocean_order.py)",
+      desc: "Cells with coherence < 0.5, colored by the direction of the defect line against the age gradient. Earth's defects are fracture zones: straight flowlines along the spreading direction (cyan). Loops, kinks and lines across the flow are magenta. Earth today: alignment 0.76; random directions: 0.64.",
+      swatches: [
+        ["rgb(60,225,255)", "Defect along the age gradient (flowline, fracture-zone-like)"],
+        ["rgb(255,60,200)", "Defect across the flow (kink, loop, fold-back)"],
+        ["rgb(20,36,52)", "Ordered ocean (coherence ≥ 0.5)"],
+        ["rgb(72,72,72)", "Continental crust"],
+      ],
+      statKey: "defects",
+    },
+    boundaries: {
+      title: "Plate Boundaries (Smoothed Motion)",
+      desc: "Smoothed boundary motion classification used for subduction, spreading, and transform zones.",
+      swatches: [
+        ["rgb(242,38,38)", "Closing / convergent boundary"],
+        ["rgb(26,199,235)", "Spreading / divergent ridge"],
+        ["rgb(245,217,38)", "Transform / strike-slip fault"],
+        ["rgb(61,66,61)", "Continental interior"],
+        ["rgb(20,26,36)", "Oceanic interior"],
+      ],
+    },
+    tiles: {
+      title: "Sparse Crust Pool Tiles (8×8 HEALPix)",
+      desc: "Each allocated 8×8 Morton tile in the sparse crust pool gets a distinct golden-ratio hue with dark tile borders.",
+      swatches: [
+        ["rgb(112,214,160)", "Brighter tile = continental crust"],
+        ["rgb(42,130,96)", "Darker tile = oceanic crust"],
+        ["rgb(22,30,36)", "Dark 1-cell border = 8×8 Morton tile edge"],
+        ["rgb(255,0,255)", "Magenta = unmapped NoTile (overflow / bug sentinel)"],
+      ],
+    },
+    thickness: {
+      title: "Crustal Thickness T (km)",
+      desc: "Volumetric crustal thickness normalized to the planet preset's MaxCrustThicknessKm (Earth: 0–90 km).",
+      gradient: "linear-gradient(90deg, rgb(13,15,61) 0%, rgb(15,115,184) 25%, rgb(46,199,107) 50%, rgb(242,214,46) 75%, rgb(235,56,36) 100%)",
+      min: 0, max: 90.0, unit: "km",
+      ticks: ["0 km", "22.5", "45", "67.5", "90 km"],
+    },
+    plates: {
+      title: "Tectonic Plates",
+      desc: "Golden-ratio hue per plate ID; bright = continental, darker = oceanic, white tint = overlap, dark 1px seam = plate boundary.",
+      swatches: [
+        ["rgb(230,230,230)", "White tint = active plate overlap"],
+        ["rgb(15,18,24)", "Dark 1px outline = plate boundary seam"],
+        ["rgb(102,199,140)", "Lighter shade = continental crust"],
+        ["rgb(36,112,71)", "Darker shade = oceanic crust"],
+      ],
+    },
+  };
+
+  function renderLayerLegend(stats) {
+    const lyr = state.layer || "";
+    const def = LAYER_LEGENDS[lyr];
+    $("legend-title").textContent = def ? def.title : `Layer: ${lyr || "—"}`;
+    const badge = $("legend-badge");
+    const body = $("legend-body");
+    if (!def) {
+      badge.textContent = "—";
+      body.innerHTML = `<div class="legend-desc">No color key defined for layer '${lyr}'.</div>`;
+      return;
+    }
+
+    const hasStats = stats && stats.has_pghp;
+    badge.textContent = hasStats ? `t=${stats.time_my} My` : (state.run?.kind === "video" ? "MP4" : "no .pghp");
+    badge.className = hasStats ? "badge good" : "badge";
+
+    let html = `<div class="legend-desc">${def.desc}</div>`;
+
+    if (def.gradient) {
+      let q = null;
+      let extra = "";
+      if (hasStats) {
+        if (def.statKey === "plumes_age") {
+          q = stats.plumes?.volc_age || null;
+          extra = `volc cells: <b>${stats.plumes?.volc_cells ?? 0}</b> &middot; max swell: <b>${stats.plumes?.swell_max_km ?? 0} km</b>`;
+        } else {
+          q = stats[def.statKey] || null;
+          if (def.statKey === "age") extra = `&gt;180 My ocean: <b>${stats.age_gt_180_pct}%</b>`;
+          else if (def.statKey === "elevation") extra = `land: <b>${stats.land_pct}%</b>`;
+          else if (def.statKey === "relief") extra = `nonzero relief: <b>${stats.relief_nz_pct}%</b>`;
+          else if (def.statKey === "coherence" && stats.ocean_order) {
+            const o = stats.ocean_order;
+            extra = `median: <b>${o.coherence_median}</b> &middot; ocean below 0.5: <b>${(100 * o.coherence_low_frac).toFixed(1)}%</b>`;
+          }
+        }
+      }
+
+      const pips = q ? [
+        { k: "min", v: q.min, c: "#7dd3fc" },
+        { k: "med", v: q.med, c: "#ffffff" },
+        { k: "mean", v: q.mean, c: "#fbbf24" },
+        { k: "p95", v: q.p95, c: "#f472b6" },
+        { k: "max", v: q.max, c: "#fb7185" },
+      ] : [];
+
+      let pipHtml = "";
+      for (const p of pips) {
+        const pct = Math.max(0, Math.min(100, ((p.v - def.min) / (def.max - def.min)) * 100));
+        const clamped = (p.v > def.max || p.v < def.min) ? " (clamped)" : "";
+        pipHtml += `<div class="pip" style="left:${pct.toFixed(1)}%;border-top-color:${p.c};" title="${p.k}: ${p.v} ${def.unit}${clamped}"></div>`;
+        pipHtml += `<div class="pip-line" style="left:${pct.toFixed(1)}%;background:${p.c};opacity:0.85;"></div>`;
+      }
+
+      html += `<div class="cbar-wrap"><div class="cbar" style="background:${def.gradient};"></div>${pipHtml}</div>`;
+      html += `<div class="cbar-ticks">${def.ticks.map((t) => `<span>${t}</span>`).join("")}</div>`;
+
+      if (pips.length) {
+        html += `<div class="pip-legend">` + pips.map((p) =>
+          `<span class="pip-tag"><span class="pip-dot" style="background:${p.c};"></span>${p.k} ${p.v}</span>`
+        ).join("") + `</div>`;
+      }
+      if (extra) {
+        html += `<div class="legend-desc" style="margin-top:5px;margin-bottom:0;color:var(--text);font-family:var(--mono);">${extra}</div>`;
+      }
+    } else if (def.swatches) {
+      html += `<div class="swatch-list">` + def.swatches.map(([c, label]) =>
+        `<div class="swatch-row"><span class="swatch" style="background:${c};"></span><span>${label}</span></div>`
+      ).join("") + `</div>`;
+      if (hasStats && lyr === "fronts" && stats.fronts) {
+        const f = stats.fronts;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">subOv=${f.subduction_overlap} &middot; subBd=${f.subduction_border} &middot; col=${f.collision}</div>`;
+      } else if (hasStats && lyr === "plates" && stats.plates) {
+        const p = stats.plates;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">active=${p.active} &middot; N_eff=${p.n_eff} &middot; max=${p.max_pct}%</div>`;
+      } else if (hasStats && lyr === "defects" && stats.ocean_order) {
+        const o = stats.ocean_order;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">alignment=${o.defect_alignment} (Earth 0.76, random 0.64) &middot; within 30°=${(100 * o.defect_aligned_share).toFixed(0)}% &middot; defect area=${(100 * o.defect_frac).toFixed(1)}%</div>`;
+      } else if (hasStats && lyr === "isochron" && stats.ocean_order) {
+        const o = stats.ocean_order;
+        html += `<div class="legend-desc" style="margin-top:6px;margin-bottom:0;color:var(--text);font-family:var(--mono);">pieces/Mkm²=${o.isochron_pieces_per_mkm2} &middot; fragment area=${(100 * o.isochron_fragment_frac).toFixed(2)}%</div>`;
+      }
+    }
+
+    body.innerHTML = html;
+  }
+
+  async function refreshLayerLegend(deferFetch = false) {
+    if (!state.run) return;
+    const idx = state.run.kind === "sequence" ? String(currentIdx()) : "";
+    const key = `${state.run.id}|${idx}|${state.layer}`;
+    if (key === lastLegendKey) return;
+
+    if (state.run.kind !== "sequence" || !state.run.pghps || !state.run.pghps[idx]) {
+      lastLegendKey = key;
+      renderLayerLegend(null);
+      return;
+    }
+    const cacheKey = `${state.run.id}|${idx}`;
+    if (frameStatsCache.has(cacheKey)) {
+      lastLegendKey = key;
+      renderLayerLegend(frameStatsCache.get(cacheKey));
+      return;
+    }
+    if (deferFetch) {
+      renderLayerLegend(null);
+      return;
+    }
+    lastLegendKey = key;
+    renderLayerLegend(null);
+    try {
+      const res = await fetch(`/api/frame_stats?run=${encodeURIComponent(state.run.id)}&idx=${encodeURIComponent(idx)}`);
+      if (!res.ok) return;
+      const stats = await res.json();
+      frameStatsCache.set(cacheKey, stats);
+      if (lastLegendKey === key) renderLayerLegend(stats);
+    } catch (_) {}
+  }
+
+  function updateHud(isScrub = false) {
+    if (!state.run) return;
+    refreshLayerLegend(isScrub);
+    if (state.run.kind === "video") {
+      const t = vidPrimary.currentTime || 0;
+      const dur = state.videoDuration || 0;
+      $("hud-tl").textContent =
+        `${state.run.id} | ${state.layer} (${state.proj}) | ${state.imgW}x${state.imgH} | zoom ${(state.zoom * 100).toFixed(0)}%`;
+      $("frame-label").textContent = `${t.toFixed(2)}s / ${dur.toFixed(2)}s`;
+      return;
+    }
+    const idx = currentIdx();
+    const unit = state.run.is_anim ? `frame ${idx}` : `t = ${idx} My`;
+    const pghpTag = (state.run.pghps && state.run.pghps[String(idx)]) ? " [.pghp]" : "";
+    $("hud-tl").textContent =
+      `${state.run.id} | ${state.layer} (${state.proj}) | ${unit}${pghpTag} | ${state.imgW}x${state.imgH} | zoom ${(state.zoom * 100).toFixed(0)}%`;
+    $("frame-label").textContent = `${unit}  (${state.framePos + 1}/${state.indices.length})`;
+  }
+
+  let probeSeq = 0;
+  async function runProbe(px, py, isPin) {
+    if (!state.run || px < 0 || py < 0 || px >= state.imgW || py >= state.imgH) return;
+    const u = (px + 0.5) / state.imgW;
+    const v = (py + 0.5) / state.imgH;
+    const seq = ++probeSeq;
+    const idx = state.run.kind === "sequence" ? String(currentIdx()) : "";
+    const proj = state.run.kind === "sequence" ? state.proj : "equal_earth";
+    const url = `/api/probe?run=${encodeURIComponent(state.run.id)}&idx=${encodeURIComponent(idx)}&proj=${encodeURIComponent(proj)}&u=${u.toFixed(6)}&v=${v.toFixed(6)}&w=${state.imgW}&h=${state.imgH}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!isPin && seq !== probeSeq) return;
+      const entry = { px, py, u, v, data };
+      if (isPin) {
+        state.pin = entry;
+        render();
+        renderProbeCard(entry, true);
+        updateQueryText();
+      } else {
+        state.hover = entry;
+        if (!state.pin) renderProbeCard(entry, false);
+      }
+    } catch (_) {}
+  }
+
+  function renderProbeCard(entry, pinned) {
+    const kv = $("probe-kv");
+    const badge = $("probe-badge");
+    badge.textContent = pinned ? "PINNED" : "HOVER";
+    badge.className = pinned ? "badge good" : "badge";
+
+    const d = entry.data;
+    const rows = [
+      ["pixel", `(${entry.px}, ${entry.py}) / ${state.imgW}x${state.imgH}`],
+    ];
+    if (!d || !d.on_globe) {
+      rows.push(["globe", "outside map projection"]);
+    } else {
+      const latS = `${Math.abs(d.lat_deg).toFixed(2)}°${d.lat_deg >= 0 ? "N" : "S"}`;
+      const lonS = `${Math.abs(d.lon_deg).toFixed(2)}°${d.lon_deg >= 0 ? "E" : "W"}`;
+      rows.push(["lat / lon", `${latS}, ${lonS}`]);
+      if (d.has_pghp && d.cell) {
+        const c = d.cell;
+        rows.push(["HEALPix", `order=${d.header.order}, pix=${d.healpix_pix}`]);
+        rows.push(["plate", `P${c.owner_plate} (${c.crust_type})${c.on_plate_boundary ? " [PB]" : ""}`]);
+        rows.push(["age", `${c.crust_age_my.toFixed(2)} My`]);
+        rows.push(["elevation", `${c.elevation_km.toFixed(3)} km (relief ${c.relief_km.toFixed(3)}, swell ${c.swell_km.toFixed(3)})`]);
+        rows.push(["front", c.front]);
+        rows.push(["orogeny", `${c.orogeny} (age ${c.orogeny_age_my.toFixed(1)} My)`]);
+        rows.push(["nb plates", `[${c.neighbor_plates.join(", ")}]`]);
+        rows.push(["nb ages", `[${c.neighbor_ages_my.join(", ")}]`]);
+      } else {
+        rows.push([".pghp", "not present for this frame"]);
+      }
+    }
+    kv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+  }
+
+  async function runProbeBox() {
+    if (!state.roi || !state.run) return;
+    const x0 = Math.max(0, Math.floor(Math.min(state.roi.x0, state.roi.x1)));
+    const y0 = Math.max(0, Math.floor(Math.min(state.roi.y0, state.roi.y1)));
+    const x1 = Math.min(state.imgW - 1, Math.ceil(Math.max(state.roi.x0, state.roi.x1)));
+    const y1 = Math.min(state.imgH - 1, Math.ceil(Math.max(state.roi.y0, state.roi.y1)));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return;
+
+    const u0 = x0 / state.imgW, v0 = y0 / state.imgH;
+    const u1 = (x1 + 1) / state.imgW, v1 = (y1 + 1) / state.imgH;
+    const idx = state.run.kind === "sequence" ? String(currentIdx()) : "";
+    const proj = state.run.kind === "sequence" ? state.proj : "equal_earth";
+    const url = `/api/probe_box?run=${encodeURIComponent(state.run.id)}&idx=${encodeURIComponent(idx)}&proj=${encodeURIComponent(proj)}&u0=${u0}&v0=${v0}&u1=${u1}&v1=${v1}&w=${state.imgW}&h=${state.imgH}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const d = await res.json();
+      state.roiData = { x0, y0, x1, y1, d };
+      $("roi-card").style.display = "block";
+      const rows = [
+        ["box px", `x=[${x0}..${x1}], y=[${y0}..${y1}] (${x1 - x0 + 1}x${y1 - y0 + 1})`],
+      ];
+      if (d.on_globe) {
+        rows.push(["lat / lon", `lat[${d.lat_min}..${d.lat_max}], lon[${d.lon_min}..${d.lon_max}]`]);
+        if (d.has_pghp) {
+          rows.push(["cells", `${d.unique_cells} sampled (order ${d.order})`]);
+          rows.push(["land%", `${(d.land_frac * 100).toFixed(1)}% | elev [${d.elev_min_km}..${d.elev_max_km}] km`]);
+          if (d.ocean_age_med_my !== undefined) {
+            rows.push(["ocean age", `min ${d.ocean_age_min_my} / med ${d.ocean_age_med_my} / p95 ${d.ocean_age_p95_my} / max ${d.ocean_age_max_my} My`]);
+          }
+          const pl = d.plates_top.slice(0, 5).map((p) => `P${p.plate}(${p.cells})`).join(", ");
+          rows.push(["plates", pl]);
+          rows.push(["fronts", `subOv=${d.fronts.subduction_overlap} subBd=${d.fronts.subduction_border} col=${d.fronts.collision}`]);
+        }
+      }
+      $("roi-kv").innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+      updateQueryText();
+    } catch (_) {}
+  }
+
+  function updateQueryText() {
+    if (!state.run) return;
+    const lines = ["**PlanetGen Inspector Query**"];
+    const note = $("query-note").value.trim();
+    if (note) lines.push(`- Note: ${note}`);
+
+    if (state.run.kind === "video") {
+      const f = state.run.resolutions[state.proj]?.[state.layer] || "";
+      lines.push(`- Video: \`${state.run.rel_root}/${f}\` | Layer: \`${state.layer}\` (${state.proj}) | Time: \`${(vidPrimary.currentTime || 0).toFixed(2)}s\` | Res: \`${state.imgW}x${state.imgH}\``);
+    } else {
+      const idx = currentIdx();
+      const f = currentFrameFile(state.layer) || "";
+      const unit = state.run.is_anim ? `frame ${idx}` : `t = ${idx} My`;
+      const pghp = state.run.pghps?.[String(idx)];
+      lines.push(`- Run: \`${state.run.id}\` | Frame: \`${unit}\` | Layer: \`${state.layer}\` (\`${state.proj}\`, \`${state.imgW}x${state.imgH}\`)`);
+      lines.push(`- Image: \`${state.run.rel_root}/${f}\``);
+      if (pghp) lines.push(`- Telemetry dump: \`${state.run.rel_root}/${pghp}\``);
+    }
+
+    if (state.pin) {
+      const p = state.pin;
+      const d = p.data;
+      if (d && d.on_globe) {
+        const latS = `${Math.abs(d.lat_deg).toFixed(2)}°${d.lat_deg >= 0 ? "N" : "S"}`;
+        const lonS = `${Math.abs(d.lon_deg).toFixed(2)}°${d.lon_deg >= 0 ? "E" : "W"}`;
+        let s = `- Pin: pixel \`(${p.px}, ${p.py})\` | Lat/Lon \`${latS}, ${lonS}\``;
+        if (d.has_pghp && d.cell) {
+          const c = d.cell;
+          s += ` | HEALPix \`order=${d.header.order}, pix=${d.healpix_pix}\``;
+          lines.push(s);
+          lines.push(`- Cell (\`.pghp\`): \`P${c.owner_plate} (${c.crust_type}${c.on_plate_boundary ? ", PB" : ""})\`, age=\`${c.crust_age_my} My\`, elev=\`${c.elevation_km} km\`, relief=\`${c.relief_km} km\`, front=\`${c.front}\`, orogeny=\`${c.orogeny}\`, nb_plates=\`[${c.neighbor_plates.join(",")}]\``);
+        } else {
+          lines.push(s);
+        }
+      } else {
+        lines.push(`- Pin: pixel \`(${p.px}, ${p.py})\``);
+      }
+    }
+
+    if (state.roiData) {
+      const r = state.roiData;
+      const d = r.d;
+      let s = `- ROI Box: \`x=[${r.x0}..${r.x1}], y=[${r.y0}..${r.y1}]\``;
+      if (d && d.on_globe) {
+        s += ` | Lat \`[${d.lat_min}..${d.lat_max}]\`, Lon \`[${d.lon_min}..${d.lon_max}]\``;
+        lines.push(s);
+        if (d.has_pghp) {
+          const pl = d.plates_top.slice(0, 5).map((p) => `P${p.plate}:${p.cells}`).join(", ");
+          const agePart = d.ocean_age_med_my !== undefined
+            ? `, ocean_age=\`${d.ocean_age_min_my}/${d.ocean_age_med_my}/${d.ocean_age_p95_my}/${d.ocean_age_max_my} My\``
+            : "";
+          lines.push(`- ROI Stats (\`.pghp\`): land=\`${(d.land_frac * 100).toFixed(1)}%\`, elev=\`[${d.elev_min_km}..${d.elev_max_km}] km\`${agePart}, plates=\`[${pl}]\`, fronts=\`(ov=${d.fronts.subduction_overlap}, bd=${d.fronts.subduction_border}, col=${d.fronts.collision})\``);
+        }
+      } else {
+        lines.push(s);
+      }
+    }
+
+    $("query-preview").value = lines.join("\n");
+  }
+
+  function copyQuery() {
+    updateQueryText();
+    navigator.clipboard.writeText($("query-preview").value).then(() => {
+      const s = $("copy-status");
+      s.style.display = "inline-block";
+      setTimeout(() => { s.style.display = "none"; }, 1200);
+    });
+  }
+
+  function stopPlayback() {
+    state.playing = false;
+    $("btn-play").textContent = "Play";
+    $("btn-play").classList.remove("active");
+    if (state.playTimer) { clearInterval(state.playTimer); state.playTimer = null; }
+    if (state.run && state.run.kind === "video") {
+      vidPrimary.pause();
+      vidCompare.pause();
+    }
+  }
+
+  function togglePlayback() {
+    if (!state.run) return;
+    if (state.playing) { stopPlayback(); return; }
+    state.playing = true;
+    $("btn-play").textContent = "Pause";
+    $("btn-play").classList.add("active");
+
+    if (state.run.kind === "video") {
+      vidPrimary.playbackRate = Number($("fps-select").value) / 30.0;
+      vidPrimary.play();
+      if (state.compareLayer) {
+        vidCompare.currentTime = vidPrimary.currentTime;
+        vidCompare.playbackRate = vidPrimary.playbackRate;
+        vidCompare.play();
+      }
+      const pump = () => {
+        if (!state.playing) return;
+        $("scrubber").value = String(Math.floor((vidPrimary.currentTime || 0) * 30));
+        render();
+        updateHud();
+        requestAnimationFrame(pump);
+      };
+      requestAnimationFrame(pump);
+      return;
+    }
+
+    const fps = Number($("fps-select").value) || 10;
+    state.playTimer = setInterval(() => {
+      if (!state.indices.length) return;
+      state.framePos = (state.framePos + 1) % state.indices.length;
+      $("scrubber").value = String(state.framePos);
+      syncFrameDisplay(false);
+    }, Math.round(1000 / fps));
+  }
+
+  function stepFrame(delta) {
+    if (!state.run) return;
+    if (state.run.kind === "video") {
+      stopPlayback();
+      const t = Math.max(0, Math.min(state.videoDuration, (vidPrimary.currentTime || 0) + delta * state.videoStepSec));
+      vidPrimary.currentTime = t;
+      if (state.compareLayer) vidCompare.currentTime = t;
+      $("scrubber").value = String(Math.floor(t * 30));
+      return;
+    }
+    if (!state.indices.length) return;
+    const next = Math.max(0, Math.min(state.indices.length - 1, state.framePos + delta));
+    if (next === state.framePos) return;
+    state.framePos = next;
+    $("scrubber").value = String(next);
+    syncFrameDisplay(false);
+  }
+
+  function rebuildLayerPills(layers) {
+    const pills = $("layer-pills");
+    const cmp = $("compare-select");
+    pills.innerHTML = "";
+    cmp.innerHTML = `<option value="">Compare: Off</option>`;
+    layers.forEach((lyr, i) => {
+      const btn = document.createElement("button");
+      btn.className = "pill" + (lyr === state.layer ? " active" : "");
+      btn.innerHTML = `<kbd>${i + 1}</kbd>${lyr}`;
+      btn.onclick = () => selectLayer(lyr);
+      pills.appendChild(btn);
+
+      const opt = document.createElement("option");
+      opt.value = lyr;
+      opt.textContent = `Compare: ${lyr}`;
+      if (lyr === state.compareLayer) opt.selected = true;
+      cmp.appendChild(opt);
+    });
+  }
+
+  function selectLayer(lyr) {
+    if (state.layer === lyr) return;
+    state.layer = lyr;
+    const pills = $("layer-pills").children;
+    for (const btn of pills) {
+      const name = btn.textContent.replace(/^\d+/, "");
+      btn.classList.toggle("active", name === lyr);
+    }
+    if (state.run && state.run.kind === "video") {
+      loadVideoSources(false);
+    } else {
+      syncFrameDisplay(false);
+    }
+  }
+
+  function requestVideoSeek(t) {
+    const clamped = Math.max(0, Math.min(state.videoDuration || t, t));
+    if (videoSeeking) {
+      pendingVideoSeek = clamped;
+      return;
+    }
+    videoSeeking = true;
+    pendingVideoSeek = null;
+    vidPrimary.currentTime = clamped;
+    if (state.compareLayer) vidCompare.currentTime = clamped;
+  }
+
+  function loadVideoSources(fitFirst) {
+    if (!state.run || state.run.kind !== "video") return;
+    const files = state.run.resolutions[state.proj] || {};
+    const curT = vidPrimary.currentTime || 0;
+    const f1 = files[state.layer];
+    videoSeeking = false;
+    pendingVideoSeek = null;
+    if (f1) {
+      vidPrimary.src = fileUrl(state.run.id, f1);
+      vidPrimary.onloadedmetadata = () => {
+        state.imgW = vidPrimary.videoWidth || 2048;
+        state.imgH = vidPrimary.videoHeight || 1024;
+        state.videoDuration = vidPrimary.duration || 0;
+        $("scrubber").max = String(Math.max(0, Math.floor(state.videoDuration * 30)));
+        vidPrimary.currentTime = Math.min(curT, state.videoDuration);
+        if (fitFirst) fitView();
+      };
+      vidPrimary.onseeked = () => {
+        videoSeeking = false;
+        render();
+        updateHud();
+        updateQueryText();
+        if (pendingVideoSeek !== null) {
+          const nextT = pendingVideoSeek;
+          pendingVideoSeek = null;
+          requestVideoSeek(nextT);
+        }
+      };
+    }
+    if (state.compareLayer && files[state.compareLayer]) {
+      vidCompare.src = fileUrl(state.run.id, files[state.compareLayer]);
+      vidCompare.onloadedmetadata = () => { vidCompare.currentTime = vidPrimary.currentTime; };
+      vidCompare.onseeked = () => render();
+    }
+  }
+
+  function selectProjection(proj, fitFirst = false) {
+    state.proj = proj;
+    if (state.run.kind === "video") {
+      const layers = Object.keys(state.run.resolutions[proj] || {});
+      if (!layers.includes(state.layer)) state.layer = layers[0] || "";
+      if (state.compareLayer && !layers.includes(state.compareLayer)) state.compareLayer = "";
+      rebuildLayerPills(layers);
+      loadVideoSources(fitFirst);
+      return;
+    }
+
+    const pObj = state.run.projections[proj];
+    if (!pObj) return;
+    state.indices = pObj.indices;
+    state.framePos = Math.min(state.framePos, Math.max(0, state.indices.length - 1));
+    $("scrubber").min = "0";
+    $("scrubber").max = String(Math.max(0, state.indices.length - 1));
+    $("scrubber").value = String(state.framePos);
+
+    if (!pObj.layers.includes(state.layer)) {
+      state.layer = pObj.layers.includes("age") ? "age" : (pObj.layers[0] || "");
+    }
+    if (state.compareLayer && !pObj.layers.includes(state.compareLayer)) {
+      state.compareLayer = "";
+    }
+    rebuildLayerPills(pObj.layers);
+    syncFrameDisplay(fitFirst);
+  }
+
+  function selectRun(runId) {
+    stopPlayback();
+    const run = state.runs.find((r) => r.id === runId);
+    if (!run) return;
+    state.run = run;
+    state.pin = null;
+    state.roi = null;
+    state.roiData = null;
+    $("roi-card").style.display = "none";
+    activePrimaryEntry = null;
+    activeCompareEntry = null;
+
+    const projSel = $("proj-select");
+    projSel.innerHTML = "";
+    if (run.kind === "video") {
+      const resList = Object.keys(run.resolutions);
+      resList.forEach((r) => {
+        const opt = document.createElement("option");
+        opt.value = r;
+        opt.textContent = `MP4 ${r}px`;
+        projSel.appendChild(opt);
+      });
+      selectProjection(resList[0], true);
+    } else {
+      const projs = Object.keys(run.projections);
+      projs.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p;
+        opt.textContent = p;
+        projSel.appendChild(opt);
+      });
+      const defProj = projs.includes("equal_earth") ? "equal_earth" : projs[0];
+      projSel.value = defProj;
+      // Default to last frame so user immediately sees evolved 400 My state
+      state.framePos = Math.max(0, (run.projections[defProj]?.indices.length || 1) - 1);
+      selectProjection(defProj, true);
+    }
+  }
+
+  async function loadRuns(refresh = false) {
+    const res = await fetch(`/api/runs${refresh ? "?refresh=1" : ""}`);
+    const data = await res.json();
+    state.runs = data.runs || [];
+    const sel = $("run-select");
+    const prev = state.run ? state.run.id : null;
+    sel.innerHTML = "";
+    state.runs.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = r.id;
+      const tag = r.kind === "video"
+        ? "[MP4]"
+        : `[${r.frame_count}f${r.has_pghp ? " +pghp" : ""}]`;
+      opt.textContent = `${r.id}  ${tag}`;
+      sel.appendChild(opt);
+    });
+    if (prev && state.runs.some((r) => r.id === prev)) {
+      sel.value = prev;
+    } else if (state.runs.length > 0) {
+      // Prefer newest multi-frame sequence with .pghp
+      const best = state.runs.find((r) => r.kind === "sequence" && r.has_pghp && r.frame_count >= 5) || state.runs[0];
+      sel.value = best.id;
+      selectRun(best.id);
+    }
+  }
+
+  // Event bindings
+  $("run-select").onchange = (e) => selectRun(e.target.value);
+  $("proj-select").onchange = (e) => selectProjection(e.target.value, true);
+  $("btn-refresh").onclick = () => loadRuns(true);
+  $("compare-select").onchange = (e) => {
+    state.compareLayer = e.target.value;
+    if (state.run && state.run.kind === "video") loadVideoSources(false);
+    else syncFrameDisplay(false);
+  };
+  $("btn-nearest").onclick = () => {
+    state.nearest = !state.nearest;
+    $("btn-nearest").classList.toggle("active", state.nearest);
+    render();
+  };
+  $("btn-fit").onclick = fitView;
+  $("btn-1x").onclick = zoom1x;
+  $("btn-prev").onclick = () => stepFrame(-1);
+  $("btn-next").onclick = () => stepFrame(1);
+  $("btn-play").onclick = togglePlayback;
+  $("btn-copy-query").onclick = copyQuery;
+  $("btn-clear-pin").onclick = () => { state.pin = null; render(); updateQueryText(); };
+  $("btn-clear-roi").onclick = () => {
+    state.roi = null; state.roiData = null;
+    $("roi-card").style.display = "none";
+    render(); updateQueryText();
+  };
+  $("query-note").oninput = updateQueryText;
+  $("scrubber").oninput = (e) => {
+    pendingScrubVal = Number(e.target.value);
+    if (scrubRaf) return;
+    scrubRaf = requestAnimationFrame(() => {
+      scrubRaf = 0;
+      const val = pendingScrubVal;
+      if (val === null) return;
+      if (state.run && state.run.kind === "video") {
+        stopPlayback();
+        requestVideoSeek(val / 30.0);
+      } else {
+        if (state.framePos !== val) {
+          state.framePos = val;
+          syncFrameDisplay(false, true);
+        }
+      }
+    });
+  };
+  $("scrubber").onchange = () => {
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    if (state.run && state.run.kind === "sequence") {
+      syncFrameDisplay(false, false);
+    }
+  };
+
+  // Pointer interactions: zoom, pan, wipe drag, click probe, shift+drag ROI
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const { sx, sy, ix, iy } = screenToImg(e.clientX, e.clientY);
+    const factor = Math.pow(1.0018, -e.deltaY);
+    const nextZoom = Math.max(0.08, Math.min(32.0, state.zoom * factor));
+    state.zoom = nextZoom;
+    state.offX = sx - ix * state.zoom;
+    state.offY = sy - iy * state.zoom;
+    render();
+    updateHud();
+  }, { passive: false });
+
+  let mouseDownPos = null;
+  let lastHoverTime = 0;
+
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const { sx, sy, ix, iy } = screenToImg(e.clientX, e.clientY);
+    const cw = wrap.clientWidth;
+
+    if (state.compareLayer && Math.abs(sx - state.wipeX * cw) < 10) {
+      state.draggingWipe = true;
+      return;
+    }
+    if (e.shiftKey) {
+      state.roiDragging = true;
+      state.roi = { x0: ix, y0: iy, x1: ix, y1: iy };
+      wrap.classList.add("roi-mode");
+      render();
+      return;
+    }
+    state.panning = true;
+    state.panStartX = sx; state.panStartY = sy;
+    state.panOrigX = state.offX; state.panOrigY = state.offY;
+    mouseDownPos = { sx, sy };
+    wrap.classList.add("panning");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    const { sx, sy, ix, iy } = screenToImg(e.clientX, e.clientY);
+    if (state.draggingWipe) {
+      state.wipeX = Math.max(0.02, Math.min(0.98, sx / Math.max(wrap.clientWidth, 1)));
+      render();
+      return;
+    }
+    if (state.roiDragging && state.roi) {
+      state.roi.x1 = ix; state.roi.y1 = iy;
+      render();
+      return;
+    }
+    if (state.panning) {
+      state.offX = state.panOrigX + (sx - state.panStartX);
+      state.offY = state.panOrigY + (sy - state.panStartY);
+      render();
+      return;
+    }
+    // Live hover probe (throttled ~15 Hz when no pin is locked)
+    const now = performance.now();
+    if (!state.pin && now - lastHoverTime > 65 && e.target === canvas) {
+      lastHoverTime = now;
+      const px = Math.floor(ix), py = Math.floor(iy);
+      if (px >= 0 && py >= 0 && px < state.imgW && py < state.imgH) {
+        runProbe(px, py, false);
+      }
+    }
+  });
+
+  window.addEventListener("mouseup", (e) => {
+    if (state.draggingWipe) { state.draggingWipe = false; return; }
+    if (state.roiDragging) {
+      state.roiDragging = false;
+      wrap.classList.remove("roi-mode");
+      runProbeBox();
+      return;
+    }
+    if (state.panning) {
+      state.panning = false;
+      wrap.classList.remove("panning");
+      const { sx, sy, ix, iy } = screenToImg(e.clientX, e.clientY);
+      if (mouseDownPos && Math.hypot(sx - mouseDownPos.sx, sy - mouseDownPos.sy) < 4) {
+        const px = Math.floor(ix), py = Math.floor(iy);
+        if (px >= 0 && py >= 0 && px < state.imgW && py < state.imgH) {
+          runProbe(px, py, true);
+        }
+      }
+      mouseDownPos = null;
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); stepFrame(e.shiftKey ? -5 : -1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); stepFrame(e.shiftKey ? 5 : 1); }
+    else if (e.key === "Home") { e.preventDefault(); stepFrame(-999999); }
+    else if (e.key === "End") { e.preventDefault(); stepFrame(999999); }
+    else if (e.key === " ") { e.preventDefault(); togglePlayback(); }
+    else if (e.key === "f" || e.key === "F") { fitView(); }
+    else if (e.key === "0") { zoom1x(); }
+    else if (e.key === "n" || e.key === "N") { $("btn-nearest").click(); }
+    else if (e.key === "c" || e.key === "C") { copyQuery(); }
+    else if (e.key === "r" || e.key === "R") { loadRuns(true); }
+    else if (e.key === "s" || e.key === "S") {
+      const sel = $("compare-select");
+      if (state.compareLayer) { sel.value = ""; sel.onchange({ target: sel }); }
+      else if (sel.options.length > 1) {
+        const alt = Array.from(sel.options).find((o) => o.value && o.value !== state.layer);
+        if (alt) { sel.value = alt.value; sel.onchange({ target: sel }); }
+      }
+    }
+    else if (e.key === "q" || e.key === "Q" || e.key === "e" || e.key === "E") {
+      const layers = state.run?.kind === "video"
+        ? Object.keys(state.run.resolutions[state.proj] || {})
+        : (state.run?.projections[state.proj]?.layers || []);
+      if (layers.length > 1) {
+        const cur = layers.indexOf(state.layer);
+        const dir = (e.key === "q" || e.key === "Q") ? -1 : 1;
+        selectLayer(layers[(cur + dir + layers.length) % layers.length]);
+      }
+    }
+    else if (e.key >= "1" && e.key <= "9") {
+      const idx = Number(e.key) - 1;
+      const layers = state.run?.kind === "video"
+        ? Object.keys(state.run.resolutions[state.proj] || {})
+        : (state.run?.projections[state.proj]?.layers || []);
+      if (idx < layers.length) selectLayer(layers[idx]);
+    }
+  });
+
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+  loadRuns(false);
+})();
+</script>
+</body>
+</html>

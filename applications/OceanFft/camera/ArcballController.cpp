@@ -1,6 +1,7 @@
 #include "ArcballController.hpp"
 #include "ArcballCamera.hpp"
 #include "math/Math.hpp"
+#include "math/MathStorage.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

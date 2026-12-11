@@ -1,119 +1,68 @@
-# Velox integration and a WASM build: plan notes
+# WebGPU & Emscripten State Handbook (formerly Velox Integration)
 
-Draft, 2026-10-20, by Claude, for the author. Deferred by her decision: RhiResources gets shored up first. Nothing
-here is implemented. Read with `docs/rhi-resources-design.md`, which this plan depends on.
+Updated 2026-11-22. **Status:** Milestones 1–4, M2 Refinements, and the RhiResources WebGPU Upload Queue, Budget, Time Slice & Async Completion refinement (`docs/agent-briefs/rhi-webgpu-uploads.md`) are complete (M1–M3 committed; M4 `WebGpuLoomComputeTest` and `WebGpuResourceContextTest` 10/10 + 5 planted-fault checks verified live in Chrome Debug & Release with zero validation errors; awaiting Pixel 10 XL on-device verification and author review/commit). Native Vulkan remains first-class.
 
-## Goal
+---
 
-One repository (DiamondDogs) that builds two ways:
+## 1. Architectural Invariants & Toolchain
 
-- **Native:** a direct Vulkan mapping, written by us, with the full feature set (timelines, explicit barriers,
-  device address, bindless later).
-- **Web (WASM):** the app modules (node graph, noise system) plus a WebGPU backend, from VeloxRhi. No threads in
-  this build.
+- **Shared seams, swapped backend TUs:** `rhi::RhiContext` (PImpl per backend) + `ResourceContext` (swapped `ResourceContextImpl` + `FutureTableWait*` `.cpp` TUs) keep `#ifdef __EMSCRIPTEN__` out of public headers. `Bootstrap`, `ColorPipe`, `loom` (`bootstrap_assert_no_rhi`), and `ResourceContext` stay shared; `RhiSystem`, `PlatformSystem`, `BootstrapVulkan`, and `loom_vulkan` remain native-only.
+- **Single-threaded polled Web loop:** No `-sASYNCIFY`, and no pthreads or `SharedArrayBuffer` by default (`DIAMOND_DOGS_WEB_THREADS=OFF`, avoiding COOP/COEP headers). Async steps drive through `emscripten_set_main_loop_arg` → `foundation::Scheduler::Tick()` / `ResourceContext::Tick()` / `wgpu::Instance::ProcessEvents()`.
+- **Compiler & runtime baseline:** `-fno-exceptions`, `-fno-rtti`, `-msimd128`, `JSON_NOEXCEPTION`, `-sDISABLE_EXCEPTION_CATCHING=1`, `-sSUPPORT_LONGJMP=0`, `-sEXIT_RUNTIME=0`, `-sDYNAMIC_EXECUTION=0`, `-sALLOW_MEMORY_GROWTH=1`.
+- **Dawn (`emdawnwebgpu_cpp`) pinning:** Pinned via `cmake/dawn-lock.json` (`v20261120.121236`, SHA-256 `15e946ab48abb1777aa8f0300fd00ca452292d7948d692e0a405926b646944a2`). `cmake/ConfigureDawn.cmake` fetches `emdawnwebgpu_pkg` and attaches `--use-port=emdawnwebgpu.port.py` (with `DIAMOND_DOGS_DAWN_DIR` as local override). Manage with `scripts/sync_dawn.py --check | --upgrade | --tag <release>`.
+- **Host Lodestone WGSL cooker:** `cmake/ConfigureLodestone.cmake` sets `LODESTONE_BUILD_COOKER=OFF` under Emscripten and auto-detects a host `lodestone_cooker_console.exe` (preferring `../Lodestone/build/` with WGSL cooking enabled).
+- **Closure-safe JS/C++ boundary:** `--closure=1` runs in `Release`/`MinSizeRel`. Every JS property access in `EM_ASM` / `EM_JS` must use quoted bracket notation (e.g. `window['__ddTestDone']`, `document['getElementById']`).
+- **Multi-target editor tooling:** `.clangd` and `.vscode/` use `build/ninja-msvc` by default and switch to `build/emscripten` (with `Remove: ["--use-port=*"]`) for `BootstrapWebGpu`, `WebGpu*Test`, `/webgpu/`, and `WebGpu.(hpp|cpp)`.
 
-Dawn could run WebGPU over Vulkan on native, but the author wants our own code to own the Vulkan mapping. The DX12
-backend is dropped: Vulkan covers Windows and the Unix-based desktops.
+| Config | Compile Flags | Link Flags | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Debug** | `-O0 -g` | `-g -sASSERTIONS=2 -sSTACK_OVERFLOW_CHECK=2` | Fast iteration, assertions, stack traces |
+| **RelWithDebInfo** | `-O2 -g2` | `-O2 -g2 -sASSERTIONS=0` | DevTools CPU profiling without heavy DWARF |
+| **Release** | `-O3 -flto` | `-O3 -flto -g0 -sASSERTIONS=0 -sSTACK_OVERFLOW_CHECK=0 --closure=1` | Max runtime speed, LTO + `wasm-opt` |
+| **MinSizeRel** | `-Oz -flto` | `-Oz -flto -g0 -sASSERTIONS=0 -sSTACK_OVERFLOW_CHECK=0 --closure=1 -sMALLOC=emmalloc` | Smallest `.wasm` + `.js` footprint |
 
-## What VeloxRhi is today (read 2026-10-20)
+---
 
-About 40 source files. The parts that matter here:
+## 2. Completed Milestones
 
-| Area | Files | Portable? |
-|---|---|---|
-| Async: coroutine `Future`, `Scheduler` (a `SlotMap` of tagged coroutine handles, resumed in `Tick()`), `CoroutineAllocator` | `include/async/`, `src/async/` | Yes. `Scheduler.cpp` already has `#ifndef __EMSCRIPTEN__` atomic paths for native worker threads. |
-| `Context`: WebGPU instance, adapter, device, surface, async bootstrap | `core/Context.*` (443 lines) | WebGPU only. Says it is based on DiamondDogs' RhiSystem. |
-| Math: DirectXMath on native, WASM SIMD128 (optionally relaxed-simd) on web, with `MathTests` | `include/math/` | Yes. Two backends, tested against each other. |
-| Graph: `GraphBuilder`, `PipelineDesc`, `ResourceBinding`, `SubpassBuilder` | `include/graph/` | Backend-neutral by shape. |
-| `SlotMap`, `EnumClassUtils`, `VeloxErrors` | `utility/`, `common/` | Yes. |
-| `ResourceRegistry` | `resource/` | A stub: create buffer, create texture, write buffer. |
-| `InputManager`, `Application` | `core/` | Platform layer (GLFW on native, the browser on web). |
+| Milestone | Scope & Verification |
+| :--- | :--- |
+| **M1** (committed) | `emscripten` CMake preset, `emsdk` toolchain, client-only Lodestone + host cooker detection, `FrameHeapWeb` + `HighResolutionWaitEmscripten`, WASM SIMD128 math (`MathBackendWASM.inl`), `ImageDataFormats` split, Node unit tests (`foundation_tests`, `loom_tests`, `input_system_tests`, `content_compiler_tests`). |
+| **M2 + Refinements** (committed) | `modules/RhiContext`, shared `Bootstrap::DeviceConfig`, swapped WebGPU `ResourceContextImpl`, `modules/BootstrapWebGpu` (`std::variant` FSM + `WebGpuSurfaceConfig`), `WebGpuTriangleTest` (Debug 12.0 MB / Release 404 KB / MinSizeRel 339 KB `.wasm`), `dawn-lock.json`, lean per-config flags, `-fno-rtti`. |
+| **M3** (committed) | Core Loom WGSL support (`CompiledStage::ShaderCode` byte vector + `StartLifetimeAsArray<T>`, `UniformBuffer` constants delivery via Lodestone format v11, `CheckUnboundResources` skip), `loom_webgpu` backend (epoch-keyed `GPUBindGroup` cache, `ParamsStore` uniform buffer), `platform_types` + `ColorPipe` parity (`46/46` `color_pipe_tests` on Node), `WebGpuDisplayObserver` (`matchMedia` HDR/P3), initial WebGPU `ResourceContextImpl` upload queue. |
+| **M4** (built & Chrome-verified) | `WebGpuLoomComputeTest` (`LoomHashFill.slang` cooked to WGSL, 16,396 GPU PCG hash words matched CPU bit-for-bit across both `HASH_TWICE` variants + `LM701` short-import check; verified live in Chrome Debug 35.2 MB / Release 746 KB `.wasm` with zero validation errors; `loom_tests` 218/218 on Node). |
+| **RhiResources WebGPU Refinement** (built & Chrome-verified) | Single ordered `std::variant` `DeferredOp` queue (buffer uploads, image uploads, buffer copies, destroys), shared `CompletionRecord` + `OnSubmittedWorkDone` serials (`SetTransferring` + `SetSubmitted`), `UploadBytesPerTick` + `Tick(pending_values, upload_time_slice)` dual-limit 256 KiB chunking + block-row image bands + progress rule, `WaitCanBlock()` non-blocking `Wait` hook, allocation-free piece validation, `README.md` WebGPU section, 10-case `WebGpuResourceContextTest` + 5 planted-fault checks verified live in Chrome (Debug & Release, 0 validation errors) and Vulkan desktop suites (`147/147` on both `ninja-msvc` and `ninja-clang-cl`). |
 
-Velox handles async with coroutines and continuations, and bans threads.
+---
 
-## The key observation: the resource design ports
+## 3. Resolved Decisions & Known Pre-Existing Desktop Blockers
 
-ResourceContext does not need to become a different source file for Velox. The author's intent for it is "an event
-bus that does not look threaded to the user". That intent survives. Only two things are platform-specific: what
-drains the messages, and the backend calls.
+- **Resolved Decisions:** (1) Lodestone format v11 exposes WGSL push constants via `EntryPointInstanceView::Constants()` in an explicit 256-byte-aligned `UniformBuffer` slot; (2) ImGui on Web is deferred through M3–M4 in favor of ADB telemetry/control; (3) `-fno-rtti` is enabled on Emscripten and verified across all 5 Node unit test suites.
+- **Known Pre-Existing Desktop Blockers (outside WebGPU scope):** (1) Lodestone `CookerConsole` `LNK2038` CRT mismatch (`MDd_DynamicDebug` vs `MT_StaticRelease` in `SPIRV-Tools.lib`); (2) `tests/unit_tests/resource_context/test_transfer_sets.cpp:331` positional `BufferCreateInfo` initializer after `ViewFormat` member reorder in `72ba4a6c`; (3) `third_party/mimalloc` (`MI_OVERRIDE=ON` + `MI_USE_CXX=ON`) vs `foundation/src/miMallocOverride.cpp` `LNK2005` duplicate `operator new`/`delete` symbols when linking desktop test executables.
 
-The transfer timeline from the design note (one timeline semaphore per transfer queue, tickets on replies) is what
-makes this work. A reply becomes a status plus a ticket. That is exactly what a Velox awaitable needs:
+---
 
-- **Native:** a reply is a `SchedulerDispatchedAwaitable`. `Scheduler::Tick()` reads the timeline counter once and
-  resumes every coroutine whose ticket passed. The worker thread can stay (users never see it) or go (the context
-  drains its queue in `Tick()`).
-- **Web:** the same awaitable resumes from WebGPU's completion callbacks (`onSubmittedWorkDone`, `mapAsync`), in
-  `Tick()` on the main thread.
+## 4. Active Next Steps & Backlog
 
-| | Drains the messages | Uploads |
-|---|---|---|
-| Native Vulkan | worker thread, or `Tick()` | transfer queue, staging ring |
-| Web | `Scheduler::Tick()` on the main thread | `queue.writeBuffer` / `writeTexture` (WebGPU stages internally) |
+1. **Pixel 10 XL on-device verification:** Run `WebGpuLoomComputeTest` and `WebGpuResourceContextTest` over `adb reverse` on PowerVR DXT-48-1536 and commit M4 + RhiResources WebGPU refinement.
+2. **WebGPU raster & ColorPipe composite:** Implement WebGPU raster pass support once Loom Step 7 raster lands, add `ColorPipe`'s fullscreen composite WebGPU TU, and add an optional config-menu HDR calibration shader for `DisplayOverrides`.
+3. **First real WebGPU rendering demo:** Port `OceanFFT` (with `imgui_impl_wgpu` when UI is needed).
+4. **Mobile profiling & ADB WebSocket telemetry pipe:** Stream JSONL frame/pass metrics over `adb reverse` using `timestamp-query` or `OnSubmittedWorkDone` fallback + remote `graph.Enable(pass, false)` isolation.
+5. **Unified Scalability System & runtime `relaxed-simd` loader:** Simulation resolution/cascades, DPR clamp (`1.0–1.5`), `f16`/`rgba16float` preference, rolling-median `rAF` refresh-rate estimator, and startup `WebAssembly.validate()` dual-`.wasm` selection when CPU SIMD becomes hot.
 
-On web the transfer system mostly disappears. So the WebGPU `ResourceContext` is a second, small implementation of
-the same public header, not a translation of the Vulkan one.
+---
 
-## The real decision: where the backend seam goes
+## 5. Emscripten & Mobile Pitfalls Checklist
 
-- **Full RHI abstraction** (one device, buffer and command API over both): expensive and lossy. WebGPU cannot express
-  timelines, explicit barriers, device address, or bindless. The common API either reduces Vulkan to WebGPU, or fills
-  with "not on web" holes. That defeats the reason for a direct Vulkan mapping. **Not recommended.**
-- **Work-level seam (recommended).** Lodestone already provides one shader contract: one cook writes WGSL and
-  SPIR-V with one manifest (bindings, variant keys, layouts). Above the shaders, the shared interface is narrow:
-  - create a resource from a declaration;
-  - write it, read it back;
-  - run a compute pass;
-  - record a draw.
+- **Never block or spin-wait on Web:** `WaitForFrameSlot()` and `resources.Wait()` must never block on Emscripten (`WaitCanBlock()` returns `false`); poll futures after `ResourceContext::Tick()`.
+- **Chrome `performance.now()` timer quantization:** Without COOP/COEP headers, Chrome quantizes `performance.now()` / `MonotonicNanoseconds()` to 100 µs (Spectre mitigation); sub-100 µs `upload_time_slice` values still obey the progress rule (writing at least one chunk per tick) and stop as soon as the quantized clock ticks.
+- **WASM32 is 32-bit `size_t` / pointers:** Audit any `uint64_t` handle casts in shared headers; Loom's `int32_t` indices are already safe.
+- **Tighter mobile GPU limits & PowerVR maturity:** Expect 256 max compute invocations/workgroup, 16 KB workgroup shared memory, missing `shader-f16`/`subgroups`/`timestamp-query`, and young PowerVR DXT-48-1536 drivers on Pixel 10; keep CPU-reference compute tests runnable on-device.
+- **HTTPS / Secure Context & DPR thrashing:** Use `adb reverse` (`localhost` is a secure context for `navigator.gpu`) over USB-C, and debounce `surface.Configure()` + clamp DPR against mobile URL-bar scroll resize events.
 
-  The node graph and the noise system are written against that. Each backend executes it in its own way. The Velox
-  graph types (`GraphBuilder`, `PipelineDesc`, `ResourceBinding`) are already shaped like this layer.
+---
 
-Keep the Vulkan-only features reachable directly on native. Do not hide them behind the shared interface, and do
-not let that interface grow into a full RHI.
+## 6. Session Log
 
-## Steps
-
-1. **Drop DX12.** Trivial: `#ifdef RHI_SYSTEM_USE_DX12` stubs and one option in `modules/RhiSystem/CMakeLists.txt`.
-2. **Bring in Velox's portable core** as foundation pieces: `async/` (Scheduler, Future, CoroutineAllocator),
-   `SlotMap`, `EnumClassUtils`, `VeloxErrors`, and `math/`. Keep one math library: Velox's (it has both SIMD
-   backends and `MathTests`). Retire `foundation/math` after comparing the two test suites.
-3. **Split foundation by platform.** Native-only: the MWSR queue, critical sections, SRW locks, `atomic128`/MCAS, the
-   mimalloc override, the Win32 plugin and PDB code. The web build does not link them.
-4. **Awaitable replies.** The transfer timeline and tickets (design note section 1), then the `Scheduler` integration
-   on Vulkan. The transfer rework does most of this anyway.
-5. **Velox's `Context` becomes the WebGPU sibling of `RhiSystem`**, with a small WebGPU `ResourceContext` behind the
-   same public header.
-6. **Define the work-level interface**, starting from the Velox graph types. First proof: port ComputeManifestTest
-   onto it. One test, both backends, both compared against the same CPU reference.
-7. **An Emscripten preset** in DiamondDogs that builds only the portable modules, the async core, the WebGPU backend,
-   and the app modules. Velox's presets and its `FindVulkanHeaders` ordering show how.
-
-## Difficulty
-
-| Step | Size | Kind |
-|---|---|---|
-| 1 to 3 | small to medium | moving files, CMake |
-| 4 | medium | planned anyway (design note) |
-| 5 | small | `Context` is 443 lines; WebGPU resources are simple |
-| 6 | the real work | design, which the author will want to own |
-| 7 | small to medium | presets, the Emscripten toolchain, tests under `node` |
-
-Risk: the shared interface creeps toward a full RHI. Watch for every "not on web" branch in it; each one is a sign
-that a feature belongs on the native side only.
-
-## Facts to keep in mind
-
-- `ImageDataFormats.hpp` is now free of Vulkan (the VkFormat conversions moved to `ImageDataFormatsVulkan.hpp`,
-  2026-10-20), so the web build can use it.
-- Velox's WASM math has a relaxed-simd option that fails module validation on engines without support. Its default is
-  ON; turn it off for wider browser coverage.
-- Lodestone's WGSL path needs Tint, which DiamondDogs turns off today (`LODESTONE_ENABLE_WGSL=OFF` in
-  `cmake/ConfigureLodestone.cmake`, to avoid the Dawn fetch). The web build needs it on, or a host cooker.
-
-## Decisions for the author
-
-- The seam: work level (recommended) or full RHI.
-- Native threads: keep the ResourceContext worker thread behind the awaitables, or drain in `Tick()` everywhere.
-- Which math library survives, and when.
-- Whether the ImGui module goes web too (Dear ImGui has a WebGPU backend).
+- **2026-11-21:** Completed M1 (`emscripten` preset, `foundation`/`loom`/`input`/`content_compiler` Node tests), M2 (`RhiContext`, `BootstrapWebGpu`, WebGPU `ResourceContextImpl`, `WebGpuTriangleTest`), and M2 Refinements (`dawn-lock.json`, lean per-config flags, `-fno-rtti`).
+- **2026-11-22:** Completed M3 (`loom_webgpu`, WGSL `ParamsStore` uniform delivery, `ColorPipe` parity `46/46` on Node, `WebGpuDisplayObserver`), M4 (`WebGpuLoomComputeTest` verified live in Chrome Debug & Release; `loom_tests` 218/218 on Node), and the RhiResources WebGPU Upload Queue, Budget, Time Slice & Async Completion refinement (`WebGpuResourceContextTest` 10/10 + 5 planted-fault checks verified live in Chrome Debug & Release).

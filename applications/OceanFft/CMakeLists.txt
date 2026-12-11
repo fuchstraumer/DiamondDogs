@@ -103,26 +103,29 @@ add_custom_command(
 add_custom_target(ocean_fft_seabed_textures DEPENDS ${OCEAN_FFT_SEABED_FILES})
 set_target_properties(ocean_fft_seabed_textures PROPERTIES FOLDER "Applications/OceanFft")
 
-lodestone_add_shader_cook(ocean_fft_shaders
+# One bundle: the ocean modules, and every module that registered its shaders (ColorPipe, GpuPyramid), through
+# diamond_dogs_add_shader_cook. The cook reads OceanFftGenerated.slang, so its generator runs first.
+diamond_dogs_add_shader_cook(ocean_fft_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
-    TARGETS spirv
-    POLICY_FILE "${OCEAN_FFT_SHADER_DIR}/OceanFftPolicy.toml"
+    OUTPUT_NAME OceanFft
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    POLICY_FILES "${OCEAN_FFT_SHADER_DIR}/OceanFftPolicy.toml"
     INCLUDE_DIRS "${OCEAN_FFT_GENERATED_SHADER_DIR}"
-                 "${PROJECT_SOURCE_DIR}/assets/shaders/common/Color"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/common/Lighting"
-                 "${CMAKE_BINARY_DIR}/generated/shaders/Color"
                  "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean"
+                 "${PROJECT_SOURCE_DIR}/assets/shaders/common"
+                 "${NOISE_SHADER_DIR}"
+    DEPENDS ocean_fft_support_data
     OPTIONS --O3 --g3
     MODULES "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanRender.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Quadtree/Quadtree.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanEnvironment.slang"
             "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanAtmosphere.slang"
-            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanDeferred.slang"
-            "${GPU_PYRAMID_SHADER_MODULE}")
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/HillaireAtmosphere.slang"
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang"
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/deferred/OceanDeferred.slang")
 set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft")
-# the cook reads OceanFftGenerated.slang and ddColorGenerated.slang, so the generators run first
-add_dependencies(ocean_fft_shaders ocean_fft_support_data color_pipe_shader_data)
 
 add_library(ocean_simulation STATIC
     "simulation/OceanSimulation.cpp"
@@ -216,7 +219,7 @@ target_compile_definitions(OceanFft PRIVATE
     "OCEAN_FFT_SEABED_DIR=\"${OCEAN_FFT_SEABED_DIR}\""
     "OCEAN_FFT_SEABED_NAME=\"${OCEAN_FFT_SEABED_MATERIAL_NAME}\""
     "OCEAN_FFT_COLOR_PIPE_MANIFEST=\"$<TARGET_PROPERTY:color_pipe_shaders,LODESTONE_MANIFEST>\"")
-target_link_libraries(OceanFft PRIVATE agent_tools ocean_simulation ocean_foam color_pipe frame_capture imgui_module platform_system input_system glfw gli ${Vulkan_LIBRARY})
+target_link_libraries(OceanFft PRIVATE agent_tools bootstrap_vulkan ocean_simulation ocean_foam color_pipe frame_capture imgui_module platform_system input_system glfw gli ${Vulkan_LIBRARY})
 set_target_properties(OceanFft PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(OceanFft LIBRARY)
 if (DIAMOND_DOGS_COMPILER_IS_CL)
@@ -226,7 +229,7 @@ endif()
 # OceanFftBenchmark: GPU time per compute pass, for every IFFT size, radix and wave-op setting. Headless and
 # unvalidated; it measures only where GPU timers are compiled in (Debug, RelWithDebInfo)
 add_executable(OceanFftBenchmark "benchmark/main.cpp")
-target_link_libraries(OceanFftBenchmark PRIVATE ocean_simulation rhi_resources)
+target_link_libraries(OceanFftBenchmark PRIVATE ocean_simulation bootstrap_vulkan)
 set_target_properties(OceanFftBenchmark PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(OceanFftBenchmark LIBRARY)
 
@@ -278,3 +281,70 @@ add_custom_target(OceanFft_package
     VERBATIM)
 add_dependencies(OceanFft_package OceanFft ocean_fft_foam_textures ocean_fft_seabed_textures color_pipe_shaders)
 set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft")
+
+# The GPU-free half of the Loom port: the settings and their descriptors, the frame data builders and the clock.
+# ocean_loom_tests tests it without a device.
+add_library(ocean_loom_frame STATIC
+    "loom/FoamStepper.cpp"
+    "loom/FoamStepper.hpp"
+    "loom/OceanClock.cpp"
+    "loom/OceanClock.hpp"
+    "loom/OceanFrameData.cpp"
+    "loom/OceanFrameData.hpp"
+    "loom/OceanSettings.hpp"
+    "loom/OceanSettings.reflect.hpp"
+    "loom/OceanTypes.cpp"
+    "loom/OceanTypes.hpp")
+target_include_directories(ocean_loom_frame PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/loom"
+    "${CMAKE_CURRENT_BINARY_DIR}/cooked")
+target_link_libraries(ocean_loom_frame PUBLIC ocean_simulation foundation lodestone::client_library)
+add_dependencies(ocean_loom_frame ocean_fft_shaders)
+set_target_properties(ocean_loom_frame PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+
+# OceanFftLoom: the shell of the OceanFft port to Loom (loom/main.cpp). It shares the output folder, the bundle copies
+# and the libraries with OceanFft, and replaces it when the port is done.
+add_executable(OceanFftLoom
+    "loom/main.cpp"
+    "loom/OceanGraph.cpp"
+    "loom/OceanGraph.hpp"
+    "loom/OceanLoomTools.cpp"
+    "loom/OceanLoomTools.hpp"
+    "loom/OceanSimulationLoom.cpp"
+    "loom/OceanSimulationLoom.hpp"
+    "loom/DeferredLoom.cpp"
+    "loom/DeferredLoom.hpp"
+    "loom/EnvironmentLoom.cpp"
+    "loom/EnvironmentLoom.hpp"
+    "loom/SeaStateMaskLoom.cpp"
+    "loom/SeaStateMaskLoom.hpp"
+    "loom/SurfaceLoom.cpp"
+    "loom/SurfaceLoom.hpp"
+    "loom/TemporalLoom.cpp"
+    "loom/TemporalLoom.hpp"
+    "loom/CdlodLoom.hpp"
+    "loom/CdlodLoom.cpp"
+    "loom/OceanLoomUi.cpp"
+    "loom/OceanLoomUi.hpp"
+    # the old app's telemetry widgets, shared until the engine editor replaces them
+    "OceanUi.cpp"
+    "OceanUi.hpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.hpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
+    "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.hpp"
+    "${CMAKE_BINARY_DIR}/include"
+    "${OCEAN_FFT_GENERATED_SOURCES}")
+target_include_directories(OceanFftLoom PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/loom"
+    "${CMAKE_CURRENT_SOURCE_DIR}/environment"
+    "${CMAKE_CURRENT_BINARY_DIR}/cooked"
+    "${DIAMOND_DOGS_TEST_FIXTURES}"
+    "${PROJECT_SOURCE_DIR}/modules/PlatformSystem/include"
+    "${OCEAN_FFT_GENERATED_DIR}")
+target_compile_definitions(OceanFftLoom PRIVATE
+    "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
+target_link_libraries(OceanFftLoom PRIVATE agent_tools frame_capture ocean_loom_frame ocean_camera bootstrap_vulkan gpu_pyramid_loom loom_vulkan loom_vulkan_platform ocean_simulation ocean_foam
+    color_pipe imgui_module platform_system ${Vulkan_LIBRARY})
+set_target_properties(OceanFftLoom PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+add_dependencies(OceanFftLoom ocean_fft_bundle_copy)

@@ -6,7 +6,6 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
-#include "RhiFlags.hpp"
 #include "utility/Delegate.hpp"
 #include <cstdint>
 #include <optional>
@@ -56,11 +55,11 @@ namespace loom
     {
         Invalid = 0,
         Declared = 1,       // Declare(Buffer, Image or Sampler declaration): the graph creates it
-        Imported = 2        // Import(ImportDeclaration): a future supplies it at Realize
+        Imported = 2        // Import(...): Supply gives it to the graph after Realize
     };
 
     // One row for every resource key, whatever its kind, so a bind needs one index only. DeclarationIndex points into
-    // the table that Kind and Origin select: Buffers, Images, Samplers or Imports.
+    // the table that Kind and Origin select: Buffers, Images, Samplers, Imports (images) or BufferImports.
     struct FrozenResource
     {
         KeyRef Key;
@@ -74,6 +73,15 @@ namespace loom
     {
         ImageDeclaration Declaration;
         FrameTargetIndex ExtentTarget;      // valid only when Declaration.Extent.Kind is Target
+        std::source_location Where;
+    };
+
+    // A view (ImageViewDeclaration). Not a resource row: a bind of the view key resolves to Parent, with View set.
+    struct FrozenView
+    {
+        KeyRef Key;
+        ResourceIndex Parent;
+        int32_t Plane{ -1 };
         std::source_location Where;
     };
 
@@ -127,13 +135,29 @@ namespace loom
 
     // Passes
 
+    // Where a bind's key came from, for explain
+    enum class BindSource : uint8_t
+    {
+        Bind = 0,           // an explicit Bind
+        ByName,             // BindByName: the key "<prefix><binding name>"
+        SameAsRootBind,     // BindByName of a SameAs binding: the key of its root's bind in the same pass
+        SameAsRootKey       // BindByName of a SameAs binding with no root bind in the pass: the key "<prefix><root>"
+    };
+
     struct FrozenBind
     {
         std::string BindingName;
         ResourceIndex Resource;
         ResourceKind Kind;
         BindNarrowing Narrowing;
+        int32_t View{ -1 };                 // FrozenGraph::Views, when the bind names a view of Resource
         bool Previous{ false };
+        bool FrameStart{ false };
+        // BindByName found no key of this name. Bind resolves it from the shader: skipped when the selected variant
+        // has no such binding, the root's key for a SameAs binding, LM103 otherwise. Resource is invalid until then.
+        bool Deferred{ false };
+        std::string DeferredKey;            // prefix + binding name, for the LM103 text
+        BindSource Source{ BindSource::Bind };
         std::source_location Where;
     };
 
@@ -141,21 +165,30 @@ namespace loom
     {
         DispatchForm Form;
         ResourceIndex Resource;             // ThreadsOver: the image. Indirect: the argument buffer. Threads: invalid.
+        int32_t View{ -1 };                 // ThreadsOver a view: FrozenGraph::Views; the threads cover the view
         int32_t X{ -1 };
         int32_t Y{ -1 };
         int32_t Z{ -1 };
+        int64_t ArgumentOffset{ 0 };        // Indirect only
         std::source_location Where;
     };
 
     struct FrozenDraw
     {
         DrawForm Form{ DrawForm::Invalid };
-        ResourceIndex Arguments;            // DrawIndirect only
+        ResourceIndex Arguments;            // DrawIndirect and DrawIndirectCount
+        int64_t ArgumentOffset{ 0 };
+        ResourceIndex Count;                // DrawIndirectCount only
+        int64_t CountOffset{ 0 };
+        int32_t MaxDraws{ -1 };             // DrawIndirectCount only
         int32_t VertexOrIndexCount{ -1 };
         int32_t InstanceCount{ -1 };
         int32_t FirstVertexOrIndex{ -1 };
         int32_t FirstInstance{ -1 };
         int32_t VertexOffset{ k_UnsetVertexOffset };
+        int32_t GroupCountX{ -1 };          // DrawMeshTasks only
+        int32_t GroupCountY{ -1 };
+        int32_t GroupCountZ{ -1 };
         std::source_location Where;
     };
 
@@ -178,7 +211,7 @@ namespace loom
         ResourceIndex Image;
         DepthLoad Load;
         AttachmentStore Store{ AttachmentStore::Invalid };
-        rhi::CompareOp Compare{ rhi::CompareOp::Never };
+        CompareOp Compare{ CompareOp::Invalid };
         DepthWrite Write{ DepthWrite::Invalid };
         std::source_location Where;
     };
@@ -208,6 +241,15 @@ namespace loom
         ResourceAccess Access{ ResourceAccess::Invalid };
         ImageUse AsImage{ ImageUse::Invalid };
         BufferUse AsBuffer{ BufferUse::Invalid };
+        std::source_location Where;
+    };
+
+    // RunIf. Buffer is invalid when the pass has no predicate.
+    struct FrozenPredicate
+    {
+        ResourceIndex Buffer;
+        int64_t Offset{ 0 };
+        PredicateSense Sense{ PredicateSense::Invalid };
         std::source_location Where;
     };
 
@@ -249,6 +291,30 @@ namespace loom
         // Record passes
         std::vector<FrozenUse> Uses;
         Delegate<void(RecordContext&)> Recorder;
+
+        FrozenPredicate Predicate;
+
+        std::vector<KeyRef> Groups;         // SequenceBuilder::OpenGroup
+        KeyRef Family;                      // AddIterated: the family's base key; empty otherwise
+        int32_t FamilyIndex{ -1 };
+    };
+
+    enum class TriggerSetKind : uint8_t
+    {
+        Invalid = 0,
+        Sequence = 1,
+        Group = 2,
+        Family = 3
+    };
+
+    // The passes that one Trigger call fires: the OnTrigger passes of a sequence, a pass group or an AddIterated
+    // family, in declaration order. Can be empty: a sequence with no OnTrigger pass.
+    struct FrozenTriggerSet
+    {
+        KeyRef Key;
+        TriggerSetKind Kind{ TriggerSetKind::Invalid };
+        std::vector<int32_t> Passes;
+        int32_t MemberCount{ 0 };           // every member, whatever its policy
     };
 
     // A sequence's passes are contiguous in FrozenGraph::Passes, in source order, because the builder gives them
@@ -277,6 +343,8 @@ namespace loom
         std::vector<FrozenImage> Images;
         std::vector<SamplerDeclaration> Samplers;
         std::vector<ImportDeclaration> Imports;
+        std::vector<BufferImportDeclaration> BufferImports;
+        std::vector<FrozenView> Views;
         std::vector<FrozenFrameTarget> FrameTargets;
         std::vector<FrozenOutput> Outputs;
 
@@ -285,10 +353,14 @@ namespace loom
 
         std::vector<FrozenPass> Passes;     // every pass, top-level and nested, in declaration order
         std::vector<FrozenSequence> Sequences;
+        std::vector<FrozenTriggerSet> TriggerSets;
     };
 
     // Reports every Freeze error it finds, not only the first one. Returns no graph when it reported an error.
     [[nodiscard]] std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sink);
+
+    // An image row's format: a declared image states it, and an imported one promises it in its expectation.
+    [[nodiscard]] lodestone::TextureFormat ImageFormatOf(const FrozenGraph& frozen, const FrozenResource& row);
 
 }
 

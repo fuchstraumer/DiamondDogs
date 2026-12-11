@@ -1,0 +1,308 @@
+implementing ContinuumSphere;
+import LodestoneAttributes;
+
+struct SphereUniforms
+{
+    uint CellCount;
+    uint EdgeCount;
+    uint Order;
+    float PlanetRadiusKm;
+
+    float CellAreaKm2;
+    float InvCellAreaKm2;
+    float DxKm;
+    float DtMy;
+
+    float T0Km;
+    float EpsKm;
+    float ExWKm;
+    float LcKm;
+
+    float LminKm;
+    float KgOverA0;
+    float EdotYPerMy;
+    float AFloor;
+
+    float EdotDecayW;
+    float SmoothK;
+    float ThincBeta;
+    float ThincSeaKm;
+
+    float ChannelKSub;
+    float ChannelOnsetKm;
+    float ChannelHMaxKm;
+    float ChannelRecvLoKm;
+
+    float ChannelRecvHiKm;
+    float PtCfl;
+    float PtDamp;
+    float TraitLog2Span;
+
+    // Crust thinner than this is brittle through its whole depth and has no ductile stiffness (km).
+    float RuptureKm;
+    uint MantleSourceCount;
+    uint Flags;
+    float DamageHealDecayW;
+
+    float DamageGainMy;
+    float DamageW;
+    float DamageMaxFactor;
+    float DamagePad;
+};
+
+// Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
+// multigrid level's copy under "<level prefix><root>".
+[ls_resource_tags("SameAs:CellPos")]
+StructuredBuffer<float4> CellPosIn;        // xyz = unit r_i, w = invArea (1 / A_i)
+[ls_resource_tags("SameAs:CellEdges")]
+StructuredBuffer<uint4> CellEdgesIn;       // 4 edge indices per cell; bit 31 = 1 if cell is cellB (inward normal)
+[ls_resource_tags("SameAs:EdgeCells")]
+StructuredBuffer<uint2> EdgeCellsIn;       // x = cellA, y = cellB
+[ls_resource_tags("SameAs:EdgeNormalLen")]
+StructuredBuffer<float4> EdgeNormalLenIn;  // xyz = unit outward normal from A to B, w = edge length L_e (km)
+[ls_resource_tags("SameAs:EdgeMidDist")]
+StructuredBuffer<float4> EdgeMidDistIn;    // xyz = unit edge midpoint m_e, w = geodesic distance d_AB (km)
+
+// Persistent state & drive buffers
+RWStructuredBuffer<float> ThicknessRW;
+StructuredBuffer<float> ThicknessIn;
+
+RWStructuredBuffer<float> VolcRW;
+StructuredBuffer<float> VolcIn;
+
+RWStructuredBuffer<float> TraitRW;
+StructuredBuffer<float> TraitIn;
+
+RWStructuredBuffer<float> DamageRW;
+StructuredBuffer<float> DamageIn;
+
+RWStructuredBuffer<float> EdotRW;
+StructuredBuffer<float> EdotIn;
+
+StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
+StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B
+
+// The mantle drive of this step: the keyframe blend plus the mantle sources (MantleDriveCS).
+// xyz = tangent drive velocity (km/My), w = source map for the mantle panel (+1 upwelling, -1 downwelling).
+[ls_resource_tags("Access:WriteOnly SameAs:Drive")]
+RWStructuredBuffer<float4> DriveOut;
+[ls_resource_tags("SameAs:Drive")]
+StructuredBuffer<float4> DriveIn;
+
+// Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
+StructuredBuffer<float4> MantleSourcesIn;
+
+// Cell-centered 3D tangent velocity (xyz = v_i, w = 0) and PT momentum
+RWStructuredBuffer<float4> VelRW;
+// The operator input. The multigrid levels bind it by name to their correction MgX.
+[ls_resource_tags("SameAs:MgX")]
+StructuredBuffer<float4> VelIn;
+
+RWStructuredBuffer<float4> PtDvRW;
+
+// Solve coefficient and scratch buffers
+[ls_resource_tags("Access:WriteOnly SameAs:CellCoeff")]
+RWStructuredBuffer<float4> CellCoeffOut;   // x = m, y = a, z = C, w = gpe
+[ls_resource_tags("SameAs:CellCoeff")]
+StructuredBuffer<float4> CellCoeffIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = ptDtau
+StructuredBuffer<float4> CellForceIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:CellGrad")]
+RWStructuredBuffer<float4> CellGradOut;    // 2x2 tangent velocity gradient (g11, g12, g21, g22) in local ONB
+[ls_resource_tags("SameAs:CellGrad")]
+StructuredBuffer<float4> CellGradIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:EdgeTraction")]
+RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from A to B), w = 0
+[ls_resource_tags("SameAs:EdgeTraction")]
+StructuredBuffer<float4> EdgeTractionIn;
+
+// Reduction buffers for residual and RHS norms
+[ls_resource_tags("Access:WriteOnly SameAs:PartialNorm")]
+RWStructuredBuffer<float> PartialNormOut;
+[ls_resource_tags("SameAs:PartialNorm")]
+StructuredBuffer<float> PartialNormIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> NormResultOut;
+
+// Strain smoothing, advection, and channel-flow scratch buffers
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> SmoothOut;
+StructuredBuffer<float> SmoothIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> AdvectGradOut;  // xyz = limited 3D tangent grad(T), w = minNb
+StructuredBuffer<float4> AdvectGradIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> AdvectRangeOut; // x = minNb, y = maxNb
+StructuredBuffer<float2> AdvectRangeIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> EdgeFluxOut;
+StructuredBuffer<float> EdgeFluxIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> ScaleOut;
+StructuredBuffer<float> ScaleIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> ThicknessOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> VolcOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> TraitOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> DamageOut;
+
+// Stage-0 backup for SSP-RK2 Heun blend
+StructuredBuffer<float> ThicknessBaseIn;
+StructuredBuffer<float> VolcBaseIn;
+StructuredBuffer<float> TraitBaseIn;
+StructuredBuffer<float> DamageBaseIn;
+
+// GPU map sheet output (RGBA8_UNORM) for FrameCapture
+[ls_resource_tags("Access:WriteOnly")]
+RWTexture2D<unorm float4> SheetImageOut;
+
+[ls_resource_tags("SameAs:Params")]
+ConstantBuffer<SphereUniforms> Uniforms;
+
+// ---- Multigrid-preconditioned BiCGStab (section 9) ----
+// Per level, BindByName maps each name to "<level prefix><root>". The level 0 prefix is "Sphere.".
+RWStructuredBuffer<float4> MgX;            // correction on this level
+[ls_resource_tags("SameAs:MgX")]
+StructuredBuffer<float4> MgXIn;
+[ls_resource_tags("SameAs:MgB")]
+StructuredBuffer<float4> MgBIn;            // right-hand side on this level
+[ls_resource_tags("Access:WriteOnly SameAs:MgB")]
+RWStructuredBuffer<float4> MgBOut;
+[ls_resource_tags("Access:WriteOnly SameAs:MgR")]
+RWStructuredBuffer<float4> MgROut;         // residual b - A x on this level
+[ls_resource_tags("SameAs:MgR")]
+StructuredBuffer<float4> MgRIn;
+
+// Galerkin operators (section 10). Each level's matrix is block-sparse (CSR) with 2x2 blocks in the tangent frames of
+// its row and column cells (BuildTangentBasis), packed (m00, m01, m10, m11); the diagonal block is first in each row.
+// Level 0's blocks are probed from the matrix-free operator; level k + 1's are R A_k P.
+[ls_resource_tags("SameAs:GalRowStart")]
+StructuredBuffer<uint> GalRowStartIn;
+[ls_resource_tags("SameAs:GalCols")]
+StructuredBuffer<uint> GalColsIn;
+[ls_resource_tags("SameAs:GalBlocks")]
+RWStructuredBuffer<float4> GalBlocksRW;
+[ls_resource_tags("SameAs:GalBlocks")]
+StructuredBuffer<float4> GalBlocksIn;
+[ls_resource_tags("SameAs:GalColour")]
+StructuredBuffer<uint> GalColourIn;        // level 0: probe colour (no two cells of a colour share a matrix row)
+[ls_resource_tags("Access:WriteOnly SameAs:GalProbeX")]
+RWStructuredBuffer<float4> GalProbeOut;    // level 0: probe vector
+[ls_resource_tags("SameAs:GalProbeY")]
+StructuredBuffer<float4> GalProbeYIn;      // level 0: the operator applied to the probe vector
+
+// Transfer tables. On a fine level: the 4 coarse cells each fine cell interpolates from (parent first) and their
+// base weights 9/16, 3/16, 3/16, 1/16; the weight sum over land coarse cells. On a coarse level: for each coarse
+// cell, the list of (fine cell, slot) pairs that name it (CSR).
+[ls_resource_tags("SameAs:ProlongIdx")]
+StructuredBuffer<uint4> ProlongIdxIn;
+[ls_resource_tags("SameAs:ProlongW")]
+StructuredBuffer<float4> ProlongWIn;
+[ls_resource_tags("Access:WriteOnly SameAs:ProlongNorm")]
+RWStructuredBuffer<float> ProlongNormOut;
+[ls_resource_tags("SameAs:ProlongNorm")]
+StructuredBuffer<float> ProlongNormIn;
+[ls_resource_tags("SameAs:RestrictStart")]
+StructuredBuffer<uint> RestrictStartIn;
+[ls_resource_tags("SameAs:RestrictList")]
+StructuredBuffer<uint2> RestrictListIn;
+
+// Cross-level reads: the host binds these to the other level's keys.
+StructuredBuffer<float4> FineCoeffIn;
+StructuredBuffer<float4> CoarseCoeffIn;
+StructuredBuffer<float4> FineRIn;
+StructuredBuffer<float4> CoarseXIn;
+StructuredBuffer<float4> FineProlongWIn;
+StructuredBuffer<float> FineProlongNormIn;
+StructuredBuffer<uint4> FineProlongIdxIn;
+StructuredBuffer<float4> FineCellPosIn;
+StructuredBuffer<uint> FineGalRowStartIn;
+StructuredBuffer<uint> FineGalColsIn;
+StructuredBuffer<float4> FineGalBlocksIn;
+StructuredBuffer<float4> CoarseCellPosIn;
+StructuredBuffer<float4> FineGalFrameWIn;
+
+// R A P factors on a fine level: 4 blocks per cell, the frame change to each prolongation target times its weight
+[ls_resource_tags("Access:WriteOnly SameAs:GalFrameW")]
+RWStructuredBuffer<float4> GalFrameWOut;
+// The row of each block of this level's operator (the inverse of GalRowStart)
+[ls_resource_tags("SameAs:GalRowOf")]
+StructuredBuffer<uint> GalRowOfIn;
+// The smoother's block per cell: the inverse of the diagonal block plus the l1 row sums of the off-diagonal blocks
+[ls_resource_tags("Access:WriteOnly SameAs:GalSmoothInv")]
+RWStructuredBuffer<float4> GalSmoothInvOut;
+[ls_resource_tags("SameAs:GalSmoothInv")]
+StructuredBuffer<float4> GalSmoothInvIn;
+// The inverse of the coarsest matrix, row-major, 96 x 96
+[ls_resource_tags("Access:WriteOnly SameAs:GalInverse")]
+RWStructuredBuffer<float> GalInverseOut;
+[ls_resource_tags("SameAs:GalInverse")]
+StructuredBuffer<float> GalInverseIn;
+
+// BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
+// 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.
+[ls_resource_tags("SameAs:BiR")]
+StructuredBuffer<float4> BiRIn;
+[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
+RWStructuredBuffer<float4> BiROut;
+[ls_resource_tags("SameAs:BiV")]
+StructuredBuffer<float4> BiVIn;
+RWStructuredBuffer<float4> BiP;
+[ls_resource_tags("SameAs:BiPh")]
+StructuredBuffer<float4> BiPhIn;
+[ls_resource_tags("SameAs:BiSh")]
+StructuredBuffer<float4> BiShIn;
+[ls_resource_tags("SameAs:BiS")]
+StructuredBuffer<float4> BiSIn;
+[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
+RWStructuredBuffer<float4> BiSOut;
+[ls_resource_tags("SameAs:BiT")]
+StructuredBuffer<float4> BiTIn;
+[ls_resource_tags("SameAs:Vel")]
+RWStructuredBuffer<float4> BiXRW;
+RWStructuredBuffer<float> BicgScalars;
+[ls_resource_tags("SameAs:BicgScalars")]
+StructuredBuffer<float> BicgScalarsIn;
+
+// Generic vector slots: the host binds these per pass.
+StructuredBuffer<float4> VecSrcIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> VecDstOut;
+StructuredBuffer<float4> DotAIn;
+StructuredBuffer<float4> DotBIn;
+StructuredBuffer<float4> OpXIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float4> OpOut;
+
+static const uint k_EdgeSignMask = 0x80000000u;
+static const uint k_EdgeIdxMask = 0x7FFFFFFFu;
+static const float k_SmallEps = 1e-9f;
+static const float k_TinyEps = 1e-30f;
+static const float k_ThincPhiEps = 1e-4f;
+static const float k_ThincInactive = 1e30f;
+static const float k_InvSqrt3 = 0.57735026919f;
+static const float k_Gauss3Node = 0.77459666924f; // sqrt(3 / 5)
+static const float k_TracerFloor = 1e-6f;
+static const float k_Log2 = 0.69314718056f;
+static const float k_Pi = 3.14159265359f;
+static const float k_TwoPi = 6.28318530718f;
+static const float k_InvHalfPi = 0.6366197723675814f;
+
+
+groupshared float gs_Norm[256];

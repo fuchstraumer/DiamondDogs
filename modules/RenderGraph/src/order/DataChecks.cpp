@@ -1,9 +1,11 @@
+#include "order/DataChecks.hpp"
+#include "PassStatements.hpp"
 #include "Records.hpp"
-#include "order/OrderContext.hpp"
 #include "Declarations.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "freeze/FrozenGraph.hpp"
+#include "order/OrderContext.hpp"
 #include "order/OrderedGraph.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -184,7 +186,8 @@ namespace loom::order
         for (int32_t i = 0; i < context.SlotCount; ++i)
         {
             const auto& readers = collated.Readers[i];
-            const bool hasSource = HasSource(context, ResourceSlot{i});
+            const bool hasSource = HasSource(context, ResourceSlot{i}) ||
+                                   HasPersistentWriter(context, collated, ResourceSlot{i});
             const bool hasHazard = hazard_slots[i] != 0;
             // if nothing reads this, if it has data sources outside the graph, or if we already
             // marked that it has a hazard - skip it
@@ -220,6 +223,188 @@ namespace loom::order
             }
 
         }
+    }
+
+    // The contents at frame start exist only when something outside this frame's writes made them: the persistence
+    // rule of LM503. A Frame lifetime resource keeps nothing across frames (aliasing may reuse its memory), so it never
+    // has contents at frame start, even with a persistent writer.
+    void CheckFrameStartSources(OrderContext& context, const CollatedAccesses& collated)
+    {
+        for (int32_t slotIdx = 0; slotIdx < context.SlotCount; ++slotIdx)
+        {
+            const auto& readers = collated.FrameStartReaders[slotIdx];
+
+            if (readers.empty())
+            {
+                continue;
+            }
+
+            const ResourceSlot slot{ slotIdx };
+            const bool hasContents = !IsFrameLifetime(context, slot) &&
+                                     (HasSource(context, slot) ||
+                                      HasPersistentWriter(context, collated, slot) ||
+                                      HasNoContentsAction(context, slot));
+
+            if (hasContents)
+            {
+                continue;
+            }
+
+            for (const CollatedAccesses::AccessRef& reader : readers)
+            {
+                const Diagnostic diagnostic
+                {
+                    .Code = DiagnosticCode::LM506,
+                    .Severity = DiagnosticSeverity::Error,
+                    .Where = context.PassAccesses[reader.PassIdx][reader.AccessIdx].Where,
+                    .Pass = context.Frozen.Passes[reader.PassIdx].Key,
+                    .Resource = ResourceOfSlot(context, slot)
+                };
+
+                context.Sink.Report(diagnostic);
+            }
+        }
+    }
+
+    bool HasNoContentsAction(const OrderContext& context, ResourceSlot slot)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        if (slot.Value >= resourceCount)
+        {
+            return false;
+        }
+
+        const FrozenResource& resource = context.Frozen.Resources[slot.Value];
+
+        // Before the Kind switch: an import's DeclarationIndex points into the imports
+        if (resource.Origin == ResourceOrigin::Imported)
+        {
+            return false;
+        }
+
+        switch (resource.Kind)
+        {
+        case ResourceKind::Buffer:
+            return context.Frozen.Buffers[resource.DeclarationIndex].NoHistoryAction != OnNoHistory::Invalid;
+        case ResourceKind::Image:
+            return context.Frozen.Images[resource.DeclarationIndex].Declaration.NoHistoryAction != OnNoHistory::Invalid;
+        case ResourceKind::Sampler:
+            return false;
+        case ResourceKind::Invalid:
+            std::unreachable();
+        }
+
+        return false;
+    }
+
+    bool IsFrameLifetime(const OrderContext& context, ResourceSlot slot)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        if (slot.Value >= resourceCount)
+        {
+            return false;
+        }
+
+        const FrozenResource& resource = context.Frozen.Resources[slot.Value];
+
+        // Before the Kind switch: an import's DeclarationIndex points into the imports
+        if (resource.Origin == ResourceOrigin::Imported)
+        {
+            return false;
+        }
+
+        switch (resource.Kind)
+        {
+        case ResourceKind::Buffer:
+            return context.Frozen.Buffers[resource.DeclarationIndex].Lifetime == ResourceLifetime::Frame;
+        case ResourceKind::Image:
+            return context.Frozen.Images[resource.DeclarationIndex].Declaration.Lifetime == ResourceLifetime::Frame;
+        case ResourceKind::Sampler:
+            return false;
+        case ResourceKind::Invalid:
+            std::unreachable();
+        }
+
+        return false;
+    }
+
+    void CheckPredicatedHistoryWrites(OrderContext& context)
+    {
+        for (int32_t passIdx = 0; passIdx < context.PassCount; ++passIdx)
+        {
+            const FrozenPass& pass = context.Frozen.Passes[passIdx];
+
+            if (!pass.Predicate.Buffer.IsValid())
+            {
+                continue;
+            }
+
+            for (const PassAccess& access : context.PassAccesses[passIdx])
+            {
+                const bool writes = access.Access == ResourceAccess::Write || access.Access == ResourceAccess::ReadWrite;
+
+                if (!writes || access.Previous || HistoryDepthOfSlot(context, access.Slot) == 0)
+                {
+                    continue;
+                }
+
+                const Diagnostic diagnostic
+                {
+                    .Code = DiagnosticCode::LM507,
+                    .Severity = DiagnosticSeverity::Error,
+                    .Where = access.Where,
+                    .OtherWhere = pass.Predicate.Where,
+                    .Pass = pass.Key,
+                    .Resource = ResourceOfSlot(context, access.Slot)
+                };
+
+                context.Sink.Report(diagnostic);
+            }
+        }
+    }
+
+    int32_t HistoryDepthOfSlot(const OrderContext& context, ResourceSlot slot)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        if (slot.Value >= resourceCount)
+        {
+            return 0;
+        }
+
+        const FrozenResource& resource = context.Frozen.Resources[slot.Value];
+
+        // Before the Kind switch: an import's DeclarationIndex points into the imports
+        if (resource.Origin == ResourceOrigin::Imported)
+        {
+            return 0;
+        }
+
+        switch (resource.Kind)
+        {
+        case ResourceKind::Buffer:
+            return context.Frozen.Buffers[resource.DeclarationIndex].HistoryDepth;
+        case ResourceKind::Image:
+            return context.Frozen.Images[resource.DeclarationIndex].Declaration.HistoryDepth;
+        case ResourceKind::Sampler:
+            return 0;
+        case ResourceKind::Invalid:
+            std::unreachable();
+        }
+
+        return 0;
+    }
+
+    bool HasPersistentWriter(const OrderContext& context, const CollatedAccesses& collated, ResourceSlot slot)
+    {
+        const auto persists = [&context](const CollatedAccesses::AccessRef& writer)
+        {
+            return context.Frozen.Passes[writer.PassIdx].Policy != RunPolicy::EveryFrame;
+        };
+
+        return std::ranges::any_of(collated.Writers[slot.Value], persists);
     }
 
     bool HasSource(const OrderContext& context, ResourceSlot slot)

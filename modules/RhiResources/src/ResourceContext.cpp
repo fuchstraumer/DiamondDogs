@@ -1,11 +1,12 @@
 #include "ResourceContext.hpp"
 #include "FutureTable.hpp"
 #include "ResourceContextImpl.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceMessageTypesInternal.hpp"
 #include "ResourceTypes.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -24,6 +25,15 @@ namespace
     /** @brief Fails the future on the calling thread, with no message, when there are more waits than a message holds.
      *  Returns true when it did. The slot is still owned by this thread, so no one else writes it. */
     [[nodiscard]] bool RefuseTooManyWaits(ResourceContextImpl& impl, int32_t slot, std::span<const rhi::TransferWait> waits);
+    /** @brief Fails the future with InvalidRegion on the calling thread, with no message, when a region call has no
+     *  region or more than k_MaxTransferRegions. Returns true when it did. */
+    [[nodiscard]] bool RefuseBadRegionCount(ResourceContextImpl& impl, int32_t slot, int64_t region_count);
+    /** @brief Returns true when the set has 1 to k_MaxTransferSetOps ops and rising range ends, with at least one op in
+     *  each range, the last one being the op count. */
+    [[nodiscard]] bool TransferSetShapeIsValid(const TransferSetDesc& set) noexcept;
+    /** @brief Fails the future with InvalidTransferSet on the calling thread, with no message, when the shape of the set
+     *  is not valid. Returns true when it did. */
+    [[nodiscard]] bool RefuseBadTransferSet(ResourceContextImpl& impl, int32_t slot, const TransferSetDesc& set);
     [[nodiscard]] TransferWaitSet MakeWaitSet(std::span<const rhi::TransferWait> waits) noexcept;
 }
 
@@ -141,6 +151,41 @@ rhi::ResourceFuture<GraphicsResource> ResourceContext::CreateSampler(const Sampl
     message.SamplerInfo = create_info;
     message.Name = DebugName(create_info.Name);
     message.SamplerInfo.Name = {};
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::ResourceFuture<GraphicsResource> ResourceContext::ReferenceResource(GraphicsResource resource)
+{
+    rhi::ResourceFuture<GraphicsResource> future = impl->Futures().AllocateResource();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    ReferenceResourceMessage message;
+    message.Resource = resource;
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::ResourceFuture<GraphicsResource> ResourceContext::CreateImageView(GraphicsResource image, const ImageViewCreateInfo& view_info)
+{
+    rhi::ResourceFuture<GraphicsResource> future = impl->Futures().AllocateResource();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    CreateImageViewMessage message;
+    message.Image = image;
+    message.ViewInfo = view_info;
     message.Future = slot;
 
     impl->PushMessage(std::move(message));
@@ -346,6 +391,154 @@ rhi::OperationFuture ResourceContext::CopyBufferContents(
     return PushCopyContents(*impl, std::move(message), waits);
 }
 
+rhi::OperationFuture ResourceContext::CopyBufferRegions(
+    GraphicsResource src,
+    GraphicsResource dst,
+    std::span<const BufferCopyRegion> regions,
+    std::span<const rhi::TransferWait> waits)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    if (RefuseBadRegionCount(*impl, slot, std::ssize(regions)))
+    {
+        return future;
+    }
+
+    if (RefuseTooManyWaits(*impl, slot, waits))
+    {
+        return future;
+    }
+
+    CopyResourceContentsMessage message;
+    message.Kind = CopyKind::BufferToBuffer;
+    message.SourceResource = src;
+    message.DestinationResource = dst;
+    message.Regions = CopyRegionBlock(regions);
+    message.Waits = MakeWaitSet(waits);
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::OperationFuture ResourceContext::CopyBufferToImageRegions(
+    GraphicsResource buffer,
+    GraphicsResource image,
+    rhi::ImageUsageTransition image_usage,
+    std::span<const BufferImageRegion> regions,
+    std::span<const rhi::TransferWait> waits)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    if (RefuseBadRegionCount(*impl, slot, std::ssize(regions)))
+    {
+        return future;
+    }
+
+    if (RefuseTooManyWaits(*impl, slot, waits))
+    {
+        return future;
+    }
+
+    CopyResourceContentsMessage message;
+    message.Kind = CopyKind::BufferToImage;
+    message.SourceResource = buffer;
+    message.DestinationResource = image;
+    message.DestinationUsage = image_usage;
+    message.BufferImageRegions = BufferImageRegionBlock(regions);
+    message.Waits = MakeWaitSet(waits);
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::OperationFuture ResourceContext::CopyImageToBufferRegions(
+    GraphicsResource image,
+    rhi::ImageUsageTransition image_usage,
+    GraphicsResource buffer,
+    std::span<const BufferImageRegion> regions,
+    std::span<const rhi::TransferWait> waits)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    if (RefuseBadRegionCount(*impl, slot, std::ssize(regions)))
+    {
+        return future;
+    }
+
+    if (RefuseTooManyWaits(*impl, slot, waits))
+    {
+        return future;
+    }
+
+    CopyResourceContentsMessage message;
+    message.Kind = CopyKind::ImageToBuffer;
+    message.SourceResource = image;
+    message.SourceUsage = image_usage;
+    message.DestinationResource = buffer;
+    message.BufferImageRegions = BufferImageRegionBlock(regions);
+    message.Waits = MakeWaitSet(waits);
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::OperationFuture ResourceContext::CopyImageRegions(
+    GraphicsResource src,
+    rhi::ImageUsageTransition src_usage,
+    GraphicsResource dst,
+    rhi::ImageUsageTransition dst_usage,
+    std::span<const ImageCopyRegion> regions,
+    std::span<const rhi::TransferWait> waits)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    if (RefuseBadRegionCount(*impl, slot, std::ssize(regions)))
+    {
+        return future;
+    }
+
+    if (RefuseTooManyWaits(*impl, slot, waits))
+    {
+        return future;
+    }
+
+    CopyResourceContentsMessage message;
+    message.Kind = CopyKind::ImageToImage;
+    message.SourceResource = src;
+    message.SourceUsage = src_usage;
+    message.DestinationResource = dst;
+    message.DestinationUsage = dst_usage;
+    message.ImageCopyRegions = ImageCopyRegionBlock(regions);
+    message.Waits = MakeWaitSet(waits);
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
 rhi::OperationFuture ResourceContext::CopyImageToBuffer(
     GraphicsResource image,
     rhi::ImageUsageTransition image_usage,
@@ -393,6 +586,38 @@ rhi::OperationFuture ResourceContext::CopyImageContents(
     return PushCopyContents(*impl, std::move(message), waits);
 }
 
+rhi::OperationFuture ResourceContext::SubmitTransferSet(
+    const TransferSetDesc& set,
+    std::span<const rhi::TransferWait> waits)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    if (RefuseTooManyWaits(*impl, slot, waits))
+    {
+        return future;
+    }
+
+    if (RefuseBadTransferSet(*impl, slot, set))
+    {
+        return future;
+    }
+
+    // two allocations for the whole set: the ops and range ends, and the data
+    TransferSetMessage message;
+    message.Set = TransferSetBlock(set.Ops, set.RangeEnds);
+    message.Data = ByteBlock(set.Data);
+    message.Waits = MakeWaitSet(waits);
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
 rhi::OperationFuture ResourceContext::DestroyResource(
     GraphicsResource resource)
 {
@@ -405,6 +630,27 @@ rhi::OperationFuture ResourceContext::DestroyResource(
 
     DestroyResourceMessage message;
     message.Resource = resource;
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+rhi::OperationFuture ResourceContext::DestroyResource(
+    GraphicsResource resource,
+    rhi::GpuWait after)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    DestroyResourceMessage message;
+    message.Resource = resource;
+    message.After = rhi::TransferWait{ after.Semaphore, after.Value };
+    message.HasAfter = true;
     message.Future = slot;
 
     impl->PushMessage(std::move(message));
@@ -439,14 +685,22 @@ rhi::OperationFuture ResourceContext::UnregisterConsumerTimeline(rhi::TimelineSe
 
 void ResourceContext::Tick(std::span<const ConsumerTimelineValue> pending_values)
 {
+    Tick(pending_values, k_NoUploadTimeSlice);
+}
+
+void ResourceContext::Tick(std::span<const ConsumerTimelineValue> pending_values,
+                           std::chrono::nanoseconds upload_time_slice)
+{
     TickMessage message;
     const size_t count = std::min(pending_values.size(), message.Points.size());
+
     for (size_t i = 0; i < count; ++i)
     {
         message.Points[i] = ConsumerTimelinePoint{ pending_values[i].Timeline.Get(), pending_values[i].PendingValue };
     }
 
     message.Count = static_cast<int32_t>(count);
+    message.UploadTimeSlice = upload_time_slice;
     impl->PushMessage(std::move(message));
 }
 
@@ -506,6 +760,52 @@ namespace
         }
 
         impl.Futures().Fail(slot, rhi::ResourceError::TooManyWaits);
+        return true;
+    }
+
+    bool RefuseBadRegionCount(ResourceContextImpl& impl, int32_t slot, int64_t region_count)
+    {
+        const bool regionCountIsValid = region_count > 0 && region_count <= k_MaxTransferRegions;
+        if (regionCountIsValid)
+        {
+            return false;
+        }
+
+        impl.Futures().Fail(slot, rhi::ResourceError::InvalidRegion);
+        return true;
+    }
+
+    bool TransferSetShapeIsValid(const TransferSetDesc& set) noexcept
+    {
+        const int64_t opCount = std::ssize(set.Ops);
+        if (opCount <= 0 || opCount > k_MaxTransferSetOps || set.RangeEnds.empty())
+        {
+            return false;
+        }
+
+        // every range has an op, so its end is above the end before it. the ends cannot pass the op count
+        int32_t previousEnd = 0;
+        for (const int32_t rangeEnd : set.RangeEnds)
+        {
+            if (rangeEnd <= previousEnd || rangeEnd > opCount)
+            {
+                return false;
+            }
+
+            previousEnd = rangeEnd;
+        }
+
+        return previousEnd == opCount;
+    }
+
+    bool RefuseBadTransferSet(ResourceContextImpl& impl, int32_t slot, const TransferSetDesc& set)
+    {
+        if (TransferSetShapeIsValid(set))
+        {
+            return false;
+        }
+
+        impl.Futures().Fail(slot, rhi::ResourceError::InvalidTransferSet);
         return true;
     }
 

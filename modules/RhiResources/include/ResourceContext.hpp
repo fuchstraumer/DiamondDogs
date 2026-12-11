@@ -5,6 +5,7 @@
 #include "ResourceFuture.hpp"
 #include "RhiHandle.hpp"
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
@@ -13,8 +14,7 @@
 
 namespace rhi
 {
-    class Device;
-    class Instance;
+    class RhiContext;
 }
 
 
@@ -28,6 +28,12 @@ constexpr inline uint64_t k_DefaultStagingRingSize = 64ull * 1024ull * 1024ull;
 /** @brief The smallest staging ring that Initialize accepts: 1 MiB. */
 constexpr inline uint64_t k_MinStagingRingSize = 1024ull * 1024ull;
 
+/** @brief The default WebGPU upload budget per Tick in bytes: one quarter of the default staging ring size. */
+constexpr inline uint64_t k_DefaultUploadBytesPerTick = k_DefaultStagingRingSize / 4u;
+
+/** @brief The upload time slice used by Tick(pending_values) when the caller sets no time limit. */
+constexpr inline std::chrono::nanoseconds k_NoUploadTimeSlice = std::chrono::nanoseconds::max();
+
 /**
  * @brief Configuration structure for initializing a ResourceContext
  * 
@@ -35,13 +41,11 @@ constexpr inline uint64_t k_MinStagingRingSize = 1024ull * 1024ull;
  */
 struct ResourceContextCreateInfo
 {
-    const rhi::Instance* Instance{ nullptr };   ///< The instance that created Device, used to create the allocator
-    const rhi::Device* Device{ nullptr };       ///< The logical device to use for resource operations
-    uint32_t VulkanApiVersion{ 0u };            ///< The packed API version the instance was created with (RhiSystem::GetVulkanApiVersion)
-    bool ValidationEnabled{ false };            ///< Whether Vulkan validation layers are enabled
+    const rhi::RhiContext* Context{ nullptr };  ///< The initialized RHI context (Vulkan or WebGPU)
     bool DeviceAddressesEnabled{ false };       ///< Whether this session needs device addresses enabled for buffers
     int32_t MaxFutures{ k_DefaultMaxFutures };  ///< The size of the future table. At least 2
     uint64_t StagingRingSize{ k_DefaultStagingRingSize };  ///< The bytes of the staging ring. At least k_MinStagingRingSize
+    uint64_t UploadBytesPerTick{ k_DefaultUploadBytesPerTick };  ///< WebGPU: the most bytes written to the queue per Tick. At most StagingRingSize. Vulkan ignores it
 };
 
 enum class ResourceContextError : uint8_t
@@ -99,6 +103,18 @@ struct ResourceContextCounters
     int64_t StagingDedicatedUploads{ 0 };
     /** @brief The bytes of the staging ring that were in use at the last poll of the transfer timeline. */
     int64_t StagingRingBytesInUse{ 0 };
+    /** @brief Transfer sets that the transfer thread recorded. Each is also one of TransfersRecorded. */
+    int64_t TransferSetsRecorded{ 0 };
+    /** @brief Barrier calls (`vkCmdPipelineBarrier2`) that the transfer thread recorded inside transfer sets, between
+     *  ranges and around them. The ordering barrier before each transfer is not counted. */
+    int64_t TransferBarriersRecorded{ 0 };
+    /** @brief Upload and copy operations that did not fit in the current tick's budget or arrived while the deferred
+     *  queue was not empty. */
+    int64_t UploadOpsDeferred{ 0 };
+    /** @brief Ticks that stopped draining deferred upload work because the byte budget was spent. */
+    int64_t UploadTicksAtBudget{ 0 };
+    /** @brief Ticks that stopped draining deferred upload work because the caller's time slice passed. */
+    int64_t UploadTicksAtTimeSlice{ 0 };
 };
 
 /** @brief The largest number of memory heaps that a Vulkan device reports (VK_MAX_MEMORY_HEAPS). */
@@ -128,6 +144,7 @@ struct MemoryBudgetSnapshot
 
 class ResourceContextImpl;
 class ResourceContext;
+struct VkVideoProfileListInfoKHR;
 
 namespace rhi::placement
 {
@@ -141,6 +158,13 @@ namespace rhi::placement
     ResourceFuture<GraphicsResource> CreateMemoryHeap(ResourceContext& context, const MemoryHeapCreateInfo& create_info);
     ResourceFuture<GraphicsResource> CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, Placement placement);
     ResourceFuture<GraphicsResource> CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, Placement placement);
+}
+
+namespace rhi::video
+{
+    // declared in ResourceContextVideo.hpp. They are declared here only so that ResourceContext can befriend them
+    ResourceFuture<GraphicsResource> CreateVideoImage(ResourceContext& context, const ImageCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
+    ResourceFuture<GraphicsResource> CreateVideoBuffer(ResourceContext& context, const BufferCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
 }
 
 /**
@@ -188,7 +212,7 @@ public:
      * buffers are written directly; device-local buffers go through the transfer system.
      *
      * @param create_info Domain, usage, size, creation flags and an optional debug name.
-     * @param initial_data Initial data regions, written one after another from offset 0. Empty for none.
+     * @param initial_data Initial data pieces. Each piece is written at its own `DestinationOffset`. Empty for none.
      * @return Future for tracking creation progress
      */
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateBuffer(
@@ -206,11 +230,13 @@ public:
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateImage(const ImageCreateInfo& create_info);
 
     /**
-     * @brief Create an image and upload data to it. The transfer system moves the image from UNDEFINED to the layout
-     * that `usage_after_upload` needs. The context adds TransferDestination to the create usage.
+     * @brief Create an image and upload data to it. The transfer system moves the subresources that the pieces touch
+     * from UNDEFINED to the layout that `usage_after_upload` needs. The other subresources stay UNDEFINED. The context
+     * adds TransferDestination to the create usage.
      *
      * @param create_info Domain, usage, format, extent and optional view and sampler
-     * @param initial_data Initial data, one element per mip level and array layer range
+     * @param initial_data Initial data, one element per box of texels. A bad piece fails the future with InvalidRegion,
+     *        as in SetImageData, and no resource is published.
      * @param usage_after_upload The usage of the image's first GPU use. It must be non-zero and a subset of the usage
      *        of the image, or the future fails with InvalidUsageTransition.
      * @return Future for tracking creation progress
@@ -230,14 +256,33 @@ public:
      */
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateSampler(const SamplerCreateInfo& create_info);
 
+    /** @brief Returns a new future that names a live resource: a buffer, an image or a sampler. The future completes with
+     *  no transfer and no ticket. Get() is the resource, and Description() holds the facts of its create call, with no
+     *  usage after an upload (the supplier states the usage now). Ownership does not move: the creator still destroys the
+     *  resource, and releasing this future does nothing to it. Fails with StaleResource for a destroyed or stale handle,
+     *  and with ResourceRetiring when a destroy of the resource is queued or waiting for the GPU. A memory heap fails with
+     *  WrongResourceKind. */
+    [[nodiscard]] rhi::ResourceFuture<GraphicsResource> ReferenceResource(GraphicsResource resource);
+
+    /** @brief Makes a view of a live image. The view is its own resource: Get() has the view in VkViewHandle, the image in
+     *  VkHandle, and type ImageView. Destroy it with DestroyResource. Destroying the image also retires every view of it.
+     *  Fails with InvalidCreateInfo for a range outside the image, an incompatible format or a usage that is not a subset of
+     *  the image's, UnsupportedUsage for a plane view whose usage the plane format does not support, WrongResourceKind when
+     *  `image` is not an image (a view of a view is refused), StaleResource and ResourceRetiring as other calls, and
+     *  ViewCreationFailed when Vulkan refuses the view. `view_info.ImageHandle` is not read. */
+    [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateImageView(GraphicsResource image, const ImageViewCreateInfo& view_info);
+
     /**
      * @brief Upload data to an existing buffer.
      * This operation may use staging buffers for GPU-only resources, briefly inflating memory usage. For
-     * CPU-accessible buffers, data is written directly to mapped memory. Multiple data regions can be 
-     * uploaded in a single operation.
-     * 
+     * CPU-accessible buffers, data is written directly to mapped memory. Multiple data pieces can be
+     * uploaded in a single operation. Each piece is written at its own `DestinationOffset`, and the bytes between
+     * pieces do not change.
+     *
      * @param buffer The target buffer resource to update
-     * @param data The data regions to upload
+     * @param data The data pieces to upload. A `DestinationOffset` or a piece size that is not a multiple of 4, a piece
+     *        that ends outside the buffer, or two pieces that overlap, fails the whole call with InvalidRegion and
+     *        writes nothing.
      * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
      *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
      *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
@@ -252,13 +297,19 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
-     * @brief Upload data to an existing image, including specific mip levels and array layers. Uses staging buffers.
-     * The transfer moves the image from the layout of `usage.Before` to the layout of `usage.After`. The caller knows
-     * the image's last GPU use, so the caller gives `Before`.
+     * @brief Upload data to an existing image: boxes of texels in specific mip levels and array layers. Uses staging
+     * buffers. The transfer moves the subresources that the pieces touch from the layout of `usage.Before` to the layout
+     * of `usage.After`. The caller knows the last GPU use of those subresources, so the caller gives `Before`. The
+     * other mip levels and layers of the image keep their layout.
      *
      * @param image The target image resource to update
-     * @param usage The usage of the image before the transfer, and the usage it must have after it
-     * @param data The data regions to upload
+     * @param usage The usage of the touched subresources before the transfer, and the usage they must have after it.
+     *        `Discard` as `Before` needs every piece to cover its whole mip level: the transfer throws away the old
+     *        contents of the subresources that it touches.
+     * @param data The pieces to upload. Each piece writes the box that its `X`, `Y`, `Z`, `Width`, `Height` and
+     *        `Depth` give, in its mip level and layers. A piece whose box is outside the image, whose `Data` has fewer
+     *        bytes than the box needs, or that is off the block edges of a block-compressed format fails the whole call
+     *        with InvalidRegion, and nothing is written.
      * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
      *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
      *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
@@ -364,7 +415,8 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
-     * @brief Copy the contents of one buffer to another existing buffer. The entire source is copied.
+     * @brief Copy the contents of one buffer to another existing buffer. The entire source is copied, from offset 0 of
+     * the source to offset 0 of the destination. This is CopyBufferRegions with the one region that covers the source.
      *
      * @param src The source buffer to copy from
      * @param dst The destination buffer to copy to
@@ -381,11 +433,37 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
+     * @brief Copy byte ranges of one buffer to another existing buffer, or to other places in the same buffer. All
+     * regions go on one transfer, so the call has one ticket.
+     *
+     * @param src The source buffer to copy from
+     * @param dst The destination buffer to copy to. It can be `src`, when no source range overlaps a destination range.
+     * @param regions From 1 to k_MaxTransferRegions regions. Every offset and size must be a multiple of 4, every size
+     *        must be above 0, and every range must be inside its buffer. A bad region fails the whole call with
+     *        InvalidRegion, and nothing is copied. A call with no region, or with more than k_MaxTransferRegions
+     *        regions, fails at once on the calling thread. The context copies the regions before the call returns.
+     * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
+     *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
+     *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
+     *        waits fails at once with TooManyWaits. A wait with a null semaphore or a value of 0 fails with
+     *        InvalidWait.
+     * @return Future for tracking transfer progress. Fails with WrongResourceKind when either side is an image. A
+     *         host-visible destination still goes through the transfer queue, because the source is on the GPU.
+     */
+    [[nodiscard]] rhi::OperationFuture CopyBufferRegions(
+        GraphicsResource src,
+        GraphicsResource dst,
+        std::span<const BufferCopyRegion> regions,
+        std::span<const rhi::TransferWait> waits);
+
+    /**
      * @brief Copy mip 0 of every layer of an image into a buffer, tightly packed from offset 0 (the readback path).
-     * The image needs TransferSource usage and the buffer CopyDestination usage.
+     * The image needs TransferSource usage and the buffer TransferDestination usage. This is CopyImageToBufferRegions
+     * with the one region that covers mip 0 of every layer. It does not check that the buffer is large enough.
      *
      * @param image The source image
-     * @param image_usage The usage of the image before the copy, and the usage it must have after the copy
+     * @param image_usage The usage of mip 0 before the copy, and the usage it must have after the copy. The other mip
+     *        levels keep their layout.
      * @param buffer The destination buffer
      * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
      *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
@@ -401,12 +479,14 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
-     * @brief Copy a whole buffer into mip 0 of every layer of an image, tightly packed from offset 0. The buffer needs
-     * CopySource usage and the image TransferDestination usage.
+     * @brief Copy a buffer into mip 0 of every layer of an image, tightly packed from offset 0. The buffer needs
+     * TransferSource usage and the image TransferDestination usage. This is CopyBufferToImageRegions with the one
+     * region that covers mip 0 of every layer. It does not check that the buffer is large enough.
      *
      * @param buffer The source buffer
      * @param image The destination image
-     * @param image_usage The usage of the image before the copy, and the usage it must have after the copy
+     * @param image_usage The usage of mip 0 before the copy, and the usage it must have after the copy. The other mip
+     *        levels keep their layout.
      * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
      *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
      *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
@@ -421,7 +501,8 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
-     * @brief Copy every mip level and layer of one image into another existing image of the same shape.
+     * @brief Copy every mip level and layer of one image into another existing image of the same shape. This is
+     * CopyImageRegions with one region for each mip level.
      *
      * @param src The source image
      * @param src_usage The usage of the source before the copy, and the usage it must have after the copy
@@ -442,6 +523,116 @@ public:
         std::span<const rhi::TransferWait> waits);
 
     /**
+     * @brief Copy boxes of texels from a buffer into an image, all on one transfer, so the call has one ticket. The
+     * buffer needs TransferSource usage and the image TransferDestination usage.
+     *
+     * @param buffer The source buffer
+     * @param image The destination image
+     * @param image_usage The usage of the subresources that the regions touch, before the copy, and the usage they must
+     *        have after it. The other mip levels and layers keep their layout. `Discard` as `Before` needs every
+     *        region to cover its whole mip level, because the transfer throws away the old contents of the touched
+     *        subresources.
+     * @param regions From 1 to k_MaxTransferRegions regions. A bad region fails the whole call with InvalidRegion, and
+     *        nothing is copied. The causes are listed with ResourceError::InvalidRegion. A call with no region, or with
+     *        more than k_MaxTransferRegions regions, fails at once on the calling thread. The context copies the regions
+     *        before the call returns.
+     * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
+     *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
+     *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
+     *        waits fails at once with TooManyWaits. A wait with a null semaphore or a value of 0 fails with
+     *        InvalidWait.
+     * @return Future for tracking transfer progress
+     */
+    [[nodiscard]] rhi::OperationFuture CopyBufferToImageRegions(
+        GraphicsResource buffer,
+        GraphicsResource image,
+        rhi::ImageUsageTransition image_usage,
+        std::span<const BufferImageRegion> regions,
+        std::span<const rhi::TransferWait> waits);
+
+    /**
+     * @brief Copy boxes of texels from an image into a buffer, all on one transfer, so the call has one ticket. The
+     * image needs TransferSource usage and the buffer TransferDestination usage. A depth and stencil image copies its
+     * depth aspect.
+     *
+     * @param image The source image
+     * @param image_usage The usage of the subresources that the regions touch, before the copy, and the usage they must
+     *        have after it. The other mip levels and layers keep their layout.
+     * @param buffer The destination buffer
+     * @param regions From 1 to k_MaxTransferRegions regions. A bad region fails the whole call with InvalidRegion, and
+     *        nothing is copied. A region of a mip level that the image does not have, or whose texels do not fit in
+     *        the buffer, is bad. The context copies the regions before the call returns.
+     * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
+     *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
+     *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
+     *        waits fails at once with TooManyWaits. A wait with a null semaphore or a value of 0 fails with
+     *        InvalidWait.
+     * @return Future for tracking transfer progress
+     */
+    [[nodiscard]] rhi::OperationFuture CopyImageToBufferRegions(
+        GraphicsResource image,
+        rhi::ImageUsageTransition image_usage,
+        GraphicsResource buffer,
+        std::span<const BufferImageRegion> regions,
+        std::span<const rhi::TransferWait> waits);
+
+    /**
+     * @brief Copy boxes of texels from one image to another, all on one transfer, so the call has one ticket. Both
+     * images need the same aspect and the same texel size. A copy of a compressed format needs a compressed format on
+     * both sides.
+     *
+     * @param src The source image
+     * @param src_usage The usage of the subresources that the regions read, before the copy, and the usage they must
+     *        have after it
+     * @param dst The destination image. It can be `src`, when no two regions touch the same texels of the same
+     *        subresource, and `src_usage` equals `dst_usage`. The copy then runs in the GENERAL layout.
+     * @param dst_usage The usage of the subresources that the regions write, before the copy, and the usage they must
+     *        have after it. `Discard` as `Before` needs every region to cover its whole mip level.
+     * @param regions From 1 to k_MaxTransferRegions regions. A bad region fails the whole call with InvalidRegion, and
+     *        nothing is copied. A pair of images with a different aspect or texel size fails with CopyShapeMismatch.
+     *        A call with no region, or with more than k_MaxTransferRegions regions, fails at once on the calling
+     *        thread. The context copies the regions before the call returns.
+     * @param waits Up to k_MaxTransferWaits timeline values that the transfer waits for on the GPU. Empty for none.
+     *        **The caller must make sure that a submit already signals each value, or will signal it without waiting
+     *        for this transfer.** Otherwise the GPU can deadlock. The context does not check this. A call with more
+     *        waits fails at once with TooManyWaits. A wait with a null semaphore or a value of 0 fails with
+     *        InvalidWait.
+     * @return Future for tracking transfer progress
+     */
+    [[nodiscard]] rhi::OperationFuture CopyImageRegions(
+        GraphicsResource src,
+        rhi::ImageUsageTransition src_usage,
+        GraphicsResource dst,
+        rhi::ImageUsageTransition dst_usage,
+        std::span<const ImageCopyRegion> regions,
+        std::span<const rhi::TransferWait> waits);
+
+    /**
+     * @brief Submits many transfers that the caller already ordered, as one transfer: one message, one future, one
+     * ticket, one copy of the data, and a barrier before and after each range instead of one for each op. Every
+     * resource that an op touches gets the ticket of the set, so a destroy waits for the whole set.
+     *
+     * @param set The ops, the range ends and the bytes of the uploads. The context copies all of it before the call
+     *        returns. A set with no op, or with more than k_MaxTransferSetOps ops, or with range ends that are empty,
+     *        that do not rise, or whose last value is not the op count, fails at once on the calling thread with
+     *        InvalidTransferSet.
+     * @param waits Up to k_MaxTransferWaits timeline values that the set waits for on the GPU. Empty for none. A set
+     *        with waits takes a batch of its own, as a single transfer with waits does, and a set without waits shares
+     *        the open batch. **The caller must make sure that a submit already signals each value, or will signal it
+     *        without waiting for this set.** Otherwise the GPU can deadlock. The context does not check this. A call
+     *        with more waits fails at once with TooManyWaits. A wait with a null semaphore or a value of 0 fails with
+     *        InvalidWait.
+     * @return Future for tracking the set. The worker checks every op before it issues the ticket, with the rules of
+     *         the single call for that op. One bad op fails the whole set with the error of the first bad op, and
+     *         nothing is recorded. Sets are device side: a destination in host-visible memory fails with
+     *         InvalidTransferSet, and host data goes through SetBufferData. In a debug build, two ops of one range that
+     *         write one resource, or that read and write one resource, fail with RangeHazard.
+     */
+    [[nodiscard]] rhi::OperationFuture SubmitTransferSet(
+        const TransferSetDesc& set,
+        std::span<const rhi::TransferWait> waits);
+
+    /**
      * @brief Destroy a graphics resource and free its memory, once the GPU is done with it.
      *
      * The destroy records the pending value of every registered consumer timeline, and the last transfer that touches
@@ -456,6 +647,21 @@ public:
      */
     [[nodiscard]] rhi::OperationFuture DestroyResource(
         GraphicsResource resource);
+
+    /**
+     * @brief As DestroyResource(resource), and the resource is also not freed before `after` passes on the GPU. Use it
+     * when the last GPU use is on a timeline that is not registered, or a submit that Tick has not reported yet.
+     *
+     * @param resource The resource to destroy
+     * @param after A timeline and a value. The resource is freed once the timeline counter is at least the value. A
+     *        null semaphore or a value of 0 fails the future with InvalidWait, and the resource is not destroyed. The
+     *        semaphore must live until the future completes. A value that no submit will signal keeps the resource
+     *        until the context shuts down.
+     * @return Future that completes when the objects are freed
+     */
+    [[nodiscard]] rhi::OperationFuture DestroyResource(
+        GraphicsResource resource,
+        rhi::GpuWait after);
 
     /**
      * @brief Adds a timeline that destroys wait for, such as the renderer's frame timeline. At most
@@ -477,6 +683,11 @@ public:
      * after the first k_MaxConsumerTimelines.
      */
     void Tick(std::span<const ConsumerTimelineValue> pending_values);
+
+    /** @brief As Tick(pending_values), and the upload work of this Tick stops when `upload_time_slice` has passed, or when
+     *  the byte budget is spent, at the first of the two. WebGPU only: the Vulkan backend records transfers on its own
+     *  thread, so it ignores the slice. */
+    void Tick(std::span<const ConsumerTimelineValue> pending_values, std::chrono::nanoseconds upload_time_slice);
 
     /**
      * @brief Blocks until the future is Complete or Failed, or until `timeout_ns` passes. Returns the state at that
@@ -502,6 +713,9 @@ private:
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreateMemoryHeap(ResourceContext& context, const rhi::placement::MemoryHeapCreateInfo& create_info);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, rhi::placement::Placement placement);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, rhi::placement::Placement placement);
+    // the Vulkan-only video creates reach the impl the same way. see ResourceContextVideo.hpp
+    friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoImage(ResourceContext& context, const ImageCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
+    friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoBuffer(ResourceContext& context, const BufferCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
 
     std::unique_ptr<ResourceContextImpl> impl;
 };

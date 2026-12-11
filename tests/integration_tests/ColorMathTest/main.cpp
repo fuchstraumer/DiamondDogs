@@ -8,11 +8,20 @@
 #include "ResourceContext.hpp"
 #include "RhiAssert.hpp"
 #include "RhiSystem.hpp"
+#include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
 #include "ShaderManifest.hpp"
 #include "ShaderManifestIndex.hpp"
 #include "ShaderProgram.hpp"
 #include "TransferFunctions.hpp"
+#include "YCbCr.hpp"
+#include "BootResult.hpp"
+#include "DeviceConfig.hpp"
+#include "HeadlessBoot.hpp"
+#include "LoadedBundle.hpp"
+#include "ModuleDescriptor.hpp"
+#include "SpineNeeds.hpp"
+#include <filesystem>
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <array>
@@ -77,6 +86,8 @@ namespace
         ScRgbEncode,
         ScRgbDecode,
         Kelvin,
+        Bt709YCbCr,
+        LimitedRange8,
     };
 
     // A matrix mixes components, and cancellation makes the relative error of one component meaningless, so a matrix
@@ -117,7 +128,7 @@ namespace
 
     constexpr color::ChromaticAdaptation k_GamutAdaptation = color::ChromaticAdaptation::Bradford;
 
-    const std::array<FunctionCase, 16> k_Cases
+    const std::array<FunctionCase, 18> k_Cases
     {
         FunctionCase{ "Rec709ToAp1", "Rec709ToAp1Out", ReferenceKind::GamutMatrix, ErrorMetric::NormRelative, k_MatrixTolerance, &color::Rec709, &color::AP1 },
         FunctionCase{ "Ap1ToRec709", "Ap1ToRec709Out", ReferenceKind::GamutMatrix, ErrorMetric::NormRelative, k_MatrixTolerance, &color::AP1, &color::Rec709 },
@@ -135,6 +146,8 @@ namespace
         FunctionCase{ "ScRgbEncode", "ScRgbEncodeOut", ReferenceKind::ScRgbEncode, ErrorMetric::ComponentRelative, k_TransferTolerance, nullptr, nullptr },
         FunctionCase{ "ScRgbDecode", "ScRgbDecodeOut", ReferenceKind::ScRgbDecode, ErrorMetric::ComponentRelative, k_TransferTolerance, nullptr, nullptr },
         FunctionCase{ "KelvinToAp1", "KelvinOut", ReferenceKind::Kelvin, ErrorMetric::NormRelative, k_KelvinTolerance, &color::AP1, nullptr },
+        FunctionCase{ "Bt709RgbToYCbCr", "Bt709YCbCrOut", ReferenceKind::Bt709YCbCr, ErrorMetric::NormRelative, k_MatrixTolerance, nullptr, nullptr },
+        FunctionCase{ "YCbCrToLimitedRange8", "LimitedRange8Out", ReferenceKind::LimitedRange8, ErrorMetric::NormRelative, k_MatrixTolerance, nullptr, nullptr },
     };
 
     [[nodiscard]] std::vector<float> BuildSamples();
@@ -150,36 +163,50 @@ namespace
     [[nodiscard]] int32_t RunAll(rhi::RhiSystem& rhi_system, ResourceContext& resources, const rhi::ShaderLibrary& library);
 }
 
-int main()
+namespace
 {
-    rhi::RhiSystemCreateInfo createInfo{};
-    createInfo.ApplicationName = "ColorMathTest";
-    createInfo.VkVersion = rhi::ApiVersion::Latest;
-    createInfo.ValidationLevel = rhi::ValidationLayers::Full;
-    createInfo.RequiredInstanceExtensions = { "VK_EXT_debug_utils" };
-    createInfo.RequiredDeviceExtensions = { "VK_EXT_shader_object" };
-    auto rhiSystem = std::make_unique<rhi::RhiSystem>(createInfo);
+    constexpr bootstrap::BundleRequest k_Bundles[]
+    {
+        bootstrap::BundleRequest
+        {
+            .FileName = "ShaderLibrary.ldmanifest",
+            .BuildTreePath = COLOR_MATH_TEST_MANIFEST,
+            .Profile = rhi::k_SpirvProfileName,
+        },
+    };
+}
 
-    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(COLOR_MATH_TEST_MANIFEST);
+int main(int argc, char* argv[])
+{
+    const bootstrap::DeviceConfig config
+    {
+        .ApiVersion = rhi::ApiVersion::Latest,
+        .Validation = rhi::ValidationLayers::Full,
+        .ApplicationName = "ColorMathTest",
+    };
+    HeadlessBoot boot;
+
+    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, bootstrap::ShaderObjectNeeds(), config))
+    {
+        return 1;
+    }
+
+    // the content stage found the bundle, so the library opens that same file
+    const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
+    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(bundlePath, rhi::k_SpirvProfileName);
 
     if (!library.has_value())
     {
-        std::cerr << std::format("Failed to open {}: {}\n", COLOR_MATH_TEST_MANIFEST, rhi::ToString(library.error()));
+        std::cerr << std::format("Failed to open {}: {}\n", bundlePath.string(), rhi::ToString(library.error()));
         return 1;
     }
 
     int32_t failures = 0;
 
     {
-        ResourceContext resources;
-        const ResourceContextError resourcesResult = resources.Initialize(ResourceContextCreateInfo{ rhiSystem->GetInstance(), rhiSystem->GetDevice(), rhiSystem->GetVulkanApiVersion(), true });
-        if (resourcesResult != ResourceContextError::Success)
-        {
-            std::cerr << std::format("ColorMathTest: ResourceContext::Initialize failed: {}\n", ToString(resourcesResult));
-            return 1;
-        }
+        ResourceContext& resources = boot.Gpu.Resources();
 
-        failures = RunAll(*rhiSystem, resources, **library);
+        failures = RunAll(boot.Device.Rhi(), resources, **library);
     }
 
     if (failures != 0)
@@ -264,6 +291,10 @@ namespace
             const double kelvin = color::KelvinMinimum + (color::KelvinMaximum - color::KelvinMinimum) * SignalOf(input).X;
             return color::KelvinToRgb(*test_case.Source, kelvin);
         }
+        case ReferenceKind::Bt709YCbCr:
+            return color::RgbToYCbCr(color::Bt709Weights, SignalOf(input));
+        case ReferenceKind::LimitedRange8:
+            return color::YCbCrToLimitedRange8(color::RgbToYCbCr(color::Bt709Weights, SignalOf(input)));
         default:
             return color::Vec3d{ std::nan(""), std::nan(""), std::nan("") };
         }
@@ -340,7 +371,7 @@ namespace
 
         BufferCreateInfo outputInfo{};
         outputInfo.Domain = ResourceDomain::GPUOnly;
-        outputInfo.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::CopySource;
+        outputInfo.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
         outputInfo.Size = sampleBytes;
         std::vector<rhi::ResourceFuture<GraphicsResource>> outputReplies;
 
@@ -351,7 +382,7 @@ namespace
 
         BufferCreateInfo readbackInfo{};
         readbackInfo.Domain = ResourceDomain::GPUToCPU;
-        readbackInfo.Usage = BufferUsageBits::CopyDestination;
+        readbackInfo.Usage = BufferUsageBits::TransferDestination;
         readbackInfo.Size = sampleBytes * k_Cases.size();
         rhi::ResourceFuture<GraphicsResource> readbackReply = resources.CreateBuffer(readbackInfo, {});
 

@@ -55,7 +55,7 @@ namespace ocean
     struct SpectrumParameters
     {
         uint32_t NoiseSeed{ 1u };
-        uint32_t DirectionalSpreadingMode{ 0u }; // 0 Mitsuyasu, 1 Hasselman, 2 Donelan-Banner, 3 Elfouhaily, 4 Hybrid, 5 Ewans
+        uint32_t DirectionalSpreadingMode{ 5u }; // 0 Mitsuyasu, 1 Hasselman, 2 Donelan-Banner, 3 Elfouhaily, 4 Hybrid, 5 Ewans
         float WindSpeed{ 10.0f };                // m/s
         float Fetch{ 100.0f };                   // km
         float Depth{ 50.0f };                    // m
@@ -76,7 +76,8 @@ namespace ocean
         float SwellPeakingFactor{ 7.0f };        // a swell is narrow-banded
         float SwellSpread{ 2.0f };               // narrows the swell's spreading lobe, like SwellAmount for the wind sea
         float SwellFadeLength{ 1.0f };           // m: a swell has no short waves
-        uint32_t EnergySpectrumModel{ 0u };      // 0 JONSWAP, 1 Elfouhaily, 2 Bringer
+        uint32_t EnergySpectrumModel{ 2u };      // 0 JONSWAP, 1 Elfouhaily, 2 Bringer
+        uint32_t Pad0{0u};
     };
 
     /** @brief CascadeParameters in OceanFftCommon.slang, std140. Each per-cascade array is float4[2] in the shader, so
@@ -90,7 +91,8 @@ namespace ocean
         std::array<float, 2> Pad0{};
     };
     static_assert(sizeof(CascadeParameters) == 112u);
-    static_assert(sizeof(SpectrumParameters) == 76u);
+    // 19 fields of 4 bytes, and Pad0 to the 16-byte std140 block size (OceanGraph bit_casts it to the cooked type)
+    static_assert(sizeof(SpectrumParameters) == 80u);
 
     constexpr uint32_t k_CascadeCount = 5u;
     static_assert(k_CascadeCount <= 8u);
@@ -103,7 +105,7 @@ namespace ocean
          *  the subgroup size the IFFT shaders are created with (full subgroups required). See PickWaveSize. */
         uint32_t WaveSize{ 0u };
         /** @brief The patch size of each cascade, in meters, largest first */
-        std::array<float, k_CascadeCount> LengthScales{ 1050.0f, 716.02619f, 78.0563899f, 8.62988965f, 0.964005353f };
+        std::array<float, k_CascadeCount> LengthScales{ 900.0f, 675.0f, 175.271218f, 28.4843925f, 4.67714396f };
         SpectrumParameters Spectrum{};
         float Choppiness{ 1.0f };
         /** @brief true records the two fused kernels (tick + IFFT rows, IFFT columns + resolve) instead of the tick, the
@@ -111,8 +113,11 @@ namespace ocean
         bool FusedKernels{ true };
     };
 
+    /** @brief Returns true when the device enables subgroupSizeControl, computeFullSubgroups, and shaderSubgroupExtendedTypes. */
+    [[nodiscard]] bool WaveOpFeaturesEnabled(const rhi::Device& device) noexcept;
     /** @brief Returns the device's subgroup size when the wave-op variants can run with it (an IFFT_WAVE_SIZE axis
-     *  value, required-size control for compute, and subgroup shuffles), and 0 otherwise. 32 on NVIDIA. */
+     *  value, subgroupSizeControl, computeFullSubgroups, shaderSubgroupExtendedTypes, required-size control for compute,
+     *  and subgroup shuffles), and 0 otherwise. 32 on NVIDIA. */
     [[nodiscard]] uint32_t PickWaveSize(const rhi::Device& device) noexcept;
 
     /** @brief Returns the generated log-band cascade parameters for `size` from OceanFftCascades.hpp. */

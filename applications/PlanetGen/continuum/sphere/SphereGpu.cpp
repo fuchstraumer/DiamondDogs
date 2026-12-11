@@ -1,0 +1,385 @@
+#include "SphereGpu.hpp"
+#include "CommandBuffer.hpp"
+#include "CommandPool.hpp"
+#include "Device.hpp"
+#include "Fence.hpp"
+#include "FrameCapture.hpp"
+#include "FramePlan.hpp"
+#include "GpuTimers.hpp"
+#include "ImageDataFormats.hpp"
+#include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
+#include "Queue.hpp"
+#include "ResourceContext.hpp"
+#include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiFlags.hpp"
+#include "RhiHandle.hpp"
+#include "RhiResourceFlags.hpp"
+#include "RhiResult.hpp"
+#include "RhiTypes.hpp"
+#include "SphereConstants.hpp"
+#include "SphereTypes.hpp"
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace continuum::sphere
+{
+    bool WaitAndDestroy(ResourceContext& resources, GraphicsResource handle)
+    {
+        if (!handle)
+        {
+            return true;
+        }
+
+        rhi::OperationFuture reply = resources.DestroyResource(handle);
+        return resources.Wait(reply, k_TimeoutNs) == rhi::FutureState::Complete;
+    }
+
+    bool CreateAndSupplyBufferBytes(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    std::span<const std::byte> initial_bytes,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle)
+    {
+        const RhiBufferResourceData init{ initial_bytes, 0u };
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        info.Size = initial_bytes.size();
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
+                                      loom::Graph& graph,
+                                      loom::ResourceKey<loom::Buffer> key,
+                                      const UniformsHost& initial,
+                                      GraphicsResource& out_handle)
+    {
+        const std::span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(&initial), sizeof(UniformsHost) };
+        const RhiBufferResourceData init{ bytes, 0u };
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::CPUToGPU;
+        info.Usage = BufferUsageBits::ComputeShaderUBO;
+        info.Size = sizeof(UniformsHost);
+        info.Name = "Sphere.Params";
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool CreateReadbackBuffer(ResourceContext& resources,
+                              uint64_t byte_size,
+                              std::string_view name,
+                              GraphicsResource& out_handle)
+    {
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUToCPU;
+        info.Usage = BufferUsageBits::TransferDestination;
+        info.Size = byte_size;
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        return true;
+    }
+
+    bool TickGroup(loom::Graph& graph,
+                   ResourceContext& resources,
+                   loom::PassGroupKey group,
+                   double& out_gpu_ms)
+    {
+        out_gpu_ms = 0.0;
+
+        const std::optional<std::span<const int32_t>> triggerSet = graph.Compiled().TriggerSetOf(group.ToRef());
+        const int32_t expectedRan = triggerSet.has_value() ? static_cast<int32_t>(triggerSet->size()) : 0;
+
+        if (!graph.Trigger(group))
+        {
+            std::cerr << std::format("PlanetContinuumSphere: Trigger('{}') failed\n", group.Name);
+            return false;
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+
+            const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+            switch (result.Status)
+            {
+            case loom::TickStatus::Submitted:
+            {
+                if (result.Ran != expectedRan)
+                {
+                    std::cerr << std::format("PlanetContinuumSphere: '{}' ran {} of {} pass(es):\n{}",
+                                             group.Name, result.Ran, expectedRan, graph.ExplainLastTick());
+                    return false;
+                }
+
+                const std::optional<rhi::GpuTimingBlock> timings = graph.LatestTimings();
+
+                if (timings.has_value())
+                {
+                    for (const rhi::GpuTiming& timing : timings->Timings)
+                    {
+                        out_gpu_ms += static_cast<double>(timing.Nanoseconds) * 1e-6;
+                    }
+                }
+
+                return true;
+            }
+            case loom::TickStatus::NoFrameSlot:
+                if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
+                {
+                    std::cerr << "PlanetContinuumSphere: frame slot timeout\n";
+                    return false;
+                }
+
+                break;
+            case loom::TickStatus::NothingToRun:
+                std::this_thread::yield();
+                break;
+            case loom::TickStatus::Invalid:
+                [[fallthrough]];
+            case loom::TickStatus::TargetNotReady:
+                [[fallthrough]];
+            case loom::TickStatus::Failed:
+                std::cerr << std::format("PlanetContinuumSphere: Tick('{}') failed\n", group.Name);
+                return false;
+            }
+        }
+
+        std::cerr << std::format("PlanetContinuumSphere: Tick('{}') timed out\n", group.Name);
+        return false;
+    }
+
+    bool ReadbackFloats(ResourceContext& resources,
+                        const loom::Graph& graph,
+                        GraphicsResource src,
+                        GraphicsResource staging,
+                        std::span<float> dst)
+    {
+        const rhi::GpuWait last = graph.LastSubmit();
+        const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
+        rhi::OperationFuture copyReply = resources.CopyBufferContents(src, staging, std::span{ &afterGraph, 1u });
+        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(staging, dst.size_bytes(), 0u);
+
+        if (resources.Wait(copyReply, k_TimeoutNs) != rhi::FutureState::Complete ||
+            resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << "PlanetContinuumSphere: readback copy or map failed\n";
+            return false;
+        }
+
+        std::memcpy(dst.data(), mapReply.Get(), dst.size_bytes());
+        rhi::OperationFuture unmapReply = resources.UnmapBuffer(staging, dst.size_bytes(), 0u);
+        return resources.Wait(unmapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+    }
+
+    bool CaptureSheetPng(const rhi::Device& device,
+                         capture::FrameCapture& frame_capture,
+                         GraphicsResource sheet_image,
+                         uint32_t width,
+                         uint32_t height,
+                         const std::string& name)
+    {
+        if (!sheet_image)
+        {
+            return false;
+        }
+
+        rhi::CommandPool pool
+        {
+            device.Handle(),
+            rhi::CommandPool::Type::Compute,
+            device.GetQueueFamilyIndices().Graphics,
+        };
+
+        if (!pool.AllocateCommandBuffers(1u).IsSuccess())
+        {
+            return false;
+        }
+
+        rhi::CommandBuffer cmd{ pool.GetCommandBuffer(0u) };
+
+        if (!cmd.Begin().IsSuccess())
+        {
+            return false;
+        }
+
+        const capture::CaptureSource source
+        {
+            .Image = rhi::ImageHandle{ sheet_image.VkHandle },
+            .Width = width,
+            .Height = height,
+            .Format = ImageFormat{ ImageComponentFormats::RGBA8, ImageDataType::UNorm },
+            .Encoding = capture::CaptureEncoding::sRGB,
+            .CurrentLayout = rhi::ImageLayout::General,
+            .SrcStages = rhi::PipelineStage::ComputeShader,
+            .SrcAccess = rhi::Access::ShaderStorageWrite,
+            .LinearScale = 1.0f,
+            .FinalLayout = rhi::ImageLayout::General,
+            .DstStages = rhi::PipelineStage::AllCommands,
+            .DstAccess = rhi::Access::MemoryRead | rhi::Access::MemoryWrite,
+            .Aspect = rhi::ImageAspect::Color,
+            .OffsetX = 0,
+            .OffsetY = 0,
+            .Downsample = 1u,
+        };
+
+        if (!frame_capture.RecordCopy(cmd, 0u, source, name) || !cmd.End().IsSuccess())
+        {
+            return false;
+        }
+
+        const rhi::CommandBufferHandle handle = cmd.Handle();
+        rhi::Fence fence{ device.Handle() };
+        const rhi::Result submitted = rhi::QueueSubmit(
+            device.GetGeneralQueue(),
+            rhi::SubmitInfo{ {}, std::span{ &handle, 1u }, {} },
+            fence.Handle());
+
+        if (!submitted.IsSuccess() || !fence.Wait())
+        {
+            return false;
+        }
+
+        frame_capture.Collect(0u);
+        return true;
+    }
+
+    bool WriteBinaryFloats(const std::filesystem::path& path, std::span<const float> values)
+    {
+        std::ofstream out(path, std::ios::binary);
+
+        if (!out)
+        {
+            return false;
+        }
+
+        out.write(reinterpret_cast<const char*>(values.data()),
+                  static_cast<std::streamsize>(values.size() * sizeof(float)));
+        return out.good();
+    }
+
+    bool DumpSolveState(ResourceContext& resources,
+                        const loom::Graph& graph,
+                        const SimBuffers& bufs,
+                        const SphereMeshData& mesh,
+                        const UniformsHost& uniforms,
+                        const std::filesystem::path& out_dir,
+                        float drive_alpha,
+                        int32_t pt_iters,
+                        double rel_resid)
+    {
+        const std::filesystem::path dir = out_dir / "solve_dump";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+
+        if (ec)
+        {
+            return false;
+        }
+
+        const size_t cells = static_cast<size_t>(mesh.CellCount);
+        std::vector<float> cellScratch(cells, 0.0f);
+        std::vector<float> vecScratch(cells * 4u, 0.0f);
+        GraphicsResource vecReadback{};
+
+        if (!CreateReadbackBuffer(resources, sizeof(float) * 4u * cells, "Sphere.DumpVecReadback", vecReadback))
+        {
+            return false;
+        }
+
+        const auto writeCells = [&](GraphicsResource src, const char* name)
+        {
+            return ReadbackFloats(resources, graph, src, bufs.CellReadback, cellScratch)
+                && WriteBinaryFloats(dir / name, cellScratch);
+        };
+
+        bool ok = writeCells(bufs.Thickness, "thickness.f32")
+            && writeCells(bufs.Edot, "edot.f32")
+            && writeCells(bufs.Trait, "trait.f32")
+            && writeCells(bufs.Damage, "damage.f32")
+            && ReadbackFloats(resources, graph, bufs.Vel, vecReadback, vecScratch)
+            && WriteBinaryFloats(dir / "vel_pt.f32", vecScratch)
+            && ReadbackFloats(resources, graph, bufs.Drive, vecReadback, vecScratch)
+            && WriteBinaryFloats(dir / "drive.f32", vecScratch);
+
+        if (!WaitAndDestroy(resources, vecReadback))
+        {
+            std::cerr << "PlanetContinuumSphere: dump readback buffer was not destroyed\n";
+        }
+
+        ok = ok
+            && WriteBinaryFloats(dir / "cell_pos.f32", mesh.CellPos)
+            && WriteBinaryFloats(dir / "edge_normal_len.f32", mesh.EdgeNormalLen)
+            && WriteBinaryFloats(dir / "edge_mid_dist.f32", mesh.EdgeMidDist);
+
+        std::ofstream edgesOut(dir / "cell_edges.u32", std::ios::binary);
+        edgesOut.write(reinterpret_cast<const char*>(mesh.CellEdges.data()),
+                       static_cast<std::streamsize>(mesh.CellEdges.size() * sizeof(uint32_t)));
+        std::ofstream edgeCellsOut(dir / "edge_cells.u32", std::ios::binary);
+        edgeCellsOut.write(reinterpret_cast<const char*>(mesh.EdgeCells.data()),
+                           static_cast<std::streamsize>(mesh.EdgeCells.size() * sizeof(uint32_t)));
+
+        std::ofstream meta(dir / "meta.json");
+        meta << "{\n";
+        meta << std::format("  \"order\": {},\n  \"cells\": {},\n  \"edges\": {},\n  \"dx_km\": {},\n",
+                            mesh.Order, mesh.CellCount, mesh.EdgeCount, mesh.DxKm);
+        meta << std::format("  \"lc_km\": {},\n  \"lmin_km\": {},\n  \"kg_over_a0\": {},\n  \"t0_km\": {},\n",
+                            uniforms.LcKm, uniforms.LminKm, uniforms.KgOverA0, uniforms.T0Km);
+        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
+                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
+        meta << std::format("  \"damage_w\": {},\n  \"damage_max\": {},\n",
+                            uniforms.DamageW, uniforms.DamageMaxFactor);
+        meta << std::format("  \"trait_log2_span\": {},\n  \"drive_alpha\": {},\n  \"pt_iters\": {},\n  \"pt_rel_resid\": {}\n",
+                            uniforms.TraitLog2Span, drive_alpha, pt_iters, rel_resid);
+        meta << "}\n";
+        return ok && edgesOut.good() && edgeCellsOut.good() && meta.good();
+    }
+}

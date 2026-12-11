@@ -28,7 +28,7 @@ namespace ocean
         float WindDirection{ 0.0f };
         /** @brief 0: waves line up with the wind. 1: a confused sea, waves from many directions */
         float Spread{ 0.2f };
-        /** @brief 0: a confused, broad-banded sea. 1: clean, regular wave groups (JONSWAP gamma 1 to 7, up to 19 at 3.0) */
+        /** @brief 0: a confused, broad-banded sea. 1: clean, regular wave groups (JONSWAP gamma 1 to 7, the measured range) */
         float Regularity{ 0.4f };
         /** @brief 0: the short ripples are smoothed away. 1: every ripple down to the finest cascade */
         float RippleDetail{ 0.9f };
@@ -106,6 +106,10 @@ namespace ocean
     /** @brief Integrates the spectrum's frequency part on the CPU, the same way SpectrumInitCS evaluates it (the
      *  spreading integrates to 1). Cascade band limits are ignored, so it reads slightly high for very long waves */
     [[nodiscard]] SeaStateReadout MeasureSpectrum(const SpectrumParameters& spectrum) noexcept;
+
+    /** @brief The wind sea's slope variance (both axes together) at wavenumbers above k_cutoff, rad/m: the ripples the
+     *  cascades do not simulate, for the shading roughness. With HeightScale. 0 for JONSWAP, which models no short waves */
+    [[nodiscard]] float UnresolvedSlopeVariance(const SpectrumParameters& spectrum, float k_cutoff) noexcept;
 
     /** @brief The whole pipe: the sea state to the spectrum, plus what it measures */
     struct SeaStateResult

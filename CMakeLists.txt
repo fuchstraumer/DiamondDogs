@@ -1,6 +1,35 @@
 CMAKE_MINIMUM_REQUIRED(VERSION 3.10)
+
+# Stop before project() when cl.exe is requested without vcvars64.bat on PATH. If project() runs and
+# fails compiler detection, CMake still writes empty CMAKE_{C,CXX}_FLAGS* entries into CMakeCache.txt;
+# a later configure with vcvars64.bat then succeeds with those empty entries intact, silently dropping
+# /MDd, /MD, /Zi, and /O2.
+if(CMAKE_HOST_WIN32 AND NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER MATCHES "^[Cc][Ll](\\.[Ee][Xx][Ee])?$")
+    find_program(_dd_cl_probe NAMES "${CMAKE_CXX_COMPILER}" NO_CACHE)
+    if(NOT _dd_cl_probe)
+        message(FATAL_ERROR
+            "cl.exe is not on PATH. Run cmake from a Visual Studio 18 x64 developer shell (vcvars64.bat). "
+            "Stopping before project() so CMake does not write empty CMAKE_*_FLAGS* entries into CMakeCache.txt.")
+    endif()
+    unset(_dd_cl_probe)
+endif()
+
 PROJECT(DiamondDogs)
 # and turquoise days...
+
+if(MSVC AND NOT EMSCRIPTEN)
+    if(CMAKE_CXX_FLAGS_DEBUG STREQUAL "" OR CMAKE_CXX_FLAGS_RELEASE STREQUAL ""
+       OR CMAKE_C_FLAGS_DEBUG STREQUAL "" OR CMAKE_C_FLAGS_RELEASE STREQUAL "")
+        message(FATAL_ERROR
+            "CMAKE_C/CXX_FLAGS_DEBUG or CMAKE_C/CXX_FLAGS_RELEASE is empty in CMakeCache.txt. "
+            "This happens when an earlier configure failed without vcvars64.bat and left empty flag entries "
+            "in the cache, which switches cl.exe to /MT (breaking SPIRV-Tools and mimalloc linking) and drops "
+            "/Zi and /O2. Re-run configure with --fresh from a Visual Studio 18 x64 developer shell (vcvars64.bat).")
+    endif()
+endif()
+
+# clangd reads compile_commands.json. Set it here too, so a configure without a preset still writes it
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # MSVC is also true for clang-cl, which takes the same flags but has no /MP and no SVML library. Test
 # DIAMOND_DOGS_COMPILER_IS_CL for those two, and MSVC for everything cl-style.
@@ -11,12 +40,45 @@ else()
     SET(DIAMOND_DOGS_COMPILER_IS_CL OFF)
 endif()
 
-SET(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /Zi /Oi /Gy /Ob3")
-SET(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /JMC /Gy")
-SET(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} /JMC /Gy")
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /EHsc /bigobj")
-if(DIAMOND_DOGS_COMPILER_IS_CL)
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
+if(MSVC)
+    SET(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /Zi /Oi /Gy /Ob3")
+    SET(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /JMC /Gy")
+    SET(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} /JMC /Gy")
+    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /EHsc /bigobj")
+    if(DIAMOND_DOGS_COMPILER_IS_CL)
+        SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
+    endif()
+
+    # Profile: Release code generation, no /JMC, and a PDB (/DEBUG) so a sampling profiler can name functions.
+    # Its $<CONFIG:Release,MinSizeRel> switches take the other side, so GPU timers and boot timings stay on.
+    SET(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
+    SET(CMAKE_C_FLAGS_PROFILE "${CMAKE_C_FLAGS_RELEASE} /Zi")
+    SET(CMAKE_EXE_LINKER_FLAGS_PROFILE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} /DEBUG /OPT:REF /OPT:ICF")
+    SET(CMAKE_SHARED_LINKER_FLAGS_PROFILE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} /DEBUG /OPT:REF /OPT:ICF")
+    SET(CMAKE_MODULE_LINKER_FLAGS_PROFILE "${CMAKE_MODULE_LINKER_FLAGS_RELEASE} /DEBUG /OPT:REF /OPT:ICF")
+    SET(CMAKE_STATIC_LINKER_FLAGS_PROFILE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE}")
+    SET(CMAKE_MAP_IMPORTED_CONFIG_PROFILE "Release;RelWithDebInfo;")
+endif()
+
+if(EMSCRIPTEN)
+    # Dawn first: the flags below apply only to directories added after them
+    include(cmake/ConfigureDawn.cmake)
+    option(DIAMOND_DOGS_WEB_THREADS "Enable pthreads and SharedArrayBuffer in Emscripten builds" OFF)
+    add_compile_options(-fno-exceptions -fno-rtti -msimd128
+        "$<$<CONFIG:Debug>:-O0;-g>"
+        "$<$<CONFIG:RelWithDebInfo>:-O2;-g2>"
+        "$<$<CONFIG:Release>:-O3;-flto>"
+        "$<$<CONFIG:MinSizeRel>:-Oz;-flto>")
+    add_compile_definitions(JSON_NOEXCEPTION)
+    add_link_options(-sDISABLE_EXCEPTION_CATCHING=1 -sSUPPORT_LONGJMP=0 -sALLOW_MEMORY_GROWTH=1
+        "$<$<CONFIG:Debug>:-g;-sASSERTIONS=2;-sSTACK_OVERFLOW_CHECK=2>"
+        "$<$<CONFIG:RelWithDebInfo>:-O2;-g2;-sASSERTIONS=0>"
+        "$<$<CONFIG:Release>:-O3;-flto;-g0;-sASSERTIONS=0;-sSTACK_OVERFLOW_CHECK=0;--closure=1>"
+        "$<$<CONFIG:MinSizeRel>:-Oz;-flto;-g0;-sASSERTIONS=0;-sSTACK_OVERFLOW_CHECK=0;--closure=1;-sMALLOC=emmalloc>")
+    if(DIAMOND_DOGS_WEB_THREADS)
+        add_compile_options(-pthread)
+        add_link_options(-pthread -sPTHREAD_POOL_SIZE=4 -sMAXIMUM_MEMORY=512MB)
+    endif()
 endif()
 
 # Generate header with source tree paths for tests
@@ -26,7 +88,9 @@ configure_file(
     @ONLY
 )
 
-FIND_PACKAGE(Vulkan REQUIRED)
+if(NOT EMSCRIPTEN)
+    FIND_PACKAGE(Vulkan REQUIRED)
+endif()
 
 # mimalloc: our checkout (third_party/mimalloc) is the only allocator that DiamondDogs executables link. These options
 # go first because the cache entries decide how the mimalloc-static target is built
@@ -40,42 +104,61 @@ include(cmake/DiamondDogsPch.cmake)
 
 # Lodestone: the shader cooker, the manifest client, and the Slang compiler target
 include(cmake/ConfigureLodestone.cmake)
+# One shader bundle per application: modules register their shaders, applications cook them together
+include(cmake/DiamondDogsShaderModules.cmake)
 
 # Lodestone builds Slang in its own tree, so no other project defines mimalloc-static in this build. If one does, two
 # allocators would override new and delete in one process.
-if (TARGET mimalloc-static)
-    get_target_property(mimallocSourceDir mimalloc-static SOURCE_DIR)
-    message(FATAL_ERROR
-        "mimalloc-static is already defined (source directory: ${mimallocSourceDir}). DiamondDogs adds its own "
-        "third_party/mimalloc, and only one mimalloc-static can exist. Find the project that adds it (Lodestone's Slang "
-        "build does that when LODESTONE_ISOLATE_SLANG is OFF) and stop it.")
+if(NOT EMSCRIPTEN)
+    if (TARGET mimalloc-static)
+        get_target_property(mimallocSourceDir mimalloc-static SOURCE_DIR)
+        message(FATAL_ERROR
+            "mimalloc-static is already defined (source directory: ${mimallocSourceDir}). DiamondDogs adds its own "
+            "third_party/mimalloc, and only one mimalloc-static can exist. Find the project that adds it (Lodestone's Slang "
+            "build does that when LODESTONE_ISOLATE_SLANG is OFF) and stop it.")
+    endif()
+    add_subdirectory(third_party/mimalloc)
+    set_target_properties(mimalloc-static PROPERTIES FOLDER "third_party")
+
+    add_subdirectory(third_party/vma)
 endif()
-add_subdirectory(third_party/mimalloc)
-set_target_properties(mimalloc-static PROPERTIES FOLDER "third_party")
 
-add_subdirectory(third_party/vma)
 add_subdirectory(third_party/entt)
-SET(GLI_TEST_ENABLE OFF CACHE BOOL "Build unit tests")
-# gli asks for CMake 3.1, and CMake 4 removed compatibility with anything below 3.5
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-add_subdirectory(third_party/gli)
-unset(CMAKE_POLICY_VERSION_MINIMUM)
-set_target_properties(gli PROPERTIES FOLDER "third_party")
-set_target_properties(gli_dummy PROPERTIES FOLDER "third_party")
+if(NOT EMSCRIPTEN)
+    SET(GLI_TEST_ENABLE OFF CACHE BOOL "Build unit tests")
+    # gli asks for CMake 3.1, and CMake 4 removed compatibility with anything below 3.5
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    add_subdirectory(third_party/gli)
+    unset(CMAKE_POLICY_VERSION_MINIMUM)
+    set_target_properties(gli PROPERTIES FOLDER "third_party")
+    set_target_properties(gli_dummy PROPERTIES FOLDER "third_party")
 
-SET(GLFW_BUILD_DOCS OFF CACHE BOOL "Build the GLFW documentation")
-SET(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "Build the GLFW example programs")
-SET(GLFW_BUILD_TESTS OFF CACHE BOOL "Build the GLFW test programs")
-set(GLFW_LIBRARY_TYPE "STATIC" CACHE STRING "Library type override for GLFW (SHARED, STATIC, OBJECT, or empty to follow BUILD_SHARED_LIBS)")
-add_subdirectory(third_party/glfw)
-set_target_properties(glfw PROPERTIES FOLDER "third_party")
+    SET(GLFW_BUILD_DOCS OFF CACHE BOOL "Build the GLFW documentation")
+    SET(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "Build the GLFW example programs")
+    SET(GLFW_BUILD_TESTS OFF CACHE BOOL "Build the GLFW test programs")
+    set(GLFW_LIBRARY_TYPE "STATIC" CACHE STRING "Library type override for GLFW (SHARED, STATIC, OBJECT, or empty to follow BUILD_SHARED_LIBS)")
+    add_subdirectory(third_party/glfw)
+    set_target_properties(glfw PROPERTIES FOLDER "third_party")
+endif()
+
+# fpng (Rich Geldreich, public domain under the Unlicense): FrameCapture's PNG writer. We keep only fpng.cpp, fpng.h
+# and the README from the upstream repository. The SSE 4.1 and PCLMUL path is chosen at run time, but clang-cl needs
+# the target flags to compile those intrinsics. cl.exe compiles them without flags.
+add_library(fpng STATIC third_party/fpng/src/fpng.cpp)
+target_include_directories(fpng INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fpng/src")
+if(MSVC AND NOT DIAMOND_DOGS_COMPILER_IS_CL)
+    target_compile_options(fpng PRIVATE -msse4.1 -mpclmul)
+endif()
+set_target_properties(fpng PROPERTIES FOLDER "third_party")
 
 # Foundation is core functionality that wouldn't make sense to put into modules:
 # Threading primitives, utilities, exception helpers, containers, etc
 # Also our building block reactor objects, used to build higher-level systems
 ADD_SUBDIRECTORY(foundation)
 ADD_SUBDIRECTORY(modules)
-ADD_SUBDIRECTORY(applications)
+if(NOT EMSCRIPTEN)
+    ADD_SUBDIRECTORY(applications)
+endif()
 
 # Configure Google Test for unit testing
 include(FetchContent)
@@ -96,4 +179,12 @@ set_target_properties(gmock PROPERTIES FOLDER "Tests/Gtest")
 set_target_properties(gmock_main PROPERTIES FOLDER "Tests/Gtest")
 
 ADD_SUBDIRECTORY(tests/unit_tests)
-ADD_SUBDIRECTORY(tests/integration_tests)
+if(EMSCRIPTEN)
+    ADD_SUBDIRECTORY(tests/integration_tests/WebGpuTriangleTest)
+    ADD_SUBDIRECTORY(tests/integration_tests/WebGpuLoomComputeTest)
+    ADD_SUBDIRECTORY(tests/integration_tests/WebGpuLoomImageTest)
+    ADD_SUBDIRECTORY(tests/integration_tests/WebGpuResourceContextTest)
+    ADD_SUBDIRECTORY(tests/integration_tests/WebGpuBootTest)
+else()
+    ADD_SUBDIRECTORY(tests/integration_tests)
+endif()

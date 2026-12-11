@@ -12,7 +12,7 @@
 #include "ImageDataFormats.hpp"
 #include "ManifestDescriptors.hpp"
 #include "ResourceContext.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiAssert.hpp"
@@ -66,18 +66,7 @@ namespace
             return;
         }
 
-        const auto& debugFns = device.GetDebugUtilFns();
-        if (debugFns.vkSetDebugUtilsObjectName != nullptr)
-        {
-            VkDebugUtilsObjectNameInfoEXT info{};
-            info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
-            info.objectType = type;
-            info.objectHandle = handle;
-            info.pObjectName = name;
-            debugFns.vkSetDebugUtilsObjectName(device.Handle().As<VkDevice>(), &info);
-        }
-
-        (void)rhi::RhiSystem::SetObjectName(type, handle, name);
+        (void)device.SetObjectName(type, handle, name);
     }
 
     struct alignas(16) AtmospherePushConstants
@@ -266,8 +255,8 @@ namespace ocean
         {
             ImageCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
-            info.Usage = ImageUsageBits::UavComputeShader | ImageUsageBits::SampledImage |
-                         ImageUsageBits::SrvComputeShader | ImageUsageBits::SrvFragmentShader |
+            info.Usage = ImageUsageBits::ComputeShaderUAV | ImageUsageBits::SampledImage |
+                         ImageUsageBits::ComputeShaderSRV | ImageUsageBits::FragmentShaderSRV |
                          ImageUsageBits::TransferSource;
             info.Type = ImageType::Type2D;
             info.Format = CommonFormats::RGBA16_Float;
@@ -298,8 +287,8 @@ namespace ocean
         {
             ImageCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
-            info.Usage = ImageUsageBits::UavComputeShader | ImageUsageBits::SampledImage |
-                         ImageUsageBits::SrvComputeShader | ImageUsageBits::SrvFragmentShader |
+            info.Usage = ImageUsageBits::ComputeShaderUAV | ImageUsageBits::SampledImage |
+                         ImageUsageBits::ComputeShaderSRV | ImageUsageBits::FragmentShaderSRV |
                          ImageUsageBits::TransferSource;
             info.Type = ImageType::Type3D;
             info.Format = CommonFormats::RGBA16_Float;

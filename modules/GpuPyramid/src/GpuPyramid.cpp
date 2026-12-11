@@ -150,23 +150,22 @@ namespace pyramid
             return dispatches;
         }
 
-        // full subgroups of exactly k_FastSubgroupSize lanes in compute, with shuffles
-        [[nodiscard]] bool DeviceRunsFastPipeline(VkPhysicalDevice physical_device) noexcept
+        // full subgroups of exactly k_FastSubgroupSize lanes in compute, with shuffles. The features come from the
+        // enabled set, so a device created without them takes the general pipeline
+        [[nodiscard]] bool DeviceRunsFastPipeline(const rhi::Device& device) noexcept
         {
             VkPhysicalDeviceVulkan13Properties properties13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES };
             VkPhysicalDeviceSubgroupProperties subgroupProperties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &properties13 };
             VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroupProperties };
-            vkGetPhysicalDeviceProperties2(physical_device, &properties);
-
-            VkPhysicalDeviceVulkan13Features features13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-            VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features13 };
-            vkGetPhysicalDeviceFeatures2(physical_device, &features);
+            vkGetPhysicalDeviceProperties2(device.GetPhysicalDevice().As<VkPhysicalDevice>(), &properties);
 
             constexpr VkSubgroupFeatureFlags k_RequiredOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+            const bool featuresEnabled = device.IsFeatureEnabled("VkPhysicalDeviceVulkan13Features.subgroupSizeControl") &&
+                                         device.IsFeatureEnabled("VkPhysicalDeviceVulkan13Features.computeFullSubgroups");
+
             return (subgroupProperties.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
                 (subgroupProperties.supportedOperations & k_RequiredOperations) == k_RequiredOperations &&
-                features13.subgroupSizeControl == VK_TRUE &&
-                features13.computeFullSubgroups == VK_TRUE &&
+                featuresEnabled &&
                 (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
                 properties13.minSubgroupSize <= k_FastSubgroupSize && k_FastSubgroupSize <= properties13.maxSubgroupSize;
         }
@@ -273,19 +272,10 @@ namespace pyramid
         impl->Library = &library;
         impl->Settings = create_info;
         const VkDevice vkDevice = device.Handle().As<VkDevice>();
-        const VkPhysicalDevice physicalDevice = device.GetPhysicalDevice().As<VkPhysicalDevice>();
 
-        VkPhysicalDeviceFeatures features{};
-        vkGetPhysicalDeviceFeatures(physicalDevice, &features);
-
-        if (features.shaderStorageImageWriteWithoutFormat != VK_TRUE)
+        if (!device.IsFeatureEnabled("VkPhysicalDeviceFeatures.shaderStorageImageExtendedFormats"))
         {
-            return std::unexpected(std::string{ "the device has no shaderStorageImageWriteWithoutFormat, which NvproPyramid needs until its levels declare a format" });
-        }
-
-        if (features.shaderStorageImageArrayDynamicIndexing != VK_TRUE)
-        {
-            return std::unexpected(std::string{ "the device has no shaderStorageImageArrayDynamicIndexing, which NvproPyramid needs to index PyramidLevels by the level" });
+            return std::unexpected(std::string{ "the device has no shaderStorageImageExtendedFormats, which NvproPyramid needs" });
         }
 
         rhi::ShaderLibraryResult<const lodestone::ManifestIndex*> index = library.ModuleIndex(k_ModuleName);
@@ -308,7 +298,7 @@ namespace pyramid
         }
 
         impl->Variant = *variant;
-        const bool fast = DeviceRunsFastPipeline(physicalDevice);
+        const bool fast = DeviceRunsFastPipeline(device);
 
         for (size_t pipeline = 0; pipeline < impl->Programs.size(); ++pipeline)
         {

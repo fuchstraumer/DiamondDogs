@@ -69,6 +69,13 @@ meaning, and don't always reach for highly abstract verbiage. As a reminder some
   when they don't, and the prefix is free. Free functions have no members to collide with, so their
   parameters take no prefix (`main(int argc, char** argv)`, `Luminance(const Gamut& gamut, ...)`).
   Multi-word parameters stay snake_case and need no prefix (`create_info`, `module_path`)
+- **Constants and keys**: `k_` marks a constant **value**: a number, size, count, flag, color, or a string used as
+  data (`k_IfftSize = 512`, `k_TimeoutNs`). Test: written inline as a literal, would it be a magic number? If yes, it
+  takes `k_`. A key or name that **identifies** something takes no prefix and is a PascalCase noun: `loom::ResourceKey`,
+  `PassKey`, `ParamsKey`, `FrameTargetKey`, `AnchorKey`, `SequenceKey`, and the binding name constants of a generated
+  host header (`constexpr ResourceKey<Image> Displacement{ "Ocean.Displacement" };`). Group keys in a namespace when a
+  file needs one. clang-tidy cannot check this split (it does not see types), so apply it by hand. Apply it to new and
+  edited code; do not rename keys in files that are not otherwise being touched
 - **Member prefixes**: `m_` must NEVER be used as prefix for member variables
 - **Array and aggregate initializers**: The opening brace goes on its own line, as every other brace
   does. One element per line when the list does not fit on one line:
@@ -89,8 +96,9 @@ Struct::Struct(int _val0, int _val1, int _val2) :
 {}
 ```
 - **Switch Statements**: if a case is going to do more than return a value or call a function, pull that logic out into a separate function with a descriptive name. If brackets would need to be inserted to initialize variables in the case: pull it out into a separate function. Treat switch statements in this usage like a table of functions to be called.
-  Layout: a case that only returns a value may stay on one line (`case Kind::Text: return "Text";`). Any other
-  case puts the label, the statement and the `break` each on its own line, with no blank lines between cases:
+  Layout: every case puts its label on one line and each statement on its own line below it, the `break` or
+  `return` included. Never write a case on one line, not even a case that only returns a value
+  (`case Kind::Text: return "Text";` is wrong). No blank lines between cases:
 ```cpp
 switch (event.Kind)
 {
@@ -102,6 +110,14 @@ case InputEventKind::FocusLost:
     break;
 default:
     break;
+}
+
+switch (kind)
+{
+case Kind::Text:
+    return "Text";
+case Kind::Binary:
+    return "Binary";
 }
 ```
 - **Comment usage**: Avoid as much as absolutely possible. Comments are no subsititute for descriptive code: I would rather have function names that are 80 characters long than comments that will rapidly drift from the source. Absolutely no comments depicting categories of code: that should be inferred from how functions are grouped (in the same order as they are declared, and in declaration order in the definition file)
@@ -485,5 +501,3 @@ above, the shared rules now win, and the difference is listed under "Superseded"
   Multi-Config in `build/ninja-msvc` (see `CLAUDE.md`).
 - Slang: the earlier file described a runtime Slang compiler and `.slang-module` rebuilds. Both are gone; Lodestone
   cooks every shader.
-## PR Review Behavior
-When reviewing a PR, apply the /caveman skill from skills/caveman to provide terse, technical feedback. Focus on the substance of the code and avoid any filler or pleasantries. Use the project's domain glossary vocabulary to maintain consistency. Be terse and accurate - respond like a senior engineer who has built a rapport with me and can cut to the chase without worrying about tone. 

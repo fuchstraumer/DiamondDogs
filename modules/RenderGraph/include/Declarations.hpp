@@ -2,8 +2,8 @@
 #ifndef DIAMOND_DOGS_LOOM_DECLARATIONS_HPP
 #define DIAMOND_DOGS_LOOM_DECLARATIONS_HPP
 #include "LoomKeys.hpp"
-#include "ImageDataFormats.hpp"
-#include "math/Math.hpp"
+#include "LoomFormats.hpp"
+#include "math/MathStorage.hpp"
 #include "ResourceTypes.hpp"
 #include <cstdint>
 #include <string>
@@ -139,6 +139,24 @@ namespace loom
         static MipSource Levels(int32_t count) noexcept;
     };
 
+    // The array layer count of an image. Derived reads the count that a binding states (ls_extent_3d on an array
+    // texture); Fixed states it, and Size checks it against every stated count (LM401).
+    struct LayerSource
+    {
+        enum class Kind : uint8_t
+        {
+            Invalid = 0,
+            Derived = 1,
+            Fixed = 2
+        };
+
+        Kind Kind{ Kind::Invalid };
+        int32_t Count{ -1 };
+
+        static LayerSource Derived() noexcept;
+        static LayerSource Fixed(int32_t count) noexcept;
+    };
+
     struct BufferDeclaration
     {
         ResourceKey<Buffer> Key;
@@ -153,13 +171,36 @@ namespace loom
     {
         ResourceKey<Image> Key;
         ResourceLifetime Lifetime{ ResourceLifetime::Invalid };
-        ImageFormat Format;     // foundation's type, not Lodestone's, so callers never include Lodestone (S3)
+        lodestone::TextureFormat Format{ k_NoTextureFormat };   // ToTextureFormat converts foundation's ImageFormat
         ExtentSource Extent;
         MipSource Mips;
-        int32_t Layers{ -1 }; // -1 default means not setting this can be checked exactly as an error
+        LayerSource Layers;
         CpuAccess Cpu{ CpuAccess::Invalid };
         int32_t HistoryDepth{ 0 };
         OnNoHistory NoHistoryAction{ OnNoHistory::Invalid };
+    };
+
+    // A view: a key of its own over part of a parent image (README "Views, same-as bindings and aliases"). It is not a
+    // resource row: a bind of the view is a bind of the parent, so the parent's readiness and barriers cover it. Size
+    // derives its format and extent from the parent. Only Plane is supported now: the other fields must say "the whole
+    // parent" (FirstMip 0, MipCount k_AllMips, FirstLayer 0, LayerCount k_AllLayers, Format k_NoTextureFormat), or
+    // Freeze reports LM118.
+    inline constexpr int32_t k_AllMips = -1;
+    inline constexpr int32_t k_AllLayers = -1;
+
+    struct ImageViewDeclaration
+    {
+        ResourceKey<Image> Key;
+        ResourceKey<Image> Of;
+        int32_t Plane{ -1 };        // the plane of a multi-planar parent (NV12: 0 luma, 1 chroma)
+        int32_t FirstMip{ 0 };
+        int32_t MipCount{ k_AllMips };
+        int32_t FirstLayer{ 0 };
+        int32_t LayerCount{ k_AllLayers };
+        lodestone::TextureFormat Format{ k_NoTextureFormat };  // derived from the parent
+
+        // The whole of one plane
+        static ImageViewDeclaration OfPlane(ResourceKey<Image> key, ResourceKey<Image> of, int32_t plane) noexcept;
     };
 
     struct SamplerDeclaration
@@ -180,22 +221,30 @@ namespace loom
         };
 
         Kind Kind{ Kind::Invalid };
-        ImageFormat Format;
+        lodestone::TextureFormat Format{ k_NoTextureFormat };
         int32_t Width{ -1 };
         int32_t Height{ -1 };
         int32_t Depth{ -1 };
         int32_t MipLevels{ -1 };
         int32_t Layers{ -1 };
 
-        static ImageExpectation Exact(ImageFormat format, int32_t width, int32_t height, int32_t depth,
+        static ImageExpectation Exact(lodestone::TextureFormat format, int32_t width, int32_t height, int32_t depth,
             int32_t mip_levels, int32_t layers) noexcept;
-        static ImageExpectation AnyExtent(ImageFormat format, int32_t layers) noexcept;
+        static ImageExpectation AnyExtent(lodestone::TextureFormat format, int32_t layers) noexcept;
     };
 
     struct ImportDeclaration
     {
         ResourceKey<Image> Key;
         ImageExpectation Expectation;
+    };
+
+    // An imported buffer: the caller creates it, and Supply gives it to the graph (CC-R3). Size checks the bindings
+    // against ByteSize at compile time, as for a declared buffer with SizeSource::Bytes.
+    struct BufferImportDeclaration
+    {
+        ResourceKey<Buffer> Key;
+        int64_t ByteSize{ -1 };     // signed, so a negative count reaches Freeze as itself (LM109)
     };
 
     // What a frame target shows when the pass that writes it is skipped (Q4), so the frame still presents.
@@ -212,10 +261,8 @@ namespace loom
         math::Float4 ClearColor{ 0.0f, 0.0f, 0.0f, 0.0f };    // in the target's own encoding, Clear only
 
         static OutputFallback Clear(float red, float green, float blue, float alpha) noexcept;
-        /** @brief KeepLast has serious expense, and requires copies of each presented frame. We have to pay
-          * this even when the fallback is not used, just in case it might be. Use extremely sparingly. */
-        // todo-ship: What are some better ways we could handle this, potentially? It's effectively saying what's
-        // our fallback for a missed frame, i.e, performance is bad so we need to re-use a prev frame?
+        // KeepLast costs nothing: when no pass writes the target, Loom does not acquire it and does not present it, so
+        // the compositor (or the canvas) keeps showing the last frame. No copy of each frame is kept (step 7, round 2).
         static OutputFallback KeepLast() noexcept;
     };
 

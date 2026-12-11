@@ -3,8 +3,9 @@
 #define RESOURCE_MESSAGE_TYPES_INTERNAL_HPP
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
-
+#include "containers/SmallVector.hpp"
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,12 +14,18 @@
 #include <string_view>
 #include <variant>
 #include <vector>
-#include <vulkan/vulkan_core.h>
+
+// declared in the Vulkan headers. the video create messages carry a pointer to it, and no header here needs its fields
+struct VkVideoProfileListInfoKHR;
 
 /** @brief A debug name, copied on the calling thread when the message is built. The create infos carry a
  *  `std::string_view`, and the caller's string may be gone by the time the worker reads the message, so we copy it
  *  into this fixed buffer instead of keeping the view. Longer names are truncated. The text is always
- *  null-terminated, because Vulkan's object naming reads a C string. */
+ *  null-terminated, because Vulkan's object naming reads a C string. 
+ *  @note We don't use SmallVector here, as while that would let us spill to heap for longer names,
+ *  it also shortens the length of the string we can store on the stack bc it has an internal wide size
+ *  member. 64 bytes is tidy, it fits neatly in a cache line and is sufficient for most debug names
+ */
 struct DebugName
 {
     static constexpr int32_t k_Capacity = 63;
@@ -37,13 +44,66 @@ struct DebugName
     int8_t Length{ 0 };
 };
 
-static_assert(sizeof(DebugName) == 64, "DebugName is sized to one cache line");
+static_assert(sizeof(DebugName) == 64, "DebugName is sized to ~1 cache line");
 
 /** @brief The waits of one transfer call, in a fixed array so that the message needs no allocation. */
 struct TransferWaitSet
 {
     std::array<rhi::TransferWait, rhi::k_MaxTransferWaits> Items{};
     int32_t Count{ 0 };
+};
+
+/** @brief The regions of one copy call, in one heap block. One allocation per call, and none per region. Defined for
+ *  the three region types in the source file. */
+template<typename Region>
+struct RegionBlock
+{
+    RegionBlock() noexcept = default;
+    explicit RegionBlock(std::span<const Region> regions);
+
+    /** @brief Returns the regions. Empty when the block has none. */
+    [[nodiscard]] std::span<const Region> View() const noexcept;
+
+    std::unique_ptr<Region[]> Items{ nullptr };
+    int32_t Count{ 0 };
+};
+
+using CopyRegionBlock = RegionBlock<BufferCopyRegion>;
+using BufferImageRegionBlock = RegionBlock<BufferImageRegion>;
+using ImageCopyRegionBlock = RegionBlock<ImageCopyRegion>;
+
+// declare extern instantiations of the RegionBlock template for the commonly used region types
+// silences warnings about missing template instantiations for the commonly used region types, ensuring that the compiler
+// does not generate multiple definitions across translation units.
+extern template struct RegionBlock<BufferCopyRegion>;
+extern template struct RegionBlock<BufferImageRegion>;
+extern template struct RegionBlock<ImageCopyRegion>;
+
+/** @brief The ops and the range ends of one transfer set, in one heap block: the ops first, then the range ends. One
+ *  allocation for each set, and none for each op. */
+struct TransferSetBlock
+{
+    TransferSetBlock() noexcept = default;
+    TransferSetBlock(std::span<const TransferSetOp> ops, std::span<const int32_t> range_ends);
+
+    [[nodiscard]] std::span<const TransferSetOp> Ops() const noexcept;
+    [[nodiscard]] std::span<const int32_t> RangeEnds() const noexcept;
+
+    std::unique_ptr<std::byte[]> Storage{ nullptr };
+    int32_t OpCount{ 0 };
+    int32_t RangeCount{ 0 };
+};
+
+/** @brief A copy of a byte span, in one heap block. A span with no bytes makes no allocation. */
+struct ByteBlock
+{
+    ByteBlock() noexcept = default;
+    explicit ByteBlock(std::span<const std::byte> bytes);
+
+    [[nodiscard]] std::span<const std::byte> View() const noexcept;
+
+    std::unique_ptr<std::byte[]> Items{ nullptr };
+    uint64_t Size{ 0u };
 };
 
 // Users still call functions with the old API on the surface, but we translate to these internal structures
@@ -70,10 +130,11 @@ struct InternalResourceDataContainer
 
         std::unique_ptr<std::byte[]> Data{ nullptr };
         size_t Size{ 0u };
-        size_t Alignment{ 0u };
+        // the byte offset in the destination buffer where this piece starts
+        uint64_t DestinationOffset{ 0u };
     };
 
-    using BufferDataVector = std::vector<BufferData>;
+    using BufferDataVector = foundation::SmallVector<BufferData, 4>;
 
     // Images have a bit more metadata, so we need this struct for them
     struct ImageData
@@ -91,14 +152,19 @@ struct InternalResourceDataContainer
         std::unique_ptr<std::byte[]> Data{ nullptr };
         // size of the actual image data, not width/height info
         size_t Size{ 0u };
-        uint32_t Width{ 0u };
-        uint32_t Height{ 0u };
-        uint32_t ArrayLayer{ 0u };
-        uint32_t NumLayers{ 0u };
-        uint32_t MipLevel{ 0u };
+        int32_t Width{ 0 };
+        int32_t Height{ 0 };
+        // 0 until the worker sets it to the depth of the mip level
+        int32_t Depth{ 0 };
+        int32_t X{ 0 };
+        int32_t Y{ 0 };
+        int32_t Z{ 0 };
+        int32_t ArrayLayer{ 0 };
+        int32_t NumLayers{ 0 };
+        int32_t MipLevel{ 0 };
     };
 
-    using ImageDataVector = std::vector<ImageData>;
+    using ImageDataVector = foundation::SmallVector<ImageData, 4>;
 
     std::variant<BufferDataVector, ImageDataVector> DataVector;
     std::optional<uint32_t> NumLayers;
@@ -168,6 +234,37 @@ struct CreatePlacedImageMessage
     CreateImageMessage Create;
     GraphicsResource Heap{ GraphicsResource::Null() };
     uint64_t Offset{ 0u };
+};
+
+/** @brief A buffer that is made with a video profile list in its pNext chain, and shared with the video encode queue
+ *  family. The caller owns the profile list and keeps it alive until the future is final. Vulkan only: the WebGPU
+ *  backend fails it with UnsupportedUsage. */
+struct CreateVideoBufferMessage
+{
+    CreateBufferMessage Create;
+    const VkVideoProfileListInfoKHR* Profiles{ nullptr };
+};
+
+struct CreateVideoImageMessage
+{
+    CreateImageMessage Create;
+    const VkVideoProfileListInfoKHR* Profiles{ nullptr };
+};
+
+/** @brief Names a live resource with a new future. The worker checks the resource and describes it. */
+struct ReferenceResourceMessage
+{
+    GraphicsResource Resource{ GraphicsResource::Null() };
+    int32_t Future{ -1 };
+};
+
+/** @brief Asks for a view of a live image. The worker checks the image and the range, the aspect, the format and the
+ *  usage of the view. */
+struct CreateImageViewMessage
+{
+    GraphicsResource Image{ GraphicsResource::Null() };
+    ImageViewCreateInfo ViewInfo;
+    int32_t Future{ -1 };
 };
 
 struct SetBufferDataMessage
@@ -263,6 +360,12 @@ struct CopyResourceContentsMessage
     CopyKind Kind{ CopyKind::Invalid };
     GraphicsResource SourceResource{ GraphicsResource::Null() };
     GraphicsResource DestinationResource{ GraphicsResource::Null() };
+    // read only for BufferToBuffer. A block with no regions means the whole source, as CopyBufferContents asks
+    CopyRegionBlock Regions;
+    // read only for BufferToImage and ImageToBuffer. A block with no regions means the whole-resource copy
+    BufferImageRegionBlock BufferImageRegions;
+    // read only for ImageToImage. A block with no regions means every mip level and layer
+    ImageCopyRegionBlock ImageCopyRegions;
     // each is read only when that side is an image
     rhi::ImageUsageTransition SourceUsage;
     rhi::ImageUsageTransition DestinationUsage;
@@ -272,9 +375,21 @@ struct CopyResourceContentsMessage
     int32_t Future{ -1 };
 };
 
+// the set and its data were copied on the calling thread. the shape of the set (op count, range ends) was checked there
+struct TransferSetMessage
+{
+    TransferSetBlock Set;
+    ByteBlock Data;
+    TransferWaitSet Waits;
+    int32_t Future{ -1 };
+};
+
 struct DestroyResourceMessage
 {
     GraphicsResource Resource{ GraphicsResource::Null() };
+    // read only when HasAfter is true: the resource is not freed before the timeline reaches this value
+    rhi::TransferWait After;
+    bool HasAfter{ false };
     int32_t Future{ -1 };
 };
 
@@ -296,6 +411,7 @@ struct TickMessage
 {
     std::array<ConsumerTimelinePoint, k_MaxConsumerTimelines> Points{};
     int32_t Count{ 0 };
+    std::chrono::nanoseconds UploadTimeSlice{ std::chrono::nanoseconds::max() };
 };
 
 struct RegisterConsumerTimelineMessage
@@ -322,6 +438,10 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 CreateMemoryHeapMessage,
                                                 CreatePlacedBufferMessage,
                                                 CreatePlacedImageMessage,
+                                                CreateVideoBufferMessage,
+                                                CreateVideoImageMessage,
+                                                ReferenceResourceMessage,
+                                                CreateImageViewMessage,
                                                 SetBufferDataMessage,
                                                 SetImageDataMessage,
                                                 FillResourceMessage,
@@ -329,109 +449,12 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 UnmapResourceMessage,
                                                 CopyResourceMessage,
                                                 CopyResourceContentsMessage,
+                                                TransferSetMessage,
                                                 DestroyResourceMessage,
                                                 ExitWorkerMessage,
                                                 TickMessage,
                                                 RegisterConsumerTimelineMessage,
                                                 UnregisterConsumerTimelineMessage,
                                                 TransferProgressMessage>;
-
-// following message types are broadly the same, but feature extra info to reduce need for thread sync or
-// safety concerns with transfer system.
-
-struct TransferSystemReqBufferInfo
-{
-    VkBuffer BufferHandle{ VK_NULL_HANDLE };
-    BufferCreateInfo CreateInfo;
-};
-
-struct TransferSystemReqImageInfo
-{
-    VkImage ImageHandle{ VK_NULL_HANDLE };
-    ImageCreateInfo CreateInfo;
-    // the layout the image is in when the transfer starts, and the layout the transfer leaves it in. the worker
-    // derives both from the caller's usages, and the transfer thread uses them as they come
-    VkImageLayout BeforeLayout{ VK_IMAGE_LAYOUT_UNDEFINED };
-    VkImageLayout AfterLayout{ VK_IMAGE_LAYOUT_UNDEFINED };
-};
-
-struct TransferSystemSetBufferDataMessage
-{
-    TransferSystemReqBufferInfo BufferInfo;
-    InternalResourceDataContainer Data;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemSetImageDataMessage
-{
-    TransferSystemReqImageInfo ImageInfo;
-    InternalResourceDataContainer Data;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemFillBufferMessage
-{
-    TransferSystemReqBufferInfo BufferInfo;
-    uint32_t Value{ 0u };
-    size_t Offset{ 0u };
-    size_t Size{ 0u };
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemCopyBufferToBufferMessage
-{
-    TransferSystemReqBufferInfo SrcBufferInfo;
-    TransferSystemReqBufferInfo DstBufferInfo;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemCopyImageToImageMessage
-{
-    TransferSystemReqImageInfo SrcImageInfo;
-    TransferSystemReqImageInfo DstImageInfo;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemCopyImageToBufferMessage
-{
-    TransferSystemReqImageInfo ImageInfo;
-    TransferSystemReqBufferInfo BufferInfo;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-struct TransferSystemCopyBufferToImageMessage
-{
-    TransferSystemReqBufferInfo BufferInfo;
-    TransferSystemReqImageInfo ImageInfo;
-    int32_t Future{ -1 };
-    uint64_t Ticket{ 0u };
-    TransferWaitSet Waits;
-};
-
-/** @brief Tells the transfer thread to return, so that it can block on an empty queue instead of polling a flag. */
-struct TransferSystemExitMessage
-{
-};
-
-using TransferPayloadType = std::variant<TransferSystemSetBufferDataMessage,
-                                         TransferSystemSetImageDataMessage,
-                                         TransferSystemFillBufferMessage,
-                                         TransferSystemCopyBufferToBufferMessage,
-                                         TransferSystemCopyImageToImageMessage,
-                                         TransferSystemCopyImageToBufferMessage,
-                                         TransferSystemCopyBufferToImageMessage,
-                                         TransferSystemExitMessage>;
 
 #endif // RESOURCE_MESSAGE_TYPES_INTERNAL_HPP

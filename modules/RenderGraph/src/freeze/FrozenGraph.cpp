@@ -1,10 +1,13 @@
 #include "FrozenGraph.hpp"
+#include "LoomFormats.hpp"
+#include "freeze/Reports.hpp"
 #include "LoomDiagnostic.hpp"
 #include "Records.hpp"
-#include "Freeze.hpp"
-#include "Publish.hpp"
-#include "Resolve.hpp"
-#include "Validate.hpp"
+#include "freeze/FreezeContext.hpp"
+#include "freeze/Publish.hpp"
+#include "freeze/ResolveNames.hpp"
+#include "freeze/TriggerSets.hpp"
+#include "freeze/Validate.hpp"
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -12,6 +15,16 @@
 
 namespace loom
 {
+
+lodestone::TextureFormat ImageFormatOf(const FrozenGraph& frozen, const FrozenResource& row)
+{
+    if (row.Origin == ResourceOrigin::Imported)
+    {
+        return frozen.Imports[row.DeclarationIndex].Expectation.Format;
+    }
+
+    return frozen.Images[row.DeclarationIndex].Declaration.Format;
+}
 
 std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sink)
 {
@@ -26,6 +39,7 @@ std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sin
     freeze::PublishImages(context);
     freeze::PublishSamplers(context);
     freeze::PublishImports(context);
+    freeze::PublishViews(context);
     freeze::PublishFrameTargets(context);
 
     freeze::PublishAnchors(context);
@@ -36,14 +50,18 @@ std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sin
 
     // check resources up to this point
     freeze::CheckDeclarations(context);
+    freeze::CheckGraphPins(context);
 
     // freeze's own resolve step. not the Resolve *stage* itself, this is like name resolution
     // or symbol resolution, run after Publish built the full symbol table to resolve against
     freeze::ResolvePasses(context, passSources);
+    freeze::CheckPassBinds(context, passSources);
     freeze::ResolveSequenceRanges(context);
     // runs after ResolveSequenceRanges, as it depends on the resolved ranges to
     // check for non-empty sequences (which are an error)
     freeze::ResolveSequences(context);
+    freeze::ResolveTriggerSets(context);
+    freeze::CheckRotations(context);
     freeze::ResolveImageTargets(context);
     freeze::ResolveOutputs(context);
     freeze::ResolveAnchorOrders(context);

@@ -6,11 +6,12 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#ifndef NDEBUG
+#include <print>
+#endif
 #include <string_view>
 #include <thread>
 #include <utility>
-
-#include <vulkan/vulkan_core.h>
 
 namespace
 {
@@ -103,6 +104,12 @@ namespace rhi
             return "InvalidPlacement";
         case ResourceError::HeapInUse:
             return "HeapInUse";
+        case ResourceError::InvalidRegion:
+            return "InvalidRegion";
+        case ResourceError::InvalidTransferSet:
+            return "InvalidTransferSet";
+        case ResourceError::RangeHazard:
+            return "RangeHazard";
         }
 
         return "Unknown ResourceError";
@@ -200,6 +207,12 @@ namespace rhi
         return table->Pointer(slotIndex);
     }
 
+    template<>
+    const ResourceDescription& ResourceFuture<GraphicsResource>::Description() const noexcept
+    {
+        return table->Description(slotIndex);
+    }
+
     template class ResourceFuture<GraphicsResource>;
     template class ResourceFuture<void*>;
 
@@ -207,12 +220,13 @@ namespace rhi
 
     FutureTable::~FutureTable() = default;
 
-    void FutureTable::Initialize(int32_t _capacity, VkDevice _device, VkSemaphore transfer_timeline)
+    void FutureTable::Initialize(int32_t _capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device)
     {
         capacity = _capacity;
-        device = _device;
+        waitDevice = wait_device;
         transferTimeline = transfer_timeline;
         slots = std::make_unique<FutureSlot[]>(static_cast<size_t>(capacity));
+        descriptions = std::make_unique<ResourceDescription[]>(static_cast<size_t>(capacity));
         slots[k_FullTableSlot].Word.store(PackStateAndError(FutureState::Failed, ResourceError::FutureTableFull), std::memory_order_relaxed);
         freeHead.store(PackFreeHead(0u, k_NoFreeSlot), std::memory_order_relaxed);
 
@@ -253,9 +267,10 @@ namespace rhi
         return slot_index == k_FullTableSlot;
     }
 
-    void FutureTable::StoreResource(int32_t slot_index, const GraphicsResource& resource) noexcept
+    void FutureTable::StoreResource(int32_t slot_index, const GraphicsResource& resource, const ResourceDescription& description) noexcept
     {
         slots[slot_index].Resource = resource;
+        descriptions[slot_index] = description;
     }
 
     void FutureTable::SetTransferring(int32_t slot_index, uint64_t ticket) noexcept
@@ -275,9 +290,10 @@ namespace rhi
         publish(slot_index, FutureState::Complete, ResourceError::Success);
     }
 
-    void FutureTable::CompleteWithResource(int32_t slot_index, const GraphicsResource& resource) noexcept
+    void FutureTable::CompleteWithResource(int32_t slot_index, const GraphicsResource& resource, const ResourceDescription& description) noexcept
     {
         slots[slot_index].Resource = resource;
+        descriptions[slot_index] = description;
         publish(slot_index, FutureState::Complete, ResourceError::Success);
     }
 
@@ -320,7 +336,7 @@ namespace rhi
 
         return GpuWait
         {
-            TimelineSemaphoreHandle(reinterpret_cast<uint64_t>(transferTimeline)),
+            transferTimeline,
             ticket,
             (word & k_SubmittedBit) != 0u
         };
@@ -331,6 +347,11 @@ namespace rhi
         return slots[slot_index].Resource;
     }
 
+    const ResourceDescription& FutureTable::Description(int32_t slot_index) const noexcept
+    {
+        return descriptions[slot_index];
+    }
+
     void* const& FutureTable::Pointer(int32_t slot_index) const noexcept
     {
         return slots[slot_index].Pointer;
@@ -338,6 +359,26 @@ namespace rhi
 
     FutureState FutureTable::Wait(int32_t slot_index, uint64_t timeout_ns) const noexcept
     {
+        if (!WaitCanBlock())
+        {
+            const FutureState current = State(slot_index);
+
+#ifndef NDEBUG
+            if (timeout_ns != 0u && !IsFinal(current))
+            {
+                if (!loggedNonBlockingWait.exchange(true, std::memory_order_relaxed))
+                {
+                    std::println(stderr,
+                                 "[ResourceContext] Wait called on WebGPU with non-zero timeout on non-final future (slot {}, state {})",
+                                 slot_index,
+                                 static_cast<uint32_t>(current));
+                }
+            }
+#endif
+
+            return current;
+        }
+
         using Clock = std::chrono::steady_clock;
         const Clock::time_point startTime = Clock::now();
         const auto remainingNs = [&]() -> uint64_t
@@ -371,18 +412,7 @@ namespace rhi
 
         // sleep on the GPU instead of spinning. a host wait may name a value that no submit has signaled yet
         const uint64_t waitValue = slots[slot_index].TicketOrNextFree.load(std::memory_order_relaxed);
-        const VkSemaphoreWaitInfo waitInfo
-        {
-            VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-            nullptr,
-            0u,
-            1u,
-            &transferTimeline,
-            &waitValue
-        };
-
-        const VkResult result = vkWaitSemaphores(device, &waitInfo, remainingNs());
-        if (result != VK_SUCCESS)
+        if (!WaitForTransferTimeline(waitDevice, transferTimeline, waitValue, remainingNs()))
         {
             return State(slot_index);
         }
@@ -471,6 +501,7 @@ namespace rhi
         slot.TicketOrNextFree.store(0u, std::memory_order_relaxed);
         slot.Resource = GraphicsResource::Null();
         slot.Pointer = nullptr;
+        descriptions[slotIndex] = ResourceDescription{};
         slot.Word.store(PackStateAndError(FutureState::Pending, ResourceError::Success), std::memory_order_relaxed);
         liveCount.fetch_add(1, std::memory_order_relaxed);
         return slotIndex;

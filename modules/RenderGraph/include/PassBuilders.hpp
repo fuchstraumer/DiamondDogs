@@ -4,10 +4,14 @@
 #include "Declarations.hpp"
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
-#include "utility/delegate.hpp"
+#include "utility/Delegate.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <source_location>
+#include <string>
+#include <span>
 #include <string_view>
 
 namespace loom
@@ -16,6 +20,7 @@ namespace loom
     struct PassRecord;
     class GraphBuilder;
     class SequenceBuilder;
+    class PathBuilder;
 
     // What every pass builder has: the record, and its place among the anchors. Every call records; none checks or
     // fails (Freeze judges). Only GraphBuilder and SequenceBuilder can make a builder, so a builder cannot exist
@@ -42,6 +47,7 @@ namespace loom
     private:
         friend class GraphBuilder;
         friend class SequenceBuilder;
+        friend class PathBuilder;
 
         // Hands the finished record to the committer. The builder is empty afterwards.
         [[nodiscard]] std::unique_ptr<PassRecord> takeRecord() noexcept;
@@ -66,11 +72,27 @@ namespace loom
         void Bind(std::string_view binding_name, ResourceKey<Sampler> resource,
                   std::source_location where = std::source_location::current());
 
+        // Binds each name to the key named <prefix><name>, where the prefix is the sequence's
+        // (SequenceBuilder::SetBindPrefix) and empty outside a sequence. Pass the generated ep::Bindings or
+        // ep::SomeVariantsBindings, or a list. Freeze resolves the names, so declaration order does not matter: a name
+        // with no key is LM103. An explicit Bind of the same binding wins, in either order; LM119 notes one that names
+        // the key BindByName would have found.
+        void BindByName(std::span<const std::string_view> binding_names,
+                        std::source_location where = std::source_location::current());
+
         // Reads the history slot: last frame's contents (R4).
         void BindPrevious(std::string_view binding_name, ResourceKey<Buffer> resource,
                           std::source_location where = std::source_location::current());
         void BindPrevious(std::string_view binding_name, ResourceKey<Image> resource,
                           std::source_location where = std::source_location::current());
+
+        // Reads the contents the resource has when the frame starts, before any pass of this frame writes it: the
+        // read of an in-place update. Order puts this pass before every writer of the resource. The resource must
+        // have contents at frame start: an import, an upload, or a writer whose run policy is not EveryFrame (LM506).
+        void BindFrameStart(std::string_view binding_name, ResourceKey<Buffer> resource,
+                            std::source_location where = std::source_location::current());
+        void BindFrameStart(std::string_view binding_name, ResourceKey<Image> resource,
+                            std::source_location where = std::source_location::current());
 
         // The entry point constants (G8). T's size and alignment go into the record for the LM305 and LM704 checks.
         template<typename T>
@@ -79,12 +101,35 @@ namespace loom
             addParams(params.ToRef(), static_cast<uint32_t>(sizeof(T)), static_cast<uint32_t>(alignof(T)), where);
         }
 
+        // Entry point constants that never change: Loom keeps a copy of `value` and writes it to the pass's constants,
+        // with no Graph::Set. For the values that depend only on an AddIterated index (a jump step, a level). A pass
+        // has either Params or StaticParams (LM113), and T must fit the constants as for Params (LM305).
+        template<typename T>
+        void StaticParams(const T& value, std::source_location where = std::source_location::current())
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "StaticParams copies the bytes of its value");
+            addStaticParams(std::as_bytes(std::span{ &value, 1u }), static_cast<uint32_t>(alignof(T)), where);
+        }
+
+        // The GPU runs the pass only when the 32-bit value at byte_offset in `predicate` matches `sense`, read when the
+        // pass starts (Vulkan conditional rendering). An earlier pass of the frame writes the value, so the GPU decides
+        // and the CPU never waits. The CPU still counts the pass as run: what a skipped pass would write keeps its old
+        // contents. byte_offset is a multiple of 4 (LM109). One RunIf per pass, its own or a group's (LM113). The device
+        // needs the ConditionalRendering capability.
+        void RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+                   std::source_location where = std::source_location::current());
+
     protected:
         using PassBuilder::PassBuilder;
         ~ShaderPassBuilder() = default;
 
     private:
+        friend class SequenceBuilder;
+
         void addParams(KeyRef params, uint32_t byte_size, uint32_t alignment, std::source_location where);
+        void addStaticParams(std::span<const std::byte> bytes, uint32_t alignment, std::source_location where);
+
+        std::string bindPrefix;
     };
 
     // The builder an AddDispatch lambda receives.
@@ -102,10 +147,14 @@ namespace loom
                              std::source_location where = std::source_location::current());
         void DispatchIndirect(ResourceKey<Buffer> arguments,
                               std::source_location where = std::source_location::current());
+        // One argument buffer can hold several dispatches. byte_offset is a multiple of 4 (LM109).
+        void DispatchIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset,
+                              std::source_location where = std::source_location::current());
 
     private:
         friend class GraphBuilder;
         friend class SequenceBuilder;
+        friend class PathBuilder;
 
         DispatchBuilder(PassKey pass, RunPolicy run_policy, QueueAffinity queue_affinity, std::source_location where);
     };
@@ -121,13 +170,19 @@ namespace loom
         void Shaders(std::string_view module_name, std::string_view vertex_entry_point,
                      std::string_view fragment_entry_point,
                      std::source_location where = std::source_location::current());
+        // A mesh draw: an optional task stage (empty for none), a mesh stage, and a fragment stage (empty for a
+        // depth-only draw). It takes one of the DrawMeshTasks forms, and no vertex or index buffer (LM123). The device
+        // needs the MeshShader capability.
+        void MeshShaders(std::string_view module_name, std::string_view task_entry_point,
+                         std::string_view mesh_entry_point, std::string_view fragment_entry_point,
+                         std::source_location where = std::source_location::current());
 
         void Color(int32_t slot, ResourceKey<Image> target, ColorLoad load, AttachmentStore store, BlendMode blend,
                    std::source_location where = std::source_location::current());
         void Color(int32_t slot, FrameTargetKey target, ColorLoad load, AttachmentStore store, BlendMode blend,
                    std::source_location where = std::source_location::current());
         // Compare Always with DepthWrite::Disabled turns the depth test off.
-        void Depth(ResourceKey<Image> target, DepthLoad load, AttachmentStore store, rhi::CompareOp compare,
+        void Depth(ResourceKey<Image> target, DepthLoad load, AttachmentStore store, CompareOp compare,
                    DepthWrite write, std::source_location where = std::source_location::current());
         // Optional: without it, the draw uses RasterState's defaults.
         void Raster(const RasterState& state, std::source_location where = std::source_location::current());
@@ -141,13 +196,35 @@ namespace loom
                   std::source_location where = std::source_location::current());
         void DrawIndexed(int32_t index_count, int32_t instance_count, int32_t first_index, int32_t vertex_offset,
                          int32_t first_instance, std::source_location where = std::source_location::current());
-        // Indexed when the pass has an IndexBuffer statement.
+        // Indexed when the pass has an IndexBuffer statement. One draw: 16 bytes of arguments, or 20 when indexed.
         void DrawIndirect(ResourceKey<Buffer> arguments,
                           std::source_location where = std::source_location::current());
+        // One argument buffer can hold several draws. byte_offset is a multiple of 4 (LM109).
+        void DrawIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset,
+                          std::source_location where = std::source_location::current());
+        // Up to max_draws draws, packed tightly from byte_offset; the GPU reads the real count, a uint32, from `count`
+        // at count_offset (GPU-driven culling writes it). Both offsets are multiples of 4, and max_draws is at least 1
+        // (LM109). A device without drawIndirectCount falls back through a path list (step 7 Q5).
+        void DrawIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset, ResourceKey<Buffer> count,
+                               int64_t count_offset, int32_t max_draws,
+                               std::source_location where = std::source_location::current());
+
+        // The mesh draw forms, for MeshShaders only. The counts are workgroups of the first stage: the task stage, or
+        // the mesh stage when there is none. Layout checks them against the device (LM601).
+        void DrawMeshTasks(int32_t group_count_x, int32_t group_count_y, int32_t group_count_z,
+                           std::source_location where = std::source_location::current());
+        // 12 bytes of arguments per draw (three uint32 group counts). byte_offset is a multiple of 4 (LM109).
+        void DrawMeshTasksIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset,
+                                   std::source_location where = std::source_location::current());
+        // As DrawIndirectCount, with 12-byte arguments
+        void DrawMeshTasksIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset, ResourceKey<Buffer> count,
+                                        int64_t count_offset, int32_t max_draws,
+                                        std::source_location where = std::source_location::current());
 
     private:
         friend class GraphBuilder;
         friend class SequenceBuilder;
+        friend class PathBuilder;
 
         DrawBuilder(PassKey pass, RunPolicy run_policy, QueueAffinity queue_affinity, std::source_location where);
     };
@@ -173,6 +250,7 @@ namespace loom
     private:
         friend class GraphBuilder;
         friend class SequenceBuilder;
+        friend class PathBuilder;
 
         RecordBuilder(PassKey pass, RunPolicy run_policy, QueueAffinity queue_affinity, std::source_location where);
     };

@@ -87,7 +87,7 @@ public:
 
     [[nodiscard]] math::Float4x4 View() const noexcept;
     [[nodiscard]] math::Float4x4 ViewRotationOnly() const noexcept;
-    /** @brief Vulkan clip space Reverse-Z [1, 0]: y down, depth 1 at the near plane and 0 at the far plane. */
+    /** @brief Y-up Reverse-Z [1, 0] clip space: depth 1 at the near plane and 0 at the far plane. */
     [[nodiscard]] math::Float4x4 Projection(float aspect) const noexcept;
     [[nodiscard]] math::Float4x4 ViewProjection(float aspect) const noexcept;
     [[nodiscard]] math::Float4x4 ViewRotationProjection(float aspect) const noexcept;

@@ -2,12 +2,14 @@
 #ifndef DIAMOND_DOGS_RHI_SYSTEM_HPP
 #define DIAMOND_DOGS_RHI_SYSTEM_HPP
 #include "RhiFlags.hpp"
+#include "ShaderManifestDevice.hpp"
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <vulkan/vulkan_core.h>
-#include <nlohmann/json_fwd.hpp>
 
 #ifdef RHI_SYSTEM_USE_DEBUG_INFO_CONF
 constexpr static bool RHI_SYSTEM_USE_DEBUG_INFO = true;
@@ -54,31 +56,37 @@ class PhysicalDevice;
 class Device;
 class ExtensionPack;
 struct RhiSystemImpl;
-
-struct RhiSystemCreateInfo
-{
-    ApiVersion VkVersion{ ApiVersion::Latest };
-    uint32_t EngineVersion{ 0u };
-    uint32_t AppVersion{ 0u };
-    ValidationLayers ValidationLevel{ ValidationLayers::BaseOnly };
-    std::string ApplicationName{ "DiamondDogs Application" };
-    std::string EngineName{ "DiamondDogs" };
-    std::vector<std::string> RequiredInstanceExtensions;
-    std::vector<std::string> RequiredDeviceExtensions;
-    std::vector<std::string> RequestedInstanceExtensions;
-    std::vector<std::string> RequestedDeviceExtensions;
-    std::string ShaderCacheDir;
-};
+struct InstanceStartInfo;
+struct DeviceStartInfo;
+struct RhiSystemResult;
 
 class RhiSystem
 {
 public:
 
-    RhiSystem(const char* cfg_file_path);
-    RhiSystem(const RhiSystemCreateInfo& create_info);
+    /** @brief Construct empty, then StartInstance and StartDevice. bootstrap's DeviceStage is the usual caller. */
+    RhiSystem() noexcept;
     ~RhiSystem();
     RhiSystem(const RhiSystem&) = delete;
     RhiSystem& operator=(const RhiSystem&) = delete;
+
+    /** @brief Creates the instance and, with validation, the debug messenger. Fails with InstanceExtensionMissing
+     *  before vkCreateInstance when a Required extension is not offered. */
+    [[nodiscard]] RhiSystemResult StartInstance(const InstanceStartInfo& start_info);
+    /** @brief Plans every physical device, chooses the best one that meets every Required need, and creates the
+     *  device with the planned extensions and safe-maximal enabled features. Fails with NoDeviceMeetsRequirements,
+     *  naming the first unmet need of the best device, when none meets them. */
+    [[nodiscard]] RhiSystemResult StartDevice(const DeviceStartInfo& start_info);
+
+    /** @brief Answers from the enabled set, never from the physical device, so that a variant filter cannot pick
+     *  code that needs a capability the device was created without. Aliases count as their primary name. */
+    [[nodiscard]] bool SupportsCapability(std::string_view capability_name) const noexcept;
+    /** @brief The shape of lodestone::manifest::CapabilitySupportFn. `user` is the RhiSystem. */
+    [[nodiscard]] static bool SupportsCapabilityFn(void* user, std::string_view capability_name) noexcept;
+    /** @brief The primary names of the enabled capabilities, sorted. Empty on the old path. */
+    [[nodiscard]] std::span<const std::string> EnabledCapabilities() const noexcept;
+    /** @brief The compute and push constant limits of the device, for the variant filter. */
+    [[nodiscard]] const lodestone::manifest::DeviceLimits& Limits() const noexcept;
 
     void Update();
     void Destroy();
@@ -87,32 +95,19 @@ public:
     [[nodiscard]] Device* GetDevice() noexcept;
     [[nodiscard]] uint32_t GetVulkanApiVersion() const noexcept;
 
-    static VkResult SetObjectName(VkObjectType object_type, uint64_t handle, const char* name);
-
 private:
 
-    void gatherAndResolveInstanceExtensions(const nlohmann::json& json_file);
-    void createInstance(const nlohmann::json& rhi_config, const nlohmann::json& engine_config);
-    void createInstance(const RhiSystemCreateInfo& create_info);
     void createDebugUtilsMessenger();
-    void gatherDeviceExtensions(const nlohmann::json& all_config, const nlohmann::json& rhi_config);
-    void createLogicalDevice();
-    void setupObjectNaming();
 
     std::unique_ptr<Instance> vulkanInstance;
     std::unique_ptr<Device> logicalDevice;
     std::unique_ptr<ExtensionPack> extensionPack;
-    std::string shaderCacheDir;
     VkDebugUtilsMessengerEXT debugUtilsMessenger{ VK_NULL_HANDLE };
     PFN_vkDestroyDebugUtilsMessengerEXT destroyDebugUtilsMessenger{ nullptr };
+    std::vector<std::string> enabledCapabilities;
+    lodestone::manifest::DeviceLimits deviceLimits;
 
 };
-
-namespace detail
-{
-    /** @brief Parses "major[.minor[.patch]]". A missing or non-numeric component reads as 0. Exposed for tests. */
-    void SplitVersionString(const std::string& version_string, uint32_t& major_version, uint32_t& minor_version, uint32_t& patch_version);
-}
 
 } // namespace rhi
 

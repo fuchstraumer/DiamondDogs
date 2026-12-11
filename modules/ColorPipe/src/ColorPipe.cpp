@@ -12,7 +12,7 @@
 #include "PlatformTypes.hpp"
 #include "Queue.hpp"
 #include "ResourceContext.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiAssert.hpp"
@@ -49,13 +49,14 @@ namespace color
         constexpr std::string_view k_TonemapperAxisName{ "TONEMAPPER" };
         constexpr std::string_view k_EncodeAxisName{ "ENCODE" };
 
-        constexpr std::array<TonemapperKind, 4> k_WrittenTonemappers{
+        constexpr std::array<TonemapperKind, 5> k_WrittenTonemappers{
             TonemapperKind::Passthrough,
             TonemapperKind::FalseColorEv,
             TonemapperKind::KhronosNeutral,
-            TonemapperKind::AgX
+            TonemapperKind::AgX,
+            TonemapperKind::AgXPunchy
         };
-        constexpr size_t k_TonemapperKindCount = 5u;
+        constexpr size_t k_TonemapperKindCount = 6u;
 
         constexpr std::string_view k_BloomModuleName{ "ColorBloom" };
         constexpr std::string_view k_BloomDownsampleEntry{ "ColorBloomDownsampleCS" };
@@ -275,7 +276,7 @@ namespace color
         {
             return std::unexpected(ColorPipeError::ResourceCreationFailed);
         }
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_SAMPLER, impl->LinearSampler.VkSamplerHandle, "ColorPipe_LinearSampler");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_SAMPLER, impl->LinearSampler.VkSamplerHandle, "ColorPipe_LinearSampler");
 
         if (const ColorPipeError error = CreateExposureBuffer(*impl); error != ColorPipeError::Success)
         {
@@ -679,6 +680,7 @@ namespace color
             case TonemapperKind::FalseColorEv: return "FalseColorEv";
             case TonemapperKind::KhronosNeutral: return "KhronosNeutral";
             case TonemapperKind::AgX: return "AgX";
+            case TonemapperKind::AgXPunchy: return "AgXPunchy";
             default: return "";
             }
         }
@@ -708,10 +710,10 @@ namespace color
         {
             ImageCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
-            // TransferDestination lets a test fill the target, TransferSource lets a capture tool copy it, UavComputeShader
+            // TransferDestination lets a test fill the target, TransferSource lets a capture tool copy it, ComputeShaderUAV
             // allows storage write (TAA resolve)
-            info.Usage = ImageUsageBits::RenderTargetRead | ImageUsageBits::RenderTargetWrite | ImageUsageBits::SrvFragmentShader | ImageUsageBits::TransferDestination |
-                         ImageUsageBits::TransferSource | ImageUsageBits::UavComputeShader | ImageUsageBits::SrvComputeShader;
+            info.Usage = ImageUsageBits::RenderTargetRead | ImageUsageBits::RenderTargetWrite | ImageUsageBits::FragmentShaderSRV | ImageUsageBits::TransferDestination |
+                         ImageUsageBits::TransferSource | ImageUsageBits::ComputeShaderUAV | ImageUsageBits::ComputeShaderSRV;
             info.Type = ImageType::Type2D;
             info.Format = format;
             info.Width = width;
@@ -729,7 +731,7 @@ namespace color
         {
             ImageCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
-            info.Usage = ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader | ImageUsageBits::UavComputeShader | ImageUsageBits::SrvFragmentShader | ImageUsageBits::TransferDestination;
+            info.Usage = ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::ComputeShaderUAV | ImageUsageBits::FragmentShaderSRV | ImageUsageBits::TransferDestination;
             info.Type = ImageType::Type2D;
             info.Format = format;
             info.Width = width;
@@ -822,7 +824,7 @@ namespace color
                 composite.Program = std::move(*program);
                 composite.Variant = *variant;
 
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                     composite.Program->PipelineLayout().Get(),
                     std::format("ColorPipe_CompositePipelineLayout_{}", TonemapperTypeName(kind)).c_str());
             }
@@ -872,10 +874,10 @@ namespace color
             impl.BloomDownsampleVariant = *downVariant;
             impl.BloomDownsampleKarisProgram = std::move(*downProgramKaris);
             impl.BloomDownsampleKarisVariant = *downVariantKaris;
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                 impl.BloomDownsampleProgram->PipelineLayout().Get(),
                 "ColorPipe_BloomDownsamplePipelineLayout");
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                 impl.BloomDownsampleKarisProgram->PipelineLayout().Get(),
                 "ColorPipe_BloomDownsampleKarisPipelineLayout");
 
@@ -900,7 +902,7 @@ namespace color
             }
             impl.BloomUpsampleProgram = std::move(*upProgram);
             impl.BloomUpsampleVariant = *upVariant;
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                 impl.BloomUpsampleProgram->PipelineLayout().Get(),
                 "ColorPipe_BloomUpsamplePipelineLayout");
 
@@ -925,7 +927,7 @@ namespace color
             {
                 return ColorPipeError::DescriptorSetupFailed;
             }
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl.DescriptorPool), "ColorPipe_DescriptorPool");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl.DescriptorPool), "ColorPipe_DescriptorPool");
 
             for (const TonemapperKind kind : k_WrittenTonemappers)
             {
@@ -939,7 +941,7 @@ namespace color
                 }
 
                 const std::string name = std::format("ColorPipe_CompositeSet_{}", TonemapperTypeName(kind));
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(composite.Set), name.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(composite.Set), name.c_str());
             }
 
             constexpr uint32_t bloomSetCount = static_cast<uint32_t>(k_BloomMipCount + (k_BloomMipCount - 1u));
@@ -956,7 +958,7 @@ namespace color
             {
                 return ColorPipeError::DescriptorSetupFailed;
             }
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl.BloomDescriptorPool), "ColorPipe_BloomDescriptorPool");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl.BloomDescriptorPool), "ColorPipe_BloomDescriptorPool");
 
             const VkDescriptorSetLayout downLayout = impl.BloomDownsampleProgram->SetLayouts()[0].As<VkDescriptorSetLayout>();
             for (size_t i = 0; i < k_BloomMipCount; ++i)
@@ -967,7 +969,7 @@ namespace color
                     return ColorPipeError::DescriptorSetupFailed;
                 }
                 const std::string name = std::format("ColorPipe_BloomDownsampleSet_{}", i);
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(impl.BloomDownsampleSets[i]), name.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(impl.BloomDownsampleSets[i]), name.c_str());
             }
 
             const VkDescriptorSetLayout upLayout = impl.BloomUpsampleProgram->SetLayouts()[0].As<VkDescriptorSetLayout>();
@@ -979,7 +981,7 @@ namespace color
                     return ColorPipeError::DescriptorSetupFailed;
                 }
                 const std::string name = std::format("ColorPipe_BloomUpsampleSet_{}", i);
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(impl.BloomUpsampleSets[i]), name.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(impl.BloomUpsampleSets[i]), name.c_str());
             }
 
             return ColorPipeError::Success;
@@ -1058,8 +1060,8 @@ namespace color
             BufferCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
             // a Consumer pass writes it from compute, and a capture tool copies it
-            info.Usage = BufferUsageBits::FragmentShaderSRV | BufferUsageBits::ComputeShaderUAV | BufferUsageBits::CopyDestination |
-                         BufferUsageBits::CopySource;
+            info.Usage = BufferUsageBits::FragmentShaderSRV | BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferDestination |
+                         BufferUsageBits::TransferSource;
             info.Size = k_ExposureBufferBytes;
             info.Name = "ColorPipe_ExposureBuffer";
             impl.ExposureBuffer = WaitForResource(*impl.Resources, impl.Resources->CreateBuffer(info, {}));
@@ -1069,7 +1071,7 @@ namespace color
                 return ColorPipeError::ResourceCreationFailed;
             }
 
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_BUFFER, impl.ExposureBuffer.VkHandle, "ColorPipe_ExposureBuffer");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_BUFFER, impl.ExposureBuffer.VkHandle, "ColorPipe_ExposureBuffer");
             return ColorPipeError::Success;
         }
 
@@ -1085,10 +1087,10 @@ namespace color
                 return ColorPipeError::ResourceCreationFailed;
             }
 
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.Scene.VkHandle, "ColorPipe_Scene");
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.Scene.VkViewHandle, "ColorPipe_Scene_View");
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.Ui.VkHandle, "ColorPipe_Ui");
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.Ui.VkViewHandle, "ColorPipe_Ui_View");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.Scene.VkHandle, "ColorPipe_Scene");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.Scene.VkViewHandle, "ColorPipe_Scene_View");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.Ui.VkHandle, "ColorPipe_Ui");
+            impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.Ui.VkViewHandle, "ColorPipe_Ui_View");
 
             for (size_t i = 0; i < k_BloomMipCount; ++i)
             {
@@ -1104,8 +1106,8 @@ namespace color
                     return ColorPipeError::ResourceCreationFailed;
                 }
 
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.BloomDownsample[i].VkHandle, name.c_str());
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.BloomDownsample[i].VkViewHandle, viewName.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.BloomDownsample[i].VkHandle, name.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.BloomDownsample[i].VkViewHandle, viewName.c_str());
             }
 
             for (size_t i = 0; i < k_BloomMipCount - 1u; ++i)
@@ -1122,8 +1124,8 @@ namespace color
                     return ColorPipeError::ResourceCreationFailed;
                 }
 
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.BloomUpsample[i].VkHandle, name.c_str());
-                rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.BloomUpsample[i].VkViewHandle, viewName.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl.BloomUpsample[i].VkHandle, name.c_str());
+                impl.Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl.BloomUpsample[i].VkViewHandle, viewName.c_str());
             }
 
             impl.Width = width;

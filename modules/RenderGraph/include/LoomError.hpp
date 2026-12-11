@@ -47,6 +47,15 @@ namespace loom
         LM111 = 111, // A sequence is empty
         LM112 = 112, // A frame target has two outputs
         LM113 = 113, // A statement that may appear at most once appears twice
+        LM114 = 114, // A path list has no paths
+        LM115 = 115, // No path of a path list is satisfied on this device
+        LM116 = 116, // The paths of a path list expose different anchors
+        LM117 = 117, // A view's parent is not an image row (a view of a view, or not an image)
+        LM118 = 118, // A view states a range or a format that Loom does not support yet
+        LM119 = 119, // Note: an explicit Bind names the key that BindByName would find for the same binding
+        LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
+        LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
+        LM123 = 123, // A draw's form does not fit its shaders (mesh and vertex), or a mesh draw has vertex or index buffers
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -62,12 +71,17 @@ namespace loom
         LM302 = 302, // A binding of the selected variant has no Bind
         LM303 = 303, // A narrowing widens the reflected access
         LM304 = 304, // Resource kind does not match the binding
-        LM305 = 305, // A params struct field differs from the reflected member
-        LM306 = 306, // BindPrevious on a resource with HistoryDepth 0
+        LM305 = 305, // The Params struct does not fit the entry point constants
+        LM306 = 306, // BindPrevious on a resource with HistoryDepth 0 (Freeze reports it)
+        LM307 = 307, // A same-as binding and its root are bound to different keys in one pass
+        LM308 = 308, // A path list produces a key that the chosen path does not write
+        LM309 = 309, // A path writes a key from outside the list that the list does not produce
+        LM310 = 310, // A binding's tag string has a tag name Loom does not know (a warning)
+        LM311 = 311, // A binding's tag string repeats a tag, or gives a bad value
 
         // Size
-        LM401 = 401, // Two bindings derive different sizes for one resource
-        LM402 = 402, // A derived size or extent has no source
+        LM401 = 401, // A binding needs a byte size that the resource does not have
+        LM402 = 402, // A derived size, extent or layer count has no source
         LM403 = 403, // The format does not fit the binding
 
         // Order
@@ -76,17 +90,23 @@ namespace loom
         LM503 = 503, // A read before any write in the frame
         LM504 = 504, // Dead write
         LM505 = 505, // Orphan pass
+        LM506 = 506, // A BindFrameStart read of a resource with no contents at frame start
+        LM507 = 507, // A RunIf pass writes a resource with history
 
         // Layout
         LM601 = 601, // A device limit is exceeded
         LM602 = 602, // Color targets do not match the attachments
         LM603 = 603, // Vertex input semantic not found
+        LM604 = 604, // A pass reads an image that it also writes as a target
 
         // Runtime
         LM701 = 701, // A supplied future does not match its ImportDeclaration
         LM702 = 702, // A future failed
         LM703 = 703, // A params key was never set before the tick
         LM704 = 704, // Set with a type other than the key's
+        LM705 = 705, // A pipeline failed to compile
+        LM706 = 706, // Warning: Trigger names no compiled pass, family, sequence or group
+        LM707 = 707, // Warning: Trigger names a family, sequence or group with no OnTrigger pass
     };
 
     [[nodiscard]] constexpr DiagnosticStage StageOf(DiagnosticCode code) noexcept

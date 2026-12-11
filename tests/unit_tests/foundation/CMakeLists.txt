@@ -5,7 +5,6 @@ set(FOUNDATION_TEST_SOURCES
     test_main.cpp
 
     # Async tests
-    async/test_frame_heap.cpp
     async/test_post_and_yield.cpp
     async/test_task_scheduler.cpp
 
@@ -13,47 +12,59 @@ set(FOUNDATION_TEST_SOURCES
     content/test_bytes_sink.cpp
     content/test_encode.cpp
     content/test_encode_erased.cpp
+    content/test_json_decode.cpp
     content/test_json_sink.cpp
     content/test_keys.cpp
     content/test_text_sink.cpp
-
-    # Socket tests, over real loopback connections
-    net/test_socket.cpp
 
     # Reflection tests
     reflect/test_describe.cpp
     reflect/test_type_info.cpp
     reflect/test_value_access.cpp
 
-    # Threading tests
-    threading/test_atomic128.cpp
-    threading/test_critical_section.cpp
-    threading/test_srw_lock.cpp
-    threading/test_exponential_backoff_sleeper.cpp
-    threading/test_frame_limiter.cpp
-    threading/test_precision_timer.cpp
-    
+    # Timing tests
+    timing/test_frame_limiter.cpp
+    timing/test_frame_pacer.cpp
+    timing/test_high_resolution_wait.cpp
+    timing/test_monotonic_clock.cpp
+
     # Container tests
     containers/LifetimeTracked.cpp
     containers/test_circular_buffer.cpp
     containers/test_lru_cache.cpp
-    containers/test_mwsr_queue.cpp
     containers/test_ring_allocator.cpp
     containers/test_small_vector.cpp
     
     # Utility tests
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
-    utility/test_mimalloc_override.cpp
     utility/test_murmur_hash.cpp
     utility/test_tagged_bool.cpp
     utility/test_xxhash.cpp
-    utility/test_source_paths.cpp
     
     # Math tests
     math/MathTests.cpp
-
+    math/MathStorageTests.cpp
 )
+
+if(NOT EMSCRIPTEN)
+    list(APPEND FOUNDATION_TEST_SOURCES
+        async/test_frame_heap.cpp
+        containers/test_mwsr_queue.cpp
+        net/test_socket.cpp
+        process/test_child_process.cpp
+        threading/test_atomic128.cpp
+        threading/test_critical_section.cpp
+        threading/test_srw_lock.cpp
+        threading/test_exponential_backoff_sleeper.cpp
+        utility/test_mimalloc_override.cpp
+        utility/test_source_paths.cpp
+    )
+endif()
+
+# The shared PCH includes DirectXMath.h, which would hide a SIMD include in MathStorage.hpp.
+# This file must compile without it.
+set_source_files_properties(math/MathStorageTests.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # Create test target
 add_unit_test_target(foundation_tests 
@@ -64,8 +75,21 @@ add_unit_test_target(foundation_tests
 target_include_directories(foundation_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/foundation/include"
     "${CMAKE_SOURCE_DIR}/third_party"
-    "${CMAKE_SOURCE_DIR}/third_party/glm"
-    ${Vulkan_INCLUDE_DIR})
+    "${CMAKE_SOURCE_DIR}/third_party/glm")
+
+if(NOT EMSCRIPTEN)
+    target_include_directories(foundation_tests PRIVATE ${Vulkan_INCLUDE_DIR})
+endif()
+
+# the child that the ChildProcess tests start. It links foundation for its "parent" mode, which starts a child of its own
+if(WIN32)
+    add_executable(child_process_helper "process/child_process_helper.cpp")
+    target_link_libraries(child_process_helper PRIVATE foundation)
+    target_include_directories(child_process_helper PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
+    set_target_properties(child_process_helper PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES FOLDER "Tests/UnitTests")
+    add_dependencies(foundation_tests child_process_helper)
+    target_compile_definitions(foundation_tests PRIVATE "CHILD_PROCESS_HELPER_PATH=\"$<TARGET_FILE:child_process_helper>\"")
+endif()
 
 # xxHash comes from Lodestone's checkout (see cmake/ConfigureLodestone.cmake). Only this test links it for now.
 target_link_libraries(foundation_tests xxHash::xxhash)

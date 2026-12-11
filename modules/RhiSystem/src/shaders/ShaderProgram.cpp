@@ -1,4 +1,6 @@
 #include "ShaderProgram.hpp"
+#include "containers/SmallVector.hpp"
+#include "containers/DenseHashMap.hpp"
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
 #include "RhiResult.hpp"
@@ -9,6 +11,7 @@
 #include "core/VulkanConversions.hpp"
 #include "vulkan/vulkan_core.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -20,8 +23,6 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <vector>
-#include <unordered_map>
 
 #ifdef RHI_SYSTEM_USE_VULKAN
     #include <vulkan/vulkan.h>
@@ -38,7 +39,31 @@ namespace rhi
     static PFN_vkDestroyShaderEXT pfn_vkDestroyShaderEXT = nullptr;
     static PFN_vkCmdBindShadersEXT pfn_vkCmdBindShadersEXT = nullptr;
 
-    static const std::vector<VkShaderStageFlagBits> k_VulkanGraphicsStages
+    constexpr size_t FlattenStageFlagsToIndex(const ShaderStageFlags stage)
+    {
+        // we set each bit in the ShaderStageFlags to a unique index, assuming the flags are powers of two,
+        // so we can simply use this switch table to ideally have constant-time lookups into tables
+        switch (stage)
+        {
+        case ShaderStageFlags::Vertex: return 0;
+        case ShaderStageFlags::TessellationControl: return 1;
+        case ShaderStageFlags::TessellationEvaluation: return 2;
+        case ShaderStageFlags::Geometry: return 3;
+        case ShaderStageFlags::Fragment: return 4;
+        case ShaderStageFlags::Compute: return 5;
+        case ShaderStageFlags::RayGeneration: return 6;
+        case ShaderStageFlags::AnyHit: return 7;
+        case ShaderStageFlags::ClosestHit: return 8;
+        case ShaderStageFlags::Miss: return 9;
+        case ShaderStageFlags::Intersection: return 10;
+        case ShaderStageFlags::Callable: return 11;
+        case ShaderStageFlags::Task: return 12;
+        case ShaderStageFlags::Mesh: return 13;
+        default: throw std::runtime_error("Invalid ShaderStageFlags value");
+        }
+    }
+
+    static const std::array<VkShaderStageFlagBits, 5> k_VulkanGraphicsStages
     {
         VK_SHADER_STAGE_VERTEX_BIT,
         VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
@@ -48,7 +73,7 @@ namespace rhi
     };
 
     // a mesh program also binds null to the vertex pipeline stages, so this list holds both kinds
-    static const std::vector<VkShaderStageFlagBits> k_VulkanMeshStages
+    static const std::array<VkShaderStageFlagBits, 7> k_VulkanMeshStages
     {
         VK_SHADER_STAGE_VERTEX_BIT,
         VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
@@ -59,15 +84,20 @@ namespace rhi
         VK_SHADER_STAGE_MESH_BIT_EXT
     };
 
-    static const std::vector<VkShaderStageFlagBits> k_VulkanMeshOnlyStages
+    static const std::array<VkShaderStageFlagBits, 2> k_VulkanMeshOnlyStages
     {
         VK_SHADER_STAGE_TASK_BIT_EXT,
         VK_SHADER_STAGE_MESH_BIT_EXT
     };
 
+    // True when the device was created with VK_EXT_mesh_shader: the device returns its commands only then
+    [[nodiscard]] static bool MeshStagesEnabled(const DeviceHandle& device) noexcept
+    {
+        return vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCmdDrawMeshTasksEXT") != nullptr;
+    }
+
     struct ShaderProgramImpl
     {
-
         // In order to later discriminate how to handle unbound shader stages during binding, we need to be cognizant
         // of the broader "type" of program represented here
         enum class ProgramType : uint8_t
@@ -77,6 +107,14 @@ namespace rhi
             Compute,
             Mesh
         };
+
+        // 3 covers mesh shaders well, but 2 is more common in 99.9% of cases
+        foundation::SmallVector<VkShaderEXT, 2> Shaders;
+        foundation::SmallVector<std::string, 2> EntryPointNames;
+        foundation::SmallVector<VkShaderStageFlagBits, 2> UsedStages;
+        foundation::SmallVector<VkShaderStageFlagBits, 6> UnusedStages;
+        DeviceHandle ParentDevice;
+        ProgramType Type{ ProgramType::Invalid };
 
         ShaderProgramImpl(const DeviceHandle& device) :
             ParentDevice{ device }
@@ -103,14 +141,6 @@ namespace rhi
                 }
             }
         }
-
-        std::vector<VkShaderEXT> Shaders;
-        std::vector<VkShaderStageFlagBits> UsedStages;
-        std::vector<VkShaderStageFlagBits> UnusedStages;
-        std::vector<std::string> EntryPointNames;
-
-        DeviceHandle ParentDevice;
-        ProgramType Type{ ProgramType::Invalid };
 
         static VkPushConstantRange ConvertPushConstantRange(const PushConstantRange& range)
         {
@@ -141,19 +171,23 @@ namespace rhi
 
                 Type = ProgramType::Compute;
                 const ShaderBinaryOptions& computeOptions = stages_to_create.front();
-                const std::vector<VkPushConstantRange> pushConstantRanges = computeOptions.PushConstants |
-                    std::views::transform(ConvertPushConstantRange) |
-                    std::ranges::to<std::vector>();
-                const std::vector<VkDescriptorSetLayout> setLayouts = computeOptions.DescriptorLayouts |
-                    std::views::transform(&DescriptorSetLayoutHandle::As<VkDescriptorSetLayout>) |
-                    std::ranges::to<std::vector>();
+                foundation::SmallVector<VkPushConstantRange, 2> pushConstantRanges;
+                pushConstantRanges.reserve(computeOptions.PushConstants.size());
+                for (const PushConstantRange& range : computeOptions.PushConstants)
+                {
+                    pushConstantRanges.emplace_back(ConvertPushConstantRange(range));
+                }
+
+                // ensure that the cast we're about to do is still valid
+                static_assert(sizeof(DescriptorSetLayoutHandle) == sizeof(VkDescriptorSetLayout) &&
+                              alignof(DescriptorSetLayoutHandle) == alignof(VkDescriptorSetLayout));
 
                 VkShaderCreateInfoEXT createInfo = k_ComputeCreateInfo;
                 createInfo.codeSize = computeOptions.Bytecode.size() * sizeof(uint32_t);
                 createInfo.pCode = computeOptions.Bytecode.data();
                 createInfo.pName = computeOptions.EntryPointName.c_str();
-                createInfo.setLayoutCount = static_cast<uint32_t>(setLayouts.size());
-                createInfo.pSetLayouts = setLayouts.data();
+                createInfo.setLayoutCount = static_cast<uint32_t>(computeOptions.DescriptorLayouts.size());
+                createInfo.pSetLayouts = reinterpret_cast<const VkDescriptorSetLayout*>(computeOptions.DescriptorLayouts.data());
                 createInfo.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
                 createInfo.pPushConstantRanges = pushConstantRanges.data();
 
@@ -211,14 +245,12 @@ namespace rhi
 
                 // need to convert from input format of push constant and descriptor layout info that's RHI-level and agnostic, to Vulkan format
                 // and then ensure they persist in storage until shade creation is done. yay
-                using PushConstantsVec = std::vector<VkPushConstantRange>;
-                using DescriptorSetLayoutsVec = std::vector<VkDescriptorSetLayout>;
-                std::unordered_map<ShaderStageFlags, std::pair<PushConstantsVec, DescriptorSetLayoutsVec>> stageMetaInfo;
+                using PushConstantsVec = foundation::SmallVector<VkPushConstantRange, 2>;
+                foundation::SmallVector<PushConstantsVec, 4> stagePushConstants(stages_to_create.size());
+                foundation::SmallVector<VkShaderCreateInfoEXT, 4> createInfos(stages_to_create.size(), k_GraphicsCreateInfo);
+                foundation::SmallVector<VkShaderEXT, 4> createdShaders(stages_to_create.size(), VK_NULL_HANDLE);
 
-                std::vector<VkShaderCreateInfoEXT> createInfos(stages_to_create.size(), k_GraphicsCreateInfo);
-                std::vector<VkShaderEXT> createdShaders(stages_to_create.size(), VK_NULL_HANDLE);
-
-                for (auto&& [stageOptions, createInfo] : std::views::zip(stages_to_create, createInfos))
+                for (auto&& [stageOptions, createInfo, pushConstantRanges] : std::views::zip(stages_to_create, createInfos, stagePushConstants))
                 {
                     createInfo.stage = static_cast<VkShaderStageFlagBits>(vk::ToVulkanStages(stageOptions.Stage));
                     createInfo.codeSize = stageOptions.Bytecode.size() * sizeof(uint32_t);
@@ -226,25 +258,19 @@ namespace rhi
                     EntryPointNames.emplace_back(stageOptions.EntryPointName);
                     createInfo.pName = stageOptions.EntryPointName.c_str();
 
-                    auto& [pushConstantRanges, setLayouts] = stageMetaInfo[stageOptions.Stage];
-
                     if (!stageOptions.PushConstants.empty())
                     {
-                        pushConstantRanges = stageOptions.PushConstants |
-                            std::views::transform(ConvertPushConstantRange) |
-                            std::ranges::to<PushConstantsVec>();
+                        pushConstantRanges.reserve(stageOptions.PushConstants.size());
+                        for (const PushConstantRange& range : stageOptions.PushConstants)
+                        {
+                            pushConstantRanges.emplace_back(ConvertPushConstantRange(range));
+                        }
                         createInfo.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
                         createInfo.pPushConstantRanges = pushConstantRanges.data();
                     }
 
-                    if (!stageOptions.DescriptorLayouts.empty())
-                    {
-                        setLayouts = stageOptions.DescriptorLayouts |
-                            std::views::transform(&DescriptorSetLayoutHandle::As<VkDescriptorSetLayout>) |
-                            std::ranges::to<DescriptorSetLayoutsVec>();
-                        createInfo.setLayoutCount = static_cast<uint32_t>(setLayouts.size());
-                        createInfo.pSetLayouts = setLayouts.data();
-                    }
+                    createInfo.setLayoutCount = static_cast<uint32_t>(stageOptions.DescriptorLayouts.size());
+                    createInfo.pSetLayouts = reinterpret_cast<const VkDescriptorSetLayout*>(stageOptions.DescriptorLayouts.data());
                 }
 
                 // every stage but the last links to the stage after it, and zip stops at the shorter range
@@ -268,13 +294,15 @@ namespace rhi
                 // now the sort of annoying meta-information layer: we need to figure out what kind of program this is based on the used set of stages,
                 // and then fill the unused stages based on that
                 // TODO: Identify if we can't pare down the device features to disable unused stages like geoemetry and tesselation, bc they're rarely used
-                const auto usesAnyStageOf = [this](const std::vector<VkShaderStageFlagBits>& stages)
+                const auto usesAnyStageOf = [this](const std::span<const VkShaderStageFlagBits>& stages)
                 {
                     return std::ranges::find_first_of(stages, UsedStages) != stages.end();
                 };
 
                 // set_difference needs both ranges sorted, and the caller may list stages in any order
-                std::vector<VkShaderStageFlagBits> sortedUsedStages = UsedStages;
+                // UsedStages stays in creation order, beside Shaders, so the sorted copy is a separate stack buffer
+                decltype(UsedStages) sortedUsedStages;
+                sortedUsedStages.append_range(UsedStages);
                 std::ranges::sort(sortedUsedStages);
 
                 // mesh first: a mesh program has a fragment stage too, so the graphics test would match it
@@ -287,6 +315,13 @@ namespace rhi
                 {
                     Type = ProgramType::Graphics;
                     std::ranges::set_difference(k_VulkanGraphicsStages, sortedUsedStages, std::back_inserter(UnusedStages));
+
+                    // with VK_EXT_mesh_shader enabled, a classic draw must bind null to the task and mesh stages too.
+                    // Without the extension, those stage bits must not appear in the bind at all
+                    if (MeshStagesEnabled(ParentDevice))
+                    {
+                        UnusedStages.append_range(k_VulkanMeshOnlyStages);
+                    }
                 }
                 else
                 {
@@ -334,10 +369,10 @@ namespace rhi
                         flags |= ShaderStageFlags::Vertex;
                         break;
                     case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT:
-                        flags |= ShaderStageFlags::TesselationControl;
+                        flags |= ShaderStageFlags::TessellationControl;
                         break;
                     case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT:
-                        flags |= ShaderStageFlags::TesselationEvaluation;
+                        flags |= ShaderStageFlags::TessellationEvaluation;
                         break;
                     case VK_SHADER_STAGE_GEOMETRY_BIT:
                         flags |= ShaderStageFlags::Geometry;

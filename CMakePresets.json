@@ -7,7 +7,8 @@
             "generator": "Ninja Multi-Config",
             "binaryDir": "${sourceDir}/build/${presetName}",
             "cacheVariables": {
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_CROSS_CONFIGS": "all"
             }
         },
         {
@@ -21,6 +22,9 @@
             "toolset": {
                 "value": "host=x64",
                 "strategy": "external"
+            },
+            "cacheVariables": {
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo;Profile"
             }
         },
         {
@@ -39,6 +43,16 @@
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang-cl.exe",
                 "CMAKE_CXX_COMPILER": "clang-cl.exe"
+            }
+        },
+        {
+            "name": "emscripten",
+            "displayName": "Emscripten",
+            "inherits": "ninja-x64",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+            "cacheVariables": {
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo;MinSizeRel"
             }
         }
     ],
@@ -65,6 +79,13 @@
             "configuration": "Release"
         },
         {
+            "name": "windows-ninja-msvc-profile",
+            "displayName": "Win64 MSVC Profile",
+            "description": "Release code with a PDB and no /JMC, for sampling profilers",
+            "configurePreset": "ninja-msvc",
+            "configuration": "Profile"
+        },
+        {
             "name": "windows-ninja-clang-debug",
             "displayName": "Win64 Clang Debug",
             "description": "Builds the project using the Windows x64 Clang configure preset",
@@ -84,6 +105,37 @@
             "description": "Builds the project using the Windows x64 Clang configure preset",
             "configurePreset": "ninja-clang-cl",
             "configuration": "Release"
+        },
+        {
+            "name": "windows-ninja-clang-profile",
+            "displayName": "Win64 Clang Profile",
+            "description": "Release code with a PDB and no /JMC, for sampling profilers",
+            "configurePreset": "ninja-clang-cl",
+            "configuration": "Profile"
+        },
+        {
+            "name": "emscripten-build-debug",
+            "displayName": "Emscripten Debug",
+            "configurePreset": "emscripten",
+            "configuration": "Debug"
+        },
+        {
+            "name": "emscripten-build-relwithdebinfo",
+            "displayName": "Emscripten RelWithDebInfo",
+            "configurePreset": "emscripten",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "emscripten-build-release",
+            "displayName": "Emscripten Release",
+            "configurePreset": "emscripten",
+            "configuration": "Release"
+        },
+        {
+            "name": "emscripten-build-minsize",
+            "displayName": "Emscripten MinSizeRel",
+            "configurePreset": "emscripten",
+            "configuration": "MinSizeRel"
         }
     ]
 }

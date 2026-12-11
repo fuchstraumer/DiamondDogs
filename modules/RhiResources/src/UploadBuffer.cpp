@@ -1,7 +1,7 @@
 #include "UploadBuffer.hpp"
+#include "containers/SmallVector.hpp"
 #include "ImageDataFormats.hpp"
 #include "ResourceMessageTypesInternal.hpp"
-#include "RhiSystem.hpp"
 #include "vulkan/vulkan_core.h"
 #include <cassert>
 #include <cstddef>
@@ -66,16 +66,26 @@ uint64_t StagedImageSize(const InternalResourceDataContainer::ImageDataVector& i
     return totalSize;
 }
 
+uint64_t ImageTexelBlockBytes(const ImageFormat& format) noexcept
+{
+    return TexelBlockBytes(format.ComponentFormat);
+}
+
+int32_t ImageTexelBlockEdge(const ImageFormat& format) noexcept
+{
+    return IsCompressedFormat(format) ? 4 : 1;
+}
+
 uint64_t ImageStagingAlignment(const ImageFormat& format) noexcept
 {
     return std::lcm(TexelBlockBytes(format.ComponentFormat), k_TransferQueueOffsetAlignment);
 }
 
-std::vector<VkBufferCopy> WriteBufferData(
+foundation::SmallVector<VkBufferCopy, 2> WriteBufferData(
     const StagingDestination& destination,
     const InternalResourceDataContainer::BufferDataVector& data_vector)
 {
-    std::vector<VkBufferCopy> bufferCopies(data_vector.size());
+    foundation::SmallVector<VkBufferCopy, 2> bufferCopies(data_vector.size());
     uint64_t offset = 0u;
 
     for (auto&& [index, data] : std::views::enumerate(data_vector))
@@ -86,7 +96,7 @@ std::vector<VkBufferCopy> WriteBufferData(
 
         VkBufferCopy& copy = bufferCopies[static_cast<size_t>(index)];
         copy.srcOffset = destination.Offset + offset;
-        copy.dstOffset = offset;
+        copy.dstOffset = data.DestinationOffset;
         copy.size = data.Size;
         offset += static_cast<uint64_t>(data.Size);
     }
@@ -94,7 +104,7 @@ std::vector<VkBufferCopy> WriteBufferData(
     return bufferCopies;
 }
 
-std::vector<VkBufferImageCopy> WriteImageData(
+foundation::SmallVector<VkBufferImageCopy, 16> WriteImageData(
     const StagingDestination& destination,
     const InternalResourceDataContainer::ImageDataVector& image_data_vector,
     VkImageAspectFlags aspect_mask,
@@ -102,7 +112,7 @@ std::vector<VkBufferImageCopy> WriteImageData(
 {
     // fixed: this sized the vector to the element count and then also emplaced each copy, so every region was recorded
     // twice, the second time over the first. it also used the image's layer count for every element
-    std::vector<VkBufferImageCopy> bufferImageCopies(image_data_vector.size());
+    foundation::SmallVector<VkBufferImageCopy, 16> bufferImageCopies(image_data_vector.size());
     uint64_t offset = 0u;
 
     for (auto&& [index, data] : std::views::enumerate(image_data_vector))
@@ -118,11 +128,11 @@ std::vector<VkBufferImageCopy> WriteImageData(
         copy.bufferRowLength = 0u;
         copy.bufferImageHeight = 0u;
         copy.imageSubresource.aspectMask = aspect_mask;
-        copy.imageSubresource.baseArrayLayer = data.ArrayLayer;
-        copy.imageSubresource.layerCount = data.NumLayers;
-        copy.imageSubresource.mipLevel = data.MipLevel;
-        copy.imageOffset = VkOffset3D{ 0, 0, 0 };
-        copy.imageExtent = VkExtent3D{ data.Width, data.Height, 1u };
+        copy.imageSubresource.baseArrayLayer = static_cast<uint32_t>(data.ArrayLayer);
+        copy.imageSubresource.layerCount = static_cast<uint32_t>(data.NumLayers);
+        copy.imageSubresource.mipLevel = static_cast<uint32_t>(data.MipLevel);
+        copy.imageOffset = VkOffset3D{ data.X, data.Y, data.Z };
+        copy.imageExtent = VkExtent3D{ static_cast<uint32_t>(data.Width), static_cast<uint32_t>(data.Height), static_cast<uint32_t>(data.Depth) };
         offset += static_cast<uint64_t>(data.Size);
     }
 
@@ -194,15 +204,6 @@ bool UploadBuffer::Create(VkDeviceSize size)
     Mapped = std::span<std::byte>{ mappedPtr, static_cast<size_t>(size) };
 
     Size = size;
-
-    if constexpr (RHI_SYSTEM_USE_DEBUG_INFO && RHI_SYSTEM_VALIDATION_ENABLED)
-    {
-        rhi::RhiSystem::SetObjectName(
-            VK_OBJECT_TYPE_BUFFER,
-            reinterpret_cast<uint64_t>(Buffer),
-            "TransferSystem_UploadBuffer");
-    }
-
     return true;
 }
 
@@ -298,6 +299,9 @@ namespace
             return 16u;
         case ImageComponentFormats::BC7:
             return 16u;
+        case ImageComponentFormats::G8_B8R8_2Plane420:
+            // no upload reaches a multi-planar image, so this row only keeps the switch complete
+            return 1u;
         case ImageComponentFormats::Invalid:
         case ImageComponentFormats::Count:
             break;

@@ -1,0 +1,39 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_SCENE_HPP
+#define DIAMOND_DOGS_PLANETGEN_SPHERE_SCENE_HPP
+
+#include "SphereConstants.hpp"
+#include "SphereTypes.hpp"
+#include <cstdint>
+#include <span>
+
+namespace continuum::sphere
+{
+    [[nodiscard]] SphereSceneData BuildSphereScene(SphereSceneKind kind,
+                                                   const SphereMeshData& mesh,
+                                                   bool traits_enabled,
+                                                   double span_my_override,
+                                                   double capture_every_my,
+                                                   uint32_t seed,
+                                                   double land_fraction);
+    [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
+    [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
+                                          const SphereMeshData& mesh,
+                                          double sea_level_km,
+                                          double time_my);
+    [[nodiscard]] double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
+                                                       double cell_area_km2,
+                                                       double sea_level_km) noexcept;
+    [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
+                                                     double cell_area_km2,
+                                                     double target_water_vol) noexcept;
+    [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,
+                                                             double target_land_frac) noexcept;
+    [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
+                                            const SphereSceneData& scene,
+                                            const RunOptions& options,
+                                            int32_t smooth_sweeps,
+                                            int32_t channel_substeps);
+}
+
+#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_SCENE_HPP

@@ -18,6 +18,8 @@ namespace ocean
         constexpr float k_ElfouhailyCm = 0.23f;
         constexpr float k_BringerK1 = 3.9269908169872414f;
         constexpr float k_BringerK3 = 308.0f;
+        // the top of every spectrum integral, rad/m (3 mm): past Bringer's capillary tail
+        constexpr double k_SpectrumKMax = 2000.0;
 
         double KitaigorodskiiDepthCorrection(double omega, double depth) noexcept
         {
@@ -163,7 +165,9 @@ namespace ocean
 
             const double alphaP = 6.0e-3 * std::sqrt(omega_c);
             const double gammaBase = (omega_c <= 1.0) ? 1.7 : (1.7 + 6.0 * std::log10(omega_c));
-            const double gammaEff = std::max(1.0, gammaBase * (gamma / 1.7));
+            // the editor's gamma shapes the paper's gamma relative to the JONSWAP mean (3.3), within the measured range.
+            // Spectra.slang ElfouhailyCurvatureB must match
+            const double gammaEff = std::clamp(gammaBase * (gamma / 3.3), 1.0, 7.0);
             const double sigma = 0.08 * (1.0 + 4.0 / (omega_c * omega_c * omega_c));
 
             const double sqrtKOverKp = std::sqrt(k / kp);
@@ -186,13 +190,26 @@ namespace ocean
             return bl + bh;
         }
 
-        float ElfouhailyOrBringerVariance(
+        // What ElfouhailyOrBringerMoment integrates: the elevation variance, or the slope variance (k^2 times it)
+        enum class SpectrumMoment : uint8_t
+        {
+            Invalid = 0,
+            Elevation = 1,
+            Slope = 2,
+        };
+
+        // The integral of the omnidirectional wind sea spectrum over [k_low, k_high], in log k. B(k) = k^3 S(k), so
+        // the elevation integrand is B / k^2 and the slope integrand is B
+        float ElfouhailyOrBringerMoment(
             float wind_speed,
             float fetch_km,
             float gamma,
             float fade_length,
             float depth,
-            bool use_bringer) noexcept
+            bool use_bringer,
+            double k_low,
+            double k_high,
+            SpectrumMoment moment) noexcept
         {
             const double omegaC = ElfouhailyInverseWaveAge(wind_speed, fetch_km);
             const double omegaP = ElfouhailyPeakOmega(wind_speed, fetch_km);
@@ -210,10 +227,8 @@ namespace ocean
             const double cPeak = -8.6e-6 * u3 + 3.0e-4 * u2 - 1.6e-3 * u + 5.1e-3;
 
             constexpr int32_t k_Samples = 4096;
-            const double kMin = std::max(1.0e-4, 0.001 * kp);
-            const double kMax = 2000.0;
-            const double logLow = std::log(kMin);
-            const double logHigh = std::log(kMax);
+            const double logLow = std::log(k_low);
+            const double logHigh = std::log(k_high);
             const double step = (logHigh - logLow) / static_cast<double>(k_Samples - 1);
             double variance = 0.0;
             double previous = 0.0;
@@ -248,9 +263,9 @@ namespace ocean
                 }
 
                 const double fade = std::exp(-static_cast<double>(fade_length) * fade_length * k * k);
-                const double sk = (bTotal / (k * k * k)) * fade;
-                // d k = k d(log k)
-                const double integrand = sk * k;
+                // d k = k d(log k): the elevation integrand is S k = B / k^2, the slope integrand k^2 S k = B
+                const double faded = bTotal * fade;
+                const double integrand = (moment == SpectrumMoment::Slope) ? faded : faded / (k * k);
 
                 if (i > 0)
                 {
@@ -262,6 +277,44 @@ namespace ocean
 
             return static_cast<float>(variance);
         }
+
+        // the wind sea's elevation variance, from far below the peak to past the capillary tail
+        float ElfouhailyOrBringerVariance(
+            float wind_speed,
+            float fetch_km,
+            float gamma,
+            float fade_length,
+            float depth,
+            bool use_bringer) noexcept
+        {
+            const double omegaP = ElfouhailyPeakOmega(wind_speed, fetch_km);
+            const double kp = ShoaledWavenumber(static_cast<float>(omegaP), depth);
+            const double kMin = std::max(1.0e-4, 0.001 * kp);
+
+            return ElfouhailyOrBringerMoment(wind_speed, fetch_km, gamma, fade_length, depth, use_bringer, kMin,
+                                             k_SpectrumKMax, SpectrumMoment::Elevation);
+        }
+    }
+
+    float UnresolvedSlopeVariance(const SpectrumParameters& spectrum, float k_cutoff) noexcept
+    {
+        const bool useElfouhailyFamily = spectrum.EnergySpectrumModel == 1u || spectrum.EnergySpectrumModel == 2u;
+        const double kLow = static_cast<double>(k_cutoff);
+
+        // JONSWAP has no short-wave model, and a cutoff past the tail leaves nothing
+        if (!useElfouhailyFamily || kLow >= k_SpectrumKMax)
+        {
+            return 0.0f;
+        }
+
+        const bool useBringer = spectrum.EnergySpectrumModel == 2u;
+        const float slopeVariance = ElfouhailyOrBringerMoment(spectrum.WindSpeed, spectrum.Fetch, spectrum.PeakingFactor,
+                                                              spectrum.FadeLength, spectrum.Depth, useBringer, kLow,
+                                                              k_SpectrumKMax, SpectrumMoment::Slope);
+
+        // slopes scale with the amplitude, their variance with its square
+        const float scale = spectrum.WaveHeightScale;
+        return slopeVariance * scale * scale;
     }
 
     WindSeaPhysics ResolveWind(const SeaState& state) noexcept
@@ -276,7 +329,7 @@ namespace ocean
         const float openness = std::clamp(state.Openness, 0.0f, 1.0f);
         wind.Fetch = std::exp(std::lerp(std::log(sheltered), std::log(fullyDeveloped), openness));
 
-        wind.PeakingFactor = 1.0f + 6.0f * std::clamp(state.Regularity, 0.0f, 3.0f);
+        wind.PeakingFactor = 1.0f + 6.0f * std::clamp(state.Regularity, 0.0f, 1.0f);
         const float fadeComplement = 1.0f - std::clamp(state.RippleDetail, 0.0f, 1.0f);
         wind.FadeLength = 0.08f * fadeComplement * fadeComplement * fadeComplement;
         return wind;

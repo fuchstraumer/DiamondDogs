@@ -69,7 +69,7 @@ void OceanFoamStepCS(uniform OceanFoamStepParameters StepParams, uint3 id : SV_D
     {
         if (!entered)
         {
-            previous = FoamClipmapStorage[id];
+            previous = FoamClipmapPrevious[id];
         }
         else if (level == 0u)
         {
@@ -88,10 +88,10 @@ void OceanFoamStepCS(uniform OceanFoamStepParameters StepParams, uint3 id : SV_D
                 const int2 c01 = (((baseTexel1 + int2(0, 1)) % size) + size) % size;
                 const int2 c11 = (((baseTexel1 + int2(1, 1)) % size) + size) % size;
 
-                const float s00 = FoamClipmapStorage[uint3(uint2(c00), 1u)];
-                const float s10 = FoamClipmapStorage[uint3(uint2(c10), 1u)];
-                const float s01 = FoamClipmapStorage[uint3(uint2(c01), 1u)];
-                const float s11 = FoamClipmapStorage[uint3(uint2(c11), 1u)];
+                const float s00 = FoamClipmapPrevious[uint3(uint2(c00), 1u)];
+                const float s10 = FoamClipmapPrevious[uint3(uint2(c10), 1u)];
+                const float s01 = FoamClipmapPrevious[uint3(uint2(c01), 1u)];
+                const float s11 = FoamClipmapPrevious[uint3(uint2(c11), 1u)];
 
                 previous = lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
             }
@@ -129,8 +129,9 @@ internal float SampleFoamLevelSmooth(float2 uv, uint level, float size)
 }
 
 // the persistent foam at a world position, [0, 1]: level 0 near the window center, level 1 beyond, 0 past level 1.
-// Each level fades out over the outer part of its window, where filtering would reach across the wrap
-internal float SamplePersistentFoam(float2 surface_xz)
+// Each level fades out over the outer part of its window, where filtering would reach across the wrap, and also with
+// 3D view distance so high-altitude views drop sub-pixel clipmap levels instead of sampling them
+internal float SamplePersistentFoam(float2 surface_xz, float view_distance)
 {
     if (View.PersistentFoamParameters.x <= 0.0f)
     {
@@ -153,7 +154,9 @@ internal float SamplePersistentFoam(float2 surface_xz)
     {
         const float extent = FoamTexelSize(level) * size;
         const float2 offset = abs(framePosition - centerFrame) / (0.5f * extent);
-        const float weight = remaining * (1.0f - smoothstep(0.55f, 0.92f, max(offset.x, offset.y)));
+        const float distanceRatio = view_distance / (2.0f * extent);
+        const float edgeMetric = max(max(offset.x, offset.y), distanceRatio);
+        const float weight = remaining * (1.0f - smoothstep(0.55f, 0.92f, edgeMetric));
         if (weight > 0.0f)
         {
             const float2 uv = framePosition / extent;

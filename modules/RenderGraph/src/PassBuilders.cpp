@@ -3,12 +3,16 @@
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
+#include <cstddef>
+#include <span>
+#include "utility/Delegate.hpp"
 #include <cstdint>
 #include <memory>
 #include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace loom
 {
@@ -16,15 +20,25 @@ namespace loom
     namespace
     {
 
+        // Which contents a bind reads: this frame's, last frame's copy (BindPrevious), or the contents at frame start
+        // (BindFrameStart). One value, so that a bind can never be both.
+        enum class BindTime : uint8_t
+        {
+            Current,
+            Previous,
+            FrameStart
+        };
+
         BindRecord MakeBind(std::string_view binding_name, KeyRef resource, ResourceKind kind, BindNarrowing narrowing,
-            bool previous, std::source_location where)
+            BindTime time, std::source_location where)
         {
             BindRecord bind{};
             bind.BindingName = std::string{ binding_name };
             bind.Resource = resource;
             bind.Kind = kind;
             bind.Narrowing = narrowing;
-            bind.Previous = previous;
+            bind.Previous = time == BindTime::Previous;
+            bind.FrameStart = time == BindTime::FrameStart;
             bind.Where = where;
             return bind;
         }
@@ -98,45 +112,90 @@ namespace loom
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Buffer> resource, std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, BindNarrowing::Reflected, false, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, BindNarrowing::Reflected, BindTime::Current, where));
     }
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Buffer> resource, AccessModifier access,
         std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, ToBindNarrowing(access), false, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, ToBindNarrowing(access), BindTime::Current, where));
+    }
+
+    void ShaderPassBuilder::RunIf(ResourceKey<Buffer> predicate, int64_t byte_offset, PredicateSense sense,
+        std::source_location where)
+    {
+        record->Predicates.push_back(PredicateRecord{ .Buffer = predicate.ToRef(), .Offset = byte_offset, .Sense = sense, .Where = where });
+    }
+
+    void ShaderPassBuilder::BindByName(std::span<const std::string_view> binding_names, std::source_location where)
+    {
+        for (const std::string_view name : binding_names)
+        {
+            BindRecord bind = MakeBind(name, KeyRef{}, ResourceKind{}, BindNarrowing::Reflected, BindTime::Current, where);
+            bind.ByName = true;
+            bind.KeyName = bindPrefix;
+            bind.KeyName += name;
+            bind.Resource.Hash = detail::HashArxSv(bind.KeyName);
+            record->Binds.push_back(std::move(bind));
+        }
+
     }
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Image> resource, std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, BindNarrowing::Reflected, false, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, BindNarrowing::Reflected, BindTime::Current, where));
     }
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Image> resource, AccessModifier access,
         std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, ToBindNarrowing(access), false, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, ToBindNarrowing(access), BindTime::Current, where));
     }
 
     void ShaderPassBuilder::Bind(std::string_view binding_name, ResourceKey<Sampler> resource, std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Sampler, BindNarrowing::Reflected, false, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Sampler, BindNarrowing::Reflected, BindTime::Current, where));
     }
 
     // A history read never writes, so its narrowing is ReadOnly by construction.
     void ShaderPassBuilder::BindPrevious(std::string_view binding_name, ResourceKey<Buffer> resource, std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, BindNarrowing::ReadOnly, true, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, BindNarrowing::ReadOnly, BindTime::Previous, where));
     }
 
     void ShaderPassBuilder::BindPrevious(std::string_view binding_name, ResourceKey<Image> resource, std::source_location where)
     {
-        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, BindNarrowing::ReadOnly, true, where));
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, BindNarrowing::ReadOnly, BindTime::Previous, where));
+    }
+
+    // A frame-start read only reads, so its narrowing is ReadOnly by construction, as for BindPrevious.
+    void ShaderPassBuilder::BindFrameStart(std::string_view binding_name, ResourceKey<Buffer> resource, std::source_location where)
+    {
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Buffer, BindNarrowing::ReadOnly, BindTime::FrameStart, where));
+    }
+
+    void ShaderPassBuilder::BindFrameStart(std::string_view binding_name, ResourceKey<Image> resource, std::source_location where)
+    {
+        record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Image, BindNarrowing::ReadOnly, BindTime::FrameStart, where));
     }
 
     void ShaderPassBuilder::addParams(KeyRef params, uint32_t byte_size, uint32_t alignment, std::source_location where)
     {
         record->Params.push_back(ParamsRecord{ .Params = params, .ByteSize = byte_size, .Alignment = alignment, .Where = where });
+    }
+
+    void ShaderPassBuilder::addStaticParams(std::span<const std::byte> bytes, uint32_t alignment, std::source_location where)
+    {
+        const KeyRef key{ record->Key.Name, record->Key.Hash ^ k_StaticParamsSalt };
+
+        record->Params.push_back(ParamsRecord
+        {
+            .Params = key,
+            .ByteSize = static_cast<uint32_t>(bytes.size()),
+            .Alignment = alignment,
+            .StaticBytes = std::vector<std::byte>(bytes.begin(), bytes.end()),
+            .Where = where,
+        });
     }
 
     // DispatchBuilder
@@ -179,9 +238,15 @@ namespace loom
 
     void DispatchBuilder::DispatchIndirect(ResourceKey<Buffer> arguments, std::source_location where)
     {
+        DispatchIndirect(arguments, 0, where);
+    }
+
+    void DispatchBuilder::DispatchIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset, std::source_location where)
+    {
         DispatchRecord dispatch{};
         dispatch.Form = DispatchForm::Indirect;
         dispatch.Resource = arguments.ToRef();
+        dispatch.ArgumentOffset = byte_offset;
         dispatch.Where = where;
         record->Dispatches.push_back(dispatch);
     }
@@ -205,6 +270,19 @@ namespace loom
         record->Shaders.push_back(std::move(shader));
     }
 
+    void DrawBuilder::MeshShaders(std::string_view module_name, std::string_view task_entry_point,
+        std::string_view mesh_entry_point, std::string_view fragment_entry_point, std::source_location where)
+    {
+        ShaderRecord shader{};
+        shader.ModuleName = std::string{ module_name };
+        shader.EntryPoint = std::string{ mesh_entry_point };
+        shader.FragmentEntryPoint = std::string{ fragment_entry_point };
+        shader.TaskEntryPoint = std::string{ task_entry_point };
+        shader.Mesh = true;
+        shader.Where = where;
+        record->Shaders.push_back(std::move(shader));
+    }
+
     void DrawBuilder::Color(int32_t slot, ResourceKey<Image> target, ColorLoad load, AttachmentStore store,
         BlendMode blend, std::source_location where)
     {
@@ -217,7 +295,7 @@ namespace loom
         record->Colors.push_back(MakeColor(slot, target.ToRef(), TargetKind::FrameTarget, load, store, blend, where));
     }
 
-    void DrawBuilder::Depth(ResourceKey<Image> target, DepthLoad load, AttachmentStore store, rhi::CompareOp compare,
+    void DrawBuilder::Depth(ResourceKey<Image> target, DepthLoad load, AttachmentStore store, CompareOp compare,
         DepthWrite write, std::source_location where)
     {
         DepthTargetRecord depth{};
@@ -274,9 +352,65 @@ namespace loom
 
     void DrawBuilder::DrawIndirect(ResourceKey<Buffer> arguments, std::source_location where)
     {
+        DrawIndirect(arguments, 0, where);
+    }
+
+    void DrawBuilder::DrawIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset, std::source_location where)
+    {
         DrawRecord draw{};
         draw.Form = DrawForm::DrawIndirect;
         draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset, ResourceKey<Buffer> count,
+        int64_t count_offset, int32_t max_draws, std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawIndirectCount;
+        draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Count = count.ToRef();
+        draw.CountOffset = count_offset;
+        draw.MaxDraws = max_draws;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasks(int32_t group_count_x, int32_t group_count_y, int32_t group_count_z,
+        std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasks;
+        draw.GroupCountX = group_count_x;
+        draw.GroupCountY = group_count_y;
+        draw.GroupCountZ = group_count_z;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasksIndirect(ResourceKey<Buffer> arguments, int64_t byte_offset, std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasksIndirect;
+        draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Where = where;
+        record->Draws.push_back(draw);
+    }
+
+    void DrawBuilder::DrawMeshTasksIndirectCount(ResourceKey<Buffer> arguments, int64_t byte_offset,
+        ResourceKey<Buffer> count, int64_t count_offset, int32_t max_draws, std::source_location where)
+    {
+        DrawRecord draw{};
+        draw.Form = DrawForm::DrawMeshTasksIndirectCount;
+        draw.Arguments = arguments.ToRef();
+        draw.ArgumentOffset = byte_offset;
+        draw.Count = count.ToRef();
+        draw.CountOffset = count_offset;
+        draw.MaxDraws = max_draws;
         draw.Where = where;
         record->Draws.push_back(draw);
     }

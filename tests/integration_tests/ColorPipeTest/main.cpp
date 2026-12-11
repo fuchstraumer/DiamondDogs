@@ -10,7 +10,7 @@
 #include "PlatformTypes.hpp"
 #include "Queue.hpp"
 #include "ResourceContext.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiAssert.hpp"
@@ -18,8 +18,16 @@
 #include "RhiHandle.hpp"
 #include "RhiSystem.hpp"
 #include "RhiTypes.hpp"
+#include "ShaderBundle.hpp"
 #include "ShaderLibrary.hpp"
 #include "TransferFunctions.hpp"
+#include "BootResult.hpp"
+#include "DeviceConfig.hpp"
+#include "HeadlessBoot.hpp"
+#include "LoadedBundle.hpp"
+#include "ModuleDescriptor.hpp"
+#include "SpineNeeds.hpp"
+#include <filesystem>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -83,12 +91,13 @@ namespace
         EncodingCase{ color::DisplayEncoding::Hdr10Pq, "PQ", "A2B10G10R10_UNORM_PACK32", ImageFormat{ ImageComponentFormats::A2B10G10R10, ImageDataType::UNorm }, ColorSpace::HDR10_ST2084, 4u, 1023.0, 3.0 },
     };
 
-    constexpr std::array<color::TonemapperKind, 4> k_Tonemappers
+    constexpr std::array<color::TonemapperKind, 5> k_Tonemappers
     {
         color::TonemapperKind::Passthrough,
         color::TonemapperKind::FalseColorEv,
         color::TonemapperKind::KhronosNeutral,
-        color::TonemapperKind::AgX
+        color::TonemapperKind::AgX,
+        color::TonemapperKind::AgXPunchy
     };
 
     [[nodiscard]] constexpr std::string_view TonemapperName(color::TonemapperKind kind) noexcept
@@ -102,8 +111,11 @@ namespace
         case color::TonemapperKind::KhronosNeutral:
             return "KhronosNeutral";
         case color::TonemapperKind::AgX:
-        return "AgX";
-        default: return "Unknown";
+            return "AgX";
+        case color::TonemapperKind::AgXPunchy:
+            return "AgXPunchy";
+        default:
+            return "Unknown";
         }
     }
 
@@ -200,21 +212,42 @@ namespace
     [[nodiscard]] int32_t PrintReports(std::span<const CaseReport> reports);
 }
 
-int main()
+namespace
 {
-    rhi::RhiSystemCreateInfo createInfo{};
-    createInfo.ApplicationName = "ColorPipeTest";
-    createInfo.VkVersion = rhi::ApiVersion::Latest;
-    createInfo.ValidationLevel = rhi::ValidationLayers::Full;
-    createInfo.RequiredInstanceExtensions = { "VK_EXT_debug_utils" };
-    createInfo.RequiredDeviceExtensions = { "VK_EXT_shader_object" };
-    auto rhiSystem = std::make_unique<rhi::RhiSystem>(createInfo);
+    constexpr bootstrap::BundleRequest k_Bundles[]
+    {
+        bootstrap::BundleRequest
+        {
+            .FileName = "ShaderLibrary.ldmanifest",
+            .BuildTreePath = COLOR_PIPE_TEST_MANIFEST,
+            .Profile = rhi::k_SpirvProfileName,
+        },
+    };
+}
 
-    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(COLOR_PIPE_TEST_MANIFEST);
+int main(int argc, char* argv[])
+{
+    const bootstrap::DeviceConfig config
+    {
+        .ApiVersion = rhi::ApiVersion::Latest,
+        .Validation = rhi::ValidationLayers::Full,
+        .ApplicationName = "ColorPipeTest",
+    };
+    const std::span<const bootstrap::Need> appNeeds = bootstrap::ShaderObjectNeeds();
+    HeadlessBoot boot;
+
+    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, appNeeds, config))
+    {
+        return 1;
+    }
+
+    // the content stage found the bundle, so the library opens that same file
+    const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
+    rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library = rhi::ShaderLibrary::Open(bundlePath, rhi::k_SpirvProfileName);
 
     if (!library.has_value())
     {
-        std::cerr << std::format("Failed to open {}: {}\n", COLOR_PIPE_TEST_MANIFEST, rhi::ToString(library.error()));
+        std::cerr << std::format("Failed to open {}: {}\n", bundlePath.string(), rhi::ToString(library.error()));
         return 1;
     }
 
@@ -225,15 +258,9 @@ int main()
     std::vector<CaseReport> reports;
 
     {
-        ResourceContext resources;
-        const ResourceContextError resourcesResult = resources.Initialize(ResourceContextCreateInfo{ rhiSystem->GetInstance(), rhiSystem->GetDevice(), rhiSystem->GetVulkanApiVersion(), true });
-        if (resourcesResult != ResourceContextError::Success)
-        {
-            std::cerr << std::format("ColorPipeTest: ResourceContext::Initialize failed: {}\n", ToString(resourcesResult));
-            return 1;
-        }
+        ResourceContext& resources = boot.Gpu.Resources();
 
-        const TestContext context{ *rhiSystem->GetDevice(), resources, **library, pattern };
+        const TestContext context{ *boot.Device.Rhi().GetDevice(), resources, **library, pattern };
 
         for (const EncodingCase& encoding : k_Encodings)
         {
@@ -580,21 +607,21 @@ namespace
 
         BufferCreateInfo sceneInfo{};
         sceneInfo.Domain = ResourceDomain::CPUToGPU;
-        sceneInfo.Usage = BufferUsageBits::CopySource;
+        sceneInfo.Usage = BufferUsageBits::TransferSource;
         sceneInfo.Size = sceneHalves.size() * sizeof(uint16_t);
         const RhiBufferResourceData sceneData{ std::as_bytes(std::span{ sceneHalves }), 0u };
         runner.SceneUpload = WaitForResource(context.Resources, context.Resources.CreateBuffer(sceneInfo, std::span{ &sceneData, 1 }));
 
         BufferCreateInfo uiInfo{};
         uiInfo.Domain = ResourceDomain::CPUToGPU;
-        uiInfo.Usage = BufferUsageBits::CopySource;
+        uiInfo.Usage = BufferUsageBits::TransferSource;
         uiInfo.Size = uiBytes.size();
         const RhiBufferResourceData uiData{ std::as_bytes(std::span{ uiBytes }), 0u };
         runner.UiUpload = WaitForResource(context.Resources, context.Resources.CreateBuffer(uiInfo, std::span{ &uiData, 1 }));
 
         BufferCreateInfo readbackInfo{};
         readbackInfo.Domain = ResourceDomain::GPUToCPU;
-        readbackInfo.Usage = BufferUsageBits::CopyDestination;
+        readbackInfo.Usage = BufferUsageBits::TransferDestination;
         readbackInfo.Size = pixelCount * runner.Encoding->BytesPerPixel;
         runner.Readback = WaitForResource(context.Resources, context.Resources.CreateBuffer(readbackInfo, {}));
 

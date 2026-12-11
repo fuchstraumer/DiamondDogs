@@ -223,15 +223,15 @@ Float4x4 ArcballCamera::ViewRotationOnly() const noexcept
 
 Float4x4 ArcballCamera::Projection(float aspect) const noexcept
 {
-    // right-handed view space looks down -z. Vulkan's clip space has y down, so y is negated here
-    // Vulkan Reverse-Z [1, 0]: NearPlane maps to 1.0, FarPlane maps to 0.0
+    // right-handed view space looks down -z. Y-up NDC matches Loom's negative-height Vulkan viewport and WebGPU.
+    // Reverse-Z [1, 0]: NearPlane maps to 1.0, FarPlane maps to 0.0
     const float f = 1.0f / math::Tan(0.5f * FovY);
     const float scale = NearPlane / (FarPlane - NearPlane);
     const float bias = (FarPlane * NearPlane) / (FarPlane - NearPlane);
     return Float4x4
     {
         f / aspect, 0.0f, 0.0f, 0.0f,
-        0.0f, -f, 0.0f, 0.0f,
+        0.0f, f, 0.0f, 0.0f,
         0.0f, 0.0f, scale, bias,
         0.0f, 0.0f, -1.0f, 0.0f
     };

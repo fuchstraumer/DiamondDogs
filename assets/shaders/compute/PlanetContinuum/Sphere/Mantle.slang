@@ -1,0 +1,142 @@
+implementing ContinuumSphere;
+__include Sphere.Bindings;
+__include Sphere.Common;
+
+// =============================================================================
+// 11. Mantle sources: the drive and the crust they deposit
+// =============================================================================
+//
+// Each source is a point, or a great-circle arc of sample points, with 5 float4 records:
+//   0: xyz = first sample (unit vector), w = sample count
+//   1: xyz = arc axis (unit, normal to the arc), w = angle between samples (rad)
+//   2: x = eps = 1 - cos(radius / R), y = upwelling scale (km/My, < 0 for a downwelling), z = swirl scale (km/My),
+//      w = 1 / eps
+//   3: x = deposit rate at a sample (km/My), y = deposit trait, z = 1 / (2 sigma^2) on the unit sphere, w = map sign
+//   4: start, ramp in, end, ramp out (My)
+// continuum/README.md ("Mantle sources") has the law.
+
+static const uint k_MantleSourceStride = 5u;
+
+internal float MantleEnvelope(float4 timing, float timeMy)
+{
+    const float rampIn = saturate((timeMy - timing.x) / timing.y);
+    const float rampOut = saturate((timing.z - timeMy) / timing.w);
+    return rampIn * rampOut;
+}
+
+internal float3 MantleSample(float3 first, float3 axis, float angle)
+{
+    float sinA;
+    float cosA;
+    sincos(angle, sinA, cosA);
+    return first * cosA + cross(axis, first) * sinA;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, uniform float driveAlpha)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
+    float sourceMap = 0.0f;
+
+    for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
+    {
+        const uint base = s * k_MantleSourceStride;
+        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMy);
+
+        if (envelope <= 0.0f)
+        {
+            continue;
+        }
+
+        const float4 first = MantleSourcesIn[base + 0u];
+        const float4 axis = MantleSourcesIn[base + 1u];
+        const float4 shape = MantleSourcesIn[base + 2u];
+        const float mapSign = MantleSourcesIn[base + 3u].w;
+        const uint sampleCount = uint(first.w);
+
+        float3 toward = float3(0.0f, 0.0f, 0.0f);
+        float3 around = float3(0.0f, 0.0f, 0.0f);
+        float nearest = 0.0f;
+
+        // Gradient of the regularized Green's function of the sphere Laplacian, -ln(1 - cos(gamma) + eps)
+        for (uint k = 0u; k < sampleCount; ++k)
+        {
+            const float3 p = MantleSample(first.xyz, axis.xyz, axis.w * float(k));
+            const float cosGamma = dot(r, p);
+            const float invDenom = 1.0f / (1.0f - cosGamma + shape.x);
+            toward += (p - cosGamma * r) * invDenom;
+            around += cross(p, r) * invDenom;
+            nearest = max(nearest, exp(-(1.0f - cosGamma) * shape.w));
+        }
+
+        drive += envelope * (-shape.y * toward + shape.z * around);
+        sourceMap += envelope * mapSign * nearest;
+    }
+
+    DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, uniform float dtMy)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    float addT = 0.0f;
+    float addTrait = 0.0f;
+
+    for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
+    {
+        const uint base = s * k_MantleSourceStride;
+        const float4 deposit = MantleSourcesIn[base + 3u];
+
+        if (deposit.x <= 0.0f)
+        {
+            continue;
+        }
+
+        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMidMy);
+
+        if (envelope <= 0.0f)
+        {
+            continue;
+        }
+
+        const float4 first = MantleSourcesIn[base + 0u];
+        const float4 axis = MantleSourcesIn[base + 1u];
+        const uint sampleCount = uint(first.w);
+        float footprint = 0.0f;
+
+        for (uint k = 0u; k < sampleCount; ++k)
+        {
+            const float3 d = r - MantleSample(first.xyz, axis.xyz, axis.w * float(k));
+            footprint += exp(-dot(d, d) * deposit.z);
+        }
+
+        const float added = envelope * dtMy * deposit.x * footprint;
+        addT += added;
+        addTrait += added * deposit.y;
+    }
+
+    if (addT > 0.0f)
+    {
+        ThicknessRW[idx] = ThicknessRW[idx] + addT;
+        VolcRW[idx] = VolcRW[idx] + addT;
+        TraitRW[idx] = TraitRW[idx] + addTrait;
+    }
+}

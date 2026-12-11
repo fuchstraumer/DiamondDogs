@@ -21,6 +21,7 @@
 #include <vulkan/vulkan_core.h>
 #include <array>
 #include <filesystem>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
@@ -110,7 +111,9 @@ struct OceanSceneSettings
 class OceanScene : public VulkanScene
 {
 public:
-    OceanScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, OceanSceneSettings settings);
+    /** @brief `resource_context` is the GPU stage's. The scene destroys what it created in Destroy, and the stage
+     *  destroys the context after that. */
+    OceanScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, ResourceContext& resource_context, OceanSceneSettings settings);
     ~OceanScene();
 
     void Initialize(void* user_data) final;
@@ -197,6 +200,10 @@ private:
     void advanceFoam(double delta_seconds);
     /** @brief Prints the camera, the time, the sea state and the enabled cascades, for the print command */
     void printState() const;
+    /** @brief Writes the scene state as a scene script: run it with --script to see the same view again */
+    void writeReproScript(std::ostream& out) const;
+    /** @brief Starts a snapshot in this frame: a capture of the scene without the panel, and its repro script */
+    void beginSnapshot();
     void writeViewParameters();
     void updateSurfaceDescriptors();
     void updateCdlodSettings() noexcept;
@@ -205,7 +212,7 @@ private:
     OceanSceneSettings settings;
     // the window's input events collect here between two update() calls
     input::FrameAssembler inputAssembler;
-    std::unique_ptr<ResourceContext> resources;
+    ResourceContext* resources{ nullptr };
     std::unique_ptr<rhi::ShaderLibrary> library;
     std::unique_ptr<ocean::OceanSimulation> simulation;
     std::unique_ptr<ocean::OceanFoam> foam;
@@ -273,6 +280,9 @@ private:
     bool repeatableFrames{ false };
     // the last time that a tool set, in double. simulationTime is its float while no frame has run the sea since
     double commandedTime{ 0.0 };
+    // true in a frame whose time a tool set (frame.time, or a frame.step frame): the foam drift is then placed at
+    // velocity x commandedTime, so it depends on the time alone and not on the steps that reached it
+    bool foamDriftPinned{ false };
     // a tool step: the paused sea advances stepSeconds per frame for stepFramesLeft frames. The time is computed as
     // stepBaseTime + stepIndex x stepSeconds in double, so it does not collect rounding error from frame to frame
     int32_t stepFramesLeft{ 0 };
@@ -295,6 +305,11 @@ private:
     std::optional<std::string> captureRequest;
     // update() decides this, so that the panel can hide on the frame that a tool capture records
     bool toolCaptureThisFrame{ false };
+    // the panel's snapshot control or F12 sets this; the next frame captures without the panel and writes the script
+    bool snapshotPending{ false };
+    bool snapshotThisFrame{ false };
+    // frames left in which the snapshot control reads SAVED
+    int32_t snapshotSavedFrames{ 0 };
     // a capture_burst command: the frames left to capture, the index of the next one, and the name prefix
     int32_t captureBurstRemaining{ 0 };
     int32_t captureBurstIndex{ 0 };
@@ -347,6 +362,9 @@ private:
     // scales the open-ocean water-leaving reflectance of the body scatter. 1 is clear open ocean
     float bodyReflectanceScale{ 1.0f };
     float leadrSlopeVarianceScale{ 1.0f };
+    // the crest/trough modulation of the two finest cascades (off by default, for A/B) and its strength M
+    bool useCrestModulation{ false };
+    float crestModulationStrength{ 0.75f };
     float foamRoughnessScale{ 1.0f };
     float seabedRoughnessScale{ 1.0f };
 

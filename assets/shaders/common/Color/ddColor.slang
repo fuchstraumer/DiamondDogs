@@ -161,6 +161,26 @@ public float3 ScRgbDecode(float3 scrgb)
     return scrgb * ScRgbReferenceNits;
 }
 
+// BT.709 Y'CbCr (ITU-R BT.709, Table 3): Y' in [0, 1], Cb and Cr in [-0.5, 0.5], from non-linear R'G'B'
+internal static const float k_Bt709Kr = 0.2126;
+internal static const float k_Bt709Kb = 0.0722;
+
+public float3 Bt709RgbToYCbCr(float3 rgbPrime)
+{
+    const float kg = 1.0 - k_Bt709Kr - k_Bt709Kb;
+    const float luma = k_Bt709Kr * rgbPrime.x + kg * rgbPrime.y + k_Bt709Kb * rgbPrime.z;
+    const float blueDifference = (rgbPrime.z - luma) / (2.0 * (1.0 - k_Bt709Kb));
+    const float redDifference = (rgbPrime.x - luma) / (2.0 * (1.0 - k_Bt709Kr));
+
+    return float3(luma, blueDifference, redDifference);
+}
+
+// the 8-bit limited range codes (Y' 16 to 235, Cb and Cr 16 to 240), not rounded and not clamped
+public float3 YCbCrToLimitedRange8(float3 ycbcr)
+{
+    return float3(16.0 + 219.0 * ycbcr.x, 128.0 + 224.0 * ycbcr.y, 128.0 + 224.0 * ycbcr.z);
+}
+
 // Krystek (1985), valid from 1000 K to 15000 K, so the input is clamped
 public float2 KelvinToXy(float kelvin)
 {

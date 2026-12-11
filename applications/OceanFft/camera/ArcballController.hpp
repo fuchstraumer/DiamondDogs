@@ -2,7 +2,7 @@
 #ifndef DIAMOND_DOGS_OCEAN_ARCBALL_CONTROLLER_HPP
 #define DIAMOND_DOGS_OCEAN_ARCBALL_CONTROLLER_HPP
 #include "ArcballCamera.hpp"
-#include "math/Math.hpp"
+#include "math/MathStorage.hpp"
 #include <array>
 #include <cstdint>
 

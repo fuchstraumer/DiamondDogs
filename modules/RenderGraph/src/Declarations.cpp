@@ -1,4 +1,5 @@
 #include "Declarations.hpp"
+#include "LoomFormats.hpp"
 #include "LoomKeys.hpp"
 #include <cstdint>
 #include <string>
@@ -96,7 +97,22 @@ namespace loom
         return source;
     }
 
-    ImageExpectation ImageExpectation::Exact(ImageFormat format, int32_t width, int32_t height, int32_t depth,
+    LayerSource LayerSource::Derived() noexcept
+    {
+        LayerSource source{};
+        source.Kind = Kind::Derived;
+        return source;
+    }
+
+    LayerSource LayerSource::Fixed(int32_t count) noexcept
+    {
+        LayerSource source{};
+        source.Kind = Kind::Fixed;
+        source.Count = count;
+        return source;
+    }
+
+    ImageExpectation ImageExpectation::Exact(lodestone::TextureFormat format, int32_t width, int32_t height, int32_t depth,
         int32_t mip_levels, int32_t layers) noexcept
     {
         return ImageExpectation
@@ -111,13 +127,28 @@ namespace loom
         };
     }
 
-    ImageExpectation ImageExpectation::AnyExtent(ImageFormat format, int32_t layers) noexcept
+    ImageExpectation ImageExpectation::AnyExtent(lodestone::TextureFormat format, int32_t layers) noexcept
     {
         ImageExpectation expectation{};
         expectation.Kind = Kind::AnyExtent;
         expectation.Format = format;
         expectation.Layers = layers;
         return expectation;
+    }
+
+    ImageViewDeclaration ImageViewDeclaration::OfPlane(ResourceKey<Image> key, ResourceKey<Image> of, int32_t plane) noexcept
+    {
+        return ImageViewDeclaration
+        {
+            .Key = key,
+            .Of = of,
+            .Plane = plane,
+            .FirstMip = 0,
+            .MipCount = k_AllMips,
+            .FirstLayer = 0,
+            .LayerCount = k_AllLayers,
+            .Format = k_NoTextureFormat,
+        };
     }
 
     OutputFallback OutputFallback::Clear(float red, float green, float blue, float alpha) noexcept

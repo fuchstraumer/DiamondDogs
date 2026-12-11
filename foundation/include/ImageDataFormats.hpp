@@ -63,7 +63,9 @@ enum class ImageComponentFormats : uint8_t
     BC6H,         // BPTC float
     BC7,          // BPTC
 
-    
+    // Multi-planar formats. Each plane is a separate image aspect: only the Vulkan backend has them
+    G8_B8R8_2Plane420,  // NV12: an 8-bit luma plane, and an interleaved 8-bit chroma plane at half the width and height
+
     // Add more as needed
     Count
 };
@@ -80,6 +82,10 @@ enum class ImageDataType : uint8_t
     sRGB,       // sRGB color space
 };
 
+// todo-ship: this can be made one byte if we just unite the two fields
+// this is worth doing because it's able to give us 12-ish bytes back 
+// on our biggest struct for the transfer system message variant, which is
+// sized on the worst case... which has a struct with two of these in it.
 struct ImageFormat
 {
     ImageComponentFormats ComponentFormat{ ImageComponentFormats::Invalid };
@@ -102,7 +108,7 @@ struct ImageFormat
     }
     
     // Check if format is valid
-    constexpr bool IsValid() const noexcept
+    [[nodiscard]] constexpr bool IsValid() const noexcept
     {
         return ComponentFormat != ImageComponentFormats::Invalid;
     }
@@ -180,6 +186,16 @@ constexpr bool IsCompressedFormat(const ImageFormat& format) noexcept
 {
     return format.ComponentFormat >= ImageComponentFormats::BC1 &&
            format.ComponentFormat <= ImageComponentFormats::BC7;
+}
+
+/**
+ * @brief Check if a format is multi-planar: its planes are separate image aspects, each with its own texel size
+ * @param format ResourceFormat to check
+ * @return True for NV12 (G8_B8R8_2Plane420)
+ */
+constexpr bool IsMultiPlanarFormat(const ImageFormat& format) noexcept
+{
+    return format.ComponentFormat == ImageComponentFormats::G8_B8R8_2Plane420;
 }
 
 /**

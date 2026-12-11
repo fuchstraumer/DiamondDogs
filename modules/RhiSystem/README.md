@@ -2,6 +2,121 @@
 
 RhiSystem is the Vulkan layer of DiamondDogs. It owns the instance, the device, the extension tables, command pools, fences, semaphores, shader objects, and `ShaderLibrary`.
 
+## The start path: a device from its needs
+
+`RhiSystem` starts in two steps, and enables only what it is asked for. The boot stages call these steps. The old
+constructor, which enabled every feature that the device supported, was deleted when every executable moved to the
+stages.
+
+```cpp
+rhi::RhiSystem system;
+const rhi::RhiSystemResult instance = system.StartInstance(instanceInfo);
+const rhi::RhiSystemResult device = system.StartDevice(deviceInfo);
+```
+
+Nothing throws. `RhiSystemResult` has a code, the need that failed, and the reason with the device name.
+
+### The needs
+
+`DeviceStartInfo` (`RhiSystemStart.hpp`) has four lists, the required limits and the present surface. Each need is
+`Required` or `Wanted`.
+
+| List | Names | Example |
+|---|---|---|
+| `Extensions` | device extension names | `VK_KHR_swapchain` |
+| `Features` | API features, as `Struct.member` | `VkPhysicalDeviceVulkan13Features.synchronization2` |
+| `Capabilities` | SPIR-V capability and extension names, Lodestone's vocabulary | `GroupNonUniformArithmetic` |
+| `Declined` | Wanted needs of any kind to leave off, to test the fallback paths | `Int64`, `VK_EXT_memory_budget` |
+
+`RequiredLimits` is the smallest compute and push constant limit set that every entry point can run at (bootstrap's
+`DeviceRequirements::RequiredLimits`). `PresentSurface` is the window's `VkSurfaceKHR` as an integer, or 0 for a
+headless device.
+
+Features are the needs of spine code (sync2, timeline semaphores, dynamic rendering, shader objects). Capabilities
+come from the shader bundles, through bootstrap's `GatherDeviceRequirements`.
+
+### How StartDevice chooses
+
+`PlanDevice` (`src/core/DevicePlanner`) runs once per physical device. It reads the device and creates nothing:
+
+1. The device's API version must be at least the instance's.
+2. With a `PresentSurface`, the first queue family with graphics (the family that `Device` uses) must present to it.
+   Each limit must be at least `RequiredLimits`. A failure names the limit by its Vulkan name, or `present`.
+3. A Wanted need in `Declined` is skipped. A Required need ignores `Declined`. A declined extension also declines
+   every extension that depends on it, directly or through another extension, and every feature member of their
+   structs. `StartDevice` adds the dependencies of the planned extensions after the plan, so without this rule a
+   wanted dependent would bring the declined extension back. A declined extension that is core in the active version
+   declines nothing, because it is never enabled by name.
+4. Each extension must be supported, or the device fails a Required need.
+5. Each feature: the struct must be available (a version the device has, or a supported extension), and the member
+   must be supported. A member of an extension struct also enables its extension.
+6. Each capability: Lodestone's `VulkanCapabilityTable.hpp` lists its enables, and any one is enough. The planner
+   tries them in this order: a Vulkan version, a feature of a core struct, a feature of an extension struct, an
+   extension, a property. A property (a subgroup operation bit, for example) enables nothing; it only tests.
+
+`StartDevice` takes the best-scored plan (discrete first, then device-local memory) that meets every Required need.
+When none does, it names the first unmet need of the best-scored device.
+
+**Promoted structs fold into the core struct.** `VkPhysicalDeviceTimelineSemaphoreFeatures.timelineSemaphore` is set
+in `VkPhysicalDeviceVulkan12Features`, because device creation must not chain a promoted struct beside the
+`VkPhysicalDeviceVulkanNNFeatures` that absorbed it. Callers can name either struct.
+
+**The enabled chain starts zeroed.** `FeatureChain` (`src/core/FeatureChain`) holds one heap block per struct, so a
+move keeps the pNext pointers valid. It sets and reads one member by its row in the generated table.
+
+**Every supported feature of an enabled extension is on**, after the needs (`EnableSupportedFeatures`), except the
+members that `IsExcludedFeature` lists: the robustness and protected-memory members (they cost performance),
+`...CaptureReplay`, and members that need a feature of another struct that this pass does not turn on.
+`primitiveFragmentShadingRateMeshShader` is one: it is valid only with `primitiveFragmentShadingRate`
+(`VK_KHR_fragment_shading_rate`), so `VK_EXT_mesh_shader` alone made device creation fail validation (07033). A need
+that names an excluded member still enables it. Add a member to the list when an extension's "all supported" set
+breaks such a rule.
+
+### Shader objects and unused stages
+
+`ShaderProgram` binds null to the stages that a program does not use, because shader objects need every stage of the
+device bound before a draw. A mesh program binds null to the vertex pipeline stages. A classic graphics program binds
+null to the unused classic stages, and to the task and mesh stages when the device enabled `VK_EXT_mesh_shader`
+(`MeshStagesEnabled`: the device returns `vkCmdDrawMeshTasksEXT` only then). Without the extension, those stage bits
+must not appear in the bind. Before this, a classic draw on a device with mesh shaders failed validation (08689,
+08690); LoomMeshTest's mixed scenario covers it.
+
+### The supports function
+
+`SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from
+the **enabled** set, never from the physical device. A variant filter that asked the physical device could choose a
+variant that needs a capability the device was created without. On the RTX 4080, `Float64` is supported, and it
+answers false unless a need asked for it. `Limits()` gives the compute and push constant limits for the same filter.
+
+### The video encode queue
+
+`Device` creates a video encode queue only when the device enables `VK_KHR_video_queue`, `VK_KHR_video_encode_queue`
+and `VK_KHR_video_encode_h265`. A device creates no queue that no need asked for. The family is the first one with
+`VK_QUEUE_VIDEO_ENCODE_BIT_KHR` whose `VkQueueFamilyVideoPropertiesKHR` reports
+`VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR`. `GetQueueFamilyIndices().VideoEncode`, `GetVideoEncodeQueueCount()`
+and `GetVideoEncodeQueue(index)` expose it. On the RTX 4080 the family has 2 queues.
+
+- **The needs:** the video module names the three extensions as `Wanted` device extensions, in its own
+  `ModuleNeeds`. A device without them still boots.
+- **"Not available":** `GetVideoEncodeQueueCount()` returns 0, and the family index is `k_QueueFamilyIgnored`. The
+  consumer then takes its CPU path.
+- **To test the fallback:** decline `VK_KHR_video_encode_queue` or `VK_KHR_video_encode_h265`. Declining the queue
+  extension also leaves off the codec extension, which depends on it.
+- **Codec capabilities** (`vkGetPhysicalDeviceVideoCapabilitiesKHR` with `VkVideoEncodeCapabilitiesKHR` and
+  `VkVideoEncodeH265CapabilitiesKHR`) are the video module's query. They need the module's own profile chain, and they
+  are properties of the physical device (`GetPhysicalDevice()`), not features that the device enables, so the "ask the
+  enabled set" rule does not apply. Load the function with `vkGetInstanceProcAddr`.
+- `ResourceContext` does not put this family in its concurrent sharing list. That is RhiResources' part.
+
+### The generated feature table
+
+`GenerateExtensionAndFeatureHeaders.py` also writes `GeneratedFeatureTable.hpp`: every `VkBool32` member of every
+feature struct, and every `VkBool32` or flags member of every property struct, with the sType, the struct size and the
+member offset (`offsetof`). It also writes the struct aliases (the `...KHR` names) and the flag bits of the flags
+members. Only the structs that `vulkan_core.h` defines go in, without the `VK_ENABLE_BETA_EXTENSIONS` blocks, so the
+table always compiles against the SDK headers. Lodestone's capability table can be newer than our headers; a name it
+uses that our headers lack counts as unsupported.
+
 ## Shader executable statistics
 
 `rhi::CaptureComputeStatistics` asks the driver for compile statistics of a compute shader. The declaration is in `shaders/ExecutableStatistics.hpp`.

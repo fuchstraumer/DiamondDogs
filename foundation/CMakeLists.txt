@@ -1,12 +1,17 @@
 
 set(foundation_source_files
     "include/ImageDataFormats.hpp"
-    "include/ImageDataFormatsVulkan.hpp"
     "include/Unit.hpp"
     "include/Handle.hpp"
-    "src/ImageDataFormats.cpp"
-    # Replaces global new/delete with mimalloc in every executable that links foundation
-    "src/miMallocOverride.cpp")
+    "src/ImageDataFormats.cpp")
+
+if(NOT EMSCRIPTEN)
+    list(APPEND foundation_source_files
+        "include/ImageDataFormatsVulkan.hpp"
+        "src/ImageDataFormatsVulkan.cpp"
+        # Replaces global new/delete with mimalloc in every executable that links foundation
+        "src/miMallocOverride.cpp")
+endif()
 
 set(foundation_async_source_files
     "include/async/FrameHeap.hpp"
@@ -18,12 +23,17 @@ set(foundation_async_source_files
     "include/async/Timeline.hpp"
     "include/async/TimelineSource.hpp"
     "include/async/Yield.hpp"
-    "src/async/FrameHeap.cpp"
     "src/async/FrameNames.cpp"
     "src/async/Promise.cpp"
     "src/async/Scheduler.cpp"
     "src/async/Timeline.cpp"
     "src/async/Yield.cpp")
+
+if(EMSCRIPTEN)
+    list(APPEND foundation_async_source_files "src/async/FrameHeapWeb.cpp")
+else()
+    list(APPEND foundation_async_source_files "src/async/FrameHeap.cpp")
+endif()
 
 set(foundation_content_source_files
     "include/content/ByteStreamSink.hpp"
@@ -32,6 +42,7 @@ set(foundation_content_source_files
     "include/content/Encode.hpp"
     "include/content/EncodeErased.hpp"
     "include/content/HashSink.hpp"
+    "include/content/JsonDecode.hpp"
     "include/content/JsonSink.hpp"
     "include/content/JsonWriter.hpp"
     "include/content/Key.hpp"
@@ -41,16 +52,30 @@ set(foundation_content_source_files
     "src/content/BytesSink.cpp"
     "src/content/EncodeErased.cpp"
     "src/content/HashSink.cpp"
+    "src/content/JsonDecode.cpp"
     "src/content/JsonSink.cpp"
     "src/content/JsonWriter.cpp"
     "src/content/Key.cpp"
     "src/content/RecipeKey.cpp"
     "src/content/TextSink.cpp")
 
-set(foundation_net_source_files
-    "include/net/Socket.hpp"
-    "src/net/SocketWaker.cpp"
-    "src/net/SocketWin32.cpp")
+if(NOT EMSCRIPTEN)
+    set(foundation_net_source_files
+        "include/net/Socket.hpp"
+        "src/net/SocketWaker.cpp"
+        "src/net/SocketWin32.cpp")
+else()
+    set(foundation_net_source_files)
+endif()
+
+# only a Win32 source exists today; another platform adds one source file beside it
+if(WIN32)
+    set(foundation_process_source_files
+        "include/process/ChildProcess.hpp"
+        "src/process/ChildProcessWin32.cpp")
+else()
+    set(foundation_process_source_files)
+endif()
 
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
@@ -68,17 +93,26 @@ set(foundation_containers_source_files
     "include/containers/mwsrQueue.hpp"
     "include/containers/SmallVector.hpp")
 
-set(threading_source_files
-    "include/threading/atomic128.hpp"
-    "include/threading/concurrent_vector.hpp"
-    "include/threading/CriticalSection.hpp"
-    "include/threading/ExponentialBackoffSleeper.hpp"
-    "include/threading/FrameLimiter.hpp"
-    "include/threading/PrecisionTimer.hpp"
-    "include/threading/SrwLock.hpp"
-    "src/threading/atomic128.cpp"
-    "src/threading/ExponentialBackoffSleeper.cpp"
-    "src/threading/FrameLimiter.cpp")
+if(NOT EMSCRIPTEN)
+    set(threading_source_files
+        "include/threading/atomic128.hpp"
+        "include/threading/concurrent_vector.hpp"
+        "include/threading/CriticalSection.hpp"
+        "include/threading/ExponentialBackoffSleeper.hpp"
+        "include/threading/SrwLock.hpp"
+        "src/threading/atomic128.cpp"
+        "src/threading/ExponentialBackoffSleeper.cpp")
+else()
+    set(threading_source_files)
+endif()
+
+set(timing_source_files
+    "include/timing/FrameLimiter.hpp"
+    "include/timing/FramePacer.hpp"
+    "include/timing/HighResolutionWait.hpp"
+    "include/timing/MonotonicClock.hpp"
+    "src/timing/FrameLimiter.cpp"
+    "src/timing/FramePacer.cpp")
 
 set(event_source_files
     "include/events/DisplayEvents.hpp"
@@ -88,13 +122,19 @@ set(event_source_files
 if(WIN32)
     set(threading_platform_source_files
         "src/threading/win32/CriticalSectionWin32.cpp"
-        "src/threading/win32/PrecisionTimerWin32.cpp"
         "src/threading/win32/SrwLockWin32.cpp")
+    set(timing_platform_source_files
+        "src/timing/win32/HighResolutionWaitWin32.cpp")
+elseif(EMSCRIPTEN)
+    set(threading_platform_source_files)
+    set(timing_platform_source_files
+        "src/timing/emscripten/HighResolutionWaitEmscripten.cpp")
 elseif(UNIX)
     set(threading_platform_source_files
         "src/threading/unix/CriticalSectionUnix.cpp"
-        "src/threading/unix/PrecisionTimerUnix.cpp"
         "src/threading/unix/SrwLockUnix.cpp")
+    set(timing_platform_source_files
+        "src/timing/unix/HighResolutionWaitUnix.cpp")
 endif()
 
 set(utility_source_files
@@ -102,8 +142,10 @@ set(utility_source_files
     "include/utility/EnumFlagUtils.hpp"
     "include/utility/MulticastDelegate.hpp"
     "include/utility/MurmurHash.hpp"
+    "include/utility/NearestNames.hpp"
     "include/utility/TaggedBool.hpp"
-    "src/utility/MurmurHash.cpp")
+    "src/utility/MurmurHash.cpp"
+    "src/utility/NearestNames.cpp")
 
 set(reactors_source_files
     "include/reactors/casReactor.hpp"
@@ -136,9 +178,11 @@ source_group("foundation" FILES ${foundation_source_files})
 source_group("async" FILES ${foundation_async_source_files})
 source_group("content" FILES ${foundation_content_source_files})
 source_group("net" FILES ${foundation_net_source_files})
+source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
 source_group("containers" FILES ${foundation_containers_source_files})
 source_group("threading" FILES ${threading_source_files} ${threading_platform_source_files})
+source_group("timing" FILES ${timing_source_files} ${timing_platform_source_files})
 source_group("utility" FILES ${utility_source_files})
 source_group("reactors" FILES ${reactors_source_files})
 source_group("maths" FILES ${maths_source_files})
@@ -148,22 +192,28 @@ add_library(foundation STATIC
     ${foundation_async_source_files}
     ${foundation_content_source_files}
     ${foundation_net_source_files}
+    ${foundation_process_source_files}
     ${foundation_reflect_source_files}
     ${foundation_source_files}
     ${foundation_containers_source_files}
     ${threading_source_files}
     ${event_source_files}
     ${threading_platform_source_files}
+    ${timing_source_files}
+    ${timing_platform_source_files}
     ${utility_source_files}
     ${reactors_source_files}
     ${maths_source_files})
 
 target_include_directories(foundation PRIVATE
     "../third_party"
-    ${Vulkan_INCLUDE_DIR}
+    "${PROJECT_SOURCE_DIR}/third_party/json/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/")
 
-target_link_libraries(foundation PUBLIC mimalloc-static)
+if(NOT EMSCRIPTEN)
+    target_include_directories(foundation PRIVATE ${Vulkan_INCLUDE_DIR})
+    target_link_libraries(foundation PUBLIC mimalloc-static)
+endif()
 
 # xxHash comes from Lodestone's checkout (see cmake/ConfigureLodestone.cmake). PRIVATE, so no header of ours shows it.
 target_link_libraries(foundation PRIVATE xxHash::xxhash)
@@ -179,8 +229,12 @@ endif()
 # this: RelWithDebInfo defines it and keeps the counters
 target_compile_definitions(foundation PUBLIC "FOUNDATION_ASYNC_FRAME_STATISTICS=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>")
 
-if(UNIX)
+if(UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(foundation PUBLIC "c++fs" "dl" "pthread")
+endif()
+
+if(EMSCRIPTEN)
+    target_compile_options(foundation PUBLIC "-msimd128")
 endif()
 
 if(MSVC)

@@ -1,0 +1,121 @@
+#include "SeaStateMaskLoom.hpp"
+#include "Declarations.hpp"
+#include "GpuPyramidLoom.hpp"
+#include "GraphBuilder.hpp"
+#include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
+#include "OceanSettings.hpp"
+#include "PassBuilders.hpp"
+#include "SequenceBuilder.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace ocean
+{
+    namespace
+    {
+        namespace host = ocean_fft_shaders::SeaStateMask;
+
+        // 32 m texels over the default 8192 m tile: the mask's smallest features are hundreds of meters
+        constexpr int32_t k_MaskResolution = 256;
+
+        constexpr loom::ResourceKey<loom::Image> SeaStateMask{ "Ocean.SeaStateMask" };
+        constexpr loom::SequenceKey MaskSequence{ "Ocean.SeaStateMask.Sequence" };
+        constexpr loom::PassKey MaskPass{ "Ocean.SeaStateMask.Generate" };
+        constexpr loom::PassKey MaskMipsPass{ "Ocean.SeaStateMask.Mips" };
+        constexpr loom::AnchorKey MaskDoneAnchor{ "Ocean.SeaStateMask.Done" };
+        constexpr loom::ParamsKey<HostSeaStateMaskParams> MaskParams{ "Ocean.SeaStateMask.Params" };
+    }
+
+    void OceanSeaStateMaskGraph::Declare(loom::GraphBuilder& graph, pyramid::LoomMipChain* mip_chain)
+    {
+        const loom::MipSource mips = (mip_chain != nullptr) ? loom::MipSource::Full() : loom::MipSource::One();
+
+        graph.Declare(loom::ImageDeclaration
+        {
+            .Key = SeaStateMask,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Format = lodestone::TextureFormat::R16Float,
+            .Extent = loom::ExtentSource::Fixed(k_MaskResolution, k_MaskResolution, 1),
+            .Mips = mips,
+            .Layers = loom::LayerSource::Fixed(1),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
+
+        const auto maskSequence = [mip_chain](loom::SequenceBuilder& sequence)
+        {
+            const auto generate = [](loom::DispatchBuilder& pass)
+            {
+                namespace ep = host::SeaStateMaskCS;
+                pass.Shader("SeaStateMask", "SeaStateMaskCS");
+                pass.Bind(ep::SeaStateMaskOut, SeaStateMask, loom::AccessModifier::WriteOnly);
+                pass.Params(MaskParams);
+                pass.DispatchThreads(k_MaskResolution, k_MaskResolution, 1);
+            };
+
+            sequence.AddDispatch(MaskPass,
+                                 loom::RunPolicy::WhenInputsChange,
+                                 loom::QueueAffinity::Graphics,
+                                 generate);
+
+            if (mip_chain != nullptr)
+            {
+                pyramid::AddMipChain(sequence, MaskMipsPass, loom::RunPolicy::WhenInputsChange, *mip_chain);
+            }
+
+            sequence.ExposeAnchor(MaskDoneAnchor);
+        };
+
+        graph.AddSequence(MaskSequence, maskSequence);
+    }
+
+    void OceanSeaStateMaskGraph::SetParams(loom::Graph& graph,
+                                           const SeaStateMaskSettings& settings,
+                                           float wind_direction_radians)
+    {
+        HostSeaStateMaskParams params{};
+        params.Push.WorldSizeMeters = settings.WorldSize;
+        params.Push.Resolution = static_cast<uint32_t>(k_MaskResolution);
+        params.Push.Frequency = 1.0f / std::max(settings.FeatureSize, 1.0f);
+        params.Push.Lacunarity = settings.Lacunarity;
+        params.Push.Gain = settings.Gain;
+        params.Push.OctaveCount = settings.OctaveCount;
+        params.Push.Seed = settings.Seed;
+        params.Push.UseBillow = settings.UseBillow ? 1 : 0;
+        params.Push.MinEnergy = settings.MinEnergy;
+        params.Push.MaxEnergy = settings.MaxEnergy;
+        params.Push.WindDirectionRadians = wind_direction_radians;
+        params.Push.Anisotropy = 4.5f;
+        graph.Set(MaskParams, params);
+    }
+
+    math::Float2 OceanSeaStateMaskGraph::DriftOffset(const SeaStateMaskSettings& settings,
+                                                     float wind_direction_radians,
+                                                     double simulation_time) noexcept
+    {
+        // the same axes as the foam's wind drift (ComputeFoamDriftVelocity): x = cos, z = sin
+        const double distance = static_cast<double>(settings.DriftSpeed) * simulation_time;
+        const double size = std::max(static_cast<double>(settings.WorldSize), 1.0);
+        const double x = std::fmod(distance * std::cos(wind_direction_radians), size);
+        const double z = std::fmod(distance * std::sin(wind_direction_radians), size);
+        return math::Float2{ static_cast<float>(x), static_cast<float>(z) };
+    }
+
+    loom::ResourceKey<loom::Image> OceanSeaStateMaskGraph::MaskKey() noexcept
+    {
+        return SeaStateMask;
+    }
+
+    loom::PassKey OceanSeaStateMaskGraph::MaskPassKey() noexcept
+    {
+        return MaskPass;
+    }
+
+    loom::AnchorKey OceanSeaStateMaskGraph::GetAnchor() noexcept
+    {
+        return MaskDoneAnchor;
+    }
+}

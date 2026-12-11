@@ -10,7 +10,7 @@
 #include "GpuPyramid.hpp"
 #include "GpuTimers.hpp"
 #include "ResourceContext.hpp"
-#include "ResourceFlags.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiAssert.hpp"
@@ -247,6 +247,13 @@ namespace ocean
         }
     }
 
+    bool WaveOpFeaturesEnabled(const rhi::Device& device) noexcept
+    {
+        return device.IsFeatureEnabled("VkPhysicalDeviceVulkan13Features.subgroupSizeControl") &&
+               device.IsFeatureEnabled("VkPhysicalDeviceVulkan13Features.computeFullSubgroups") &&
+               device.IsFeatureEnabled("VkPhysicalDeviceVulkan12Features.shaderSubgroupExtendedTypes");
+    }
+
     uint32_t PickWaveSize(const rhi::Device& device) noexcept
     {
         const VkPhysicalDevice physicalDevice = device.GetPhysicalDevice().As<VkPhysicalDevice>();
@@ -254,10 +261,6 @@ namespace ocean
         VkPhysicalDeviceSubgroupProperties subgroupProperties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &properties13 };
         VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroupProperties };
         vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
-
-        VkPhysicalDeviceVulkan13Features features13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-        VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features13 };
-        vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
 
         // WaveReadLaneAt with a lane that is not uniform is a shuffle
         constexpr VkSubgroupFeatureFlags k_RequiredOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
@@ -267,8 +270,7 @@ namespace ocean
             sizeIsAnAxisValue &&
             (subgroupProperties.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
             (subgroupProperties.supportedOperations & k_RequiredOperations) == k_RequiredOperations &&
-            features13.subgroupSizeControl == VK_TRUE &&
-            features13.computeFullSubgroups == VK_TRUE &&
+            WaveOpFeaturesEnabled(device) &&
             (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
             properties13.minSubgroupSize <= waveSize && waveSize <= properties13.maxSubgroupSize;
         return supported ? waveSize : 0u;
@@ -474,7 +476,7 @@ namespace ocean
             BufferCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
             // copies both ways, so tests can upload IFFT input and read every buffer back
-            info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::CopySource | BufferUsageBits::CopyDestination;
+            info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
             info.Size = bufferBytes[i];
             info.Name = k_BufferNames[i];
             bufferReplies[i] = resources.CreateBuffer(info, {});
@@ -484,10 +486,10 @@ namespace ocean
         // the whitecaps images, one per cascade. pre-fill with zeroes just on init.
         // four-channel half image: x = k_i^2, y = dDx/dz (the crest sharpness term), z, w = the squared slopes (the
         // shading's slope variance). The tick fills it every frame
-        constexpr ImageUsageBits k_ScalarImageUsage = ImageUsageBits::UavComputeShader |
+        constexpr ImageUsageBits k_ScalarImageUsage = ImageUsageBits::ComputeShaderUAV |
                                                       ImageUsageBits::SampledImage |
-                                                      ImageUsageBits::SrvFragmentShader |
-                                                      ImageUsageBits::SrvComputeShader |
+                                                      ImageUsageBits::FragmentShaderSRV |
+                                                      ImageUsageBits::ComputeShaderSRV |
                                                       ImageUsageBits::TransferSource; // copies out are for tests
         rhi::ResourceFuture<GraphicsResource> whitecapReply =
             resources.CreateImage(MakeCascadeScalarImageInfo(size, impl->MipLevels, k_ScalarImageUsage, "Ocean_Whitecaps"));
@@ -520,7 +522,7 @@ namespace ocean
 
         ImageCreateInfo lutInfo{};
         lutInfo.Domain = ResourceDomain::GPUOnly;
-        lutInfo.Usage = ImageUsageBits::SampledImage | ImageUsageBits::SrvComputeShader;
+        lutInfo.Usage = ImageUsageBits::SampledImage | ImageUsageBits::ComputeShaderSRV;
         lutInfo.Type = ImageType::Type2D;
         lutInfo.Format = CommonFormats::R32_Float;
         lutInfo.Width = DonelanBannerNormLUTWidth;
@@ -533,7 +535,7 @@ namespace ocean
         lutSampler.AddressV = SamplerCreateInfo::AddressMode::ClampToEdge;
         lutSampler.AddressW = SamplerCreateInfo::AddressMode::ClampToEdge;
         lutInfo.SamplerInfo = lutSampler;
-        rhi::ResourceFuture<GraphicsResource> lutReply = resources.CreateImage(lutInfo, std::span{ &lutData, 1 }, ImageUsageBits::SrvComputeShader);
+        rhi::ResourceFuture<GraphicsResource> lutReply = resources.CreateImage(lutInfo, std::span{ &lutData, 1 }, ImageUsageBits::ComputeShaderSRV);
 
         std::array<rhi::ResourceFuture<GraphicsResource>, k_OutputImageCount> imageReplies;
 
@@ -541,8 +543,8 @@ namespace ocean
         {
             ImageCreateInfo info{};
             info.Domain = ResourceDomain::GPUOnly;
-            info.Usage = ImageUsageBits::UavComputeShader | ImageUsageBits::SampledImage | ImageUsageBits::SrvVertexShader |
-                ImageUsageBits::SrvFragmentShader | ImageUsageBits::SrvComputeShader | ImageUsageBits::TransferSource;
+            info.Usage = ImageUsageBits::ComputeShaderUAV | ImageUsageBits::SampledImage | ImageUsageBits::VertexShaderSRV |
+                ImageUsageBits::FragmentShaderSRV | ImageUsageBits::ComputeShaderSRV | ImageUsageBits::TransferSource;
             info.Type = ImageType::Type2D;
             info.Format = CommonFormats::RGBA16_Float;
             info.Width = size;
@@ -627,15 +629,15 @@ namespace ocean
 
         impl->WhitecapsMipTarget = std::move(*whitecapTarget);
 
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->DisplacementImage.VkHandle, "Ocean_Displacement_Image");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->DisplacementImage.VkViewHandle, "Ocean_Displacement_View");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->DerivativesImage.VkHandle, "Ocean_Derivatives_Image");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->DerivativesImage.VkViewHandle, "Ocean_Derivatives_View");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->WhitecapsImage.VkHandle, "Ocean_Whitecaps_Image");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->WhitecapsImage.VkViewHandle, "Ocean_Whitecaps_View");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->NormalizationLut.VkHandle, "Ocean_NormalizationLut_Image");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->NormalizationLut.VkViewHandle, "Ocean_NormalizationLut_View");
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_SAMPLER, impl->NormalizationLut.VkSamplerHandle, "Ocean_NormalizationLut_Sampler");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->DisplacementImage.VkHandle, "Ocean_Displacement_Image");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->DisplacementImage.VkViewHandle, "Ocean_Displacement_View");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->DerivativesImage.VkHandle, "Ocean_Derivatives_Image");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->DerivativesImage.VkViewHandle, "Ocean_Derivatives_View");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->WhitecapsImage.VkHandle, "Ocean_Whitecaps_Image");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->WhitecapsImage.VkViewHandle, "Ocean_Whitecaps_View");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE, impl->NormalizationLut.VkHandle, "Ocean_NormalizationLut_Image");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, impl->NormalizationLut.VkViewHandle, "Ocean_NormalizationLut_View");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_SAMPLER, impl->NormalizationLut.VkSamplerHandle, "Ocean_NormalizationLut_Sampler");
 
         // every pass has one descriptor set, set 0, with only the resources it reads
         constexpr std::array<VkDescriptorPoolSize, 5> k_PoolSizes
@@ -653,7 +655,7 @@ namespace ocean
         {
             return std::unexpected(std::string{ "descriptor pool creation failed" });
         }
-        rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl->DescriptorPool), "OceanSimulation_DescriptorPool");
+        impl->Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(impl->DescriptorPool), "OceanSimulation_DescriptorPool");
 
         const BoundResources resourcesByName
         {
@@ -696,7 +698,7 @@ namespace ocean
 
             PassProgram& passProgram = impl->Programs[passIndex];
             passProgram.Program = std::move(*program);
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT, passProgram.Program->PipelineLayout().Get(), std::format("OceanSimulation_PipelineLayout_{}", entryPoint).c_str());
+            impl->Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT, passProgram.Program->PipelineLayout().Get(), std::format("OceanSimulation_PipelineLayout_{}", entryPoint).c_str());
             std::span<const rhi::DescriptorSetLayoutHandle> setLayouts = passProgram.Program->SetLayouts();
             const VkDescriptorSetLayout setLayout = setLayouts[0].As<VkDescriptorSetLayout>();
             const VkDescriptorSetAllocateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, impl->DescriptorPool, 1, &setLayout };
@@ -705,7 +707,7 @@ namespace ocean
             {
                 return std::unexpected(std::format("{}: descriptor set allocation failed", entryPoint));
             }
-            rhi::RhiSystem::SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(passProgram.Set), std::format("OceanSimulation_DescriptorSet_{}", entryPoint).c_str());
+            impl->Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(passProgram.Set), std::format("OceanSimulation_DescriptorSet_{}", entryPoint).c_str());
 
             if (std::optional<std::string> error = WriteManifestDescriptors(vkDevice, passProgram.Set, **index, *variant, entryPoints, resourcesByName); error.has_value())
             {
