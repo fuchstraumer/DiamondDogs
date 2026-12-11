@@ -44,6 +44,52 @@ public interface IBasis3
     float4 evalGrad(LatticePoint p, uint seed);
 }
 
+/// A scalar field over 4D space, pulled at a position that the caller chooses.
+public interface IField4
+{
+    [Differentiable]
+    float eval(float4 p);
+
+    /// Returns an upper bound of |eval|.
+    float bound();
+
+    /// Returns the value and the gradient. The default differentiates eval with forward-mode autodiff, in four
+    /// passes. A field with a cheaper analytic gradient overrides it.
+    ValueGradient4 evalGrad(float4 p)
+    {
+        return ForwardGradientOf4(this, p);
+    }
+}
+
+/// A vector field over 4D space, such as the offset of a domain warp.
+public interface IVecField4
+{
+    [Differentiable]
+    float4 eval(float4 p);
+
+    /// Returns an upper bound of the length of eval.
+    float bound();
+}
+
+/// One octave of coherent noise in 4D. A basis has no parameters, so `B basis = {};` makes one.
+public interface IBasis4
+{
+    /// Returns a value in about [-1, 1].
+    [Differentiable]
+    float eval(LatticePoint4 p, uint seed);
+
+    /// Returns the value and the analytic gradient with respect to the position.
+    [Differentiable]
+    ValueGradient4 evalGrad(LatticePoint4 p, uint seed);
+}
+
+/// A scalar and its gradient in 4D. A float4 cannot carry both, as it does in 3D.
+public struct ValueGradient4 : IDifferentiable
+{
+    public float value;
+    public float4 gradient;
+}
+
 /// The state that an octave rule carries from one octave to the next. All rules share this one struct; each rule
 /// reads and writes the fields it needs.
 public struct OctaveState : IDifferentiable
@@ -106,4 +152,24 @@ public float4 ForwardGradientOf<F : IField3>(F field, float3 p)
     const DifferentialPair<float> alongY = fwd_diff(EvalFieldAt<F>)(field, diffPair(p, float3(0.0, 1.0, 0.0)));
     const DifferentialPair<float> alongZ = fwd_diff(EvalFieldAt<F>)(field, diffPair(p, float3(0.0, 0.0, 1.0)));
     return float4(alongX.p, alongX.d, alongY.d, alongZ.d);
+}
+
+[Differentiable]
+public float EvalFieldAt4<F : IField4>(no_diff F field, float4 p)
+{
+    return field.eval(p);
+}
+
+/// Returns the value and the gradient of a 4D field from four forward-mode passes, one for each axis.
+public ValueGradient4 ForwardGradientOf4<F : IField4>(F field, float4 p)
+{
+    const DifferentialPair<float> alongX = fwd_diff(EvalFieldAt4<F>)(field, diffPair(p, float4(1.0, 0.0, 0.0, 0.0)));
+    const DifferentialPair<float> alongY = fwd_diff(EvalFieldAt4<F>)(field, diffPair(p, float4(0.0, 1.0, 0.0, 0.0)));
+    const DifferentialPair<float> alongZ = fwd_diff(EvalFieldAt4<F>)(field, diffPair(p, float4(0.0, 0.0, 1.0, 0.0)));
+    const DifferentialPair<float> alongW = fwd_diff(EvalFieldAt4<F>)(field, diffPair(p, float4(0.0, 0.0, 0.0, 1.0)));
+
+    ValueGradient4 result;
+    result.value = alongX.p;
+    result.gradient = float4(alongX.d, alongY.d, alongZ.d, alongW.d);
+    return result;
 }

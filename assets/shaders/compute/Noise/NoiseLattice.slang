@@ -24,7 +24,25 @@ public LatticePoint MakeLatticePoint(float3 position)
     return point;
 }
 
-static const float3 k_EdgeGradients[12] =
+/// The 4D counterpart of LatticePoint.
+public struct LatticePoint4 : IDifferentiable
+{
+    public no_diff int4 cell;
+    public float4 frac;
+}
+
+[Differentiable]
+public LatticePoint4 MakeLatticePoint4(float4 position)
+{
+    const float4 cellOrigin = floor(position);
+
+    LatticePoint4 point;
+    point.cell = int4(detach(cellOrigin));
+    point.frac = position - cellOrigin;
+    return point;
+}
+
+internal static const float3 k_EdgeGradients[12] =
 {
     float3(1.0, 1.0, 0.0),
     float3(-1.0, 1.0, 0.0),
@@ -46,6 +64,52 @@ public float3 EdgeGradient(int3 cell, uint seed)
 {
     const uint4 hashes = HashCell(cell, seed);
     return k_EdgeGradients[HashToRange(hashes.x, 12u)];
+}
+
+// The 32 gradients of 4D simplex noise: every vector with one zero component and three components of +1 or -1. These
+// are the edge midpoints of a 4D hypercube, as in Gustavson's "Simplex noise demystified". Entry 8a + b has its zero
+// in component a, and the bits of b choose the signs of the three other components in order.
+internal static const float4 k_EdgeGradients4[32] =
+{
+    float4(0.0, 1.0, 1.0, 1.0),
+    float4(0.0, 1.0, 1.0, -1.0),
+    float4(0.0, 1.0, -1.0, 1.0),
+    float4(0.0, 1.0, -1.0, -1.0),
+    float4(0.0, -1.0, 1.0, 1.0),
+    float4(0.0, -1.0, 1.0, -1.0),
+    float4(0.0, -1.0, -1.0, 1.0),
+    float4(0.0, -1.0, -1.0, -1.0),
+    float4(1.0, 0.0, 1.0, 1.0),
+    float4(1.0, 0.0, 1.0, -1.0),
+    float4(1.0, 0.0, -1.0, 1.0),
+    float4(1.0, 0.0, -1.0, -1.0),
+    float4(-1.0, 0.0, 1.0, 1.0),
+    float4(-1.0, 0.0, 1.0, -1.0),
+    float4(-1.0, 0.0, -1.0, 1.0),
+    float4(-1.0, 0.0, -1.0, -1.0),
+    float4(1.0, 1.0, 0.0, 1.0),
+    float4(1.0, 1.0, 0.0, -1.0),
+    float4(1.0, -1.0, 0.0, 1.0),
+    float4(1.0, -1.0, 0.0, -1.0),
+    float4(-1.0, 1.0, 0.0, 1.0),
+    float4(-1.0, 1.0, 0.0, -1.0),
+    float4(-1.0, -1.0, 0.0, 1.0),
+    float4(-1.0, -1.0, 0.0, -1.0),
+    float4(1.0, 1.0, 1.0, 0.0),
+    float4(1.0, 1.0, -1.0, 0.0),
+    float4(1.0, -1.0, 1.0, 0.0),
+    float4(1.0, -1.0, -1.0, 0.0),
+    float4(-1.0, 1.0, 1.0, 0.0),
+    float4(-1.0, 1.0, -1.0, 0.0),
+    float4(-1.0, -1.0, 1.0, 0.0),
+    float4(-1.0, -1.0, -1.0, 0.0),
+};
+
+/// Returns one of the 32 hypercube edge gradients for a 4D lattice cell.
+public float4 EdgeGradient4(int4 cell, uint seed)
+{
+    const uint4 hashes = HashCell(cell, seed);
+    return k_EdgeGradients4[HashToRange(hashes.x, 32u)];
 }
 
 /// Returns the quintic fade 6t^5 - 15t^4 + 10t^3 (Perlin 2002).
