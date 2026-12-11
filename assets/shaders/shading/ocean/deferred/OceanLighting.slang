@@ -288,13 +288,20 @@ void OceanDeferredLightingCS(
     const float specularMask = tUf5 * (1.0f - whitecaps);
 
     // Directional crest SSS and water body scattering
+    // Normal-distorted forward translucency (Barre-Brisebois 2011) with smooth height feathering so the wave base
+    // transitions softly instead of clipping at y = 0, plus a broader lower-flank multiple-scatter bounce.
     const float dSunCam = saturate(dot(-toSun, toCamera));
-    const float dSunCam2 = dSunCam * dSunCam;
-    const float forwardScatter = dSunCam2 * dSunCam2;
-    const float crestFactor = saturate(max(0.0f, displacementY) * 0.8f + 0.1f);
-    // the author's scatter terms from before the deferred pass: the body scatter follows the reflected sky, so the
-    // swells pick up the sky's variation
-    const float3 crestSss = activeSunRadianceAp1 * Frame.WaterScatterColorAp1 * (forwardScatter * crestFactor * Frame.SssStrength);
+    const float3 scatterDir = normalize(-toSun + normal * 0.45f);
+    const float vDotScatter = saturate(dot(toCamera, scatterDir));
+    const float vDotScatter2 = vDotScatter * vDotScatter;
+    const float forwardScatter = vDotScatter2 * vDotScatter2;
+    const float crestHeight = smoothstep(-0.35f, 2.2f, displacementY);
+    const float flankHeight = smoothstep(-1.2f, 1.5f, displacementY);
+    const float grazingThickness = saturate(1.15f - 0.85f * toCamera.y);
+    const float wrapBacklit = saturate(dot(normal, -toSun) * 0.5f + 0.5f);
+    const float broadBounce = 0.25f * wrapBacklit * flankHeight * (0.4f + 0.6f * dSunCam);
+    const float sssWeight = (forwardScatter * crestHeight * grazingThickness + broadBounce) * Frame.SssStrength;
+    const float3 crestSss = activeSunRadianceAp1 * Frame.WaterScatterColorAp1 * sssWeight;
     // body radiance = water-leaving reflectance (sr^-1) x downwelling irradiance: the sun on a horizontal surface plus
     // the sky. The reflectance is that of clear open ocean
     const float3 skyDownwelling = EvaluateShIrradiance(float3(0.0f, 1.0f, 0.0f), activeSkyShCoeffs) * Frame.SkyIntensityScale;
