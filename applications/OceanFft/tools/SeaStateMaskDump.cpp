@@ -63,7 +63,7 @@ namespace
         int32_t Resolution{ 256 };
         ocean::SeaStateMaskSettings Mask{};
         float WindDirectionRadians{ 0.0f };
-        std::string OutputPath{ "sea_state_mask.r16f" };
+        std::string OutputPath{ "sea_state_mask.rg16f" };
     };
 
     bool ParseFloat(std::string_view text, float& out)
@@ -182,7 +182,8 @@ namespace
             }
         }
 
-        options.Resolution = std::max(options.Resolution, 1);
+        // the SEA_STATE_MASK_SIZE axis values
+        options.Resolution = (options.Resolution >= 1024) ? 1024 : ((options.Resolution >= 512) ? 512 : 256);
         return options;
     }
 
@@ -208,7 +209,7 @@ namespace
         {
             .Key = k_MaskImage,
             .Lifetime = loom::ResourceLifetime::Persistent,
-            .Format = lodestone::TextureFormat::R16Float,
+            .Format = lodestone::TextureFormat::RG16Float,
             .Extent = loom::ExtentSource::Fixed(options.Resolution, options.Resolution, 1),
             .Mips = loom::MipSource::One(),
             .Layers = loom::LayerSource::Fixed(1),
@@ -222,6 +223,7 @@ namespace
         {
             namespace ep = host::SeaStateMaskCS;
             pass.Shader("SeaStateMask", "SeaStateMaskCS");
+            pass.Pin("SEA_STATE_MASK_SIZE", loom::AxisValue::Unsigned(static_cast<uint32_t>(resolution)));
             pass.Bind(ep::SeaStateMaskOut, k_MaskImage, loom::AccessModifier::WriteOnly);
             pass.Params(k_MaskParams);
             pass.DispatchThreads(resolution, resolution, 1);
@@ -272,7 +274,6 @@ namespace
 
         ocean::HostSeaStateMaskParams params{};
         params.Push.WorldSizeMeters = options.Mask.WorldSize;
-        params.Push.Resolution = static_cast<uint32_t>(options.Resolution);
         params.Push.Frequency = 1.0f / std::max(options.Mask.FeatureSize, 1.0f);
         params.Push.Lacunarity = options.Mask.Lacunarity;
         params.Push.Gain = options.Mask.Gain;
@@ -280,7 +281,8 @@ namespace
         params.Push.Seed = options.Mask.Seed;
         params.Push.UseBillow = options.Mask.UseBillow ? 1 : 0;
         params.Push.WindDirectionRadians = options.WindDirectionRadians;
-        params.Push.Anisotropy = std::max(options.Mask.Anisotropy, 1.0f);
+        params.Push.Anisotropy = ocean::OceanSeaStateMaskGraph::EffectiveAnisotropy(options.Mask);
+        params.Push.WarpScale = ocean::OceanSeaStateMaskGraph::WarpScale(options.Mask);
         graph->Set(k_MaskParams, params);
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
@@ -301,7 +303,7 @@ namespace
             return 1;
         }
 
-        const size_t bytes = static_cast<size_t>(options.Resolution) * static_cast<size_t>(options.Resolution) * 2u;
+        const size_t bytes = static_cast<size_t>(options.Resolution) * static_cast<size_t>(options.Resolution) * 4u;
         BufferCreateInfo readbackInfo{};
         readbackInfo.Domain = ResourceDomain::GPUToCPU;
         readbackInfo.Usage = BufferUsageBits::TransferDestination;
@@ -342,7 +344,7 @@ namespace
             else
             {
                 file.write(static_cast<const char*>(mapReply.Get()), static_cast<std::streamsize>(bytes));
-                std::cout << std::format("SeaStateMaskDump: wrote {}x{} R16F ({} bytes) to {}\n", options.Resolution,
+                std::cout << std::format("SeaStateMaskDump: wrote {}x{} RG16F ({} bytes) to {}\n", options.Resolution,
                                          options.Resolution, bytes, options.OutputPath);
             }
         }

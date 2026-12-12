@@ -214,11 +214,28 @@ void OceanDeferredLightingCS(
     float3 skyRadiance = float3(0.0f);
     if (Frame.UseBrunetonAtmosphere != 0u)
     {
-        const float3 skyReflectDir = normalize(lerp(reflectDir, float3(0.0f, 1.0f, 0.0f), saturate(roughSigma * 0.65f)));
-        const float3 specularSky = SampleHillaireSkyView(
-            DeferredSkyViewLut,
-            SkyDomeSampler,
-            skyReflectDir) * Frame.SkyIntensityScale;
+        // Average the sky view over the facets of the rough surface: five taps in slope space, at the mean slope and at
+        // one standard deviation of the slope to each side along x and z. Rough water then picks up the brighter low
+        // sky, and a slick (small sigma) keeps the mirror direction. Near nadir, the old lerp toward zenith could not
+        // tell rough water from a slick, because the reflection already pointed at zenith
+        const float2 meanSlope = float2(-normal.x, -normal.z) / max(normal.y, 0.05f);
+        const float2 slopeSigma = sqrt(max(sigmaSq, float2(0.0f)));
+        static const float2 k_SkyTapOffsets[5] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
+        static const float k_SkyTapWeights[5] = { 0.4f, 0.15f, 0.15f, 0.15f, 0.15f };
+        float3 specularSky = float3(0.0f);
+        [unroll]
+        for (int tap = 0; tap < 5; ++tap)
+        {
+            const float2 tapSlope = meanSlope + k_SkyTapOffsets[tap] * slopeSigma;
+            const float3 tapNormal = normalize(float3(-tapSlope.x, 1.0f, -tapSlope.y));
+            float3 tapDir = reflect(-toCamera, tapNormal);
+            tapDir.y = max(0.01f, tapDir.y);
+            specularSky += k_SkyTapWeights[tap] * SampleHillaireSkyView(
+                DeferredSkyViewLut,
+                SkyDomeSampler,
+                normalize(tapDir));
+        }
+        specularSky *= Frame.SkyIntensityScale;
         const float3 diffuseSky = skyDownwelling * DEFERRED_INV_PI;
         skyRadiance = lerp(specularSky, diffuseSky, saturate(roughSigma * 1.1f) * 0.45f);
     }

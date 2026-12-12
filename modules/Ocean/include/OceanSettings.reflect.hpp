@@ -117,7 +117,13 @@ struct foundation::reflect::Describe<ocean::SeaStateMaskSettings>
         {
             "Anisotropy",
             &T::Anisotropy,
-            { .Range = FieldRange{ 1.0, 16.0 }, .Doc = "Along-wind stretch factor (>= 1) for the slicks" },
+            { .Range = FieldRange{ 1.0, 16.0 }, .Doc = "The along-wind stretch factor (>= 1) of the slicks in perfectly steady wind" },
+        },
+        Field<T, float>
+        {
+            "WindSteadiness",
+            &T::WindSteadiness,
+            { .Range = FieldRange{ 0.0, 1.0 }, .Doc = "0: gusty wind, short meandering windrows. 1: steady wind, long straight windrows" },
         },
     };
 };

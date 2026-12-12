@@ -49,7 +49,7 @@ internal void SampleSurfaceAndWhitecaps(
     float finestMipLevel = 0.0f;
     // the sea-state mask scales the wind sea's energy: its slopes and Jacobians take the square root, its variances
     // take the energy itself
-    const float seaStateEnergy = SeaStateEnergy(surface_xz, ddxXz, ddyXz);
+    const SeaStateSample seaStateEnergy = SeaStateEnergy(surface_xz, ddxXz, ddyXz);
 
     [unroll]
     for (uint cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)

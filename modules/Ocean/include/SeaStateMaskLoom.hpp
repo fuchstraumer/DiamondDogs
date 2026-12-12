@@ -42,6 +42,10 @@ namespace ocean
                                                       float wind_direction_radians,
                                                       double simulation_time) noexcept;
 
+        // what the settings mean in the noise: the stretch along the wind, and the scale of the domain warp
+        [[nodiscard]] static float EffectiveAnisotropy(const SeaStateMaskSettings& settings) noexcept;
+        [[nodiscard]] static float WarpScale(const SeaStateMaskSettings& settings) noexcept;
+
         [[nodiscard]] static loom::ResourceKey<loom::Image> MaskKey() noexcept;
         [[nodiscard]] static loom::PassKey MaskPassKey() noexcept;
         [[nodiscard]] static loom::AnchorKey GetAnchor() noexcept;

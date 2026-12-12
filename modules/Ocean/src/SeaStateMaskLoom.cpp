@@ -20,8 +20,10 @@ namespace ocean
     {
         namespace host = ocean_shaders::SeaStateMask;
 
-        // 32 m texels over the default 8192 m tile: the mask's smallest features are hundreds of meters
-        constexpr int32_t k_MaskResolution = 256;
+        // the texel count of one side. It is pinned as the SEA_STATE_MASK_SIZE axis of SeaStateMask.slang (256, 512 or
+        // 1024). 1024 gives 8 m texels over the default 8192 m tile, for firm slick edges. A later graphics setting can
+        // lower it
+        constexpr int32_t k_MaskResolution = 1024;
 
         constexpr loom::ResourceKey<loom::Image> SeaStateMask{ "Ocean.SeaStateMask" };
         constexpr loom::SequenceKey MaskSequence{ "Ocean.SeaStateMask.Sequence" };
@@ -54,6 +56,7 @@ namespace ocean
             {
                 namespace ep = host::SeaStateMaskCS;
                 pass.Shader("SeaStateMask", "SeaStateMaskCS");
+                pass.Pin("SEA_STATE_MASK_SIZE", loom::AxisValue::Unsigned(static_cast<uint32_t>(k_MaskResolution)));
                 pass.Bind(ep::SeaStateMaskOut, SeaStateMask, loom::AccessModifier::WriteOnly);
                 pass.Params(MaskParams);
                 pass.DispatchThreads(k_MaskResolution, k_MaskResolution, 1);
@@ -81,7 +84,6 @@ namespace ocean
     {
         HostSeaStateMaskParams params{};
         params.Push.WorldSizeMeters = settings.WorldSize;
-        params.Push.Resolution = static_cast<uint32_t>(k_MaskResolution);
         params.Push.Frequency = 1.0f / std::max(settings.FeatureSize, 1.0f);
         params.Push.Lacunarity = settings.Lacunarity;
         params.Push.Gain = settings.Gain;
@@ -89,7 +91,8 @@ namespace ocean
         params.Push.Seed = settings.Seed;
         params.Push.UseBillow = settings.UseBillow ? 1 : 0;
         params.Push.WindDirectionRadians = wind_direction_radians;
-        params.Push.Anisotropy = std::max(settings.Anisotropy, 1.0f);
+        params.Push.Anisotropy = EffectiveAnisotropy(settings);
+        params.Push.WarpScale = WarpScale(settings);
         graph.Set(MaskParams, params);
     }
 
@@ -103,6 +106,18 @@ namespace ocean
         const double x = std::fmod(distance * std::cos(wind_direction_radians), size);
         const double z = std::fmod(distance * std::sin(wind_direction_radians), size);
         return math::Float2{ static_cast<float>(x), static_cast<float>(z) };
+    }
+
+    float OceanSeaStateMaskGraph::EffectiveAnisotropy(const SeaStateMaskSettings& settings) noexcept
+    {
+        const float steady = std::clamp(settings.WindSteadiness, 0.0f, 1.0f);
+        const float longest = std::max(settings.Anisotropy, 1.0f);
+        return std::lerp(std::min(1.5f, longest), longest, steady);
+    }
+
+    float OceanSeaStateMaskGraph::WarpScale(const SeaStateMaskSettings& settings) noexcept
+    {
+        return std::lerp(1.5f, 0.5f, std::clamp(settings.WindSteadiness, 0.0f, 1.0f));
     }
 
     loom::ResourceKey<loom::Image> OceanSeaStateMaskGraph::MaskKey() noexcept

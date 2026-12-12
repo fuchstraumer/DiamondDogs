@@ -18,7 +18,7 @@ target_link_libraries(OceanFftBenchmark PRIVATE ocean_simulation bootstrap_vulka
 set_target_properties(OceanFftBenchmark PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(OceanFftBenchmark LIBRARY)
 
-# SeaStateMaskDump: headless Loom compute runner that dumps SeaStateMaskCS output as raw R16F for offline tuning.
+# SeaStateMaskDump: headless Loom compute runner that dumps SeaStateMaskCS output as raw interleaved RG16F for offline tuning.
 add_executable(SeaStateMaskDump
     "tools/SeaStateMaskDump.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/HeadlessBoot.cpp"

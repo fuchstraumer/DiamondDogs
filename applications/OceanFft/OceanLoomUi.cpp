@@ -336,8 +336,11 @@ namespace ocean_loom
         (void)ocean::DrawSlider("##mask_drift", "Drift", "patch speed along the wind", &mask.DriftSpeed, 0.0f, 15.0f,
                                 std::format("{:.1f}", mask.DriftSpeed), "m/s", false);
 
-        (void)ocean::DrawSlider("##mask_anisotropy", "Anisotropy", "along-wind stretch factor", &mask.Anisotropy, 1.0f,
-                                12.0f, std::format("{:.2f}", mask.Anisotropy), "x", false);
+        (void)ocean::DrawSlider("##mask_anisotropy", "Max anisotropy", "along-wind stretch in steady wind", &mask.Anisotropy,
+                                1.0f, 12.0f, std::format("{:.2f}", mask.Anisotropy), "x", false);
+
+        (void)ocean::DrawSlider("##mask_steadiness", "Wind steadiness", "0: short meandering windrows, 1: long straight ones",
+                                &mask.WindSteadiness, 0.0f, 1.0f, std::format("{:.2f}", mask.WindSteadiness), "", false);
 
         ocean::DrawSectionLabel("OCEAN BRDF & SHADING");
         ocean::LightingSettings& lighting = context.Settings.Lighting;

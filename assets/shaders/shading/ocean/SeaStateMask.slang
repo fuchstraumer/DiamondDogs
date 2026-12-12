@@ -1,4 +1,4 @@
-// The sea-state mask: the slick coverage (R) and the cat's-paw coverage (G) per texel of a world-space tile. The surface
+// The sea-state mask: the slick field (R) and the cat's-paw gust probability (G) per texel of a world-space tile. The surface
 // and the shading turn them into an energy scale for the wind-sea cascades. It breaks the repetition of the fine cascades with large calm and gusty patches.
 // The ocean only reads the texture, so a weather or climate simulation can write it in place of this pass.
 module SeaStateMask;
@@ -9,14 +9,17 @@ import NoiseFractal;
 import NoiseFractal4;
 import NoiseRules4;
 
+// the texel count of one side of the mask. The host pins it (OceanSeaStateMaskGraph), and it must match the image's extent
+[ls_axis_values("256, 512, 1024")][ls_axis_kind("tuning")]
+extern static const uint SEA_STATE_MASK_SIZE = 256u;
+
 internal static const float k_NoiseTwoPi = 6.283185307179586f;
 internal static const float k_InvNoiseTwoPi = 1.0f / k_NoiseTwoPi;
 
 public struct SeaStateMaskPushConstants
 {
-    // the tile's side in meters, and the texel count of that side
+    // the tile's side in meters
     public float WorldSizeMeters;
-    public uint Resolution;
     // the first octave's frequency in cycles per meter, and the octave ratios
     public float Frequency;
     public float Lacunarity;
@@ -30,6 +33,8 @@ public struct SeaStateMaskPushConstants
     // wind direction in radians (x = cos, z = sin) and along-wind stretch factor (>= 1)
     public float WindDirectionRadians;
     public float Anisotropy;
+    // scales how far the domain warp bends the slicks across the wind: more is shorter and more meandering windrows
+    public float WarpScale;
 
     public float WindForce;
 };
@@ -89,7 +94,7 @@ float2 EvaluateSeaStateCoverage(float2 uv, SeaStateMaskPushConstants push)
     const float warpY = warpField.eval(isoPos);
 
     // damp along-wind warp so windrows stay long and parallel-ish while still meandering cross-wind
-    const float warpAmplitudeMeters = 0.55f / max(push.Frequency, 1e-6f);
+    const float warpAmplitudeMeters = push.WarpScale * 0.55f / max(push.Frequency, 1e-6f);
     const float2 warpedUV = uv + (float2(warpX * 0.30f, warpY) * (warpAmplitudeMeters / worldSize));
 
     // local cat's-paws wind gusts: rounder patches of elevated short-wave energy that break up surfactant slicks
@@ -132,14 +137,14 @@ float2 EvaluateSeaStateCoverage(float2 uv, SeaStateMaskPushConstants push)
     swiss.rotateOctaves = 1;
     // normalize the swiss fractal output to [0, 1] range
     const float swiss01 = saturate((0.50f * swiss.eval(anisoPos)) + 0.50f);
-    // isolate pinched ridge crests and try to shape the falloff into a more crisp slick 
-    const float slickCore = smoothstep(0.76f, 0.90f, swiss01);
-    // cat's-paws gusts locally break up the surfactant slick film
-    const float slickCoverage = slickCore * clusterMask * (1.0f - catspawMask);
+    // the slick field, before any threshold: the pinched ridge crests of the swiss noise, lowered where the clustering
+    // mask thins the slicks out. A field below 0.64 holds no slick. The render shader thresholds it per pixel
+    // (SlickCoverageFromField in OceanRenderCommon.slang), so the edge stays crisp up close and filters well in mips
+    const float slickField = saturate(swiss01 - 0.40f * (1.0f - clusterMask));
 
-    // R: slick coverage, G: cat's-paw coverage, both in 0..1. The render shader turns coverage into energy
-    // (SeaStateEnergyFromRG in OceanRenderCommon.slang)
-    return float2(slickCoverage, catspawMask);
+    // R: slick field, G: cat's-paw gust probability, both in 0..1. The render shader turns them into coverage, and
+    // then into energy (SeaStateEvaluate in OceanRenderCommon.slang). It also removes slicks under cat's-paws
+    return float2(slickField, catspawMask);
 }
 
 // dispatch (Resolution, Resolution, 1) threads
@@ -147,11 +152,11 @@ float2 EvaluateSeaStateCoverage(float2 uv, SeaStateMaskPushConstants push)
 [numthreads(8, 8, 1)]
 void SeaStateMaskCS(uint3 id : SV_DispatchThreadID, uniform SeaStateMaskPushConstants Push)
 {
-    if (any(id.xy >= Push.Resolution.xx))
+    if (any(id.xy >= SEA_STATE_MASK_SIZE.xx))
     {
         return;
     }
 
-    const float2 uv = (float2(id.xy) + 0.5f) / float2(Push.Resolution);
+    const float2 uv = (float2(id.xy) + 0.5f) / float(SEA_STATE_MASK_SIZE);
     SeaStateMaskOut[id.xy] = EvaluateSeaStateCoverage(uv, Push);
 }

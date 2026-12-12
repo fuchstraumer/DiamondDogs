@@ -30,7 +30,7 @@ float EvaluateWhitecapCoverage(float2 surface_xz, float2 grad_x, float2 grad_y, 
     // the cascades. It is linear in the cascades and in the mips, so its filtered value is the footprint's mean
     float3 tensor = float3(0.0f);
 
-    const float seaStateEnergy = SeaStateEnergy(surface_xz, grad_x, grad_y);
+    const SeaStateSample seaStateEnergy = SeaStateEnergy(surface_xz, grad_x, grad_y);
     [unroll]
     for (int cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)
     {

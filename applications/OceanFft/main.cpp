@@ -885,7 +885,8 @@ namespace
             frameConstants.SeaStateMaskOffset =
                 ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
             frameConstants.SeaStateMaskSlickStrength = 1.0f;
-            frameConstants.SeaStateMaskCatpawStrength = 1.0f;
+            // cat's-paws show on a light sea. Above about 6 to 8 m/s the whole sea is rough, and they fade out
+            frameConstants.SeaStateMaskCatpawStrength = 1.0f - std::clamp((windPhysics.WindSpeed - 6.0f) / 2.0f, 0.0f, 1.0f);
             frameConstants.SeaStateMaskMinEnergy = seaStateMask.MinEnergy;
             frameConstants.SeaStateMaskMaxEnergy = seaStateMask.MaxEnergy;
             const float windCos = std::cos(windDirectionRadians) * frameConstants.SeaStateMaskInvSize;

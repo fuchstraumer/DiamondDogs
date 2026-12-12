@@ -360,8 +360,9 @@ public Texture2D<float4> SeabedOrdTexture;
 public Texture2D<float2> SeabedNormalTexture;
 public SamplerState SeabedSampler;
 
-// the wind-sea coverage over a world-space tile: R is the slick coverage, G the cat's-paw coverage, both in 0..1
-// (SeaStateMask.slang writes it; a weather simulation may instead). SeaStateEnergyFromRG turns it into an energy scale.
+// the wind-sea state over a world-space tile: R is the slick field (a threshold of 0.64 to 0.78 makes the slick), G the
+// cat's-paw gust probability, both in 0..1 (SeaStateMask.slang writes it; a weather simulation may instead).
+// SeaStateEvaluate turns it into coverage, and CascadeSeaStateEnergy into an energy scale.
 // It scales the cascades from OCEAN_SEA_STATE_FIRST_CASCADE on: the swell and the long waves do not feel the local wind
 [format("rg16f")]
 public Texture2D<float2> SeaStateMask;
@@ -375,81 +376,207 @@ internal float2 WorldToSeaStateUV(float2 xz)
     );
 }
 
-internal float SeaStateEnergyFromRG(float2 rg,
-                                    float slick_strength,
-                                    float catpaw_strength,
-                                    float time_seconds,
-                                    float2 surface_xz)
+// What the shading and the vertex stage need of the sea-state mask at one point. The mask holds coverage only. This
+// struct holds the policy: how much film is on the water for each wave band, and how much extra energy the gusts add.
+internal struct SeaStateSample
 {
-    const float slick = saturate(rg.x) * slick_strength;
-    const float catpaw = saturate(rg.y) * catpaw_strength;
-    // let catpaws breathe and modulare without rerunning the CS
-    const float lfo = 0.75f + (0.25f * sin((time_seconds * 0.25f) + dot(surface_xz, float2(0.0017f, 0.0011f))));
-    const float catpawLfo = catpaw * lfo;
+    // slick coverage in 0..1 for the long (cascade 2), the middle (cascade 3) and the short (cascade 4, capillary)
+    // waves. A film damps short waves first, so the long waves see it later: x and y are blurred and lag the wind
+    float3 Slick;
+    // the extra energy over the open water's 1.0, from the roiling slick edges and the cat's-paw patches
+    float Gust;
+};
 
-    // peaks at 1.0 right along slick boundary - 0 in glass core, 0 in open water
-    const float roilRing = 4.0f * slick * (1.0f - slick);
-    const float roilBoost = 0.22f * roilRing * (1.0f - catpawLfo);
+// the slick edge is a threshold on the stored field. At a texel size of 32 m (256 texels over 8192 m) the field ramps by
+// about this much per texel at an edge, and the ramp per meter does not depend on the texel count
+internal static const float k_SlickFieldPerTexel256 = 0.15f;
+internal static const float k_SlickThresholdLow = 0.64f;
+internal static const float k_SlickThresholdHigh = 0.78f;
 
-    // coverage in, energy out: open water = 1.0, roiling border + catspaw > 1.0 (up to MaxEnergy in a catspaw core),
-    // slick core drops to MinEnergy
-    const float baseline = 1.0f + roilBoost + (max(Frame.SeaStateMaskMaxEnergy - 1.0f, 0.0f) * catpawLfo);
-    return lerp(baseline, Frame.SeaStateMaskMinEnergy, slick);
+internal float SeaStateHash(float3 p)
+{
+    p = frac(p * 0.1031f);
+    p += dot(p, p.zyx + 31.32f);
+    return frac((p.x + p.y) * p.z);
 }
 
-internal float SeaStateEnergy(float2 surface_xz)
+// value noise in 0..1
+internal float SeaStateNoise(float3 p)
 {
+    const float3 cell = floor(p);
+    const float3 f = frac(p);
+    const float3 u = f * f * (3.0f - 2.0f * f);
+
+    const float n000 = SeaStateHash(cell);
+    const float n100 = SeaStateHash(cell + float3(1, 0, 0));
+    const float n010 = SeaStateHash(cell + float3(0, 1, 0));
+    const float n110 = SeaStateHash(cell + float3(1, 1, 0));
+    const float n001 = SeaStateHash(cell + float3(0, 0, 1));
+    const float n101 = SeaStateHash(cell + float3(1, 0, 1));
+    const float n011 = SeaStateHash(cell + float3(0, 1, 1));
+    const float n111 = SeaStateHash(cell + float3(1, 1, 1));
+
+    return lerp(lerp(lerp(n000, n100, u.x), lerp(n010, n110, u.x), u.y),
+                lerp(lerp(n001, n101, u.x), lerp(n011, n111, u.x), u.y),
+                u.z);
+}
+
+// Slick coverage from the mask's field (R). The compute shader stores the field before the threshold, so the
+// threshold runs here, per pixel. The edge is firm: its width is the pixel's footprint, with a floor of a few meters
+// (the bilinear fetch alone ramps the field over a texel). edge_noise (-1..1, wide and fine features together)
+// bends the edge, and only near the edge. Past the edge the film is not whole at once: ripples survive in patches
+// (ripple_noise, -1..1) and the patches thin out with the depth into the slick, as on a real film boundary.
+internal float SlickCoverageFromField(float field,
+                                      float edge_noise,
+                                      float ripple_noise,
+                                      float footprint_texels,
+                                      float field_per_texel)
+{
+    const float mid = 0.5f * (k_SlickThresholdLow + k_SlickThresholdHigh);
+    const float edgeWeight = 1.0f - saturate(abs(field - mid) / 0.12f);
+    const float bent = field + edge_noise * 0.07f * edgeWeight;
+    const float halfWidth = max(0.02f, field_per_texel * footprint_texels);
+    const float firm = smoothstep(mid - halfWidth, mid + halfWidth, bent);
+    // 0 at the edge, 1 about 6 m inside it: the film is whole past that, and only the rim is broken
+    const float depth = saturate((bent - mid) / 0.03f);
+    const float film = saturate(0.7f + 0.3f * depth + 0.4f * ripple_noise * (1.0f - depth));
+    return firm * film;
+}
+
+// Cat's-paw patches. G is the gust probability. Each pixel draws patches from noise in (x, z, t): 50 to 300 m wide,
+// carried by the mask drift (surface_xz is already drifted), and kept where the noise beats 1 - G
+internal float CatpawPatch(float2 drifted_xz, float time_seconds, float probability)
+{
+    const float t = time_seconds * 0.03f;
+    const float broad = SeaStateNoise(float3(drifted_xz / 140.0f, t));
+    const float fine = SeaStateNoise(float3(drifted_xz / 55.0f + 17.0f, t * 1.7f + 5.0f));
+    const float n = 0.65f * broad + 0.35f * fine;
+    return saturate((n - (1.0f - 1.25f * probability)) / 0.2f);
+}
+
+internal float4 SeaStateFetch(float2 xz, float2 ddx_xz, float2 ddy_xz, float mip_bias, bool use_gradients)
+{
+    const float2 uv = WorldToSeaStateUV(xz);
+    if (use_gradients)
+    {
+        const float biasScale = exp2(mip_bias);
+        const float2 ddxUv = WorldToSeaStateUV(ddx_xz) * biasScale;
+        const float2 ddyUv = WorldToSeaStateUV(ddy_xz) * biasScale;
+        return float4(SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv), 0.0f, 0.0f);
+    }
+    return float4(SeaStateMask.SampleLevel(OceanSampler, uv, mip_bias), 0.0f, 0.0f);
+}
+
+internal SeaStateSample SeaStateEvaluate(float2 surface_xz, float2 ddx_xz, float2 ddy_xz, bool use_gradients)
+{
+    SeaStateSample result;
+    result.Slick = float3(0.0f);
+    result.Gust = 0.0f;
     if (Frame.SeaStateMaskInvSize <= 0.0f)
     {
-        return 1.0f;
+        return result;
     }
 
-    const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
-    const float2 rg = SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f);
-    return SeaStateEnergyFromRG(rg, Frame.SeaStateMaskSlickStrength, Frame.SeaStateMaskCatpawStrength, View.CameraPositionTime.w, surface_xz);
+    const float2 drifted = surface_xz - Frame.SeaStateMaskOffset;
+    // the u axis of the mask is the wind direction
+    const float2 windDir = normalize(Frame.SeaStateMaskWorldToUV.xy);
+    uint maskWidth;
+    uint maskHeight;
+    SeaStateMask.GetDimensions(maskWidth, maskHeight);
+    const float maskTexels = float(maskWidth);
+    const float fieldPerTexel = k_SlickFieldPerTexel256 * 256.0f / maskTexels;
+    const float footprintUv = use_gradients
+        ? max(length(WorldToSeaStateUV(ddx_xz)), length(WorldToSeaStateUV(ddy_xz)))
+        : 0.0f;
+    const float footprintTexels = footprintUv * maskTexels;
+    const float footprintMeters = footprintUv / Frame.SeaStateMaskInvSize;
+
+    // a low-frequency warp bends the outline smoothly before the threshold (up to about 20 m, in 120 m features)
+    const float warpTime = View.CameraPositionTime.w * 0.02f;
+    const float2 outlineWarp = 40.0f * float2(SeaStateNoise(float3(drifted / 120.0f, warpTime)) - 0.5f,
+                                              SeaStateNoise(float3(drifted / 120.0f + 9.7f, warpTime + 7.3f)) - 0.5f);
+    const float2 warped = drifted + outlineWarp;
+
+    // spectral fringe: long waves read a wider mask that lags upwind, so cascade 3 survives where cascade 4 and the
+    // capillaries are already gone
+    const float2 fineRg = SeaStateFetch(warped, ddx_xz, ddy_xz, 0.0f, use_gradients).xy;
+    const float2 midRg = SeaStateFetch(warped - windDir * 25.0f, ddx_xz, ddy_xz, 1.0f, use_gradients).xy;
+    const float2 wideRg = SeaStateFetch(warped - windDir * 60.0f, ddx_xz, ddy_xz, 2.0f, use_gradients).xy;
+
+    // curdled edges: noise at 20 to 60 m, drifting with the surface and slowly changing
+    const float wideNoise = 2.0f * SeaStateNoise(float3(drifted / 35.0f, View.CameraPositionTime.w * 0.05f)) - 1.0f;
+    const float fineNoiseRaw = 2.0f * SeaStateNoise(float3(drifted / 9.0f + 31.0f, View.CameraPositionTime.w * 0.12f)) - 1.0f;
+    // a feature of 9 m or 35 m cannot show in a pixel that covers more than a part of it, so each noise fades with the
+    // pixel's footprint, and does not shimmer at a distance
+    const float fineNoise = fineNoiseRaw * (1.0f - smoothstep(2.0f, 5.0f, footprintMeters));
+    const float wideNoiseFaded = wideNoise * (1.0f - smoothstep(8.0f, 20.0f, footprintMeters));
+    const float edgeNoise = 0.6f * wideNoiseFaded + 0.4f * fineNoise;
+    const float fineSlick = SlickCoverageFromField(fineRg.x, edgeNoise, fineNoise, footprintTexels, fieldPerTexel);
+    const float midSlick = SlickCoverageFromField(midRg.x, edgeNoise, fineNoise, footprintTexels * 2.0f, fieldPerTexel);
+    const float wideSlick = SlickCoverageFromField(wideRg.x, edgeNoise, fineNoise, footprintTexels * 4.0f, fieldPerTexel);
+
+    const float patch = CatpawPatch(drifted, View.CameraPositionTime.w, saturate(fineRg.y)) * Frame.SeaStateMaskCatpawStrength;
+    const float keepSlick = (1.0f - patch) * Frame.SeaStateMaskSlickStrength;
+    result.Slick = saturate(float3(wideSlick, midSlick, fineSlick) * keepSlick);
+
+    // the ripples that form just outside the edge: a narrow band of patches, strongest at the boundary, 0 in the
+    // core and in open water
+    const float mid = 0.5f * (k_SlickThresholdLow + k_SlickThresholdHigh);
+    const float outside = saturate(1.0f - (mid - fineRg.x) / 0.12f) * (1.0f - fineSlick);
+    const float roilRing = outside * saturate(0.6f + 0.6f * fineNoise);
+    const float roilBoost = 0.30f * roilRing;
+    result.Gust = roilBoost + max(Frame.SeaStateMaskMaxEnergy - 1.0f, 0.0f) * patch;
+    return result;
 }
 
-internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
+internal SeaStateSample SeaStateEnergy(float2 surface_xz)
 {
-    if (Frame.SeaStateMaskInvSize <= 0.0f)
-    {
-        return 1.0f;
-    }
-
-    const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
-    const float2 ddxUv = WorldToSeaStateUV(ddx_xz);
-    const float2 ddyUv = WorldToSeaStateUV(ddy_xz);
-    const float2 rg = SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv);
-    return SeaStateEnergyFromRG(rg, Frame.SeaStateMaskSlickStrength, Frame.SeaStateMaskCatpawStrength, View.CameraPositionTime.w, surface_xz);
+    return SeaStateEvaluate(surface_xz, float2(0.0f), float2(0.0f), false);
 }
 
-// Frequency-dependent energy scale of one cascade: surfactant slicks and wind lulls damp waves roughly as k^2,
-// collapsing short gravity-capillary ripples (cascades 3-4) toward mirror-smooth while longer waves (cascade 2)
-// and swell (0-1) roll through intact. At 3D distance/altitude, macro cascades gently pick up the mask for breakup.
-internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_distance)
+internal SeaStateSample SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
+{
+    return SeaStateEvaluate(surface_xz, ddx_xz, ddy_xz, true);
+}
+
+// The geometric-mean wavenumber, in rad/m, of the wind-sea cascades from OCEAN_SEA_STATE_FIRST_CASCADE on. They come
+// from the band edges [600, 105.3, 18.49, 3.245, 0.57, 0.1] m (ocean_fft_support.py), and do not depend on the FFT size
+internal static const float k_SeaStateCascadeWavenumber[3] = { 0.81f, 4.6f, 26.0f };
+// the capillary ripples under the finest cascade
+internal static const float k_SeaStateCapillaryWavenumber = 120.0f;
+
+// 0 for waves of metres, 1 for waves of centimetres. A film damps decimetre waves and shorter, and lets the
+// gravity waves of metres pass
+internal float SeaStateShortness(float wavenumber)
+{
+    return smoothstep(0.0f, log2(40.0f), log2(max(wavenumber, 1e-3f)));
+}
+
+internal float SeaStateBandEnergy(float wavenumber, float slick, float gust, float view_distance)
 {
     const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
-    const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
-    const float calmBand = smoothstep(0.42f, 0.96f, energy);
+    const float shortness = SeaStateShortness(wavenumber);
+    // one curve for the shading and the vertices: the film's floor falls with the wavenumber, and the gusts load the
+    // short waves, which answer a gust in seconds
+    const float slickEnergy = lerp(1.0f, lerp(1.0f, Frame.SeaStateMaskMinEnergy, shortness), slick);
+    const float gustEnergy = 1.0f + gust * (1.0f + 0.15f * farBlend) * lerp(0.15f, 1.0f, shortness);
+    return slickEnergy * gustEnergy;
+}
 
+// Energy scale of one cascade. Cascades from OCEAN_SEA_STATE_FIRST_CASCADE on follow the damping curve. The swell
+// (0-1) does not feel the local wind, but at 3D distance/altitude the macro cascades pick up the mask for breakup.
+internal float CascadeSeaStateEnergy(uint cascade, SeaStateSample sea_state, float view_distance)
+{
     if (cascade >= OCEAN_SEA_STATE_FIRST_CASCADE)
     {
-        float calmFloor = 0.60f;
-
-        if (cascade == 3u)
-        {
-            calmFloor = 0.22f;
-        }
-        else if (cascade >= 4u)
-        {
-            calmFloor = 0.04f;
-        }
-
-        const float calmEnergy = lerp(calmFloor, 1.0f, calmBand);
-        return (energy < 1.0f) ? calmEnergy : gustEnergy;
+        const uint band = min(cascade - OCEAN_SEA_STATE_FIRST_CASCADE, 2u);
+        const float slick = (band == 0u) ? sea_state.Slick.x : ((band == 1u) ? sea_state.Slick.y : sea_state.Slick.z);
+        return SeaStateBandEnergy(k_SeaStateCascadeWavenumber[band], slick, sea_state.Gust, view_distance);
     }
 
-    const float macroEnergy = (energy < 1.0f) ? lerp(0.55f, 1.0f, calmBand) : gustEnergy;
+    const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
+    const float macroEnergy =
+        lerp(1.0f, 0.55f, sea_state.Slick.x) * (1.0f + sea_state.Gust * (1.0f + 0.15f * farBlend));
 
     if (cascade == 1u)
     {
@@ -461,14 +588,10 @@ internal float CascadeSeaStateEnergy(uint cascade, float energy, float view_dist
     return lerp(1.0f, macroEnergy, strength);
 }
 
-// Capillary ripple (< 10 cm) energy scale: deepest slick collapse so calm ribbons go genuinely glassy
-internal float CapillarySeaStateEnergy(float energy, float view_distance)
+// Capillary ripple (< 10 cm) energy scale: the same curve, at the top of the spectrum
+internal float CapillarySeaStateEnergy(SeaStateSample sea_state, float view_distance)
 {
-    const float farBlend = smoothstep(1000.0f, 6000.0f, view_distance);
-    const float gustEnergy = 1.0f + max(0.0f, energy - 1.0f) * (1.0f + 0.15f * farBlend);
-    const float calmBand = smoothstep(0.42f, 0.96f, energy);
-    const float calmEnergy = lerp(0.015f, 1.0f, calmBand * calmBand);
-    return (energy < 1.0f) ? calmEnergy : gustEnergy;
+    return SeaStateBandEnergy(k_SeaStateCapillaryWavenumber, sea_state.Slick.z, sea_state.Gust, view_distance);
 }
 
 internal float4 WorldToClip(float3 world_position)

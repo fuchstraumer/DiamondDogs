@@ -32,12 +32,15 @@ namespace ocean
         bool UseBillow{ true };
         // the energy scale at the core of a slick and at the core of a cat's-paw patch; 1 is the authored sea state. The
         // mask holds coverage only. The render shader applies these (SeaStateEnergyFromRG)
-        float MinEnergy{ 0.40f };
+        float MinEnergy{ 0.05f };
         float MaxEnergy{ 1.45f };
         // how fast the patches travel with the wind, in m/s
         float DriftSpeed{ 3.0f };
-        // along-wind stretch factor (>= 1) for the slicks
+        // the along-wind stretch factor (>= 1) of the slicks on a day of perfectly steady wind. WindSteadiness picks a
+        // value between 1.5 and this
         float Anisotropy{ 8.0f };
+        // 0: gusty wind of low mean speed, short and meandering windrows. 1: steady, united wind, long straight ones
+        float WindSteadiness{ 0.5f };
     };
 
     struct SeaSettings
