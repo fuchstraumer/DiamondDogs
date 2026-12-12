@@ -19,6 +19,10 @@ where 1 - |z| loses digits:
 - Face to direction: in a polar cap, sin(theta) comes from the ring distance from the pole, not from sqrt(1 - z^2).
 - Direction to face: the distance from the pole is sqrt(3 sin^2(theta) / (1 + |z|)), not sqrt(3 (1 - |z|)).
 
+`HealpixFaceToDirection4` is the same map for 4 face points at once (`math::DoubleVector`, AVX2 where the build has
+it). Both branches run and a select keeps one per lane; sin and cos come from `math::SinCos`. It stays within 4e-15
+of the scalar map (worst seen 1.3e-15, under 0.01 mm at Earth radius): `SinCos` is within 2 ulp, and phi reaches 2 pi.
+
 **The map is not smooth everywhere.** Inside the 8 polar faces, along |z| = 2/3, its derivative jumps. Positions are
 continuous, so a surface made from it has no cracks, but the density of points changes there. Compute normals from
 displaced positions, not from the map's derivatives.

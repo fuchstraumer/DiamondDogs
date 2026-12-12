@@ -4,7 +4,6 @@
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
-#include <unordered_set>
 #include <vector>
 
 // The T1 terrain LOD on the CPU (README.md, "Terrain LOD"; terrain plan section 4): a restricted quadtree over the 12
@@ -64,6 +63,37 @@ namespace planet_view
         uint32_t DeepestLevel;
     };
 
+    // One quadtree node: the HEALPix pixel (Face, X, Y) at order Level, and its nested index at that order
+    struct LodNode
+    {
+        uint32_t Face;
+        uint32_t Level;
+        uint32_t X;
+        uint32_t Y;
+        uint64_t Nested;
+    };
+
+    // An open-addressing set of node keys (linear probing). Clear keeps the memory, so a selection allocates nothing
+    // once the set has grown to the largest tree.
+    class LodNodeSet
+    {
+    public:
+        LodNodeSet();
+
+        void Clear() noexcept;
+        // Returns true when the key was not in the set
+        bool Insert(uint64_t key);
+        [[nodiscard]] bool Contains(uint64_t key) const noexcept;
+
+    private:
+        [[nodiscard]] size_t slotOf(uint64_t key) const noexcept;
+        void grow();
+
+        std::vector<uint64_t> slots;
+        size_t count;
+        uint32_t shift;
+    };
+
     class TerrainLod
     {
     public:
@@ -82,34 +112,39 @@ namespace planet_view
             float Max;
         };
 
-        struct NodeBounds
+        // the bounds of 4 nodes, one per lane
+        struct NodeBounds4
         {
-            math::Double3 Centre;
-            math::Double3 BoundCentre;
-            double BoundRadius;
-            double DrawnMin;
-            double DrawnMax;
+            math::DoubleVector3x4 Centre;
+            math::DoubleVector3x4 BoundCentre;
+            math::DoubleVector BoundRadius;
+            math::DoubleVector DrawnMin;
+            math::DoubleVector DrawnMax;
         };
 
         [[nodiscard]] HeightRange rangeOf(uint32_t face, uint32_t level, uint32_t x, uint32_t y) const noexcept;
-        [[nodiscard]] NodeBounds boundsOf(uint32_t face, uint32_t level, uint32_t x, uint32_t y, double height_scale) const;
-        [[nodiscard]] bool belowHorizon(const NodeBounds& bounds, const math::Double3& eye) const noexcept;
-        [[nodiscard]] bool insideFrustum(const NodeBounds& bounds, const LodView& view) const noexcept;
-        [[nodiscard]] bool shouldSplit(uint32_t level, const NodeBounds& bounds, const LodView& view) const noexcept;
-        [[nodiscard]] LodPatch makeLeaf(uint32_t face, uint32_t level, uint32_t x, uint32_t y, const LodView& view) const;
-        void addChildren(uint32_t face, uint32_t level, uint32_t x, uint32_t y, const LodView& view,
-                         std::vector<LodPatch>& out) const;
-        [[nodiscard]] bool needsBalanceSplit(const LodPatch& leaf) const;
-        [[nodiscard]] uint32_t coarserEdgesOf(const LodPatch& leaf) const;
+        [[nodiscard]] NodeBounds4 boundsOf(const std::array<LodNode, 4>& nodes, double height_scale) const noexcept;
+        [[nodiscard]] uint32_t hiddenLanes(const NodeBounds4& bounds, const math::Double3& eye) const noexcept;
+        [[nodiscard]] uint32_t splitLanes(const std::array<LodNode, 4>& nodes, const NodeBounds4& bounds,
+                                          const LodView& view) const noexcept;
+        void insertSplit(const LodNode& node);
+        // Splits a node and every ancestor that is not split yet; returns the count of new splits
+        uint32_t forceSplit(uint32_t level, uint64_t nested);
+        [[nodiscard]] uint32_t balance();
+        void emitLeaves(const LodView& view, std::vector<LodPatch>& leaves);
+        [[nodiscard]] uint32_t coarserEdgesOf(const LodNode& node) const;
 
         double radius;
         uint32_t dataOrder;
         uint32_t maxLevel;
         // per face, per level 0..dataOrder: the min and max elevation (m) a bilinear sample can take in each node
         std::vector<std::vector<std::vector<HeightRange>>> ranges;
-        // the split nodes of the current selection, key = (level << 48) | nested index
-        std::unordered_set<uint64_t> splitNodes;
-        std::vector<LodPatch> scratch;
+        // the split nodes of the current selection, key = (level << 48) | nested index, and the same nodes per level
+        LodNodeSet splitNodes;
+        std::vector<std::vector<uint64_t>> splitByLevel;
+        math::DoubleFrustumSoA frustum{};
+        std::vector<LodNode> pending;
+        std::vector<LodNode> leafNodes;
     };
 }
 

@@ -76,21 +76,28 @@ namespace
                 const uint64_t neighbour = static_cast<uint64_t>(neighbours[slots[bit]]);
                 const bool coarser = (leaf.CoarserEdges >> bit) & 1u;
 
-                if (coarser)
-                {
-                    EXPECT_TRUE(keys.contains(KeyOf(leaf.Level - 1u, geo::HealpixParent(neighbour))));
-                    continue;
-                }
+                // the leaf that covers the neighbour pixel: the pixel itself or an ancestor; none means the
+                // neighbour is split finer, which the check from the finer side covers
+                int64_t coveringLevel = -1;
 
-                // the same level, or one finer: no leaf two levels finer lies inside the neighbour
-                for (const planet_view::LodPatch& other : leaves)
+                for (uint32_t up = 0u; up <= leaf.Level; ++up)
                 {
-                    if (other.Level >= leaf.Level + 2u)
+                    if (keys.contains(KeyOf(leaf.Level - up, neighbour >> (2u * up))))
                     {
-                        const uint64_t ancestor = NestedOf(other) >> (2u * (other.Level - leaf.Level));
-                        EXPECT_NE(ancestor, neighbour) << "leaf two levels finer beside level " << leaf.Level;
+                        coveringLevel = static_cast<int64_t>(leaf.Level - up);
+                        break;
                     }
                 }
+
+                // across an edge the levels differ by at most one, and the crack bit names the coarser side
+                if (coveringLevel >= 0)
+                {
+                    EXPECT_GE(coveringLevel + 1, static_cast<int64_t>(leaf.Level)) << "two levels coarser beside level " << leaf.Level;
+                }
+
+                // -1 (no covering leaf) must not read as "one level up" beside a level-0 leaf
+                const bool coveredCoarser = (coveringLevel >= 0) && (coveringLevel + 1 == static_cast<int64_t>(leaf.Level));
+                EXPECT_EQ(coarser, coveredCoarser) << "crack bit " << bit << " at level " << leaf.Level;
             }
         }
     }
@@ -168,4 +175,30 @@ TEST(TerrainLod, OffscreenNodesDoNotSplit)
 
     EXPECT_LT(culled.size(), all.size());
     ExpectRestrictedCover(culled);
+}
+
+// TerrainLod walks children as nested = 4 * parent + k, at pixel (2x + (k & 1), 2y + (k >> 1))
+TEST(TerrainLod, NestedChildMatchesFacePixel)
+{
+    for (uint32_t level = 0u; level < 6u; ++level)
+    {
+        const uint32_t side = 1u << level;
+
+        for (uint32_t face = 0u; face < 12u; ++face)
+        {
+            for (uint32_t y = 0u; y < side; y += (side > 4u) ? 3u : 1u)
+            {
+                for (uint32_t x = 0u; x < side; x += (side > 4u) ? 3u : 1u)
+                {
+                    const uint64_t parent = geo::HealpixFromFacePixel(geo::HealpixFacePixel{ .Face = face, .X = x, .Y = y }, level);
+
+                    for (uint32_t child = 0u; child < 4u; ++child)
+                    {
+                        const geo::HealpixFacePixel pixel{ .Face = face, .X = 2u * x + (child & 1u), .Y = 2u * y + (child >> 1u) };
+                        EXPECT_EQ(geo::HealpixFromFacePixel(pixel, level + 1u), 4u * parent + child);
+                    }
+                }
+            }
+        }
+    }
 }

@@ -24,9 +24,117 @@ namespace planet_view
             return (uint64_t{ level } << 48u) | nested;
         }
 
-        [[nodiscard]] uint64_t NestedOf(uint32_t face, uint32_t level, uint32_t x, uint32_t y) noexcept
+        constexpr uint64_t k_EmptySlot = ~uint64_t{ 0 };
+        constexpr uint32_t k_InitialSlotBits = 12u;
+
+        // child k of a nested pixel is (2x + (k & 1), 2y + (k >> 1)): the nested index puts x in the even bits
+        [[nodiscard]] LodNode ChildOf(const LodNode& parent, uint32_t child) noexcept
         {
-            return geo::HealpixFromFacePixel(geo::HealpixFacePixel{ .Face = face, .X = x, .Y = y }, level);
+            return LodNode
+            {
+                .Face = parent.Face,
+                .Level = parent.Level + 1u,
+                .X = 2u * parent.X + (child & 1u),
+                .Y = 2u * parent.Y + (child >> 1u),
+                .Nested = 4u * parent.Nested + child,
+            };
+        }
+
+        [[nodiscard]] LodNode RootOf(uint32_t face) noexcept
+        {
+            return LodNode{ .Face = face, .Level = 0u, .X = 0u, .Y = 0u, .Nested = face };
+        }
+
+        [[nodiscard]] math::Double3 Lane(const math::DoubleVector3x4& points, size_t lane) noexcept
+        {
+            const std::array<double, 4> x{ points.x.x(), points.x.y(), points.x.z(), points.x.w() };
+            const std::array<double, 4> y{ points.y.x(), points.y.y(), points.y.z(), points.y.w() };
+            const std::array<double, 4> z{ points.z.x(), points.z.y(), points.z.z(), points.z.w() };
+            return math::Double3{ x[lane], y[lane], z[lane] };
+        }
+
+        [[nodiscard]] math::DoubleVector LanesOf(double l0, double l1, double l2, double l3) noexcept
+        {
+            return math::DoubleVector{ l0, l1, l2, l3 };
+        }
+    }
+
+    LodNodeSet::LodNodeSet() :
+        slots(size_t{ 1 } << k_InitialSlotBits, k_EmptySlot),
+        count{ 0u },
+        shift{ 64u - k_InitialSlotBits }
+    {
+    }
+
+    void LodNodeSet::Clear() noexcept
+    {
+        std::fill(slots.begin(), slots.end(), k_EmptySlot);
+        count = 0u;
+    }
+
+    size_t LodNodeSet::slotOf(uint64_t key) const noexcept
+    {
+        // Fibonacci hashing: the high bits of key * 2^64 / golden ratio
+        return static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> shift);
+    }
+
+    bool LodNodeSet::Insert(uint64_t key)
+    {
+        // keep the load at or below one half, so probes stay short
+        if (2u * (count + 1u) > slots.size())
+        {
+            grow();
+        }
+
+        const size_t mask = slots.size() - 1u;
+
+        for (size_t slot = slotOf(key);; slot = (slot + 1u) & mask)
+        {
+            if (slots[slot] == key)
+            {
+                return false;
+            }
+
+            if (slots[slot] == k_EmptySlot)
+            {
+                slots[slot] = key;
+                ++count;
+                return true;
+            }
+        }
+    }
+
+    bool LodNodeSet::Contains(uint64_t key) const noexcept
+    {
+        const size_t mask = slots.size() - 1u;
+
+        for (size_t slot = slotOf(key);; slot = (slot + 1u) & mask)
+        {
+            if (slots[slot] == key)
+            {
+                return true;
+            }
+
+            if (slots[slot] == k_EmptySlot)
+            {
+                return false;
+            }
+        }
+    }
+
+    void LodNodeSet::grow()
+    {
+        std::vector<uint64_t> old = std::move(slots);
+        slots.assign(old.size() * 2u, k_EmptySlot);
+        --shift;
+        count = 0u;
+
+        for (const uint64_t key : old)
+        {
+            if (key != k_EmptySlot)
+            {
+                (void)Insert(key);
+            }
         }
     }
 
@@ -34,7 +142,8 @@ namespace planet_view
         radius{ planet_radius },
         dataOrder{ field.Order },
         maxLevel{ (field.Order >= 2u) ? field.Order - 2u : 0u },
-        ranges(geo::k_HealpixFaceCount)
+        ranges(geo::k_HealpixFaceCount),
+        splitByLevel((field.Order >= 2u) ? field.Order - 1u : 1u)
     {
         const uint32_t side = 1u << dataOrder;
         std::vector<float> layers(field.Elevation_m.size());
@@ -130,162 +239,191 @@ namespace planet_view
         return ranges[face][level][uint64_t{ y } * side + x];
     }
 
-    TerrainLod::NodeBounds TerrainLod::boundsOf(uint32_t face, uint32_t level, uint32_t x, uint32_t y,
-                                                double height_scale) const
+    TerrainLod::NodeBounds4 TerrainLod::boundsOf(const std::array<LodNode, 4>& nodes, double height_scale) const noexcept
     {
-        const HeightRange range = rangeOf(face, level, x, y);
-        const double drawnMin = std::max(static_cast<double>(range.Min), 0.0) * height_scale;
-        const double drawnMax = std::max(static_cast<double>(range.Max), 0.0) * height_scale;
-        const double side = 1.0 / static_cast<double>(1u << level);
+        using math::DoubleVector;
 
-        std::array<math::Double3, 9> directions{};
+        std::array<double, 4> drawnMin{};
+        std::array<double, 4> drawnMax{};
+        std::array<double, 4> side{};
+        std::array<uint32_t, 4> faces{};
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            const LodNode& node = nodes[lane];
+            const HeightRange range = rangeOf(node.Face, node.Level, node.X, node.Y);
+            drawnMin[lane] = std::max(static_cast<double>(range.Min), 0.0) * height_scale;
+            drawnMax[lane] = std::max(static_cast<double>(range.Max), 0.0) * height_scale;
+            side[lane] = 1.0 / static_cast<double>(1u << node.Level);
+            faces[lane] = node.Face;
+        }
+
+        const DoubleVector sides = LanesOf(side[0], side[1], side[2], side[3]);
+        const DoubleVector originX = LanesOf(nodes[0].X, nodes[1].X, nodes[2].X, nodes[3].X);
+        const DoubleVector originY = LanesOf(nodes[0].Y, nodes[1].Y, nodes[2].Y, nodes[3].Y);
+
+        // the 9 sample points: corners, edge midpoints and centre; sample 4 is the centre
+        std::array<math::DoubleVector3x4, 9> directions{};
 
         for (uint32_t sample = 0u; sample < 9u; ++sample)
         {
-            const geo::HealpixFacePoint point
-            {
-                .Face = face,
-                .X = (static_cast<double>(x) + 0.5 * static_cast<double>(sample % 3u)) * side,
-                .Y = (static_cast<double>(y) + 0.5 * static_cast<double>(sample / 3u)) * side,
-            };
-            directions[sample] = geo::HealpixFaceToDirection(point);
+            const DoubleVector x = (originX + DoubleVector::Replicate(0.5 * static_cast<double>(sample % 3u))) * sides;
+            const DoubleVector y = (originY + DoubleVector::Replicate(0.5 * static_cast<double>(sample / 3u))) * sides;
+            directions[sample] = geo::HealpixFaceToDirection4(faces, x, y);
         }
 
-        // sample 4 is the patch centre
-        NodeBounds bounds{};
+        NodeBounds4 bounds{};
+        bounds.DrawnMin = LanesOf(drawnMin[0], drawnMin[1], drawnMin[2], drawnMin[3]);
+        bounds.DrawnMax = LanesOf(drawnMax[0], drawnMax[1], drawnMax[2], drawnMax[3]);
+
+        const DoubleVector radii = DoubleVector::Replicate(radius);
+        const DoubleVector lowRadius = radii + bounds.DrawnMin;
+        const DoubleVector highRadius = radii + bounds.DrawnMax;
         bounds.Centre = directions[4] * radius;
-        bounds.BoundCentre = directions[4] * (radius + 0.5 * (drawnMin + drawnMax));
-        bounds.DrawnMin = drawnMin;
-        bounds.DrawnMax = drawnMax;
+        bounds.BoundCentre = directions[4] * (radii + (bounds.DrawnMin + bounds.DrawnMax) * 0.5);
 
-        double farthest = 0.0;
+        DoubleVector farthest = DoubleVector::Zero();
 
-        for (const math::Double3& direction : directions)
+        for (const math::DoubleVector3x4& direction : directions)
         {
-            farthest = std::max(farthest, (direction * (radius + drawnMin) - bounds.BoundCentre).Length());
-            farthest = std::max(farthest, (direction * (radius + drawnMax) - bounds.BoundCentre).Length());
+            farthest = farthest.Max((direction * lowRadius - bounds.BoundCentre).Length());
+            farthest = farthest.Max((direction * highRadius - bounds.BoundCentre).Length());
         }
 
         bounds.BoundRadius = farthest * k_BoundMargin;
         return bounds;
     }
 
-    bool TerrainLod::belowHorizon(const NodeBounds& bounds, const math::Double3& eye) const noexcept
+    uint32_t TerrainLod::hiddenLanes(const NodeBounds4& bounds, const math::Double3& eye) const noexcept
     {
+        using math::DoubleVector;
+
         const double eyeDistance = eye.Length();
 
         if (eyeDistance <= radius)
         {
-            return false;
+            return 0u;
         }
 
-        // the sea sphere occludes: drawn heights never go below sea level
-        const double cosAngle = std::clamp(eye.Dot(bounds.Centre) / (eyeDistance * radius), -1.0, 1.0);
-        const double angle = std::acos(cosAngle);
-        const double patchAngle = std::asin(std::min(bounds.BoundRadius / radius, 1.0));
-        const double eyeHorizon = std::acos(radius / eyeDistance);
-        const double patchHorizon = std::acos(radius / (radius + bounds.DrawnMax));
-        return angle - patchAngle > eyeHorizon + patchHorizon;
+        // The sea sphere occludes: drawn heights never go below sea level. A node is hidden when the angle from the eye
+        // to its centre is more than S = E + P + A: E the eye's horizon angle, P the horizon angle of the node's highest
+        // point, A the node's angular radius. Cosines and sines only, no acos (README.md, "Terrain LOD").
+        const DoubleVector one = DoubleVector::Replicate(1.0);
+        const DoubleVector zero = DoubleVector::Zero();
+        const double cosE = radius / eyeDistance;
+        const double sinE = std::sqrt(1.0 - cosE * cosE);
+        const DoubleVector cosP = DoubleVector::Replicate(radius) / (DoubleVector::Replicate(radius) + bounds.DrawnMax);
+        const DoubleVector sinP = (one - cosP * cosP).Max(zero).Sqrt();
+        const DoubleVector sinA = (bounds.BoundRadius / radius).Min(one);
+        const DoubleVector cosA = (one - sinA * sinA).Max(zero).Sqrt();
+        const DoubleVector cosU = cosP * cosE - sinP * sinE;
+        const DoubleVector sinU = cosP * sinE + sinP * cosE;
+        const DoubleVector cosS = cosU * cosA - sinU * sinA;
+        const DoubleVector sinS = sinU * cosA + cosU * sinA;
+
+        // sin S < 0 means S > pi: nothing hides the node
+        const DoubleVector cosAngle = (math::DoubleVector3x4::Replicate(eye).Dot(bounds.Centre) / (eyeDistance * radius)).Clamp(-one, one);
+        const math::VectorMaskD hidden = sinS.CompareGreaterOrEqual(zero) & cosAngle.CompareLess(cosS);
+        return hidden.LaneBits();
     }
 
-    bool TerrainLod::insideFrustum(const NodeBounds& bounds, const LodView& view) const noexcept
+    uint32_t TerrainLod::splitLanes(const std::array<LodNode, 4>& nodes, const NodeBounds4& bounds, const LodView& view) const noexcept
     {
-        for (const LodPlane& plane : view.Frustum)
+        using math::DoubleVector;
+
+        std::array<double, 4> sag{};
+        uint32_t splittable = 0u;
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
         {
-            if (plane.Normal.Dot(bounds.BoundCentre) + plane.Offset < -bounds.BoundRadius)
+            // the sag of one flat quad on the sphere: length^2 / 8R
+            const double quadLength = radius * k_FaceAngle / static_cast<double>(1u << nodes[lane].Level) /
+                                      static_cast<double>(k_LodPatchQuads);
+            sag[lane] = quadLength * quadLength / (8.0 * radius);
+
+            if (nodes[lane].Level < maxLevel)
             {
-                return false;
+                splittable |= 1u << lane;
             }
         }
 
-        return true;
+        // the error of one quad: the height range spread over the patch, plus the sag
+        const DoubleVector heightError = (bounds.DrawnMax - bounds.DrawnMin) / static_cast<double>(k_LodPatchQuads);
+        const DoubleVector error = heightError + LanesOf(sag[0], sag[1], sag[2], sag[3]);
+        const DoubleVector distance = ((math::DoubleVector3x4::Replicate(view.EyePlanet) - bounds.BoundCentre).Length() - bounds.BoundRadius)
+                                          .Max(DoubleVector::Replicate(k_MinErrorDistance));
+        const DoubleVector projected = error * view.ProjectionScale / distance;
+        const uint32_t overThreshold = projected.CompareGreater(DoubleVector::Replicate(view.PixelThreshold)).LaneBits();
+
+        // a hidden or off-screen node does not split; the balance pass splits it where a neighbour needs it
+        const uint32_t outside = frustum.SpheresOutside<5u>(bounds.BoundCentre, bounds.BoundRadius).LaneBits();
+        const uint32_t hidden = hiddenLanes(bounds, view.EyePlanet);
+        return overThreshold & splittable & ~outside & ~hidden & 0xFu;
     }
 
-    bool TerrainLod::shouldSplit(uint32_t level, const NodeBounds& bounds, const LodView& view) const noexcept
+    void TerrainLod::insertSplit(const LodNode& node)
     {
-        if (level >= maxLevel)
+        if (splitNodes.Insert(NodeKey(node.Level, node.Nested)))
         {
-            return false;
-        }
-
-        // the error of one quad: the height range spread over the patch, plus the sag of a flat quad on the sphere
-        const double quadLength = radius * k_FaceAngle / static_cast<double>(1u << level) / static_cast<double>(k_LodPatchQuads);
-        const double sag = quadLength * quadLength / (8.0 * radius);
-        const double heightError = (bounds.DrawnMax - bounds.DrawnMin) / static_cast<double>(k_LodPatchQuads);
-        const double distance = std::max((view.EyePlanet - bounds.BoundCentre).Length() - bounds.BoundRadius,
-                                         k_MinErrorDistance);
-        const double projected = (heightError + sag) * view.ProjectionScale / distance;
-        return projected > view.PixelThreshold;
-    }
-
-    LodPatch TerrainLod::makeLeaf(uint32_t face, uint32_t level, uint32_t x, uint32_t y, const LodView& view) const
-    {
-        const NodeBounds bounds = boundsOf(face, level, x, y, view.HeightScale);
-
-        return LodPatch
-        {
-            .Face = face,
-            .Level = level,
-            .X = x,
-            .Y = y,
-            .CoarserEdges = 0u,
-            .Hidden = belowHorizon(bounds, view.EyePlanet),
-            .CentrePlanet = bounds.Centre,
-            .BoundCentrePlanet = bounds.BoundCentre,
-            .BoundRadius = bounds.BoundRadius,
-        };
-    }
-
-    void TerrainLod::addChildren(uint32_t face, uint32_t level, uint32_t x, uint32_t y, const LodView& view,
-                                 std::vector<LodPatch>& out) const
-    {
-        for (uint32_t child = 0u; child < 4u; ++child)
-        {
-            out.push_back(makeLeaf(face, level + 1u, 2u * x + (child & 1u), 2u * y + (child >> 1u), view));
+            splitByLevel[node.Level].push_back(node.Nested);
         }
     }
 
-    bool TerrainLod::needsBalanceSplit(const LodPatch& leaf) const
+    uint32_t TerrainLod::forceSplit(uint32_t level, uint64_t nested)
     {
-        if (leaf.Level + 2u > maxLevel)
+        uint32_t added = 0u;
+
+        // an ancestor already in the set means every node above it is in the set too
+        while (splitNodes.Insert(NodeKey(level, nested)))
         {
-            return false;
-        }
+            splitByLevel[level].push_back(nested);
+            ++added;
 
-        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(NestedOf(leaf.Face, leaf.Level, leaf.X, leaf.Y), leaf.Level);
-
-        for (const size_t slot : k_EdgeNeighbourSlots)
-        {
-            const uint64_t neighbour = static_cast<uint64_t>(neighbours[slot]);
-
-            if (!splitNodes.contains(NodeKey(leaf.Level, neighbour)))
+            if (level == 0u)
             {
-                continue;
+                break;
             }
 
-            // a split child of the neighbour means leaves two levels finer than this one may touch it
-            const uint64_t firstChild = geo::HealpixFirstChild(neighbour);
+            --level;
+            nested >>= 2u;
+        }
 
-            for (uint64_t child = 0u; child < 4u; ++child)
+        return added;
+    }
+
+    uint32_t TerrainLod::balance()
+    {
+        // The tree is restricted when every split node's edge neighbours exist, that is when each neighbour's parent is
+        // split. Finest level first: a forced split lands one level up, and its own neighbours are checked when the
+        // loop reaches that level.
+        uint32_t added = 0u;
+
+        for (uint32_t level = static_cast<uint32_t>(splitByLevel.size()) - 1u; level > 0u; --level)
+        {
+            const std::vector<uint64_t>& nodes = splitByLevel[level];
+
+            for (size_t index = 0u; index < nodes.size(); ++index)
             {
-                if (splitNodes.contains(NodeKey(leaf.Level + 1u, firstChild + child)))
+                const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(nodes[index], level);
+
+                for (const size_t slot : k_EdgeNeighbourSlots)
                 {
-                    return true;
+                    added += forceSplit(level - 1u, geo::HealpixParent(static_cast<uint64_t>(neighbours[slot])));
                 }
             }
         }
 
-        return false;
+        return added;
     }
 
-    uint32_t TerrainLod::coarserEdgesOf(const LodPatch& leaf) const
+    uint32_t TerrainLod::coarserEdgesOf(const LodNode& node) const
     {
-        if (leaf.Level == 0u)
+        if (node.Level == 0u)
         {
             return 0u;
         }
 
-        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(NestedOf(leaf.Face, leaf.Level, leaf.X, leaf.Y), leaf.Level);
+        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(node.Nested, node.Level);
         uint32_t mask = 0u;
 
         for (size_t bit = 0u; bit < k_EdgeNeighbourSlots.size(); ++bit)
@@ -293,7 +431,7 @@ namespace planet_view
             const uint64_t neighbour = static_cast<uint64_t>(neighbours[k_EdgeNeighbourSlots[bit]]);
 
             // the neighbour node exists only when its parent was split; otherwise the parent is the leaf there
-            if (!splitNodes.contains(NodeKey(leaf.Level - 1u, geo::HealpixParent(neighbour))))
+            if (!splitNodes.Contains(NodeKey(node.Level - 1u, geo::HealpixParent(neighbour))))
             {
                 mask |= 1u << bit;
             }
@@ -302,71 +440,132 @@ namespace planet_view
         return mask;
     }
 
-    LodStats TerrainLod::Select(const LodView& view, std::vector<LodPatch>& leaves)
+    void TerrainLod::emitLeaves(const LodView& view, std::vector<LodPatch>& leaves)
     {
-        splitNodes.clear();
-        leaves.clear();
-
-        LodStats stats{};
-        std::vector<std::array<uint32_t, 4>> pending;
+        leafNodes.clear();
+        pending.clear();
 
         for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
         {
-            pending.push_back({ face, 0u, 0u, 0u });
+            pending.push_back(RootOf(face));
         }
 
         while (!pending.empty())
         {
-            const auto [face, level, x, y] = pending.back();
+            const LodNode node = pending.back();
             pending.pop_back();
 
-            const NodeBounds bounds = boundsOf(face, level, x, y, view.HeightScale);
-            const bool hidden = belowHorizon(bounds, view.EyePlanet);
-
-            // a hidden or off-screen node does not split; the balance pass below splits it where a neighbour needs it
-            if (!hidden && insideFrustum(bounds, view) && shouldSplit(level, bounds, view))
+            if (!splitNodes.Contains(NodeKey(node.Level, node.Nested)))
             {
-                splitNodes.insert(NodeKey(level, NestedOf(face, level, x, y)));
-
-                for (uint32_t child = 0u; child < 4u; ++child)
-                {
-                    pending.push_back({ face, level + 1u, 2u * x + (child & 1u), 2u * y + (child >> 1u) });
-                }
-
+                leafNodes.push_back(node);
                 continue;
             }
 
-            leaves.push_back(makeLeaf(face, level, x, y, view));
+            for (uint32_t child = 0u; child < 4u; ++child)
+            {
+                pending.push_back(ChildOf(node, child));
+            }
         }
 
-        // restrict the tree: neighbouring leaves differ by at most one level, so one crack mask per edge is enough
-        bool changed = true;
-
-        while (changed)
+        // bounds and the horizon in batches of 4; a short last batch repeats its last node
+        for (size_t first = 0u; first < leafNodes.size(); first += 4u)
         {
-            changed = false;
-            scratch.clear();
+            const size_t count = std::min<size_t>(4u, leafNodes.size() - first);
+            std::array<LodNode, 4> batch{};
 
-            for (const LodPatch& leaf : leaves)
+            for (size_t lane = 0u; lane < 4u; ++lane)
             {
-                if (!needsBalanceSplit(leaf))
+                batch[lane] = leafNodes[first + std::min(lane, count - 1u)];
+            }
+
+            const NodeBounds4 bounds = boundsOf(batch, view.HeightScale);
+            const uint32_t hidden = hiddenLanes(bounds, view.EyePlanet);
+            const std::array<double, 4> boundRadius{ bounds.BoundRadius.x(), bounds.BoundRadius.y(), bounds.BoundRadius.z(),
+                                                     bounds.BoundRadius.w() };
+
+            for (size_t lane = 0u; lane < count; ++lane)
+            {
+                const LodNode& node = batch[lane];
+                leaves.push_back(LodPatch
                 {
-                    scratch.push_back(leaf);
+                    .Face = node.Face,
+                    .Level = node.Level,
+                    .X = node.X,
+                    .Y = node.Y,
+                    .CoarserEdges = coarserEdgesOf(node),
+                    .Hidden = ((hidden >> lane) & 1u) != 0u,
+                    .CentrePlanet = Lane(bounds.Centre, lane),
+                    .BoundCentrePlanet = Lane(bounds.BoundCentre, lane),
+                    .BoundRadius = boundRadius[lane],
+                });
+            }
+        }
+    }
+
+    LodStats TerrainLod::Select(const LodView& view, std::vector<LodPatch>& leaves)
+    {
+        splitNodes.Clear();
+        leaves.clear();
+        pending.clear();
+
+        for (std::vector<uint64_t>& nodes : splitByLevel)
+        {
+            nodes.clear();
+        }
+
+        // the 6th plane is always inside: the projection has no far plane
+        std::array<math::Double4, 6> planes{};
+
+        for (size_t plane = 0u; plane < view.Frustum.size(); ++plane)
+        {
+            planes[plane] = math::Double4{ view.Frustum[plane].Normal, view.Frustum[plane].Offset };
+        }
+
+        planes[5] = math::Double4{ 0.0, 0.0, 0.0, 1.0 };
+        frustum = math::DoubleFrustumSoA::FromPlanes(planes);
+
+        for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
+        {
+            pending.push_back(RootOf(face));
+        }
+
+        // Split test in batches of 4: the children of one node arrive together, so a batch is mostly 4 siblings
+        while (!pending.empty())
+        {
+            const size_t count = std::min<size_t>(4u, pending.size());
+            std::array<LodNode, 4> batch{};
+
+            for (size_t lane = 0u; lane < 4u; ++lane)
+            {
+                batch[lane] = pending[pending.size() - 1u - std::min(lane, count - 1u)];
+            }
+
+            pending.resize(pending.size() - count);
+
+            const uint32_t split = splitLanes(batch, boundsOf(batch, view.HeightScale), view);
+
+            for (size_t lane = 0u; lane < count; ++lane)
+            {
+                if (((split >> lane) & 1u) == 0u)
+                {
                     continue;
                 }
 
-                splitNodes.insert(NodeKey(leaf.Level, NestedOf(leaf.Face, leaf.Level, leaf.X, leaf.Y)));
-                addChildren(leaf.Face, leaf.Level, leaf.X, leaf.Y, view, scratch);
-                ++stats.BalanceSplits;
-                changed = true;
-            }
+                insertSplit(batch[lane]);
 
-            leaves.swap(scratch);
+                for (uint32_t child = 0u; child < 4u; ++child)
+                {
+                    pending.push_back(ChildOf(batch[lane], child));
+                }
+            }
         }
 
-        for (LodPatch& leaf : leaves)
+        LodStats stats{};
+        stats.BalanceSplits = balance();
+        emitLeaves(view, leaves);
+
+        for (const LodPatch& leaf : leaves)
         {
-            leaf.CoarserEdges = coarserEdgesOf(leaf);
             stats.DeepestLevel = std::max(stats.DeepestLevel, leaf.Level);
 
             if (leaf.Hidden)

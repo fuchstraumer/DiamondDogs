@@ -135,7 +135,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
 | `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
-| `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). |
+| `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). `HealpixFaceToDirection4` against the scalar map. |
 | `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `color_pipe_tests` | The double-precision color reference (gamuts, adaptation, transfer functions, Kelvin), `ChooseSurface` and `ResolveDisplayTarget` on the author's real display pairs, and the CPU model of the composite. |
 | `ColorMathTest` | Every `ddColor` Slang function against the double reference, on the GPU. |

@@ -78,6 +78,8 @@ namespace planet_view
         uint32_t dataOrder;
         TerrainLod lod;
         std::vector<LodPatch> leaves;
+        // the leaves above the horizon, in upload order
+        std::vector<const LodPatch*> drawn;
         // the patch records of one frame, in the shader's PlanetTerrainPatch layout
         std::vector<std::byte> patchScratch;
         TerrainLodReport report{};

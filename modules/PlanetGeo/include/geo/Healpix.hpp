@@ -52,6 +52,12 @@ namespace geo
     // The continuous map from a face point to a unit direction (Calabretta and Roukema 2007; healpix_base xyf2loc)
     [[nodiscard]] math::Double3 HealpixFaceToDirection(const HealpixFacePoint& point) noexcept;
 
+    // Four face points at once, one per lane: the same map as HealpixFaceToDirection, branch-free, within a few ulp
+    // (math::SinCos is within 2 ulp)
+    [[nodiscard]] math::DoubleVector3x4 HealpixFaceToDirection4(const std::array<uint32_t, 4>& faces,
+                                                                math::DoubleVector x,
+                                                                math::DoubleVector y) noexcept;
+
     // The inverse: the face and the face coordinates of a direction (it need not be unit length, but not zero)
     [[nodiscard]] HealpixFacePoint HealpixDirectionToFace(const math::Double3& direction) noexcept;
 

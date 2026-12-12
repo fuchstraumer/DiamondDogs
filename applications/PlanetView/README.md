@@ -86,12 +86,24 @@ T1 of the terrain plan (section 4). The parts:
   the horizon or out of the frustum does not split. The deepest level is the data order - 2 (4 vertices per data
   cell); past that, the bilinear heights give nothing new. T3's detail tiles will move this limit.
 - **Horizon.** Drawn heights never go below sea level, so the sea sphere is the occluder. A node is hidden when the
-  angle from the eye to its centre, less its angular radius, is more than the eye's horizon angle plus the horizon
-  angle of the node's highest point. This runs on the CPU in double: in float, acos near 1 has about 3e-4 rad of
-  resolution, which is the size of the horizon angle near the ground.
-- **Restricted tree.** After the selection, a balance pass splits each leaf whose edge neighbour has a split child, and
-  repeats until nothing changes. Then edge neighbours differ by at most one level. The check is a little conservative
-  (any split child of the neighbour, not only the two on the shared edge).
+  angle from the eye to its centre is more than S = E + P + A: E the eye's horizon angle, P the horizon angle of the
+  node's highest point, A the node's angular radius. The test uses only cosines and sines: cos E = R / d,
+  cos P = R / (R + h), sin A = bound radius / R, then cos S and sin S from the angle-sum formulas. sin S < 0 means
+  S > pi, and nothing hides the node; otherwise it is hidden when cos(angle) < cos S. It runs on the CPU in double.
+  The first version used acos, which in float has about 3e-4 rad of resolution near 1, the size of the horizon angle
+  near the ground.
+- **Restricted tree.** The tree is restricted when the edge neighbours of every split node exist, that is when each
+  neighbour's parent is split. The balance pass walks the split nodes from the finest level up. Where a neighbour's
+  parent is not split, it splits it (and any ancestor that is not split yet); that node is one level up, so the loop
+  checks it when it gets there. One pass, and only split nodes are visited. Then leaves that share an edge differ by
+  at most one level. (The first version re-tested every leaf until nothing changed, and split more than it had to.)
+- **Batches of 4 (SIMD).** The split test and the leaf bounds run on 4 nodes at once in `math::DoubleVector3x4` (AVX2
+  on this build). The children of one node arrive together, so a batch is mostly 4 siblings. The 9 sample directions
+  per node come from `geo::HealpixFaceToDirection4`, the frustum test is `math::DoubleFrustumSoA` with 5 planes, and
+  the patch records go out through `StoreRelativeFloat4` (subtract in double, round once).
+- **Bookkeeping.** The split nodes are in `LodNodeSet`, an open-addressing set with linear probing and Fibonacci
+  hashing, kept at or below half full; `Clear` keeps its memory, so a selection allocates nothing once it has grown.
+  Nodes carry their nested index down the tree (child k = 4 x parent + k), so no leaf re-derives it.
 - **Cracks.** Each drawn patch gets 4 bits: the -x, +x, -y and +y neighbours that are one level coarser (the neighbour
   exists only when its parent was split). On such an edge, the mesh stage moves each odd vertex to the midpoint of the
   two even vertices beside it, which are also vertices of the coarser patch. Normals are averaged the same way.
@@ -103,6 +115,11 @@ T1 of the terrain plan (section 4). The parts:
 - **Not yet.** The 12 face edges can still show a seam, because each face clamps its own height texture (an apron is
   the fix). There is no geomorph, so a split pops (T4). Normal-cone culling is T4. The selection runs every frame on
   the main thread; its cost is on the panel only as counts, not as time.
+- **CPU cost (uProf, RelWithDebInfo, 600 km tilted view, height scale 1, 2 px).** The first version: 0.148 ms per frame
+  in `TerrainLod::Select`, 0.162 ms for the whole terrain update; most of it was neighbour and hash-set bookkeeping,
+  not math. After the balance rework and the 4-wide batches: 0.024 ms and 0.036 ms (63 leaves, 8 balance splits). The
+  watch groups `planetview.terrain_lod`, `planetview.terrain_update` and `planetgeo.healpix` follow it
+  (`scripts/profiler`).
 
 ## Tests
 

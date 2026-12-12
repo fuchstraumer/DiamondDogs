@@ -287,30 +287,54 @@ namespace planet_view
         report.Stats = lod.Select(lodView, leaves);
         report.Truncated = false;
 
-        // the records relative to the view frame origin, in double, then rounded (terrain plan S1)
-        uint32_t count = 0u;
+        // the records relative to the view frame origin, in double, then rounded once (terrain plan S1), 4 at a time
+        drawn.clear();
 
         for (const LodPatch& leaf : leaves)
         {
-            if (leaf.Hidden)
+            if (!leaf.Hidden)
             {
-                continue;
+                drawn.push_back(&leaf);
+            }
+        }
+
+        if (drawn.size() > k_TerrainMaxPatches)
+        {
+            report.Truncated = true;
+            drawn.resize(k_TerrainMaxPatches);
+        }
+
+        const uint32_t count = static_cast<uint32_t>(drawn.size());
+
+        for (uint32_t first = 0u; first < count; first += 4u)
+        {
+            const uint32_t lanes = std::min(4u, count - first);
+            std::array<const LodPatch*, 4> batch{};
+            std::array<HostTerrainPatch, 4> records{};
+
+            // a short last batch repeats its last patch; only the real lanes are copied out
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                batch[lane] = drawn[first + std::min(lane, lanes - 1u)];
             }
 
-            if (count == k_TerrainMaxPatches)
+            const math::DoubleVector3x4 centres = math::DoubleVector3x4::Load4(batch[0]->CentrePlanet, batch[1]->CentrePlanet,
+                                                                               batch[2]->CentrePlanet, batch[3]->CentrePlanet);
+            const math::DoubleVector3x4 bounds = math::DoubleVector3x4::Load4(batch[0]->BoundCentrePlanet, batch[1]->BoundCentrePlanet,
+                                                                              batch[2]->BoundCentrePlanet, batch[3]->BoundCentrePlanet);
+            const math::DoubleVector boundRadii{ batch[0]->BoundRadius, batch[1]->BoundRadius, batch[2]->BoundRadius,
+                                                 batch[3]->BoundRadius };
+            centres.StoreRelativeFloat4(view.Origin, records[0].Centre, records[1].Centre, records[2].Centre, records[3].Centre,
+                                        math::DoubleVector::Zero());
+            bounds.StoreRelativeFloat4(view.Origin, records[0].Bound, records[1].Bound, records[2].Bound, records[3].Bound, boundRadii);
+
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
             {
-                report.Truncated = true;
-                break;
+                const LodPatch& leaf = *batch[lane];
+                records[lane].Node = math::shader_host::UInt4{ leaf.Face, leaf.Level | (leaf.CoarserEdges << 8u), leaf.X, leaf.Y };
             }
 
-            const math::Float3 centre = (leaf.CentrePlanet - view.Origin).ToFloat3();
-            const math::Float3 bound = (leaf.BoundCentrePlanet - view.Origin).ToFloat3();
-            HostTerrainPatch record{};
-            record.Centre = math::Float4{ centre.x, centre.y, centre.z, 0.0f };
-            record.Bound = math::Float4{ bound.x, bound.y, bound.z, static_cast<float>(leaf.BoundRadius) };
-            record.Node = math::shader_host::UInt4{ leaf.Face, leaf.Level | (leaf.CoarserEdges << 8u), leaf.X, leaf.Y };
-            std::memcpy(patchScratch.data() + sizeof(HostTerrainPatch) * count, &record, sizeof(HostTerrainPatch));
-            ++count;
+            std::memcpy(patchScratch.data() + sizeof(HostTerrainPatch) * first, records.data(), sizeof(HostTerrainPatch) * lanes);
         }
 
         report.Uploaded = count;

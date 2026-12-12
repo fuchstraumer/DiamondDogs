@@ -1,10 +1,12 @@
 #include "geo/Healpix.hpp"
 #include "SourcePaths.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <sstream>
 #include <string>
@@ -170,4 +172,46 @@ TEST(Healpix, MillimetreAccuracyAtEarthRadius)
             EXPECT_LT((again - direction).Length() * k_EarthRadius_m, 1e-4) << "face " << face;
         }
     }
+}
+
+TEST(Healpix, FaceToDirection4MatchesScalar)
+{
+    std::mt19937_64 engine{ 0x4EA1u };
+    std::uniform_int_distribution<uint32_t> faceDistribution{ 0u, 11u };
+    std::uniform_real_distribution<double> coordinate{ 0.0, 1.0 };
+    double worst = 0.0;
+
+    const auto check = [&worst](const std::array<uint32_t, 4>& faces, const std::array<double, 4>& xs, const std::array<double, 4>& ys)
+    {
+        const math::DoubleVector3x4 lanes = geo::HealpixFaceToDirection4(faces,
+                                                                          math::DoubleVector{ xs[0], xs[1], xs[2], xs[3] },
+                                                                          math::DoubleVector{ ys[0], ys[1], ys[2], ys[3] });
+        const std::array<double, 4> lx{ lanes.x.x(), lanes.x.y(), lanes.x.z(), lanes.x.w() };
+        const std::array<double, 4> ly{ lanes.y.x(), lanes.y.y(), lanes.y.z(), lanes.y.w() };
+        const std::array<double, 4> lz{ lanes.z.x(), lanes.z.y(), lanes.z.z(), lanes.z.w() };
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            const math::Double3 expected = geo::HealpixFaceToDirection(geo::HealpixFacePoint{ .Face = faces[lane], .X = xs[lane], .Y = ys[lane] });
+            const double error = (math::Double3{ lx[lane], ly[lane], lz[lane] } - expected).Length();
+            worst = std::max(worst, error);
+            EXPECT_LT(error, 4.0e-15) << "face " << faces[lane] << " (" << xs[lane] << ", " << ys[lane] << ")";
+        }
+    };
+
+    for (int trial = 0; trial < 20000; ++trial)
+    {
+        check({ faceDistribution(engine), faceDistribution(engine), faceDistribution(engine), faceDistribution(engine) },
+              { coordinate(engine), coordinate(engine), coordinate(engine), coordinate(engine) },
+              { coordinate(engine), coordinate(engine), coordinate(engine), coordinate(engine) });
+    }
+
+    // the face corners: the poles (north faces at (1, 1), south faces at (0, 0)), and the cap and belt seams
+    for (uint32_t face = 0u; face < 12u; ++face)
+    {
+        check({ face, face, face, face }, { 0.0, 1.0, 0.0, 1.0 }, { 0.0, 0.0, 1.0, 1.0 });
+        check({ face, face, face, face }, { 0.5, 1.0 - 1e-12, 1e-12, 0.25 }, { 0.5, 1.0 - 1e-12, 1e-12, 0.75 });
+    }
+
+    std::cout << "HealpixFaceToDirection4: worst distance from the scalar map " << worst << '\n';
 }
