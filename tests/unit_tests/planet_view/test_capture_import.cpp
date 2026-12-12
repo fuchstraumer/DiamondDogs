@@ -136,3 +136,32 @@ TEST(ViewOptions, ParsesAndRejects)
     const std::array<std::string_view, 3> unknown{ "--capture=x", "--time-my=1", "--fly" };
     EXPECT_FALSE(planet_view::ParseViewOptions(unknown).has_value());
 }
+
+TEST(ViewOptions, ParsesOptionalFlags)
+{
+    const std::array<std::string_view, 2> bare{ "--capture=x", "--time-my=1" };
+    const auto defaults = planet_view::ParseViewOptions(bare);
+    ASSERT_TRUE(defaults.has_value()) << defaults.error();
+    EXPECT_EQ(defaults->FrameLimit, 0);
+    EXPECT_TRUE(defaults->Validation);
+    EXPECT_FALSE(defaults->ScreenshotFrame.has_value());
+    EXPECT_FALSE(defaults->SkyCube.has_value());
+
+    const std::array<std::string_view, 6> full{
+        "--capture=x", "--time-my=1", "--frames=120", "--validation=off", "--screenshot-frame=60",
+        "--sky=D:/sky/cube.ktx" };
+    const auto options = planet_view::ParseViewOptions(full);
+    ASSERT_TRUE(options.has_value()) << options.error();
+    EXPECT_EQ(options->FrameLimit, 120);
+    EXPECT_FALSE(options->Validation);
+    ASSERT_TRUE(options->ScreenshotFrame.has_value());
+    EXPECT_EQ(*options->ScreenshotFrame, 60);
+    ASSERT_TRUE(options->SkyCube.has_value());
+    EXPECT_EQ(*options->SkyCube, std::filesystem::path("D:/sky/cube.ktx"));
+
+    const std::array<std::string_view, 3> emptySky{ "--capture=x", "--time-my=1", "--sky=" };
+    EXPECT_FALSE(planet_view::ParseViewOptions(emptySky).has_value());
+
+    const std::array<std::string_view, 3> badFrames{ "--capture=x", "--time-my=1", "--frames=-3" };
+    EXPECT_FALSE(planet_view::ParseViewOptions(badFrames).has_value());
+}

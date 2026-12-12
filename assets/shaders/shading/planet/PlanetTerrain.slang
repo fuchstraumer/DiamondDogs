@@ -2,25 +2,32 @@ module PlanetTerrain;
 import ddHealpix;
 import SceneGBuffer;
 
-// The T0 planet terrain (PlanetView README, "Terrain"): one opaque producer of the shared GBuffer. The planet is drawn
-// as every HEALPix pixel of order k_PatchOrder, each pixel a patch of 16 x 16 quads, as 4 meshlets of 8 x 8 quads.
-// There is no LOD and no culling yet.
+// The planet terrain (PlanetView README, "Terrain" and "Terrain LOD"): one opaque producer of the shared GBuffer. The
+// CPU selects a restricted quadtree of HEALPix nodes; each node is a patch of 16 x 16 quads, drawn as 4 meshlets of
+// 8 x 8 quads. The task stage culls patches by the frustum; the mesh stage makes the meshlets and snaps the edges that
+// touch a coarser neighbour. The fragment stage samples the heights again for the colour and the normal, so a coarse
+// patch far away still shows the data at full resolution.
 //
 // Frames (terrain plan T0-1 and T0-3):
 // - The planet frame: centred on the planet, the frame of the HEALPix directions.
 // - The view frame: the local tangent frame at sea level below the camera, +Y up. The atmosphere and SceneDeferred
 //   work in it. ViewRotation turns planet-frame vectors into it.
-// The GPU never sees a planet-frame position: PatchCentres holds each patch centre relative to the view frame origin,
+// The GPU never sees a planet-frame position: each patch record holds its centre relative to the view frame origin,
 // made in double on the CPU, in planet-frame axes. A vertex adds R * HealpixFaceOffset and the height to it.
 
-public static const uint k_PatchOrder = 4u;
-public static const uint k_PatchesPerFaceSide = 1u << k_PatchOrder;
-public static const uint k_PatchCount = 12u * k_PatchesPerFaceSide * k_PatchesPerFaceSide;
 public static const uint k_PatchQuads = 16u;
 public static const uint k_MeshletQuads = 8u;
 public static const uint k_MeshletsPerPatch = 4u;
+// patches per task group: one thread each
+public static const uint k_TaskPatches = 32u;
 internal static const uint k_MeshletVerts = (k_MeshletQuads + 1u) * (k_MeshletQuads + 1u);
 internal static const uint k_MeshletPrims = k_MeshletQuads * k_MeshletQuads * 2u;
+
+// CoarserEdges bits: the neighbour across that patch edge is one level coarser
+internal static const uint k_EdgeMinusX = 1u;
+internal static const uint k_EdgePlusX = 2u;
+internal static const uint k_EdgeMinusY = 4u;
+internal static const uint k_EdgePlusY = 8u;
 
 public struct PlanetTerrainFrame
 {
@@ -30,28 +37,46 @@ public struct PlanetTerrainFrame
     public float4 ViewProjection[4];
     // view frame of this frame -> jittered clip space of the previous frame
     public float4 CurrentToPreviousClip[4];
+    // left, right, bottom, top and near planes in the view frame, normalized: inside when dot(xyz, p) + w >= 0
+    public float4 FrustumPlanes[5];
     // xy: this frame's jitter in NDC, zw: the previous frame's
     public float4 JitterNdc;
     // x: radius (m), y: height scale (vertical exaggeration), z: 1 / data cells per face side, w: unused
     public float4 Planet;
+    // x: patch count, y: 1 to tint each patch by its level, zw: unused
+    public uint4 Counts;
+};
+
+public struct PlanetTerrainPatch
+{
+    // xyz: the patch centre at sea level minus the view frame origin, in planet-frame axes (m); w unused
+    public float4 Centre;
+    // xyz: the bound sphere centre minus the view frame origin, in planet-frame axes (m); w: its radius (m)
+    public float4 Bound;
+    // x: face, y: level | CoarserEdges << 8, z: pixel x, w: pixel y (the HEALPix pixel at order = level)
+    public uint4 Node;
 };
 
 ConstantBuffer<PlanetTerrainFrame> TerrainFrame;
-// xyz: the patch centre at sea level minus the view frame origin, in planet-frame axes (m); w unused.
-// Index = face * 256 + y * 16 + x, in the face's pixel coordinates at k_PatchOrder.
-StructuredBuffer<float4> PatchCentres;
+StructuredBuffer<PlanetTerrainPatch> TerrainPatches;
 // Elevation above sea level (m), one layer per HEALPix face, texel (x, y) = the face pixel at the data order
 Texture2DArray<float> Heights;
 SamplerState HeightSampler;
+
+struct TerrainPayload
+{
+    uint Patches[k_TaskPatches];
+};
 
 struct TerrainVaryings
 {
     float4 Position : SV_Position;
     float4 CurrentClip : TEXCOORD0;
     float4 PreviousClip : TEXCOORD1;
-    float3 NormalView : TEXCOORD2;
-    float3 UpView : TEXCOORD3;
-    float Elevation : TEXCOORD4;
+    // the face coordinates: linear inside a patch, so interpolation is exact in the face domain
+    float2 FaceXy : TEXCOORD2;
+    nointerpolation uint Face : TEXCOORD3;
+    nointerpolation uint Level : TEXCOORD4;
 };
 
 internal float3 RotateToView(float3 planetVector)
@@ -85,14 +110,27 @@ internal float3 DisplacedOffset(uint face, float2 ref, float2 xy, float radius)
     return radius * HealpixFaceOffset(face, ref, xy - ref) + DrawnHeight(SampleElevation(face, xy)) * direction;
 }
 
-internal TerrainVaryings MakeVertex(uint face, float2 patchCentre, float3 centreRelative, float2 xy)
+// One displaced surface point, relative to the patch centre at sea level, in planet-frame axes
+struct SurfacePoint
+{
+    float3 Offset;
+    float2 FaceXy;
+};
+
+internal SurfacePoint EvaluateSurface(uint face, float2 patchCentre, float2 xy)
+{
+    SurfacePoint point;
+    point.Offset = DisplacedOffset(face, patchCentre, xy, TerrainFrame.Planet.x);
+    point.FaceXy = xy;
+    return point;
+}
+
+// The surface normal at a face point, in planet-frame axes
+internal float3 SurfaceNormal(uint face, float2 xy)
 {
     const float radius = TerrainFrame.Planet.x;
     const float cell = TerrainFrame.Planet.z;
     const float3 direction = HealpixFaceToDirection(face, xy);
-    const float elevation = SampleElevation(face, xy);
-    const float3 offset = radius * HealpixFaceOffset(face, patchCentre, xy - patchCentre) + DrawnHeight(elevation) * direction;
-    const float3 position = RotateToView(centreRelative + offset);
 
     // central differences of displaced points (terrain plan S2), one-sided at the face edges
     const float2 xPlus = float2(min(xy.x + cell, 1.0f), xy.y);
@@ -101,51 +139,140 @@ internal TerrainVaryings MakeVertex(uint face, float2 patchCentre, float3 centre
     const float2 yMinus = float2(xy.x, max(xy.y - cell, 0.0f));
     const float3 alongX = DisplacedOffset(face, xy, xPlus, radius) - DisplacedOffset(face, xy, xMinus, radius);
     const float3 alongY = DisplacedOffset(face, xy, yPlus, radius) - DisplacedOffset(face, xy, yMinus, radius);
-    float3 normal = normalize(cross(alongX, alongY));
+    const float3 normal = normalize(cross(alongX, alongY));
+    return (dot(normal, direction) < 0.0f) ? -normal : normal;
+}
 
-    if (dot(normal, direction) < 0.0f)
+// The midpoint of two surface points: an odd edge vertex beside a coarser patch lies on that patch's straight edge
+internal SurfacePoint Midpoint(SurfacePoint a, SurfacePoint b)
+{
+    SurfacePoint point;
+    point.Offset = 0.5f * (a.Offset + b.Offset);
+    point.FaceXy = 0.5f * (a.FaceXy + b.FaceXy);
+    return point;
+}
+
+// The patch vertex (i, j), 0..16 on each axis, with the edges beside a coarser patch snapped (terrain plan S5)
+internal SurfacePoint PatchVertex(uint face, uint2 pixel, float patchSide, float2 patchCentre, uint coarserEdges, uint2 vertex)
+{
+    const float step = patchSide / float(k_PatchQuads);
+    const float2 origin = float2(pixel) * patchSide;
+    const bool oddX = (vertex.x & 1u) != 0u;
+    const bool oddY = (vertex.y & 1u) != 0u;
+    const bool snapAlongY = oddY && (((vertex.x == 0u) && ((coarserEdges & k_EdgeMinusX) != 0u)) ||
+                                     ((vertex.x == k_PatchQuads) && ((coarserEdges & k_EdgePlusX) != 0u)));
+    const bool snapAlongX = oddX && (((vertex.y == 0u) && ((coarserEdges & k_EdgeMinusY) != 0u)) ||
+                                     ((vertex.y == k_PatchQuads) && ((coarserEdges & k_EdgePlusY) != 0u)));
+
+    if (snapAlongY)
     {
-        normal = -normal;
+        const SurfacePoint below = EvaluateSurface(face, patchCentre, origin + float2(vertex.x, vertex.y - 1u) * step);
+        const SurfacePoint above = EvaluateSurface(face, patchCentre, origin + float2(vertex.x, vertex.y + 1u) * step);
+        return Midpoint(below, above);
     }
+
+    if (snapAlongX)
+    {
+        const SurfacePoint left = EvaluateSurface(face, patchCentre, origin + float2(vertex.x - 1u, vertex.y) * step);
+        const SurfacePoint right = EvaluateSurface(face, patchCentre, origin + float2(vertex.x + 1u, vertex.y) * step);
+        return Midpoint(left, right);
+    }
+
+    return EvaluateSurface(face, patchCentre, origin + float2(vertex) * step);
+}
+
+internal TerrainVaryings MakeVaryings(float3 centreRelative, SurfacePoint point, uint face, uint level)
+{
+    const float3 position = RotateToView(centreRelative + point.Offset);
 
     TerrainVaryings result;
     result.CurrentClip = Transform(TerrainFrame.ViewProjection, position);
     result.PreviousClip = Transform(TerrainFrame.CurrentToPreviousClip, position);
     result.Position = result.CurrentClip;
-    result.NormalView = RotateToView(normal);
-    result.UpView = RotateToView(direction);
-    result.Elevation = elevation;
+    result.FaceXy = point.FaceXy;
+    result.Face = face;
+    result.Level = level;
     return result;
 }
 
-// One group per meshlet: group = patch * 4 + meshlet. 128 threads: one triangle each, and the first 81 one vertex each.
+internal bool InsideFrustum(float3 centreView, float boundRadius)
+{
+    for (uint plane = 0u; plane < 5u; ++plane)
+    {
+        const float4 p = TerrainFrame.FrustumPlanes[plane];
+
+        if (dot(p.xyz, centreView) + p.w < -boundRadius)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+groupshared TerrainPayload s_Payload;
+groupshared uint s_VisibleCount;
+
+// One thread per patch: keep the patches whose bound sphere touches the frustum, then launch 4 meshlets for each
+[shader("amplification")]
+[numthreads(k_TaskPatches, 1, 1)]
+void PlanetTerrainTS(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID)
+{
+    if (threadId.x == 0u)
+    {
+        s_VisibleCount = 0u;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint patch = groupId.x * k_TaskPatches + threadId.x;
+
+    if (patch < TerrainFrame.Counts.x)
+    {
+        const float4 bound = TerrainPatches[patch].Bound;
+
+        if (InsideFrustum(RotateToView(bound.xyz), bound.w))
+        {
+            uint slot;
+            InterlockedAdd(s_VisibleCount, 1u, slot);
+            s_Payload.Patches[slot] = patch;
+        }
+    }
+
+    // every thread passes s_Payload to DispatchMesh, so every write must be visible first
+    GroupMemoryBarrierWithGroupSync();
+    DispatchMesh(s_VisibleCount * k_MeshletsPerPatch, 1u, 1u, s_Payload);
+}
+
+// One group per meshlet: group = payload slot * 4 + meshlet. 128 threads: one triangle each, and the first 81 one
+// vertex each.
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
 void PlanetTerrainMS(uint3 groupId : SV_GroupID,
                      uint3 threadId : SV_GroupThreadID,
+                     in payload TerrainPayload payload,
                      out vertices TerrainVaryings verts[k_MeshletVerts],
                      out indices uint3 tris[k_MeshletPrims])
 {
     SetMeshOutputCounts(k_MeshletVerts, k_MeshletPrims);
 
-    const uint patch = groupId.x / k_MeshletsPerPatch;
+    const PlanetTerrainPatch record = TerrainPatches[payload.Patches[groupId.x / k_MeshletsPerPatch]];
     const uint meshlet = groupId.x % k_MeshletsPerPatch;
-    const uint face = patch / (k_PatchesPerFaceSide * k_PatchesPerFaceSide);
-    const uint inFace = patch % (k_PatchesPerFaceSide * k_PatchesPerFaceSide);
-    const uint2 patchPixel = uint2(inFace % k_PatchesPerFaceSide, inFace / k_PatchesPerFaceSide);
-    const float patchSide = 1.0f / float(k_PatchesPerFaceSide);
+    const uint face = record.Node.x;
+    const uint level = record.Node.y & 0xFFu;
+    const uint coarserEdges = (record.Node.y >> 8u) & 0xFu;
+    const uint2 patchPixel = record.Node.zw;
+    const float patchSide = 1.0f / float(1u << level);
     const float2 patchCentre = (float2(patchPixel) + 0.5f) * patchSide;
-    const float3 centreRelative = PatchCentres[patch].xyz;
     const uint2 meshletOrigin = uint2(meshlet & 1u, meshlet >> 1u) * k_MeshletQuads;
     const uint thread = threadId.x;
 
     if (thread < k_MeshletVerts)
     {
         const uint2 local = uint2(thread % (k_MeshletQuads + 1u), thread / (k_MeshletQuads + 1u));
-        const float2 inPatch = float2(meshletOrigin + local) / float(k_PatchQuads);
-        const float2 xy = (float2(patchPixel) + inPatch) * patchSide;
-        verts[thread] = MakeVertex(face, patchCentre, centreRelative, xy);
+        const SurfacePoint point = PatchVertex(face, patchPixel, patchSide, patchCentre, coarserEdges, meshletOrigin + local);
+        verts[thread] = MakeVaryings(record.Centre.xyz, point, face, level);
     }
 
     const uint quad = thread / 2u;
@@ -155,6 +282,14 @@ void PlanetTerrainMS(uint3 groupId : SV_GroupID,
     const uint v01 = v00 + (k_MeshletQuads + 1u);
     const uint v11 = v01 + 1u;
     tris[thread] = ((thread & 1u) == 0u) ? uint3(v00, v10, v11) : uint3(v00, v11, v01);
+}
+
+// A debug tint per LOD level, so the selection is visible
+internal float3 LevelTint(uint level)
+{
+    const float3 tints[6] = { float3(1.0f, 0.35f, 0.35f), float3(1.0f, 0.75f, 0.3f), float3(0.9f, 1.0f, 0.3f),
+                              float3(0.35f, 1.0f, 0.45f), float3(0.35f, 0.8f, 1.0f), float3(0.7f, 0.45f, 1.0f) };
+    return tints[level % 6u];
 }
 
 // Height and slope colour (terrain plan T0-7), linear, near the scene working primaries
@@ -181,16 +316,24 @@ internal float3 TerrainColor(float elevation, float slope)
 [shader("fragment")]
 SceneGBufferOutput PlanetTerrainGBufferFS(TerrainVaryings input)
 {
-    const float3 normal = normalize(input.NormalView);
-    const float3 up = normalize(input.UpView);
+    const float elevation = SampleElevation(input.Face, input.FaceXy);
+    const float3 normal = RotateToView(SurfaceNormal(input.Face, input.FaceXy));
+    const float3 up = RotateToView(HealpixFaceToDirection(input.Face, input.FaceXy));
     const float slope = 1.0f - saturate(dot(normal, up));
-    const bool water = input.Elevation < 0.0f;
+    const bool water = elevation < 0.0f;
 
     const float2 currentNdc = input.CurrentClip.xy / max(1e-7f, input.CurrentClip.w) - TerrainFrame.JitterNdc.xy;
     const float2 previousNdc = input.PreviousClip.xy / max(1e-7f, input.PreviousClip.w) - TerrainFrame.JitterNdc.zw;
 
     SceneGBufferOutput output;
-    output.BaseColorFlags = EncodeBaseColor(TerrainColor(input.Elevation, slope), 0u);
+    float3 baseColor = TerrainColor(elevation, slope);
+
+    if (TerrainFrame.Counts.y != 0u)
+    {
+        baseColor *= 1.5f * LevelTint(input.Level);
+    }
+
+    output.BaseColorFlags = EncodeBaseColor(baseColor, 0u);
     output.Normal = EncodeNormal(water ? up : normal);
     output.Material = float4(water ? 0.3f : 0.9f, 0.0f, 1.0f, 0.0f);
     output.Motion = (currentNdc - previousNdc) * float2(0.5f, -0.5f);

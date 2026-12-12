@@ -81,6 +81,10 @@ null to the unused classic stages, and to the task and mesh stages when the devi
 must not appear in the bind. Before this, a classic draw on a device with mesh shaders failed validation (08689,
 08690); LoomMeshTest's mixed scenario covers it.
 
+A mesh program with no task stage creates its mesh shader with `VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT`. The task
+stage is then bound to null, and a draw with a null task stage is valid only when the mesh shader has that flag
+(08694). LoomMeshTest always has a task stage, so PlanetView's T0 terrain draw (mesh stage only) found this.
+
 ### The supports function
 
 `SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from

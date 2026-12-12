@@ -45,6 +45,7 @@ set(FOUNDATION_TEST_SOURCES
     # Math tests
     math/MathTests.cpp
     math/MathStorageTests.cpp
+    math/MathDoubleSimdTests.cpp
 )
 
 if(NOT EMSCRIPTEN)
@@ -70,6 +71,14 @@ set_source_files_properties(math/MathStorageTests.cpp PROPERTIES SKIP_PRECOMPILE
 add_unit_test_target(foundation_tests 
     "${FOUNDATION_TEST_SOURCES}"
     "foundation")
+
+# The same differential test with the scalar backend of MathDouble forced, so both backends meet one reference. No
+# foundation source uses MathDouble (it is header-only), so linking foundation here breaks no ODR rule.
+add_unit_test_target(math_double_scalar_tests
+    "test_main.cpp;math/MathDoubleSimdTests.cpp"
+    "foundation")
+target_include_directories(math_double_scalar_tests PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
+target_compile_definitions(math_double_scalar_tests PRIVATE "DD_MATH_DOUBLE_FORCE_SCALAR")
 
 # Set include directories for foundation tests
 target_include_directories(foundation_tests PRIVATE

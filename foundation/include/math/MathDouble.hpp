@@ -33,16 +33,16 @@
 // todo-ship: I left too many function definitions inline here, against style rules. Find time to clean them
 // up and move them into the actual `.inl` files soon.
 
+// Double-precision storage types, for positions at planet and solar-system scale. No SIMD backend: the math is per
+// point and scalar. README.md ("Double precision") says when to use them.
+namespace math
+{
+
 // Forward declarations
 struct VectorMaskD;
 struct DoubleSinCosResult;
 struct DoubleVector3x4;
 struct DoubleFrustumSoA;
-
-// Double-precision storage types, for positions at planet and solar-system scale. No SIMD backend: the math is per
-// point and scalar. README.md ("Double precision") says when to use them.
-namespace math
-{
 
 struct Double2
 {

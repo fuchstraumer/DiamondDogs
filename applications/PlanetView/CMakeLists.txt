@@ -3,6 +3,8 @@
 add_library(planet_view_core STATIC
     "src/CaptureImport.cpp"
     "src/CaptureImport.hpp"
+    "src/TerrainLod.cpp"
+    "src/TerrainLod.hpp"
     "src/ViewOptions.cpp"
     "src/ViewOptions.hpp")
 target_include_directories(planet_view_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

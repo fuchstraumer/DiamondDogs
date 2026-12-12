@@ -10,7 +10,9 @@
 #include "SceneDeferredLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "geo/Healpix.hpp"
+#include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <span>
 
 namespace planet_view
@@ -19,16 +21,18 @@ namespace planet_view
     {
         namespace host = planet_view_shaders;
         using HostTerrainFrame = host::PlanetTerrainFrame<host::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
+        using HostTerrainPatch = host::PlanetTerrainPatch<host::CookProfile::Spirv, lodestone::LayoutRule::Std430>;
 
-        // the shader's patch grid (PlanetTerrain.slang): every HEALPix pixel of order 4, 4 meshlets each
-        constexpr uint32_t k_PatchOrder = 4u;
-        constexpr uint32_t k_PatchesPerFaceSide = 1u << k_PatchOrder;
-        constexpr uint32_t k_PatchCount = geo::k_HealpixFaceCount * k_PatchesPerFaceSide * k_PatchesPerFaceSide;
-        constexpr uint32_t k_MeshletsPerPatch = 4u;
+        // PlanetTerrain.slang: one task thread per patch
+        constexpr uint32_t k_TaskPatches = 32u;
+        constexpr uint32_t k_TaskGroups = k_TerrainMaxPatches / k_TaskPatches;
+        static_assert(k_TerrainMaxPatches % k_TaskPatches == 0u);
         constexpr int64_t k_ResourceTimeoutNs = 5'000'000'000;
+        // the mesh stage displaces with the heights; the fragment stage shades with them
+        constexpr ImageUsageBits k_HeightsReaders = ImageUsageBits::MeshShaderSRV | ImageUsageBits::FragmentShaderSRV;
 
         constexpr loom::ResourceKey<loom::Buffer> k_TerrainFrame{ "Planet.Terrain.Frame" };
-        constexpr loom::ResourceKey<loom::Buffer> k_PatchCentres{ "Planet.Terrain.PatchCentres" };
+        constexpr loom::ResourceKey<loom::Buffer> k_TerrainPatches{ "Planet.Terrain.Patches" };
         constexpr loom::ResourceKey<loom::Image> k_Heights{ "Planet.Terrain.Heights" };
         constexpr loom::ResourceKey<loom::Sampler> k_HeightSampler{ "Planet.Terrain.HeightSampler" };
         constexpr loom::SequenceKey k_TerrainSequence{ "Planet.Terrain.Sequence" };
@@ -91,6 +95,46 @@ namespace planet_view
             }
         }
 
+        // The frustum planes of a reverse-Z, infinite-far projection, in the view frame: left, right, bottom, top, near.
+        // Inside when dot(normal, p) + offset >= 0. Each plane is normalized.
+        [[nodiscard]] std::array<std::array<double, 4>, 5> FrustumPlanes(const Double4x4& view_projection) noexcept
+        {
+            const std::array<double, 4>& r0 = view_projection[0];
+            const std::array<double, 4>& r1 = view_projection[1];
+            const std::array<double, 4>& r2 = view_projection[2];
+            const std::array<double, 4>& r3 = view_projection[3];
+            std::array<std::array<double, 4>, 5> planes{};
+
+            for (size_t column = 0u; column < 4u; ++column)
+            {
+                planes[0][column] = r3[column] + r0[column];
+                planes[1][column] = r3[column] - r0[column];
+                planes[2][column] = r3[column] + r1[column];
+                planes[3][column] = r3[column] - r1[column];
+                // reverse-Z: the near plane maps to z = w
+                planes[4][column] = r3[column] - r2[column];
+            }
+
+            for (std::array<double, 4>& plane : planes)
+            {
+                const double length = std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
+
+                for (double& value : plane)
+                {
+                    value /= length;
+                }
+            }
+
+            return planes;
+        }
+
+        // A view-frame plane in the planet frame: p_view = R (p - O), so n . p_view = (R^T n) . p - (R^T n) . O
+        [[nodiscard]] LodPlane ToPlanetPlane(const std::array<double, 4>& plane, const ViewFrame& view) noexcept
+        {
+            const math::Double3 normal = view.Rotation[0] * plane[0] + view.Rotation[1] * plane[1] + view.Rotation[2] * plane[2];
+            return LodPlane{ .Normal = normal, .Offset = plane[3] - normal.Dot(view.Origin) };
+        }
+
         // this frame's view frame -> the previous frame's jittered clip space, through the planet frame, in double
         [[nodiscard]] Double4x4 CurrentToPreviousClip(const ViewFrame& current,
                                                       const ViewFrame& previous,
@@ -119,27 +163,9 @@ namespace planet_view
         resources{ &resource_context },
         radius{ planet_radius },
         dataOrder{ field.Order },
-        centreScratch(k_PatchCount)
+        lod{ field, planet_radius },
+        patchScratch(sizeof(HostTerrainPatch) * k_TerrainMaxPatches)
     {
-        patchCentres.reserve(k_PatchCount);
-
-        for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
-        {
-            for (uint32_t y = 0u; y < k_PatchesPerFaceSide; ++y)
-            {
-                for (uint32_t x = 0u; x < k_PatchesPerFaceSide; ++x)
-                {
-                    const geo::HealpixFacePoint centre
-                    {
-                        .Face = face,
-                        .X = (static_cast<double>(x) + 0.5) / static_cast<double>(k_PatchesPerFaceSide),
-                        .Y = (static_cast<double>(y) + 0.5) / static_cast<double>(k_PatchesPerFaceSide),
-                    };
-                    patchCentres.push_back(geo::HealpixFaceToDirection(centre) * radius);
-                }
-            }
-        }
-
         const int32_t side = 1 << field.Order;
         const std::vector<float> layers = FaceLayers(field);
         const RhiImageResourceData imageData
@@ -171,7 +197,7 @@ namespace planet_view
             .Flags = {},
             .Type = ImageType::Type2D,
             .Format = CommonFormats::R32_Float,
-            .Usage = ImageUsageBits::SampledImage | ImageUsageBits::MeshShaderSRV,
+            .Usage = ImageUsageBits::SampledImage | ImageUsageBits::MeshShaderSRV | ImageUsageBits::FragmentShaderSRV,
             .Width = static_cast<uint32_t>(side),
             .Height = static_cast<uint32_t>(side),
             .Depth = 1u,
@@ -184,7 +210,7 @@ namespace planet_view
         };
 
         rhi::ResourceFuture<GraphicsResource> heightsFuture =
-            resource_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, ImageUsageBits::MeshShaderSRV);
+            resource_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, k_HeightsReaders);
         heights = WaitFor(resource_context, heightsFuture);
 
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
@@ -192,13 +218,14 @@ namespace planet_view
             frameRing[slot] = WaitFor(resource_context,
                                       CreateHostBuffer(resource_context,
                                                        sizeof(HostTerrainFrame),
-                                                       BufferUsageBits::MeshShaderUBO | BufferUsageBits::FragmentShaderUBO,
+                                                       BufferUsageBits::TaskShaderUBO | BufferUsageBits::MeshShaderUBO |
+                                                           BufferUsageBits::FragmentShaderUBO,
                                                        "Planet.Terrain.Frame"));
-            centreRing[slot] = WaitFor(resource_context,
-                                       CreateHostBuffer(resource_context,
-                                                        sizeof(math::Float4) * k_PatchCount,
-                                                        BufferUsageBits::MeshShaderSRV,
-                                                        "Planet.Terrain.PatchCentres"));
+            patchRing[slot] = WaitFor(resource_context,
+                                      CreateHostBuffer(resource_context,
+                                                       sizeof(HostTerrainPatch) * k_TerrainMaxPatches,
+                                                       BufferUsageBits::TaskShaderSRV | BufferUsageBits::MeshShaderSRV,
+                                                       "Planet.Terrain.Patches"));
         }
     }
 
@@ -209,9 +236,9 @@ namespace planet_view
 
     void TerrainResources::Supply(loom::Graph& graph)
     {
-        graph.Supply(k_Heights, resources->ReferenceResource(heights), ImageUsageBits::MeshShaderSRV);
+        graph.Supply(k_Heights, resources->ReferenceResource(heights), k_HeightsReaders);
         graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[0]));
-        graph.Supply(k_PatchCentres, resources->ReferenceResource(centreRing[0]));
+        graph.Supply(k_TerrainPatches, resources->ReferenceResource(patchRing[0]));
     }
 
     void TerrainResources::Update(loom::Graph& graph, int32_t slot, const TerrainFrameInputs& inputs)
@@ -239,22 +266,75 @@ namespace planet_view
                                      1.0f / static_cast<float>(1u << dataOrder),
                                      0.0f };
 
-        // the patch centres relative to the view frame origin, in double, then rounded (terrain plan S1)
-        for (size_t patch = 0u; patch < patchCentres.size(); ++patch)
+        // the selection, culled on the CPU by the horizon; the task stage culls by the frustum
+        const std::array<std::array<double, 4>, 5> planes = FrustumPlanes(inputs.Camera.ViewProjection);
+        LodView lodView{};
+        lodView.EyePlanet = view.Origin + view.Rotation[0] * inputs.Camera.EyeView.x +
+                            view.Rotation[1] * inputs.Camera.EyeView.y + view.Rotation[2] * inputs.Camera.EyeView.z;
+        lodView.ProjectionScale = static_cast<double>(inputs.ViewportHeight) / (2.0 * std::tan(0.5 * inputs.FieldOfViewY));
+        lodView.PixelThreshold = static_cast<double>(inputs.PixelThreshold);
+        lodView.HeightScale = static_cast<double>(inputs.HeightScale);
+
+        for (size_t plane = 0u; plane < planes.size(); ++plane)
         {
-            const math::Float3 relative = (patchCentres[patch] - view.Origin).ToFloat3();
-            centreScratch[patch] = math::Float4{ relative.x, relative.y, relative.z, 0.0f };
+            lodView.Frustum[plane] = ToPlanetPlane(planes[plane], view);
+            frame.FrustumPlanes[plane] = math::Float4{ static_cast<float>(planes[plane][0]),
+                                                       static_cast<float>(planes[plane][1]),
+                                                       static_cast<float>(planes[plane][2]),
+                                                       static_cast<float>(planes[plane][3]) };
         }
 
+        report.Stats = lod.Select(lodView, leaves);
+        report.Truncated = false;
+
+        // the records relative to the view frame origin, in double, then rounded (terrain plan S1)
+        uint32_t count = 0u;
+
+        for (const LodPatch& leaf : leaves)
+        {
+            if (leaf.Hidden)
+            {
+                continue;
+            }
+
+            if (count == k_TerrainMaxPatches)
+            {
+                report.Truncated = true;
+                break;
+            }
+
+            const math::Float3 centre = (leaf.CentrePlanet - view.Origin).ToFloat3();
+            const math::Float3 bound = (leaf.BoundCentrePlanet - view.Origin).ToFloat3();
+            HostTerrainPatch record{};
+            record.Centre = math::Float4{ centre.x, centre.y, centre.z, 0.0f };
+            record.Bound = math::Float4{ bound.x, bound.y, bound.z, static_cast<float>(leaf.BoundRadius) };
+            record.Node = math::shader_host::UInt4{ leaf.Face, leaf.Level | (leaf.CoarserEdges << 8u), leaf.X, leaf.Y };
+            std::memcpy(patchScratch.data() + sizeof(HostTerrainPatch) * count, &record, sizeof(HostTerrainPatch));
+            ++count;
+        }
+
+        report.Uploaded = count;
+        frame.Counts = math::shader_host::UInt4{ count, inputs.ShowLevels ? 1u : 0u, 0u, 0u };
+
+        const std::span<const std::byte> patchBytes{ patchScratch.data(), sizeof(HostTerrainPatch) * count };
         const RhiBufferResourceData frameData{ .Data = std::as_bytes(std::span{ &frame, 1 }), .DestinationOffset = 0u };
-        const RhiBufferResourceData centreData{ .Data = std::as_bytes(std::span{ centreScratch }), .DestinationOffset = 0u };
+        const RhiBufferResourceData patchData{ .Data = patchBytes, .DestinationOffset = 0u };
         const rhi::OperationFuture frameWrite = resources->SetBufferData(frameRing[ring], std::span{ &frameData, 1 }, {});
-        const rhi::OperationFuture centreWrite = resources->SetBufferData(centreRing[ring], std::span{ &centreData, 1 }, {});
         (void)resources->Wait(frameWrite, k_ResourceTimeoutNs);
-        (void)resources->Wait(centreWrite, k_ResourceTimeoutNs);
+
+        if (count > 0u)
+        {
+            const rhi::OperationFuture patchWrite = resources->SetBufferData(patchRing[ring], std::span{ &patchData, 1 }, {});
+            (void)resources->Wait(patchWrite, k_ResourceTimeoutNs);
+        }
 
         graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[ring]));
-        graph.Supply(k_PatchCentres, resources->ReferenceResource(centreRing[ring]));
+        graph.Supply(k_TerrainPatches, resources->ReferenceResource(patchRing[ring]));
+    }
+
+    const TerrainLodReport& TerrainResources::Report() const noexcept
+    {
+        return report;
     }
 
     void TerrainResources::Destroy()
@@ -273,7 +353,7 @@ namespace planet_view
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
         {
             destroy(frameRing[slot]);
-            destroy(centreRing[slot]);
+            destroy(patchRing[slot]);
         }
     }
 
@@ -282,8 +362,8 @@ namespace planet_view
         graph.Import(loom::BufferImportDeclaration{ .Key = k_TerrainFrame, .ByteSize = sizeof(HostTerrainFrame) });
         graph.Import(loom::BufferImportDeclaration
         {
-            .Key = k_PatchCentres,
-            .ByteSize = static_cast<int64_t>(sizeof(math::Float4) * k_PatchCount),
+            .Key = k_TerrainPatches,
+            .ByteSize = static_cast<int64_t>(sizeof(HostTerrainPatch) * k_TerrainMaxPatches),
         });
 
         const loom::ImageExpectation heightsExpectation =
@@ -304,9 +384,9 @@ namespace planet_view
         {
             using Scene = scene::SceneDeferredGraph;
 
-            pass.MeshShaders("PlanetTerrain", "", "PlanetTerrainMS", "PlanetTerrainGBufferFS");
+            pass.MeshShaders("PlanetTerrain", "PlanetTerrainTS", "PlanetTerrainMS", "PlanetTerrainGBufferFS");
             pass.Bind("TerrainFrame", k_TerrainFrame);
-            pass.Bind("PatchCentres", k_PatchCentres);
+            pass.Bind("TerrainPatches", k_TerrainPatches);
             pass.Bind("Heights", k_Heights);
             pass.Bind("HeightSampler", k_HeightSampler);
             pass.Color(0, Scene::BaseColorKey(), loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);
@@ -328,7 +408,8 @@ namespace planet_view
                 .Cull = loom::CullMode::None,
                 .Front = loom::FrontFace::CounterClockwise,
             });
-            pass.DrawMeshTasks(static_cast<int32_t>(k_PatchCount * k_MeshletsPerPatch), 1, 1);
+            // a fixed launch: groups past the patch count find no patch and launch no meshlets
+            pass.DrawMeshTasks(static_cast<int32_t>(k_TaskGroups), 1, 1);
         };
 
         const auto terrainSequence = [&terrainDraw](loom::SequenceBuilder& sequence)

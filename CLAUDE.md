@@ -108,6 +108,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | Target | Proves |
 |---|---|
 | `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), delegates, and `ChildProcess` (pipes, the stdin and stderr deadlock case, argument quoting, `Terminate`, the job that kills a grandchild when its parent dies) against `child_process_helper`. |
+| `math_double_scalar_tests` | The `MathDouble` SIMD types (`foundation_tests` suite `MathDoubleSimd`, AVX2 backend) built again with `DD_MATH_DOUBLE_FORCE_SCALAR`: both backends against one plain-double reference on random inputs (lanes, masks, `SinCos` within 2 ulp, the SoA points, the frustum, matrices, the planet helpers). |
 | `rhi_system_tests` | Instance and device creation per API version, extension resolution, shader objects. |
 | `platform_system_tests` | Displays, windows, swapchain creation, JSON configuration, the EDID refresh range and adaptive-sync signs (against the author's LG EDID, before and after VRR was turned on). |
 | `resource_context_tests` | `ResourceContext` on a real device: every create path, uploads read back word for word, fills, copies, maps, samplers, four threads at once, and shutdown with queued work. |

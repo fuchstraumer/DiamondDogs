@@ -4,6 +4,7 @@
 #include "LoomKeys.hpp"
 #include "PlanetCamera.hpp"
 #include "ResourceTypes.hpp"
+#include "TerrainLod.hpp"
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
@@ -17,12 +18,14 @@ namespace loom
 
 class ResourceContext;
 
-// The T0 terrain: one opaque producer of the SceneDeferred GBuffer (README.md, "Terrain"; terrain plan section 12)
+// The terrain: one opaque producer of the SceneDeferred GBuffer (README.md, "Terrain" and "Terrain LOD")
 namespace planet_view
 {
     struct HeightField;
 
     inline constexpr int32_t k_TerrainUploadSlots = 3;
+    // the most patches one frame draws; the selection is cut there and the panel says so
+    inline constexpr uint32_t k_TerrainMaxPatches = 16384u;
 
     // What the terrain draw reads each frame
     struct TerrainFrameInputs
@@ -37,6 +40,20 @@ namespace planet_view
         double PreviousJitterX;
         double PreviousJitterY;
         float HeightScale;
+        // the LOD split threshold in pixels, and the viewport height it is measured against
+        float PixelThreshold;
+        uint32_t ViewportHeight;
+        double FieldOfViewY;
+        // tint each patch by its LOD level
+        bool ShowLevels;
+    };
+
+    // The last selection, for the panel
+    struct TerrainLodReport
+    {
+        LodStats Stats;
+        uint32_t Uploaded;
+        bool Truncated;
     };
 
     // Owns the terrain's imported resources. Destroy after the graph, so every submit has finished.
@@ -50,20 +67,23 @@ namespace planet_view
 
         // Hands the heights and the first ring slot to the graph
         void Supply(loom::Graph& graph);
-        // Writes this frame's constants and patch centres into the slot and hands it to the graph
+        // Selects the patches, writes this frame's constants and patch records into the slot, and hands it to the graph
         void Update(loom::Graph& graph, int32_t slot, const TerrainFrameInputs& inputs);
+        [[nodiscard]] const TerrainLodReport& Report() const noexcept;
         void Destroy();
 
     private:
         ResourceContext* resources;
         double radius;
         uint32_t dataOrder;
-        // the sea-level patch centres in the planet frame, in draw order (face * 256 + y * 16 + x)
-        std::vector<math::Double3> patchCentres;
-        std::vector<math::Float4> centreScratch;
+        TerrainLod lod;
+        std::vector<LodPatch> leaves;
+        // the patch records of one frame, in the shader's PlanetTerrainPatch layout
+        std::vector<std::byte> patchScratch;
+        TerrainLodReport report{};
         GraphicsResource heights{};
         std::array<GraphicsResource, k_TerrainUploadSlots> frameRing{};
-        std::array<GraphicsResource, k_TerrainUploadSlots> centreRing{};
+        std::array<GraphicsResource, k_TerrainUploadSlots> patchRing{};
     };
 
     // Declares the imports and the GBuffer draw, after SceneDeferredGraph::GBufferOpenAnchor. The GBuffer images come

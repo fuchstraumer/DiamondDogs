@@ -4,9 +4,10 @@ The planet viewer. Planet data goes in, render output comes out. Today the data 
 Later the content compiler supplies it, and only the import changes. The plan is in the terrain plan (decisions D1
 to D12).
 
-**State: T0.** One windowed Loom graph: the Hillaire atmosphere, the SceneDeferred GBuffer with the terrain as its
-only producer, the lighting classes, a star cube map, TAA, auto exposure and the ColorPipe composite. The terrain plan
-section 12 has the T0 design.
+**State: T1 (LOD and culling).** One windowed Loom graph: the Hillaire atmosphere, the SceneDeferred GBuffer with the
+terrain as its only producer, the lighting classes, a star cube map, TAA, auto exposure and the ColorPipe composite.
+The terrain is a CPU quadtree LOD with crack masks, culled by the horizon on the CPU and by the frustum in a task
+stage. The terrain plan section 12 has the T0 design; "Terrain LOD" below has T1.
 
 ## Run
 
@@ -23,15 +24,16 @@ PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N]
 - `--validation=off`: no Vulkan validation layers.
 
 Controls: left drag moves over the surface, right drag turns and tilts, the wheel zooms. The panel has the height
-scale, the sun position, exposure compensation, the sky scale and the star scale.
+scale, the sun position, exposure compensation, the sky scale, the star scale, the LOD threshold in pixels, a "show
+LOD levels" tint, and the LOD counts of the last frame.
 
 ## Frame (`src/PlanetGraph.*`, `src/TerrainLoom.*`, `src/PlanetCamera.*`)
 
 - The render frame is the local tangent frame at sea level below the camera (+Y up). The atmosphere and SceneDeferred
   work in it unchanged. The camera and the patch centres are in double on the CPU; the GPU gets positions relative to
   the view frame origin.
-- The terrain is one mesh draw (`PlanetTerrain.slang`, no task stage) into the shared GBuffer: every HEALPix pixel of
-  order 4 as 4 meshlets of 8 x 8 quads. Colour comes from height and slope.
+- The terrain is one task and mesh draw (`PlanetTerrain.slang`) into the shared GBuffer: the patches that the LOD
+  selects, each as 4 meshlets of 8 x 8 quads. Colour comes from height and slope.
 - Above 100 km the eye is outside the atmosphere, and the Hillaire LUTs assume a camera inside it. The app then turns
   off the sky, the aerial perspective and the sky SH ambient.
 
@@ -68,7 +70,45 @@ A stand-in until the procedural space sky: a cube map made from an HDRI, behind 
 **Check:** on `s6_o8_500my_raw76_86` at 81 My (frame 4, 80.93 My), the import gives -4878.8 to 2030.2 m, mean
 -2667.12 m, 17.99% land; numpy with the slice law gives the same numbers.
 
+## Terrain LOD (`src/TerrainLod.*`, `src/TerrainLoom.*`, `PlanetTerrain.slang`)
+
+T1 of the terrain plan (section 4). The parts:
+
+- **Nodes.** A node at level L is the HEALPix pixel (face, x, y) at order L, so the 12 faces are the 12 roots and the
+  nested index gives the parent, the children and the neighbours (`geo::HealpixNeighbors8`). Each node draws as one
+  patch of 16 x 16 quads.
+- **Height ranges.** At start, `TerrainLod` builds a min and max pyramid per face from the height field. At the data
+  order, a cell's range covers its 3 x 3 texels, because a bilinear sample in the cell mixes them. A node finer than
+  the data uses the range of the cell it lies in.
+- **Split test.** The error of one quad is the node's drawn height range / 16 plus the sag of a flat quad on the
+  sphere (length^2 / 8R). Divide by the distance from the eye to the node's bound sphere, multiply by viewport height
+  / (2 tan(fov / 2)), and split when the result is above the "LOD pixels" threshold (default 2). A node that is behind
+  the horizon or out of the frustum does not split. The deepest level is the data order - 2 (4 vertices per data
+  cell); past that, the bilinear heights give nothing new. T3's detail tiles will move this limit.
+- **Horizon.** Drawn heights never go below sea level, so the sea sphere is the occluder. A node is hidden when the
+  angle from the eye to its centre, less its angular radius, is more than the eye's horizon angle plus the horizon
+  angle of the node's highest point. This runs on the CPU in double: in float, acos near 1 has about 3e-4 rad of
+  resolution, which is the size of the horizon angle near the ground.
+- **Restricted tree.** After the selection, a balance pass splits each leaf whose edge neighbour has a split child, and
+  repeats until nothing changes. Then edge neighbours differ by at most one level. The check is a little conservative
+  (any split child of the neighbour, not only the two on the shared edge).
+- **Cracks.** Each drawn patch gets 4 bits: the -x, +x, -y and +y neighbours that are one level coarser (the neighbour
+  exists only when its parent was split). On such an edge, the mesh stage moves each odd vertex to the midpoint of the
+  two even vertices beside it, which are also vertices of the coarser patch. Normals are averaged the same way.
+- **Task stage.** The CPU uploads one record per drawn patch: the centre and the bound sphere relative to the view
+  frame origin (double, then float), and the node with its crack bits. `PlanetTerrainTS` takes 32 patches per group,
+  keeps those whose bound sphere touches the 5 frustum planes (no far plane), and launches 4 meshlets each. The draw
+  launches a fixed 512 groups (16384 patches, `k_TerrainMaxPatches`); a group past the patch count launches nothing.
+  If a selection has more patches, the rest are cut and the panel says so.
+- **Not yet.** The 12 face edges can still show a seam, because each face clamps its own height texture (an apron is
+  the fix). There is no geomorph, so a split pops (T4). Normal-cone culling is T4. The selection runs every frame on
+  the main thread; its cost is on the panel only as counts, not as time.
+
 ## Tests
 
 `planet_view_tests`: option parsing, frame pick (nearest, tie, outside), the law block and its fallback, the import
-against hand values, and a frame file of the wrong size.
+against hand values, and a frame file of the wrong size. The optional flags (`--frames`, `--validation`,
+`--screenshot-frame`, `--sky`) and their errors. `TerrainLod`: the leaves tile the sphere exactly (the area sums to 12
+faces), edge neighbours differ by at most one level and the crack bits name the coarser neighbour, a near eye
+reaches the deepest level, a far eye stays at level 1 or less, the horizon hides the far side, and an off-screen
+region does not split.

@@ -89,6 +89,9 @@ namespace
         float ExposureEv{ 0.0f };
         float SkyScale{ 1.0f };
         float StarScale{ 0.05f };
+        // the terrain LOD split threshold, in pixels of projected error
+        float LodPixels{ 2.0f };
+        bool ShowLodLevels{ false };
         bool UseTaa{ true };
         float TaaBlendAlpha{ 0.1f };
     };
@@ -169,6 +172,12 @@ namespace
         {
         }
 
+        // The terrain's last LOD selection, shown on the panel
+        void ShowLod(const planet_view::TerrainResources& terrain_resources) noexcept
+        {
+            terrain = &terrain_resources;
+        }
+
         void Begin()
         {
             imgui->BeginFrame();
@@ -203,6 +212,22 @@ namespace
             ImGui::SliderFloat("sky scale", &settings->SkyScale, 0.0f, 4.0f);
             ImGui::SliderFloat("star scale", &settings->StarScale, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
             ImGui::Checkbox("TAA", &settings->UseTaa);
+            ImGui::SliderFloat("LOD pixels", &settings->LodPixels, 0.25f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            ImGui::Checkbox("show LOD levels", &settings->ShowLodLevels);
+
+            if (terrain != nullptr)
+            {
+                const planet_view::TerrainLodReport& report = terrain->Report();
+                ImGui::Text("patches %u drawn of %u leaves, %u behind the horizon", report.Uploaded,
+                            report.Stats.Leaves, report.Stats.HorizonCulled);
+                ImGui::Text("deepest level %u, %u balance splits", report.Stats.DeepestLevel, report.Stats.BalanceSplits);
+
+                if (report.Truncated)
+                {
+                    ImGui::TextUnformatted("patch limit reached: raise LOD pixels");
+                }
+            }
+
             ImGui::End();
             rendered = false;
         }
@@ -225,6 +250,7 @@ namespace
         ImGuiModule* imgui;
         planet_view::PlanetCamera* camera;
         ViewSettings* settings;
+        const planet_view::TerrainResources* terrain{ nullptr };
         std::string label;
         bool rendered{ false };
     };
@@ -469,6 +495,10 @@ namespace
                 .PreviousJitterX = previousFrame.has_value() ? previousJitterX : jitterX,
                 .PreviousJitterY = previousFrame.has_value() ? previousJitterY : jitterY,
                 .HeightScale = loop.Settings.HeightScale,
+                .PixelThreshold = loop.Settings.LodPixels,
+                .ViewportHeight = height,
+                .FieldOfViewY = planet_view::PlanetCamera::k_FovY,
+                .ShowLevels = loop.Settings.ShowLodLevels,
             };
             loop.Terrain.Update(loop.Graph, uploadSlot, terrainInputs);
 
@@ -608,6 +638,7 @@ namespace
         planet_view::GraphImports imports = planet_view::SupplyGraphImports(*graph, resources);
         planet_view::TerrainResources terrain{ resources, field, k_PlanetRadius };
         terrain.Supply(*graph);
+        ui.ShowLod(terrain);
 
         std::expected<planet_view::StarCube, std::string> stars = planet_view::StarCube::Load(resources, options.SkyCube);
 

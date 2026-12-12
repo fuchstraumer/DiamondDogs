@@ -79,6 +79,11 @@ namespace planet_view
 
             if (const std::optional<std::string_view> sky = ValueOf(argument, "--sky="))
             {
+                if (sky->empty())
+                {
+                    return std::unexpected(std::format("--sky: needs a path\n{}", k_Usage));
+                }
+
                 skyCube = std::filesystem::path(*sky);
                 continue;
             }
