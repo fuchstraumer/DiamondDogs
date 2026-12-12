@@ -6,75 +6,140 @@
 namespace math
 {
 
+    // ============================================================================
+// VectorMaskD (Scalar)
+// ============================================================================
+
+DD_MATH_FORCEINLINE VectorMaskD::VectorMaskD() noexcept : data{ 0u, 0u, 0u, 0u } {}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator&(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ { data[0] & rhs.data[0], data[1] & rhs.data[1], data[2] & rhs.data[2], data[3] & rhs.data[3] } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator|(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ { data[0] | rhs.data[0], data[1] | rhs.data[1], data[2] | rhs.data[2], data[3] | rhs.data[3] } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator^(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ { data[0] ^ rhs.data[0], data[1] ^ rhs.data[1], data[2] ^ rhs.data[2], data[3] ^ rhs.data[3] } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator~() const noexcept
+{
+    return VectorMaskD{ { ~data[0], ~data[1], ~data[2], ~data[3] } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator&=(VectorMaskD rhs) noexcept { *this = *this & rhs; return *this; }
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator|=(VectorMaskD rhs) noexcept { *this = *this | rhs; return *this; }
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator^=(VectorMaskD rhs) noexcept { *this = *this ^ rhs; return *this; }
+
+DD_MATH_FORCEINLINE uint32_t VectorMaskD::LaneBits() const noexcept
+{
+    return ((data[0] != 0u) ? 1u : 0u)
+         | ((data[1] != 0u) ? 2u : 0u)
+         | ((data[2] != 0u) ? 4u : 0u)
+         | ((data[3] != 0u) ? 8u : 0u);
+}
+
+template <int N>
+DD_MATH_FORCEINLINE bool VectorMaskD::AllTrue() const noexcept
+{
+    static_assert(N >= 1 && N <= 4, "VectorMaskD::AllTrue<N> supports N in [1, 4]");
+    constexpr uint32_t kMask = (1u << N) - 1u;
+    return (LaneBits() & kMask) == kMask;
+}
+
+template <int N>
+DD_MATH_FORCEINLINE bool VectorMaskD::AnyTrue() const noexcept
+{
+    static_assert(N >= 1 && N <= 4, "VectorMaskD::AnyTrue<N> supports N in [1, 4]");
+    constexpr uint32_t kMask = (1u << N) - 1u;
+    return (LaneBits() & kMask) != 0u;
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::AllSet() noexcept
+{
+    constexpr uint64_t kAll = ~uint64_t{ 0u };
+    return VectorMaskD{ { kAll, kAll, kAll, kAll } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::AllClear() noexcept
+{
+    return VectorMaskD{};
+}
+
 // ============================================================================
 // DoubleVector (Scalar)
 // ============================================================================
 
-inline DoubleVector::DoubleVector() noexcept : data{ 0.0, 0.0, 0.0, 0.0 } {}
+DD_MATH_FORCEINLINE DoubleVector::DoubleVector() noexcept : data{ 0.0, 0.0, 0.0, 0.0 } {}
 
-inline DoubleVector::DoubleVector(double x_val, double y_val, double z_val, double w_val) noexcept
+DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double x_val, double y_val, double z_val, double w_val) noexcept
     : data{ x_val, y_val, z_val, w_val }
 {
 }
 
-inline DoubleVector::DoubleVector(double scalar) noexcept : data{ scalar, scalar, scalar, scalar } {}
+DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double scalar) noexcept : data{ scalar, scalar, scalar, scalar } {}
 
-inline double DoubleVector::x() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::x() const noexcept
 {
     return data[0];
 }
 
-inline double DoubleVector::y() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::y() const noexcept
 {
     return data[1];
 }
 
-inline double DoubleVector::z() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::z() const noexcept
 {
     return data[2];
 }
 
-inline double DoubleVector::w() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::w() const noexcept
 {
     return data[3];
 }
 
-inline DoubleVector DoubleVector::operator+(DoubleVector rhs) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator+(DoubleVector rhs) const noexcept
 {
     return { data[0] + rhs.data[0], data[1] + rhs.data[1], data[2] + rhs.data[2], data[3] + rhs.data[3] };
 }
 
-inline DoubleVector DoubleVector::operator-(DoubleVector rhs) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator-(DoubleVector rhs) const noexcept
 {
     return { data[0] - rhs.data[0], data[1] - rhs.data[1], data[2] - rhs.data[2], data[3] - rhs.data[3] };
 }
 
-inline DoubleVector DoubleVector::operator*(DoubleVector rhs) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator*(DoubleVector rhs) const noexcept
 {
     return { data[0] * rhs.data[0], data[1] * rhs.data[1], data[2] * rhs.data[2], data[3] * rhs.data[3] };
 }
 
-inline DoubleVector DoubleVector::operator/(DoubleVector rhs) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator/(DoubleVector rhs) const noexcept
 {
     return { data[0] / rhs.data[0], data[1] / rhs.data[1], data[2] / rhs.data[2], data[3] / rhs.data[3] };
 }
 
-inline DoubleVector DoubleVector::operator*(double scalar) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator*(double scalar) const noexcept
 {
     return { data[0] * scalar, data[1] * scalar, data[2] * scalar, data[3] * scalar };
 }
 
-inline DoubleVector DoubleVector::operator/(double scalar) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator/(double scalar) const noexcept
 {
     return { data[0] / scalar, data[1] / scalar, data[2] / scalar, data[3] / scalar };
 }
 
-inline DoubleVector DoubleVector::operator-() const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::operator-() const noexcept
 {
     return { -data[0], -data[1], -data[2], -data[3] };
 }
 
-inline DoubleVector DoubleVector::MultiplyAdd(DoubleVector factor, DoubleVector addend) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::MultiplyAdd(DoubleVector factor, DoubleVector addend) const noexcept
 {
     return {
         std::fma(data[0], factor.data[0], addend.data[0]),
@@ -84,17 +149,17 @@ inline DoubleVector DoubleVector::MultiplyAdd(DoubleVector factor, DoubleVector 
     };
 }
 
-inline DoubleVector& DoubleVector::operator+=(DoubleVector rhs) noexcept { *this = *this + rhs; return *this; }
-inline DoubleVector& DoubleVector::operator-=(DoubleVector rhs) noexcept { *this = *this - rhs; return *this; }
-inline DoubleVector& DoubleVector::operator*=(DoubleVector rhs) noexcept { *this = *this * rhs; return *this; }
-inline DoubleVector& DoubleVector::operator*=(double scalar) noexcept { *this = *this * scalar; return *this; }
+DD_MATH_FORCEINLINE DoubleVector& DoubleVector::operator+=(DoubleVector rhs) noexcept { *this = *this + rhs; return *this; }
+DD_MATH_FORCEINLINE DoubleVector& DoubleVector::operator-=(DoubleVector rhs) noexcept { *this = *this - rhs; return *this; }
+DD_MATH_FORCEINLINE DoubleVector& DoubleVector::operator*=(DoubleVector rhs) noexcept { *this = *this * rhs; return *this; }
+DD_MATH_FORCEINLINE DoubleVector& DoubleVector::operator*=(double scalar) noexcept { *this = *this * scalar; return *this; }
 
-inline DoubleVector DoubleVector::SplatX() const noexcept { return DoubleVector{ data[0] }; }
-inline DoubleVector DoubleVector::SplatY() const noexcept { return DoubleVector{ data[1] }; }
-inline DoubleVector DoubleVector::SplatZ() const noexcept { return DoubleVector{ data[2] }; }
-inline DoubleVector DoubleVector::SplatW() const noexcept { return DoubleVector{ data[3] }; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::SplatX() const noexcept { return DoubleVector{ data[0] }; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::SplatY() const noexcept { return DoubleVector{ data[1] }; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::SplatZ() const noexcept { return DoubleVector{ data[2] }; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::SplatW() const noexcept { return DoubleVector{ data[3] }; }
 
-inline DoubleVector DoubleVector::Cross(DoubleVector other) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Cross(DoubleVector other) const noexcept
 {
     return DoubleVector{
         (data[1] * other.data[2]) - (data[2] * other.data[1]),
@@ -105,7 +170,7 @@ inline DoubleVector DoubleVector::Cross(DoubleVector other) const noexcept
 }
 
 template <int N>
-inline double DoubleVector::Dot(DoubleVector other) const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::Dot(DoubleVector other) const noexcept
 {
     static_assert(N >= 2 && N <= 4, "DoubleVector::Dot<N> supports N in [2, 4]");
     double sum = (data[0] * other.data[0]) + (data[1] * other.data[1]);
@@ -121,25 +186,25 @@ inline double DoubleVector::Dot(DoubleVector other) const noexcept
 }
 
 template <int N>
-inline DoubleVector DoubleVector::DotVec(DoubleVector other) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::DotVec(DoubleVector other) const noexcept
 {
     return DoubleVector{ Dot<N>(other) };
 }
 
 template <int N>
-inline double DoubleVector::LengthSq() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::LengthSq() const noexcept
 {
     return Dot<N>(*this);
 }
 
 template <int N>
-inline double DoubleVector::Length() const noexcept
+DD_MATH_FORCEINLINE double DoubleVector::Length() const noexcept
 {
     return std::sqrt(Dot<N>(*this));
 }
 
 template <int N>
-inline DoubleVector DoubleVector::Normalize() const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Normalize() const noexcept
 {
     static_assert(N >= 2 && N <= 4, "DoubleVector::Normalize<N> supports N in [2, 4]");
     const double len_sq = Dot<N>(*this);
@@ -157,7 +222,7 @@ inline DoubleVector DoubleVector::Normalize() const noexcept
     };
 }
 
-inline Float4 DoubleVector::ToFloat4() const noexcept
+DD_MATH_FORCEINLINE Float4 DoubleVector::ToFloat4() const noexcept
 {
     return Float4{
         static_cast<float>(data[0]),
@@ -167,16 +232,308 @@ inline Float4 DoubleVector::ToFloat4() const noexcept
     };
 }
 
-inline DoubleVector DoubleVector::Zero() noexcept { return DoubleVector{}; }
-inline DoubleVector DoubleVector::Replicate(double scalar) noexcept { return DoubleVector{ scalar }; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Zero() noexcept { return DoubleVector{}; }
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Replicate(double scalar) noexcept { return DoubleVector{ scalar }; }
+
+// ============================================================================
+// DoubleVector Lane-wise Ops & Comparisons (Scalar)
+// ============================================================================
+
+namespace detail
+{
+
+DD_MATH_FORCEINLINE uint64_t BoolToMask64(bool cond) noexcept
+{
+    return cond ? ~uint64_t{ 0u } : uint64_t{ 0u };
+}
+
+} // namespace detail
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Sqrt() const noexcept
+{
+    return DoubleVector{ std::sqrt(data[0]), std::sqrt(data[1]), std::sqrt(data[2]), std::sqrt(data[3]) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Abs() const noexcept
+{
+    return DoubleVector{ std::abs(data[0]), std::abs(data[1]), std::abs(data[2]), std::abs(data[3]) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Min(DoubleVector other) const noexcept
+{
+    return DoubleVector{
+        (data[0] < other.data[0]) ? data[0] : other.data[0],
+        (data[1] < other.data[1]) ? data[1] : other.data[1],
+        (data[2] < other.data[2]) ? data[2] : other.data[2],
+        (data[3] < other.data[3]) ? data[3] : other.data[3]
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Max(DoubleVector other) const noexcept
+{
+    return DoubleVector{
+        (data[0] > other.data[0]) ? data[0] : other.data[0],
+        (data[1] > other.data[1]) ? data[1] : other.data[1],
+        (data[2] > other.data[2]) ? data[2] : other.data[2],
+        (data[3] > other.data[3]) ? data[3] : other.data[3]
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Clamp(DoubleVector min_val, DoubleVector max_val) const noexcept
+{
+    return Max(min_val).Min(max_val);
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] == other.data[0]),
+        detail::BoolToMask64(data[1] == other.data[1]),
+        detail::BoolToMask64(data[2] == other.data[2]),
+        detail::BoolToMask64(data[3] == other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareNotEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] != other.data[0]),
+        detail::BoolToMask64(data[1] != other.data[1]),
+        detail::BoolToMask64(data[2] != other.data[2]),
+        detail::BoolToMask64(data[3] != other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareLess(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] < other.data[0]),
+        detail::BoolToMask64(data[1] < other.data[1]),
+        detail::BoolToMask64(data[2] < other.data[2]),
+        detail::BoolToMask64(data[3] < other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareLessOrEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] <= other.data[0]),
+        detail::BoolToMask64(data[1] <= other.data[1]),
+        detail::BoolToMask64(data[2] <= other.data[2]),
+        detail::BoolToMask64(data[3] <= other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareGreater(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] > other.data[0]),
+        detail::BoolToMask64(data[1] > other.data[1]),
+        detail::BoolToMask64(data[2] > other.data[2]),
+        detail::BoolToMask64(data[3] > other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareGreaterOrEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] >= other.data[0]),
+        detail::BoolToMask64(data[1] >= other.data[1]),
+        detail::BoolToMask64(data[2] >= other.data[2]),
+        detail::BoolToMask64(data[3] >= other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::IsNaN() const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(std::isnan(data[0])),
+        detail::BoolToMask64(std::isnan(data[1])),
+        detail::BoolToMask64(std::isnan(data[2])),
+        detail::BoolToMask64(std::isnan(data[3]))
+    } };
+}
+
+DD_MATH_FORCEINLINE DoubleVector Select(VectorMaskD mask, DoubleVector when_clear, DoubleVector when_set) noexcept
+{
+    const auto& m = mask.Data();
+    const auto& c = when_clear.Data();
+    const auto& s = when_set.Data();
+    return DoubleVector{
+        (m[0] != 0u) ? s[0] : c[0],
+        (m[1] != 0u) ? s[1] : c[1],
+        (m[2] != 0u) ? s[2] : c[2],
+        (m[3] != 0u) ? s[3] : c[3]
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleSinCosResult SinCos(DoubleVector radians) noexcept
+{
+    const auto& r = radians.Data();
+    return DoubleSinCosResult{
+        .Sin = DoubleVector{ std::sin(r[0]), std::sin(r[1]), std::sin(r[2]), std::sin(r[3]) },
+        .Cos = DoubleVector{ std::cos(r[0]), std::cos(r[1]), std::cos(r[2]), std::cos(r[3]) }
+    };
+}
+
+// ============================================================================
+// DoubleVector3x4 & DoubleFrustumSoA (Scalar)
+// ============================================================================
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Replicate(const Double3& point) noexcept
+{
+    return DoubleVector3x4{
+        DoubleVector::Replicate(point.x),
+        DoubleVector::Replicate(point.y),
+        DoubleVector::Replicate(point.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Load4(
+    const Double3& p0,
+    const Double3& p1,
+    const Double3& p2,
+    const Double3& p3) noexcept
+{
+    return DoubleVector3x4{
+        DoubleVector{ p0.x, p1.x, p2.x, p3.x },
+        DoubleVector{ p0.y, p1.y, p2.y, p3.y },
+        DoubleVector{ p0.z, p1.z, p2.z, p3.z }
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Load4Contiguous(const Double3* points) noexcept
+{
+    return Load4(points[0], points[1], points[2], points[3]);
+}
+
+DD_MATH_FORCEINLINE void DoubleVector3x4::StoreRelativeFloat4(
+    const Double3& origin,
+    Float4& out0,
+    Float4& out1,
+    Float4& out2,
+    Float4& out3,
+    DoubleVector w_lanes) const noexcept
+{
+    const auto& xs = x.Data();
+    const auto& ys = y.Data();
+    const auto& zs = z.Data();
+    const auto& ws = w_lanes.Data();
+
+    out0 = Float4{ static_cast<float>(xs[0] - origin.x), static_cast<float>(ys[0] - origin.y), static_cast<float>(zs[0] - origin.z), static_cast<float>(ws[0]) };
+    out1 = Float4{ static_cast<float>(xs[1] - origin.x), static_cast<float>(ys[1] - origin.y), static_cast<float>(zs[1] - origin.z), static_cast<float>(ws[1]) };
+    out2 = Float4{ static_cast<float>(xs[2] - origin.x), static_cast<float>(ys[2] - origin.y), static_cast<float>(zs[2] - origin.z), static_cast<float>(ws[2]) };
+    out3 = Float4{ static_cast<float>(xs[3] - origin.x), static_cast<float>(ys[3] - origin.y), static_cast<float>(zs[3] - origin.z), static_cast<float>(ws[3]) };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector3x4::StoreRelativeFloat4Contiguous(
+    const Double3& origin,
+    Float4* out_points,
+    DoubleVector w_lanes) const noexcept
+{
+    StoreRelativeFloat4(origin, out_points[0], out_points[1], out_points[2], out_points[3], w_lanes);
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator+(const DoubleVector3x4& rhs) const noexcept
+{
+    return DoubleVector3x4{ x + rhs.x, y + rhs.y, z + rhs.z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator-(const DoubleVector3x4& rhs) const noexcept
+{
+    return DoubleVector3x4{ x - rhs.x, y - rhs.y, z - rhs.z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator-() const noexcept
+{
+    return DoubleVector3x4{ -x, -y, -z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator*(double scalar) const noexcept
+{
+    return DoubleVector3x4{ x * scalar, y * scalar, z * scalar };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator*(DoubleVector lane_scale) const noexcept
+{
+    return DoubleVector3x4{ x * lane_scale, y * lane_scale, z * lane_scale };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::MultiplyAdd(
+    const DoubleVector3x4& factor,
+    const DoubleVector3x4& addend) const noexcept
+{
+    return DoubleVector3x4{
+        x.MultiplyAdd(factor.x, addend.x),
+        y.MultiplyAdd(factor.y, addend.y),
+        z.MultiplyAdd(factor.z, addend.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::MultiplyAdd(
+    DoubleVector lane_scale,
+    const DoubleVector3x4& addend) const noexcept
+{
+    return DoubleVector3x4{
+        x.MultiplyAdd(lane_scale, addend.x),
+        y.MultiplyAdd(lane_scale, addend.y),
+        z.MultiplyAdd(lane_scale, addend.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::Dot(const DoubleVector3x4& other) const noexcept
+{
+    return z.MultiplyAdd(other.z, y.MultiplyAdd(other.y, x * other.x));
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::LengthSq() const noexcept
+{
+    return Dot(*this);
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::Length() const noexcept
+{
+    return LengthSq().Sqrt();
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Normalize() const noexcept
+{
+    const DoubleVector len_sq = LengthSq();
+    const VectorMaskD nonzero = len_sq.CompareGreater(DoubleVector::Zero());
+    const DoubleVector inv_len = Select(nonzero, DoubleVector::Zero(), DoubleVector::Replicate(1.0) / len_sq.Sqrt());
+    return DoubleVector3x4{ x * inv_len, y * inv_len, z * inv_len };
+}
+
+template <size_t PlaneCount>
+DD_MATH_FORCEINLINE VectorMaskD DoubleFrustumSoA::SpheresOutside(
+    const DoubleVector3x4& centers,
+    DoubleVector radii) const noexcept
+{
+    static_assert(PlaneCount >= 1u && PlaneCount <= 6u, "PlaneCount must be in [1, 6]");
+    const DoubleVector neg_radii = -radii;
+    VectorMaskD outside = VectorMaskD::AllClear();
+
+    for (size_t i = 0u; i < PlaneCount; ++i)
+    {
+        const DoubleVector dist = centers.z.MultiplyAdd(
+            DoubleVector::Replicate(nz[i]),
+            centers.y.MultiplyAdd(
+                DoubleVector::Replicate(ny[i]),
+                centers.x.MultiplyAdd(DoubleVector::Replicate(nx[i]), DoubleVector::Replicate(w[i]))));
+
+        outside |= dist.CompareLess(neg_radii);
+    }
+
+    return outside;
+}
 
 // ============================================================================
 // DoubleMatrix (Scalar)
 // ============================================================================
 
-inline DoubleMatrix::DoubleMatrix() noexcept : data{} {}
+DD_MATH_FORCEINLINE DoubleMatrix::DoubleMatrix() noexcept : data{} {}
 
-inline DoubleMatrix::DoubleMatrix(
+DD_MATH_FORCEINLINE DoubleMatrix::DoubleMatrix(
     DoubleVector row0,
     DoubleVector row1,
     DoubleVector row2,
@@ -185,19 +542,19 @@ inline DoubleMatrix::DoubleMatrix(
 {
 }
 
-inline DoubleVector DoubleMatrix::GetRow(size_t index) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::GetRow(size_t index) const noexcept
 {
     assert(index < 4u);
     return DoubleVector{ data[index] };
 }
 
-inline void DoubleMatrix::SetRow(size_t index, DoubleVector row) noexcept
+DD_MATH_FORCEINLINE void DoubleMatrix::SetRow(size_t index, DoubleVector row) noexcept
 {
     assert(index < 4u);
     data[index] = row.Data();
 }
 
-inline DoubleMatrix DoubleMatrix::operator*(const DoubleMatrix& rhs) const noexcept
+DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::operator*(const DoubleMatrix& rhs) const noexcept
 {
     DoubleMatrix out{};
     for (size_t r = 0u; r < 4u; ++r)
@@ -213,7 +570,7 @@ inline DoubleMatrix DoubleMatrix::operator*(const DoubleMatrix& rhs) const noexc
     return out;
 }
 
-inline DoubleVector DoubleMatrix::operator*(DoubleVector vec) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::operator*(DoubleVector vec) const noexcept
 {
     return DoubleVector{
         GetRow(0u).Dot<4>(vec),
@@ -223,7 +580,7 @@ inline DoubleVector DoubleMatrix::operator*(DoubleVector vec) const noexcept
     };
 }
 
-inline DoubleVector DoubleMatrix::Rotate3(DoubleVector vec) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::Rotate3(DoubleVector vec) const noexcept
 {
     return DoubleVector{
         GetRow(0u).Dot<3>(vec),
@@ -233,7 +590,7 @@ inline DoubleVector DoubleMatrix::Rotate3(DoubleVector vec) const noexcept
     };
 }
 
-inline DoubleVector DoubleMatrix::Rotate3Transposed(DoubleVector vec) const noexcept
+DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::Rotate3Transposed(DoubleVector vec) const noexcept
 {
     const double vx = vec.x();
     const double vy = vec.y();
@@ -325,7 +682,7 @@ inline double DoubleMatrix::Determinant() const noexcept
     return (s0 * c5) - (s1 * c4) + (s2 * c3) + (s3 * c2) - (s4 * c1) + (s5 * c0);
 }
 
-inline DoubleMatrix DoubleMatrix::Identity() noexcept
+DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::Identity() noexcept
 {
     return DoubleMatrix{
         DoubleVector{ 1.0, 0.0, 0.0, 0.0 },
@@ -364,22 +721,22 @@ inline DoubleMatrix DoubleMatrix::ViewBasisRH(DoubleVector forward, DoubleVector
 // Conversions & Pipeline Helpers (Scalar)
 // ============================================================================
 
-inline DoubleVector ToDoubleVector(const Double2& storage, double z, double w) noexcept
+DD_MATH_FORCEINLINE DoubleVector ToDoubleVector(const Double2& storage, double z, double w) noexcept
 {
     return DoubleVector{ storage.x, storage.y, z, w };
 }
 
-inline DoubleVector ToDoubleVector(const Double3& storage, double w) noexcept
+DD_MATH_FORCEINLINE DoubleVector ToDoubleVector(const Double3& storage, double w) noexcept
 {
     return DoubleVector{ storage.x, storage.y, storage.z, w };
 }
 
-inline DoubleVector ToDoubleVector(const Double4& storage) noexcept
+DD_MATH_FORCEINLINE DoubleVector ToDoubleVector(const Double4& storage) noexcept
 {
     return DoubleVector{ storage.x, storage.y, storage.z, storage.w };
 }
 
-inline DoubleMatrix ToDoubleMatrix(const Double3x3& storage) noexcept
+DD_MATH_FORCEINLINE DoubleMatrix ToDoubleMatrix(const Double3x3& storage) noexcept
 {
     return DoubleMatrix{
         ToDoubleVector(storage.rows[0], 0.0),
@@ -389,7 +746,7 @@ inline DoubleMatrix ToDoubleMatrix(const Double3x3& storage) noexcept
     };
 }
 
-inline DoubleMatrix ToDoubleMatrix(const Double4x4& storage) noexcept
+DD_MATH_FORCEINLINE DoubleMatrix ToDoubleMatrix(const Double4x4& storage) noexcept
 {
     return DoubleMatrix{
         ToDoubleVector(storage.rows[0]),
@@ -400,19 +757,19 @@ inline DoubleMatrix ToDoubleMatrix(const Double4x4& storage) noexcept
 }
 
 template <>
-inline Double2 FromDoubleVector<Double2>(DoubleVector vec) noexcept { return Double2{ vec.x(), vec.y() }; }
+DD_MATH_FORCEINLINE Double2 FromDoubleVector<Double2>(DoubleVector vec) noexcept { return Double2{ vec.x(), vec.y() }; }
 
 template <>
-inline Double3 FromDoubleVector<Double3>(DoubleVector vec) noexcept { return Double3{ vec.x(), vec.y(), vec.z() }; }
+DD_MATH_FORCEINLINE Double3 FromDoubleVector<Double3>(DoubleVector vec) noexcept { return Double3{ vec.x(), vec.y(), vec.z() }; }
 
 template <>
-inline Double4 FromDoubleVector<Double4>(DoubleVector vec) noexcept
+DD_MATH_FORCEINLINE Double4 FromDoubleVector<Double4>(DoubleVector vec) noexcept
 {
     return Double4{ vec.x(), vec.y(), vec.z(), vec.w() };
 }
 
 template <>
-inline Double3x3 FromDoubleMatrix<Double3x3>(const DoubleMatrix& mat) noexcept
+DD_MATH_FORCEINLINE Double3x3 FromDoubleMatrix<Double3x3>(const DoubleMatrix& mat) noexcept
 {
     return Double3x3{
         FromDoubleVector<Double3>(mat.GetRow(0u)),
@@ -422,7 +779,7 @@ inline Double3x3 FromDoubleMatrix<Double3x3>(const DoubleMatrix& mat) noexcept
 }
 
 template <>
-inline Double4x4 FromDoubleMatrix<Double4x4>(const DoubleMatrix& mat) noexcept
+DD_MATH_FORCEINLINE Double4x4 FromDoubleMatrix<Double4x4>(const DoubleMatrix& mat) noexcept
 {
     return Double4x4{
         FromDoubleVector<Double4>(mat.GetRow(0u)),
@@ -432,7 +789,7 @@ inline Double4x4 FromDoubleMatrix<Double4x4>(const DoubleMatrix& mat) noexcept
     };
 }
 
-inline Double3 Rotate(const Double3x3& rows, const Double3& value) noexcept
+DD_MATH_FORCEINLINE Double3 Rotate(const Double3x3& rows, const Double3& value) noexcept
 {
     return Double3{
         rows.rows[0].Dot(value),
@@ -441,7 +798,7 @@ inline Double3 Rotate(const Double3x3& rows, const Double3& value) noexcept
     };
 }
 
-inline Double3 RotateTransposed(const Double3x3& rows, const Double3& value) noexcept
+DD_MATH_FORCEINLINE Double3 RotateTransposed(const Double3x3& rows, const Double3& value) noexcept
 {
     return (rows.rows[0] * value.x) + (rows.rows[1] * value.y) + (rows.rows[2] * value.z);
 }
@@ -470,7 +827,7 @@ inline DoubleMatrix CurrentToPreviousClipSIMD(
 }
 
 template <typename Rows>
-inline void WriteRows(Rows& rows, const DoubleMatrix& matrix) noexcept
+DD_MATH_FORCEINLINE void WriteRows(Rows& rows, const DoubleMatrix& matrix) noexcept
 {
     for (size_t row = 0u; row < 4u; ++row)
     {
@@ -479,7 +836,7 @@ inline void WriteRows(Rows& rows, const DoubleMatrix& matrix) noexcept
 }
 
 template <typename Rows>
-inline void WriteRows(Rows& rows, const Double4x4& matrix) noexcept
+DD_MATH_FORCEINLINE void WriteRows(Rows& rows, const Double4x4& matrix) noexcept
 {
     for (size_t row = 0u; row < 4u; ++row)
     {

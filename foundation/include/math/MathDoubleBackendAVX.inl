@@ -76,6 +76,81 @@ namespace detail
     }
 }
 
+// ============================================================================
+// VectorMaskD (AVX2)
+// ============================================================================
+
+DD_MATH_FORCEINLINE VectorMaskD::VectorMaskD() noexcept : data{ _mm256_setzero_pd() } {}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator&(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ _mm256_and_pd(data, rhs.data) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator|(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ _mm256_or_pd(data, rhs.data) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator^(VectorMaskD rhs) const noexcept
+{
+    return VectorMaskD{ _mm256_xor_pd(data, rhs.data) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::operator~() const noexcept
+{
+    return VectorMaskD{ _mm256_xor_pd(data, AllSet().data) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator&=(VectorMaskD rhs) noexcept
+{
+    data = _mm256_and_pd(data, rhs.data);
+    return *this;
+}
+
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator|=(VectorMaskD rhs) noexcept
+{
+    data = _mm256_or_pd(data, rhs.data);
+    return *this;
+}
+
+DD_MATH_FORCEINLINE VectorMaskD& VectorMaskD::operator^=(VectorMaskD rhs) noexcept
+{
+    data = _mm256_xor_pd(data, rhs.data);
+    return *this;
+}
+
+DD_MATH_FORCEINLINE uint32_t VectorMaskD::LaneBits() const noexcept
+{
+    return static_cast<uint32_t>(_mm256_movemask_pd(data));
+}
+
+template <int N>
+DD_MATH_FORCEINLINE bool VectorMaskD::AllTrue() const noexcept
+{
+    static_assert(N >= 1 && N <= 4, "VectorMaskD::AllTrue<N> supports N in [1, 4]");
+    constexpr uint32_t k_Mask = (1u << N) - 1u;
+    return (LaneBits() & k_Mask) == k_Mask;
+}
+
+template <int N>
+DD_MATH_FORCEINLINE bool VectorMaskD::AnyTrue() const noexcept
+{
+    static_assert(N >= 1 && N <= 4, "VectorMaskD::AnyTrue<N> supports N in [1, 4]");
+    constexpr uint32_t kMask = (1u << N) - 1u;
+    return (LaneBits() & kMask) != 0u;
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::AllSet() noexcept
+{
+    return VectorMaskD{ _mm256_castsi256_pd(_mm256_set1_epi64x(-1)) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::AllClear() noexcept
+{
+    return VectorMaskD{ _mm256_setzero_pd() };
+}
+
 DD_MATH_FORCEINLINE DoubleVector::DoubleVector() noexcept : data{ _mm256_setzero_pd() }
 {}
 
@@ -313,6 +388,362 @@ DD_MATH_FORCEINLINE DoubleVector DoubleVector::Replicate(double scalar) noexcept
     return DoubleVector{ _mm256_set1_pd(scalar) };
 }
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Sqrt() const noexcept
+{
+    return DoubleVector{ _mm256_sqrt_pd(data) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Abs() const noexcept
+{
+    return DoubleVector{ _mm256_andnot_pd(_mm256_set1_pd(-0.0), data) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Min(DoubleVector other) const noexcept
+{
+    return DoubleVector{ _mm256_min_pd(data, other.data) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Max(DoubleVector other) const noexcept
+{
+    return DoubleVector{ _mm256_max_pd(data, other.data) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Clamp(DoubleVector min_val, DoubleVector max_val) const noexcept
+{
+    return DoubleVector{ _mm256_min_pd(_mm256_max_pd(data, min_val.data), max_val.data) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_EQ_OQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareNotEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_NEQ_UQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareLess(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_LT_OQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareLessOrEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_LE_OQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareGreater(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_GT_OQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::CompareGreaterOrEqual(DoubleVector other) const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, other.data, _CMP_GE_OQ) };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD DoubleVector::IsNaN() const noexcept
+{
+    return VectorMaskD{ _mm256_cmp_pd(data, data, _CMP_UNORD_Q) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector Select(VectorMaskD mask, DoubleVector when_clear, DoubleVector when_set) noexcept
+{
+    return DoubleVector{ _mm256_blendv_pd(when_clear.Data(), when_set.Data(), mask.Data()) };
+}
+
+// ============================================================================
+// SinCos (AVX2 — 3-part Cody-Waite + Estrin degree-15/16 Taylor)
+// Plain `inline` (not FORCEINLINE) to avoid blowing register budget in huge callers
+// ============================================================================
+
+namespace detail
+{
+
+DD_MATH_FORCEINLINE __m256d Fnmadd(__m256d a, __m256d b, __m256d c) noexcept
+{
+#if DD_MATH_DOUBLE_HAS_FMA
+    return _mm256_fnmadd_pd(a, b, c);
+#else
+    return _mm256_sub_pd(c, _mm256_mul_pd(a, b));
+#endif
+}
+
+} // namespace detail
+
+// trying to make this as high-precision as possible: it governs the HEALPix grid in it's polar regions,
+// and is used by a few systems involved with that. the more precise, the better (for once, it actually counts!)
+inline DoubleSinCosResult SinCos(DoubleVector radians) noexcept
+{
+    // 3-part Cody-Waite split of pi/2 (33 + 33 + 53 = 121 bits; exact product for |q| < 2^20)
+    const __m256d invHalfPi = _mm256_set1_pd(0.6366197723675813430755350534900574);
+    const __m256d halfPi1   = _mm256_set1_pd(0x1.921fb544p+0);
+    const __m256d halfPi2   = _mm256_set1_pd(0x1.0b4611a6p-34);
+    const __m256d halfPi3   = _mm256_set1_pd(0x1.3198a2e037073p-69);
+
+    const __m256d x = radians.Data();
+    const __m256d q = _mm256_round_pd(_mm256_mul_pd(x, invHalfPi), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+
+    // Quadrant indices (executes in parallel with Cody-Waite + polynomial)
+    const __m256i qI64    = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(q));
+    const __m256i signBit = _mm256_set1_epi64x(static_cast<int64_t>(0x8000000000000000ULL));
+
+    // Reduce x into r in [-pi/4, pi/4]
+    __m256d r = detail::Fnmadd(q, halfPi1, x);
+    r = detail::Fnmadd(q, halfPi2, r);
+    r = detail::Fnmadd(q, halfPi3, r);
+
+    const __m256d u  = _mm256_mul_pd(r, r); // r^2
+    const __m256d u2 = _mm256_mul_pd(u, u); // r^4
+    const __m256d u4 = _mm256_mul_pd(u2, u2); // r^8
+
+    // sin(r) = r + r^3 * (s1 + s2*u + ... + s7*u^6), Estrin evaluation
+    const __m256d s1 = _mm256_set1_pd(-1.0 / 6.0);
+    const __m256d s2 = _mm256_set1_pd( 1.0 / 120.0);
+    const __m256d s3 = _mm256_set1_pd(-1.0 / 5040.0);
+    const __m256d s4 = _mm256_set1_pd( 1.0 / 362880.0);
+    const __m256d s5 = _mm256_set1_pd(-1.0 / 39916800.0);
+    const __m256d s6 = _mm256_set1_pd( 1.0 / 6227020800.0);
+    const __m256d s7 = _mm256_set1_pd(-1.0 / 1307674368000.0);
+
+    const __m256d sa0 = detail::Fmadd(s2, u, s1);
+    const __m256d sa1 = detail::Fmadd(s4, u, s3);
+    const __m256d sa2 = detail::Fmadd(s6, u, s5);
+    const __m256d sb0 = detail::Fmadd(sa1, u2, sa0);
+    const __m256d sb1 = detail::Fmadd(s7, u2, sa2);
+    const __m256d sPoly = detail::Fmadd(sb1, u4, sb0);
+    const __m256d sinR  = detail::Fmadd(_mm256_mul_pd(r, u), sPoly, r);
+
+    // cos(r) = (1 - 0.5*u) + u^2 * (c1 + c2*u + ... + c7*u^6), Estrin evaluation
+    const __m256d c1 = _mm256_set1_pd( 1.0 / 24.0);
+    const __m256d c2 = _mm256_set1_pd(-1.0 / 720.0);
+    const __m256d c3 = _mm256_set1_pd( 1.0 / 40320.0);
+    const __m256d c4 = _mm256_set1_pd(-1.0 / 3628800.0);
+    const __m256d c5 = _mm256_set1_pd( 1.0 / 479001600.0);
+    const __m256d c6 = _mm256_set1_pd(-1.0 / 87178291200.0);
+    const __m256d c7 = _mm256_set1_pd( 1.0 / 20922789888000.0);
+
+    const __m256d ca0 = detail::Fmadd(c2, u, c1);
+    const __m256d ca1 = detail::Fmadd(c4, u, c3);
+    const __m256d ca2 = detail::Fmadd(c6, u, c5);
+    const __m256d cb0 = detail::Fmadd(ca1, u2, ca0);
+    const __m256d cb1 = detail::Fmadd(c7, u2, ca2);
+    const __m256d cPoly = detail::Fmadd(cb1, u4, cb0);
+    const __m256d cosBase = detail::Fnmadd(_mm256_set1_pd(0.5), u, _mm256_set1_pd(1.0));
+    const __m256d cosR    = detail::Fmadd(u2, cPoly, cosBase);
+
+    // Quadrant reconstruction:
+    //   swap if (q & 1), negate sin if (q & 2), negate cos if ((q + 1) & 2)
+    const __m256d swapMask = _mm256_castsi256_pd(_mm256_slli_epi64(qI64, 63));
+    const __m256d sinSign  = _mm256_castsi256_pd(_mm256_and_si256(_mm256_slli_epi64(qI64, 62), signBit));
+    const __m256i qPlus1  = _mm256_add_epi64(qI64, _mm256_set1_epi64x(1));
+    const __m256d cosSign  = _mm256_castsi256_pd(_mm256_and_si256(_mm256_slli_epi64(qPlus1, 62), signBit));
+
+    const __m256d sinMag = _mm256_blendv_pd(sinR, cosR, swapMask);
+    const __m256d cosMag = _mm256_blendv_pd(cosR, sinR, swapMask);
+
+    return DoubleSinCosResult
+    {
+        .Sin = DoubleVector{ _mm256_xor_pd(sinMag, sinSign) },
+        .Cos = DoubleVector{ _mm256_xor_pd(cosMag, cosSign) }
+    };
+}
+
+// ============================================================================
+// DoubleVector3x4 (AVX2)
+// ============================================================================
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Replicate(const Double3& point) noexcept
+{
+    return DoubleVector3x4
+    {
+        DoubleVector::Replicate(point.x),
+        DoubleVector::Replicate(point.y),
+        DoubleVector::Replicate(point.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Load4(
+    const Double3& p0,
+    const Double3& p1,
+    const Double3& p2,
+    const Double3& p3) noexcept
+{
+    const __m128d xy0 = _mm_loadu_pd(&p0.x);
+    const __m128d xy1 = _mm_loadu_pd(&p1.x);
+    const __m128d xy2 = _mm_loadu_pd(&p2.x);
+    const __m128d xy3 = _mm_loadu_pd(&p3.x);
+
+    const __m128d x01 = _mm_unpacklo_pd(xy0, xy1);
+    const __m128d y01 = _mm_unpackhi_pd(xy0, xy1);
+    const __m128d x23 = _mm_unpacklo_pd(xy2, xy3);
+    const __m128d y23 = _mm_unpackhi_pd(xy2, xy3);
+
+    const __m128d z01 = _mm_loadh_pd(_mm_load_sd(&p0.z), &p1.z);
+    const __m128d z23 = _mm_loadh_pd(_mm_load_sd(&p2.z), &p3.z);
+
+    return DoubleVector3x4
+    {
+        DoubleVector{ detail::Combine128(x01, x23) },
+        DoubleVector{ detail::Combine128(y01, y23) },
+        DoubleVector{ detail::Combine128(z01, z23) }
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Load4Contiguous(const Double3* points) noexcept
+{
+    const double* base = &points[0].x;
+    const __m256d v0 = _mm256_loadu_pd(base + 0); // [x0, y0, z0, x1]
+    const __m256d v1 = _mm256_loadu_pd(base + 4); // [y1, z1, x2, y2]
+    const __m256d v2 = _mm256_loadu_pd(base + 8); // [z2, x3, y3, z3]
+
+    const __m256d t0 = _mm256_permute2f128_pd(v0, v1, 0x30); // [x0, y0, x2, y2]
+    const __m256d t1 = _mm256_permute2f128_pd(v0, v2, 0x21); // [z0, x1, z2, x3]
+    const __m256d t2 = _mm256_permute2f128_pd(v1, v2, 0x30); // [y1, z1, y3, z3]
+
+    return DoubleVector3x4
+    {
+        DoubleVector{ _mm256_shuffle_pd(t0, t1, 0xA) }, // [x0, x1, x2, x3]
+        DoubleVector{ _mm256_shuffle_pd(t0, t2, 0x5) }, // [y0, y1, y2, y3]
+        DoubleVector{ _mm256_shuffle_pd(t1, t2, 0xA) }  // [z0, z1, z2, z3]
+    };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector3x4::StoreRelativeFloat4(
+    const Double3& origin,
+    Float4& out0,
+    Float4& out1,
+    Float4& out2,
+    Float4& out3,
+    DoubleVector w_lanes) const noexcept
+{
+    // Subtract in double SoA, narrow to float BEFORE transposing (128-bit shuffles)
+    const __m128 fx = _mm256_cvtpd_ps(_mm256_sub_pd(x.Data(), _mm256_set1_pd(origin.x)));
+    const __m128 fy = _mm256_cvtpd_ps(_mm256_sub_pd(y.Data(), _mm256_set1_pd(origin.y)));
+    const __m128 fz = _mm256_cvtpd_ps(_mm256_sub_pd(z.Data(), _mm256_set1_pd(origin.z)));
+    const __m128 fw = _mm256_cvtpd_ps(w_lanes.Data());
+
+    const __m128 t0 = _mm_unpacklo_ps(fx, fy); // [x0, y0, x1, y1]
+    const __m128 t1 = _mm_unpackhi_ps(fx, fy); // [x2, y2, x3, y3]
+    const __m128 t2 = _mm_unpacklo_ps(fz, fw); // [z0, w0, z1, w1]
+    const __m128 t3 = _mm_unpackhi_ps(fz, fw); // [z2, w2, z3, w3]
+
+    _mm_storeu_ps(&out0.x, _mm_movelh_ps(t0, t2));
+    _mm_storeu_ps(&out1.x, _mm_movehl_ps(t2, t0));
+    _mm_storeu_ps(&out2.x, _mm_movelh_ps(t1, t3));
+    _mm_storeu_ps(&out3.x, _mm_movehl_ps(t3, t1));
+}
+
+DD_MATH_FORCEINLINE void DoubleVector3x4::StoreRelativeFloat4Contiguous(
+    const Double3& origin,
+    Float4* out_points,
+    DoubleVector w_lanes) const noexcept
+{
+    StoreRelativeFloat4(origin, out_points[0], out_points[1], out_points[2], out_points[3], w_lanes);
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator+(const DoubleVector3x4& rhs) const noexcept
+{
+    return DoubleVector3x4{ x + rhs.x, y + rhs.y, z + rhs.z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator-(const DoubleVector3x4& rhs) const noexcept
+{
+    return DoubleVector3x4{ x - rhs.x, y - rhs.y, z - rhs.z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator-() const noexcept
+{
+    return DoubleVector3x4{ -x, -y, -z };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator*(double scalar) const noexcept
+{
+    const DoubleVector s = DoubleVector::Replicate(scalar);
+    return DoubleVector3x4{ x * s, y * s, z * s };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::operator*(DoubleVector lane_scale) const noexcept
+{
+    return DoubleVector3x4{ x * lane_scale, y * lane_scale, z * lane_scale };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::MultiplyAdd(
+    const DoubleVector3x4& factor,
+    const DoubleVector3x4& addend) const noexcept
+{
+    return DoubleVector3x4
+    {
+        x.MultiplyAdd(factor.x, addend.x),
+        y.MultiplyAdd(factor.y, addend.y),
+        z.MultiplyAdd(factor.z, addend.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::MultiplyAdd(
+    DoubleVector lane_scale,
+    const DoubleVector3x4& addend) const noexcept
+{
+    return DoubleVector3x4
+    {
+        x.MultiplyAdd(lane_scale, addend.x),
+        y.MultiplyAdd(lane_scale, addend.y),
+        z.MultiplyAdd(lane_scale, addend.z)
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::Dot(const DoubleVector3x4& other) const noexcept
+{
+    const __m256d prodX = _mm256_mul_pd(x.Data(), other.x.Data());
+    const __m256d sumXy = detail::Fmadd(y.Data(), other.y.Data(), prodX);
+    return DoubleVector{ detail::Fmadd(z.Data(), other.z.Data(), sumXy) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::LengthSq() const noexcept
+{
+    return Dot(*this);
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::Length() const noexcept
+{
+    return LengthSq().Sqrt();
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Normalize() const noexcept
+{
+    const DoubleVector lenSq = LengthSq();
+    const VectorMaskD nonzero = lenSq.CompareGreater(DoubleVector::Zero());
+    const DoubleVector invLen = Select(nonzero, DoubleVector::Zero(), DoubleVector::Replicate(1.0) / lenSq.Sqrt());
+    return DoubleVector3x4{ x * invLen, y * invLen, z * invLen };
+}
+
+// ============================================================================
+// Batch Frustum Culling (AVX2)
+// ============================================================================
+
+template <size_t PlaneCount>
+DD_MATH_FORCEINLINE VectorMaskD DoubleFrustumSoA::SpheresOutside(
+    const DoubleVector3x4& centers,
+    DoubleVector radii) const noexcept
+{
+    static_assert(PlaneCount >= 1u && PlaneCount <= 6u, "PlaneCount must be in [1, 6]");
+    const DoubleVector negRadii = -radii;
+    VectorMaskD outside = VectorMaskD::AllClear();
+
+    for (size_t i = 0u; i < PlaneCount; ++i)
+    {
+        // signed_dist = nx*cx + ny*cy + nz*cz + w  (3 FMAs per plane)
+        __m256d dist = detail::Fmadd(centers.x.Data(), _mm256_broadcast_sd(&nx[i]), _mm256_broadcast_sd(&w[i]));
+        dist = detail::Fmadd(centers.y.Data(), _mm256_broadcast_sd(&ny[i]), dist);
+        dist = detail::Fmadd(centers.z.Data(), _mm256_broadcast_sd(&nz[i]), dist);
+
+        outside |= DoubleVector{ dist }.CompareLess(negRadii);
+    }
+
+    return outside;
+}
+
 DD_MATH_FORCEINLINE DoubleMatrix::DoubleMatrix() noexcept
     : data{ _mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd() }
 {
@@ -347,7 +778,7 @@ DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::operator*(const DoubleMatrix& rhs
     const __m256d b2 = rhs.data[2];
     const __m256d b3 = rhs.data[3];
 
-    auto mul_row = [&](__m256d r) noexcept -> __m256d
+    auto mulRow = [&](__m256d r) noexcept -> __m256d
     {
         const __m256d rx = _mm256_permute4x64_pd(r, _MM_SHUFFLE(0, 0, 0, 0));
         const __m256d ry = _mm256_permute4x64_pd(r, _MM_SHUFFLE(1, 1, 1, 1));
@@ -361,11 +792,12 @@ DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::operator*(const DoubleMatrix& rhs
         return acc;
     };
 
-    return DoubleMatrix{
-        mul_row(data[0]),
-        mul_row(data[1]),
-        mul_row(data[2]),
-        mul_row(data[3])
+    return DoubleMatrix
+    {
+        mulRow(data[0]),
+        mulRow(data[1]),
+        mulRow(data[2]),
+        mulRow(data[3])
     };
 }
 
@@ -383,8 +815,8 @@ DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::operator*(DoubleVector vec) const
 // Upper 3x3 multiply: R * v (ignores input w, outputs w = 0)
 DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::Rotate3(DoubleVector vec) const noexcept
 {
-    const __m256d mask_xyz = _mm256_castsi256_pd(_mm256_setr_epi64x(-1, -1, -1, 0));
-    const __m256d v = _mm256_and_pd(vec.Data(), mask_xyz);
+    const __m256d maskXyz = _mm256_castsi256_pd(_mm256_setr_epi64x(-1, -1, -1, 0));
+    const __m256d v = _mm256_and_pd(vec.Data(), maskXyz);
     const __m256d p0 = _mm256_mul_pd(data[0], v);
     const __m256d p1 = _mm256_mul_pd(data[1], v);
     const __m256d p2 = _mm256_mul_pd(data[2], v);
@@ -397,12 +829,12 @@ DD_MATH_FORCEINLINE DoubleVector DoubleMatrix::Rotate3Transposed(DoubleVector ve
     const __m256d vx = vec.SplatX().Data();
     const __m256d vy = vec.SplatY().Data();
     const __m256d vz = vec.SplatZ().Data();
-    const __m256d mask_xyz = _mm256_castsi256_pd(_mm256_setr_epi64x(-1, -1, -1, 0));
+    const __m256d maskXyz = _mm256_castsi256_pd(_mm256_setr_epi64x(-1, -1, -1, 0));
 
     __m256d acc = _mm256_mul_pd(data[0], vx);
     acc = detail::Fmadd(data[1], vy, acc);
     acc = detail::Fmadd(data[2], vz, acc);
-    return DoubleVector{ _mm256_and_pd(acc, mask_xyz) };
+    return DoubleVector{ _mm256_and_pd(acc, maskXyz) };
 }
 
 DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::Transpose() const noexcept
@@ -436,44 +868,45 @@ inline DoubleMatrix DoubleMatrix::Inverse() const noexcept
     const __m256d d = _mm256_permute2f128_pd(r2, r3, 0x31);
 
     // Compute all four 2x2 determinants simultaneously: dets = (|A|, |C|, |B|, |D|)
-    const __m256d det_a0c0b0d0 = _mm256_unpacklo_pd(r0, r2);
-    const __m256d det_a3c3b3d3 = _mm256_unpackhi_pd(r1, r3);
-    const __m256d det_a1c1b1d1 = _mm256_unpackhi_pd(r0, r2);
-    const __m256d det_a2c2b2d2 = _mm256_unpacklo_pd(r1, r3);
-    const __m256d dets = detail::Fmsub(det_a0c0b0d0, det_a3c3b3d3, _mm256_mul_pd(det_a1c1b1d1, det_a2c2b2d2));
+    const __m256d detA0C0B0D0 = _mm256_unpacklo_pd(r0, r2);
+    const __m256d detA3C3B3D3 = _mm256_unpackhi_pd(r1, r3);
+    const __m256d detA1C1B1D1 = _mm256_unpackhi_pd(r0, r2);
+    const __m256d detA2C2B2D2 = _mm256_unpacklo_pd(r1, r3);
+    const __m256d dets = detail::Fmsub(detA0C0B0D0, detA3C3B3D3, _mm256_mul_pd(detA1C1B1D1, detA2C2B2D2));
 
-    const __m256d det_a = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(0, 0, 0, 0));
-    const __m256d det_c = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(1, 1, 1, 1));
-    const __m256d det_b = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(2, 2, 2, 2));
-    const __m256d det_d = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(3, 3, 3, 3));
+    const __m256d detA = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(0, 0, 0, 0));
+    const __m256d detC = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(1, 1, 1, 1));
+    const __m256d detB = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(2, 2, 2, 2));
+    const __m256d detD = _mm256_permute4x64_pd(dets, _MM_SHUFFLE(3, 3, 3, 3));
 
     const __m256d dc = detail::Mat2AdjMul(d, c); // D# * C
     const __m256d ab = detail::Mat2AdjMul(a, b); // A# * B
 
     // Adjugate pre-blocks before final 2x2 adjugate flip:
-    const __m256d x_raw = _mm256_sub_pd(_mm256_mul_pd(det_d, a), detail::Mat2Mul(b, dc));
-    const __m256d w_raw = _mm256_sub_pd(_mm256_mul_pd(det_a, d), detail::Mat2Mul(c, ab));
-    const __m256d y_raw = _mm256_sub_pd(_mm256_mul_pd(det_c, b), detail::Mat2MulAdj(a, dc));
-    const __m256d z_raw = _mm256_sub_pd(_mm256_mul_pd(det_b, c), detail::Mat2MulAdj(d, ab));
+    const __m256d xRaw = _mm256_sub_pd(_mm256_mul_pd(detD, a), detail::Mat2Mul(b, dc));
+    const __m256d wRaw = _mm256_sub_pd(_mm256_mul_pd(detA, d), detail::Mat2Mul(c, ab));
+    const __m256d yRaw = _mm256_sub_pd(_mm256_mul_pd(detC, b), detail::Mat2MulAdj(a, dc));
+    const __m256d zRaw = _mm256_sub_pd(_mm256_mul_pd(detB, c), detail::Mat2MulAdj(d, ab));
 
     // |M| = |A||D| + |B||C| - tr((A# * B)(D# * C))
-    const __m256d dc_t = _mm256_permute4x64_pd(dc, _MM_SHUFFLE(3, 1, 2, 0));
-    const double trace = DoubleVector{ ab }.Dot<4>(DoubleVector{ dc_t });
-    const double det_m = (_mm_cvtsd_f64(_mm256_castpd256_pd128(det_a)) * _mm_cvtsd_f64(_mm256_castpd256_pd128(det_d)))
-                       + (_mm_cvtsd_f64(_mm256_castpd256_pd128(det_b)) * _mm_cvtsd_f64(_mm256_castpd256_pd128(det_c)))
+    const __m256d dcT = _mm256_permute4x64_pd(dc, _MM_SHUFFLE(3, 1, 2, 0));
+    const double trace = DoubleVector{ ab }.Dot<4>(DoubleVector{ dcT });
+    const double detM = (_mm_cvtsd_f64(_mm256_castpd256_pd128(detA)) * _mm_cvtsd_f64(_mm256_castpd256_pd128(detD)))
+                       + (_mm_cvtsd_f64(_mm256_castpd256_pd128(detB)) * _mm_cvtsd_f64(_mm256_castpd256_pd128(detC)))
                        - trace;
 
-    const double inv_det = 1.0 / det_m;
-    const __m256d adj_scale = _mm256_setr_pd(inv_det, -inv_det, -inv_det, inv_det);
+    const double invDet = 1.0 / detM;
+    const __m256d adjScale = _mm256_setr_pd(invDet, -invDet, -invDet, invDet);
 
     // Apply 2x2 adjugate permutation (3, 1, 2, 0) and scale by (+, -, -, +) / |M|
     constexpr int kAdjOrder = _MM_SHUFFLE(0, 2, 1, 3);
-    const __m256d r00 = _mm256_mul_pd(_mm256_permute4x64_pd(x_raw, kAdjOrder), adj_scale);
-    const __m256d r01 = _mm256_mul_pd(_mm256_permute4x64_pd(z_raw, kAdjOrder), adj_scale);
-    const __m256d r10 = _mm256_mul_pd(_mm256_permute4x64_pd(y_raw, kAdjOrder), adj_scale);
-    const __m256d r11 = _mm256_mul_pd(_mm256_permute4x64_pd(w_raw, kAdjOrder), adj_scale);
+    const __m256d r00 = _mm256_mul_pd(_mm256_permute4x64_pd(xRaw, kAdjOrder), adjScale);
+    const __m256d r01 = _mm256_mul_pd(_mm256_permute4x64_pd(zRaw, kAdjOrder), adjScale);
+    const __m256d r10 = _mm256_mul_pd(_mm256_permute4x64_pd(yRaw, kAdjOrder), adjScale);
+    const __m256d r11 = _mm256_mul_pd(_mm256_permute4x64_pd(wRaw, kAdjOrder), adjScale);
 
-    return DoubleMatrix{
+    return DoubleMatrix
+    {
         _mm256_permute2f128_pd(r00, r01, 0x20),
         _mm256_permute2f128_pd(r00, r01, 0x31),
         _mm256_permute2f128_pd(r10, r11, 0x20),
@@ -501,15 +934,16 @@ inline double DoubleMatrix::Determinant() const noexcept
 
     const __m256d ab = detail::Mat2AdjMul(a, b);
     const __m256d dc = detail::Mat2AdjMul(d, c);
-    const __m256d dc_t = _mm256_permute4x64_pd(dc, _MM_SHUFFLE(3, 1, 2, 0));
+    const __m256d dcT = _mm256_permute4x64_pd(dc, _MM_SHUFFLE(3, 1, 2, 0));
 
     const DoubleVector dvec{ dets };
-    return (dvec.x() * dvec.w()) + (dvec.z() * dvec.y()) - DoubleVector{ ab }.Dot<4>(DoubleVector{ dc_t });
+    return (dvec.x() * dvec.w()) + (dvec.z() * dvec.y()) - DoubleVector{ ab }.Dot<4>(DoubleVector{ dcT });
 }
 
 DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::Identity() noexcept
 {
-    return DoubleMatrix{
+    return DoubleMatrix
+    {
         _mm256_setr_pd(1.0, 0.0, 0.0, 0.0),
         _mm256_setr_pd(0.0, 1.0, 0.0, 0.0),
         _mm256_setr_pd(0.0, 0.0, 1.0, 0.0),
@@ -521,22 +955,23 @@ DD_MATH_FORCEINLINE DoubleMatrix DoubleMatrix::Identity() noexcept
 inline DoubleMatrix DoubleMatrix::ViewBasisRH(DoubleVector forward, DoubleVector world_up) noexcept
 {
     const DoubleVector fwd = forward.Normalize<3>();
-    DoubleVector right_raw = fwd.Cross(world_up);
+    DoubleVector rightRaw = fwd.Cross(world_up);
 
     // Fallback when looking nearly parallel to world_up (e.g. straight down at poles)
-    if (right_raw.LengthSq<3>() < 1e-16)
+    if (rightRaw.LengthSq<3>() < 1e-16)
     {
         const DoubleVector fallback_up = (std::abs(fwd.y()) < 0.9)
             ? DoubleVector{ 0.0, 1.0, 0.0, 0.0 }
             : DoubleVector{ 1.0, 0.0, 0.0, 0.0 };
-        right_raw = fwd.Cross(fallback_up);
+        rightRaw = fwd.Cross(fallback_up);
     }
 
-    const DoubleVector right = right_raw.Normalize<3>();
+    const DoubleVector right = rightRaw.Normalize<3>();
     const DoubleVector up = right.Cross(fwd);
     const DoubleVector back = -fwd;
 
-    return DoubleMatrix{
+    return DoubleMatrix
+    {
         right,
         up,
         back,
@@ -569,7 +1004,8 @@ DD_MATH_FORCEINLINE DoubleVector ToDoubleVector(const Double4& storage) noexcept
 
 DD_MATH_FORCEINLINE DoubleMatrix ToDoubleMatrix(const Double3x3& storage) noexcept
 {
-    return DoubleMatrix{
+    return DoubleMatrix
+    {
         ToDoubleVector(storage.rows[0], 0.0),
         ToDoubleVector(storage.rows[1], 0.0),
         ToDoubleVector(storage.rows[2], 0.0),
@@ -579,7 +1015,8 @@ DD_MATH_FORCEINLINE DoubleMatrix ToDoubleMatrix(const Double3x3& storage) noexce
 
 DD_MATH_FORCEINLINE DoubleMatrix ToDoubleMatrix(const Double4x4& storage) noexcept
 {
-    return DoubleMatrix{
+    return DoubleMatrix
+    {
         _mm256_loadu_pd(&storage.rows[0].x),
         _mm256_loadu_pd(&storage.rows[1].x),
         _mm256_loadu_pd(&storage.rows[2].x),
@@ -615,7 +1052,8 @@ DD_MATH_FORCEINLINE Double4 FromDoubleVector<Double4>(DoubleVector vec) noexcept
 template <>
 DD_MATH_FORCEINLINE Double3x3 FromDoubleMatrix<Double3x3>(const DoubleMatrix& mat) noexcept
 {
-    return Double3x3{
+    return Double3x3
+    {
         FromDoubleVector<Double3>(mat.GetRow(0u)),
         FromDoubleVector<Double3>(mat.GetRow(1u)),
         FromDoubleVector<Double3>(mat.GetRow(2u))
@@ -645,7 +1083,7 @@ DD_MATH_FORCEINLINE Double3 RotateTransposed(const Double3x3& rows, const Double
     return FromDoubleVector<Double3>(rot.Rotate3Transposed(ToDoubleVector(value, 0.0)));
 }
 
-DD_MATH_FORCEINLINE Double3x3 BuildViewBasisRH(const Double3& forward, const Double3& world_up) noexcept
+inline Double3x3 BuildViewBasisRH(const Double3& forward, const Double3& world_up) noexcept
 {
     return FromDoubleMatrix<Double3x3>(
         DoubleMatrix::ViewBasisRH(ToDoubleVector(forward, 0.0), ToDoubleVector(world_up, 0.0)));
@@ -663,15 +1101,16 @@ DD_MATH_FORCEINLINE DoubleMatrix CurrentToPreviousClipSIMD(
     const DoubleVector shift = ToDoubleVector(current.Origin, 1.0) - ToDoubleVector(previous.Origin, 0.0);
 
     const DoubleMatrix rp = ToDoubleMatrix(previous.Rotation);
-    const DoubleMatrix rc_and_shift{
+    const DoubleMatrix rcAndShift
+    {
         ToDoubleVector(current.Rotation.rows[0], 0.0),
         ToDoubleVector(current.Rotation.rows[1], 0.0),
         ToDoubleVector(current.Rotation.rows[2], 0.0),
         shift
     };
 
-    const DoubleMatrix to_previous = rp * rc_and_shift.Transpose();
-    return previous_view_projection * to_previous;
+    const DoubleMatrix toPrevious = rp * rcAndShift.Transpose();
+    return previous_view_projection * toPrevious;
 }
 
 template <typename Rows>

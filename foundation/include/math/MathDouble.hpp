@@ -2,7 +2,9 @@
 #ifndef DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
 #define DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
 #include "math/MathStorage.hpp"
+#include <array>
 #include <cmath>
+#include <cstdint>
 
 // Autodetects AVX2; override with DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR
 #if defined(DD_MATH_DOUBLE_FORCE_AVX2) && defined(DD_MATH_DOUBLE_FORCE_SCALAR)
@@ -27,6 +29,15 @@
 #else
     #define DD_MATH_DOUBLE_HAS_FMA 0
 #endif
+
+// todo-ship: I left too many function definitions inline here, against style rules. Find time to clean them
+// up and move them into the actual `.inl` files soon.
+
+// Forward declarations
+struct VectorMaskD;
+struct DoubleSinCosResult;
+struct DoubleVector3x4;
+struct DoubleFrustumSoA;
 
 // Double-precision storage types, for positions at planet and solar-system scale. No SIMD backend: the math is per
 // point and scalar. README.md ("Double precision") says when to use them.
@@ -56,7 +67,11 @@ struct Double2
     constexpr Double2& operator*=(double scalar) noexcept { x *= scalar; y *= scalar; return *this; }
     constexpr bool operator==(const Double2& rhs) const noexcept = default;
 
-    [[nodiscard]] constexpr double Dot(const Double2& other) const noexcept { return (x * other.x) + (y * other.y); }
+    [[nodiscard]] constexpr double Dot(const Double2& other) const noexcept
+    {
+        return (x * other.x) + (y * other.y);
+    }
+
     [[nodiscard]] constexpr double LengthSquared() const noexcept { return Dot(*this); }
     [[nodiscard]] double Length() const noexcept { return std::sqrt(LengthSquared()); }
     [[nodiscard]] constexpr Float2 ToFloat2() const noexcept
@@ -253,6 +268,56 @@ struct Double4x4
     }
 };
 
+// ============================================================================
+// Start SIMD types with VectorMaskD (4x 64-bit lane mask, matches VectorMask API in Math.hpp)
+// ============================================================================
+struct alignas(32) VectorMaskD
+{
+public:
+    VectorMaskD() noexcept;
+
+#if DD_MATH_DOUBLE_BACKEND_AVX2
+    explicit VectorMaskD(__m256d mask) noexcept : data{ mask } {}
+    [[nodiscard]] __m256d Data() const noexcept { return data; }
+#else
+    explicit VectorMaskD(const std::array<uint64_t, 4>& mask) noexcept : data{ mask } {}
+    [[nodiscard]] const std::array<uint64_t, 4>& Data() const noexcept { return data; }
+#endif
+
+    VectorMaskD(const VectorMaskD&) noexcept = default;
+    VectorMaskD(VectorMaskD&&) noexcept = default;
+    VectorMaskD& operator=(const VectorMaskD&) noexcept = default;
+    VectorMaskD& operator=(VectorMaskD&&) noexcept = default;
+
+    [[nodiscard]] VectorMaskD operator&(VectorMaskD rhs) const noexcept;
+    [[nodiscard]] VectorMaskD operator|(VectorMaskD rhs) const noexcept;
+    [[nodiscard]] VectorMaskD operator^(VectorMaskD rhs) const noexcept;
+    [[nodiscard]] VectorMaskD operator~() const noexcept;
+
+    VectorMaskD& operator&=(VectorMaskD rhs) noexcept;
+    VectorMaskD& operator|=(VectorMaskD rhs) noexcept;
+    VectorMaskD& operator^=(VectorMaskD rhs) noexcept;
+
+    template <int N = 4>
+    [[nodiscard]] bool AllTrue() const noexcept;
+
+    template <int N = 4>
+    [[nodiscard]] bool AnyTrue() const noexcept;
+
+    // 4-bit mask: bit i corresponds to lane i
+    [[nodiscard]] uint32_t LaneBits() const noexcept;
+
+    [[nodiscard]] static VectorMaskD AllSet() noexcept;
+    [[nodiscard]] static VectorMaskD AllClear() noexcept;
+
+private:
+#if DD_MATH_DOUBLE_BACKEND_AVX2
+    __m256d data;
+#else
+    std::array<uint64_t, 4> data;
+#endif
+};
+
 struct alignas(32) DoubleVector
 {
 public:
@@ -324,6 +389,21 @@ public:
     [[nodiscard]] static DoubleVector Zero() noexcept;
     [[nodiscard]] static DoubleVector Replicate(double scalar) noexcept;
 
+    [[nodiscard]] DoubleVector Sqrt() const noexcept;
+    [[nodiscard]] DoubleVector Abs() const noexcept;
+    [[nodiscard]] DoubleVector Min(DoubleVector other) const noexcept;
+    [[nodiscard]] DoubleVector Max(DoubleVector other) const noexcept;
+    [[nodiscard]] DoubleVector Clamp(DoubleVector min_val, DoubleVector max_val) const noexcept;
+
+    // NaN operands compare false everywhere except CompareNotEqual
+    [[nodiscard]] VectorMaskD CompareEqual(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareNotEqual(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareLess(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareLessOrEqual(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareGreater(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareGreaterOrEqual(DoubleVector other) const noexcept;
+    [[nodiscard]] VectorMaskD IsNaN() const noexcept;
+
 private:
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     __m256d data;
@@ -336,6 +416,123 @@ private:
 {
     return vec * scalar;
 }
+
+// Per-lane select: set lanes take `when_set`, clear lanes take `when_clear`
+[[nodiscard]] DoubleVector Select(VectorMaskD mask, DoubleVector when_clear, DoubleVector when_set) noexcept;
+
+struct DoubleSinCosResult
+{
+    DoubleVector Sin;
+    DoubleVector Cos;
+};
+
+// Full double-precision (~1-2 ULP) simultaneous sin/cos for |angle| < 1.6e6 rad
+[[nodiscard]] DoubleSinCosResult SinCos(DoubleVector radians) noexcept;
+
+// ============================================================================
+// 4-Point SoA Vector (4x 3D double points in 3 YMM registers)
+// ============================================================================
+
+struct alignas(32) DoubleVector3x4
+{
+    DoubleVector x;
+    DoubleVector y;
+    DoubleVector z;
+
+    DoubleVector3x4() noexcept = default;
+    DoubleVector3x4(DoubleVector x_lanes, DoubleVector y_lanes, DoubleVector z_lanes) noexcept
+        : x{ x_lanes }, y{ y_lanes }, z{ z_lanes }
+    {
+    }
+
+    // Replicate a single Double3 across all 4 lanes
+    [[nodiscard]] static DoubleVector3x4 Replicate(const Double3& point) noexcept;
+
+    // AoS -> SoA from 4 arbitrary Double3 references (safe for scattered struct fields)
+    [[nodiscard]] static DoubleVector3x4 Load4(
+        const Double3& p0,
+        const Double3& p1,
+        const Double3& p2,
+        const Double3& p3) noexcept;
+
+    // AoS -> SoA from 4 contiguous Double3 elements (9-instruction AVX2 transpose)
+    [[nodiscard]] static DoubleVector3x4 Load4Contiguous(const Double3* points) noexcept;
+
+    // SoA -> AoS: computes (this - origin) in double, rounds to float4 with optional w lanes
+    void StoreRelativeFloat4(
+        const Double3& origin,
+        Float4& out0,
+        Float4& out1,
+        Float4& out2,
+        Float4& out3,
+        DoubleVector w_lanes = DoubleVector::Zero()) const noexcept;
+
+    void StoreRelativeFloat4Contiguous(
+        const Double3& origin,
+        Float4* out_points,
+        DoubleVector w_lanes = DoubleVector::Zero()) const noexcept;
+
+    [[nodiscard]] DoubleVector3x4 operator+(const DoubleVector3x4& rhs) const noexcept;
+    [[nodiscard]] DoubleVector3x4 operator-(const DoubleVector3x4& rhs) const noexcept;
+    [[nodiscard]] DoubleVector3x4 operator-() const noexcept;
+
+    // Uniform scalar scale or per-point (lane-wise) scale
+    [[nodiscard]] DoubleVector3x4 operator*(double scalar) const noexcept;
+    [[nodiscard]] DoubleVector3x4 operator*(DoubleVector lane_scale) const noexcept;
+
+    // Component-wise FMA: (this * factor) + addend
+    [[nodiscard]] DoubleVector3x4 MultiplyAdd(const DoubleVector3x4& factor, const DoubleVector3x4& addend) const noexcept;
+    [[nodiscard]] DoubleVector3x4 MultiplyAdd(DoubleVector lane_scale, const DoubleVector3x4& addend) const noexcept;
+
+    // 4 parallel 3D dot products -> lane i holds dot(this[i], other[i])
+    [[nodiscard]] DoubleVector Dot(const DoubleVector3x4& other) const noexcept;
+    [[nodiscard]] DoubleVector LengthSq() const noexcept;
+    [[nodiscard]] DoubleVector Length() const noexcept;
+
+    // Safe normalize: zero-length lanes yield (0, 0, 0)
+    [[nodiscard]] DoubleVector3x4 Normalize() const noexcept;
+};
+
+[[nodiscard]] DD_MATH_FORCEINLINE DoubleVector3x4 operator*(double scalar, const DoubleVector3x4& pts) noexcept
+{
+    return pts * scalar;
+}
+
+[[nodiscard]] DD_MATH_FORCEINLINE DoubleVector3x4 operator*(DoubleVector lane_scale, const DoubleVector3x4& pts) noexcept
+{
+    return pts * lane_scale;
+}
+
+// ============================================================================
+// Batch Frustum Culling (6 inward-pointing planes stored SoA)
+// Convention: dot(plane.xyz, p) + plane.w >= 0 is inside
+// ============================================================================
+
+struct alignas(32) DoubleFrustumSoA
+{
+    std::array<double, 6> nx{};
+    std::array<double, 6> ny{};
+    std::array<double, 6> nz{};
+    std::array<double, 6> w{};
+
+    [[nodiscard]] static DoubleFrustumSoA FromPlanes(const std::array<Double4, 6>& planes) noexcept
+    {
+        DoubleFrustumSoA out{};
+        for (size_t i = 0u; i < 6u; ++i)
+        {
+            out.nx[i] = planes[i].x;
+            out.ny[i] = planes[i].y;
+            out.nz[i] = planes[i].z;
+            out.w[i]  = planes[i].w;
+        }
+        return out;
+    }
+
+    // Lane i is set if sphere i is completely outside at least one plane.
+    // Pass PlaneCount = 5 for infinite reverse-Z (skips far plane).
+    template <size_t PlaneCount = 6u>
+    [[nodiscard]] VectorMaskD SpheresOutside(const DoubleVector3x4& centers, DoubleVector radii) const noexcept;
+};
 
 /**
  * SIMD 4x4 double matrix.
