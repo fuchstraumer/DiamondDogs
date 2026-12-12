@@ -1,8 +1,10 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
 #define DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
+#include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,9 +17,16 @@ namespace planet_view
         std::filesystem::path CaptureDir;
         // The simulation time to show; the nearest raw frame is used
         double TimeMy;
+        // --frames=N: exit after N submitted frames; 0 runs until the window closes
+        int32_t FrameLimit;
+        // --validation=off turns the Vulkan validation layers off
+        bool Validation;
+        // --screenshot-frame=N: writes the screen of frame N to captures/planetview_<N>.png
+        std::optional<int32_t> ScreenshotFrame;
     };
 
-    // Reads --capture=<dir> and --time-my=<t>; both are required. Returns the usage text with the error on failure.
+    // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and
+    // --screenshot-frame=N. Returns the usage text with the error on failure.
     [[nodiscard]] std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments);
 }
 

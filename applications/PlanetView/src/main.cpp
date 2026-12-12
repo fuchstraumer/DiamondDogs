@@ -1,15 +1,635 @@
 #include "CaptureImport.hpp"
+#include "CommandBuffer.hpp"
+#include "Compile.hpp"
+#include "CompiledGraph.hpp"
+#include "DeviceCapability.hpp"
+#include "DeviceConfig.hpp"
+#include "DeviceFilter.hpp"
+#include "DeviceRequirements.hpp"
+#include "DisplayTarget.hpp"
+#include "FrameCapture.hpp"
+#include "FrameTarget.hpp"
+#include "GraphBuilder.hpp"
+#include "ImGuiModule.hpp"
+#include "LoadedBundle.hpp"
+#include "LoomDiagnostic.hpp"
+#include "LoomError.hpp"
+#include "LoomGraph.hpp"
+#include "PassBuilders.hpp"
+#include "PlanetCamera.hpp"
+#include "PlanetGraph.hpp"
+#include "PlatformSystem.hpp"
+#include "PlatformTypes.hpp"
+#include "RecordContext.hpp"
+#include "ResourceContext.hpp"
+#include "RhiSystem.hpp"
+#include "SequenceBuilder.hpp"
+#include "ShaderLibrary.hpp"
+#include "SpineNeeds.hpp"
+#include "Swapchain.hpp"
+#include "SwapchainFrameTarget.hpp"
+#include "TerrainLoom.hpp"
 #include "ViewOptions.hpp"
+#include "WindowedBoot.hpp"
+#include "utility/Delegate.hpp"
+#include <imgui.h>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
+#include <format>
 #include <iostream>
+#include <memory>
+#include <numbers>
+#include <optional>
 #include <print>
+#include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
-// PlanetView, infrastructure stage: reads the options, picks the frame, imports the height field and prints a
-// summary. Rendering comes when the core render passes move into modules (README.md).
+// PlanetView, T0 (README.md): one PlanetGen frame drawn as a lit planet with an atmosphere. Orbit camera on the mouse:
+// left drag moves over the planet, right drag turns and tilts, the wheel zooms.
+namespace
+{
+    constexpr int32_t k_FrameSlots = 2;
+    constexpr double k_SettleSeconds = 0.1;
+    constexpr int64_t k_TimeoutNs = 5'000'000'000;
+    constexpr uint32_t k_WindowWidth = 1600u;
+    constexpr uint32_t k_WindowHeight = 900u;
+    // the Hillaire atmosphere's ground radius (AtmosphereLoom.cpp), so the sky and the sea agree (terrain plan section 12)
+    constexpr double k_PlanetRadius = 6'360'000.0;
+    // the Hillaire top radius minus the ground radius (AtmosphereLoom.cpp)
+    constexpr double k_AtmosphereTop = 100'000.0;
+    constexpr loom::SequenceKey k_UiSequence{ "Planet.Ui.Sequence" };
+    constexpr loom::PassKey k_UiPass{ "Planet.Ui" };
+    constexpr loom::AnchorKey k_UiDone{ "Planet.Ui.Done" };
+    constexpr loom::PassKey k_ScreenshotPass{ "Planet.Screenshot" };
+
+    constexpr bootstrap::BundleRequest k_Bundles[]
+    {
+        bootstrap::BundleRequest
+        {
+            .FileName = "PlanetView.ldmanifest",
+            .BuildTreePath = PLANET_VIEW_MANIFEST,
+            .Profile = rhi::k_SpirvProfileName,
+        },
+    };
+
+    // The knobs on the panel
+    struct ViewSettings
+    {
+        float HeightScale{ 1.0f };
+        // the subsolar point, in degrees
+        float SunLatitude{ 15.0f };
+        float SunLongitude{ 30.0f };
+        float ExposureEv{ 0.0f };
+        float SkyScale{ 1.0f };
+        bool UseTaa{ true };
+        float TaaBlendAlpha{ 0.1f };
+    };
+
+    // The 8-sample Halton (2, 3) sequence in pixels, centred on 0
+    [[nodiscard]] double Halton(uint32_t index, uint32_t base) noexcept
+    {
+        double result = 0.0;
+        double fraction = 1.0 / static_cast<double>(base);
+
+        while (index > 0u)
+        {
+            result += fraction * static_cast<double>(index % base);
+            index /= base;
+            fraction /= static_cast<double>(base);
+        }
+
+        return result;
+    }
+
+    [[nodiscard]] math::Double3 SunDirection(const ViewSettings& settings) noexcept
+    {
+        const double latitude = settings.SunLatitude * (std::numbers::pi / 180.0);
+        const double longitude = settings.SunLongitude * (std::numbers::pi / 180.0);
+        return math::Double3(std::cos(latitude) * std::cos(longitude),
+                             std::cos(latitude) * std::sin(longitude),
+                             std::sin(latitude));
+    }
+
+    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
+    {
+        switch (swapchain.ColorSpace())
+        {
+        case ColorSpace::Extended_sRGB_Linear:
+            return color::DisplayEncoding::ScRgbLinear;
+        case ColorSpace::HDR10_ST2084:
+            return color::DisplayEncoding::Hdr10Pq;
+        default:
+            return color::DisplayEncoding::SrgbNonlinear;
+        }
+    }
+
+    [[nodiscard]] std::optional<capture::CaptureEncoding> CaptureEncodingFor(ColorSpace color_space) noexcept
+    {
+        switch (color_space)
+        {
+        case ColorSpace::sRGB_Nonlinear:
+            return capture::CaptureEncoding::sRGB;
+        case ColorSpace::Extended_sRGB_Linear:
+            return capture::CaptureEncoding::LinearExtendedSRGB;
+        case ColorSpace::HDR10_ST2084:
+            return capture::CaptureEncoding::HDR10_PQ;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    void PrintDiagnostics(const loom::CollectingSink& sink)
+    {
+        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
+        {
+            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
+                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
+                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
+        }
+    }
+
+    // ImGui: the panel and the mouse. Begin before the Tick; Record draws over the composited screen.
+    class UiPass
+    {
+    public:
+        UiPass(ImGuiModule& imgui_module, planet_view::PlanetCamera& planet_camera, ViewSettings& view_settings,
+               std::string capture_label) noexcept :
+            imgui{ &imgui_module },
+            camera{ &planet_camera },
+            settings{ &view_settings },
+            label{ std::move(capture_label) }
+        {
+        }
+
+        void Begin()
+        {
+            imgui->BeginFrame();
+            const ImGuiIO& io = ImGui::GetIO();
+
+            if (!io.WantCaptureMouse)
+            {
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                {
+                    camera->Drag(io.MouseDelta.x, io.MouseDelta.y, io.DisplaySize.y);
+                }
+                else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+                {
+                    camera->Turn(-io.MouseDelta.x * 0.005, io.MouseDelta.y * 0.005);
+                }
+
+                if (std::abs(io.MouseWheel) > 0.0f)
+                {
+                    camera->Zoom(io.MouseWheel * 0.15);
+                }
+            }
+
+            const double altitudeKm = (camera->EyePlanet().Length() - k_PlanetRadius) / 1000.0;
+
+            ImGui::Begin("PlanetView");
+            ImGui::TextUnformatted(label.c_str());
+            ImGui::Text("eye altitude %.1f km", altitudeKm);
+            ImGui::SliderFloat("height scale", &settings->HeightScale, 1.0f, 50.0f);
+            ImGui::SliderFloat("sun latitude", &settings->SunLatitude, -90.0f, 90.0f);
+            ImGui::SliderFloat("sun longitude", &settings->SunLongitude, -180.0f, 180.0f);
+            ImGui::SliderFloat("exposure EV", &settings->ExposureEv, -6.0f, 6.0f);
+            ImGui::SliderFloat("sky scale", &settings->SkyScale, 0.0f, 4.0f);
+            ImGui::Checkbox("TAA", &settings->UseTaa);
+            ImGui::End();
+            rendered = false;
+        }
+
+        void End()
+        {
+            if (!rendered)
+            {
+                ImGui::EndFrame();
+            }
+        }
+
+        void Record(loom::RecordContext& context)
+        {
+            imgui->Render(context.CommandBuffer().Handle());
+            rendered = true;
+        }
+
+    private:
+        ImGuiModule* imgui;
+        planet_view::PlanetCamera* camera;
+        ViewSettings* settings;
+        std::string label;
+        bool rendered{ false };
+    };
+
+    // Copies the screen of one frame to a PNG (--screenshot-frame)
+    class Screenshot
+    {
+    public:
+        Screenshot(ResourceContext& resources, const Swapchain& swapchain, std::optional<int32_t> frame) :
+            target{ &swapchain },
+            wantedFrame{ frame },
+            capture{ resources, 1u, CaptureDirectory(), 1u }
+        {
+        }
+
+        // FrameCapture writes into the folder and does not make it
+        [[nodiscard]] static std::filesystem::path CaptureDirectory()
+        {
+            const std::filesystem::path directory{ "captures" };
+            std::error_code error;
+            std::filesystem::create_directories(directory, error);
+            return directory;
+        }
+
+        [[nodiscard]] bool DueAt(int32_t frame) const noexcept
+        {
+            return wantedFrame.has_value() && *wantedFrame == frame;
+        }
+
+        void Record(loom::RecordContext& context)
+        {
+            const std::optional<loom::AcquiredTarget> acquired = context.TargetOf(planet_view::k_Screen);
+            const std::optional<capture::CaptureEncoding> encoding = CaptureEncodingFor(target->ColorSpace());
+
+            if (!acquired.has_value() || !encoding.has_value())
+            {
+                std::cerr << "screenshot: the screen cannot be captured\n";
+                return;
+            }
+
+            const math::Float2 extent = target->GetExtent();
+            capture::CaptureSource source{};
+            source.Image = acquired->Image;
+            source.Width = static_cast<uint32_t>(extent.x);
+            source.Height = static_cast<uint32_t>(extent.y);
+            source.Format = target->ImageFormat();
+            source.Encoding = *encoding;
+            source.CurrentLayout = rhi::ImageLayout::TransferSource;
+            source.SrcStages = rhi::PipelineStage::Copy;
+            source.SrcAccess = rhi::Access::None;
+            source.FinalLayout = rhi::ImageLayout::TransferSource;
+            source.DstStages = rhi::PipelineStage::Copy;
+            source.DstAccess = rhi::Access::None;
+            (void)capture.RecordCopy(context.CommandBuffer(), 0u, source, std::format("planetview_{}", *wantedFrame));
+        }
+
+        void Flush()
+        {
+            capture.Flush();
+        }
+
+    private:
+        const Swapchain* target;
+        std::optional<int32_t> wantedFrame;
+        capture::FrameCapture capture;
+    };
+
+    void RegisterUiAndScreenshot(loom::GraphBuilder& graph, UiPass& ui, Screenshot& screenshot)
+    {
+        const auto uiRecord = [&ui](loom::RecordBuilder& pass)
+        {
+            pass.Uses(planet_view::k_Screen, loom::ResourceAccess::ReadWrite, loom::ImageUse::ColorTarget);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<UiPass, &UiPass::Record>(&ui));
+        };
+
+        const auto uiSequence = [&uiRecord](loom::SequenceBuilder& sequence)
+        {
+            sequence.After(planet_view::CompositeDoneAnchor());
+            sequence.AddRecord(k_UiPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, uiRecord);
+            sequence.ExposeAnchor(k_UiDone);
+        };
+
+        graph.AddSequence(k_UiSequence, uiSequence);
+
+        const auto screenshotRecord = [&screenshot](loom::RecordBuilder& pass)
+        {
+            pass.After(k_UiDone);
+            pass.Uses(planet_view::k_Screen, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<Screenshot, &Screenshot::Record>(&screenshot));
+        };
+
+        graph.AddRecord(k_ScreenshotPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, screenshotRecord);
+    }
+
+    struct BuildArguments
+    {
+        WindowedBoot& Boot;
+        UiPass& Ui;
+        Screenshot& Shot;
+        loom::CollectingSink& Sink;
+        std::span<const loom::FrameTargetBinding> Targets;
+        color::DisplayEncoding Encoding;
+    };
+
+    std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
+    {
+        loom::GraphBuilder builder{ "Planet.Graph", "Planet.Shaders" };
+        planet_view::DeclarePlanetGraph(builder, color::TonemapperKind::AgXPunchy, arguments.Encoding);
+        RegisterUiAndScreenshot(builder, arguments.Ui, arguments.Shot);
+
+        const rhi::Device& device = *arguments.Boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = arguments.Boot.Device.Filter();
+        const loom::CompileInputs inputs
+        {
+            .Bundle = arguments.Boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+            .Capabilities = filter.Capabilities,
+            .ForcedPaths = {},
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, arguments.Sink);
+
+        if (!compiled.has_value())
+        {
+            std::cerr << "Compile failed\n";
+            PrintDiagnostics(arguments.Sink);
+            return nullptr;
+        }
+
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = arguments.Boot.Gpu.Resources(),
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::On,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = arguments.Sink,
+            .FrameTargets = arguments.Targets,
+            .TargetSettleSeconds = k_SettleSeconds,
+        };
+
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            std::cerr << std::format("Realize refused the graph: {}\n", loom::ToString(realized.error()));
+            return nullptr;
+        }
+
+        return std::move(*realized);
+    }
+
+    // Planet frame -> view frame
+    [[nodiscard]] math::Double3 ToView(const planet_view::ViewFrame& frame, const math::Double3& value) noexcept
+    {
+        return math::Double3(frame.Rotation[0].Dot(value), frame.Rotation[1].Dot(value), frame.Rotation[2].Dot(value));
+    }
+
+    struct LoopContext
+    {
+        WindowedBoot& Boot;
+        loom::Graph& Graph;
+        planet_view::TerrainResources& Terrain;
+        planet_view::PlanetCamera& Camera;
+        ViewSettings& Settings;
+        UiPass& Ui;
+        Screenshot& Shot;
+        const color::DisplayTarget& Display;
+        const planet_view::ViewOptions& Options;
+    };
+
+    // Returns false when a Tick fails
+    bool RunFrames(const LoopContext& loop)
+    {
+        PlatformWindowSystem& platform = loop.Boot.Window.Platform();
+        Swapchain& swapchain = *platform.GetActiveSwapchain();
+        ResourceContext& resources = loop.Boot.Gpu.Resources();
+
+        auto last = std::chrono::steady_clock::now();
+        int32_t submitted = 0;
+        uint32_t frameNumber = 0u;
+        int32_t uploadSlot = 0;
+        std::optional<planet_view::ViewFrame> previousFrame;
+        planet_view::Double4x4 previousViewProjection{};
+        double previousJitterX = 0.0;
+        double previousJitterY = 0.0;
+
+        while (!platform.ShouldWindowClose() && (loop.Options.FrameLimit <= 0 || submitted < loop.Options.FrameLimit))
+        {
+            platform.Update();
+            const ConsumerTimelineValue pending{ loop.Graph.Timeline(), loop.Graph.PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+
+            const math::Float2 swapExtent = swapchain.GetExtent();
+            uint32_t width = static_cast<uint32_t>(std::max(1.0f, swapExtent.x));
+            uint32_t height = static_cast<uint32_t>(std::max(1.0f, swapExtent.y));
+
+            if (const std::optional<loom::TargetExtents> extents = loop.Graph.ExtentsOf(planet_view::k_Screen);
+                extents.has_value() && extents->Render.Width > 0 && extents->Render.Height > 0)
+            {
+                width = static_cast<uint32_t>(extents->Render.Width);
+                height = static_cast<uint32_t>(extents->Render.Height);
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            const double delta = std::clamp(std::chrono::duration<double>{ now - last }.count(), 0.0, 0.1);
+            last = now;
+
+            loop.Ui.Begin();
+
+            const double aspect = static_cast<double>(width) / static_cast<double>(height);
+            const planet_view::CameraFrame camera = loop.Camera.Frame(aspect);
+
+            // jitter in NDC: the Halton sample in pixels, times 2 / extent, added to the projected x and y
+            const bool jitter = loop.Settings.UseTaa;
+            const uint32_t sample = (frameNumber % 8u) + 1u;
+            const double jitterX = jitter ? (Halton(sample, 2u) - 0.5) * 2.0 / static_cast<double>(width) : 0.0;
+            const double jitterY = jitter ? (Halton(sample, 3u) - 0.5) * 2.0 / static_cast<double>(height) : 0.0;
+            planet_view::Double4x4 jittered = camera.ViewProjection;
+
+            for (size_t column = 0u; column < 4u; ++column)
+            {
+                jittered[0][column] += jittered[3][column] * jitterX;
+                jittered[1][column] += jittered[3][column] * jitterY;
+            }
+
+            const planet_view::ViewFrame& before = previousFrame.has_value() ? *previousFrame : camera.Frame;
+            const planet_view::Double4x4& beforeViewProjection = previousFrame.has_value() ? previousViewProjection : jittered;
+
+            const planet_view::TerrainFrameInputs terrainInputs
+            {
+                .Camera = camera,
+                .JitteredViewProjection = jittered,
+                .PreviousJitteredViewProjection = beforeViewProjection,
+                .PreviousFrame = before,
+                .JitterX = jitterX,
+                .JitterY = jitterY,
+                .PreviousJitterX = previousFrame.has_value() ? previousJitterX : jitterX,
+                .PreviousJitterY = previousFrame.has_value() ? previousJitterY : jitterY,
+                .HeightScale = loop.Settings.HeightScale,
+            };
+            loop.Terrain.Update(loop.Graph, uploadSlot, terrainInputs);
+
+            const planet_view::FramePassInputs passInputs
+            {
+                .Width = width,
+                .Height = height,
+                .DeltaSeconds = static_cast<float>(delta),
+                .JitteredViewProjection = jittered,
+                .EyeView = camera.EyeView,
+                .SunDirectionView = ToView(camera.Frame, SunDirection(loop.Settings)),
+                // above the atmosphere the sky SH (made for a camera inside it) is wrong, and space adds no ambient
+                .SkyScale = (camera.EyeView.y < k_AtmosphereTop) ? loop.Settings.SkyScale : 0.0f,
+                .UseAtmosphere = camera.EyeView.y < k_AtmosphereTop,
+                .ExposureCompensationEv = loop.Settings.ExposureEv,
+                .TaaBlendAlpha = loop.Settings.TaaBlendAlpha,
+                .UseTaa = loop.Settings.UseTaa && previousFrame.has_value(),
+                .Display = loop.Display,
+            };
+            planet_view::SetFramePassParams(loop.Graph, passInputs);
+            loop.Graph.Enable(k_ScreenshotPass, loop.Shot.DueAt(submitted));
+
+            const loom::TickResult result = loop.Graph.Tick(std::chrono::duration<double>{ delta });
+            loop.Ui.End();
+
+            switch (result.Status)
+            {
+            case loom::TickStatus::Submitted:
+                ++submitted;
+                ++frameNumber;
+                uploadSlot = (uploadSlot + 1) % planet_view::k_TerrainUploadSlots;
+                previousFrame = camera.Frame;
+                previousViewProjection = jittered;
+                previousJitterX = jitterX;
+                previousJitterY = jitterY;
+                break;
+            case loom::TickStatus::NoFrameSlot:
+                if (!loop.Graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
+                {
+                    std::cerr << "timed out on a frame slot\n" << loop.Graph.ExplainLastTick();
+                    return false;
+                }
+
+                break;
+            case loom::TickStatus::NothingToRun:
+            case loom::TickStatus::TargetNotReady:
+                break;
+            case loom::TickStatus::Invalid:
+            case loom::TickStatus::Failed:
+                std::cerr << "Tick failed\n" << loop.Graph.ExplainLastTick();
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    int32_t Run(WindowedBoot& boot, const planet_view::ViewOptions& options, const planet_view::HeightField& field,
+                std::string label)
+    {
+        PlatformWindowSystem& platform = boot.Window.Platform();
+        rhi::RhiSystem& rhiSystem = boot.Device.Rhi();
+        rhi::Device& device = *rhiSystem.GetDevice();
+        Swapchain& swapchain = *platform.GetActiveSwapchain();
+        ResourceContext& resources = boot.Gpu.Resources();
+
+        const ImGuiModuleCreateInfo imguiInfo
+        {
+            .PlatformWindowHandle = platform.GetWindowHandle(),
+            .Instance = rhiSystem.GetInstance(),
+            .Device = &device,
+            .VulkanApiVersion = rhiSystem.GetVulkanApiVersion(),
+            .MinImageCount = swapchain.ImageCount(),
+            .ImageCount = swapchain.ImageCount(),
+            .ColorFormat = swapchain.ImageFormat(),
+            .InstallInputCallbacks = true,
+            .FontDirectory = PLANET_VIEW_FONT_DIR,
+        };
+        ImGuiModule imgui{ imguiInfo };
+
+        ViewSettings settings{};
+        const planet_view::PlanetCamera::State initialState
+        {
+            .TargetDirection = math::Double3(1.0, 0.3, 0.35),
+            .Distance = 2.5 * k_PlanetRadius,
+            .Heading = 0.0,
+            .Tilt = 0.0,
+        };
+        planet_view::PlanetCamera camera{ k_PlanetRadius, initialState };
+        UiPass ui{ imgui, camera, settings, std::move(label) };
+        Screenshot screenshot{ resources, swapchain, options.ScreenshotFrame };
+
+        const color::SurfaceChoice surfaceChoice
+        {
+            .Format = swapchain.ImageFormat(),
+            .Space = swapchain.ColorSpace(),
+            .Encoding = EncodingForSwapchain(swapchain),
+        };
+        const color::DisplayTarget display =
+            color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities, surfaceChoice, color::DisplayOverrides{});
+
+        loom::SwapchainFrameTarget target{ device, swapchain };
+        const loom::FrameTargetBinding binding{ .Key = planet_view::k_Screen, .Target = target };
+        loom::CollectingSink sink;
+
+        const BuildArguments arguments
+        {
+            .Boot = boot,
+            .Ui = ui,
+            .Shot = screenshot,
+            .Sink = sink,
+            .Targets = std::span{ &binding, 1u },
+            .Encoding = display.Encoding,
+        };
+
+        std::unique_ptr<loom::Graph> graph = BuildGraph(arguments);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        planet_view::GraphImports imports = planet_view::SupplyGraphImports(*graph, resources);
+        planet_view::TerrainResources terrain{ resources, field, k_PlanetRadius };
+        terrain.Supply(*graph);
+
+        const LoopContext loop
+        {
+            .Boot = boot,
+            .Graph = *graph,
+            .Terrain = terrain,
+            .Camera = camera,
+            .Settings = settings,
+            .Ui = ui,
+            .Shot = screenshot,
+            .Display = display,
+            .Options = options,
+        };
+        const bool ran = RunFrames(loop);
+
+        // the graph waits for its own work before the screenshot flushes and the imports go
+        graph.reset();
+        screenshot.Flush();
+        terrain.Destroy();
+        planet_view::DestroyGraphImports(resources, imports);
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink);
+            return 1;
+        }
+
+        return ran ? 0 : 1;
+    }
+
+    std::vector<bootstrap::Need> AppNeeds()
+    {
+        std::vector<bootstrap::Need> needs;
+        needs.append_range(bootstrap::ShaderObjectNeeds());
+        needs.append_range(bootstrap::QueryPoolNeeds());
+        needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Required));
+        return needs;
+    }
+}
+
 int main(int argc, char** argv)
 {
     const std::vector<std::string_view> arguments(argv + 1, argv + argc);
@@ -42,9 +662,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::println("frame {} of {}: t = {:.4f} My (asked {:.4f}), sea level {:.3f} km", *frame, index->Frames.size(),
-                 index->Frames[*frame].TimeMy, options->TimeMy, index->Frames[*frame].SeaLevelKm);
-
     const std::expected<planet_view::HeightField, std::string> field = planet_view::ImportHeightField(*index, *frame);
 
     if (!field)
@@ -53,18 +670,37 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const auto [lowest, highest] = std::ranges::minmax_element(field->Elevation_m);
-    const auto isLand = [](float elevation) { return elevation > 0.0f; };
-    const size_t landCells = static_cast<size_t>(std::ranges::count_if(field->Elevation_m, isLand));
-    double sum = 0.0;
+    const std::string label = std::format("frame {} of {}: t = {:.4f} My, order {}", *frame, index->Frames.size(),
+                                          index->Frames[*frame].TimeMy, field->Order);
+    std::println("{}", label);
 
-    for (const float elevation : field->Elevation_m)
+    const PlatformWindowCreateInfo windowInfo
     {
-        sum += elevation;
+        "DiamondDogs - PlanetView",
+        nullptr, // the primary display
+        PlatformWindowMode::Windowed,
+        k_WindowWidth,
+        k_WindowHeight,
+        100,
+        100,
+        60.0f,
+        PlatformWindowBehaviorFlags{ true, true, true, false, false }
+    };
+
+    const bootstrap::DeviceConfig config
+    {
+        .ApiVersion = rhi::ApiVersion::Latest,
+        .Validation = options->Validation ? rhi::ValidationLayers::Full : rhi::ValidationLayers::None,
+        .ApplicationName = "PlanetView",
+    };
+
+    const std::vector<bootstrap::Need> needs = AppNeeds();
+    WindowedBoot boot;
+
+    if (!StartWindowedBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config, windowInfo))
+    {
+        return 1;
     }
 
-    std::println("order {}: {} cells, elevation {:.1f} to {:.1f} m, mean {:.2f} m, land {:.2f}%", field->Order,
-                 field->Elevation_m.size(), *lowest, *highest, sum / static_cast<double>(field->Elevation_m.size()),
-                 100.0 * static_cast<double>(landCells) / static_cast<double>(field->Elevation_m.size()));
-    return 0;
+    return Run(boot, *options, *field, label);
 }

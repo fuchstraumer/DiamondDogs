@@ -279,6 +279,21 @@ namespace rhi
                     createInfo.nextStage = vk::ToVulkanStages(nextStageOptions.Stage);
                 }
 
+                // a mesh stage with no task stage must say so, or a draw without a bound task shader is invalid (VUID 08694)
+                const auto isTaskStage = [](const VkShaderCreateInfoEXT& info)
+                {
+                    return info.stage == VK_SHADER_STAGE_TASK_BIT_EXT;
+                };
+                const bool hasTaskStage = std::ranges::any_of(createInfos, isTaskStage);
+
+                for (VkShaderCreateInfoEXT& createInfo : createInfos)
+                {
+                    if (createInfo.stage == VK_SHADER_STAGE_MESH_BIT_EXT && !hasTaskStage)
+                    {
+                        createInfo.flags |= VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT;
+                    }
+                }
+
                 assert(pfn_vkCreateShadersEXT);
                 Result result = pfn_vkCreateShadersEXT(ParentDevice.As<VkDevice>(),
                                                         static_cast<uint32_t>(createInfos.size()),
