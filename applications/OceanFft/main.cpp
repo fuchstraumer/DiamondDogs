@@ -886,6 +886,8 @@ namespace
                 ocean::OceanSeaStateMaskGraph::DriftOffset(seaStateMask, windDirectionRadians, clockTick.Time);
             frameConstants.SeaStateMaskSlickStrength = 1.0f;
             frameConstants.SeaStateMaskCatpawStrength = 1.0f;
+            frameConstants.SeaStateMaskMinEnergy = seaStateMask.MinEnergy;
+            frameConstants.SeaStateMaskMaxEnergy = seaStateMask.MaxEnergy;
             const float windCos = std::cos(windDirectionRadians) * frameConstants.SeaStateMaskInvSize;
             const float windSin = std::sin(windDirectionRadians) * frameConstants.SeaStateMaskInvSize;
             frameConstants.SeaStateMaskWorldToUV = math::Float4{ windCos, windSin, -windSin, windCos };

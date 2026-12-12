@@ -332,6 +332,9 @@ public struct FrameConstants
     public float SeaStateMaskSlickStrength;
     public float SeaStateMaskCatpawStrength;
     public float SunGlintStrength;
+    // the energy scale at the core of a slick, and at the core of a cat's-paw patch (1 is the authored sea state)
+    public float SeaStateMaskMinEnergy;
+    public float SeaStateMaskMaxEnergy;
 
     public float4 SeaStateMaskWorldToUV;
 
@@ -357,7 +360,8 @@ public Texture2D<float4> SeabedOrdTexture;
 public Texture2D<float2> SeabedNormalTexture;
 public SamplerState SeabedSampler;
 
-// the wind-sea energy scale over a world-space tile (SeaStateMask.slang writes it; a weather simulation may instead).
+// the wind-sea coverage over a world-space tile: R is the slick coverage, G the cat's-paw coverage, both in 0..1
+// (SeaStateMask.slang writes it; a weather simulation may instead). SeaStateEnergyFromRG turns it into an energy scale.
 // It scales the cascades from OCEAN_SEA_STATE_FIRST_CASCADE on: the swell and the long waves do not feel the local wind
 [format("rg16f")]
 public Texture2D<float2> SeaStateMask;
@@ -387,9 +391,10 @@ internal float SeaStateEnergyFromRG(float2 rg,
     const float roilRing = 4.0f * slick * (1.0f - slick);
     const float roilBoost = 0.22f * roilRing * (1.0f - catpawLfo);
 
-    // background water=1.0, roiling border + catspaw > 1.0, slick core drops to min energy floor
-    const float baseline = 1.0f + roilBoost + (0.45f * catpawLfo);
-    return lerp(baseline, 0.40f, slick);
+    // coverage in, energy out: open water = 1.0, roiling border + catspaw > 1.0 (up to MaxEnergy in a catspaw core),
+    // slick core drops to MinEnergy
+    const float baseline = 1.0f + roilBoost + (max(Frame.SeaStateMaskMaxEnergy - 1.0f, 0.0f) * catpawLfo);
+    return lerp(baseline, Frame.SeaStateMaskMinEnergy, slick);
 }
 
 internal float SeaStateEnergy(float2 surface_xz)

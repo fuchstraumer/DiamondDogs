@@ -168,14 +168,6 @@ namespace
             {
                 (void)ParseUint(value, options.Mask.Seed);
             }
-            else if (takeValue("--min-energy=", value))
-            {
-                (void)ParseFloat(value, options.Mask.MinEnergy);
-            }
-            else if (takeValue("--max-energy=", value))
-            {
-                (void)ParseFloat(value, options.Mask.MaxEnergy);
-            }
             else if (takeValue("--wind-dir=", value))
             {
                 (void)ParseFloat(value, options.WindDirectionRadians);
@@ -287,8 +279,6 @@ namespace
         params.Push.OctaveCount = options.Mask.OctaveCount;
         params.Push.Seed = options.Mask.Seed;
         params.Push.UseBillow = options.Mask.UseBillow ? 1 : 0;
-        params.Push.MinEnergy = options.Mask.MinEnergy;
-        params.Push.MaxEnergy = options.Mask.MaxEnergy;
         params.Push.WindDirectionRadians = options.WindDirectionRadians;
         params.Push.Anisotropy = std::max(options.Mask.Anisotropy, 1.0f);
         graph->Set(k_MaskParams, params);

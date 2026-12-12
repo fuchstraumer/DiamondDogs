@@ -64,6 +64,8 @@ public struct FrameConstants
     public float SeaStateMaskSlickStrength;
     public float SeaStateMaskCatpawStrength;
     public float SunGlintStrength;
+    public float SeaStateMaskMinEnergy;
+    public float SeaStateMaskMaxEnergy;
     public float4 SeaStateMaskWorldToUV;
     public property float3 FoamAlbedoTint
     {

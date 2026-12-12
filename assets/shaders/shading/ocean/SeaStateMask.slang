@@ -1,5 +1,5 @@
-// The sea-state mask: one wind-sea energy scale per texel of a world-space tile, which the surface and the shading
-// apply to the wind-sea cascades. It breaks the repetition of the fine cascades with large calm and gusty patches.
+// The sea-state mask: the slick coverage (R) and the cat's-paw coverage (G) per texel of a world-space tile. The surface
+// and the shading turn them into an energy scale for the wind-sea cascades. It breaks the repetition of the fine cascades with large calm and gusty patches.
 // The ocean only reads the texture, so a weather or climate simulation can write it in place of this pass.
 module SeaStateMask;
 import LodestoneAttributes;
@@ -27,9 +27,6 @@ public struct SeaStateMaskPushConstants
     // 1: billow (rounded calm cells between wind lanes), 0: fBm (softer, cloudier)
     public int UseBillow;
     //
-    // the energy scale at noise -1 and +1
-    public float MinEnergy;
-    public float MaxEnergy;
     // wind direction in radians (x = cos, z = sin) and along-wind stretch factor (>= 1)
     public float WindDirectionRadians;
     public float Anisotropy;
@@ -69,7 +66,7 @@ internal static const float4x4 k_OctaveRotation4 =
     float4( 0.24f, -0.48f,  0.72f, -0.44f)
 };
 
-float2 EvaluateSeaStateEnergy(float2 uv, SeaStateMaskPushConstants push)
+float2 EvaluateSeaStateCoverage(float2 uv, SeaStateMaskPushConstants push)
 {
     const float worldSize = max(push.WorldSizeMeters, 1e-3f);
     const float invAniso = 1.0f / max(push.Anisotropy, 1.0f);
@@ -138,12 +135,11 @@ float2 EvaluateSeaStateEnergy(float2 uv, SeaStateMaskPushConstants push)
     // isolate pinched ridge crests and try to shape the falloff into a more crisp slick 
     const float slickCore = smoothstep(0.76f, 0.90f, swiss01);
     // cat's-paws gusts locally break up the surfactant slick film
-    float slickMask = slickCore * clusterMask * (1.0f - catspawMask);
+    const float slickCoverage = slickCore * clusterMask * (1.0f - catspawMask);
 
-    // background water stays near 1.0; cat's-paws patches push up toward MaxEnergy
-    const float gustBaseline = lerp(0.96f, push.MaxEnergy, catspawMask);
-    slickMask = lerp(gustBaseline, push.MinEnergy, slickMask);
-    return float2(slickMask, catspawMask);
+    // R: slick coverage, G: cat's-paw coverage, both in 0..1. The render shader turns coverage into energy
+    // (SeaStateEnergyFromRG in OceanRenderCommon.slang)
+    return float2(slickCoverage, catspawMask);
 }
 
 // dispatch (Resolution, Resolution, 1) threads
@@ -157,5 +153,5 @@ void SeaStateMaskCS(uint3 id : SV_DispatchThreadID, uniform SeaStateMaskPushCons
     }
 
     const float2 uv = (float2(id.xy) + 0.5f) / float2(Push.Resolution);
-    SeaStateMaskOut[id.xy] = EvaluateSeaStateEnergy(uv, Push);
+    SeaStateMaskOut[id.xy] = EvaluateSeaStateCoverage(uv, Push);
 }

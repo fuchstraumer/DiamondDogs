@@ -30,7 +30,8 @@ namespace ocean
         uint32_t Seed{ 7u };
         // billow: rounded calm cells between lanes of wind. Off: fBm, softer and cloudier
         bool UseBillow{ true };
-        // the energy scale at the calmest and the gustiest point; 1 is the authored sea state
+        // the energy scale at the core of a slick and at the core of a cat's-paw patch; 1 is the authored sea state. The
+        // mask holds coverage only. The render shader applies these (SeaStateEnergyFromRG)
         float MinEnergy{ 0.40f };
         float MaxEnergy{ 1.45f };
         // how fast the patches travel with the wind, in m/s
