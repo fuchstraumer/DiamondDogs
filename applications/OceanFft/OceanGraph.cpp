@@ -510,6 +510,7 @@ namespace ocean_loom
         holdParams.StepParams.PreviousOrigins = step_result.Step.StepParams.WindowOrigins;
         holdParams.StepParams.DecayFactor = 1.0f;
         holdParams.StepParams.ProductionStep = 0.0f;
+        holdParams.StepParams.SubsurfaceParameters = math::Float4{ 1.0f, 0.0f, 0.0f, 0.0f };
         graph.Set(ocean::OceanSimulationGraph::FoamStepParamsKey(), holdParams);
     }
 
@@ -608,6 +609,9 @@ namespace ocean_loom
             .SpectrumParams = SpectrumParams,
             .NormalizationLut = NormalizationLut,
             .ViewParams = OceanViewParams,
+            .FrameParams = OceanFrameConstants,
+            .SeaStateMask = ocean::OceanSeaStateMaskGraph::MaskKey(),
+            .AfterSeaStateMask = ocean::OceanSeaStateMaskGraph::GetAnchor(),
             .OceanSampler = OceanSampler,
             .MipChains = mip_chains,
             .IfftSize = k_IfftSize,

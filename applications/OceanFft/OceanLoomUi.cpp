@@ -346,6 +346,10 @@ namespace ocean_loom
                                 &surface.SunSpecular, 0.0f, 2.0f, std::format("{:.2f}", surface.SunSpecular), "x",
                                 false);
 
+        (void)ocean::DrawSlider("##sun_glints", "Sun glints", "stochastic micro-facet sparkle in the sun path",
+                                &lighting.SunGlintStrength, 0.0f, 2.0f,
+                                std::format("{:.2f}", lighting.SunGlintStrength), "x", false);
+
         (void)ocean::DrawSlider("##sss_strength", "Subsurface scatter", "forward scattering strength",
                                 &lighting.SssStrength, 0.0f, 2.0f, std::format("{:.2f}", lighting.SssStrength), "",
                                 false);

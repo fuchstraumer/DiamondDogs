@@ -63,6 +63,7 @@ public struct FrameConstants
     public float2 SeaStateMaskOffset;
     public float SeaStateMaskSlickStrength;
     public float SeaStateMaskCatpawStrength;
+    public float SunGlintStrength;
     public float4 SeaStateMaskWorldToUV;
     public property float3 FoamAlbedoTint
     {

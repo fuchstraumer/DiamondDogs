@@ -8,6 +8,9 @@ namespace ocean
     {
         constexpr int32_t k_ClipmapLevels = 2;
         constexpr double k_MinDecayTime = 1.0e-3;
+        constexpr double k_SubsurfaceDecayTime = 20.0;
+        constexpr double k_SubsurfaceProductionScale = 0.8;
+        constexpr double k_SubsurfaceDiffusionRate = 6.0;
 
         [[nodiscard]] math::shader_host::Int4 ToInt4(const std::array<int32_t, 4>& values) noexcept;
     }
@@ -39,6 +42,7 @@ namespace ocean
             result.Step.StepParams.Pad0 = 0u;
             result.Step.StepParams.Drift =
                 math::Float4{ static_cast<float>(drift[0]), static_cast<float>(drift[1]), 0.0f, 0.0f };
+            result.Step.StepParams.SubsurfaceParameters = math::Float4{ 1.0f, 0.0f, 0.0f, 0.0f };
 
             result.View.PersistentFoamParameters =
                 math::Float4{ 0.0f, settings.ThresholdRaise, settings.TexelSizes.x, settings.TexelSizes.y };
@@ -101,8 +105,17 @@ namespace ocean
                         : 0.0f;
         result.Step.StepParams.Reset = hasHistory ? 0u : 1u;
         result.Step.StepParams.Pad0 = 0u;
+        const float subsurfaceDecay =
+            advanceStep ? static_cast<float>(std::exp(-tick.FoamStep / k_SubsurfaceDecayTime)) : 1.0f;
+        const float subsurfaceProduction =
+            advanceStep ? static_cast<float>(k_SubsurfaceProductionScale * result.Step.StepParams.ProductionStep)
+                        : 0.0f;
+        const float subsurfaceDiffusion =
+            advanceStep ? static_cast<float>(1.0 - std::exp(-k_SubsurfaceDiffusionRate * tick.FoamStep)) : 0.0f;
         result.Step.StepParams.Drift =
             math::Float4{ static_cast<float>(drift[0]), static_cast<float>(drift[1]), 0.0f, 0.0f };
+        result.Step.StepParams.SubsurfaceParameters =
+            math::Float4{ subsurfaceDecay, subsurfaceProduction, subsurfaceDiffusion, 0.0f };
 
         if (runStep)
         {

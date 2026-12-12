@@ -355,18 +355,26 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     const float3 worldPos = SurfaceWorldPosition(input.SurfaceXZ, float3(input.Displacement.xyz));
     const float viewDistance = length(worldPos - View.CameraPositionTime.xyz);
     const bool persistent = View.PersistentFoamParameters.x > 0.5f;
-    const float storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ, viewDistance) : 0.0f;
-    const float thresholdBias = View.PersistentFoamParameters.y * storedFoam;
+    const float2 storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ, viewDistance) : 0.0f;
+    const float thresholdBias = View.PersistentFoamParameters.y * storedFoam.x;
 
     const float2 ddxXz = ddx(input.SurfaceXZ);
     const float2 ddyXz = ddy(input.SurfaceXZ);
 
     SurfaceSample surface;
     float breaking;
-    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, viewDistance, input.Displacement.y, thresholdBias, surface, breaking);
+    SampleSurfaceAndWhitecaps(input.SurfaceXZ,
+                              ddxXz,
+                              ddyXz,
+                              viewDistance,
+                              input.Displacement.y,
+                              thresholdBias,
+                              surface,
+                              breaking);
 
-    const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam) : 0.0f;
-    const float candidateFoam = max(breaking, maxResidualArea);
+    const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam.x) : 0.0f;
+    const float subsurfacePlume = persistent ? storedFoam.y : 0.0f;
+    const float candidateFoam = max(max(breaking, maxResidualArea), subsurfacePlume);
 
     bool needFoamSampling;
     if (OCEAN_USE_WAVE_OPS)
@@ -379,27 +387,38 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     }
 
     FoamMaterial material = {};
-    float whitecaps = breaking;
+    float whitecaps = 0.0f;
+    float underwaterFoam = 0.0f;
 
     if (needFoamSampling)
     {
         // the whole wave samples, so that the implicit derivatives stay valid, but only a pixel with foam keeps the
         // result. Otherwise a pixel's output would depend on which pixels share its wave, which changes per frame
-        const FoamMaterial sampled = SampleFoamMaterial(input.SurfaceXZ);
+        const FoamMaterial sampled = SampleFoamMaterial(input.SurfaceXZ,
+                                                         ddxXz,
+                                                         ddyXz,
+                                                         surface.RawSlope);
 
         if (candidateFoam > 1.0e-4f)
         {
             material = sampled;
 
-            if (persistent && maxResidualArea > 0.0f)
-            {
-                const float residual = EvaluateResidualFoam(input.SurfaceXZ, ddxXz, ddyXz, storedFoam, material.Mask);
-                whitecaps = max(breaking, residual);
-            }
+            const float maskedBreaking =
+                (breaking > 1.0e-4f)
+                    ? EvaluateBreakingFoam(ddxXz, ddyXz, breaking, material.Mask, material.MacroMask)
+                    : 0.0f;
+            const float residual =
+                (persistent && maxResidualArea > 0.0f)
+                    ? EvaluateResidualFoam(input.SurfaceXZ, ddxXz, ddyXz, storedFoam.x, material.Mask, material.MacroMask)
+                    : 0.0f;
+
+            whitecaps = max(maskedBreaking, residual);
+
+            // Billowy entrained bubble plume: persists well after surface lace dissolves
+            const float plumeMod = lerp(0.5f, 1.2f, material.MacroMask);
+            underwaterFoam = saturate(View.ShadingParameters.x * max(breaking, subsurfacePlume * plumeMod));
         }
     }
-
-    const float underwaterFoam = saturate(View.ShadingParameters.x * max(breaking, saturate(View.FoamResidualParameters.x * storedFoam)));
 
     // camera motion only: the waves' own motion between frames is not in the vector yet
     const float4 currClip = WorldToClip(worldPos);

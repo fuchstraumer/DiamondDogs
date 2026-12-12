@@ -48,6 +48,9 @@ namespace ocean
         loom::ResourceKey<loom::Buffer> SpectrumParams;
         loom::ResourceKey<loom::Image> NormalizationLut;
         loom::ResourceKey<loom::Buffer> ViewParams;
+        loom::ResourceKey<loom::Buffer> FrameParams;
+        loom::ResourceKey<loom::Image> SeaStateMask;
+        loom::AnchorKey AfterSeaStateMask;
         loom::ResourceKey<loom::Sampler> OceanSampler;
         OceanSimulationMipChains* MipChains{ nullptr };
         int32_t IfftSize{ 512 };

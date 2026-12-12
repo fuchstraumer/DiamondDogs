@@ -231,6 +231,7 @@ struct foundation::reflect::Describe<ocean::LightingSettings>
         Field<T, float>{ "SssStrength", &T::SssStrength, { .Range = FieldRange{ 0.0, 4.0 } } },
         Field<T, float>{ "BodyReflectanceScale", &T::BodyReflectanceScale, { .Range = FieldRange{ 0.0, 8.0 } } },
         Field<T, float>{ "SsrIntensity", &T::SsrIntensity, { .Range = FieldRange{ 0.0, 4.0 } } },
+        Field<T, float>{ "SunGlintStrength", &T::SunGlintStrength, { .Range = FieldRange{ 0.0, 2.0 } } },
     };
 };
 

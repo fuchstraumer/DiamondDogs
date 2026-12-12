@@ -87,6 +87,7 @@ namespace ocean
         float SssStrength{ 0.15f };
         float BodyReflectanceScale{ 4.0f };
         float SsrIntensity{ 1.0f };
+        float SunGlintStrength{ 0.35f };
     };
 
     struct TemporalSettings

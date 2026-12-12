@@ -246,13 +246,13 @@ public SamplerState OceanSampler;
 [format("rgba16f")]
 public Texture2DArray<float4> Whitecaps;
 // last step's foam. Loom binds the copy that the previous frame wrote
-[format("r16f")]
-public Texture2DArray<float> FoamClipmapPrevious;
+[format("rg16f")]
+public Texture2DArray<float2> FoamClipmapPrevious;
 // this step's foam
-[format("r16f")]
-public RWTexture2DArray<float> FoamClipmapStorage;
-[format("r16f")][ls_resource_tags("SameAs:FoamClipmapStorage")]
-public Texture2DArray<float> FoamClipmap;
+[format("rg16f")]
+public RWTexture2DArray<float2> FoamClipmapStorage;
+[format("rg16f")][ls_resource_tags("SameAs:FoamClipmapStorage")]
+public Texture2DArray<float2> FoamClipmap;
 // the foam material, packed by assets/scripts/foam_texture_pack.py. r: opacity mask, histogram-equalized (uniform, so
 // the dissolve keeps area), g: height, b: roughness, a: albedo luminance (linear)
 public Texture2D<float4> FoamSurface;
@@ -331,6 +331,7 @@ public struct FrameConstants
     public float2 SeaStateMaskOffset;
     public float SeaStateMaskSlickStrength;
     public float SeaStateMaskCatpawStrength;
+    public float SunGlintStrength;
 
     public float4 SeaStateMaskWorldToUV;
 

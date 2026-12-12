@@ -88,6 +88,11 @@ namespace ocean
 
         const auto simulationSequence = [&declaration](loom::SequenceBuilder& sequence)
         {
+            if (!declaration.AfterSeaStateMask.Name.empty())
+            {
+                sequence.After(declaration.AfterSeaStateMask);
+            }
+
             const auto spectrumInit = [&declaration](loom::DispatchBuilder& pass)
             {
                 namespace entryPoint = host::OceanFft::SpectrumInitCS;
@@ -179,6 +184,8 @@ namespace ocean
                     namespace entryPoint = host::OceanRender::OceanFoamStepCS;
                     pass.Shader("OceanRender", "OceanFoamStepCS");
                     pass.Bind(entryPoint::View, declaration.ViewParams);
+                    pass.Bind(entryPoint::Frame, declaration.FrameParams);
+                    pass.Bind(entryPoint::SeaStateMask, declaration.SeaStateMask, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::Displacement, Displacement, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::Derivatives, Derivatives, loom::AccessModifier::ReadOnly);
                     pass.Bind(entryPoint::Whitecaps, Whitecaps, loom::AccessModifier::ReadOnly);
@@ -284,7 +291,7 @@ namespace ocean
             {
                 .Key = FoamClipmap,
                 .Lifetime = loom::ResourceLifetime::Persistent,
-                .Format = lodestone::TextureFormat::R16Float,
+                .Format = lodestone::TextureFormat::RG16Float,
                 .Extent = loom::ExtentSource::Fixed(resolution, resolution, 1),
                 .Mips = loom::MipSource::One(),
                 .Layers = loom::LayerSource::Fixed(k_FoamClipmapLayers),

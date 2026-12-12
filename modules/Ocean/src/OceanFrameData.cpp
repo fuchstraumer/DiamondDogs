@@ -211,6 +211,7 @@ namespace ocean
         result.UseTaa = AsUint(JitterEnabled(temporal));
         result.SpecularAaStrength = surface.SpecularAaStrength;
         result.SsrIntensity = light.SsrIntensity;
+        result.SunGlintStrength = light.SunGlintStrength;
         result.TaaBlendAlpha = temporal.TaaBlendAlpha;
         result.AutoExposureSpeed = temporal.AutoExposureSpeed;
         result.WaterLeavingReflectanceAp1 = k_OpenOceanReflectanceAp1;

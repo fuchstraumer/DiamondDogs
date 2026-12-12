@@ -30,32 +30,47 @@ float EvaluateWhitecapCoverage(float2 surface_xz, float2 grad_x, float2 grad_y, 
     // the cascades. It is linear in the cascades and in the mips, so its filtered value is the footprint's mean
     float3 tensor = float3(0.0f);
 
+    const float seaStateEnergy = SeaStateEnergy(surface_xz, grad_x, grad_y);
     [unroll]
     for (int cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)
     {
         const float enabled = ViewCascadeWeight(cascade);
+        const float foamWeight = ViewFoamWeight(cascade);
+        const float remainder = 1.0f / OCEAN_CASCADE_COUNT;
+
         if (enabled > 0.0f)
         {
-            const float3 uvw = float3(CascadeUv(surface_xz, cascade), float(cascade));
+            const float cascadeEnergy = CascadeSeaStateEnergy(cascade, seaStateEnergy, 0.0f);
+            const float cascadeAmplitude = sqrt(max(cascadeEnergy, 0.0f));
+
+            float2 warpJtRow0;
+            float2 warpJtRow1;
+            const float3 uvw = float3(CascadeUv(surface_xz, cascade, warpJtRow0, warpJtRow1), float(cascade));
             const float2 uvGradX = WorldToCascade(grad_x, cascade) / ViewLengthScale(cascade);
             const float2 uvGradY = WorldToCascade(grad_y, cascade) / ViewLengthScale(cascade);
-            // k_i = J - 1 + 1/n, where J is Displacement.w. The foam weight scales its deviation from the rest value
-            // 1/n, and the variance of k_i with it squared
-            const float rest = 1.0f / float(OCEAN_CASCADE_COUNT);
-            const float jacobianDeviation = Displacement.SampleGrad(OceanSampler, uvw, uvGradX, uvGradY).w - 1.0f;
-            const float kMean = jacobianDeviation + rest;
             // x: k_i^2, y: dDx/dz
             const float2 moments = Whitecaps.SampleGrad(OceanSampler, uvw, uvGradX, uvGradY).xy;
             const float2 stretch = Derivatives.SampleGrad(OceanSampler, uvw, uvGradX, uvGradY).zw;
-            const float foamWeight = ViewFoamWeight(cascade);
-            muA += rest + foamWeight * jacobianDeviation;
-            varA += foamWeight * foamWeight * max(0.0f, moments.x - kMean * kMean);
-            tensor += foamWeight * CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+
+            const float3 unwarpedTensor = CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+            const float3 warpedTensor = WarpTensor(unwarpedTensor, warpJtRow0, warpJtRow1);
+
+            const float unwarpedDet =
+                (1.0f + unwarpedTensor.x) * (1.0f + unwarpedTensor.y) - (unwarpedTensor.z * unwarpedTensor.z);
+            const float warpedDet =
+                (1.0f + warpedTensor.x) * (1.0f + warpedTensor.y) - (warpedTensor.z * warpedTensor.z);
+            
+            const float sampledJacobian = Displacement.SampleGrad(OceanSampler, uvw, uvGradX, uvGradY).w;
+            const float jacobianDeviation = sampledJacobian + (warpedDet - unwarpedDet) - 1.0f;
+            const float kMean = jacobianDeviation + remainder;
+            muA += remainder + foamWeight * cascadeAmplitude * jacobianDeviation;
+            varA += foamWeight * foamWeight * cascadeEnergy * max(0.0f, moments.x - kMean * kMean);
+            tensor += (foamWeight * cascadeAmplitude) * warpedTensor;
         }
         else
         {
             // if cascade disabled, add "rest state" value with no variance
-            muA += 1.0f / float(OCEAN_CASCADE_COUNT);
+            muA += remainder;
         }
     }
 

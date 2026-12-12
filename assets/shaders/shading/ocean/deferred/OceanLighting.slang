@@ -6,6 +6,84 @@ import HillaireAtmosphere;
 import ddColor;
 import ddEon;
 
+internal float GlintHash01(int2 cell, uint level, uint timeBucket)
+{
+    uint h = asuint(cell.x) * 0x9E3779B1u ^ asuint(cell.y) * 0x85EBCA77u ^ (level * 0xC2B2AE3Du) ^ (timeBucket * 0x27D4EB2Fu);
+    h ^= h >> 16u;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15u;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16u;
+    return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+internal float SampleGlintScale(
+    float2 worldXZ,
+    float cellSize,
+    uint level,
+    float timePhase,
+    float hitProb,
+    float facetCount)
+{
+    const float2 gridPos = worldXZ / max(cellSize, 1e-4f);
+    const int2 cell = int2(floor(gridPos));
+    const uint t0 = uint(floor(timePhase));
+    const float tFrac = frac(timePhase);
+    const float tSmooth = tFrac * tFrac * (3.0f - 2.0f * tFrac);
+
+    const float u0 = GlintHash01(cell, level, t0);
+    const float u1 = GlintHash01(cell, level, t0 + 1u);
+
+    // Energy-conserving stochastic binomial approximation around expected hit count mu = N * p:
+    // for small mu, rare bright pinpricks; for large mu (far horizon), converges smoothly to 1.0.
+    const float mu = max(facetCount * hitProb, 1e-5f);
+    const float sigma = sqrt(mu * max(1.0f - hitProb, 0.0f));
+
+    // Box-Muller-free lightweight heavy-tail sparkle draw for small mu, Gaussian for large mu
+    static const float kMaxGlintGain = 12.0f;
+    const float pSmall = max(hitProb, 1.0f / kMaxGlintGain);
+    const float z0 = (u0 < pSmall) ? (1.0f / pSmall) : 0.0f;
+    const float z1 = (u1 < pSmall) ? (1.0f / pSmall) : 0.0f;
+    const float smallN = lerp(z0, z1, tSmooth);
+
+    const float g0 = max(0.0f, 1.0f + (sigma / mu) * ((u0 - 0.5f) * 3.4641016f));
+    const float g1 = max(0.0f, 1.0f + (sigma / mu) * ((u1 - 0.5f) * 3.4641016f));
+    const float largeN = lerp(g0, g1, tSmooth);
+
+    const float regimeBlend = smoothstep(0.5f, 4.0f, mu);
+    return min(lerp(smallN, largeN, regimeBlend), 12.0f);
+}
+
+internal float EvaluateOceanSunGlintModulator(
+    float2 worldXZ,
+    float viewDistMeters,
+    float ndotv,
+    float baseSpec,
+    float timeSeconds,
+    uint renderHeight)
+{
+    const float pixSize = viewDistMeters * (1.2f / max(float(renderHeight), 1.0f)) / max(sqrt(max(ndotv, 0.01f)), 0.25f);
+    const float facetSize = 0.08f;
+    const float facetCount = max(1.0f, (pixSize / facetSize) * (pixSize / facetSize));
+
+    // Sun disk solid angle (~0.53 deg) times base BRDF gives per-facet alignment probability
+    const float sunSolidAngle = 6.8e-5f;
+    const float hitProb = clamp(baseSpec * sunSolidAngle * 18.0f, 1e-4f, 0.5f);
+
+    const float logScale = log2(max(pixSize, facetSize));
+    const float l0f = floor(logScale);
+    const float lFrac = logScale - l0f;
+    const uint l0 = uint(max(0.0f, l0f + 16.0f));
+    const float cell0 = exp2(l0f);
+    const float cell1 = cell0 * 2.0f;
+
+    // Gentle shimmer rate (~3 Hz) so glints twinkle like passing capillary facets
+    const float timePhase = timeSeconds * 3.0f;
+    const float s0 = SampleGlintScale(worldXZ, cell0, l0, timePhase, hitProb, facetCount);
+    const float s1 = SampleGlintScale(worldXZ, cell1, l0 + 1u, timePhase, hitProb, facetCount * 4.0f);
+    return lerp(s0, s1, lFrac);
+}
+
 // -------------------------------------------------------------------------------------------------
 // 3. OceanDeferredLightingCS
 // Deferred shading with dual-depth refraction, wave-crest SSR, EON foam, and aerial perspective.
@@ -271,12 +349,24 @@ void OceanDeferredLightingCS(
         tangentY,
         sigmaSq
     ) * specularGain;
-    const float3 sunSpecularRadiance = activeSunRadianceAp1 * specularSun;
+    const float glintStrength = max(0.0f, Frame.SunGlintStrength);
+    float glintMod = 1.0f;
+    if (glintStrength > 0.0f && specularSun > 1e-4f)
+    {
+        const float rawGlint = EvaluateOceanSunGlintModulator(
+            oceanWorldPos.xz,
+            viewDistMeters,
+            toCamera.y,
+            specularSun,
+            View.CameraPositionTime.w,
+            Push.Dimensions.y);
+        glintMod = max(0.0f, lerp(1.0f, rawGlint, glintStrength));
+    }
+    const float3 sunSpecularRadiance = activeSunRadianceAp1 * (specularSun * glintMod);
 
-    const float tUf = 1.0f - underwaterFoam;
-    const float tUf2 = tUf * tUf;
-    const float tUf5 = tUf2 * tUf2 * tUf;
-    const float specularMask = tUf5 * (1.0f - whitecaps);
+    // Submerged bubbles slightly perturb surface coherence without killing dielectric reflection;
+    // whitecaps are already masked once by lerp(waterRadiance, foamRadiance, whitecaps)
+    const float specularMask = 1.0f - 0.35f * underwaterFoam;
 
     // Directional crest SSS and water body scattering
     // Two-tone Beer-Lambert translucency: bright emerald/jade on thin backlit crest lips (Barre-Brisebois 2011
@@ -304,8 +394,12 @@ void OceanDeferredLightingCS(
     const float3 downwellingIrradiance = saturate(toSun.y) * activeSunRadianceAp1 + skyDownwelling;
     const float3 bodyScatter = Frame.WaterLeavingReflectanceAp1 * (Frame.BodyReflectanceScale * downwellingIrradiance);
 
-    const float3 underwaterColor = float3(0.05f, 0.14f, 0.16f);
-    const float3 waterSubsurface = lerp(bodyScatter, underwaterColor * Frame.WaterScatterColorAp1, underwaterFoam) + crestSss;
+    // Reflectance (sr^-1) of a shallow subsurface bubble cloud (~0.18-0.30 albedo / pi, tinted by shallow water absorption)
+    const float3 bubbleAbsorption = exp(-waterExtinction * 1.5f); // ~1.5m round-trip in shallow bubbly layer
+    const float3 bubbleReflectance = (float3(0.24f) * DEFERRED_INV_PI) * bubbleAbsorption;
+    const float3 underwaterBubbleScatter = bubbleReflectance * downwellingIrradiance;
+
+    const float3 waterSubsurface = lerp(bodyScatter, underwaterBubbleScatter, underwaterFoam) + crestSss;
 
     const float3 underwaterRadiance = (opaqueDepth > 0.0f)
         ? lerp(refractedSeabedColor, waterSubsurface, waterOpacity)
@@ -319,11 +413,22 @@ void OceanDeferredLightingCS(
     if (whitecaps > 1.0e-4f)
     {
         const float3 foamAlbedo = gFoamSss.w * View.FoamTextureTint.xyz;
-        const float3 foamNormal = normalize(normal + View.FoamTextureParameters.y * float3(foamNormalXy.x, 0.0f, foamNormalXy.y));
-        const float3 foamDirect = EvaluateEonDirect(foamAlbedo, foamRoughness, foamNormal, toCamera, toSun) * activeSunRadianceAp1;
+        const float3 foamNormal = normalize(
+            normal + (0.35f * View.FoamTextureParameters.y) * (tangentX * foamNormalXy.x + tangentY * foamNormalXy.y));
+        // Soften direct-sun normal toward macro wave normal so multi-scattering bubbles don't self-shadow like plaster
+        const float3 foamDirectNormal = normalize(lerp(normal, foamNormal, 0.45f));
+
+        const float3 foamDirect = EvaluateEonDirect(foamAlbedo, foamRoughness, foamDirectNormal, toCamera, toSun) * activeSunRadianceAp1;
         const float3 skyIrradiance = EvaluateShIrradiance(foamNormal, activeSkyShCoeffs) * Frame.SkyIntensityScale;
         const float3 foamIbl = EvaluateEonIbl(foamAlbedo, foamRoughness, foamNormal, toCamera, skyIrradiance);
-        foamRadiance = foamDirect + foamIbl;
+
+        // Wrap + backlit multi-scatter translucency so sunset crests stay luminous instead of going gray/brown
+        const float foamBacklit = saturate(dot(-toSun, toCamera));
+        const float foamWrap = saturate(dot(normal, toSun) * 0.5f + 0.5f);
+        const float3 foamTranslucency =
+            foamAlbedo * activeSunRadianceAp1 * (0.22f * DEFERRED_INV_PI * foamWrap * (0.35f + 0.65f * foamBacklit * foamBacklit));
+
+        foamRadiance = foamDirect + foamIbl + foamTranslucency;
     }
 
     float3 finalColor = lerp(waterRadiance, foamRadiance, whitecaps);
@@ -398,12 +503,16 @@ void OceanDeferredLightingCS(
             viewDistMeters);
         finalColor = finalColor * ap.a + ap.rgb * Frame.SkyIntensityScale;
 
-        // Analytical far-horizon sky-haze blend beyond the 32-slice AP LUT range: dissolves the crisp
-        // horizon seam out to 500+ km with zero slice banding.
+        const float3 horizonDir = normalize(float3(-toCamera.x, max(0.001f, -toCamera.y), -toCamera.z));
+        const float3 horizonSky = SampleHillaireSkyView(
+            DeferredSkyViewLut,
+            SkyDomeSampler,
+            horizonDir) * Frame.SkyIntensityScale;
+
         const float apMaxDistMeters = max(1000.0f, DeferredAtmosphereParams.PlanetAndRange.z * 1000.0f);
         const float extraDistKm = max(0.0f, (viewDistMeters - apMaxDistMeters) * 0.001f);
         const float farTransmittance = exp(-extraDistKm / 90.0f);
-        finalColor = lerp(skyRadiance, finalColor, farTransmittance);
+        finalColor = lerp(horizonSky, finalColor, farTransmittance);
 
         const uint debugMode = GetAtmosphereDebugMode();
         if (debugMode != ATMOS_DEBUG_OFF)
