@@ -9,6 +9,7 @@
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
 #include "PlanetCamera.hpp"
+#include "PlanetSky.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
@@ -45,7 +46,8 @@ namespace planet_view
         constexpr loom::ParamsKey<HostCompositeParams> k_CompositeParams{ "Planet.Composite.Params" };
 
         constexpr int64_t k_ResourceTimeoutNs = 5'000'000'000;
-        // black space is clamped to this; at -8 it pulls the average down by several stops and the planet overexposes
+        // space (black, or the dim star cube) is clamped to this, so the planet sets the exposure. At -8 the average
+        // follows the star field, which covers most pixels: the stars stay as bright and the planet overexposes
         constexpr float k_MinLogLum = -3.0f;
         constexpr float k_MaxLogLum = 4.0f;
         constexpr float k_AutoExposureSpeed = 1.5f;
@@ -266,13 +268,20 @@ namespace planet_view
             .AfterProducers = producers,
         });
 
+        DeclareStars(graph,
+                     scene::SceneDeferredGraph::OpaqueLitAnchor(),
+                     k_AtmosphereParams,
+                     ocean::OceanAtmosphereGraph::TransmittanceLutKey(),
+                     k_LinearClampSampler);
+
         ocean::OceanTemporalGraph::Declare(graph, ocean::OceanTemporalDeclaration
         {
             .ExtentTarget = k_Screen,
             .HdrLighting = scene::SceneDeferredGraph::SceneColorKey(),
             .SceneMotion = scene::SceneDeferredGraph::MotionKey(),
             .LinearClampSampler = k_LinearClampSampler,
-            .AfterDeferred = scene::SceneDeferredGraph::OpaqueLitAnchor(),
+            // the stars add to the scene color after the lighting, so TAA waits for them
+            .AfterDeferred = StarsDoneAnchor(),
             .Taa = ocean::TemporalTaaMode::Enabled,
             .AutoExposure = ocean::TemporalAutoExposureMode::Enabled,
             .WaveOps = ocean::TemporalAutoExposureWaveOps::Enabled,

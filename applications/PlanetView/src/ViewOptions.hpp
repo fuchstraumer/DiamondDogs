@@ -23,10 +23,13 @@ namespace planet_view
         bool Validation;
         // --screenshot-frame=N: writes the screen of frame N to captures/planetview_<N>.png
         std::optional<int32_t> ScreenshotFrame;
+        // --sky=<path>: the star background, a BC6H cube map (megapack cube); without it the sky above the
+        // atmosphere is black
+        std::optional<std::filesystem::path> SkyCube;
     };
 
     // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and
-    // --screenshot-frame=N. Returns the usage text with the error on failure.
+    // --screenshot-frame=N and --sky=<path>. Returns the usage text with the error on failure.
     [[nodiscard]] std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments);
 }
 

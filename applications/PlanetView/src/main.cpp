@@ -29,6 +29,7 @@
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
 #include "TerrainLoom.hpp"
+#include "PlanetSky.hpp"
 #include "ViewOptions.hpp"
 #include "WindowedBoot.hpp"
 #include "utility/Delegate.hpp"
@@ -87,6 +88,7 @@ namespace
         float SunLongitude{ 30.0f };
         float ExposureEv{ 0.0f };
         float SkyScale{ 1.0f };
+        float StarScale{ 0.05f };
         bool UseTaa{ true };
         float TaaBlendAlpha{ 0.1f };
     };
@@ -199,6 +201,7 @@ namespace
             ImGui::SliderFloat("sun longitude", &settings->SunLongitude, -180.0f, 180.0f);
             ImGui::SliderFloat("exposure EV", &settings->ExposureEv, -6.0f, 6.0f);
             ImGui::SliderFloat("sky scale", &settings->SkyScale, 0.0f, 4.0f);
+            ImGui::SliderFloat("star scale", &settings->StarScale, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
             ImGui::Checkbox("TAA", &settings->UseTaa);
             ImGui::End();
             rendered = false;
@@ -388,6 +391,7 @@ namespace
         WindowedBoot& Boot;
         loom::Graph& Graph;
         planet_view::TerrainResources& Terrain;
+        planet_view::StarCube& Stars;
         planet_view::PlanetCamera& Camera;
         ViewSettings& Settings;
         UiPass& Ui;
@@ -485,6 +489,20 @@ namespace
                 .Display = loop.Display,
             };
             planet_view::SetFramePassParams(loop.Graph, passInputs);
+
+            const planet_view::StarsFrameInputs starsInputs
+            {
+                .Width = width,
+                .Height = height,
+                .JitteredViewProjection = jittered,
+                .View = camera.Frame,
+                .Altitude = camera.EyeView.y,
+                .FieldOfView = planet_view::PlanetCamera::k_FovY,
+                .FaceSize = loop.Stars.FaceSize(),
+                .RadianceScale = loop.Settings.StarScale,
+                .InsideAtmosphere = camera.EyeView.y < k_AtmosphereTop,
+            };
+            planet_view::SetStarsParams(loop.Graph, starsInputs);
             loop.Graph.Enable(k_ScreenshotPass, loop.Shot.DueAt(submitted));
 
             const loom::TickResult result = loop.Graph.Tick(std::chrono::duration<double>{ delta });
@@ -591,11 +609,25 @@ namespace
         planet_view::TerrainResources terrain{ resources, field, k_PlanetRadius };
         terrain.Supply(*graph);
 
+        std::expected<planet_view::StarCube, std::string> stars = planet_view::StarCube::Load(resources, options.SkyCube);
+
+        if (!stars.has_value())
+        {
+            std::cerr << stars.error() << '\n';
+            graph.reset();
+            terrain.Destroy();
+            planet_view::DestroyGraphImports(resources, imports);
+            return 1;
+        }
+
+        stars->Supply(*graph);
+
         const LoopContext loop
         {
             .Boot = boot,
             .Graph = *graph,
             .Terrain = terrain,
+            .Stars = *stars,
             .Camera = camera,
             .Settings = settings,
             .Ui = ui,
@@ -609,6 +641,7 @@ namespace
         graph.reset();
         screenshot.Flush();
         terrain.Destroy();
+        stars->Destroy();
         planet_view::DestroyGraphImports(resources, imports);
 
         if (sink.ErrorCount() != 0)

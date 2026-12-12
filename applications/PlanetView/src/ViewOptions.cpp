@@ -9,7 +9,7 @@ namespace planet_view
     {
         constexpr std::string_view k_Usage =
             "usage: PlanetView --capture=<PlanetGen capture dir with raw_frames.json> --time-my=<simulation time in My> "
-            "[--frames=N] [--validation=off] [--screenshot-frame=N]";
+            "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>]";
 
         [[nodiscard]] std::optional<std::string_view> ValueOf(std::string_view argument, std::string_view prefix)
         {
@@ -42,6 +42,7 @@ namespace planet_view
         int32_t frameLimit = 0;
         bool validation = true;
         std::optional<int32_t> screenshotFrame;
+        std::optional<std::filesystem::path> skyCube;
 
         for (const std::string_view argument : arguments)
         {
@@ -73,6 +74,12 @@ namespace planet_view
                     return std::unexpected(std::format("--screenshot-frame: '{}' is not a frame\n{}", *shot, k_Usage));
                 }
 
+                continue;
+            }
+
+            if (const std::optional<std::string_view> sky = ValueOf(argument, "--sky="))
+            {
+                skyCube = std::filesystem::path(*sky);
                 continue;
             }
 
@@ -111,6 +118,7 @@ namespace planet_view
             .FrameLimit = frameLimit,
             .Validation = validation,
             .ScreenshotFrame = screenshotFrame,
+            .SkyCube = skyCube,
         };
     }
 }

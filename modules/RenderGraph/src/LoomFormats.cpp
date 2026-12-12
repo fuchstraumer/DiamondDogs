@@ -47,6 +47,8 @@ namespace
         // A2B10G10R10 is Vulkan's packed order: red in the low bits, as in TextureFormat's R10G10B10A2
         case ImageComponentFormats::A2B10G10R10:
             return TextureFormat::R10G10B10A2Unorm;
+        case ImageComponentFormats::BC7:
+            return TextureFormat::BC7RgbaUnorm;
         default:
             break;
         }
@@ -141,9 +143,14 @@ std::optional<lodestone::TextureFormat> ToTextureFormat(const ImageFormat& forma
         }
 
         break;
-    case ImageDataType::SInt:
-        [[fallthrough]];
     case ImageDataType::UFloat:
+        if (format.ComponentFormat == ImageComponentFormats::BC6H)
+        {
+            return TextureFormat::BC6HRgbUfloat;
+        }
+
+        break;
+    case ImageDataType::SInt:
         [[fallthrough]];
     case ImageDataType::Invalid:
         break;
@@ -180,6 +187,9 @@ std::optional<ImageFormat> ToImageFormat(lodestone::TextureFormat format) noexce
         ImageFormat{ ImageComponentFormats::RG32, ImageDataType::UInt },
         ImageFormat{ ImageComponentFormats::RGBA32, ImageDataType::UInt },
         ImageFormat{ ImageComponentFormats::G8_B8R8_2Plane420, ImageDataType::UNorm },
+        // block-compressed: sampled only, so only an imported image has one
+        ImageFormat{ ImageComponentFormats::BC6H, ImageDataType::UFloat },
+        ImageFormat{ ImageComponentFormats::BC7, ImageDataType::UNorm },
     };
 
     for (const ImageFormat& candidate : k_Candidates)
@@ -246,6 +256,10 @@ std::string_view TextureFormatName(lodestone::TextureFormat format) noexcept
         return "Depth32Float";
     case TextureFormat::RGBA8Snorm:
         return "RGBA8Snorm";
+    case TextureFormat::BC6HRgbUfloat:
+        return "BC6HRgbUfloat";
+    case TextureFormat::BC7RgbaUnorm:
+        return "BC7RgbaUnorm";
     case TextureFormat::Invalid:
         break;
     }
@@ -309,6 +323,8 @@ int32_t ComponentCountOf(lodestone::TextureFormat format) noexcept
     case TextureFormat::RG32Uint:
         return 2;
     case TextureFormat::R11G11B10Ufloat:
+        [[fallthrough]];
+    case TextureFormat::BC6HRgbUfloat:
         return 3;
     case TextureFormat::RGBA8Unorm:
         [[fallthrough]];
@@ -327,6 +343,8 @@ int32_t ComponentCountOf(lodestone::TextureFormat format) noexcept
     case TextureFormat::R10G10B10A2Unorm:
         [[fallthrough]];
     case TextureFormat::RGBA8Snorm:
+        [[fallthrough]];
+    case TextureFormat::BC7RgbaUnorm:
         return 4;
     case TextureFormat::Invalid:
         break;

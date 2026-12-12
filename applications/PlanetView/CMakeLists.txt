@@ -18,7 +18,8 @@ diamond_dogs_add_shader_cook(planet_view_shaders
     HOST_TYPES "math/ShaderHostTypes.hpp"
     OPTIONS --O3 --g3
     INCLUDE_DIRS "${PLANET_GEO_SHADER_DIR}" "${PROJECT_SOURCE_DIR}/assets/shaders/shading/scene"
-    MODULES "${PROJECT_SOURCE_DIR}/assets/shaders/shading/planet/PlanetTerrain.slang")
+    MODULES "${PROJECT_SOURCE_DIR}/assets/shaders/shading/planet/PlanetTerrain.slang"
+            "${PROJECT_SOURCE_DIR}/assets/shaders/shading/planet/PlanetStars.slang")
 set_target_properties(planet_view_shaders PROPERTIES FOLDER "Applications/PlanetView")
 
 set(PLANET_VIEW_BUNDLE "$<TARGET_PROPERTY:planet_view_shaders,LODESTONE_MANIFEST>")
@@ -40,6 +41,8 @@ add_executable(PlanetView
     "src/PlanetCamera.hpp"
     "src/PlanetGraph.cpp"
     "src/PlanetGraph.hpp"
+    "src/PlanetSky.cpp"
+    "src/PlanetSky.hpp"
     "src/TerrainLoom.cpp"
     "src/TerrainLoom.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
@@ -58,6 +61,7 @@ target_link_libraries(PlanetView PRIVATE
     bootstrap_vulkan
     color_pipe
     frame_capture
+    gli
     imgui_module
     loom_vulkan
     loom_vulkan_platform
