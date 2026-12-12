@@ -127,6 +127,7 @@ float CrestAmplitudeGain(in float coarse_jacobian_deviation)
 
 OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float quadSize, in uint activeCascadeMask)
 {
+    static const float k_VertMaskWeights[5] = { 0.0f, 0.30f, 0.45f, 0.85f, 0.95f };
     const float curvatureDrop = PlanetCurvatureDrop(surfaceXZ);
     const float3 undisplacedWorldPos = float3(surfaceXZ.x, -curvatureDrop, surfaceXZ.y);
     const float viewDistance = length(undisplacedWorldPos - View.CameraPositionTime.xyz);
@@ -147,7 +148,8 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
             continue;
         }
 
-        const float amplitude = sqrt(CascadeSeaStateEnergy(cascade, seaStateEnergy, viewDistance));
+        const float cascadeEnergy = CascadeSeaStateEnergy(cascade, seaStateEnergy, viewDistance);
+        const float amplitude = lerp(1.0f, sqrt(max(cascadeEnergy, 0.0f)), k_VertMaskWeights[cascade]);
         const float4 sampled = SampleCascade(cascade, surfaceXZ, quadSize, viewDistance) * amplitude;
 
         if (cascade + 2u >= OCEAN_CASCADE_COUNT)

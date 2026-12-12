@@ -329,6 +329,8 @@ public struct FrameConstants
     public float InvMorphRangePerScale;
     // the mask's drift along the wind, in meters, wrapped to its tile
     public float2 SeaStateMaskOffset;
+    public float SeaStateMaskSlickStrength;
+    public float SeaStateMaskCatpawStrength;
 
     public float4 SeaStateMaskWorldToUV;
 
@@ -356,8 +358,8 @@ public SamplerState SeabedSampler;
 
 // the wind-sea energy scale over a world-space tile (SeaStateMask.slang writes it; a weather simulation may instead).
 // It scales the cascades from OCEAN_SEA_STATE_FIRST_CASCADE on: the swell and the long waves do not feel the local wind
-[format("r16f")]
-public Texture2D<float> SeaStateMask;
+[format("rg16f")]
+public Texture2D<float2> SeaStateMask;
 internal static const uint OCEAN_SEA_STATE_FIRST_CASCADE = 2u;
 
 internal float2 WorldToSeaStateUV(float2 xz)
@@ -368,15 +370,37 @@ internal float2 WorldToSeaStateUV(float2 xz)
     );
 }
 
+internal float SeaStateEnergyFromRG(float2 rg,
+                                    float slick_strength,
+                                    float catpaw_strength,
+                                    float time_seconds,
+                                    float2 surface_xz)
+{
+    const float slick = saturate(rg.x) * slick_strength;
+    const float catpaw = saturate(rg.y) * catpaw_strength;
+    // let catpaws breathe and modulare without rerunning the CS
+    const float lfo = 0.75f + (0.25f * sin((time_seconds * 0.25f) + dot(surface_xz, float2(0.0017f, 0.0011f))));
+    const float catpawLfo = catpaw * lfo;
+
+    // peaks at 1.0 right along slick boundary - 0 in glass core, 0 in open water
+    const float roilRing = 4.0f * slick * (1.0f - slick);
+    const float roilBoost = 0.22f * roilRing * (1.0f - catpawLfo);
+
+    // background water=1.0, roiling border + catspaw > 1.0, slick core drops to min energy floor
+    const float baseline = 1.0f + roilBoost + (0.45f * catpawLfo);
+    return lerp(baseline, 0.40f, slick);
+}
+
 internal float SeaStateEnergy(float2 surface_xz)
 {
     if (Frame.SeaStateMaskInvSize <= 0.0f)
-    {   
+    {
         return 1.0f;
     }
 
     const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
-    return max(0.0f, SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f));
+    const float2 rg = SeaStateMask.SampleLevel(OceanSampler, uv, 0.0f);
+    return SeaStateEnergyFromRG(rg, Frame.SeaStateMaskSlickStrength, Frame.SeaStateMaskCatpawStrength, View.CameraPositionTime.w, surface_xz);
 }
 
 internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
@@ -389,7 +413,8 @@ internal float SeaStateEnergy(float2 surface_xz, float2 ddx_xz, float2 ddy_xz)
     const float2 uv = WorldToSeaStateUV(surface_xz - Frame.SeaStateMaskOffset);
     const float2 ddxUv = WorldToSeaStateUV(ddx_xz);
     const float2 ddyUv = WorldToSeaStateUV(ddy_xz);
-    return max(0.0f, SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv));
+    const float2 rg = SeaStateMask.SampleGrad(OceanSampler, uv, ddxUv, ddyUv);
+    return SeaStateEnergyFromRG(rg, Frame.SeaStateMaskSlickStrength, Frame.SeaStateMaskCatpawStrength, View.CameraPositionTime.w, surface_xz);
 }
 
 // Frequency-dependent energy scale of one cascade: surfactant slicks and wind lulls damp waves roughly as k^2,

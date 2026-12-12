@@ -33,10 +33,12 @@ public struct SeaStateMaskPushConstants
     // wind direction in radians (x = cos, z = sin) and along-wind stretch factor (>= 1)
     public float WindDirectionRadians;
     public float Anisotropy;
+
+    public float WindForce;
 };
 
-[format("r16f")]
-public RWTexture2D<float> SeaStateMaskOut;
+[format("rg16f")]
+public RWTexture2D<float2> SeaStateMaskOut;
 
 float2 WindStretchedPosition(float2 position_meters, SeaStateMaskPushConstants push)
 {
@@ -67,7 +69,7 @@ internal static const float4x4 k_OctaveRotation4 =
     float4( 0.24f, -0.48f,  0.72f, -0.44f)
 };
 
-float EvaluateSeaStateEnergy(float2 uv, SeaStateMaskPushConstants push)
+float2 EvaluateSeaStateEnergy(float2 uv, SeaStateMaskPushConstants push)
 {
     const float worldSize = max(push.WorldSizeMeters, 1e-3f);
     const float invAniso = 1.0f / max(push.Anisotropy, 1.0f);
@@ -136,12 +138,12 @@ float EvaluateSeaStateEnergy(float2 uv, SeaStateMaskPushConstants push)
     // isolate pinched ridge crests and try to shape the falloff into a more crisp slick 
     const float slickCore = smoothstep(0.76f, 0.90f, swiss01);
     // cat's-paws gusts locally break up the surfactant slick film
-    const float slickMask = slickCore * clusterMask * (1.0f - catspawMask);
+    float slickMask = slickCore * clusterMask * (1.0f - catspawMask);
 
     // background water stays near 1.0; cat's-paws patches push up toward MaxEnergy
     const float gustBaseline = lerp(0.96f, push.MaxEnergy, catspawMask);
-
-    return lerp(gustBaseline, push.MinEnergy, slickMask);
+    slickMask = lerp(gustBaseline, push.MinEnergy, slickMask);
+    return float2(slickMask, catspawMask);
 }
 
 // dispatch (Resolution, Resolution, 1) threads

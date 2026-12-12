@@ -4,9 +4,12 @@
 #include "GraphBuilder.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
+#include "Ocean.host.hpp"
 #include "OceanSettings.hpp"
 #include "PassBuilders.hpp"
+#include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
+#include "math/MathStorage.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -36,7 +39,7 @@ namespace ocean
         {
             .Key = SeaStateMask,
             .Lifetime = loom::ResourceLifetime::Persistent,
-            .Format = lodestone::TextureFormat::R16Float,
+            .Format = lodestone::TextureFormat::RG16Float,
             .Extent = loom::ExtentSource::Fixed(k_MaskResolution, k_MaskResolution, 1),
             .Mips = mips,
             .Layers = loom::LayerSource::Fixed(1),
