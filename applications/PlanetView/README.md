@@ -12,7 +12,7 @@ stage. The terrain plan section 12 has the T0 design; "Terrain LOD" below has T1
 ## Run
 
 ```
-PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>]
+PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>] [--gpu-timings]
 ```
 
 - `--capture`: a PlanetContinuumSphere output folder with `raw_frames.json` and `T_frames.f32`
@@ -75,6 +75,15 @@ A stand-in until the procedural space sky: a cube map made from an HDRI, behind 
 **Check:** on `s6_o8_500my_raw76_86` at 81 My (frame 4, 80.93 My), the import gives -4878.8 to 2030.2 m, mean
 -2667.12 m, 17.99% land; numpy with the slice law gives the same numbers.
 
+- **Ocean bathymetry (captures from 2026-12-12 on).** When `raw_frames.json` names `ocean_elev_file` (with
+  `ocean_blend_km`), the import reads that file too: one absolute ocean elevation per cell and frame (km), with age
+  subsidence and trenches, defined where T is at most the blend thickness. The elevation is then a smoothstep blend:
+  `u = clamp(T / blend, 0, 1)`, `s = u * u * (3 - 2u)`, `airy = (T - t0) * elev_per_t`,
+  `seamount = ocean + T * elev_per_t`, `elevation = lerp(seamount, airy, s)`, minus the sea level. At T = 0 it is the
+  bathymetry; at T at or above the blend it is Airy isostasy; value and slope are continuous. Captures without the file
+  keep the flat `ocean_floor_km`. The sea is still drawn as a sphere at sea level; the depth shows in the water colour
+  (shelf, ridge and trench tones over 0 to 8 km).
+
 ## Terrain LOD (`src/TerrainLod.*`, `src/TerrainLoom.*`, `PlanetTerrain.slang`)
 
 T1 of the terrain plan (section 4). The parts:
@@ -117,8 +126,21 @@ T1 of the terrain plan (section 4). The parts:
   keeps those whose bound sphere touches the 5 frustum planes (no far plane), and launches 4 meshlets each. The draw
   launches a fixed 512 groups (16384 patches, `k_TerrainMaxPatches`); a group past the patch count launches nothing.
   If a selection has more patches, the rest are cut and the panel says so.
-- **Not yet.** The 12 face edges can still show a seam, because each face clamps its own height texture (an apron is
-  the fix). There is no geomorph, so a split pops (T4). Normal-cone culling is T4. The selection runs every frame on
+- **Face-edge apron.** Each face layer of the height texture is (side + 2) texels square: the face pixels, and a
+  one-texel border copied from the neighbouring faces through `HealpixNeighbors8`. At the 8 face corners where only 3
+  faces meet, the diagonal does not exist, and the corner texel is the mean of the two edge neighbours. The shader maps
+  face coordinates into the texels inside the border, so at a face edge the bilinear weights take half from each face:
+  both faces get the same height there, and the mesh has no step. The normal's central differences step one cell into
+  the border, and the face map continues past the edge. Before the apron, each face clamped its own texture, and the
+  shading broke along a straight line at every face edge.
+- **GPU cost (`--gpu-timings`, 2026-12-12, RTX, 1600 x 900, s41 ribbon o7, 2 px, mean of about 535 frames).** The
+  terrain task and mesh draw: 0.031 ms from orbit (2.5 radii), 0.061 ms at the tilted 666 km view (33 patches). The
+  whole frame: 0.145 ms and 0.187 ms. `--gpu-timings` prints each pass's mean after a 60-frame warm-up; it reads
+  Loom's pass timestamps.
+- **Meshlet size (D12): not measured yet.** At these patch counts (tens of patches) the terrain draw is under 0.1 ms,
+  and a 7 x 7 against 8 x 8 difference would be noise. Measure it when a view draws thousands of patches (o9 and up,
+  or T3 amplification).
+- **Not yet.** There is no geomorph, so a split pops (T4). Normal-cone culling is T4. The selection runs every frame on
   the main thread; its cost is on the panel only as counts, not as time.
 - **CPU cost (uProf, RelWithDebInfo, 600 km tilted view, height scale 1, 2 px).** The first version: 0.148 ms per frame
   in `TerrainLod::Select`, 0.162 ms for the whole terrain update; most of it was neighbour and hash-set bookkeeping,

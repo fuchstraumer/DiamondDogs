@@ -490,7 +490,7 @@ namespace continuum::sphere
         // Cap effective local Argand number in thick crust (Ar_local = Ar_global / scale <= 3.0)
         u.RheologyThickFloor = static_cast<float>(std::clamp(argand / 3.0, 0.20, 1.0));
         u.CollisionStallKm = static_cast<float>(options.CollisionStallKm);
-        u.RheologyPad1 = 0.0f;
+        u.ArcDepositRate = static_cast<float>(options.ArcDepositRate);
         u.RheologyPad2 = 0.0f;
 
         return u;

@@ -29,10 +29,12 @@ namespace planet_view
         std::optional<std::filesystem::path> SkyCube;
         // --camera=lat,lon,distance_km,heading,tilt (degrees): the start pose; without it the app's default view
         std::optional<CameraPose> Camera;
+        // --gpu-timings: print each pass's mean GPU time at exit (frames after the first 60)
+        bool GpuTimings;
     };
 
     // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and
-    // --screenshot-frame=N, --sky=<path> and --camera=<pose>. Returns the usage text with the error on failure.
+    // --screenshot-frame=N, --sky=<path>, --camera=<pose> and --gpu-timings. Returns the usage text with the error on failure.
     [[nodiscard]] std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments);
 }
 

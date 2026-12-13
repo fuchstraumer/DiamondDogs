@@ -125,6 +125,8 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DamageKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
@@ -310,6 +312,9 @@ namespace continuum::sphere
         declareFrame(VolcScratchKey, cellF1Bytes);
         declareFrame(TraitScratchKey, cellF1Bytes);
         declareFrame(DamageScratchKey, cellF1Bytes);
+        declareFrame(OceanStateScratchKey, cellF2Bytes);
+        declareFrame(ArcAKey, cellF1Bytes);
+        declareFrame(ArcBKey, cellF1Bytes);
 
         // GPU map sheet image for FrameCapture
         graph.Declare(loom::ImageDeclaration
@@ -1285,6 +1290,61 @@ namespace continuum::sphere
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.MantleDeposit"), k_Trigger, k_Queue, depositPass);
+
+                // Oceanic age advection, ridge birth, subduction trenches, and coastal arc seeding
+                const auto oceanStep = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "OceanStepCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellPosIn", CellPosKey);
+                    pass.Bind("CellEdgesIn", CellEdgesKey);
+                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
+                    pass.Bind("ThicknessIn", ThicknessKey);
+                    pass.Bind("VelIn", VelKey);
+                    pass.Bind("DriveIn", DriveKey);
+                    pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                    pass.Bind("OceanStateOut", OceanStateScratchKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("ArcOut", ArcAKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.OceanStep"), k_Trigger, k_Queue, oceanStep);
+
+                // Propagate coastal subduction arc signal 3 passes inland (~100-150 km belt width)
+                loom::ResourceKey<loom::Buffer> arcSrc = ArcAKey;
+                loom::ResourceKey<loom::Buffer> arcDst = ArcBKey;
+
+                for (int32_t sw = 0; sw < 3; ++sw)
+                {
+                    const auto arcProp = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "ArcPropagateCS");
+                        pass.Bind("Uniforms", ParamsKey);
+                        pass.Bind("CellEdgesIn", CellEdgesKey);
+                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.Bind("ThicknessIn", ThicknessKey);
+                        pass.Bind("ArcIn", arcSrc);
+                        pass.Bind("ArcOut", arcDst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey(std::format("Sphere.ArcProp_{}", sw)), k_Trigger, k_Queue, arcProp);
+                    std::swap(arcSrc, arcDst);
+                }
+
+                // Commit OceanState/OceanElev and deposit bounded volcanic arcs on active margins
+                const auto arcDeposit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "ArcDepositCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("OceanStateIn", OceanStateScratchKey);
+                    pass.Bind("ArcIn", arcSrc);
+                    pass.Bind("ThicknessRW", ThicknessKey);
+                    pass.Bind("VolcRW", VolcKey);
+                    pass.Bind("OceanStateRW", OceanStateKey);
+                    pass.Bind("OceanElevOut", OceanElevKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.ArcDeposit"), k_Trigger, k_Queue, arcDeposit);
             }
 
             // -----------------------------------------------------------------
@@ -1301,6 +1361,7 @@ namespace continuum::sphere
                     pass.Bind("VolcIn", VolcKey);
                     pass.Bind("TraitIn", TraitKey);
                     pass.Bind("EdotIn", EdotKey);
+                    pass.Bind("OceanElevIn", OceanElevKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("DriveIn", DriveKey);
                     pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);

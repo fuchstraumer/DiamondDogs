@@ -12,7 +12,7 @@ namespace planet_view
         constexpr std::string_view k_Usage =
             "usage: PlanetView --capture=<PlanetGen capture dir with raw_frames.json> --time-my=<simulation time in My> "
             "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>] "
-            "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)]";
+            "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)] [--gpu-timings]";
 
         [[nodiscard]] std::optional<std::string_view> ValueOf(std::string_view argument, std::string_view prefix)
         {
@@ -110,6 +110,7 @@ namespace planet_view
         std::optional<double> timeMy;
         int32_t frameLimit = 0;
         bool validation = true;
+        bool gpuTimings = false;
         std::optional<int32_t> screenshotFrame;
         std::optional<std::filesystem::path> skyCube;
         std::optional<CameraPose> camera;
@@ -119,6 +120,12 @@ namespace planet_view
             if (argument == "--validation=off")
             {
                 validation = false;
+                continue;
+            }
+
+            if (argument == "--gpu-timings")
+            {
+                gpuTimings = true;
                 continue;
             }
 
@@ -208,6 +215,7 @@ namespace planet_view
             .ScreenshotFrame = screenshotFrame,
             .SkyCube = skyCube,
             .Camera = camera,
+            .GpuTimings = gpuTimings,
         };
     }
 }

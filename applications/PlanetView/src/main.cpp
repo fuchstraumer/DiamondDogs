@@ -9,6 +9,7 @@
 #include "DisplayTarget.hpp"
 #include "FrameCapture.hpp"
 #include "FrameTarget.hpp"
+#include "GpuTimers.hpp"
 #include "GraphBuilder.hpp"
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
@@ -49,6 +50,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 // PlanetView, T0 (README.md): one PlanetGen frame drawn as a lit planet with an atmosphere. Orbit camera on the mouse:
@@ -415,6 +417,90 @@ namespace
         return math::Double3(frame.Rotation[0].Dot(value), frame.Rotation[1].Dot(value), frame.Rotation[2].Dot(value));
     }
 
+    // --gpu-timings: the mean GPU time of each pass over the frames after a warm-up, printed at exit
+    class GpuTimingTable
+    {
+    public:
+        static constexpr uint64_t k_WarmUpFrames = 60u;
+
+        GpuTimingTable(const loom::Graph& graph, bool enabled) :
+            active{ enabled }
+        {
+            for (const loom::KeyRef& passKey : graph.Compiled().PassKeys())
+            {
+                names.emplace(rhi::HashGpuTimerName(passKey.Name), std::string{ passKey.Name });
+            }
+        }
+
+        void Collect(const loom::Graph& graph)
+        {
+            const std::optional<rhi::GpuTimingBlock> latest = active ? graph.LatestTimings() : std::nullopt;
+
+            if (!latest.has_value() || latest->Submission <= lastSubmission)
+            {
+                return;
+            }
+
+            lastSubmission = latest->Submission;
+            ++seen;
+
+            if (seen <= k_WarmUpFrames)
+            {
+                return;
+            }
+
+            for (const rhi::GpuTiming& timing : latest->Timings)
+            {
+                totals[timing.Hash] += timing.Nanoseconds;
+            }
+
+            topLevel += latest->TopLevelNanoseconds;
+            ++counted;
+        }
+
+        void Print() const
+        {
+            if (!active)
+            {
+                return;
+            }
+
+            if (counted == 0u)
+            {
+                std::println("gpu timings: no frames after the {} frame warm-up", k_WarmUpFrames);
+                return;
+            }
+
+            std::vector<std::pair<double, std::string>> rows;
+
+            for (const auto& [hash, nanoseconds] : totals)
+            {
+                const auto found = names.find(hash);
+                std::string name = (found != names.end()) ? found->second : std::format("scope {:016x}", hash);
+                rows.emplace_back(nanoseconds / static_cast<double>(counted) * 1e-6, std::move(name));
+            }
+
+            std::ranges::sort(rows, std::greater{});
+            std::println("gpu timings: mean of {} frames (ms)", counted);
+
+            for (const auto& [ms, name] : rows)
+            {
+                std::println("  {:8.4f}  {}", ms, name);
+            }
+
+            std::println("  {:8.4f}  total (top-level scopes)", topLevel / static_cast<double>(counted) * 1e-6);
+        }
+
+    private:
+        bool active;
+        std::unordered_map<uint64_t, std::string> names;
+        std::unordered_map<uint64_t, double> totals;
+        double topLevel{ 0.0 };
+        uint64_t lastSubmission{ 0u };
+        uint64_t seen{ 0u };
+        uint64_t counted{ 0u };
+    };
+
     struct LoopContext
     {
         WindowedBoot& Boot;
@@ -425,6 +511,7 @@ namespace
         ViewSettings& Settings;
         UiPass& Ui;
         Screenshot& Shot;
+        GpuTimingTable& Timings;
         const color::DisplayTarget& Display;
         const planet_view::ViewOptions& Options;
     };
@@ -540,6 +627,7 @@ namespace
 
             const loom::TickResult result = loop.Graph.Tick(std::chrono::duration<double>{ delta });
             loop.Ui.End();
+            loop.Timings.Collect(loop.Graph);
 
             switch (result.Status)
             {
@@ -657,6 +745,7 @@ namespace
         }
 
         stars->Supply(*graph);
+        GpuTimingTable timings{ *graph, options.GpuTimings };
 
         const LoopContext loop
         {
@@ -668,10 +757,12 @@ namespace
             .Settings = settings,
             .Ui = ui,
             .Shot = screenshot,
+            .Timings = timings,
             .Display = display,
             .Options = options,
         };
         const bool ran = RunFrames(loop);
+        timings.Print();
 
         // the graph waits for its own work before the screenshot flushes and the imports go
         graph.reset();

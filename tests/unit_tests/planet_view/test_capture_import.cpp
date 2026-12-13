@@ -1,5 +1,6 @@
 #include "CaptureImport.hpp"
 #include "ViewOptions.hpp"
+#include "geo/Healpix.hpp"
 #include <gtest/gtest.h>
 #include <array>
 #include <cmath>
@@ -58,6 +59,26 @@ namespace
                      "  ]\n}\n";
         }
 
+        // The law, an ocean bathymetry file (every cell at -6 km in every frame) and a 20 km blend
+        void WriteIndexWithOcean()
+        {
+            std::ofstream index(dir / "raw_frames.json");
+            index << "{\n  \"order\": 1,\n  \"cells\": 48,\n"
+                     "  \"elevation\": { \"t0_km\": 30.0, \"elev_per_t\": 0.5, \"ocean_floor_km\": -3.0, "
+                     "\"land_eps_km\": 0.5 },\n"
+                     "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n  \"ocean_blend_km\": 20.0,\n"
+                     "  \"frames\": [\n"
+                     "    { \"t_my\": 10.0, \"sea_level_km\": 0.0 },\n"
+                     "    { \"t_my\": 11.0, \"sea_level_km\": -0.5 },\n"
+                     "    { \"t_my\": 12.5, \"sea_level_km\": 0.25 }\n"
+                     "  ]\n}\n";
+
+            const std::vector<float> ocean(3u * k_Cells, -6.0f);
+            std::ofstream file(dir / "ocean_elev_frames.f32", std::ios::binary);
+            file.write(reinterpret_cast<const char*>(ocean.data()),
+                       static_cast<std::streamsize>(ocean.size() * sizeof(float)));
+        }
+
         static constexpr uint32_t k_Cells = 48u;
         std::filesystem::path dir;
     };
@@ -112,6 +133,48 @@ TEST_F(FakeCapture, ImportsElevation)
     EXPECT_FLOAT_EQ(field->Elevation_m[0], -2500.0f);
 }
 
+TEST_F(FakeCapture, ImportsOceanBathymetry)
+{
+    WriteIndexWithOcean();
+    const auto index = planet_view::ReadCaptureIndex(dir);
+    ASSERT_TRUE(index.has_value()) << index.error();
+    ASSERT_TRUE(index->Ocean.has_value());
+    EXPECT_DOUBLE_EQ(index->Ocean->BlendKm, 20.0);
+
+    const auto field = planet_view::ImportHeightField(*index, 1u);
+    ASSERT_TRUE(field.has_value()) << field.error();
+
+    // frame 1, sea level -0.5 km: ocean T = 0 -> the bathymetry, -6 km; land T = 41 >= 20 km -> Airy, 5.5 km
+    EXPECT_FLOAT_EQ(field->Elevation_m[0], -5500.0f);
+    EXPECT_FLOAT_EQ(field->Elevation_m[1], 6000.0f);
+
+    std::filesystem::remove(dir / "ocean_elev_frames.f32");
+    EXPECT_FALSE(planet_view::ImportHeightField(*index, 1u).has_value());
+}
+
+TEST(ElevationLaw, BlendRunsFromTheOceanFloorToAiry)
+{
+    const planet_view::ElevationLaw law{ .T0Km = 36.0, .ElevPerT = 0.15, .OceanFloorKm = -4.0, .LandEpsKm = 0.5 };
+    const double ocean = -6.5;
+    const double blend = 20.0;
+
+    EXPECT_DOUBLE_EQ(planet_view::BlendedElevationKm(law, 0.0, ocean, blend), ocean);
+    EXPECT_DOUBLE_EQ(planet_view::BlendedElevationKm(law, 20.0, ocean, blend), (20.0 - 36.0) * 0.15);
+    EXPECT_DOUBLE_EQ(planet_view::BlendedElevationKm(law, 45.0, ocean, blend), (45.0 - 36.0) * 0.15);
+    EXPECT_DOUBLE_EQ(planet_view::ElevationKm(law, 0.2), -4.0);
+    EXPECT_DOUBLE_EQ(planet_view::ElevationKm(law, 40.0), (40.0 - 36.0) * 0.15);
+
+    // no step: neighbouring thicknesses differ by little everywhere in the blend
+    double previous = planet_view::BlendedElevationKm(law, 0.0, ocean, blend);
+
+    for (int32_t step = 1; step <= 300; ++step)
+    {
+        const double value = planet_view::BlendedElevationKm(law, 0.1 * step, ocean, blend);
+        EXPECT_LT(std::abs(value - previous), 0.05) << "T = " << 0.1 * step;
+        previous = value;
+    }
+}
+
 TEST_F(FakeCapture, RejectsShortFrameFile)
 {
     WriteIndex(true);
@@ -148,10 +211,11 @@ TEST(ViewOptions, ParsesOptionalFlags)
     EXPECT_TRUE(defaults->Validation);
     EXPECT_FALSE(defaults->ScreenshotFrame.has_value());
     EXPECT_FALSE(defaults->SkyCube.has_value());
+    EXPECT_FALSE(defaults->GpuTimings);
 
-    const std::array<std::string_view, 6> full{
+    const std::array<std::string_view, 7> full{
         "--capture=x", "--time-my=1", "--frames=120", "--validation=off", "--screenshot-frame=60",
-        "--sky=D:/sky/cube.ktx" };
+        "--sky=D:/sky/cube.ktx", "--gpu-timings" };
     const auto options = planet_view::ParseViewOptions(full);
     ASSERT_TRUE(options.has_value()) << options.error();
     EXPECT_EQ(options->FrameLimit, 120);
@@ -160,6 +224,7 @@ TEST(ViewOptions, ParsesOptionalFlags)
     EXPECT_EQ(*options->ScreenshotFrame, 60);
     ASSERT_TRUE(options->SkyCube.has_value());
     EXPECT_EQ(*options->SkyCube, std::filesystem::path("D:/sky/cube.ktx"));
+    EXPECT_TRUE(options->GpuTimings);
 
     const std::array<std::string_view, 3> emptySky{ "--capture=x", "--time-my=1", "--sky=" };
     EXPECT_FALSE(planet_view::ParseViewOptions(emptySky).has_value());
@@ -209,4 +274,55 @@ TEST(CameraPose, RoundTripsThroughState)
     EXPECT_NEAR(back.DistanceKm, pose.DistanceKm, 1e-12);
     EXPECT_NEAR(back.HeadingDeg, pose.HeadingDeg, 1e-12);
     EXPECT_NEAR(back.TiltDeg, pose.TiltDeg, 1e-12);
+}
+
+// Every apron texel holds the elevation of the HEALPix pixel across the face edge, and the interior is the face
+TEST(FaceLayersWithApron, BorderHoldsTheNeighbourAcrossTheEdge)
+{
+    constexpr uint32_t order = 3u;
+    const int32_t side = 1 << order;
+    const int32_t padded = side + 2;
+
+    planet_view::HeightField field{ .Order = order, .Elevation_m = {} };
+    field.Elevation_m.resize(size_t{ geo::k_HealpixFaceCount } << (2u * order));
+
+    for (size_t index = 0u; index < field.Elevation_m.size(); ++index)
+    {
+        field.Elevation_m[index] = static_cast<float>(index);
+    }
+
+    const std::vector<float> layers = planet_view::FaceLayersWithApron(field);
+    ASSERT_EQ(layers.size(), size_t{ geo::k_HealpixFaceCount } * padded * padded);
+
+    const auto texel = [&](uint32_t face, int32_t px, int32_t py)
+    {
+        return layers[(size_t{ face } * padded + py) * padded + px];
+    };
+
+    for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
+    {
+        for (int32_t i = 0; i < side; ++i)
+        {
+            const auto indexOf = [&](int32_t x, int32_t y)
+            {
+                return geo::HealpixFromFacePixel(
+                    geo::HealpixFacePixel{ .Face = face, .X = static_cast<uint32_t>(x), .Y = static_cast<uint32_t>(y) },
+                    order);
+            };
+
+            // slots: W 0, N 2, E 4, S 6
+            const uint64_t west = indexOf(0, i);
+            const uint64_t east = indexOf(side - 1, i);
+            const uint64_t south = indexOf(i, 0);
+            const uint64_t north = indexOf(i, side - 1);
+            EXPECT_EQ(texel(face, 0, i + 1), static_cast<float>(geo::HealpixNeighbors8(west, order)[0]));
+            EXPECT_EQ(texel(face, padded - 1, i + 1), static_cast<float>(geo::HealpixNeighbors8(east, order)[4]));
+            EXPECT_EQ(texel(face, i + 1, 0), static_cast<float>(geo::HealpixNeighbors8(south, order)[6]));
+            EXPECT_EQ(texel(face, i + 1, padded - 1), static_cast<float>(geo::HealpixNeighbors8(north, order)[2]));
+            EXPECT_EQ(texel(face, i + 1, 1), static_cast<float>(south));
+
+            // the pixel across an edge is on another face
+            EXPECT_NE(geo::HealpixToFacePixel(static_cast<uint64_t>(geo::HealpixNeighbors8(west, order)[0]), order).Face, face);
+        }
+    }
 }

@@ -10,6 +10,8 @@
 #include "SceneDeferredLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "geo/Healpix.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -69,21 +71,6 @@ namespace planet_view
         }
 
         // The nested field re-laid as 12 layers of N x N, texel (x, y) of layer f = face pixel (f, x, y)
-        [[nodiscard]] std::vector<float> FaceLayers(const HeightField& field)
-        {
-            const uint32_t side = 1u << field.Order;
-            std::vector<float> layers(field.Elevation_m.size());
-
-            for (uint64_t index = 0u; index < field.Elevation_m.size(); ++index)
-            {
-                const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(index, field.Order);
-                const uint64_t texel = (uint64_t{ pixel.Face } * side + pixel.Y) * side + pixel.X;
-                layers[texel] = field.Elevation_m[index];
-            }
-
-            return layers;
-        }
-
         void WriteRows(math::Float4* rows, const Double4x4& matrix) noexcept
         {
             for (size_t row = 0u; row < 4u; ++row)
@@ -166,8 +153,8 @@ namespace planet_view
         lod{ field, planet_radius },
         patchScratch(sizeof(HostTerrainPatch) * k_TerrainMaxPatches)
     {
-        const int32_t side = 1 << field.Order;
-        const std::vector<float> layers = FaceLayers(field);
+        const int32_t side = (1 << field.Order) + 2;
+        const std::vector<float> layers = FaceLayersWithApron(field);
         const RhiImageResourceData imageData
         {
             .Data = std::as_bytes(std::span{ layers }),

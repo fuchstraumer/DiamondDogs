@@ -88,12 +88,13 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
-internal float3 AtlasColor(float tVal, float volcVal, float seaLevelKm)
+internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float seaLevelKm)
 {
-    // Airy isostasy: e = (T - 36) * 0.1515 on land, -4.0 km on ocean
-    const float elev = (tVal > Uniforms.EpsKm)
-        ? (tVal - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f)
-        : -4.0f;
+    // Smooth blend from Parsons-Sclater seafloor + buoyant seamount relief (T = 0) to continental Airy isostasy (T >= 20 km)
+    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
+    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
+    const float seamountElev = oceanElevKm + tVal * elevPerT;
+    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal));
     const float h = elev - seaLevelKm;
     const uint palette = Uniforms.Flags & 0xFFu;
 
@@ -102,13 +103,8 @@ internal float3 AtlasColor(float tVal, float volcVal, float seaLevelKm)
         // Steppes key-art palette: steel-blue inland seas, warm ochre/golden straw plains, cool slate-grey inselbergs
         if (h < 0.0f)
         {
-            if (tVal > 5.0f)
-            {
-                const float shelf = saturate((tVal - 5.0f) / 25.0f);
-                return lerp(float3(0.14f, 0.26f, 0.40f), float3(0.34f, 0.50f, 0.62f), shelf);
-            }
-
-            return float3(0.08f, 0.16f, 0.28f);
+            const float bathy = saturate((elev + 8.5f) / 8.0f);
+            return lerp(float3(0.03f, 0.06f, 0.14f), float3(0.32f, 0.48f, 0.60f), bathy);
         }
 
         const float s = saturate(h / 4.5f);
@@ -137,14 +133,8 @@ internal float3 AtlasColor(float tVal, float volcVal, float seaLevelKm)
 
     if (h < 0.0f)
     {
-        // Ocean / flooded shelf
-        if (tVal > 5.0f)
-        {
-            const float shelf = saturate((tVal - 5.0f) / 25.0f);
-            return lerp(float3(0.08f, 0.22f, 0.42f), float3(0.28f, 0.56f, 0.72f), shelf);
-        }
-
-        return float3(0.05f, 0.14f, 0.30f);
+        const float bathy = saturate((elev + 8.5f) / 8.0f);
+        return lerp(float3(0.02f, 0.06f, 0.16f), float3(0.28f, 0.56f, 0.72f), bathy);
     }
 
     // Hypsometric land ramp (0..5 km)
@@ -430,6 +420,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     const uint pix = HealpixVecToPix(here.Dir, Uniforms.Order);
     const float tVal = ThicknessIn[pix];
     const float volcVal = VolcIn[pix];
+    const float oceanElevKm = OceanElevIn[pix];
     const bool land = IsAboveSea(tVal, seaLevelKm);
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
@@ -437,7 +428,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     switch (panel)
     {
     case k_PanelAtlas:
-        rgb = AtlasColor(tVal, volcVal, seaLevelKm);
+        rgb = AtlasColor(tVal, volcVal, oceanElevKm, seaLevelKm);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
@@ -452,7 +443,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
         rgb = EdotColor(tVal, EdotIn[pix]);
         break;
     default:
-        rgb = 0.6f * AtlasColor(tVal, volcVal, seaLevelKm);
+        rgb = 0.6f * AtlasColor(tVal, volcVal, oceanElevKm, seaLevelKm);
         break;
     }
 

@@ -51,7 +51,7 @@ struct SphereUniforms
 
     float RheologyThickFloor;
     float CollisionStallKm;
-    float RheologyPad1;
+    float ArcDepositRate;
     float RheologyPad2;
 };
 
@@ -83,6 +83,20 @@ StructuredBuffer<float> DamageIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;
+
+// Oceanic age (x, My) and subduction trench depth (y, km), plus bathymetric ocean elevation (km)
+RWStructuredBuffer<float2> OceanStateRW;
+StructuredBuffer<float2> OceanStateIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> OceanStateOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> OceanElevOut;
+StructuredBuffer<float> OceanElevIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> ArcOut;
+StructuredBuffer<float> ArcIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B

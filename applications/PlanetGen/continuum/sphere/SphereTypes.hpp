@@ -93,6 +93,7 @@ namespace continuum::sphere
         double TraitLog2Span;
         double RheologyN;
         double CollisionStallKm;
+        double ArcDepositRate;
         CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;
@@ -226,6 +227,8 @@ namespace continuum::sphere
         GraphicsResource Trait;
         GraphicsResource Damage;
         GraphicsResource Edot;
+        GraphicsResource OceanState;
+        GraphicsResource OceanElev;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
@@ -299,6 +302,7 @@ namespace continuum::sphere
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;
+        std::vector<float> CapturedOceanElev;
         uint32_t PngWritten;
         uint32_t PngFailed;
     };

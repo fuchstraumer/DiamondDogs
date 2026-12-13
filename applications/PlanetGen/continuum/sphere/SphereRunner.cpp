@@ -44,6 +44,19 @@ namespace continuum::sphere
         const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
         const std::vector<float> zeroNorm(1u, 0.0f);
+        std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
+        std::vector<float> initOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
+
+        for (size_t i = 0u; i < static_cast<size_t>(mesh.CellCount); ++i)
+        {
+            if (scene.T0[i] <= 20.0f)
+            {
+                initOceanState[i * 2u + 0u] = 60.0f;
+                initOceanState[i * 2u + 1u] = 0.0f;
+                initOceanElev[i] = static_cast<float>(k_OceanFloorKm);
+            }
+        }
+
         out_uniforms = MakeUniforms(mesh, scene, options, cfg.SmoothSweeps, cfg.ChannelSubsteps);
 
         SimBuffers& bufs = out_sim.Buffers;
@@ -59,6 +72,8 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
             CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
+            CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
+            CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
@@ -304,6 +319,7 @@ namespace continuum::sphere
     std::vector<float> capturedTrait;
     std::vector<float> capturedDamage;
     std::vector<float> capturedEdot;
+    std::vector<float> capturedOceanElev;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
@@ -328,6 +344,7 @@ namespace continuum::sphere
         capturedTrait.reserve(totalFloats);
         capturedDamage.reserve(totalFloats);
         capturedEdot.reserve(totalFloats);
+        capturedOceanElev.reserve(totalFloats);
     }
 
     StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0 };
@@ -615,6 +632,13 @@ namespace continuum::sphere
                 }
 
                 capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
+
+                if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedOceanElev.insert(capturedOceanElev.end(), scratchCell.begin(), scratchCell.end());
             }
 
             if (shouldCapture)
@@ -748,6 +772,7 @@ namespace continuum::sphere
         out_result.CapturedTrait = std::move(capturedTrait);
         out_result.CapturedDamage = std::move(capturedDamage);
         out_result.CapturedEdot = std::move(capturedEdot);
+        out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
         out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
         frameCapture.reset();
@@ -785,7 +810,8 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
                     WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
-                    WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot);
+                    WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
+                    WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev);
 
                 if (!wrote)
                 {
@@ -802,6 +828,8 @@ namespace continuum::sphere
                 rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
                                         k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
+                rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
+                rawIndex << "  \"ocean_blend_km\": 20.0,\n";
                 rawIndex << "  \"frames\": [\n";
 
                 for (size_t i = 0; i < result.RawTimes.size(); ++i)
@@ -921,6 +949,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Drive);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
+        WaitAndDestroy(resources, bufs.OceanElev);
+        WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);

@@ -47,6 +47,7 @@ namespace continuum::sphere
             .TraitLog2Span = 2.0,
             .RheologyN = 1.0,
             .CollisionStallKm = 0.0,
+            .ArcDepositRate = 0.0,
             .CycleStyle = CycleStyleKind::Legacy,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
@@ -181,6 +182,10 @@ namespace continuum::sphere
             else if (arg.starts_with("--collision-stall-km="))
             {
                 out_options.CollisionStallKm = std::max(std::stod(std::string(arg.substr(21u))), 0.0);
+            }
+            else if (arg.starts_with("--arc-rate="))
+            {
+                out_options.ArcDepositRate = std::clamp(std::stod(std::string(arg.substr(11u))), 0.0, 5.0);
             }
             else if (arg == "--tectonic-v2")
             {

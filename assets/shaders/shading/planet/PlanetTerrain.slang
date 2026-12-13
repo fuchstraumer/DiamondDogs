@@ -59,7 +59,8 @@ public struct PlanetTerrainPatch
 
 ConstantBuffer<PlanetTerrainFrame> TerrainFrame;
 StructuredBuffer<PlanetTerrainPatch> TerrainPatches;
-// Elevation above sea level (m), one layer per HEALPix face, texel (x, y) = the face pixel at the data order
+// Elevation above sea level (m), one layer per HEALPix face: texel (x + 1, y + 1) = the face pixel at the data order,
+// with a one-texel apron from the neighbouring faces
 Texture2DArray<float> Heights;
 SamplerState HeightSampler;
 
@@ -94,7 +95,10 @@ internal float4 Transform(float4 rows[4], float3 position)
 
 internal float SampleElevation(uint face, float2 xy)
 {
-    return Heights.SampleLevel(HeightSampler, float3(xy, float(face)), 0.0f);
+    // face [0, 1] -> the texels inside the apron; at a face edge the bilinear weights then mix both faces equally
+    const float cell = TerrainFrame.Planet.z;
+    const float2 uv = (xy + cell) / (1.0f + 2.0f * cell);
+    return Heights.SampleLevel(HeightSampler, float3(uv, float(face)), 0.0f);
 }
 
 // The drawn height: the sea is a plain sphere at sea level (terrain plan D8)
@@ -132,11 +136,12 @@ internal float3 SurfaceNormal(uint face, float2 xy)
     const float cell = TerrainFrame.Planet.z;
     const float3 direction = HealpixFaceToDirection(face, xy);
 
-    // central differences of displaced points (terrain plan S2), one-sided at the face edges
-    const float2 xPlus = float2(min(xy.x + cell, 1.0f), xy.y);
-    const float2 xMinus = float2(max(xy.x - cell, 0.0f), xy.y);
-    const float2 yPlus = float2(xy.x, min(xy.y + cell, 1.0f));
-    const float2 yMinus = float2(xy.x, max(xy.y - cell, 0.0f));
+    // central differences of displaced points (terrain plan S2); at a face edge the step reaches into the apron, and
+    // the face map continues past the edge
+    const float2 xPlus = float2(xy.x + cell, xy.y);
+    const float2 xMinus = float2(xy.x - cell, xy.y);
+    const float2 yPlus = float2(xy.x, xy.y + cell);
+    const float2 yMinus = float2(xy.x, xy.y - cell);
     const float3 alongX = DisplacedOffset(face, xy, xPlus, radius) - DisplacedOffset(face, xy, xMinus, radius);
     const float3 alongY = DisplacedOffset(face, xy, yPlus, radius) - DisplacedOffset(face, xy, yMinus, radius);
     const float3 normal = normalize(cross(alongX, alongY));
@@ -297,8 +302,12 @@ internal float3 TerrainColor(float elevation, float slope)
 {
     if (elevation < 0.0f)
     {
-        const float depth = saturate(-elevation / 5000.0f);
-        return lerp(float3(0.015f, 0.045f, 0.09f), float3(0.004f, 0.012f, 0.035f), depth);
+        // shelf, then ridges (about 2.5 km), abyssal plains (5-6 km) and trenches (7-8 km) stay apart
+        const float3 shelf = float3(0.03f, 0.10f, 0.14f);
+        const float3 ridge = float3(0.012f, 0.035f, 0.08f);
+        const float3 trench = float3(0.002f, 0.005f, 0.02f);
+        const float3 upper = lerp(shelf, ridge, smoothstep(0.0f, 2500.0f, -elevation));
+        return lerp(upper, trench, smoothstep(2500.0f, 8000.0f, -elevation));
     }
 
     const float3 lowland = float3(0.07f, 0.11f, 0.035f);

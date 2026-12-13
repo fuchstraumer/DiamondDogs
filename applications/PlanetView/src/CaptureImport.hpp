@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,20 @@ namespace planet_view
         .LandEpsKm = 0.5,
     };
 
+    // Ocean bathymetry from raw_frames.json "ocean_elev_file" (PlanetContinuumSphere, 2026-12-12 and later): one
+    // absolute elevation per cell and frame (km, age subsidence and trenches), defined where T <= BlendKm
+    struct OceanBathymetry
+    {
+        std::filesystem::path File;
+        double BlendKm;
+    };
+
+    // Absolute elevation (km, before the sea level) of one cell: the law alone, or with bathymetry the smooth blend
+    // from the ocean floor (T = 0) to Airy isostasy (T >= BlendKm) (README.md, "Capture import")
+    [[nodiscard]] double ElevationKm(const ElevationLaw& law, double thickness_km) noexcept;
+    [[nodiscard]] double BlendedElevationKm(const ElevationLaw& law, double thickness_km, double ocean_elevation_km,
+                                            double blend_km) noexcept;
+
     struct RawFrameInfo
     {
         double TimeMy;
@@ -42,6 +57,8 @@ namespace planet_view
         ElevationLaw Law;
         // false when raw_frames.json has no "elevation" block and Law is k_ContinuumV1ElevationLaw
         bool LawFromCapture;
+        // absent in captures without "ocean_elev_file"; the ocean is then flat at Law.OceanFloorKm
+        std::optional<OceanBathymetry> Ocean;
         std::vector<RawFrameInfo> Frames;
     };
 
@@ -59,6 +76,10 @@ namespace planet_view
     };
 
     [[nodiscard]] std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame);
+
+    // The terrain's height texture: one layer per face, (2^order + 2) texels square, texel (x + 1, y + 1) = face pixel
+    // (x, y), and a one-texel apron copied from the neighbouring faces (README.md, "Face-edge apron")
+    [[nodiscard]] std::vector<float> FaceLayersWithApron(const HeightField& field);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_VIEW_CAPTURE_IMPORT_HPP
