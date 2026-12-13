@@ -42,6 +42,12 @@ namespace continuum::sphere
             .CaptureEveryMy = 0.0,
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
             .Argand = k_Argand,
+            .ExWKm = k_ExWKm,
+            .ChannelScale = 1.0,
+            .TraitLog2Span = 2.0,
+            .RheologyN = 1.0,
+            .CollisionStallKm = 0.0,
+            .CycleStyle = CycleStyleKind::Legacy,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
@@ -155,6 +161,52 @@ namespace continuum::sphere
             else if (arg.starts_with("--argand="))
             {
                 out_options.Argand = std::clamp(std::stod(std::string(arg.substr(9u))), 0.2, 20.0);
+            }
+            else if (arg.starts_with("--ex-w="))
+            {
+                out_options.ExWKm = std::max(std::stod(std::string(arg.substr(7u))), 0.0);
+            }
+            else if (arg.starts_with("--channel-scale="))
+            {
+                out_options.ChannelScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 10.0);
+            }
+            else if (arg.starts_with("--trait-span="))
+            {
+                out_options.TraitLog2Span = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 4.0);
+            }
+            else if (arg.starts_with("--rheology-n="))
+            {
+                out_options.RheologyN = std::clamp(std::stod(std::string(arg.substr(13u))), 1.0, 10.0);
+            }
+            else if (arg.starts_with("--collision-stall-km="))
+            {
+                out_options.CollisionStallKm = std::max(std::stod(std::string(arg.substr(21u))), 0.0);
+            }
+            else if (arg == "--tectonic-v2")
+            {
+                out_options.CycleStyle = CycleStyleKind::Dispersed;
+            }
+            else if (arg.starts_with("--cycle-style="))
+            {
+                const std::string_view val = arg.substr(14u);
+
+                if (val == "legacy")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Legacy;
+                }
+                else if (val == "dispersed")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Dispersed;
+                }
+                else if (val == "ribbon")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Ribbon;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, or ribbon)\n", val);
+                    return false;
+                }
             }
             else if (arg.starts_with("--rift-onset="))
             {

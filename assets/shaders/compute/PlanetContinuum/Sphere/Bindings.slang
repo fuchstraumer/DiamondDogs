@@ -47,7 +47,12 @@ struct SphereUniforms
     float DamageGainMy;
     float DamageW;
     float DamageMaxFactor;
-    float DamagePad;
+    float RheologyN;
+
+    float RheologyThickFloor;
+    float CollisionStallKm;
+    float RheologyPad1;
+    float RheologyPad2;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -131,8 +136,8 @@ RWStructuredBuffer<float> NormResultOut;
 
 // Strain smoothing, advection, and channel-flow scratch buffers
 [ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float> SmoothOut;
-StructuredBuffer<float> SmoothIn;
+RWStructuredBuffer<float2> SmoothOut;
+StructuredBuffer<float2> SmoothIn;
 
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> AdvectGradOut;  // xyz = limited 3D tangent grad(T), w = minNb

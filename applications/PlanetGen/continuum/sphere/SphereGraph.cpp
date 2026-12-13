@@ -296,8 +296,8 @@ namespace continuum::sphere
 
         // Frame-lifetime scratch buffers
         declareFrame(PartialNormKey, partialBytes);
-        declareFrame(SmoothAKey, cellF1Bytes);
-        declareFrame(SmoothBKey, cellF1Bytes);
+        declareFrame(SmoothAKey, cellF2Bytes);
+        declareFrame(SmoothBKey, cellF2Bytes);
         declareFrame(AdvectGradKey, cellF4Bytes);
         declareFrame(AdvectRangeKey, cellF2Bytes);
         declareFrame(EdgeFluxKey, edgeF1Bytes);
@@ -348,6 +348,7 @@ namespace continuum::sphere
                     pass.Shader("ContinuumSphere", "MantleDriveCS");
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
+                    pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.Bind("DriveAIn", DriveAKey);
                     pass.Bind("DriveBIn", DriveBKey);
                     pass.Bind("MantleSourcesIn", MantleSourcesKey);
@@ -363,6 +364,7 @@ namespace continuum::sphere
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.BindFrameStart("TraitIn", TraitKey);
                     pass.BindFrameStart("DamageIn", DamageKey);
+                    pass.BindFrameStart("EdotIn", EdotKey);
                     pass.Bind("CellCoeffOut", CellCoeffKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };

@@ -47,6 +47,16 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
     float sourceMap = 0.0f;
 
+    // Self-limiting collision / slab breakoff: continents do not subduct, so downwelling pull stalls
+    // as local crust thickness approaches CollisionStallKm (0 = disabled). Upwellings/rifts stay untouched.
+    float downwellScale = 1.0f;
+
+    if (Uniforms.CollisionStallKm > Uniforms.T0Km)
+    {
+        const float tSelf = ThicknessIn[idx];
+        downwellScale = saturate((Uniforms.CollisionStallKm - tSelf) / (Uniforms.CollisionStallKm - Uniforms.T0Km));
+    }
+
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
         const uint base = s * k_MantleSourceStride;
@@ -78,7 +88,8 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
             nearest = max(nearest, exp(-(1.0f - cosGamma) * shape.w));
         }
 
-        drive += envelope * (-shape.y * toward + shape.z * around);
+        const float pullScale = (shape.y < 0.0f) ? downwellScale : 1.0f;
+        drive += envelope * pullScale * (-shape.y * toward + shape.z * around);
         sourceMap += envelope * mapSign * nearest;
     }
 

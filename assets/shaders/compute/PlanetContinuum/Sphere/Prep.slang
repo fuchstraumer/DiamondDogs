@@ -41,8 +41,34 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     // Membrane stiffness: depth-integrated viscosity is linear in layer thickness. Crust below the rupture
     // thickness is brittle through its whole depth: no ductile stiffness, only the LMIN floor.
     const float ductile = (tVal > Uniforms.RuptureKm) ? th : 0.0f;
-    const float rawC = lc2 * ductile * traitScale
-        / (1.0f + ex / Uniforms.ExWKm)
+    const float exSoft = (Uniforms.ExWKm > 0.0f) ? (1.0f + ex / Uniforms.ExWKm) : 1.0f;
+
+    // England & McKenzie (1982) power-law rheology (Picard-lagged 1 step via smoothed EdotIn).
+    // Centered at edotRef = 0.003 /My (active/quiet boundary) and clamped to [0.02, 5.0] (250x dynamic range).
+    float rheologyScale = 1.0f;
+
+    if (Uniforms.RheologyN > 1.0f)
+    {
+        const float edotVal = EdotIn[idx];
+
+        if (edotVal > 1e-7f)
+        {
+            const float edotRef = 0.003f;
+            const float ratio = max(edotVal / edotRef, 0.01f);
+            const float expN = (1.0f - Uniforms.RheologyN) / Uniforms.RheologyN;
+            rheologyScale = clamp(pow(ratio, expN), 0.02f, 5.0f);
+
+            // Limit effective local Argand number in thick crust (T > T0) so belts localize in width
+            // without losing viscosity against GPE collapse.
+            if (tVal > Uniforms.T0Km)
+            {
+                rheologyScale = max(rheologyScale, Uniforms.RheologyThickFloor);
+            }
+        }
+    }
+
+    const float rawC = lc2 * ductile * traitScale * rheologyScale
+        / exSoft
         / damageSoft;
     const float cVal = max(rawC, lmin2) * landMask;
 

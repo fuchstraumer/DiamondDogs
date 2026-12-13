@@ -33,6 +33,14 @@ namespace continuum::sphere
         Steppes = 1,
     };
 
+    enum class CycleStyleKind : uint8_t
+    {
+        Invalid = 0,
+        Legacy = 1,
+        Dispersed = 2,
+        Ribbon = 3,
+    };
+
     struct Vec3d
     {
         double X;
@@ -80,6 +88,12 @@ namespace continuum::sphere
         double CaptureEveryMy;
         double BasalDragPaSPerM;
         double Argand;
+        double ExWKm;
+        double ChannelScale;
+        double TraitLog2Span;
+        double RheologyN;
+        double CollisionStallKm;
+        CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;

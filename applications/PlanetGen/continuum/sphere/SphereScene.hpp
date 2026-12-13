@@ -15,7 +15,8 @@ namespace continuum::sphere
                                                    double span_my_override,
                                                    double capture_every_my,
                                                    uint32_t seed,
-                                                   double land_fraction);
+                                                   double land_fraction,
+                                                   CycleStyleKind cycle_style);
     [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                           const SphereMeshData& mesh,
