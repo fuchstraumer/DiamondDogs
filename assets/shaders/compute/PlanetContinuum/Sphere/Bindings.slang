@@ -52,7 +52,12 @@ struct SphereUniforms
     float RheologyThickFloor;
     float CollisionStallKm;
     float ArcDepositRate;
-    float RheologyPad2;
+    float FlexureLambdaKm2;
+
+    float FlexureGain;
+    float FlexurePad1;
+    float FlexurePad2;
+    float FlexurePad3;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -97,6 +102,19 @@ StructuredBuffer<float> OceanElevIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> ArcOut;
 StructuredBuffer<float> ArcIn;
+
+// Elastic lithospheric flexure scratch & output elevation offset (km)
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> FlexStateOut;
+StructuredBuffer<float2> FlexStateIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> FlexBaseOut;
+StructuredBuffer<float> FlexBaseIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> FlexureOffsetOut;
+StructuredBuffer<float> FlexureOffsetIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B

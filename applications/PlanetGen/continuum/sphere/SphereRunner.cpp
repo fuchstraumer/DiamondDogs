@@ -74,6 +74,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
+            CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
@@ -320,6 +321,7 @@ namespace continuum::sphere
     std::vector<float> capturedDamage;
     std::vector<float> capturedEdot;
     std::vector<float> capturedOceanElev;
+    std::vector<float> capturedFlexureOffset;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
@@ -541,6 +543,18 @@ namespace continuum::sphere
 
         if (shouldCapture || isFinal)
         {
+            if (options.FlexureTeKm > 0.0)
+            {
+                double flexureMs = 0.0;
+
+                if (!TickGroup(*graph, resources, FlexureGroup, flexureMs))
+                {
+                    return false;
+                }
+
+                totalTimings.RenderMs += flexureMs;
+            }
+
             if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
             {
                 return false;
@@ -639,6 +653,13 @@ namespace continuum::sphere
                 }
 
                 capturedOceanElev.insert(capturedOceanElev.end(), scratchCell.begin(), scratchCell.end());
+
+                if (!ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedFlexureOffset.insert(capturedFlexureOffset.end(), scratchCell.begin(), scratchCell.end());
             }
 
             if (shouldCapture)
@@ -773,6 +794,7 @@ namespace continuum::sphere
         out_result.CapturedDamage = std::move(capturedDamage);
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
+        out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
         out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
         out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
         frameCapture.reset();
@@ -811,7 +833,8 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
                     WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
-                    WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev);
+                    WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
+                    WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset);
 
                 if (!wrote)
                 {
@@ -830,6 +853,9 @@ namespace continuum::sphere
                                         k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
                 rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
+                rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
+                rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
+                                        options.FlexureTeKm, options.FlexureGain);
                 rawIndex << "  \"frames\": [\n";
 
                 for (size_t i = 0; i < result.RawTimes.size(); ++i)
@@ -949,6 +975,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Drive);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
+        WaitAndDestroy(resources, bufs.FlexureOffset);
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);

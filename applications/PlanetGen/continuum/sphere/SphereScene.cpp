@@ -491,7 +491,23 @@ namespace continuum::sphere
         u.RheologyThickFloor = static_cast<float>(std::clamp(argand / 3.0, 0.20, 1.0));
         u.CollisionStallKm = static_cast<float>(options.CollisionStallKm);
         u.ArcDepositRate = static_cast<float>(options.ArcDepositRate);
-        u.RheologyPad2 = 0.0f;
+
+        double flexLambdaKm2 = 0.0;
+
+        if (options.FlexureTeKm > 0.0)
+        {
+            const double teM = options.FlexureTeKm * 1000.0;
+            const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
+                / (12.0 * (1.0 - k_FlexurePoisson * k_FlexurePoisson));
+            const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
+            flexLambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
+        }
+
+        u.FlexureLambdaKm2 = static_cast<float>(flexLambdaKm2);
+        u.FlexureGain = static_cast<float>(options.FlexureGain);
+        u.FlexurePad1 = 0.0f;
+        u.FlexurePad2 = 0.0f;
+        u.FlexurePad3 = 0.0f;
 
         return u;
     }
@@ -813,8 +829,23 @@ namespace continuum::sphere
                 addSource(secStart, secEnd, 400.0, -(dispersed ? 22.0 : 28.0), -swirlSign * 8.0, cycleStart, breakupStart);
             }
 
-            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
-                      cycleStart, breakupStart);
+            if (tectonicV2)
+            {
+                // Linear mid-ocean spreading ridge (~100 deg arc, 650 km half-width) at the antipode
+                // instead of a 3000 km circular dome, so ocean basins form crisp linear ridges.
+                const double halfFarRidgeRad = 0.87;
+                const Vec3d farRidgeStart = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
+                                                 Scale3(across, -std::sin(halfFarRidgeRad)));
+                const Vec3d farRidgeEnd = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
+                                               Scale3(across, std::sin(halfFarRidgeRad)));
+                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0,
+                          cycleStart, breakupStart);
+            }
+            else
+            {
+                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                          cycleStart, breakupStart);
+            }
 
             if (breakupStart >= span_my)
             {
@@ -829,8 +860,22 @@ namespace continuum::sphere
             const Vec3d riftStart = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, -std::sin(halfRiftRad)));
             const Vec3d riftEnd = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, std::sin(halfRiftRad)));
             addSource(riftStart, riftEnd, breakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, breakupStart, breakupEnd);
-            addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
-                      breakupStart, breakupEnd);
+
+            if (tectonicV2)
+            {
+                const double halfFarRidgeRad = 0.87;
+                const Vec3d farRidgeStart = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
+                                                 Scale3(riftDir, -std::sin(halfFarRidgeRad)));
+                const Vec3d farRidgeEnd = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
+                                               Scale3(riftDir, std::sin(halfFarRidgeRad)));
+                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0,
+                          breakupStart, breakupEnd);
+            }
+            else
+            {
+                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                          breakupStart, breakupEnd);
+            }
 
             if (dispersed)
             {

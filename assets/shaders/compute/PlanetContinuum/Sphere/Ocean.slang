@@ -37,6 +37,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         // Active-margin volcanic arc seeding at the continental slope (T > 20 km bordering thin shelf/ocean),
         // where rigid continental velocity contrasts sharply with incoming oceanic mantle drive.
         float maxVSub = 0.0f;
+        bool hasOceanNb = false;
 
         [unroll]
         for (uint k = 0u; k < 4u; ++k)
@@ -48,6 +49,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
 
             if (ThicknessIn[nb] <= k_OceanMarginKm)
             {
+                hasOceanNb = true;
                 const float3 nOut = EdgeNormalLenIn[eIdx].xyz * sgn;
                 const float3 vOcean = DriveIn[nb].xyz;
                 const float vSub = dot(vSelf - vOcean, nOut);
@@ -55,8 +57,10 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             }
         }
 
-        const float arcSeed = saturate((maxVSub - 4.0f) / 28.0f);
-        OceanStateOut[idx] = float2(0.0f, 0.0f);
+        // Only genuine active subduction (v_sub > 12 km/My) seeds an arc; tag the 1-cell shoreline as
+        // forearc (OceanStateOut.y = 1) so volcanic deposition occurs inland rather than as a beach dike.
+        const float arcSeed = saturate((maxVSub - 12.0f) / 30.0f);
+        OceanStateOut[idx] = float2(0.0f, hasOceanNb ? 1.0f : 0.0f);
         ArcOut[idx] = arcSeed;
         return;
     }
@@ -156,8 +160,8 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
 
         if (ThicknessIn[nb] > 20.0f)
         {
-            sum += 0.65f * ArcIn[nb];
-            wSum += 0.65f;
+            sum += 0.85f * ArcIn[nb];
+            wSum += 0.85f;
         }
     }
 
@@ -191,15 +195,19 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID)
 
     OceanElevOut[idx] = 0.0f;
 
-    if (Uniforms.ArcDepositRate > 0.0f)
+    // Exclude the 1-cell forearc/shoreline (oState.y > 0.5) so volcanic arcs erupt 100-200 km inland
+    // above the dehydrating slab rather than forming a raised perimeter dike along the beach.
+    if (Uniforms.ArcDepositRate > 0.0f && oState.y < 0.5f)
     {
         const float arcStrength = ArcIn[idx];
 
         if (arcStrength > 0.01f)
         {
-            // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness -> ~6 km peaks)
+            // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
+            // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
             const float capFactor = saturate((78.0f - tSelf) / 42.0f);
-            const float addT = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
+            const float rawAdd = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
+            const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
             ThicknessRW[idx] = tSelf + addT;
             VolcRW[idx] = VolcRW[idx] + addT;
         }

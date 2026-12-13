@@ -46,6 +46,24 @@ namespace continuum::sphere
             1,
             static_cast<int32_t>(std::ceil(scene.DtMy * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
 
+        int32_t flexureSweeps = 0;
+
+        if (options.FlexureTeKm > 0.0)
+        {
+            const double teM = options.FlexureTeKm * 1000.0;
+            const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
+                / (12.0 * (1.0 - k_FlexurePoisson * k_FlexurePoisson));
+            const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
+            const double lambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
+            const double c2d = 4.0 * lambdaKm2 / (mesh.DxKm * mesh.DxKm);
+            flexureSweeps = std::clamp(static_cast<int32_t>(std::ceil(12.0 * c2d)), 16, 320);
+
+            if ((flexureSweeps & 1) != 0)
+            {
+                ++flexureSweeps;
+            }
+        }
+
         std::vector<int32_t> levelCells{ mesh.CellCount };
         std::vector<int32_t> levelEdges{ mesh.EdgeCount };
         std::vector<int32_t> levelRestrictEntries{ 0 };
@@ -83,6 +101,7 @@ namespace continuum::sphere
             .EdgeCount = mesh.EdgeCount,
             .SmoothSweeps = smoothSweeps,
             .ChannelSubsteps = channelSubsteps,
+            .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .SheetWidth = k_SheetWidth * options.SheetScale,
             .SheetHeight = k_SheetHeight * options.SheetScale,
@@ -127,6 +146,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
@@ -315,6 +335,14 @@ namespace continuum::sphere
         declareFrame(OceanStateScratchKey, cellF2Bytes);
         declareFrame(ArcAKey, cellF1Bytes);
         declareFrame(ArcBKey, cellF1Bytes);
+        declareFrame(FlexStateAKey, cellF2Bytes);
+
+        if (cfg.FlexureSweeps > 0)
+        {
+            declareFrame(FlexStateBKey, cellF2Bytes);
+        }
+
+        declareFrame(FlexBaseKey, cellF1Bytes);
 
         // GPU map sheet image for FrameCapture
         graph.Declare(loom::ImageDeclaration
@@ -1348,6 +1376,59 @@ namespace continuum::sphere
             }
 
             // -----------------------------------------------------------------
+            // Group 4b: FlexureGroup (post-step elastic plate flexural isostasy)
+            // -----------------------------------------------------------------
+            {
+                loom::PassGroupScope scope = seq.OpenGroup(FlexureGroup);
+
+                const auto flexInit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "FlexureInitCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", ThicknessKey);
+                    pass.Bind("OceanElevIn", OceanElevKey);
+                    pass.Bind("FlexBaseOut", FlexBaseKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("FlexStateOut", FlexStateAKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.FlexureInit"), k_Trigger, k_Queue, flexInit);
+
+                loom::ResourceKey<loom::Buffer> flexSrc = FlexStateAKey;
+                loom::ResourceKey<loom::Buffer> flexDst = FlexStateBKey;
+
+                for (int32_t sw = 0; sw < cfg.FlexureSweeps; ++sw)
+                {
+                    const auto flexStep = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "FlexureStepCS");
+                        pass.Bind("Uniforms", ParamsKey);
+                        pass.Bind("CellPosIn", CellPosKey);
+                        pass.Bind("CellEdgesIn", CellEdgesKey);
+                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
+                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
+                        pass.Bind("FlexBaseIn", FlexBaseKey);
+                        pass.Bind("FlexStateIn", flexSrc);
+                        pass.Bind("FlexStateOut", flexDst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey(std::format("Sphere.FlexureStep_{}", sw)), k_Trigger, k_Queue, flexStep);
+                    std::swap(flexSrc, flexDst);
+                }
+
+                const auto flexCommit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "FlexureCommitCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("FlexBaseIn", FlexBaseKey);
+                    pass.Bind("FlexStateIn", flexSrc);
+                    pass.Bind("FlexureOffsetOut", FlexureOffsetKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.FlexureCommit"), k_Trigger, k_Queue, flexCommit);
+            }
+
+            // -----------------------------------------------------------------
             // Group 5: RenderSheetGroup (GPU 2x2 diagnostic sheet for FrameCapture)
             // -----------------------------------------------------------------
             {
@@ -1362,6 +1443,7 @@ namespace continuum::sphere
                     pass.Bind("TraitIn", TraitKey);
                     pass.Bind("EdotIn", EdotKey);
                     pass.Bind("OceanElevIn", OceanElevKey);
+                    pass.Bind("FlexureOffsetIn", FlexureOffsetKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("DriveIn", DriveKey);
                     pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);

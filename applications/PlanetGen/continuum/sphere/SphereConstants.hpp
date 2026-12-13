@@ -87,6 +87,8 @@ namespace continuum::sphere
     constexpr double k_ChannelRecvHiKm = 30.0;
     constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
+    constexpr double k_FlexureYoungsModulusPa = 7.0e10;
+    constexpr double k_FlexurePoisson = 0.25;
     constexpr double k_DriveSpeedKmPerMy = 50.0;
     constexpr double k_CourantNumber = 0.35;
 
@@ -169,6 +171,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
@@ -202,6 +205,9 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateAKey{ "Sphere.FlexStateA" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
@@ -220,6 +226,7 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey PtBatchGroup{ "Sphere.Group.PtBatch" };
     constexpr loom::PassGroupKey VelAndEdotGroup{ "Sphere.Group.VelAndEdot" };
     constexpr loom::PassGroupKey TransportGroup{ "Sphere.Group.Transport" };
+    constexpr loom::PassGroupKey FlexureGroup{ "Sphere.Group.Flexure" };
     constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
     constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
     constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };

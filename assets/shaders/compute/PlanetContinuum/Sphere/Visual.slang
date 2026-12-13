@@ -88,13 +88,13 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
-internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float seaLevelKm)
+internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float flexOffsetKm, float seaLevelKm)
 {
     // Smooth blend from Parsons-Sclater seafloor + buoyant seamount relief (T = 0) to continental Airy isostasy (T >= 20 km)
     const float elevPerT = 1.0f - 2800.0f / 3300.0f;
     const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
     const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal));
+    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + flexOffsetKm;
     const float h = elev - seaLevelKm;
     const uint palette = Uniforms.Flags & 0xFFu;
 
@@ -421,6 +421,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     const float tVal = ThicknessIn[pix];
     const float volcVal = VolcIn[pix];
     const float oceanElevKm = OceanElevIn[pix];
+    const float flexOffsetKm = FlexureOffsetIn[pix];
     const bool land = IsAboveSea(tVal, seaLevelKm);
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
@@ -428,7 +429,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     switch (panel)
     {
     case k_PanelAtlas:
-        rgb = AtlasColor(tVal, volcVal, oceanElevKm, seaLevelKm);
+        rgb = AtlasColor(tVal, volcVal, oceanElevKm, flexOffsetKm, seaLevelKm);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
@@ -443,7 +444,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
         rgb = EdotColor(tVal, EdotIn[pix]);
         break;
     default:
-        rgb = 0.6f * AtlasColor(tVal, volcVal, oceanElevKm, seaLevelKm);
+        rgb = 0.6f * AtlasColor(tVal, volcVal, oceanElevKm, flexOffsetKm, seaLevelKm);
         break;
     }
 
