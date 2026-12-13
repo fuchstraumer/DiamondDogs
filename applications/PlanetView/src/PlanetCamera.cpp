@@ -211,4 +211,35 @@ namespace planet_view
         state.Tilt = std::clamp(state.Tilt, 0.0, k_MaxTilt);
         state.Heading = std::remainder(state.Heading, 2.0 * std::numbers::pi);
     }
+
+    PlanetCamera::State StateFromPose(const CameraPose& pose) noexcept
+    {
+        constexpr double toRadians = std::numbers::pi / 180.0;
+        const double latitude = pose.LatitudeDeg * toRadians;
+        const double longitude = pose.LongitudeDeg * toRadians;
+
+        return PlanetCamera::State
+        {
+            .TargetDirection = math::Double3(std::cos(latitude) * std::cos(longitude),
+                                             std::cos(latitude) * std::sin(longitude), std::sin(latitude)),
+            .Distance = pose.DistanceKm * 1000.0,
+            .Heading = pose.HeadingDeg * toRadians,
+            .Tilt = pose.TiltDeg * toRadians,
+        };
+    }
+
+    CameraPose PoseFromState(const PlanetCamera::State& state) noexcept
+    {
+        constexpr double toDegrees = 180.0 / std::numbers::pi;
+        const math::Double3 target = state.TargetDirection.Normalized();
+
+        return CameraPose
+        {
+            .LatitudeDeg = std::asin(std::clamp(target.z, -1.0, 1.0)) * toDegrees,
+            .LongitudeDeg = std::atan2(target.y, target.x) * toDegrees,
+            .DistanceKm = state.Distance / 1000.0,
+            .HeadingDeg = state.Heading * toDegrees,
+            .TiltDeg = state.Tilt * toDegrees,
+        };
+    }
 }

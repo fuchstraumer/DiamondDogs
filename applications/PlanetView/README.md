@@ -12,7 +12,7 @@ stage. The terrain plan section 12 has the T0 design; "Terrain LOD" below has T1
 ## Run
 
 ```
-PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off]
+PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>]
 ```
 
 - `--capture`: a PlanetContinuumSphere output folder with `raw_frames.json` and `T_frames.f32`
@@ -26,6 +26,11 @@ PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N]
 Controls: left drag moves over the surface, right drag turns and tilts, the wheel zooms. The panel has the height
 scale, the sun position, exposure compensation, the sky scale, the star scale, the LOD threshold in pixels, a "show
 LOD levels" tint, and the LOD counts of the last frame.
+
+`--camera` sets the start pose in degrees: the target point (latitude to +Z, longitude from +X towards +Y), the
+distance from the target to the eye in km, the heading clockwise from north, and the tilt from straight down. With
+tilt 0 the distance is the altitude. The panel shows the current pose as a `--camera=` line, so a view found by hand
+can be copied into a profile or screenshot command. Without the option the app starts at 18.2, 16.7, 2.5 radii.
 
 ## Frame (`src/PlanetGraph.*`, `src/TerrainLoom.*`, `src/PlanetCamera.*`)
 

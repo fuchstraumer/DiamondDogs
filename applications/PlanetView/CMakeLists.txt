@@ -1,6 +1,8 @@
 # PlanetView: the planet viewer. Planet data goes in (PlanetGen captures today), render output comes out. README.md
 # explains the parts; docs/planetgen-terrain-plan.md has the plan.
 add_library(planet_view_core STATIC
+    "src/PlanetCamera.cpp"
+    "src/PlanetCamera.hpp"
     "src/CaptureImport.cpp"
     "src/CaptureImport.hpp"
     "src/TerrainLod.cpp"
@@ -39,8 +41,6 @@ set(DIAMOND_DOGS_TEST_FIXTURES "${PROJECT_SOURCE_DIR}/tests/integration_tests/fi
 
 add_executable(PlanetView
     "src/main.cpp"
-    "src/PlanetCamera.cpp"
-    "src/PlanetCamera.hpp"
     "src/PlanetGraph.cpp"
     "src/PlanetGraph.hpp"
     "src/PlanetSky.cpp"

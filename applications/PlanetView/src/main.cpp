@@ -204,7 +204,10 @@ namespace
 
             ImGui::Begin("PlanetView");
             ImGui::TextUnformatted(label.c_str());
+            const planet_view::CameraPose pose = planet_view::PoseFromState(camera->Current());
             ImGui::Text("eye altitude %.1f km", altitudeKm);
+            ImGui::Text("--camera=%.4f,%.4f,%.3f,%.2f,%.2f", pose.LatitudeDeg, pose.LongitudeDeg, pose.DistanceKm,
+                        pose.HeadingDeg, pose.TiltDeg);
             ImGui::SliderFloat("height scale", &settings->HeightScale, 1.0f, 50.0f);
             ImGui::SliderFloat("sun latitude", &settings->SunLatitude, -90.0f, 90.0f);
             ImGui::SliderFloat("sun longitude", &settings->SunLongitude, -180.0f, 180.0f);
@@ -594,13 +597,15 @@ namespace
         ImGuiModule imgui{ imguiInfo };
 
         ViewSettings settings{};
-        const planet_view::PlanetCamera::State initialState
+        const planet_view::PlanetCamera::State defaultState
         {
             .TargetDirection = math::Double3(1.0, 0.3, 0.35),
             .Distance = 2.5 * k_PlanetRadius,
             .Heading = 0.0,
             .Tilt = 0.0,
         };
+        const planet_view::PlanetCamera::State initialState =
+            options.Camera ? planet_view::StateFromPose(*options.Camera) : defaultState;
         planet_view::PlanetCamera camera{ k_PlanetRadius, initialState };
         UiPass ui{ imgui, camera, settings, std::move(label) };
         Screenshot screenshot{ resources, swapchain, options.ScreenshotFrame };

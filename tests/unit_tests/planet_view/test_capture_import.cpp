@@ -2,9 +2,11 @@
 #include "ViewOptions.hpp"
 #include <gtest/gtest.h>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -164,4 +166,47 @@ TEST(ViewOptions, ParsesOptionalFlags)
 
     const std::array<std::string_view, 3> badFrames{ "--capture=x", "--time-my=1", "--frames=-3" };
     EXPECT_FALSE(planet_view::ParseViewOptions(badFrames).has_value());
+}
+
+TEST(ViewOptions, ParsesCameraPose)
+{
+    const std::array<std::string_view, 2> bare{ "--capture=x", "--time-my=1" };
+    const auto defaults = planet_view::ParseViewOptions(bare);
+    ASSERT_TRUE(defaults.has_value()) << defaults.error();
+    EXPECT_FALSE(defaults->Camera.has_value());
+
+    const std::array<std::string_view, 3> good{ "--capture=x", "--time-my=1", "--camera=12.5,-40,268,30,1e1" };
+    const auto options = planet_view::ParseViewOptions(good);
+    ASSERT_TRUE(options.has_value()) << options.error();
+    ASSERT_TRUE(options->Camera.has_value());
+    EXPECT_DOUBLE_EQ(options->Camera->LatitudeDeg, 12.5);
+    EXPECT_DOUBLE_EQ(options->Camera->LongitudeDeg, -40.0);
+    EXPECT_DOUBLE_EQ(options->Camera->DistanceKm, 268.0);
+    EXPECT_DOUBLE_EQ(options->Camera->HeadingDeg, 30.0);
+    EXPECT_DOUBLE_EQ(options->Camera->TiltDeg, 10.0);
+
+    const std::array<std::string_view, 6> bad{ "--camera=1,2,3,4", "--camera=1,2,3,4,5,6", "--camera=1,2,,4,5",
+                                               "--camera=91,0,10,0,0", "--camera=0,0,0,0,0", "--camera=0,0,10,0,x" };
+
+    for (const std::string_view argument : bad)
+    {
+        const std::array<std::string_view, 3> arguments{ "--capture=x", "--time-my=1", argument };
+        EXPECT_FALSE(planet_view::ParseViewOptions(arguments).has_value()) << argument;
+    }
+}
+
+TEST(CameraPose, RoundTripsThroughState)
+{
+    const planet_view::CameraPose pose{ .LatitudeDeg = -33.25, .LongitudeDeg = 151.5, .DistanceKm = 600.0,
+                                        .HeadingDeg = -45.0, .TiltDeg = 60.0 };
+    const planet_view::PlanetCamera::State state = planet_view::StateFromPose(pose);
+    EXPECT_NEAR(state.TargetDirection.Length(), 1.0, 1e-15);
+    EXPECT_NEAR(state.TargetDirection.z, std::sin(-33.25 * std::numbers::pi / 180.0), 1e-15);
+
+    const planet_view::CameraPose back = planet_view::PoseFromState(state);
+    EXPECT_NEAR(back.LatitudeDeg, pose.LatitudeDeg, 1e-12);
+    EXPECT_NEAR(back.LongitudeDeg, pose.LongitudeDeg, 1e-12);
+    EXPECT_NEAR(back.DistanceKm, pose.DistanceKm, 1e-12);
+    EXPECT_NEAR(back.HeadingDeg, pose.HeadingDeg, 1e-12);
+    EXPECT_NEAR(back.TiltDeg, pose.TiltDeg, 1e-12);
 }

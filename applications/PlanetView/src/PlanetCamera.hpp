@@ -81,6 +81,21 @@ namespace planet_view
         double radius;
         State state;
     };
+
+    // The camera in human units, for --camera and the panel. Latitude from the equator to +Z (north), longitude from
+    // +X towards +Y; heading clockwise from north; tilt from straight down. Distance is target to eye, so with tilt 0
+    // it is the altitude above sea level.
+    struct CameraPose
+    {
+        double LatitudeDeg;
+        double LongitudeDeg;
+        double DistanceKm;
+        double HeadingDeg;
+        double TiltDeg;
+    };
+
+    [[nodiscard]] PlanetCamera::State StateFromPose(const CameraPose& pose) noexcept;
+    [[nodiscard]] CameraPose PoseFromState(const PlanetCamera::State& state) noexcept;
 }
 
 #endif // !DIAMOND_DOGS_PLANET_VIEW_PLANET_CAMERA_HPP

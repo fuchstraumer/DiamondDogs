@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
 #define DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
+#include "PlanetCamera.hpp"
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -26,10 +27,12 @@ namespace planet_view
         // --sky=<path>: the star background, a BC6H cube map (megapack cube); without it the sky above the
         // atmosphere is black
         std::optional<std::filesystem::path> SkyCube;
+        // --camera=lat,lon,distance_km,heading,tilt (degrees): the start pose; without it the app's default view
+        std::optional<CameraPose> Camera;
     };
 
     // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and
-    // --screenshot-frame=N and --sky=<path>. Returns the usage text with the error on failure.
+    // --screenshot-frame=N, --sky=<path> and --camera=<pose>. Returns the usage text with the error on failure.
     [[nodiscard]] std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments);
 }
 

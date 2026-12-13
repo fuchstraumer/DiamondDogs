@@ -1,5 +1,7 @@
 #include "ViewOptions.hpp"
+#include <array>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <optional>
 
@@ -9,7 +11,8 @@ namespace planet_view
     {
         constexpr std::string_view k_Usage =
             "usage: PlanetView --capture=<PlanetGen capture dir with raw_frames.json> --time-my=<simulation time in My> "
-            "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>]";
+            "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>] "
+            "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)]";
 
         [[nodiscard]] std::optional<std::string_view> ValueOf(std::string_view argument, std::string_view prefix)
         {
@@ -33,6 +36,72 @@ namespace planet_view
 
             return value;
         }
+
+        [[nodiscard]] std::optional<double> Number(std::string_view text)
+        {
+            double value = 0.0;
+            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+
+            if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+            {
+                return std::nullopt;
+            }
+
+            return value;
+        }
+
+        // Five comma-separated numbers: latitude, longitude, distance (km), heading, tilt
+        [[nodiscard]] std::expected<CameraPose, std::string> ParsePose(std::string_view text)
+        {
+            std::array<double, 5> values{};
+            std::size_t count = 0;
+
+            while (true)
+            {
+                const std::size_t comma = text.find(',');
+                const std::string_view field = text.substr(0, comma);
+                const std::optional<double> value = Number(field);
+
+                if (!value || count == values.size())
+                {
+                    return std::unexpected(std::string("needs five numbers: lat,lon,distance_km,heading,tilt"));
+                }
+
+                values[count] = *value;
+                ++count;
+
+                if (comma == std::string_view::npos)
+                {
+                    break;
+                }
+
+                text.remove_prefix(comma + 1);
+            }
+
+            if (count != values.size())
+            {
+                return std::unexpected(std::string("needs five numbers: lat,lon,distance_km,heading,tilt"));
+            }
+
+            if (std::abs(values[0]) > 90.0)
+            {
+                return std::unexpected(std::string("latitude must be in [-90, 90]"));
+            }
+
+            if (!(values[2] > 0.0))
+            {
+                return std::unexpected(std::string("distance must be above 0 km"));
+            }
+
+            return CameraPose
+            {
+                .LatitudeDeg = values[0],
+                .LongitudeDeg = values[1],
+                .DistanceKm = values[2],
+                .HeadingDeg = values[3],
+                .TiltDeg = values[4],
+            };
+        }
     }
 
     std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments)
@@ -43,6 +112,7 @@ namespace planet_view
         bool validation = true;
         std::optional<int32_t> screenshotFrame;
         std::optional<std::filesystem::path> skyCube;
+        std::optional<CameraPose> camera;
 
         for (const std::string_view argument : arguments)
         {
@@ -88,6 +158,19 @@ namespace planet_view
                 continue;
             }
 
+            if (const std::optional<std::string_view> pose = ValueOf(argument, "--camera="))
+            {
+                const std::expected<CameraPose, std::string> parsed = ParsePose(*pose);
+
+                if (!parsed)
+                {
+                    return std::unexpected(std::format("--camera: '{}': {}\n{}", *pose, parsed.error(), k_Usage));
+                }
+
+                camera = *parsed;
+                continue;
+            }
+
             if (const std::optional<std::string_view> capture = ValueOf(argument, "--capture="))
             {
                 captureDir = std::filesystem::path(*capture);
@@ -124,6 +207,7 @@ namespace planet_view
             .Validation = validation,
             .ScreenshotFrame = screenshotFrame,
             .SkyCube = skyCube,
+            .Camera = camera,
         };
     }
 }
