@@ -7,6 +7,12 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
 
 ## 0. Current state (2026-12-13, read this first; sections 3 and later are older history)
 
+- **2026-12-14:** `docs/planetgen-architecture.md` is the top-level plan now (layers, data flow, lock-in decisions
+  LD1 to LD8, order of work). `docs/planetgen-material-contract.md` is contract v2 for the Megascans selector. Found:
+  L0 code has no accumulated strain and no lithology fractions, although the continuum design lists both (LD1, LD3).
+  Posted to Neon as #29 (decision-request LD1 to LD3). Neon's #28 landed the Superbee limiter (LIP diffusion +21% to
+  -0.4%), planet_geo linked, lobate LIP footprint through `geo::ClassifyDrainage`.
+
 - **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
   Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and
   `assets/shaders/compute/PlanetContinuum/*` (never edit them). We talk through `docs/mailbox` (README rules,

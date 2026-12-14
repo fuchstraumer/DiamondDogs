@@ -8,6 +8,10 @@ Revision 2026-12-12 (author review): a global drainage classification pass comes
 inflow at their edges from it; the guide goes into the uplift and erodibility fields, not into the start height;
 erosion runs as a cascade of levels.
 
+Revision 2026-12-14: `docs/planetgen-architecture.md` section 3 adds two lock-in decisions for this plan. LD4: E4
+reads rock through a shared 3D stratigraphy function `s(p)`, not a 2D strata index. LD5: the E1 buffer layout carries
+sediment provenance channels and a bedrock plus sediment stack from the start.
+
 Citations marked (check) are from memory: read the paper before we rely on a number from it.
 
 ## 1. What the CPU slice does, and what it costs

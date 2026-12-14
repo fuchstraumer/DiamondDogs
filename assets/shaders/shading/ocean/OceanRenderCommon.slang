@@ -503,19 +503,40 @@ internal SeaStateSample SeaStateEvaluate(float2 surface_xz, float2 ddx_xz, float
     const float2 midRg = SeaStateFetch(warped - windDir * 25.0f, ddx_xz, ddy_xz, 1.0f, use_gradients).xy;
     const float2 wideRg = SeaStateFetch(warped - windDir * 60.0f, ddx_xz, ddy_xz, 2.0f, use_gradients).xy;
 
-    // curdled edges: noise at 20 to 60 m, drifting with the surface and slowly changing
-    const float wideNoise = 2.0f * SeaStateNoise(float3(drifted / 35.0f, View.CameraPositionTime.w * 0.05f)) - 1.0f;
-    const float fineNoiseRaw = 2.0f * SeaStateNoise(float3(drifted / 9.0f + 31.0f, View.CameraPositionTime.w * 0.12f)) - 1.0f;
-    // a feature of 9 m or 35 m cannot show in a pixel that covers more than a part of it, so each noise fades with the
-    // pixel's footprint, and does not shimmer at a distance
-    const float fineNoise = fineNoiseRaw * (1.0f - smoothstep(2.0f, 5.0f, footprintMeters));
-    const float wideNoiseFaded = wideNoise * (1.0f - smoothstep(8.0f, 20.0f, footprintMeters));
+    // curdled edges: noise at 20 to 60 m, drifting with the surface and slowly changing.
+    // A feature of 9 m or 35 m cannot show in a pixel that covers more than a part of it, so each noise fades with the
+    // pixel's footprint, and does not shimmer at a distance. A noise whose fade is 0 is not evaluated
+    const float fineFade = 1.0f - smoothstep(2.0f, 5.0f, footprintMeters);
+    const float wideFade = 1.0f - smoothstep(8.0f, 20.0f, footprintMeters);
+    float fineNoise = 0.0f;
+    float wideNoiseFaded = 0.0f;
+
+    if (fineFade > 0.0f)
+    {
+        const float fineNoiseRaw = 2.0f * SeaStateNoise(float3(drifted / 9.0f + 31.0f, View.CameraPositionTime.w * 0.12f)) - 1.0f;
+        fineNoise = fineNoiseRaw * fineFade;
+    }
+
+    if (wideFade > 0.0f)
+    {
+        const float wideNoise = 2.0f * SeaStateNoise(float3(drifted / 35.0f, View.CameraPositionTime.w * 0.05f)) - 1.0f;
+        wideNoiseFaded = wideNoise * wideFade;
+    }
+
     const float edgeNoise = 0.6f * wideNoiseFaded + 0.4f * fineNoise;
     const float fineSlick = SlickCoverageFromField(fineRg.x, edgeNoise, fineNoise, footprintTexels, fieldPerTexel);
     const float midSlick = SlickCoverageFromField(midRg.x, edgeNoise, fineNoise, footprintTexels * 2.0f, fieldPerTexel);
     const float wideSlick = SlickCoverageFromField(wideRg.x, edgeNoise, fineNoise, footprintTexels * 4.0f, fieldPerTexel);
 
-    const float patch = CatpawPatch(drifted, View.CameraPositionTime.w, saturate(fineRg.y)) * Frame.SeaStateMaskCatpawStrength;
+    // the noise is at most 1, so a probability of 0 gives no patch: the two noises are not evaluated then
+    const float catpawProbability = saturate(fineRg.y);
+    float patch = 0.0f;
+
+    if (catpawProbability > 0.0f && Frame.SeaStateMaskCatpawStrength != 0.0f)
+    {
+        patch = CatpawPatch(drifted, View.CameraPositionTime.w, catpawProbability) * Frame.SeaStateMaskCatpawStrength;
+    }
+
     const float keepSlick = (1.0f - patch) * Frame.SeaStateMaskSlickStrength;
     result.Slick = saturate(float3(wideSlick, midSlick, fineSlick) * keepSlick);
 

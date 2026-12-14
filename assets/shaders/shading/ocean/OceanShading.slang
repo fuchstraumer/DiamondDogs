@@ -372,6 +372,17 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
                               surface,
                               breaking);
 
+    // the debug colour is evaluated here, so that only a float3 of it stays live across the foam block, not the
+    // whole SurfaceSample. The debug mode is a runtime value, so the compiler cannot sink the struct by itself
+    const uint surfDebugMode = GetSurfaceDebugMode();
+    const bool surfaceDebug = IsGBufferSurfaceDebugMode(surfDebugMode);
+    float3 surfaceDebugColor = float3(0.0f);
+
+    if (surfaceDebug)
+    {
+        surfaceDebugColor = EvaluateGBufferSurfaceDebug(surfDebugMode, surface);
+    }
+
     const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam.x) : 0.0f;
     const float subsurfacePlume = persistent ? storedFoam.y : 0.0f;
     const float candidateFoam = max(max(breaking, maxResidualArea), subsurfacePlume);
@@ -431,7 +442,6 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 
     OceanSurfaceGBufferOutput output;
     output.GBufferNormalSigma = float4(surface.Normal.x, surface.Normal.z, surface.SigmaSq.x, surface.SigmaSq.y);
-    const uint surfDebugMode = GetSurfaceDebugMode();
     if (surfDebugMode == SURF_DEBUG_WIREFRAME)
     {
         const float qSize = max(input.QuadSize, 1.0e-3f);
@@ -443,9 +453,9 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
         const float3 wireColor = lerp(float3(0.04f, 0.08f, 0.14f), HueToRgb(lodHue), wire);
         output.GBufferFoamSss = float4(wireColor, 1.0f);
     }
-    else if (IsGBufferSurfaceDebugMode(surfDebugMode))
+    else if (surfaceDebug)
     {
-        output.GBufferFoamSss = float4(EvaluateGBufferSurfaceDebug(surfDebugMode, surface), 1.0f);
+        output.GBufferFoamSss = float4(surfaceDebugColor, 1.0f);
     }
     else
     {

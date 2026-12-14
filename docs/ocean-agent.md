@@ -95,7 +95,19 @@ of this file are in the history. Last compacted 2026-12-14.
   default window:** scopes sum to ~1.19 ms; the trace frame is 4.09 ms (244 fps), so the same present gap as the
   desktop. G-buffer 0.433, FoamStep 0.218 (SM 82 %, ALU-bound: FMA 57, XU 63), water lighting
   0.135, TickRows 0.058, ColumnsResolve 0.049, TAA 0.042, aerial perspective 0.021 (DRAM 92 %), everything else
-  < 0.02. Trace and `laptop.db` in `build/profiler_captures/`.
+  < 0.02. Trace and `laptop.db` (misnamed: BARKBOX data) in `build/profiler_captures/`.
+  - `action_profile` rerun, 12-14 09:49, HEAD b7087bd1, GPC 2205 MHz: 30 actions, 1.205 ms. G-buffer mesh draw
+    0.449 (PS 88 % of samples; SM 68 %, FMA 50, XU 45; L1 hit 95 %, L2 hit 98 %, VRAM 11 %; warps 44 %, launch
+    register-limited 78 %; LGSB 37 %): occupancy is capped by PS registers, so fetch latency is not hidden. FoamStep
+    0.218 (warps 95 %, XU 63, MIOT 24 %). TickRows 0.058-0.093 between runs: noise at this scale, not worth a
+    chase. `barkbox.db`, `barkbox_actions.json`.
+  - G-buffer work, 12-14 afternoon (repeat traces, `barkbox-<tag>.db`). The flame graph (ngfx-mcp
+    `function_scope_tree`) had `SeaStateEnergy` at 23.8 % of the draw, value noise 17 %. Results: moving the debug
+    struct did nothing (443); `[loop]` cascades were worse (483, reverted); compiling out the foam block did not
+    change occupancy (434); **exact noise skips: 409-410 (kept)**; all coarse noise per vertex as a float3 varying:
+    427-430 (occupancy fell to 42.5 %); the outline warp alone per vertex: 408.5 (less ALU, same time, reverted).
+    After the skips the draw waits on textures (LGSB 44 %, TEXTHR 20 %): only fewer fetches help now. ngfx-mcp in
+    Nsight 2026.4 gives no register count or SASS text for these shaders.
 - **RTX 4080 Laptop (host COYOTELEGION: her i9 laptop; driver 621.47, clocks "Locked to Base"), GPU Trace frame 600,
   12-14, default window, HEAD 3b8f2277 + uncommitted CMake:** scopes sum to 2.54 ms; trace frame 4.98 ms (200 fps).
   G-buffer 0.985 (SM 69 %, PS warp launch stalled on register allocation 82 %), FoamStep 0.485 (ALU: FMA 57, XU 64),
@@ -137,7 +149,9 @@ of this file are in the history. Last compacted 2026-12-14.
 ## 7. Open items, in rough order
 
 1. Look at the 12-10 warp fixes in the app (committed; she checks).
-2. Performance: A/B the G-buffer cost of the mask and warps; skip `OceanFoamStepCS` when foam is off (0.144 ms).
+2. G-buffer: it is fetch-bound. Next is the surface-conditions clipmap (`docs/ocean-surface-conditions-plan.md`,
+   12-14, waiting on her answers), plus the `Displacement.w` foam fetch (her call). Also skip `OceanFoamStepCS` when
+   foam is off.
 3. Tiling, if repetition still shows: offset-only hex on the two finest cascades.
 4. Planet renderer: scale the mask by 3D distance and altitude; replace the tangent-plane curvature drop;
    `PlanetRadius` from the body (shoreline plan phase 0).
@@ -154,12 +168,22 @@ of this file are in the history. Last compacted 2026-12-14.
 12. Foam: accumulation (`OceanFoamSim.slang` unfinished); retune foam weights for the new bands.
 13. Atmosphere: LUT half-texel; SSR double aerial perspective; no SSR reprojection (check which still apply).
 14. Her spectrum ideas (`docs/ocean-spectrum-plan.md`): gusts, more displacement for breakers.
-15. Future, no code: shorelines and bathymetry from PlanetGen (`docs/ocean-shoreline-bathymetry-plan.md`, Duet 12-14).
+15. Future, no code: surface conditions, coasts and bathymetry in one plan (`docs/ocean-surface-conditions-plan.md`:
+    near, regional and global tiers from orbit to the deck; Duet's shoreline plan in section 6; the PlanetGen
+    refinement contract in section 7). She is pushing PlanetGen's amplification and erosion to meet section 7.
 
 ## 8. Log (newest first)
 
-- **12-14 (Opus):** Saved Duet's shoreline plan. Compacted this file for the module layout and the coverage mask.
-  First build and profile on her laptop (section 4).
+- **12-14 (Opus, BARKBOX):** This session runs on BARKBOX (the 7800X3D desktop), not her laptop; she reached it
+  through Remote Control. A laptop session (COYOTELEGION) exists; SSH works laptop -> BARKBOX (recipe in
+  `docs/lan-ssh.md` on the laptop). Compacted this file. G-buffer work (section 4): the flame graph showed the
+  sea-state noise; **uncommitted in the tree:** exact noise skips in `SeaStateEvaluate` (`OceanRenderCommon.slang`) and
+  the debug colour moved before the foam block (`OceanShading.slang`); 449 -> 409 us, msvc build and
+  `ocean_loom_tests` 21/21; not built on clang-cl, not looked at in the app. Vertex-stage noise was tried and
+  reverted (patch at the session scratchpad, D.patch; gone after a reboot). Wrote the merged plan
+  `docs/ocean-surface-conditions-plan.md` (sea-state clipmap tiers from orbit to the deck, Duet's coasts, the
+  PlanetGen contract). She now pushes PlanetGen amplification/erosion and Megascans shore assets; the ocean waits
+  for her answers to section 9 of that plan.
 - **12-12 (her):** Mask stores coverage; Min/Max energy in the frame UBO; R channel flip fixed; `WindSteadiness`.
 - **12-11 (Neon):** Mask controls exposed; `SeaStateMaskDump` (headless r16f dump for sweeps); slick/cat's-paw mask
   layers; sun-path glints.
