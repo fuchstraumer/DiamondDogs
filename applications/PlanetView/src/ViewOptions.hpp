@@ -31,10 +31,12 @@ namespace planet_view
         std::optional<CameraPose> Camera;
         // --gpu-timings: print each pass's mean GPU time at exit (frames after the first 60)
         bool GpuTimings;
+        // --overlay=rivers|basins|depressions: the drainage overlay at start, as TerrainOverlay values (0: none)
+        uint32_t Overlay;
     };
 
     // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and
-    // --screenshot-frame=N, --sky=<path>, --camera=<pose> and --gpu-timings. Returns the usage text with the error on failure.
+    // --screenshot-frame=N, --sky=<path>, --camera=<pose>, --gpu-timings and --overlay=<name>. Returns the usage text with the error on failure.
     [[nodiscard]] std::expected<ViewOptions, std::string> ParseViewOptions(std::span<const std::string_view> arguments);
 }
 

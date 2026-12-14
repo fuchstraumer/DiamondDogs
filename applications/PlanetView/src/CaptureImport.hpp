@@ -5,6 +5,7 @@
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,16 @@ namespace planet_view
         double BlendKm;
     };
 
+    // Elastic flexure from raw_frames.json "flexure_offset_file" (PlanetContinuumSphere --flexure-te, 2026-12-12 and
+    // later): one elevation offset per cell and frame (km, gain already applied), added to the elevation. TeKm and
+    // Gain are the run's settings, for display only.
+    struct FlexureOffset
+    {
+        std::filesystem::path File;
+        double TeKm;
+        double Gain;
+    };
+
     // Absolute elevation (km, before the sea level) of one cell: the law alone, or with bathymetry the smooth blend
     // from the ocean floor (T = 0) to Airy isostasy (T >= BlendKm) (README.md, "Capture import")
     [[nodiscard]] double ElevationKm(const ElevationLaw& law, double thickness_km) noexcept;
@@ -59,6 +70,8 @@ namespace planet_view
         bool LawFromCapture;
         // absent in captures without "ocean_elev_file"; the ocean is then flat at Law.OceanFloorKm
         std::optional<OceanBathymetry> Ocean;
+        // absent in captures without "flexure_offset_file" (local Airy isostasy only)
+        std::optional<FlexureOffset> Flexure;
         std::vector<RawFrameInfo> Frames;
     };
 
@@ -77,9 +90,9 @@ namespace planet_view
 
     [[nodiscard]] std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame);
 
-    // The terrain's height texture: one layer per face, (2^order + 2) texels square, texel (x + 1, y + 1) = face pixel
-    // (x, y), and a one-texel apron copied from the neighbouring faces (README.md, "Face-edge apron")
-    [[nodiscard]] std::vector<float> FaceLayersWithApron(const HeightField& field);
+    // A per-cell field as a terrain texture: one layer per face, (2^order + 2) texels square, texel (x + 1, y + 1) =
+    // face pixel (x, y), and a one-texel apron copied from the neighbouring faces (README.md, "Face-edge apron")
+    [[nodiscard]] std::vector<float> FaceLayersWithApron(uint32_t order, std::span<const float> values);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_VIEW_CAPTURE_IMPORT_HPP

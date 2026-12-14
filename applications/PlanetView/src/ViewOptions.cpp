@@ -1,4 +1,5 @@
 #include "ViewOptions.hpp"
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -12,7 +13,8 @@ namespace planet_view
         constexpr std::string_view k_Usage =
             "usage: PlanetView --capture=<PlanetGen capture dir with raw_frames.json> --time-my=<simulation time in My> "
             "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>] "
-            "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)] [--gpu-timings]";
+            "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)] [--gpu-timings] "
+            "[--overlay=rivers|basins|depressions]";
 
         [[nodiscard]] std::optional<std::string_view> ValueOf(std::string_view argument, std::string_view prefix)
         {
@@ -114,6 +116,7 @@ namespace planet_view
         std::optional<int32_t> screenshotFrame;
         std::optional<std::filesystem::path> skyCube;
         std::optional<CameraPose> camera;
+        uint32_t overlay = 0u;
 
         for (const std::string_view argument : arguments)
         {
@@ -178,6 +181,20 @@ namespace planet_view
                 continue;
             }
 
+            if (const std::optional<std::string_view> name = ValueOf(argument, "--overlay="))
+            {
+                constexpr std::array<std::string_view, 4> k_Overlays{ "none", "rivers", "basins", "depressions" };
+                const auto found = std::ranges::find(k_Overlays, *name);
+
+                if (found == k_Overlays.end())
+                {
+                    return std::unexpected(std::format("--overlay: '{}' is not rivers, basins or depressions\n{}", *name, k_Usage));
+                }
+
+                overlay = static_cast<uint32_t>(found - k_Overlays.begin());
+                continue;
+            }
+
             if (const std::optional<std::string_view> capture = ValueOf(argument, "--capture="))
             {
                 captureDir = std::filesystem::path(*capture);
@@ -216,6 +233,7 @@ namespace planet_view
             .SkyCube = skyCube,
             .Camera = camera,
             .GpuTimings = gpuTimings,
+            .Overlay = overlay,
         };
     }
 }

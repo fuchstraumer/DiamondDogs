@@ -12,7 +12,7 @@ stage. The terrain plan section 12 has the T0 design; "Terrain LOD" below has T1
 ## Run
 
 ```
-PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>] [--gpu-timings]
+PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>] [--gpu-timings] [--overlay=rivers|basins|depressions]
 ```
 
 - `--capture`: a PlanetContinuumSphere output folder with `raw_frames.json` and `T_frames.f32`
@@ -83,6 +83,41 @@ A stand-in until the procedural space sky: a cube map made from an HDRI, behind 
   bathymetry; at T at or above the blend it is Airy isostasy; value and slope are continuous. Captures without the file
   keep the flat `ocean_floor_km`. The sea is still drawn as a sphere at sea level; the depth shows in the water colour
   (shelf, ridge and trench tones over 0 to 8 km).
+- **Elastic flexure (captures from 2026-12-12 on, `--flexure-te` > 0).** When `raw_frames.json` names
+  `flexure_offset_file` (with `flexure_te_km` and `flexure_gain`), the import adds that file's offset (km per cell
+  and frame, gain already applied) to the elevation above. A capture run with Te 0 writes the file with zeros. Te and
+  gain are read for display only.
+
+## Drainage classification (`src/Drainage.*`; erosion plan E0.5)
+
+After the import, `ClassifyDrainage` finds where water goes on the whole planet, on the HEALPix cells of the height
+field. It changes no height. Ocean cells are the cells below sea level (an enclosed basin below sea level counts as
+ocean).
+
+- **Priority-flood** (Barnes, Lehman and Mulla 2014) from the coastal land cells: each land cell gets a filled level,
+  the lowest height that water must rise to on a path to the ocean. Equal levels pop first in, first out, so flow
+  crosses a flat toward its outlet. The pop order is a topological order: a cell's receiver always pops before it.
+- **Receiver:** steepest descent on the filled surface (diagonal neighbours count sqrt(2) further); on a flat,
+  a filled depression included, the flood parent. Both go to a cell that popped earlier, so no path has a cycle.
+- **Drainage area:** each cell gives its total to its receiver, in reverse pop order. The HEALPix cells have equal
+  area. **Outlet:** the last land cell on the path, which labels the basin.
+- **Closed depressions:** the cells with a filled level above their elevation, joined by neighbours at the same
+  level. Each records its spill level, spill cell (the first cell on the path out), cell count and depth. They are
+  recorded, not filled: precipitation later decides which become lakes, terminal basins or breached channels.
+- **No ocean:** the planet drains to its lowest cell.
+
+The program prints one line: the cost (about 30 ms at order 7 on the CPU), the outlets, the five largest basins
+and the depressions. Tests: every land cell reaches the ocean, the area at the outlets equals the land area, a
+planted pit becomes one depression with the right spill, and a planet with no ocean drains to one cell.
+
+**Overlay** (`--overlay=rivers|basins|depressions`, or the panel): a second face texture, `Planet.Terrain.Drainage`
+(RGBA32F, the same apron layout as the heights): log10 of the area, a basin hue from the outlet index, the pond depth,
+and log10 of the whole basin's area. Basins smaller than the river threshold (mostly one-cell coastal basins, where a
+coastal cell drains straight to the sea) are grey, so only real basins get a hue. Rivers sample it bilinearly above a threshold (`river threshold`, log10 km^2, default 5);
+basins and depressions read the cell's texel with no filter, so labels do not blend.
+
+Both face textures go to the graph with their creation futures on the first `Supply`, so the first submit that reads
+them waits for the upload's transfer ticket. `ReferenceResource` carries no ticket.
 
 ## Terrain LOD (`src/TerrainLod.*`, `src/TerrainLoom.*`, `PlanetTerrain.slang`)
 

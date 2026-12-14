@@ -1,5 +1,6 @@
 #include "TerrainLoom.hpp"
 #include "CaptureImport.hpp"
+#include "Drainage.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomGraph.hpp"
@@ -36,6 +37,7 @@ namespace planet_view
         constexpr loom::ResourceKey<loom::Buffer> k_TerrainFrame{ "Planet.Terrain.Frame" };
         constexpr loom::ResourceKey<loom::Buffer> k_TerrainPatches{ "Planet.Terrain.Patches" };
         constexpr loom::ResourceKey<loom::Image> k_Heights{ "Planet.Terrain.Heights" };
+        constexpr loom::ResourceKey<loom::Image> k_Drainage{ "Planet.Terrain.Drainage" };
         constexpr loom::ResourceKey<loom::Sampler> k_HeightSampler{ "Planet.Terrain.HeightSampler" };
         constexpr loom::SequenceKey k_TerrainSequence{ "Planet.Terrain.Sequence" };
         constexpr loom::PassKey k_TerrainPass{ "Planet.Terrain.GBuffer" };
@@ -144,61 +146,126 @@ namespace planet_view
             toPrevious[3] = { 0.0, 0.0, 0.0, 1.0 };
             return Multiply(previous_view_projection, toPrevious);
         }
+
+        // A 12-layer face texture with the apron (one or four floats per texel). The future carries the upload's transfer
+        // ticket: hand it to the graph, so the first submit that reads the image waits for the upload.
+        [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateFaceImage(ResourceContext& resource_context,
+                                                                            uint32_t order,
+                                                                            std::span<const float> layers,
+                                                                            ImageFormat format,
+                                                                            const char* name)
+        {
+            const int32_t side = (1 << order) + 2;
+            const RhiImageResourceData imageData
+            {
+                .Data = std::as_bytes(layers),
+                .Width = side,
+                .Height = side,
+                .ArrayLayer = 0,
+                .NumLayers = static_cast<int32_t>(geo::k_HealpixFaceCount),
+                .MipLevel = 0,
+                .NumMips = 1,
+                .X = 0,
+                .Y = 0,
+                .Z = 0,
+                .Depth = 1,
+            };
+
+            ImageViewCreateInfo view{};
+            view.ViewType = ImageViewType::Type2DArray;
+            view.Range = ImageRange{ .AspectMask = ImageAspectFlags::Color,
+                                     .BaseMipLevel = 0u,
+                                     .LevelCount = 1u,
+                                     .BaseArrayLayer = 0u,
+                                     .LayerCount = geo::k_HealpixFaceCount };
+
+            const ImageCreateInfo imageInfo
+            {
+                .Domain = ResourceDomain::GPUOnly,
+                .Flags = {},
+                .Type = ImageType::Type2D,
+                .Format = format,
+                .Usage = ImageUsageBits::SampledImage | ImageUsageBits::MeshShaderSRV | ImageUsageBits::FragmentShaderSRV,
+                .Width = static_cast<uint32_t>(side),
+                .Height = static_cast<uint32_t>(side),
+                .Depth = 1u,
+                .MipLevels = 1u,
+                .ArrayLayers = geo::k_HealpixFaceCount,
+                .SampleCount = 1u,
+                .ViewInfo = view,
+                .SamplerInfo = std::nullopt,
+                .Name = name,
+            };
+
+            return resource_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, k_HeightsReaders);
+        }
+
+        // The drainage texels: x = log10 of the drainage area (km^2), y = a basin hue in [0, 1) from the outlet cell,
+        // z = the pond depth (m, above 0 inside a closed depression), w = log10 of the whole basin's area (km^2), the
+        // area at its outlet. Ocean: 0 everywhere.
+        [[nodiscard]] std::vector<float> DrainageLayers(const DrainageField& drainage)
+        {
+            const size_t cellCount = drainage.Area_km2.size();
+            std::array<std::vector<float>, 4> channels{};
+
+            for (std::vector<float>& channel : channels)
+            {
+                channel.resize(cellCount);
+            }
+
+            for (size_t cell = 0u; cell < cellCount; ++cell)
+            {
+                const float area = drainage.Area_km2[cell];
+                const int64_t outlet = drainage.Outlet[cell];
+                // a Knuth multiplicative hash of the outlet index, to a fraction
+                const uint32_t hash = static_cast<uint32_t>(outlet) * 2654435761u;
+                channels[0][cell] = (area > 0.0f) ? std::log10(area) : 0.0f;
+                channels[1][cell] = (outlet >= 0) ? static_cast<float>(hash >> 8u) / 16777216.0f : 0.0f;
+                channels[2][cell] = drainage.PondDepth_m[cell];
+                const float basinArea = (outlet >= 0) ? drainage.Area_km2[static_cast<size_t>(outlet)] : 0.0f;
+                channels[3][cell] = (basinArea > 0.0f) ? std::log10(basinArea) : 0.0f;
+            }
+
+            std::array<std::vector<float>, 4> layers{};
+
+            for (size_t channel = 0u; channel < 4u; ++channel)
+            {
+                layers[channel] = FaceLayersWithApron(drainage.Order, channels[channel]);
+            }
+
+            std::vector<float> texels(layers[0].size() * 4u);
+
+            for (size_t texel = 0u; texel < layers[0].size(); ++texel)
+            {
+                for (size_t channel = 0u; channel < 4u; ++channel)
+                {
+                    texels[texel * 4u + channel] = layers[channel][texel];
+                }
+            }
+
+            return texels;
+        }
     }
 
-    TerrainResources::TerrainResources(ResourceContext& resource_context, const HeightField& field, double planet_radius) :
+    TerrainResources::TerrainResources(ResourceContext& resource_context,
+                                       const HeightField& field,
+                                       const DrainageField& drainage,
+                                       double planet_radius) :
         resources{ &resource_context },
         radius{ planet_radius },
         dataOrder{ field.Order },
         lod{ field, planet_radius },
         patchScratch(sizeof(HostTerrainPatch) * k_TerrainMaxPatches)
     {
-        const int32_t side = (1 << field.Order) + 2;
-        const std::vector<float> layers = FaceLayersWithApron(field);
-        const RhiImageResourceData imageData
-        {
-            .Data = std::as_bytes(std::span{ layers }),
-            .Width = side,
-            .Height = side,
-            .ArrayLayer = 0,
-            .NumLayers = static_cast<int32_t>(geo::k_HealpixFaceCount),
-            .MipLevel = 0,
-            .NumMips = 1,
-            .X = 0,
-            .Y = 0,
-            .Z = 0,
-            .Depth = 1,
-        };
+        const std::vector<float> heightLayers = FaceLayersWithApron(field.Order, field.Elevation_m);
+        heightsCreation = CreateFaceImage(resource_context, field.Order, heightLayers, CommonFormats::R32_Float,
+                                          "Planet.Terrain.Heights");
+        heights = WaitFor(resource_context, heightsCreation);
 
-        ImageViewCreateInfo view{};
-        view.ViewType = ImageViewType::Type2DArray;
-        view.Range = ImageRange{ .AspectMask = ImageAspectFlags::Color,
-                                 .BaseMipLevel = 0u,
-                                 .LevelCount = 1u,
-                                 .BaseArrayLayer = 0u,
-                                 .LayerCount = geo::k_HealpixFaceCount };
-
-        const ImageCreateInfo imageInfo
-        {
-            .Domain = ResourceDomain::GPUOnly,
-            .Flags = {},
-            .Type = ImageType::Type2D,
-            .Format = CommonFormats::R32_Float,
-            .Usage = ImageUsageBits::SampledImage | ImageUsageBits::MeshShaderSRV | ImageUsageBits::FragmentShaderSRV,
-            .Width = static_cast<uint32_t>(side),
-            .Height = static_cast<uint32_t>(side),
-            .Depth = 1u,
-            .MipLevels = 1u,
-            .ArrayLayers = geo::k_HealpixFaceCount,
-            .SampleCount = 1u,
-            .ViewInfo = view,
-            .SamplerInfo = std::nullopt,
-            .Name = "Planet.Terrain.Heights",
-        };
-
-        rhi::ResourceFuture<GraphicsResource> heightsFuture =
-            resource_context.CreateImage(imageInfo, std::span{ &imageData, 1 }, k_HeightsReaders);
-        heights = WaitFor(resource_context, heightsFuture);
+        const std::vector<float> drainageLayers = DrainageLayers(drainage);
+        drainageCreation = CreateFaceImage(resource_context, drainage.Order, drainageLayers, CommonFormats::RGBA32_Float,
+                                           "Planet.Terrain.Drainage");
+        drainageImage = WaitFor(resource_context, drainageCreation);
 
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
         {
@@ -223,7 +290,20 @@ namespace planet_view
 
     void TerrainResources::Supply(loom::Graph& graph)
     {
-        graph.Supply(k_Heights, resources->ReferenceResource(heights), k_HeightsReaders);
+        // the first supply hands over the creation futures, so the graph waits for the uploads; later ones name the
+        // images only
+        const bool first = heightsCreation.State() != rhi::FutureState::Invalid;
+        if (first)
+        {
+            graph.Supply(k_Heights, std::move(heightsCreation), k_HeightsReaders);
+            graph.Supply(k_Drainage, std::move(drainageCreation), k_HeightsReaders);
+        }
+        else
+        {
+            graph.Supply(k_Heights, resources->ReferenceResource(heights), k_HeightsReaders);
+            graph.Supply(k_Drainage, resources->ReferenceResource(drainageImage), k_HeightsReaders);
+        }
+
         graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[0]));
         graph.Supply(k_TerrainPatches, resources->ReferenceResource(patchRing[0]));
     }
@@ -251,7 +331,7 @@ namespace planet_view
         frame.Planet = math::Float4{ static_cast<float>(radius),
                                      inputs.HeightScale,
                                      1.0f / static_cast<float>(1u << dataOrder),
-                                     0.0f };
+                                     inputs.RiverThresholdLog10 };
 
         // the selection, culled on the CPU by the horizon; the task stage culls by the frustum
         const std::array<std::array<double, 4>, 5> planes = FrustumPlanes(inputs.Camera.ViewProjection);
@@ -325,7 +405,7 @@ namespace planet_view
         }
 
         report.Uploaded = count;
-        frame.Counts = math::shader_host::UInt4{ count, inputs.ShowLevels ? 1u : 0u, 0u, 0u };
+        frame.Counts = math::shader_host::UInt4{ count, inputs.ShowLevels ? 1u : 0u, static_cast<uint32_t>(inputs.Overlay), 0u };
 
         const std::span<const std::byte> patchBytes{ patchScratch.data(), sizeof(HostTerrainPatch) * count };
         const RhiBufferResourceData frameData{ .Data = std::as_bytes(std::span{ &frame, 1 }), .DestinationOffset = 0u };
@@ -359,7 +439,10 @@ namespace planet_view
             }
         };
 
+        heightsCreation = rhi::ResourceFuture<GraphicsResource>{};
+        drainageCreation = rhi::ResourceFuture<GraphicsResource>{};
         destroy(heights);
+        destroy(drainageImage);
 
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
         {
@@ -380,6 +463,9 @@ namespace planet_view
         const loom::ImageExpectation heightsExpectation =
             loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, static_cast<int32_t>(geo::k_HealpixFaceCount));
         graph.Import(loom::ImportDeclaration{ .Key = k_Heights, .Expectation = heightsExpectation });
+        const loom::ImageExpectation drainageExpectation =
+            loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA32Float, static_cast<int32_t>(geo::k_HealpixFaceCount));
+        graph.Import(loom::ImportDeclaration{ .Key = k_Drainage, .Expectation = drainageExpectation });
 
         SamplerCreateInfo sampler{};
         sampler.MagFilter = ImageFilteringMode::Linear;
@@ -399,6 +485,7 @@ namespace planet_view
             pass.Bind("TerrainFrame", k_TerrainFrame);
             pass.Bind("TerrainPatches", k_TerrainPatches);
             pass.Bind("Heights", k_Heights);
+            pass.Bind("Drainage", k_Drainage);
             pass.Bind("HeightSampler", k_HeightSampler);
             pass.Color(0, Scene::BaseColorKey(), loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);
             pass.Color(1, Scene::NormalKey(), loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);

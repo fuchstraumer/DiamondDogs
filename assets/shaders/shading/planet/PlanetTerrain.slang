@@ -41,9 +41,11 @@ public struct PlanetTerrainFrame
     public float4 FrustumPlanes[5];
     // xy: this frame's jitter in NDC, zw: the previous frame's
     public float4 JitterNdc;
-    // x: radius (m), y: height scale (vertical exaggeration), z: 1 / data cells per face side, w: unused
+    // x: radius (m), y: height scale (vertical exaggeration), z: 1 / data cells per face side, w: the river threshold
+    // (log10 of the drainage area in km^2)
     public float4 Planet;
-    // x: patch count, y: 1 to tint each patch by its level, zw: unused
+    // x: patch count, y: 1 to tint each patch by its level, z: the overlay (0 none, 1 rivers, 2 basins, 3 depressions),
+    // w: unused
     public uint4 Counts;
 };
 
@@ -63,6 +65,10 @@ StructuredBuffer<PlanetTerrainPatch> TerrainPatches;
 // with a one-texel apron from the neighbouring faces
 Texture2DArray<float> Heights;
 SamplerState HeightSampler;
+// The drainage classification (PlanetView README, "Drainage classification"), same layout as Heights: x = log10 of the
+// drainage area (km^2), y = basin hue in [0, 1), z = pond depth (m, above 0 inside a closed depression), w = log10 of
+// the whole basin's area (km^2)
+Texture2DArray<float4> Drainage;
 
 struct TerrainPayload
 {
@@ -99,6 +105,54 @@ internal float SampleElevation(uint face, float2 xy)
     const float cell = TerrainFrame.Planet.z;
     const float2 uv = (xy + cell) / (1.0f + 2.0f * cell);
     return Heights.SampleLevel(HeightSampler, float3(uv, float(face)), 0.0f);
+}
+
+// The drainage texel of the cell that holds xy, with no filter: labels must not blend
+internal float4 LoadDrainage(uint face, float2 xy)
+{
+    const uint side = uint(round(1.0f / TerrainFrame.Planet.z));
+    const uint2 cell = min(uint2(xy * float(side)), uint2(side - 1u, side - 1u));
+    return Drainage.Load(int4(int2(cell + 1u), int(face), 0));
+}
+
+internal float3 HueColor(float hue)
+{
+    return saturate(abs(frac(hue + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f) - 1.0f);
+}
+
+// The overlay over the land colour (Counts.z)
+internal float3 ApplyOverlay(float3 color, uint face, float2 xy, bool water)
+{
+    const uint overlay = TerrainFrame.Counts.z;
+
+    if (overlay == 0u || water)
+    {
+        return color;
+    }
+
+    if (overlay == 1u)
+    {
+        // bilinear, so a river reads as a line across cells
+        const float cell = TerrainFrame.Planet.z;
+        const float2 uv = (xy + cell) / (1.0f + 2.0f * cell);
+        const float logArea = Drainage.SampleLevel(HeightSampler, float3(uv, float(face)), 0.0f).x;
+        const float threshold = TerrainFrame.Planet.w;
+        const float river = smoothstep(threshold, threshold + 0.25f, logArea);
+        const float3 riverColor = lerp(float3(0.03f, 0.12f, 0.30f), float3(0.10f, 0.35f, 0.75f), saturate((logArea - threshold) / 2.0f));
+        return lerp(color, riverColor, river);
+    }
+
+    const float4 texel = LoadDrainage(face, xy);
+
+    if (overlay == 2u)
+    {
+        // basins below the river threshold (mostly one-cell coastal basins) stay grey, so only real basins get a hue
+        const float3 basinColor = (texel.w >= TerrainFrame.Planet.w) ? 0.5f * HueColor(texel.y) : float3(0.12f, 0.12f, 0.12f);
+        return lerp(color, basinColor, 0.7f);
+    }
+
+    // depressions: cyan, deeper is stronger
+    return lerp(color, float3(0.05f, 0.30f, 0.40f), (texel.z > 0.0f ? 1.0f : 0.0f) * (0.4f + 0.6f * saturate(texel.z / 1000.0f)));
 }
 
 // The drawn height: the sea is a plain sphere at sea level (terrain plan D8)
@@ -335,7 +389,7 @@ SceneGBufferOutput PlanetTerrainGBufferFS(TerrainVaryings input)
     const float2 previousNdc = input.PreviousClip.xy / max(1e-7f, input.PreviousClip.w) - TerrainFrame.JitterNdc.zw;
 
     SceneGBufferOutput output;
-    float3 baseColor = TerrainColor(elevation, slope);
+    float3 baseColor = ApplyOverlay(TerrainColor(elevation, slope), input.Face, input.FaceXy, water);
 
     if (TerrainFrame.Counts.y != 0u)
     {

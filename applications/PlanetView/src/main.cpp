@@ -32,6 +32,7 @@
 #include "TerrainLoom.hpp"
 #include "PlanetSky.hpp"
 #include "ViewOptions.hpp"
+#include "Drainage.hpp"
 #include "WindowedBoot.hpp"
 #include "utility/Delegate.hpp"
 #include <imgui.h>
@@ -94,6 +95,9 @@ namespace
         // the terrain LOD split threshold, in pixels of projected error
         float LodPixels{ 2.0f };
         bool ShowLodLevels{ false };
+        // the drainage overlay, as TerrainOverlay values, and the river threshold (log10 km^2)
+        int32_t Overlay{ 0 };
+        float RiverThresholdLog10{ 5.0f };
         bool UseTaa{ true };
         float TaaBlendAlpha{ 0.1f };
     };
@@ -161,6 +165,38 @@ namespace
         }
     }
 
+    // One line about the drainage classification: the cost, the outlets, the largest basins and the depressions
+    void PrintDrainageSummary(const planet_view::HeightField& field, const planet_view::DrainageField& drainage, double milliseconds)
+    {
+        std::vector<float> outletAreas;
+
+        for (uint64_t cell = 0u; cell < field.Elevation_m.size(); ++cell)
+        {
+            if (drainage.Outlet[cell] == static_cast<int64_t>(cell))
+            {
+                outletAreas.push_back(drainage.Area_km2[cell]);
+            }
+        }
+
+        std::ranges::sort(outletAreas, std::ranges::greater{});
+        std::string largest;
+
+        for (size_t basin = 0u; basin < std::min<size_t>(outletAreas.size(), 5u); ++basin)
+        {
+            largest += std::format("{}{:.2f}", largest.empty() ? "" : ", ", outletAreas[basin] / 1.0e6f);
+        }
+
+        float deepest = 0.0f;
+
+        for (const planet_view::SinkBasin& sink : drainage.Sinks)
+        {
+            deepest = std::max(deepest, sink.MaxDepth_m);
+        }
+
+        std::println("drainage: {:.1f} ms, {} outlets, largest basins {} Mkm^2, {} closed depressions (deepest {:.0f} m)",
+                     milliseconds, outletAreas.size(), largest, drainage.Sinks.size(), deepest);
+    }
+
     // ImGui: the panel and the mouse. Begin before the Tick; Record draws over the composited screen.
     class UiPass
     {
@@ -219,6 +255,8 @@ namespace
             ImGui::Checkbox("TAA", &settings->UseTaa);
             ImGui::SliderFloat("LOD pixels", &settings->LodPixels, 0.25f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
             ImGui::Checkbox("show LOD levels", &settings->ShowLodLevels);
+            ImGui::Combo("drainage overlay", &settings->Overlay, "none\0rivers\0basins\0depressions\0");
+            ImGui::SliderFloat("river threshold log10 km2", &settings->RiverThresholdLog10, 3.0f, 7.0f);
 
             if (terrain != nullptr)
             {
@@ -589,6 +627,8 @@ namespace
                 .ViewportHeight = height,
                 .FieldOfViewY = planet_view::PlanetCamera::k_FovY,
                 .ShowLevels = loop.Settings.ShowLodLevels,
+                .Overlay = static_cast<planet_view::TerrainOverlay>(loop.Settings.Overlay),
+                .RiverThresholdLog10 = loop.Settings.RiverThresholdLog10,
             };
             loop.Terrain.Update(loop.Graph, uploadSlot, terrainInputs);
 
@@ -661,7 +701,10 @@ namespace
         return true;
     }
 
-    int32_t Run(WindowedBoot& boot, const planet_view::ViewOptions& options, const planet_view::HeightField& field,
+    int32_t Run(WindowedBoot& boot,
+                const planet_view::ViewOptions& options,
+                const planet_view::HeightField& field,
+                const planet_view::DrainageField& drainage,
                 std::string label)
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
@@ -685,6 +728,7 @@ namespace
         ImGuiModule imgui{ imguiInfo };
 
         ViewSettings settings{};
+        settings.Overlay = static_cast<int32_t>(options.Overlay);
         const planet_view::PlanetCamera::State defaultState
         {
             .TargetDirection = math::Double3(1.0, 0.3, 0.35),
@@ -729,7 +773,7 @@ namespace
         }
 
         planet_view::GraphImports imports = planet_view::SupplyGraphImports(*graph, resources);
-        planet_view::TerrainResources terrain{ resources, field, k_PlanetRadius };
+        planet_view::TerrainResources terrain{ resources, field, drainage, k_PlanetRadius };
         terrain.Supply(*graph);
         ui.ShowLod(terrain);
 
@@ -834,6 +878,12 @@ int main(int argc, char** argv)
                                           index->Frames[*frame].TimeMy, field->Order);
     std::println("{}", label);
 
+    const auto classifyStart = std::chrono::steady_clock::now();
+    const planet_view::DrainageField drainage = planet_view::ClassifyDrainage(*field, k_PlanetRadius);
+    const double classifyMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - classifyStart).count();
+    PrintDrainageSummary(*field, drainage, classifyMs);
+
     const PlatformWindowCreateInfo windowInfo
     {
         "DiamondDogs - PlanetView",
@@ -862,5 +912,5 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    return Run(boot, *options, *field, label);
+    return Run(boot, *options, *field, drainage, label);
 }

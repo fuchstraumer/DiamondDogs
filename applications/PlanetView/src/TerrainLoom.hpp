@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_PLANET_VIEW_TERRAIN_LOOM_HPP
 #include "LoomKeys.hpp"
 #include "PlanetCamera.hpp"
+#include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "TerrainLod.hpp"
 #include "math/MathDouble.hpp"
@@ -22,6 +23,16 @@ class ResourceContext;
 namespace planet_view
 {
     struct HeightField;
+    struct DrainageField;
+
+    // What the terrain shows over its colour (README.md, "Drainage classification"); the values are the shader's
+    enum class TerrainOverlay : uint32_t
+    {
+        None = 0u,
+        Rivers = 1u,
+        Basins = 2u,
+        Depressions = 3u,
+    };
 
     inline constexpr int32_t k_TerrainUploadSlots = 3;
     // the most patches one frame draws; the selection is cut there and the panel says so
@@ -46,6 +57,9 @@ namespace planet_view
         double FieldOfViewY;
         // tint each patch by its LOD level
         bool ShowLevels;
+        TerrainOverlay Overlay;
+        // Rivers: the cells whose drainage area is above 10^RiverThresholdLog10 km^2
+        float RiverThresholdLog10;
     };
 
     // The last selection, for the panel
@@ -60,7 +74,10 @@ namespace planet_view
     class TerrainResources
     {
     public:
-        TerrainResources(ResourceContext& resource_context, const HeightField& field, double planet_radius);
+        TerrainResources(ResourceContext& resource_context,
+                         const HeightField& field,
+                         const DrainageField& drainage,
+                         double planet_radius);
         ~TerrainResources();
         TerrainResources(const TerrainResources&) = delete;
         TerrainResources& operator=(const TerrainResources&) = delete;
@@ -84,6 +101,10 @@ namespace planet_view
         std::vector<std::byte> patchScratch;
         TerrainLodReport report{};
         GraphicsResource heights{};
+        GraphicsResource drainageImage{};
+        // the creation futures, until the first Supply hands them to the graph (their transfer tickets)
+        rhi::ResourceFuture<GraphicsResource> heightsCreation{};
+        rhi::ResourceFuture<GraphicsResource> drainageCreation{};
         std::array<GraphicsResource, k_TerrainUploadSlots> frameRing{};
         std::array<GraphicsResource, k_TerrainUploadSlots> patchRing{};
     };

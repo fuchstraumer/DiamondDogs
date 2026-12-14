@@ -86,6 +86,7 @@ namespace planet_view
             .Law = k_ContinuumV1ElevationLaw,
             .LawFromCapture = false,
             .Ocean = std::nullopt,
+            .Flexure = std::nullopt,
             .Frames = {},
         };
 
@@ -119,6 +120,22 @@ namespace planet_view
             {
                 .File = std::filesystem::path(json["ocean_elev_file"].get<std::string>()),
                 .BlendKm = json["ocean_blend_km"].get<double>(),
+            };
+        }
+
+        if (json.contains("flexure_offset_file"))
+        {
+            if (!json.contains("flexure_te_km") || !json.contains("flexure_gain"))
+            {
+                return std::unexpected(std::format("{} names flexure_offset_file but no flexure_te_km or flexure_gain",
+                                                   indexPath.string()));
+            }
+
+            index.Flexure = FlexureOffset
+            {
+                .File = std::filesystem::path(json["flexure_offset_file"].get<std::string>()),
+                .TeKm = json["flexure_te_km"].get<double>(),
+                .Gain = json["flexure_gain"].get<double>(),
             };
         }
 
@@ -198,24 +215,42 @@ namespace planet_view
             ocean_km = std::move(*ocean);
         }
 
+        std::vector<float> flexure_km;
+
+        if (index.Flexure.has_value())
+        {
+            std::expected<std::vector<float>, std::string> flexure =
+                ReadFrame(index, index.Dir / index.Flexure->File, frame);
+
+            if (!flexure.has_value())
+            {
+                return std::unexpected(flexure.error());
+            }
+
+            flexure_km = std::move(*flexure);
+        }
+
         const double seaLevelKm = index.Frames[frame].SeaLevelKm;
         HeightField field{ .Order = index.Order, .Elevation_m = std::vector<float>(index.CellCount) };
 
         for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
         {
             const double t = static_cast<double>((*thickness_km)[cell]);
-            const double elevationKm = ocean_km.empty()
+            const double isostaticKm = ocean_km.empty()
                 ? ElevationKm(index.Law, t)
                 : BlendedElevationKm(index.Law, t, static_cast<double>(ocean_km[cell]), index.Ocean->BlendKm);
+            const double elevationKm = flexure_km.empty()
+                ? isostaticKm
+                : isostaticKm + static_cast<double>(flexure_km[cell]);
             field.Elevation_m[cell] = static_cast<float>((elevationKm - seaLevelKm) * k_MetresPerKm);
         }
 
         return field;
     }
 
-    std::vector<float> FaceLayersWithApron(const HeightField& field)
+    std::vector<float> FaceLayersWithApron(uint32_t order, std::span<const float> values)
     {
-        const int32_t side = 1 << field.Order;
+        const int32_t side = 1 << order;
         const int32_t padded = side + 2;
         std::vector<float> layers(size_t{ geo::k_HealpixFaceCount } * padded * padded);
 
@@ -235,25 +270,25 @@ namespace planet_view
                     const geo::HealpixFacePixel pixel{ .Face = face,
                                                        .X = static_cast<uint32_t>(x),
                                                        .Y = static_cast<uint32_t>(y) };
-                    const uint64_t index = geo::HealpixFromFacePixel(pixel, field.Order);
-                    float value = field.Elevation_m[index];
+                    const uint64_t index = geo::HealpixFromFacePixel(pixel, order);
+                    float value = values[index];
 
                     if (dx != 0 || dy != 0)
                     {
-                        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(index, field.Order);
+                        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(index, order);
                         const int64_t across = neighbours[k_Slot[dx + 1][dy + 1]];
 
                         if (across >= 0)
                         {
-                            value = field.Elevation_m[static_cast<uint64_t>(across)];
+                            value = values[static_cast<uint64_t>(across)];
                         }
                         else
                         {
                             // a face corner where only 3 faces meet: the mean of the two edge neighbours
                             const int64_t alongX = neighbours[k_Slot[dx + 1][1]];
                             const int64_t alongY = neighbours[k_Slot[1][dy + 1]];
-                            value = 0.5f * (field.Elevation_m[static_cast<uint64_t>(alongX)] +
-                                            field.Elevation_m[static_cast<uint64_t>(alongY)]);
+                            value = 0.5f * (values[static_cast<uint64_t>(alongX)] +
+                                            values[static_cast<uint64_t>(alongY)]);
                         }
                     }
 
