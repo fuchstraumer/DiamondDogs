@@ -6,16 +6,17 @@ __include Sphere.Common;
 // 11. Mantle sources: the drive and the crust they deposit
 // =============================================================================
 //
-// Each source is a point, or a great-circle arc of sample points, with 5 float4 records:
+// Each source is a point, or a great-circle arc of sample points, with 6 float4 records:
 //   0: xyz = first sample (unit vector), w = sample count
 //   1: xyz = arc axis (unit, normal to the arc), w = angle between samples (rad)
 //   2: x = eps = 1 - cos(radius / R), y = upwelling scale (km/My, < 0 for a downwelling), z = swirl scale (km/My),
 //      w = 1 / eps
 //   3: x = deposit rate at a sample (km/My), y = deposit trait, z = 1 / (2 sigma^2) on the unit sphere, w = map sign
 //   4: start, ramp in, end, ramp out (My)
+//   5: x = lipFlag (>0 for flat-top super-Gaussian flood basalt written to LipRW), yzw = reserved
 // continuum/README.md ("Mantle sources") has the law.
 
-static const uint k_MantleSourceStride = 5u;
+static const uint k_MantleSourceStride = 6u;
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -110,6 +111,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
     const float3 r = CellPosIn[idx].xyz;
     float addT = 0.0f;
     float addTrait = 0.0f;
+    float addLip = 0.0f;
 
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
@@ -128,6 +130,14 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             continue;
         }
 
+        const float4 extra = MantleSourcesIn[base + 5u];
+        const bool isLip = (extra.x > 0.0f);
+
+        if (isLip && Uniforms.LipScale <= 0.0f)
+        {
+            continue;
+        }
+
         const float4 first = MantleSourcesIn[base + 0u];
         const float4 axis = MantleSourcesIn[base + 1u];
         const uint sampleCount = uint(first.w);
@@ -136,12 +146,19 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         for (uint k = 0u; k < sampleCount; ++k)
         {
             const float3 d = r - MantleSample(first.xyz, axis.xyz, axis.w * float(k));
-            footprint += exp(-dot(d, d) * deposit.z);
+            const float u = dot(d, d) * deposit.z;
+            footprint += isLip ? exp(-u * u) : exp(-u);
         }
 
-        const float added = envelope * dtMy * deposit.x * footprint;
+        const float lipScale = isLip ? (extra.x * Uniforms.LipScale) : 1.0f;
+        const float added = envelope * dtMy * deposit.x * lipScale * footprint;
         addT += added;
         addTrait += added * deposit.y;
+
+        if (isLip)
+        {
+            addLip += added;
+        }
     }
 
     if (addT > 0.0f)
@@ -149,5 +166,10 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         ThicknessRW[idx] = ThicknessRW[idx] + addT;
         VolcRW[idx] = VolcRW[idx] + addT;
         TraitRW[idx] = TraitRW[idx] + addTrait;
+    }
+
+    if (addLip > 0.0f)
+    {
+        LipRW[idx] = LipRW[idx] + addLip;
     }
 }

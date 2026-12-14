@@ -505,7 +505,7 @@ namespace continuum::sphere
 
         u.FlexureLambdaKm2 = static_cast<float>(flexLambdaKm2);
         u.FlexureGain = static_cast<float>(options.FlexureGain);
-        u.FlexurePad1 = 0.0f;
+        u.LipScale = static_cast<float>(options.LipScale);
         u.FlexurePad2 = 0.0f;
         u.FlexurePad3 = 0.0f;
 
@@ -793,10 +793,32 @@ namespace continuum::sphere
                 .SwirlKmPerMy = swirl_km_per_my,
                 .DepositKm3PerYr = 0.0,
                 .DepositTrait = 0.0,
+                .LipFactor = 0.0,
                 .StartMy = fromStart ? -k_CycleSwitchRampMy : on_my - halfFade,
                 .RampInMy = fromStart ? k_CycleSwitchRampMy : fadeMy,
                 .EndMy = std::min(off_my + halfFade, afterEnd),
                 .RampOutMy = (off_my + halfFade < afterEnd) ? fadeMy : k_CycleSwitchRampMy,
+            });
+        };
+
+        const auto addLipTrap = [&](Vec3d center_dir, double radius_km, double thick_km, double start_my)
+        {
+            const double areaKm2 = std::numbers::pi * std::sqrt(std::numbers::pi) * radius_km * radius_km;
+            const double volKm3PerYr = (thick_km / k_CycleLipV2DurationMy) * areaKm2 / k_YearsPerMy;
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = center_dir,
+                .End = center_dir,
+                .RadiusKm = radius_km,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = volKm3PerYr,
+                .DepositTrait = k_CycleLipV2Trait,
+                .LipFactor = 1.0,
+                .StartMy = start_my,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = start_my + k_CycleLipV2DurationMy + k_CycleSwitchRampMy,
+                .RampOutMy = k_CycleSwitchRampMy,
             });
         };
 
@@ -809,6 +831,7 @@ namespace continuum::sphere
             const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
             const double breakupStart = cycleStart + assemblyMy;
             const double breakupEnd = breakupStart + breakupMy;
+            Vec3d secDir = gather;
 
             // Degree 1 (assembly): a downwelling arc where the continents gather, a broad upwelling at its antipode
             const Vec3d sutureStart = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, -std::sin(halfArcRad)));
@@ -820,13 +843,17 @@ namespace continuum::sphere
             {
                 // Secondary oblique convergence belt offset ~65 deg so multiple distinct orogens form instead of one lump
                 const double secAngle = 2.0 * std::numbers::pi * SeedUniform(state);
-                const Vec3d secDir = Norm3(Add3(Scale3(gather, 0.42),
+                secDir = Norm3(Add3(Scale3(gather, 0.42),
                     Add3(Scale3(along, 0.91 * std::cos(secAngle)), Scale3(across, 0.91 * std::sin(secAngle)))));
                 const Vec3d secTan = Norm3(Cross3(secDir, gather));
                 const double secHalf = 0.35;
                 const Vec3d secStart = Add3(Scale3(secDir, std::cos(secHalf)), Scale3(secTan, -std::sin(secHalf)));
                 const Vec3d secEnd = Add3(Scale3(secDir, std::cos(secHalf)), Scale3(secTan, std::sin(secHalf)));
                 addSource(secStart, secEnd, 400.0, -(dispersed ? 22.0 : 28.0), -swirlSign * 8.0, cycleStart, breakupStart);
+
+                // Mid-assembly continental flood basalt trap (Deccan / Siberian Traps scale)
+                const Vec3d trapAsmDir = Norm3(Add3(Scale3(secDir, 0.85), Scale3(gather, 0.52)));
+                addLipTrap(trapAsmDir, k_CycleLipV2TrapRadiusKm, k_CycleLipV2TrapThickKm, cycleStart + 0.45 * assemblyMy);
             }
 
             if (tectonicV2)
@@ -905,21 +932,33 @@ namespace continuum::sphere
                 }
             }
 
-            // Breakup flood basalt over the gathering point
-            sources.push_back(MantleSourceSpec
+            // Breakup flood basalt over the gathering point (tectonicV2 uses flat-top layered basalt trap)
+            if (tectonicV2)
             {
-                .Start = gather,
-                .End = gather,
-                .RadiusKm = k_CycleLipRadiusKm,
-                .UpwellingKmPerMy = 0.0,
-                .SwirlKmPerMy = 0.0,
-                .DepositKm3PerYr = k_CycleLipKm3PerYr,
-                .DepositTrait = 0.0,
-                .StartMy = breakupStart,
-                .RampInMy = k_CycleSwitchRampMy,
-                .EndMy = breakupStart + k_CycleLipDurationMy + k_CycleSwitchRampMy,
-                .RampOutMy = k_CycleSwitchRampMy,
-            });
+                addLipTrap(gather, k_CycleLipV2BreakupRadiusKm, k_CycleLipV2BreakupThickKm, breakupStart);
+
+                // Mid-dispersal rift-flank flood basalt (Columbia River / Parana-Etendeka style)
+                const Vec3d trapDispDir = Norm3(Add3(Scale3(gather, std::cos(0.38)), Scale3(riftDir, std::sin(0.38))));
+                addLipTrap(trapDispDir, k_CycleLipV2TrapRadiusKm, k_CycleLipV2TrapThickKm, breakupStart + 0.35 * breakupMy);
+            }
+            else
+            {
+                sources.push_back(MantleSourceSpec
+                {
+                    .Start = gather,
+                    .End = gather,
+                    .RadiusKm = k_CycleLipRadiusKm,
+                    .UpwellingKmPerMy = 0.0,
+                    .SwirlKmPerMy = 0.0,
+                    .DepositKm3PerYr = k_CycleLipKm3PerYr,
+                    .DepositTrait = 0.0,
+                    .LipFactor = 0.0,
+                    .StartMy = breakupStart,
+                    .RampInMy = k_CycleSwitchRampMy,
+                    .EndMy = breakupStart + k_CycleLipDurationMy + k_CycleSwitchRampMy,
+                    .RampOutMy = k_CycleSwitchRampMy,
+                });
+            }
 
             // Orthoversion: the next supercontinent gathers on the ring, 90 degrees from this one
             const double ringAngle = 2.0 * std::numbers::pi * SeedUniform(state);
@@ -940,6 +979,7 @@ namespace continuum::sphere
                 .SwirlKmPerMy = 0.0,
                 .DepositKm3PerYr = k_CycleHotspotKm3PerYr,
                 .DepositTrait = 0.0,
+                .LipFactor = 0.0,
                 .StartMy = -k_CycleSwitchRampMy,
                 .RampInMy = k_CycleSwitchRampMy,
                 .EndMy = afterEnd,
@@ -968,6 +1008,7 @@ namespace continuum::sphere
                 .SwirlKmPerMy = 0.0,
                 .DepositKm3PerYr = volumeKm3PerYr,
                 .DepositTrait = 0.0,
+                .LipFactor = 0.0,
                 .StartMy = startMy,
                 .RampInMy = k_CycleSwitchRampMy,
                 .EndMy = startMy + on_my,
@@ -1055,10 +1096,13 @@ namespace continuum::sphere
             const double upScale = (spec.UpwellingKmPerMy != 0.0) ? spec.UpwellingKmPerMy / MaxProfileSpeed(arc, false) : 0.0;
             const double swirlScale = (spec.SwirlKmPerMy != 0.0) ? spec.SwirlKmPerMy / MaxProfileSpeed(arc, true) : 0.0;
 
-            // A Gaussian deposit of width sigma integrates to 2 pi sigma^2 times its peak; the samples share the volume
+            // Gaussian integrates to 2 pi sigma^2; flat-top super-Gaussian exp(-(r^2 / (2 sigma^2))^2) to pi sqrt(pi) sigma^2
             const double sigmaKm = spec.RadiusKm;
+            const double footprintAreaKm2 = (spec.LipFactor > 0.0)
+                ? (std::numbers::pi * std::sqrt(std::numbers::pi) * sigmaKm * sigmaKm)
+                : (2.0 * std::numbers::pi * sigmaKm * sigmaKm);
             const double depositPeak = spec.DepositKm3PerYr * k_YearsPerMy
-                / (2.0 * std::numbers::pi * sigmaKm * sigmaKm * static_cast<double>(arc.Count));
+                / (footprintAreaKm2 * static_cast<double>(arc.Count));
             const double invTwoSigmaSq = (k_PlanetRadiusKm * k_PlanetRadiusKm) / (2.0 * sigmaKm * sigmaKm);
             const double mapSign = (spec.UpwellingKmPerMy < 0.0) ? -1.0 : 1.0;
 
@@ -1069,6 +1113,7 @@ namespace continuum::sphere
                 arc.Eps, upScale, swirlScale, 1.0 / arc.Eps,
                 depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
                 spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
+                spec.LipFactor, 0.0, 0.0, 0.0,
             };
             const size_t base = s * k_MantleSourceStride * 4u;
 

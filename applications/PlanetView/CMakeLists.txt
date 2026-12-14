@@ -5,8 +5,6 @@ add_library(planet_view_core STATIC
     "src/PlanetCamera.hpp"
     "src/CaptureImport.cpp"
     "src/CaptureImport.hpp"
-    "src/Drainage.cpp"
-    "src/Drainage.hpp"
     "src/TerrainLod.cpp"
     "src/TerrainLod.hpp"
     "src/ViewOptions.cpp"

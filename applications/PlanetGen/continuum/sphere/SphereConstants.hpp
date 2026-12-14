@@ -94,7 +94,7 @@ namespace continuum::sphere
 
     // Mantle sources (continuum/README.md, "Mantle sources"). The GPU record is k_MantleSourceStride float4s. Arcs are
     // sampled at most k_MantleArcSpacingPerRadius source radii apart, so that the line reads as continuous.
-    constexpr uint32_t k_MantleSourceStride = 5u;
+    constexpr uint32_t k_MantleSourceStride = 6u;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
@@ -122,6 +122,13 @@ namespace continuum::sphere
     constexpr double k_CycleLipRadiusKm = 600.0;
     constexpr double k_CycleLipKm3PerYr = 1.5;
     constexpr double k_CycleLipDurationMy = 2.0;
+    // Upgrade 5.1 tectonicV2 flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
+    constexpr double k_CycleLipV2BreakupRadiusKm = 520.0;
+    constexpr double k_CycleLipV2BreakupThickKm = 7.5;
+    constexpr double k_CycleLipV2TrapRadiusKm = 430.0;
+    constexpr double k_CycleLipV2TrapThickKm = 6.2;
+    constexpr double k_CycleLipV2DurationMy = 3.0;
+    constexpr double k_CycleLipV2Trait = 0.85;
     // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); a typical hotspot less
     constexpr int32_t k_CycleHotspotCount = 3;
     constexpr double k_CycleHotspotRadiusKm = 150.0;
@@ -168,6 +175,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
+    constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
@@ -198,10 +206,12 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };

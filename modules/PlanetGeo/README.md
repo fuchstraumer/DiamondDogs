@@ -81,6 +81,25 @@ form is exact at every level, so there is one path for all levels.
 double map. The offset error is 5e-7 to 8e-7 of the patch width at every level (0.9 mm in a 1.6 km patch at Earth
 radius; 3.6 m for a whole face). Absolute directions are within 1e-6.
 
+## Drainage (`geo/Drainage.hpp`)
+
+`ClassifyDrainage(healpix_order, elevation_m, planet_radius_m)` finds where water goes on the whole planet, on the nested
+HEALPix cells of one height field (metres above sea level). It changes no height. CPU, about 30 ms at order 7.
+PlanetView draws it; PlanetContinuumSphere can call it at its capture cadence. Tests: `planet_geo_tests`, suite
+`Drainage`. Ocean cells are the cells below sea level (an enclosed basin below sea level counts as ocean).
+
+- **Priority-flood** (Barnes, Lehman and Mulla 2014) from the coastal land cells: each land cell gets a filled level,
+  the lowest height that water must rise to on a path to the ocean. Equal levels pop first in, first out, so flow
+  crosses a flat toward its outlet. The pop order is a topological order: a cell's receiver always pops before it.
+- **Receiver:** steepest descent on the filled surface (diagonal neighbours count sqrt(2) further); on a flat,
+  a filled depression included, the flood parent. Both go to a cell that popped earlier, so no path has a cycle.
+- **Drainage area:** each cell gives its total to its receiver, in reverse pop order. The HEALPix cells have equal
+  area. **Outlet:** the last land cell on the path, which labels the basin.
+- **Closed depressions:** the cells with a filled level above their elevation, joined by neighbours at the same
+  level. Each records its spill level, spill cell (the first cell on the path out), cell count and depth. They are
+  recorded, not filled: precipitation later decides which become lakes, terminal basins or breached channels.
+- **No ocean:** the planet drains to its lowest cell.
+
 ## Precision
 
 Positions are `math::Double3` (`math/MathDouble.hpp`). Leave double early: subtract two positions (a point minus the

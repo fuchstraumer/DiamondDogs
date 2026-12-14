@@ -59,6 +59,7 @@ namespace continuum::sphere
         double SwirlKmPerMy;       // peak speed around the source, counter-clockwise seen from above
         double DepositKm3PerYr;    // crust volume added per year (0: none)
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
+        double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
         double StartMy;
         double RampInMy;
         double EndMy;
@@ -96,6 +97,7 @@ namespace continuum::sphere
         double ArcDepositRate;
         double FlexureTeKm;
         double FlexureGain;
+        double LipScale;
         CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;
@@ -229,6 +231,7 @@ namespace continuum::sphere
         GraphicsResource Volc;
         GraphicsResource Trait;
         GraphicsResource Damage;
+        GraphicsResource Lip;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
@@ -303,6 +306,7 @@ namespace continuum::sphere
         std::vector<float> CapturedVolc;
         std::vector<float> CapturedTrait;
         std::vector<float> CapturedDamage;
+        std::vector<float> CapturedLip;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;

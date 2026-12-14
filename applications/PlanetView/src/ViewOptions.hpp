@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
 #define DIAMOND_DOGS_PLANET_VIEW_OPTIONS_HPP
 #include "PlanetCamera.hpp"
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -33,6 +34,10 @@ namespace planet_view
         bool GpuTimings;
         // --overlay=rivers|basins|depressions: the drainage overlay at start, as TerrainOverlay values (0: none)
         uint32_t Overlay;
+        // --sun=lat,lon (degrees): the subsolar point at start; without it 15, 30
+        std::optional<std::array<double, 2>> Sun;
+        // --exposure=EV: the exposure at start; without it 0
+        std::optional<double> ExposureEv;
     };
 
     // Reads --capture=<dir> and --time-my=<t> (both required), and --frames=N, --validation=off and

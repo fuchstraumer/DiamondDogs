@@ -1,5 +1,6 @@
 set(PLANET_GEO_TEST_SOURCES
     test_main.cpp
+    test_drainage.cpp
     test_healpix.cpp
     test_sphere_shape.cpp
 )

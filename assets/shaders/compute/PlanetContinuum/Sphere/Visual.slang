@@ -88,7 +88,7 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
-internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float flexOffsetKm, float seaLevelKm)
+internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float flexOffsetKm, float seaLevelKm)
 {
     // Smooth blend from Parsons-Sclater seafloor + buoyant seamount relief (T = 0) to continental Airy isostasy (T >= 20 km)
     const float elevPerT = 1.0f - 2800.0f / 3300.0f;
@@ -127,8 +127,11 @@ internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float f
             col = lerp(float3(0.33f, 0.36f, 0.42f), float3(0.72f, 0.75f, 0.80f), (s - 0.72f) / 0.28f);
         }
 
-        const float volcFrac = (tVal > 1.0f) ? saturate(volcVal / tVal * 2.5f) : 0.0f;
-        return lerp(col, float3(0.36f, 0.22f, 0.16f), volcFrac * 0.45f);
+        const float nonLipVolc = max(volcVal - lipVal, 0.0f);
+        const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.5f) : 0.0f;
+        col = lerp(col, float3(0.36f, 0.22f, 0.16f), volcFrac * 0.45f);
+        const float lipFrac = saturate(lipVal / 6.0f);
+        return lerp(col, float3(0.24f, 0.22f, 0.21f), lipFrac * 0.55f);
     }
 
     if (h < 0.0f)
@@ -158,9 +161,12 @@ internal float3 AtlasColor(float tVal, float volcVal, float oceanElevKm, float f
         col = lerp(float3(0.55f, 0.44f, 0.38f), float3(0.95f, 0.95f, 0.97f), (s - 0.85f) / 0.15f);
     }
 
-    // Subtle volcanic tint
-    const float volcFrac = (tVal > 1.0f) ? saturate(volcVal / tVal * 2.5f) : 0.0f;
-    return lerp(col, float3(0.85f, 0.22f, 0.14f), volcFrac * 0.55f);
+    // Subtle volcanic tint (non-LIP arcs/hotspots in red; flood-basalt traps in dark charcoal basalt)
+    const float nonLipVolc = max(volcVal - lipVal, 0.0f);
+    const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.5f) : 0.0f;
+    col = lerp(col, float3(0.85f, 0.22f, 0.14f), volcFrac * 0.55f);
+    const float lipFrac = saturate(lipVal / 6.0f);
+    return lerp(col, float3(0.26f, 0.24f, 0.26f), lipFrac * 0.55f);
 }
 
 internal float3 ThicknessColor(float tVal)
@@ -420,6 +426,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     const uint pix = HealpixVecToPix(here.Dir, Uniforms.Order);
     const float tVal = ThicknessIn[pix];
     const float volcVal = VolcIn[pix];
+    const float lipVal = LipIn[pix];
     const float oceanElevKm = OceanElevIn[pix];
     const float flexOffsetKm = FlexureOffsetIn[pix];
     const bool land = IsAboveSea(tVal, seaLevelKm);
@@ -429,7 +436,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     switch (panel)
     {
     case k_PanelAtlas:
-        rgb = AtlasColor(tVal, volcVal, oceanElevKm, flexOffsetKm, seaLevelKm);
+        rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, seaLevelKm);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
@@ -444,7 +451,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
         rgb = EdotColor(tVal, EdotIn[pix]);
         break;
     default:
-        rgb = 0.6f * AtlasColor(tVal, volcVal, oceanElevKm, flexOffsetKm, seaLevelKm);
+        rgb = 0.6f * AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, seaLevelKm);
         break;
     }
 

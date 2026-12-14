@@ -1,9 +1,11 @@
 # planet_geo: geometry for bodies at planet scale, with no GPU. HEALPix in the nested scheme and the surface shape
 # interface (README.md). PlanetView uses it.
 ADD_MODULE(planet_geo
+    "include/geo/Drainage.hpp"
     "include/geo/Healpix.hpp"
     "include/geo/SphereShape.hpp"
     "include/geo/SurfaceShape.hpp"
+    "src/Drainage.cpp"
     "src/Healpix.cpp"
     "src/SphereShape.cpp")
 

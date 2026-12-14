@@ -71,6 +71,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
             CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
+            CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Lip", bufs.Lip) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
@@ -319,6 +320,7 @@ namespace continuum::sphere
     std::vector<float> capturedVolc;
     std::vector<float> capturedTrait;
     std::vector<float> capturedDamage;
+    std::vector<float> capturedLip;
     std::vector<float> capturedEdot;
     std::vector<float> capturedOceanElev;
     std::vector<float> capturedFlexureOffset;
@@ -647,6 +649,13 @@ namespace continuum::sphere
 
                 capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
 
+                if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell))
+                {
+                    return false;
+                }
+
+                capturedLip.insert(capturedLip.end(), scratchCell.begin(), scratchCell.end());
+
                 if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell))
                 {
                     return false;
@@ -792,6 +801,7 @@ namespace continuum::sphere
         out_result.CapturedVolc = std::move(capturedVolc);
         out_result.CapturedTrait = std::move(capturedTrait);
         out_result.CapturedDamage = std::move(capturedDamage);
+        out_result.CapturedLip = std::move(capturedLip);
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
@@ -832,6 +842,7 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
                     WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
+                    WriteBinaryFloats(options.OutDir / "lip_frames.f32", result.CapturedLip) &&
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
                     WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset);
@@ -856,6 +867,8 @@ namespace continuum::sphere
                 rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
                 rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
                                         options.FlexureTeKm, options.FlexureGain);
+                rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
+                rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
                 rawIndex << "  \"frames\": [\n";
 
                 for (size_t i = 0; i < result.RawTimes.size(); ++i)
@@ -979,6 +992,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
+        WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);
         WaitAndDestroy(resources, bufs.Volc);

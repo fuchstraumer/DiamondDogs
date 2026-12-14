@@ -19,11 +19,15 @@ namespace loom
 
 class ResourceContext;
 
+namespace geo
+{
+    struct DrainageField;
+}
+
 // The terrain: one opaque producer of the SceneDeferred GBuffer (README.md, "Terrain" and "Terrain LOD")
 namespace planet_view
 {
     struct HeightField;
-    struct DrainageField;
 
     // What the terrain shows over its colour (README.md, "Drainage classification"); the values are the shader's
     enum class TerrainOverlay : uint32_t
@@ -76,7 +80,7 @@ namespace planet_view
     public:
         TerrainResources(ResourceContext& resource_context,
                          const HeightField& field,
-                         const DrainageField& drainage,
+                         const geo::DrainageField& drainage,
                          double planet_radius);
         ~TerrainResources();
         TerrainResources(const TerrainResources&) = delete;
@@ -102,9 +106,11 @@ namespace planet_view
         TerrainLodReport report{};
         GraphicsResource heights{};
         GraphicsResource drainageImage{};
+        GraphicsResource basaltImage{};
         // the creation futures, until the first Supply hands them to the graph (their transfer tickets)
         rhi::ResourceFuture<GraphicsResource> heightsCreation{};
         rhi::ResourceFuture<GraphicsResource> drainageCreation{};
+        rhi::ResourceFuture<GraphicsResource> basaltCreation{};
         std::array<GraphicsResource, k_TerrainUploadSlots> frameRing{};
         std::array<GraphicsResource, k_TerrainUploadSlots> patchRing{};
     };

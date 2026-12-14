@@ -14,7 +14,7 @@ namespace planet_view
             "usage: PlanetView --capture=<PlanetGen capture dir with raw_frames.json> --time-my=<simulation time in My> "
             "[--frames=N] [--validation=off] [--screenshot-frame=N] [--sky=<BC6H cube map .ktx from megapack cube>] "
             "[--camera=<lat>,<lon>,<distance km>,<heading>,<tilt> (degrees)] [--gpu-timings] "
-            "[--overlay=rivers|basins|depressions]";
+            "[--overlay=rivers|basins|depressions] [--sun=<lat>,<lon>] [--exposure=<EV>]";
 
         [[nodiscard]] std::optional<std::string_view> ValueOf(std::string_view argument, std::string_view prefix)
         {
@@ -117,6 +117,8 @@ namespace planet_view
         std::optional<std::filesystem::path> skyCube;
         std::optional<CameraPose> camera;
         uint32_t overlay = 0u;
+        std::optional<std::array<double, 2>> sun;
+        std::optional<double> exposure;
 
         for (const std::string_view argument : arguments)
         {
@@ -181,6 +183,34 @@ namespace planet_view
                 continue;
             }
 
+            if (const std::optional<std::string_view> point = ValueOf(argument, "--sun="))
+            {
+                const size_t comma = point->find(',');
+                const std::optional<double> latitude = Number(point->substr(0, comma));
+                const std::optional<double> longitude =
+                    (comma == std::string_view::npos) ? std::nullopt : Number(point->substr(comma + 1));
+
+                if (!latitude || !longitude || std::abs(*latitude) > 90.0)
+                {
+                    return std::unexpected(std::format("--sun: '{}' is not <lat>,<lon> in degrees\n{}", *point, k_Usage));
+                }
+
+                sun = std::array<double, 2>{ *latitude, *longitude };
+                continue;
+            }
+
+            if (const std::optional<std::string_view> ev = ValueOf(argument, "--exposure="))
+            {
+                exposure = Number(*ev);
+
+                if (!exposure)
+                {
+                    return std::unexpected(std::format("--exposure: '{}' is not a number\n{}", *ev, k_Usage));
+                }
+
+                continue;
+            }
+
             if (const std::optional<std::string_view> name = ValueOf(argument, "--overlay="))
             {
                 constexpr std::array<std::string_view, 4> k_Overlays{ "none", "rivers", "basins", "depressions" };
@@ -234,6 +264,8 @@ namespace planet_view
             .Camera = camera,
             .GpuTimings = gpuTimings,
             .Overlay = overlay,
+            .Sun = sun,
+            .ExposureEv = exposure,
         };
     }
 }

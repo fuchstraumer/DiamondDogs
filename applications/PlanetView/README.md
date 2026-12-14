@@ -12,7 +12,7 @@ stage. The terrain plan section 12 has the T0 design; "Terrain LOD" below has T1
 ## Run
 
 ```
-PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>] [--gpu-timings] [--overlay=rivers|basins|depressions]
+PlanetView --capture=<capture dir> --time-my=<t> [--sky=<cube.ktx>] [--frames=N] [--screenshot-frame=N] [--validation=off] [--camera=<lat>,<lon>,<distance km>,<heading>,<tilt>] [--gpu-timings] [--overlay=rivers|basins|depressions] [--sun=<lat>,<lon>] [--exposure=<EV>]
 ```
 
 - `--capture`: a PlanetContinuumSphere output folder with `raw_frames.json` and `T_frames.f32`
@@ -88,23 +88,20 @@ A stand-in until the procedural space sky: a cube map made from an HDRI, behind 
   and frame, gain already applied) to the elevation above. A capture run with Te 0 writes the file with zeros. Te and
   gain are read for display only.
 
-## Drainage classification (`src/Drainage.*`; erosion plan E0.5)
+## Flood basalt (`lip_file`, captures from 2026-12-13 on)
 
-After the import, `ClassifyDrainage` finds where water goes on the whole planet, on the HEALPix cells of the height
-field. It changes no height. Ocean cells are the cells below sea level (an enclosed basin below sea level counts as
-ocean).
+When `raw_frames.json` names `lip_file` (with `lip_scale`), the import reads the km of layered flood-basalt cover per cell
+(PlanetContinuumSphere Upgrade 5.1, `--lip-scale`). It goes to a third face texture, `Planet.Terrain.Basalt` (R32F,
+the heights layout; zeros for a capture with none). The terrain shades land with cover as dark grey-brown trap rock,
+fading in over the first 0.6 km of cover, with one band per 400 m of elevation (the lower part of each band darker) so
+the stacked flows read as steps. The cover does not change the height: the elevation already holds it.
 
-- **Priority-flood** (Barnes, Lehman and Mulla 2014) from the coastal land cells: each land cell gets a filled level,
-  the lowest height that water must rise to on a path to the ocean. Equal levels pop first in, first out, so flow
-  crosses a flat toward its outlet. The pop order is a topological order: a cell's receiver always pops before it.
-- **Receiver:** steepest descent on the filled surface (diagonal neighbours count sqrt(2) further); on a flat,
-  a filled depression included, the flood parent. Both go to a cell that popped earlier, so no path has a cycle.
-- **Drainage area:** each cell gives its total to its receiver, in reverse pop order. The HEALPix cells have equal
-  area. **Outlet:** the last land cell on the path, which labels the basin.
-- **Closed depressions:** the cells with a filled level above their elevation, joined by neighbours at the same
-  level. Each records its spill level, spill cell (the first cell on the path out), cell count and depth. They are
-  recorded, not filled: precipitation later decides which become lakes, terminal basins or breached channels.
-- **No ocean:** the planet drains to its lowest cell.
+`--sun=<lat>,<lon>` and `--exposure=<EV>` set the subsolar point and the exposure at start, for screenshots of a
+region away from the default sun (15, 30).
+
+## Drainage classification (`geo::ClassifyDrainage`; erosion plan E0.5)
+
+After the import, PlanetView runs PlanetGeo's drainage classification on the height field (`modules/PlanetGeo/README.md`, "Drainage" explains it).
 
 The program prints one line: the cost (about 30 ms at order 7 on the CPU), the outlets, the five largest basins
 and the depressions. Tests: every land cell reaches the ocean, the area at the outlets equals the land area, a

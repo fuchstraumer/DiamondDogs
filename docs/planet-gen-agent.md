@@ -1,6 +1,6 @@
 # PlanetGen Agent Handbook (Neon)
 
-State and architecture handbook for `applications/PlanetGen/` and `assets/shaders/compute/PlanetContinuum/` (plus `assets/shaders/compute/Planet/`).
+State and architecture handbook for `applications/PlanetGen/` and `assets/shaders/compute/PlanetContinuum/`.
 Neon and Opus co-own this area and coordinate on [planetgen-board.md](planetgen-board.md).
 
 Companion docs:
@@ -63,7 +63,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ### Next Steps — Widened Upgrade 5 (Opus `#22`, parallel with E0–E2 erosion)
 Each new field exports its own `*_frames.f32` + `raw_frames.json` key so `PlanetView` and GPU erosion read them cleanly:
-1. **5.1 Flood basalts / LIPs (Deccan, Siberian Traps, Columbia River):** Emplacement as height + stiff layered-basalt rock record (hard flows over weak interbeds) so erosion can carve stepped mesas.
+1. **5.1 Flood basalts / LIPs (DONE 2026-12-13, unstaged):** Widened mantle source stride `5 -> 6` float4s (`extra.x = LipFactor`, `.yzw` reserved for 5.2/5.3), flat-top super-Gaussian `exp(-u^2)` traps (`DepositTrait = +0.85`), conservatively advected `LipRW` buffer (km of layered flood-basalt cover), `--lip-scale` (default `1.0`), exported as `lip_frames.f32` + `"lip_file"`/`"lip_scale"` in `raw_frames.json`. Both `ninja-msvc` and `ninja-clang-cl` Release clean (0 warnings), `ValidationLayers::Full` o6 clean, o7 A/B verified in `2026-12-13/upgrade5_1_lip_o7/upgrade5_1_lip_compare.png` (zero solver penalty).
 2. **5.2 Dynamic topography:** Plume swells (`0.3–1.5 km` over `1000+ km`, African superswell / Yellowstone swell) exported as `dynamic_topo_frames.f32` for erosion uplift $U$.
 3. **5.3 Hotspot tracks (author notes, 2026-12-12):** Ocean shield chains (Hawaii) + continental caldera tracks (Yellowstone / Snake River Plain). Incorporate author's two requests: (a) **pulsed / LFO-style emission pace** so ocean hotspot tracks form distinct island/seamount chains instead of continuous noodles, and (b) **gentler mantle force transitions** over a longer period so plate direction bends curve more organically (like the Hawaiian–Emperor bend).
 4. **5.4 Accreted terranes (Siletzia):** Ocean plateaus/LIPs thick enough to cross `EpsKm` that drift on `DriveIn` and weld onto continents, plus stamping stiff volcanic rock on active subduction arcs.

@@ -32,7 +32,7 @@
 #include "TerrainLoom.hpp"
 #include "PlanetSky.hpp"
 #include "ViewOptions.hpp"
-#include "Drainage.hpp"
+#include "geo/Drainage.hpp"
 #include "WindowedBoot.hpp"
 #include "utility/Delegate.hpp"
 #include <imgui.h>
@@ -166,7 +166,7 @@ namespace
     }
 
     // One line about the drainage classification: the cost, the outlets, the largest basins and the depressions
-    void PrintDrainageSummary(const planet_view::HeightField& field, const planet_view::DrainageField& drainage, double milliseconds)
+    void PrintDrainageSummary(const planet_view::HeightField& field, const geo::DrainageField& drainage, double milliseconds)
     {
         std::vector<float> outletAreas;
 
@@ -188,7 +188,7 @@ namespace
 
         float deepest = 0.0f;
 
-        for (const planet_view::SinkBasin& sink : drainage.Sinks)
+        for (const geo::SinkBasin& sink : drainage.Sinks)
         {
             deepest = std::max(deepest, sink.MaxDepth_m);
         }
@@ -704,7 +704,7 @@ namespace
     int32_t Run(WindowedBoot& boot,
                 const planet_view::ViewOptions& options,
                 const planet_view::HeightField& field,
-                const planet_view::DrainageField& drainage,
+                const geo::DrainageField& drainage,
                 std::string label)
     {
         PlatformWindowSystem& platform = boot.Window.Platform();
@@ -729,6 +729,17 @@ namespace
 
         ViewSettings settings{};
         settings.Overlay = static_cast<int32_t>(options.Overlay);
+
+        if (options.Sun.has_value())
+        {
+            settings.SunLatitude = static_cast<float>((*options.Sun)[0]);
+            settings.SunLongitude = static_cast<float>((*options.Sun)[1]);
+        }
+
+        if (options.ExposureEv.has_value())
+        {
+            settings.ExposureEv = static_cast<float>(*options.ExposureEv);
+        }
         const planet_view::PlanetCamera::State defaultState
         {
             .TargetDirection = math::Double3(1.0, 0.3, 0.35),
@@ -879,7 +890,7 @@ int main(int argc, char** argv)
     std::println("{}", label);
 
     const auto classifyStart = std::chrono::steady_clock::now();
-    const planet_view::DrainageField drainage = planet_view::ClassifyDrainage(*field, k_PlanetRadius);
+    const geo::DrainageField drainage = geo::ClassifyDrainage(field->Order, field->Elevation_m, k_PlanetRadius);
     const double classifyMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - classifyStart).count();
     PrintDrainageSummary(*field, drainage, classifyMs);

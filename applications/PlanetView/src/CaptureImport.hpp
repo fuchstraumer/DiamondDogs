@@ -48,6 +48,14 @@ namespace planet_view
         double Gain;
     };
 
+    // Flood basalt from raw_frames.json "lip_file" (PlanetContinuumSphere --lip-scale, 2026-12-13 and later): the km of
+    // layered flood-basalt cover per cell and frame (0 <= cover <= T). Scale is the run's setting, for display only.
+    struct FloodBasalt
+    {
+        std::filesystem::path File;
+        double Scale;
+    };
+
     // Absolute elevation (km, before the sea level) of one cell: the law alone, or with bathymetry the smooth blend
     // from the ocean floor (T = 0) to Airy isostasy (T >= BlendKm) (README.md, "Capture import")
     [[nodiscard]] double ElevationKm(const ElevationLaw& law, double thickness_km) noexcept;
@@ -72,6 +80,8 @@ namespace planet_view
         std::optional<OceanBathymetry> Ocean;
         // absent in captures without "flexure_offset_file" (local Airy isostasy only)
         std::optional<FlexureOffset> Flexure;
+        // absent in captures without "lip_file"
+        std::optional<FloodBasalt> Basalt;
         std::vector<RawFrameInfo> Frames;
     };
 
@@ -86,6 +96,8 @@ namespace planet_view
     {
         uint32_t Order;
         std::vector<float> Elevation_m;
+        // flood-basalt cover per cell (km); empty when the capture has none
+        std::vector<float> FloodBasalt_km;
     };
 
     [[nodiscard]] std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame);

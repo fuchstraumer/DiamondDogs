@@ -1,6 +1,6 @@
 #include "TerrainLoom.hpp"
 #include "CaptureImport.hpp"
-#include "Drainage.hpp"
+#include "geo/Drainage.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomGraph.hpp"
@@ -38,6 +38,7 @@ namespace planet_view
         constexpr loom::ResourceKey<loom::Buffer> k_TerrainPatches{ "Planet.Terrain.Patches" };
         constexpr loom::ResourceKey<loom::Image> k_Heights{ "Planet.Terrain.Heights" };
         constexpr loom::ResourceKey<loom::Image> k_Drainage{ "Planet.Terrain.Drainage" };
+        constexpr loom::ResourceKey<loom::Image> k_Basalt{ "Planet.Terrain.Basalt" };
         constexpr loom::ResourceKey<loom::Sampler> k_HeightSampler{ "Planet.Terrain.HeightSampler" };
         constexpr loom::SequenceKey k_TerrainSequence{ "Planet.Terrain.Sequence" };
         constexpr loom::PassKey k_TerrainPass{ "Planet.Terrain.GBuffer" };
@@ -203,7 +204,7 @@ namespace planet_view
         // The drainage texels: x = log10 of the drainage area (km^2), y = a basin hue in [0, 1) from the outlet cell,
         // z = the pond depth (m, above 0 inside a closed depression), w = log10 of the whole basin's area (km^2), the
         // area at its outlet. Ocean: 0 everywhere.
-        [[nodiscard]] std::vector<float> DrainageLayers(const DrainageField& drainage)
+        [[nodiscard]] std::vector<float> DrainageLayers(const geo::DrainageField& drainage)
         {
             const size_t cellCount = drainage.Area_km2.size();
             std::array<std::vector<float>, 4> channels{};
@@ -249,7 +250,7 @@ namespace planet_view
 
     TerrainResources::TerrainResources(ResourceContext& resource_context,
                                        const HeightField& field,
-                                       const DrainageField& drainage,
+                                       const geo::DrainageField& drainage,
                                        double planet_radius) :
         resources{ &resource_context },
         radius{ planet_radius },
@@ -266,6 +267,14 @@ namespace planet_view
         drainageCreation = CreateFaceImage(resource_context, drainage.Order, drainageLayers, CommonFormats::RGBA32_Float,
                                            "Planet.Terrain.Drainage");
         drainageImage = WaitFor(resource_context, drainageCreation);
+
+        // flood-basalt cover (km); a capture with none gets zeros
+        const std::vector<float> basaltCells = field.FloodBasalt_km.empty() ? std::vector<float>(field.Elevation_m.size(), 0.0f)
+                                                                            : field.FloodBasalt_km;
+        const std::vector<float> basaltLayers = FaceLayersWithApron(field.Order, basaltCells);
+        basaltCreation = CreateFaceImage(resource_context, field.Order, basaltLayers, CommonFormats::R32_Float,
+                                         "Planet.Terrain.Basalt");
+        basaltImage = WaitFor(resource_context, basaltCreation);
 
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
         {
@@ -297,11 +306,13 @@ namespace planet_view
         {
             graph.Supply(k_Heights, std::move(heightsCreation), k_HeightsReaders);
             graph.Supply(k_Drainage, std::move(drainageCreation), k_HeightsReaders);
+            graph.Supply(k_Basalt, std::move(basaltCreation), k_HeightsReaders);
         }
         else
         {
             graph.Supply(k_Heights, resources->ReferenceResource(heights), k_HeightsReaders);
             graph.Supply(k_Drainage, resources->ReferenceResource(drainageImage), k_HeightsReaders);
+            graph.Supply(k_Basalt, resources->ReferenceResource(basaltImage), k_HeightsReaders);
         }
 
         graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[0]));
@@ -441,8 +452,10 @@ namespace planet_view
 
         heightsCreation = rhi::ResourceFuture<GraphicsResource>{};
         drainageCreation = rhi::ResourceFuture<GraphicsResource>{};
+        basaltCreation = rhi::ResourceFuture<GraphicsResource>{};
         destroy(heights);
         destroy(drainageImage);
+        destroy(basaltImage);
 
         for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
         {
@@ -466,6 +479,7 @@ namespace planet_view
         const loom::ImageExpectation drainageExpectation =
             loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA32Float, static_cast<int32_t>(geo::k_HealpixFaceCount));
         graph.Import(loom::ImportDeclaration{ .Key = k_Drainage, .Expectation = drainageExpectation });
+        graph.Import(loom::ImportDeclaration{ .Key = k_Basalt, .Expectation = heightsExpectation });
 
         SamplerCreateInfo sampler{};
         sampler.MagFilter = ImageFilteringMode::Linear;
@@ -486,6 +500,7 @@ namespace planet_view
             pass.Bind("TerrainPatches", k_TerrainPatches);
             pass.Bind("Heights", k_Heights);
             pass.Bind("Drainage", k_Drainage);
+            pass.Bind("Basalt", k_Basalt);
             pass.Bind("HeightSampler", k_HeightSampler);
             pass.Color(0, Scene::BaseColorKey(), loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);
             pass.Color(1, Scene::NormalKey(), loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);

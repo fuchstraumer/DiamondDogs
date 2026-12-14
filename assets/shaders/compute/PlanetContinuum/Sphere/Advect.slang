@@ -227,6 +227,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
     float dVolc = 0.0f;
     float dTrait = 0.0f;
     float dDamage = 0.0f;
+    float dLip = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -254,12 +255,14 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         dVolc += signedDelta * (VolcIn[up] * invTUp);
         dTrait += signedDelta * (TraitIn[up] * invTUp);
         dDamage += signedDelta * (DamageIn[up] * invTUp);
+        dLip += signedDelta * (LipIn[up] * invTUp);
     }
 
     const float tEuler = max(ThicknessIn[idx] + dT * invArea, 0.0f);
     const float vEuler = max(VolcIn[idx] + dVolc * invArea, 0.0f);
     const float trEuler = TraitIn[idx] + dTrait * invArea;
     const float dmgEuler = max(DamageIn[idx] + dDamage * invArea, 0.0f);
+    const float lipEuler = max(LipIn[idx] + dLip * invArea, 0.0f);
 
     if (isStage2 != 0u)
     {
@@ -268,6 +271,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         VolcOut[idx] = 0.5f * (VolcBaseIn[idx] + vEuler);
         TraitOut[idx] = 0.5f * (TraitBaseIn[idx] + trEuler);
         DamageOut[idx] = 0.5f * (DamageBaseIn[idx] + dmgEuler);
+        LipOut[idx] = 0.5f * (LipBaseIn[idx] + lipEuler);
     }
     else
     {
@@ -275,6 +279,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         VolcOut[idx] = vEuler;
         TraitOut[idx] = trEuler;
         DamageOut[idx] = dmgEuler;
+        LipOut[idx] = lipEuler;
     }
 }
 

@@ -55,7 +55,7 @@ struct SphereUniforms
     float FlexureLambdaKm2;
 
     float FlexureGain;
-    float FlexurePad1;
+    float LipScale;
     float FlexurePad2;
     float FlexurePad3;
 };
@@ -85,6 +85,9 @@ StructuredBuffer<float> TraitIn;
 
 RWStructuredBuffer<float> DamageRW;
 StructuredBuffer<float> DamageIn;
+
+RWStructuredBuffer<float> LipRW;
+StructuredBuffer<float> LipIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;
@@ -199,11 +202,15 @@ RWStructuredBuffer<float> TraitOut;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> DamageOut;
 
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> LipOut;
+
 // Stage-0 backup for SSP-RK2 Heun blend
 StructuredBuffer<float> ThicknessBaseIn;
 StructuredBuffer<float> VolcBaseIn;
 StructuredBuffer<float> TraitBaseIn;
 StructuredBuffer<float> DamageBaseIn;
+StructuredBuffer<float> LipBaseIn;
 
 // GPU map sheet output (RGBA8_UNORM) for FrameCapture
 [ls_resource_tags("Access:WriteOnly")]

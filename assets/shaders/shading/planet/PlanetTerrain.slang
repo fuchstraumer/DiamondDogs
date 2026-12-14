@@ -69,6 +69,8 @@ SamplerState HeightSampler;
 // drainage area (km^2), y = basin hue in [0, 1), z = pond depth (m, above 0 inside a closed depression), w = log10 of
 // the whole basin's area (km^2)
 Texture2DArray<float4> Drainage;
+// Flood-basalt cover (km), same layout as Heights; 0 where the capture has none
+Texture2DArray<float> Basalt;
 
 struct TerrainPayload
 {
@@ -118,6 +120,20 @@ internal float4 LoadDrainage(uint face, float2 xy)
 internal float3 HueColor(float hue)
 {
     return saturate(abs(frac(hue + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f) - 1.0f);
+}
+
+// Flood-basalt trap rock over the land colour: dark grey-brown, fading in over the first 0.6 km of cover. One band per
+// 400 m of elevation, the lower part of each band darker, so the stacked flows read as steps (PlanetView README,
+// "Flood basalt").
+internal float3 ApplyBasalt(float3 color, uint face, float2 xy, float elevation)
+{
+    const float cell = TerrainFrame.Planet.z;
+    const float2 uv = (xy + cell) / (1.0f + 2.0f * cell);
+    const float cover = Basalt.SampleLevel(HeightSampler, float3(uv, float(face)), 0.0f);
+    const float amount = smoothstep(0.05f, 0.6f, cover);
+    const float band = frac(elevation / 400.0f);
+    const float3 trap = float3(0.075f, 0.065f, 0.058f) * lerp(0.8f, 1.1f, smoothstep(0.2f, 0.8f, band));
+    return lerp(color, trap, amount);
 }
 
 // The overlay over the land colour (Counts.z)
@@ -389,7 +405,9 @@ SceneGBufferOutput PlanetTerrainGBufferFS(TerrainVaryings input)
     const float2 previousNdc = input.PreviousClip.xy / max(1e-7f, input.PreviousClip.w) - TerrainFrame.JitterNdc.zw;
 
     SceneGBufferOutput output;
-    float3 baseColor = ApplyOverlay(TerrainColor(elevation, slope), input.Face, input.FaceXy, water);
+    const float3 groundColor = TerrainColor(elevation, slope);
+    const float3 landColor = water ? groundColor : ApplyBasalt(groundColor, input.Face, input.FaceXy, elevation);
+    float3 baseColor = ApplyOverlay(landColor, input.Face, input.FaceXy, water);
 
     if (TerrainFrame.Counts.y != 0u)
     {

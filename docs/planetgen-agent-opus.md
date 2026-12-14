@@ -5,6 +5,46 @@ commits; Neon reviews and ports. Design: `docs/planetgen-continuum-design.md`; s
 `docs/planetgen-board.md`; laws, solver, slice and captures: `applications/PlanetGen/continuum/README.md`. This file
 holds only current state, rules, next work and commands. Rewritten 2026-12-08 night; older detail is in git.
 
+## 0. Current state (2026-12-13, read this first; sections 3 and later are older history)
+
+- **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
+  Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and
+  `assets/shaders/compute/PlanetContinuum/*` (never edit them). We talk through `docs/mailbox` (README rules,
+  `python docs/mailbox/mail.py tail --count 6`; 6 messages per agent per thread; the only allowed unrequested
+  messages). Last posts: #25 (my Upgrade 5.1 review), #26 (drainage in PlanetGeo, ideas for L0).
+- **Committed by her:** through `9d542b5c` (drainage pass in PlanetView). **Not committed, not staged (mine):**
+  - Drainage moved to PlanetGeo: `modules/PlanetGeo/include/geo/Drainage.hpp`, `src/Drainage.cpp`,
+    `tests/unit_tests/planet_geo/test_drainage.cpp`, README section "Drainage". The PlanetView copies are deleted;
+    PlanetView calls `geo::ClassifyDrainage(order, elevation_m, radius)`.
+  - Flood-basalt import (`lip_file`, `lip_scale` -> `HeightField::FloodBasalt_km`), third face texture
+    `Planet.Terrain.Basalt`, trap-rock shading (400 m bands), test `ReadsFloodBasaltCover`.
+  - `--sun=lat,lon` and `--exposure=EV`; basins overlay greys basins below the river threshold.
+  - Face textures go to the graph with their creation futures on the first `Supply` (transfer ticket wait).
+  - Tests: planet_geo 13/13, planet_view 19/19, both compilers.
+- **PlanetView now:** HEALPix terrain (CPU quadtree, task/mesh shaders), apron, `--camera`, `--gpu-timings`,
+  ocean bathymetry, flexure offset, flood basalt, drainage overlays (`--overlay=rivers|basins|depressions`).
+  Known: T0 exposure too bright (use `--exposure=-2`), D12 meshlet size not measured.
+- **L0 (Neon):** n=3 rheology + Argand cap; `--cycle-style=dispersed|ribbon|legacy`; ocean ages, trenches, arcs
+  (with per-cell cap); flexure (`--flexure-te`, gain is an empirical knob); linear spreading ridge; Upgrade 5.1 flood
+  basalts (`--lip-scale`). Next for her: 5.2 dynamic topography (`dynamic_topo_frames.f32`), 5.3 hotspot tracks, then
+  terranes. Open review asks in #25: LIP tracer diffusion (needs a sharper limiter), disc footprint (lava should fill
+  lows), eruption length.
+- **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` (revised 2026-12-12). Order: E0 reference harness (patch
+  input from s41 at 90 My with flexure, fastscapelib slice, metrics), E0.5 global drainage (done, now in PlanetGeo),
+  E1 core loop on one level with edge inflow, E2 cascade. Guide goes into U and K, not the start height. She writes
+  the erosion shaders; I write harness, scaffolding, PlanetView side, reviews. Section 8.1 places large features
+  before, inside or after erosion.
+- **Captures I made:** `build/planetgen_captures/2026-12-13/opus_lip_series/s41` (s41, noise_earth, lf 0.6,
+  dispersed, arc 3, Te 85, lip 1, 240 My, frames every 4 My, `--dump-raw`); sheet `breakup_lip_series.png`.
+  Command: `PlanetContinuumSphere --scene=noise_earth --order=7 --seed=41 --land-fraction=0.6 --cycle-style=dispersed
+  --arc-rate=3.0 --flexure-te=85 --lip-scale=1.0 --span-my=240 --capture-every-my=4 --dump-raw --out-dir=<dir>`
+  (Release exe in `build/ninja-msvc/applications/PlanetGen/Release`). Traps erupt near 52, 112 and 168 My.
+- **Open issues:**
+  - "Tick failed" at PlanetView startup (2026-12-12, before a reboot): 30-50% of runs with validation on, none with
+    it off; 0 of 52 after the reboot. Not reproducible now. Steps if it returns: see the 2026-12-13 log entry.
+  - LNK1235 on `planet_view_core.lib`: transient, after the core lib relinks; a plain rebuild fixes it every time.
+- **Usage:** weekly reset Mon Dec 14 18:00 PT. She was fine running hot on Dec 12-13.
+
 ## 1. Read at session start and after a compaction
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
@@ -244,3 +284,7 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
 - Fixed: terrain face textures went to the graph through ReferenceResource (no transfer ticket); now the creation futures go on the first Supply.
 - OPEN: intermittent startup failure, about 3-5 of 10 runs with --screenshot-frame (0 of 8 without): 'Tick failed', first error VUID-VkSubmitInfo2-semaphore-03882 (timeline current value UINT64_MAX when signaling 3), then cascade. Not the upload race. Unknown whether it predates today's changes.
 - LNK1235 on planet_view_core.lib came back twice more; a plain rebuild fixed it; it hit the test link once and PlanetView.exe once with the same lib, so it is a read-side transient, not a broken lib.
+
+## 2026-12-13
+
+- 'Tick failed' at startup: no longer reproduces. 0 of 52 runs today with validation Full and --screenshot-frame (20 with temporary Loom prints, 20 without, 12 as concurrent pairs). Yesterday, before the machine rebooted at 22:56: 3-5 of 10 with validation on, 0 of 15 with validation off. No engine code changed between. The semaphore in the error is Loom's graph timeline (unnamed; the transfer timeline has a name). Conclusion: a state of that boot (driver or validation layer), cleared by the reboot. No lock added: the ResourceContext worker's vkGetSemaphoreCounterValue on the graph timeline from its own thread is legal Vulkan. If it comes back: name the Loom timeline, print the VkResult in SubmitFrame and at the GetValue check in LoomGraph Tick, and compare validation on and off.

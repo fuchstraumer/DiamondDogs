@@ -87,6 +87,7 @@ namespace planet_view
             .LawFromCapture = false,
             .Ocean = std::nullopt,
             .Flexure = std::nullopt,
+            .Basalt = std::nullopt,
             .Frames = {},
         };
 
@@ -136,6 +137,20 @@ namespace planet_view
                 .File = std::filesystem::path(json["flexure_offset_file"].get<std::string>()),
                 .TeKm = json["flexure_te_km"].get<double>(),
                 .Gain = json["flexure_gain"].get<double>(),
+            };
+        }
+
+        if (json.contains("lip_file"))
+        {
+            if (!json.contains("lip_scale"))
+            {
+                return std::unexpected(std::format("{} names lip_file but no lip_scale", indexPath.string()));
+            }
+
+            index.Basalt = FloodBasalt
+            {
+                .File = std::filesystem::path(json["lip_file"].get<std::string>()),
+                .Scale = json["lip_scale"].get<double>(),
             };
         }
 
@@ -231,7 +246,19 @@ namespace planet_view
         }
 
         const double seaLevelKm = index.Frames[frame].SeaLevelKm;
-        HeightField field{ .Order = index.Order, .Elevation_m = std::vector<float>(index.CellCount) };
+        HeightField field{ .Order = index.Order, .Elevation_m = std::vector<float>(index.CellCount), .FloodBasalt_km = {} };
+
+        if (index.Basalt.has_value())
+        {
+            std::expected<std::vector<float>, std::string> basalt = ReadFrame(index, index.Dir / index.Basalt->File, frame);
+
+            if (!basalt.has_value())
+            {
+                return std::unexpected(basalt.error());
+            }
+
+            field.FloodBasalt_km = std::move(*basalt);
+        }
 
         for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
         {

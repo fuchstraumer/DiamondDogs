@@ -12,7 +12,7 @@ namespace
 
     [[nodiscard]] planet_view::HeightField MakeField()
     {
-        planet_view::HeightField field{ .Order = k_Order, .Elevation_m = {} };
+        planet_view::HeightField field{ .Order = k_Order, .Elevation_m = {}, .FloodBasalt_km = {} };
         field.Elevation_m.resize(geo::HealpixPixelCount(k_Order));
 
         for (size_t index = 0u; index < field.Elevation_m.size(); ++index)
