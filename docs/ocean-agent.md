@@ -96,6 +96,14 @@ of this file are in the history. Last compacted 2026-12-14.
   desktop. G-buffer 0.433, FoamStep 0.218 (SM 82 %, ALU-bound: FMA 57, XU 63), water lighting
   0.135, TickRows 0.058, ColumnsResolve 0.049, TAA 0.042, aerial perspective 0.021 (DRAM 92 %), everything else
   < 0.02. Trace and `laptop.db` in `build/profiler_captures/`.
+- **RTX 4080 Laptop (host COYOTELEGION: her i9 laptop; driver 621.47, clocks "Locked to Base"), GPU Trace frame 600,
+  12-14, default window, HEAD 3b8f2277 + uncommitted CMake:** scopes sum to 2.54 ms; trace frame 4.98 ms (200 fps).
+  G-buffer 0.985 (SM 69 %, PS warp launch stalled on register allocation 82 %), FoamStep 0.485 (ALU: FMA 57, XU 64),
+  water lighting 0.298, ColumnsResolve 0.110, TickRows 0.108, TAA 0.078, Cdlod.Subtrees 0.074 + TopLevels 0.048
+  (SM < 1 %, THDBAR stalls), aerial perspective 0.031. About 2.1-2.3x BARKBOX per pass. The base-clock lock holds
+  the laptop GPC at ~1287 MHz (`action_profile` MHz column); 58 vs 76 SMs at that clock explains ~2.2x, so this is
+  not a like-for-like speed comparison. Trace and `coyotelegion.db` in
+  `build/profiler_captures/` on the laptop.
 - The G-buffer is texture-bound (L1TEX 93-96 %): every fetch costs, fragment ALU is nearly free, geometry changes do
   not show.
 - Simulation at 512 is L2-resident; fusion gained 7 %. Twiddle LUT not worth it.
@@ -115,7 +123,7 @@ of this file are in the history. Last compacted 2026-12-14.
   ocean_depth, seabed_depth, hiz, exposure_state, exposure_ev, transmittance, multi_scatter, sky_view.
 - Python paths differ by machine (CLAUDE.md). BARKBOX: `C:\Python313` has Pillow + numpy; `C:\Python315` has
   numpy, lark, yaml, mcp. COYOTELEGION: Python 3.14 in `%LOCALAPPDATA%\Python` has all of them.
-- Profiler (`scripts/profiler`, README): `dispatch_profile.py` / GPU Trace with `--architecture` + metric set 1 on
+- Profiler (`scripts/profiler`, README): `action_profile.py` (draws and dispatches; was `dispatch_profile.py`) / GPU Trace with `--architecture` + metric set 1 on
   Blackwell; the app must present; validation off; counters need `RmProfilingAdminOnly` = 0. Use
   `query_metrics --scopes` for names (labels can be off by one). CPU: `cpu_runner.py` (uProf), Profile config.
 - Research: `../DocParse/results/ocean/` (INDEX). Worth getting through her: Lutz 2024, Horvath 2015.

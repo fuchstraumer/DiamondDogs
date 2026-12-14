@@ -29,17 +29,27 @@ This is the loop for an agent that optimizes shaders: trace, read the stalls, ch
 Run-to-run noise: two traces of PlanetGenBench taken minutes apart agreed within about 1 point on the share of
 each shader, and within about 5 points on its top stall. A smaller change is noise.
 
-## Per-dispatch report (`dispatch_profile.py`)
-Sample shares are not times, and dispatches that Loom lets overlap mix in a whole-trace hotspot list. For real
-per-pass numbers, read the dispatch ranges of a GPU Trace:
+## Per-action report (`action_profile.py`)
+Sample shares are not times, and passes that Loom lets overlap mix in a whole-trace hotspot list. For real per-pass
+numbers, read the action ranges (each draw and each dispatch) of a GPU Trace:
 ```powershell
-python -m scripts.profiler.dispatch_profile <trace.ngfx-gputrace> --json report.json --top 40
+python -m scripts.profiler.action_profile <trace.ngfx-gputrace> --json report.json --top 40
 ```
-It prints each dispatch's GPU time (from the trace timeline; no debug labels needed), its shader, its hardware
-throughput (SM issue, ALU/FMA/XU pipes, L1TEX, VidL2, VRAM GB/s and %, hit rates), occupancy, active threads per
-warp, shared-memory bank conflicts, load latency and top stalls. The shader of a dispatch is its top hotspot, so a
-very short dispatch can show "?" or a neighbour's name. Remember that a hot line is where warps wait (the first use
-of a load), not the load itself.
+It prints each action's GPU time (from the trace timeline; no debug labels needed), its kind (`D` draw, `C`
+dispatch), its top shader, the GPC clock, its hardware throughput (SM issue, ALU/FMA/XU pipes, L1TEX, L2, VRAM, hit
+rates), the occupancy of its own warp type (pixel warps for a draw, compute warps for a dispatch), the share of
+cycles where a warp could not launch for lack of registers (`regLim%`), and its top stalls. Under each draw, a
+second line gives the share of the draw's samples per stage and the top shader of each stage (for example
+`ps 91 ms 9`). The JSON report also has the columns that the table leaves out (VRAM GB/s, LSU, threads per warp,
+bank conflicts).
+
+- The top shader is the one with the most samples in the range, so a very short action can show "?" or a
+  neighbour's name. A hot line is where warps wait (the first use of a load), not the load itself.
+- Metric names differ between metric sets. Each column accepts the Blackwell name and the Ada name. Ada metric set 1
+  ("Throughput Metrics") has no L1TEX throughput, LSU, bank conflict, load latency or threads-per-warp metric, so
+  those columns print "-" on an RTX 40.
+- `query_metrics` stays: it reads the database (runs, hot source lines, stalls per line, run comparisons). This tool
+  reads one trace file and stores nothing.
 
 ## CPU profiles (AMD uProf: `cpu_runner.py`, `cpu_query.py`)
 The CPU side uses timer sampling from AMD uProf (`AMDuProfCLI`, on PATH, version 6.0). Every 1 ms each core records
