@@ -50,15 +50,16 @@ DirectXMath). Guard those with `DIAMOND_DOGS_COMPILER_IS_CL`, which the root `CM
 Requirements:
 
 - Lodestone at `../Lodestone` with its submodules. `-DDIAMOND_DOGS_LODESTONE_DIR=<path>` overrides it.
-- Python with `lark` (`python -m pip install --user lark`). The extension header generator imports it.
-- The same Python needs numpy and pyyaml (`python -m pip install --user numpy pyyaml`). OceanFft's
-  `assets/scripts/ocean_fft_support.py` build step imports them, and configure fails without them. On this machine
-  CMake picks `C:\Python315`.
+- Python install paths differ on each machine. Find the interpreter in the build tree's `CMakeCache.txt`
+  (`_Python3_EXECUTABLE`, `OCEAN_FFT_TEXTURE_PYTHON`), and do not assume a fixed folder. Agents may install a missing
+  package with `python -m pip install --user <package>`, into the interpreter that needs it.
+- The Python that CMake finds needs `lark` (the extension header generator), and numpy and pyyaml (OceanFft's
+  `assets/scripts/ocean_fft_support.py` build step). Configure fails without them.
 - A Python with Pillow and numpy packs the OceanFft foam textures. Set it with
-  `-DOCEAN_FFT_TEXTURE_PYTHON=C:/Python313/python.exe`. Configure fails without it.
+  `-DOCEAN_FFT_TEXTURE_PYTHON=<path>/python.exe`. It can be the same Python. Configure fails without it.
 - CMake 4.x. `third_party/gli` asks for CMake 3.1, so the root file sets `CMAKE_POLICY_VERSION_MINIMUM` around it.
-- For the agent sidecar and `check_engine.py`: the MCP SDK, numpy and Pillow in `C:\Python315`
-  (`python -m pip install --user "mcp>=2,<3"`). `scripts/agent_sidecar/README.md` has the setup.
+- For the agent sidecar and `check_engine.py`: a Python with the MCP SDK (`"mcp>=2,<3"`), numpy and Pillow.
+  `scripts/agent_sidecar/README.md` has the setup.
 
 **Two third-party checkouts are dirty on purpose.** `git status` shows them as modified. Do not revert, stash or
 "fix" them:
@@ -142,7 +143,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `PlanetGeoGpuTest` | ddHealpix (`assets/shaders/common/Geo`) on the GPU, headless: the float patch offsets at quadtree levels 0 to 22, polar corner patches included, within 1e-6 of the patch width of planet_geo's double map, and the absolute directions. |
 | `ColorPipeTest` | The HDR composite, headless: each tonemapper x encoding against the CPU model of the whole composite, within about one code value. |
 | `DisplayProbe` | Not a test: prints the display's Vulkan surface pairs, DXGI and DisplayConfig data, read-only. `--platform` adds PlatformSystem's view. |
-| `check_engine.py <OceanFft.exe> checks` | Not a CMake target (`scripts/agent_sidecar`). OceanFft through the MCP sidecar: captures, repeatable time, raw targets, auto exposure and GPU timings, against numpy. Run it with `C:\Python315\python.exe`. |
+| `check_engine.py <OceanFft.exe> checks` | Not a CMake target (`scripts/agent_sidecar`). OceanFft through the MCP sidecar: captures, repeatable time, raw targets, auto exposure and GPU timings, against numpy. Run it with the Python that has the MCP SDK. |
 
 ## Where the code lives
 

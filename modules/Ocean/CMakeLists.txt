@@ -78,31 +78,6 @@ add_custom_command(
 add_custom_target(ocean_fft_foam_textures DEPENDS ${OCEAN_FFT_FOAM_FILES})
 set_target_properties(ocean_fft_foam_textures PROPERTIES FOLDER "Modules")
 
-set(OCEAN_FFT_SEABED_MATERIAL_NAME "Ground095A")
-set(OCEAN_FFT_SEABED_SOURCE_DIR "${PROJECT_SOURCE_DIR}/assets/textures/WetSand")
-set(OCEAN_FFT_SEABED_DIR "${CMAKE_CURRENT_BINARY_DIR}/seabed")
-set(OCEAN_FFT_SEABED_FILES
-    "${OCEAN_FFT_SEABED_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_Albedo.ktx"
-    "${OCEAN_FFT_SEABED_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_Ord.ktx"
-    "${OCEAN_FFT_SEABED_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_Normal.ktx"
-    "${OCEAN_FFT_SEABED_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_Material.json"
-    CACHE INTERNAL "Packed seabed texture files")
-add_custom_command(
-    OUTPUT ${OCEAN_FFT_SEABED_FILES}
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${OCEAN_FFT_SEABED_DIR}"
-    COMMAND "${OCEAN_FFT_TEXTURE_PYTHON}" "${OCEAN_FFT_SCRIPT_DIR}/texture_pack.py"
-        --mode ord "${OCEAN_FFT_SEABED_SOURCE_DIR}" "${OCEAN_FFT_SEABED_MATERIAL_NAME}" "${OCEAN_FFT_SEABED_DIR}" 2048
-    DEPENDS "${OCEAN_FFT_SCRIPT_DIR}/texture_pack.py"
-        "${OCEAN_FFT_SEABED_SOURCE_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_4K-PNG_Color.png"
-        "${OCEAN_FFT_SEABED_SOURCE_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_4K-PNG_AmbientOcclusion.png"
-        "${OCEAN_FFT_SEABED_SOURCE_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_4K-PNG_Roughness.png"
-        "${OCEAN_FFT_SEABED_SOURCE_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_4K-PNG_Displacement.png"
-        "${OCEAN_FFT_SEABED_SOURCE_DIR}/${OCEAN_FFT_SEABED_MATERIAL_NAME}_4K-PNG_NormalGL.png"
-    COMMENT "Packing the ${OCEAN_FFT_SEABED_MATERIAL_NAME} seabed textures"
-    VERBATIM)
-add_custom_target(ocean_fft_seabed_textures DEPENDS ${OCEAN_FFT_SEABED_FILES})
-set_target_properties(ocean_fft_seabed_textures PROPERTIES FOLDER "Modules")
-
 set(OCEAN_SHADER_MODULES
     "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanRender.slang"

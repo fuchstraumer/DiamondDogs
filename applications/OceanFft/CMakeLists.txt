@@ -36,7 +36,7 @@ target_link_libraries(SeaStateMaskDump PRIVATE
 set_target_properties(SeaStateMaskDump PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 add_dependencies(SeaStateMaskDump ocean_shaders)
 
-# Copy the cooked bundles, fonts, and packed foam/seabed textures next to the executable.
+# Copy the cooked bundles, fonts, and packed foam textures next to the executable.
 set(OCEAN_FFT_BUNDLE "$<TARGET_PROPERTY:ocean_fft_shaders,LODESTONE_MANIFEST>")
 set(OCEAN_FFT_BUNDLE_COPY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/OceanFft.ldmanifest")
 set(OCEAN_FFT_COLOR_PIPE_BUNDLE "$<TARGET_PROPERTY:color_pipe_shaders,LODESTONE_MANIFEST>")
@@ -47,9 +47,8 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${OCEAN_FFT_COLOR_PIPE_BUNDLE}" "${OCEAN_FFT_COLOR_PIPE_BUNDLE_COPY}"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/assets/fonts" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/fonts"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${OCEAN_FFT_FOAM_FILES} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${OCEAN_FFT_SEABED_FILES} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
-    DEPENDS "${OCEAN_FFT_BUNDLE}" "${OCEAN_FFT_COLOR_PIPE_BUNDLE}" ocean_fft_shaders color_pipe_shaders ${OCEAN_FFT_FOAM_FILES} ${OCEAN_FFT_SEABED_FILES}
-    COMMENT "Copying the OceanFft shader bundle, ColorPipe bundle, fonts, foam and seabed textures next to the executable"
+    DEPENDS "${OCEAN_FFT_BUNDLE}" "${OCEAN_FFT_COLOR_PIPE_BUNDLE}" ocean_fft_shaders color_pipe_shaders ${OCEAN_FFT_FOAM_FILES}
+    COMMENT "Copying the OceanFft shader bundle, ColorPipe bundle, fonts and foam textures next to the executable"
     VERBATIM)
 add_custom_target(ocean_fft_bundle_copy DEPENDS "${OCEAN_FFT_BUNDLE_COPY}" "${OCEAN_FFT_COLOR_PIPE_BUNDLE_COPY}")
 set_target_properties(ocean_fft_bundle_copy PROPERTIES FOLDER "Applications/OceanFft")
@@ -72,10 +71,9 @@ add_custom_target(OceanFft_package
     COMMAND "${CMAKE_COMMAND}" -E copy "${OCEAN_FFT_COLOR_PIPE_BUNDLE}" "${OCEAN_FFT_PACKAGE_DIR}/ColorPipe.ldmanifest"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/assets/fonts" "${OCEAN_FFT_PACKAGE_DIR}/fonts"
     COMMAND "${CMAKE_COMMAND}" -E copy ${OCEAN_FFT_FOAM_FILES} "${OCEAN_FFT_PACKAGE_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E copy ${OCEAN_FFT_SEABED_FILES} "${OCEAN_FFT_PACKAGE_DIR}"
     COMMENT "Packaging OceanFft into ${OCEAN_FFT_PACKAGE_DIR}"
     VERBATIM)
-add_dependencies(OceanFft_package OceanFft ocean_fft_foam_textures ocean_fft_seabed_textures color_pipe_shaders)
+add_dependencies(OceanFft_package OceanFft ocean_fft_foam_textures color_pipe_shaders)
 set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft")
 
 # OceanFft: the Loom-based ocean demo.

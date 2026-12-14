@@ -113,7 +113,8 @@ of this file are in the history. Last compacted 2026-12-14.
   --validation=off`. Set `ocean.sea.*` fields (presets are not a command). Arrays take brackets. `hold_time` for
   repeatable captures. Targets: scene, hdr_lighting, normal_sigma(_filtered), foam_sss, motion_foam, seabed_color,
   ocean_depth, seabed_depth, hiz, exposure_state, exposure_ev, transmittance, multi_scatter, sky_view.
-- Images: `C:\Python313` has Pillow + numpy; `C:\Python315` (default) has numpy, lark, yaml, mcp.
+- Python paths differ by machine (CLAUDE.md). BARKBOX: `C:\Python313` has Pillow + numpy; `C:\Python315` has
+  numpy, lark, yaml, mcp. COYOTELEGION: Python 3.14 in `%LOCALAPPDATA%\Python` has all of them.
 - Profiler (`scripts/profiler`, README): `dispatch_profile.py` / GPU Trace with `--architecture` + metric set 1 on
   Blackwell; the app must present; validation off; counters need `RmProfilingAdminOnly` = 0. Use
   `query_metrics --scopes` for names (labels can be off by one). CPU: `cpu_runner.py` (uProf), Profile config.
