@@ -99,7 +99,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, uniform float dtMy)
+void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, uniform float dtMy, uniform float lipStepFrac, uniform float lipTrait)
 {
     const uint idx = tid.x;
 
@@ -123,17 +123,17 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             continue;
         }
 
-        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMidMy);
+        const float4 extra = MantleSourcesIn[base + 5u];
 
-        if (envelope <= 0.0f)
+        // Lobate flood-basalt LIPs (extra.x > 0) are routed on the host via geo::ClassifyDrainage into LipDepositIn
+        if (extra.x > 0.0f)
         {
             continue;
         }
 
-        const float4 extra = MantleSourcesIn[base + 5u];
-        const bool isLip = (extra.x > 0.0f);
+        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMidMy);
 
-        if (isLip && Uniforms.LipScale <= 0.0f)
+        if (envelope <= 0.0f)
         {
             continue;
         }
@@ -147,17 +147,30 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         {
             const float3 d = r - MantleSample(first.xyz, axis.xyz, axis.w * float(k));
             const float u = dot(d, d) * deposit.z;
-            footprint += isLip ? exp(-u * u) : exp(-u);
+            footprint += exp(-u);
         }
 
-        const float lipScale = isLip ? (extra.x * Uniforms.LipScale) : 1.0f;
-        const float added = envelope * dtMy * deposit.x * lipScale * footprint;
+        const float added = envelope * dtMy * deposit.x * footprint;
         addT += added;
         addTrait += added * deposit.y;
+    }
 
-        if (isLip)
+    if (lipStepFrac > 0.0f)
+    {
+        const float lipAdded = LipDepositIn[idx] * lipStepFrac;
+
+        if (lipAdded > 0.0f)
         {
-            addLip += added;
+            const float tPrev = ThicknessRW[idx];
+            const float traitPrev = (tPrev > k_TracerFloor) ? clamp(TraitRW[idx] / tPrev, -1.0f, 1.0f) : lipTrait;
+            // Mafic dike swarm and lower-crustal underplate stiffen the underlying crustal column toward lipTrait
+            // without softening stiffer ancient cratons.
+            const float underplateBlend = saturate(lipAdded / 4.0f);
+            const float underplateDelta = (lipTrait > traitPrev) ? (tPrev * underplateBlend * (lipTrait - traitPrev)) : 0.0f;
+
+            addT += lipAdded;
+            addTrait += lipAdded * lipTrait + underplateDelta;
+            addLip += lipAdded;
         }
     }
 

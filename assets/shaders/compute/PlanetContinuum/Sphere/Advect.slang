@@ -87,6 +87,19 @@ internal float LimiterMC(float a, float b)
     return (a > 0.0f) ? mag : -mag;
 }
 
+internal float LimiterSuperbee(float a, float b)
+{
+    if (a * b <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    const float absA = abs(a);
+    const float absB = abs(b);
+    const float mag = max(min(2.0f * absA, absB), min(absA, 2.0f * absB));
+    return (a > 0.0f) ? mag : -mag;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void AdvectEdgeFluxCS(uint3 tid : SV_DispatchThreadID)
@@ -243,7 +256,9 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         }
 
         const uint2 cells = EdgeCellsIn[eIdx];
-        const uint up = (rawFlux >= 0.0f) ? cells.x : cells.y;
+        const bool flowAtoB = (rawFlux >= 0.0f);
+        const uint up = flowAtoB ? cells.x : cells.y;
+        const uint dn = flowAtoB ? cells.y : cells.x;
         const float scaledFlux = rawFlux * ScaleIn[up];
 
         // Outgoing flux subtracts from this cell; incoming flux adds
@@ -255,7 +270,36 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         dVolc += signedDelta * (VolcIn[up] * invTUp);
         dTrait += signedDelta * (TraitIn[up] * invTUp);
         dDamage += signedDelta * (DamageIn[up] * invTUp);
-        dLip += signedDelta * (LipIn[up] * invTUp);
+
+        const float qUp = LipIn[up] * invTUp;
+        float qFace = qUp;
+
+        if (qUp > 0.0f)
+        {
+            const float tDn = ThicknessIn[dn];
+            const float qDn = (tDn > k_TracerFloor) ? (LipIn[dn] / tDn) : qUp;
+            const uint4 upEdges = CellEdgesIn[up];
+            uint oppSlot = 0u;
+
+            [unroll]
+            for (uint m = 0u; m < 4u; ++m)
+            {
+                if (UnpackEdgeIdx(upEdges[m]) == eIdx)
+                {
+                    oppSlot = m ^ 2u;
+                }
+            }
+
+            const uint oppEdge = UnpackEdgeIdx(upEdges[oppSlot]);
+            const uint upPrev = OtherCell(EdgeCellsIn[oppEdge], up);
+            const float tPrev = ThicknessIn[upPrev];
+            const float qPrev = (tPrev > k_TracerFloor) ? (LipIn[upPrev] / tPrev) : qUp;
+            const float cAbs = clamp(abs(scaledFlux) * invArea * invTUp, 0.0f, 1.0f);
+            const float slope = LimiterSuperbee(qUp - qPrev, qDn - qUp);
+            qFace = clamp(qUp + 0.5f * (1.0f - cAbs) * slope, 0.0f, 1.0f);
+        }
+
+        dLip += signedDelta * qFace;
     }
 
     const float tEuler = max(ThicknessIn[idx] + dT * invArea, 0.0f);

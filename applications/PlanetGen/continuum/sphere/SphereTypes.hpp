@@ -232,6 +232,7 @@ namespace continuum::sphere
         GraphicsResource Trait;
         GraphicsResource Damage;
         GraphicsResource Lip;
+        GraphicsResource LipDeposit;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;

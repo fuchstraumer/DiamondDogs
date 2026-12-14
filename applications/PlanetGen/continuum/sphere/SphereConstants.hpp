@@ -127,7 +127,8 @@ namespace continuum::sphere
     constexpr double k_CycleLipV2BreakupThickKm = 7.5;
     constexpr double k_CycleLipV2TrapRadiusKm = 430.0;
     constexpr double k_CycleLipV2TrapThickKm = 6.2;
-    constexpr double k_CycleLipV2DurationMy = 3.0;
+    constexpr double k_CycleLipV2DurationMy = 1.5;
+    constexpr double k_CycleLipV2RampMy = 0.5;
     constexpr double k_CycleLipV2Trait = 0.85;
     // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); a typical hotspot less
     constexpr int32_t k_CycleHotspotCount = 3;
@@ -176,6 +177,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
+    constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };

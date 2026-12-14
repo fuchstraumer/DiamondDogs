@@ -144,6 +144,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DamageKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = LipKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = LipDepositKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
@@ -1326,6 +1327,7 @@ namespace continuum::sphere
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
                     pass.Bind("MantleSourcesIn", MantleSourcesKey);
+                    pass.Bind("LipDepositIn", LipDepositKey);
                     pass.Bind("ThicknessRW", ThicknessKey);
                     pass.Bind("VolcRW", VolcKey);
                     pass.Bind("TraitRW", TraitKey);
@@ -1384,6 +1386,7 @@ namespace continuum::sphere
                     pass.Bind("ArcIn", arcSrc);
                     pass.Bind("ThicknessRW", ThicknessKey);
                     pass.Bind("VolcRW", VolcKey);
+                    pass.Bind("TraitRW", TraitKey);
                     pass.Bind("OceanStateRW", OceanStateKey);
                     pass.Bind("OceanElevOut", OceanElevKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);

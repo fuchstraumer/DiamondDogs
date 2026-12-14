@@ -26,17 +26,14 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereScene.cpp"
     "continuum/sphere/SphereScene.hpp"
     "continuum/sphere/SphereTypes.hpp"
-    "gpu/Healpix.cpp"
-    "gpu/Healpix.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
 add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gpu"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture)
+target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")

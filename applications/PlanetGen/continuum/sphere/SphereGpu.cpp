@@ -76,6 +76,49 @@ namespace continuum::sphere
         return true;
     }
 
+    bool CreateAndSupplyHostWriteBufferBytes(ResourceContext& resources,
+                                             loom::Graph& graph,
+                                             loom::ResourceKey<loom::Buffer> key,
+                                             std::span<const std::byte> initial_bytes,
+                                             std::string_view name,
+                                             GraphicsResource& out_handle)
+    {
+        const RhiBufferResourceData init{ initial_bytes, 0u };
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::CPUToGPU;
+        info.Usage = BufferUsageBits::ComputeShaderUAV;
+        info.Size = initial_bytes.size();
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool UploadHostFloats(ResourceContext& resources,
+                          GraphicsResource dst,
+                          std::span<const float> src)
+    {
+        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
+
+        if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << "PlanetContinuumSphere: host buffer map failed\n";
+            return false;
+        }
+
+        std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
+        rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
+        return resources.Wait(unmapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+    }
+
     bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
                                       loom::Graph& graph,
                                       loom::ResourceKey<loom::Buffer> key,

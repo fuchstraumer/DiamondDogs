@@ -88,6 +88,7 @@ StructuredBuffer<float> DamageIn;
 
 RWStructuredBuffer<float> LipRW;
 StructuredBuffer<float> LipIn;
+StructuredBuffer<float> LipDepositIn;
 
 RWStructuredBuffer<float> EdotRW;
 StructuredBuffer<float> EdotIn;

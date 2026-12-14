@@ -1,6 +1,6 @@
 #include "SphereMesh.hpp"
 #include "SphereConstants.hpp"
-#include "Healpix.hpp"
+#include "geo/Healpix.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -81,7 +81,7 @@ namespace continuum::sphere
 
     SphereMeshData BuildSphereMesh(uint32_t order)
     {
-        const int32_t cellCount = static_cast<int32_t>(planet::HealpixPixelCount(order));
+        const int32_t cellCount = static_cast<int32_t>(geo::HealpixPixelCount(order));
         const double sphereAreaKm2 = 4.0 * std::numbers::pi * k_PlanetRadiusKm * k_PlanetRadiusKm;
         const double cellAreaKm2 = sphereAreaKm2 / static_cast<double>(cellCount);
         const double invCellAreaKm2 = 1.0 / cellAreaKm2;
@@ -98,12 +98,12 @@ namespace continuum::sphere
 
         for (int32_t i = 0; i < cellCount; ++i)
         {
-            const std::array<double, 3> p = planet::HealpixPixToVec(static_cast<uint32_t>(i), order);
-            mesh.CellDirs[static_cast<size_t>(i)] = { p[0], p[1], p[2] };
+            const math::Double3 p = geo::HealpixPixelCenter(static_cast<uint64_t>(i), order);
+            mesh.CellDirs[static_cast<size_t>(i)] = { p.x, p.y, p.z };
             const size_t base = static_cast<size_t>(i) * 4u;
-            mesh.CellPos[base + 0u] = static_cast<float>(p[0]);
-            mesh.CellPos[base + 1u] = static_cast<float>(p[1]);
-            mesh.CellPos[base + 2u] = static_cast<float>(p[2]);
+            mesh.CellPos[base + 0u] = static_cast<float>(p.x);
+            mesh.CellPos[base + 1u] = static_cast<float>(p.y);
+            mesh.CellPos[base + 2u] = static_cast<float>(p.z);
             mesh.CellPos[base + 3u] = static_cast<float>(invCellAreaKm2);
         }
 
@@ -139,7 +139,7 @@ namespace continuum::sphere
 
         for (int32_t i = 0; i < cellCount; ++i)
         {
-            const std::array<int32_t, 8> n8 = planet::HealpixNeighbors8(static_cast<uint32_t>(i), order);
+            const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(i), order);
             const Vec3d rI = mesh.CellDirs[static_cast<size_t>(i)];
 
             // Compute 4 dual corner vertices of cell i (works cleanly for both 4-way and 24 3-way corners)
@@ -149,7 +149,7 @@ namespace continuum::sphere
             {
                 Vec3d sum = Add3(rI, Add3(mesh.CellDirs[static_cast<size_t>(n8[static_cast<size_t>(k_CornerCards[static_cast<size_t>(c)][0])])],
                                           mesh.CellDirs[static_cast<size_t>(n8[static_cast<size_t>(k_CornerCards[static_cast<size_t>(c)][1])])]));
-                const int32_t diag = n8[static_cast<size_t>(k_CornerDiag[static_cast<size_t>(c)])];
+                const int64_t diag = n8[static_cast<size_t>(k_CornerDiag[static_cast<size_t>(c)])];
 
                 if (diag >= 0)
                 {
@@ -161,7 +161,7 @@ namespace continuum::sphere
 
             for (int32_t k = 0; k < 4; ++k)
             {
-                const int32_t nb = n8[static_cast<size_t>(k_CardinalIdx[static_cast<size_t>(k)])];
+                const int32_t nb = static_cast<int32_t>(n8[static_cast<size_t>(k_CardinalIdx[static_cast<size_t>(k)])]);
                 const int32_t a = std::min(i, nb);
                 const int32_t b = std::max(i, nb);
                 const uint64_t edgeKey = (static_cast<uint64_t>(a) << 32u) | static_cast<uint64_t>(b);

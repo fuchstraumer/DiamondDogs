@@ -210,6 +210,13 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID)
             const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
             ThicknessRW[idx] = tSelf + addT;
             VolcRW[idx] = VolcRW[idx] + addT;
+
+            // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
+            const float arcTrait = 0.45f;
+            const float traitPrev = (tSelf > k_TracerFloor) ? clamp(TraitRW[idx] / tSelf, -1.0f, 1.0f) : arcTrait;
+            const float batholithBlend = saturate(addT / 12.0f);
+            const float batholithDelta = (arcTrait > traitPrev) ? (tSelf * batholithBlend * (arcTrait - traitPrev)) : 0.0f;
+            TraitRW[idx] = TraitRW[idx] + addT * arcTrait + batholithDelta;
         }
     }
 }

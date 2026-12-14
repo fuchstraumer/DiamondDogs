@@ -37,6 +37,15 @@ namespace continuum::sphere
                                     std::span<const std::byte> initial_bytes,
                                     std::string_view name,
                                     GraphicsResource& out_handle);
+    bool CreateAndSupplyHostWriteBufferBytes(ResourceContext& resources,
+                                             loom::Graph& graph,
+                                             loom::ResourceKey<loom::Buffer> key,
+                                             std::span<const std::byte> initial_bytes,
+                                             std::string_view name,
+                                             GraphicsResource& out_handle);
+    bool UploadHostFloats(ResourceContext& resources,
+                          GraphicsResource dst,
+                          std::span<const float> src);
     bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
                                       loom::Graph& graph,
                                       loom::ResourceKey<loom::Buffer> key,

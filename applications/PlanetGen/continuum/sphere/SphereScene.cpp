@@ -816,9 +816,9 @@ namespace continuum::sphere
                 .DepositTrait = k_CycleLipV2Trait,
                 .LipFactor = 1.0,
                 .StartMy = start_my,
-                .RampInMy = k_CycleSwitchRampMy,
-                .EndMy = start_my + k_CycleLipV2DurationMy + k_CycleSwitchRampMy,
-                .RampOutMy = k_CycleSwitchRampMy,
+                .RampInMy = k_CycleLipV2RampMy,
+                .EndMy = start_my + k_CycleLipV2DurationMy + k_CycleLipV2RampMy,
+                .RampOutMy = k_CycleLipV2RampMy,
             });
         };
 
