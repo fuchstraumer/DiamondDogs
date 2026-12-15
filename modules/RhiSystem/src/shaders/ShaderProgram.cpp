@@ -113,6 +113,9 @@ namespace rhi
         foundation::SmallVector<std::string, 2> EntryPointNames;
         foundation::SmallVector<VkShaderStageFlagBits, 2> UsedStages;
         foundation::SmallVector<VkShaderStageFlagBits, 6> UnusedStages;
+        // what BindShaders passes: UsedStages then UnusedStages, and Shaders then one VK_NULL_HANDLE per unused stage
+        foundation::SmallVector<VkShaderStageFlagBits, 8> BindStages;
+        foundation::SmallVector<VkShaderEXT, 8> BindHandles;
         DeviceHandle ParentDevice;
         ProgramType Type{ ProgramType::Invalid };
 
@@ -221,6 +224,9 @@ namespace rhi
                 Shaders.emplace_back(createdShader);
                 UsedStages.emplace_back(createInfo.stage);
                 EntryPointNames.emplace_back(createInfo.pName);
+                // one stage: no unused stages to bind null
+                BindStages.append_range(UsedStages);
+                BindHandles.append_range(Shaders);
                 return result;
             }
             else
@@ -344,6 +350,12 @@ namespace rhi
                     Type = ProgramType::Invalid;
                 }
 
+                // one bind for both: the used stages with their shaders, then the unused ones with VK_NULL_HANDLE
+                BindStages.append_range(UsedStages);
+                BindStages.append_range(UnusedStages);
+                BindHandles.append_range(Shaders);
+                BindHandles.insert(BindHandles.end(), UnusedStages.size(), VK_NULL_HANDLE);
+
                 return result;
             }
         }
@@ -356,19 +368,11 @@ namespace rhi
             // So first, we'll find all the stages that are actually used and bind them - accumulating the used stage bits into a bitmask,
             // which we then invert to find the unused stages, and bind null shaders for those stages (also collect handles into a local vector)
             // Shaders and UsedStages are appended together, so they already line up one to one
+            // VK_EXT_shader_object allows VK_NULL_HANDLE in pShaders: it unbinds that stage
             pfn_vkCmdBindShadersEXT(cmd_buffer.As<VkCommandBuffer>(),
-                                static_cast<uint32_t>(UsedStages.size()),
-                                UsedStages.data(),
-                                Shaders.data());
-
-            // now bind null shaders for unused stages
-            if (!UnusedStages.empty())
-            {
-                pfn_vkCmdBindShadersEXT(cmd_buffer.As<VkCommandBuffer>(),
-                                    static_cast<uint32_t>(UnusedStages.size()),
-                                    UnusedStages.data(),
-                                    nullptr);
-            }
+                                    static_cast<uint32_t>(BindStages.size()),
+                                    BindStages.data(),
+                                    BindHandles.data());
 
             return Result::Success();
         }

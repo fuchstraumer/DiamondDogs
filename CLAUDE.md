@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -91,8 +91,10 @@ exit code 0 alone proved nothing in the first audit (a filter hid every `vkCreat
 process, and its calls can make the validation layer print messages that our code did not cause. The author has
 confirmed these and ignores them. Do not ignore any other message. If you are not sure that a message comes from
 OBS, run the test again with the layer off (`set DISABLE_VULKAN_OBS_CAPTURE=1`, or `$env:DISABLE_VULKAN_OBS_CAPTURE=1`
-in PowerShell). A message that remains is ours. The loader line "Failed to open JSON file ... EOSOverlayVkLayer" is
-not a validation message: an Epic overlay layer that is registered but no longer installed causes it.
+in PowerShell). A message that remains is ours. Lines that start with `[vulkan loader]` are
+loader messages, not validation messages (RhiSystem README, "The debug callback"). Two are normal on this machine:
+"Failed to open JSON file ... EOSOverlayVkLayer" (an Epic overlay layer that is registered but no longer installed)
+and "Layer VK_LAYER_OBS_HOOK forced disabled" (the OBS filter at work).
 
 Synchronization validation is on for `ValidationLayers::WithSynchronization` and above, and every test uses `Full`.
 `Instance` sets the validation layer's `validate_sync` setting through `VK_EXT_layer_settings`, so no environment
@@ -126,6 +128,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `LoomImageTest` | Loom step 6 on a real device: a storage image then sampled, an imported image with a sampler that sizes a dispatch, history rings (a buffer and an image, `OnNoHistory::Clear`), `WhenInputsChange` and `OnTrigger`, against the CPU. It cannot prove image layouts on NVIDIA (the Loom README says why). |
 | `LoomViewTest` | Loom's graph-declared image views on a real device, headless: two plane views of an imported NV12 image, written with `DispatchThreadsOver` each view and read back through a sampling pass, every byte against the CPU. |
 | `LoomMeshTest` | Loom's mesh draws on a real device, headless: a task stage that culls one of two triangles and a mesh stage that makes them, with `DrawMeshTasks`, `DrawMeshTasksIndirectCount`, and a classic draw before the mesh draw (RhiSystem's null bind of the task and mesh stages), every pixel against the CPU. Needs `MeshShader` and `DrawIndirectCount`. |
+| `LoomAsyncTest` | Loom's async compute on a real device, headless: Fill (compute) -> Again (graphics) -> AgainAsync (compute), a new seed each frame, every word of the three buffers against the CPU. Runs with a compute queue for eight frames and for one frame, and with no queue (the fallback). Sync validation does not see cross-queue hazards, so the data check is the proof: a planted missing wait on either lane fails it. |
 | `LoomDrawTest` | Loom step 7 on a real device, headless: a compute cull, a `DrawIndirectCount` depth prepass, a two-target GBuffer and a light pass into an `OffscreenFrameTarget`, every pixel against the CPU; then the Clear fallback with the light pass disabled. |
 | `LoomTriangleTest` | The same graph into `SwapchainFrameTarget`. Takes `--frames=N` and `--resize` like TriangleTest; with `--resize`, one recreation per resize, and the settled extents must equal the framebuffer. `--minimize` (no submit while minimized, frames resume), `--no-maintenance1` (the core presentation fallback), `--present-modes` (in-place mode switches), `--no-scaling`, `--deferred-memory` (crashes the NVIDIA driver; see the PlatformSystem README), `--present-wait` (every frame waits for the one before it to reach the display), `--present-wait-v1` and `--no-present-wait` (the fallbacks, with the features declined), `--no-fifo-latest-ready`. The loop runs through `FramePacer`: `--pacing=uncapped|vrr|cadence:<hz>` and `--latency=k`, with frame-gap statistics; a VRR run fails if two frames start closer than the ceiling. Also proves `Swapchain`'s acquire, present and release. |
 | `video_encode_tests` | VideoEncode with no GPU: the config checks against the encode capabilities, the level, CTB and transform choices, the coded extent and its conformance window, the VPS, SPS, PPS and VUI, the GOP plan, and the Annex-B file sink. |

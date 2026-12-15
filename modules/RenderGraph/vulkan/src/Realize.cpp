@@ -939,6 +939,9 @@ namespace
             existing->descriptorCount += static_cast<uint32_t>(instances);
         };
 
+        int32_t epochCount = 0;
+        int32_t instanceCount = 0;
+
         for (int32_t passIndex = 0; passIndex < passCount; ++passIndex)
         {
             const int32_t pipeline = data.LaidOut.Passes[passIndex].Pipeline;
@@ -953,9 +956,14 @@ namespace
             pass.GroupCount = static_cast<int32_t>(graph.Pipelines[pipeline].SetLayouts.size());
             pass.Phases = PhasesOf(data, bound);
             const int32_t instances = frame_slots * pass.Phases;
-            pass.WrittenEpochs.assign(static_cast<size_t>(instances) * bound.SlotCount, 0u);
-            pass.InstanceGeneration.assign(static_cast<size_t>(instances), 0u);
+
+            // this pass's blocks in the graph's arrays
+            pass.FirstSet = static_cast<int32_t>(setCount);
+            pass.FirstWrittenEpoch = epochCount;
+            pass.FirstInstance = instanceCount;
             setCount += static_cast<uint32_t>(pass.GroupCount * instances);
+            epochCount += instances * bound.SlotCount;
+            instanceCount += instances;
 
             for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
             {
@@ -969,6 +977,10 @@ namespace
         {
             return RealizeError::Invalid;
         }
+
+        graph.DescriptorSets.assign(setCount, VK_NULL_HANDLE);
+        graph.WrittenEpochs.assign(static_cast<size_t>(epochCount), 0u);
+        graph.InstanceGenerations.assign(static_cast<size_t>(instanceCount), 0u);
 
         const VkDescriptorPoolCreateInfo poolInfo
         {
@@ -996,7 +1008,6 @@ namespace
 
             const PipelineRuntime& pipeline = graph.Pipelines[data.LaidOut.Passes[passIndex].Pipeline];
             const int32_t instances = frame_slots * pass.Phases;
-            pass.Sets.resize(static_cast<size_t>(pass.GroupCount) * instances, VK_NULL_HANDLE);
 
             for (int32_t instance = 0; instance < instances; ++instance)
             {
@@ -1009,7 +1020,8 @@ namespace
                     pipeline.SetLayouts.data()
                 };
 
-                VkDescriptorSet* sets = pass.Sets.data() + static_cast<size_t>(instance) * pass.GroupCount;
+                VkDescriptorSet* sets = graph.DescriptorSets.data() + pass.FirstSet +
+                                        static_cast<size_t>(instance) * pass.GroupCount;
 
                 if (vkAllocateDescriptorSets(graph.VulkanDevice, &allocateInfo, sets) != VK_SUCCESS)
                 {

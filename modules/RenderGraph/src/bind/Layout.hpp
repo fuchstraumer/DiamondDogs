@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_LOOM_BIND_LAYOUT_HPP
 #define DIAMOND_DOGS_LOOM_BIND_LAYOUT_HPP
 #include "ShaderManifestLayout.hpp"
+#include "containers/SmallVector.hpp"
 #include <optional>
 #include <vector>
 
@@ -22,9 +23,11 @@ namespace loom
             std::optional<lodestone::manifest::EntryPointConstantsView> Constants;
         };
 
+        // At most three: compute; vertex and fragment; or mesh, fragment and task
+        using PassInstanceList = foundation::SmallVector<lodestone::manifest::EntryPointInstanceView, 3>;
+
         // The entry point instances of a resolved pass: the compute one, or the vertex one and the fragment one.
-        [[nodiscard]] std::vector<lodestone::manifest::EntryPointInstanceView> PassInstances(
-            const ResolvedPass& resolved);
+        [[nodiscard]] PassInstanceList PassInstances(const ResolvedPass& resolved);
 
         // Two stages that disagree at one placement cannot share a pipeline layout: LM304 on the first such binding.
         [[nodiscard]] std::optional<PassLayout> MergePassLayout(BindContext& context,

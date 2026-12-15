@@ -28,6 +28,25 @@ namespace loom
                     int64_t frame_index,
                     FramePlan& plan);
 
+    // What the backend already knows from its polls, so that DecideRuns does not scan every row and pipeline again.
+    // Each value must equal the scan: AllRecordable is true only when every entry of `resources` is Created or Complete,
+    // and AllPipelinesReady only when every entry of `pipelines` is Ready.
+    struct DecideHints
+    {
+        bool AllRecordable{ false };
+        bool AllPipelinesReady{ false };
+    };
+
+    // As above, with the two scans replaced by `hints`
+    void DecideRuns(const CompiledGraph& compiled,
+                    std::span<const ResourceState> resources,
+                    std::span<const PipelineReadiness> pipelines,
+                    std::span<const PassControl> controls,
+                    std::span<const ResourceSync> sync,
+                    int64_t frame_index,
+                    const DecideHints& hints,
+                    FramePlan& plan);
+
     // After a submit: marks the passes that ran (Once, first run), clears their change and trigger flags, and carries
     // a change forward to each WhenInputsChange pass that did not run but whose input a running pass wrote.
     void CommitRuns(const CompiledGraph& compiled, const FramePlan& plan, std::span<PassControl> controls);

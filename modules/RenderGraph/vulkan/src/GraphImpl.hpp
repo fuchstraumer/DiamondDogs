@@ -81,15 +81,20 @@ namespace loom
 
     // One pass's descriptor sets, one set of groups per (frame slot, ring phase) (spec R3): a pass that binds history
     // rings has Phases = the least common multiple of their copy counts, else 1. With
-    // instance = frame_slot * Phases + phase: Sets[instance * GroupCount + group], and WrittenEpochs[instance * SlotCount
-    // + slot] is the epoch of the slot's row when that set was last written; 0 means never.
+    // instance = frame_slot * Phases + phase. The arrays are the graph's, one block per pass, so that Tick reads every
+    // pass's entries from three contiguous arrays:
+    //  - GraphImpl::DescriptorSets[FirstSet + instance * GroupCount + group]
+    //  - GraphImpl::WrittenEpochs[FirstWrittenEpoch + instance * SlotCount + slot]: the epoch of the slot's row when
+    //    that set was last written; 0 means never
+    //  - GraphImpl::InstanceGenerations[FirstInstance + instance]: the SupplyGeneration of the last write, which lets
+    //    WriteDescriptors skip an instance when nothing was supplied since
     struct PassRuntime
     {
         int32_t GroupCount{ 0 };
         int32_t Phases{ 1 };
-        std::vector<VkDescriptorSet> Sets;
-        std::vector<uint32_t> WrittenEpochs;
-        std::vector<uint64_t> InstanceGeneration;   // lets us skip descriptor writes when nothing is updated
+        int32_t FirstSet{ 0 };
+        int32_t FirstWrittenEpoch{ 0 };
+        int32_t FirstInstance{ 0 };
     };
 
     // With async compute, Pool has one command buffer per graphics segment and ComputePool one per compute segment
@@ -169,8 +174,12 @@ namespace loom
         std::vector<PipelineReadiness> PipelineStates;                  // [pipeline]
         std::vector<uint8_t> PipelineReported;                          // [pipeline]
         bool AllPipelinesSettled{ false };                              // none Pending: PollPipelines has no work
+        bool AllPipelinesReady{ false };                                // every pipeline Ready (DecideHints)
         std::jthread PipelineWorker;
         std::vector<PassRuntime> Passes;
+        std::vector<VkDescriptorSet> DescriptorSets;       // PassRuntime says how each pass indexes these three
+        std::vector<uint32_t> WrittenEpochs;
+        std::vector<uint64_t> InstanceGenerations;
         std::vector<FrameSlotRuntime> FrameSlots;
         VkDescriptorPool DescriptorPool{ VK_NULL_HANDLE };
         int64_t FrameIndex{ 0 };
@@ -188,12 +197,14 @@ namespace loom
         std::vector<VkWriteDescriptorSet> WriteScratch;
         std::vector<VkDescriptorBufferInfo> BufferInfoScratch;
         std::vector<VkDescriptorImageInfo> ImageInfoScratch;
-        std::vector<rhi::ImageBarrier> ImageBarrierScratch;
+        std::vector<VkImageMemoryBarrier2> ImageBarrierScratch;
+        std::vector<VkImageAspectFlags> CopyAspects;            // [copy]: PrepareBarrierAspects
 
         std::optional<rhi::GpuTimers> Timers;
         uint32_t CreatedRowCount{ 0u };
         uint32_t SupplierWaitRows{ 0u };   // the rows whose SupplierWait has a value
         bool AllRowsSettled{ false };
+        bool AllRowsRecordable{ false };   // every row Created or Complete (DecideHints); frame-target rows always are
         uint64_t SupplyGeneration{ 1u };
 
         // Step 7: frame targets, the OfTarget images that a settled resize is making, the objects that wait to be

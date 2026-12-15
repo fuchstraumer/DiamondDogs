@@ -223,6 +223,7 @@ namespace
         }
 
         PrepareCoreState(*impl);
+        PrepareBarrierAspects(*impl);
         impl->DebugBarrierPass.assign(static_cast<size_t>(impl->Compiled.PassCount()), uint8_t{ 1u });
         impl->PoisonEveryFrame.assign(static_cast<size_t>(impl->Compiled.Data().RowCount), uint8_t{ 0u });
 
@@ -309,7 +310,8 @@ namespace
             return TickResult{ .Status = TickStatus::NothingToRun, .Ran = 0, .Skipped = graph.Compiled.PassCount() };
         }
 
-        DecideRuns(graph.Compiled, graph.States, graph.PipelineStates, graph.Controls, graph.Sync, graph.FrameIndex,
+        const DecideHints hints{ .AllRecordable = graph.AllRowsRecordable, .AllPipelinesReady = graph.AllPipelinesReady };
+        DecideRuns(graph.Compiled, graph.States, graph.PipelineStates, graph.Controls, graph.Sync, graph.FrameIndex, hints,
                    graph.Plan);
 
         const int32_t ran = static_cast<int32_t>(graph.Plan.Runs.size());

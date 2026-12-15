@@ -121,6 +121,20 @@ members. Only the structs that `vulkan_core.h` defines go in, without the `VK_EN
 table always compiles against the SDK headers. Lodestone's capability table can be newer than our headers; a name it
 uses that our headers lack counts as unsupported.
 
+## The debug callback
+
+`DebugUtilsMessengerCallback` (`src/core/RhiSystem.cpp`) prints every message from the debug messenger. Errors and
+warnings go to stderr, info to stdout. A validation message has a `VUID:<number>:VUID_NAME:<name>` line, the message,
+any queue and command buffer labels, and the objects involved.
+
+Loader messages are different. The Vulkan loader sends them as GENERAL messages named "Loader Message": for example
+"Failed to open JSON file ... EOSOverlayVkLayer" (a stale Epic overlay layer) and "Layer VK_LAYER_OBS_HOOK forced
+disabled ..." (the `VK_LOADER_LAYERS_DISABLE` filter at work). They are not validation. The callback prints each as
+one line, `[vulkan loader] <message>`, on stdout, with no VUID line and no object block. Before 2026-12-14 they had
+the full validation layout, and agents took them for validation errors.
+
+A check for validation messages searches for `Validation Error` and `VUID_NAME`; `[vulkan loader]` lines never match.
+
 ## Shader executable statistics
 
 `rhi::CaptureComputeStatistics` asks the driver for compile statistics of a compute shader. The declaration is in `shaders/ExecutableStatistics.hpp`.

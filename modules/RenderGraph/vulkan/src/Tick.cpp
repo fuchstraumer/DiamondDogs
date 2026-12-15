@@ -414,6 +414,17 @@ void UpdateFrameConstants(GraphImpl& graph)
 
 // The compile thread's results (round 2 Q6): one acquire load per pipeline, until every pipeline has settled. The
 // Tick thread reports LM705, once per failed pipeline, because the sink is not thread-safe.
+void PrepareBarrierAspects(GraphImpl& graph)
+{
+    const CompiledData& data = graph.Compiled.Data();
+    graph.CopyAspects.resize(data.CopyRows.size());
+
+    for (size_t copy = 0u; copy < data.CopyRows.size(); ++copy)
+    {
+        graph.CopyAspects[copy] = static_cast<VkImageAspectFlags>(AspectOfRow(data, data.CopyRows[copy]));
+    }
+}
+
 void PollPipelines(GraphImpl& graph)
 {
     if (graph.AllPipelinesSettled)
@@ -422,11 +433,13 @@ void PollPipelines(GraphImpl& graph)
     }
 
     bool settled = true;
+    bool ready = true;
 
     for (size_t pipeline = 0u; pipeline < graph.PipelineStates.size(); ++pipeline)
     {
         const PipelineReadiness state = graph.PipelineAtomics[pipeline].load(std::memory_order_acquire);
         graph.PipelineStates[pipeline] = state;
+        ready = ready && state == PipelineReadiness::Ready;
 
         if (state == PipelineReadiness::Pending)
         {
@@ -442,6 +455,7 @@ void PollPipelines(GraphImpl& graph)
     }
 
     graph.AllPipelinesSettled = settled;
+    graph.AllPipelinesReady = ready;
 }
 
 // Spec 5.1 step 2. LM701 and LM702 are reported once per epoch.
@@ -455,6 +469,7 @@ void PollRows(GraphImpl& graph)
 
     uint32_t createdCount{ 0u };
     uint32_t settledCount{ 0u };
+    uint32_t completeCount{ 0u };
 
     for (int32_t row = 0; std::cmp_less(row,graph.Rows.size()); ++row)
     {
@@ -465,6 +480,7 @@ void PollRows(GraphImpl& graph)
             state.Readiness == ResourceReadiness::Failed)
         {
             ++settledCount;
+            completeCount += state.Readiness == ResourceReadiness::Complete ? 1u : 0u;
             continue;
         }
 
@@ -512,11 +528,14 @@ void PollRows(GraphImpl& graph)
                  state.Readiness == ResourceReadiness::Failed)
         {
             ++settledCount;
+            completeCount += state.Readiness == ResourceReadiness::Complete ? 1u : 0u;
         }
     }
 
     graph.CreatedRowCount = createdCount;
     graph.AllRowsSettled = std::cmp_equal(settledCount, graph.Rows.size());
+    // the frame-target rows after Rows are always Created (Realize)
+    graph.AllRowsRecordable = std::cmp_equal(createdCount + completeCount, graph.Rows.size());
 }
 
 // A frame slot's sets are rewritten only where a row changed epoch since the last write. The GPU is done with the
@@ -531,7 +550,7 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
     for (const int32_t passIndex : graph.Plan.Runs)
     {
         const BoundPass& bound = data.BoundPasses[passIndex];
-        PassRuntime& pass = graph.Passes[passIndex];
+        const PassRuntime& pass = graph.Passes[passIndex];
 
         if (bound.SlotCount == 0)
         {
@@ -540,18 +559,19 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
         
         const int32_t instance = SetInstanceOf(pass, frame_slot, graph.FrameIndex);
 
-        if (pass.InstanceGeneration[instance] == graph.SupplyGeneration)
+        if (graph.InstanceGenerations[pass.FirstInstance + instance] == graph.SupplyGeneration)
         {
             continue;
         }
 
-        pass.InstanceGeneration[instance] = graph.SupplyGeneration;
+        graph.InstanceGenerations[pass.FirstInstance + instance] = graph.SupplyGeneration;
 
         for (int32_t slotOffset = 0; slotOffset < bound.SlotCount; ++slotOffset)
         {
             const BindingSlot& slot = data.Slots[bound.FirstSlot + slotOffset];
             const int32_t slotIndex = bound.FirstSlot + slotOffset;
-            uint32_t& written = pass.WrittenEpochs[static_cast<size_t>(instance) * bound.SlotCount + slotOffset];
+            const size_t epochIndex = pass.FirstWrittenEpoch + static_cast<size_t>(instance) * bound.SlotCount + slotOffset;
+            uint32_t& written = graph.WrittenEpochs[epochIndex];
 
             // LoomFrame: one buffer for the graph's life, so each set is written once
             if (slot.BuiltIn == BuiltInBinding::LoomFrame)
@@ -566,7 +586,7 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
                 {
                     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                     nullptr,
-                    pass.Sets[static_cast<size_t>(instance) * pass.GroupCount + slot.Group],
+                    graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group],
                     slot.Binding,
                     0u,
                     1u,
@@ -593,7 +613,7 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
             }
 
             written = graph.States[row].Epoch;
-            const VkDescriptorSet set = pass.Sets[static_cast<size_t>(instance) * pass.GroupCount + slot.Group];
+            const VkDescriptorSet set = graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group];
             const bool writable = data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read;
             // a history ring's copy for this frame; an instance always meets the same copies (Phases)
             const GraphicsResource& object = FutureOfCopy(graph, CopyOf(data, row, graph.FrameIndex, slot.Previous)).Get();
@@ -1421,7 +1441,7 @@ namespace
 
     void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const BarrierBatch& batch, int32_t segment)
     {
-        rhi::GlobalBarrier merged{};
+        VkMemoryBarrier2 merged{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         bool anyGlobal = false;
         graph.ImageBarrierScratch.clear();
         const QueueLane lane = LaneOfSegment(graph, segment);
@@ -1437,28 +1457,39 @@ namespace
             const SyncScope before = ScopeOnLane(planned.Before, lane);
             const SyncScope after = ScopeOnLane(planned.After, lane);
 
-            // every mip and layer, of the aspects the image has
+            // every mip and layer, of the aspects the image has. rhi's stage, access and layout values are Vulkan's
+            // (RhiSystem converts them with a cast)
             if (planned.ChangesLayout())
             {
-                graph.ImageBarrierScratch.push_back(rhi::ImageBarrier
+                graph.ImageBarrierScratch.push_back(VkImageMemoryBarrier2
                 {
-                    .Image = rhi::ImageHandle{ reinterpret_cast<uint64_t>(ImageOfCopy(graph, planned.Resource)) },
-                    .SrcStages = before.Stages,
-                    .SrcAccess = before.Accesses,
-                    .DstStages = after.Stages,
-                    .DstAccess = after.Accesses,
-                    .OldLayout = planned.OldLayout,
-                    .NewLayout = planned.NewLayout,
-                    .Range = rhi::ImageSubresourceRange{ .Aspects = AspectOfRow(graph.Compiled.Data(), graph.Compiled.Data().CopyRows[planned.Resource]) },
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                    .srcStageMask = static_cast<VkPipelineStageFlags2>(before.Stages),
+                    .srcAccessMask = static_cast<VkAccessFlags2>(before.Accesses),
+                    .dstStageMask = static_cast<VkPipelineStageFlags2>(after.Stages),
+                    .dstAccessMask = static_cast<VkAccessFlags2>(after.Accesses),
+                    .oldLayout = static_cast<VkImageLayout>(planned.OldLayout),
+                    .newLayout = static_cast<VkImageLayout>(planned.NewLayout),
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = ImageOfCopy(graph, planned.Resource),
+                    .subresourceRange = VkImageSubresourceRange
+                    {
+                        graph.CopyAspects[planned.Resource],
+                        0u,
+                        VK_REMAINING_MIP_LEVELS,
+                        0u,
+                        VK_REMAINING_ARRAY_LAYERS
+                    },
                 });
 
                 continue;
             }
 
-            merged.SrcStages |= before.Stages;
-            merged.SrcAccess |= before.Accesses;
-            merged.DstStages |= after.Stages;
-            merged.DstAccess |= after.Accesses;
+            merged.srcStageMask |= static_cast<VkPipelineStageFlags2>(before.Stages);
+            merged.srcAccessMask |= static_cast<VkAccessFlags2>(before.Accesses);
+            merged.dstStageMask |= static_cast<VkPipelineStageFlags2>(after.Stages);
+            merged.dstAccessMask |= static_cast<VkAccessFlags2>(after.Accesses);
             anyGlobal = true;
         }
 
@@ -1490,8 +1521,8 @@ namespace
 
         if (anyPoison)
         {
-            merged.DstStages |= rhi::PipelineStage::AllTransfer;
-            merged.DstAccess |= rhi::Access::TransferWrite;
+            merged.dstStageMask |= static_cast<VkPipelineStageFlags2>(rhi::PipelineStage::AllTransfer);
+            merged.dstAccessMask |= static_cast<VkAccessFlags2>(rhi::Access::TransferWrite);
             anyGlobal = true;
         }
 
@@ -1501,9 +1532,17 @@ namespace
             return;
         }
 
-        const std::span<const rhi::GlobalBarrier> globals{ &merged, anyGlobal ? 1u : 0u };
-        const std::span<const rhi::ImageBarrier> images{ graph.ImageBarrierScratch };
-        command_buffer.Barrier(rhi::DependencyInfo{ globals, {}, images });
+        // straight to Vulkan: CommandBuffer::Barrier would copy each barrier into its own arrays first
+        const VkDependencyInfo dependencies
+        {
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .memoryBarrierCount = anyGlobal ? 1u : 0u,
+            .pMemoryBarriers = &merged,
+            .imageMemoryBarrierCount = static_cast<uint32_t>(graph.ImageBarrierScratch.size()),
+            .pImageMemoryBarriers = graph.ImageBarrierScratch.data(),
+        };
+
+        vkCmdPipelineBarrier2(command_buffer.Handle().As<VkCommandBuffer>(), &dependencies);
 
         if (!anyPoison)
         {
@@ -1788,7 +1827,7 @@ namespace
         if (pass.GroupCount > 0)
         {
             const int32_t instance = SetInstanceOf(pass, frame_slot, graph.FrameIndex);
-            const VkDescriptorSet* setsStart = &pass.Sets[(static_cast<size_t>(instance) * pass.GroupCount)];
+            const VkDescriptorSet* setsStart = &graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount];
 
             const std::span<const rhi::DescriptorSetHandle> descriptorSets
             {

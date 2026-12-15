@@ -9,6 +9,7 @@
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <format>
 #include <iterator>
@@ -366,17 +367,6 @@ namespace
                     int64_t frame_index,
                     FramePlan& plan)
     {
-        const CompiledData& data = compiled.Data();
-        plan.Runs.clear();
-        plan.Clears.clear();
-        std::ranges::fill(plan.SkippedWriter, -1);
-
-        // Only fill if the graph contains passes that will need it
-        if (data.HasWhenInputsChangesPasses)
-        {
-            std::ranges::fill(plan.WrittenThisTick, uint8_t{ 0u });
-        }
-
         const auto isRecordable = [](const ResourceState& state)
         {
             return state.Readiness == ResourceReadiness::Created ||
@@ -388,10 +378,56 @@ namespace
             return readiness == PipelineReadiness::Ready;
         };
 
-        DecideShortcuts shortcuts
+        const DecideHints hints
         {
             .AllRecordable = std::ranges::all_of(resources, isRecordable),
             .AllPipelinesReady = std::ranges::all_of(pipelines, isReady),
+        };
+
+        DecideRuns(compiled, resources, pipelines, controls, sync, frame_index, hints, plan);
+    }
+
+    void DecideRuns(const CompiledGraph& compiled,
+                    std::span<const ResourceState> resources,
+                    std::span<const PipelineReadiness> pipelines,
+                    std::span<const PassControl> controls,
+                    std::span<const ResourceSync> sync,
+                    int64_t frame_index,
+                    const DecideHints& hints,
+                    FramePlan& plan)
+    {
+        const CompiledData& data = compiled.Data();
+        plan.Runs.clear();
+        plan.Clears.clear();
+        std::ranges::fill(plan.SkippedWriter, -1);
+
+        // Only fill if the graph contains passes that will need it
+        if (data.HasWhenInputsChangesPasses)
+        {
+            std::ranges::fill(plan.WrittenThisTick, uint8_t{ 0u });
+        }
+
+#ifndef NDEBUG
+        // the hints replace two scans, so they must agree with them
+        const auto isRecordable = [](const ResourceState& state)
+        {
+            return state.Readiness == ResourceReadiness::Created ||
+                   state.Readiness == ResourceReadiness::Complete;
+        };
+
+        const auto isReady = [](PipelineReadiness readiness)
+        {
+            return readiness == PipelineReadiness::Ready;
+        };
+
+        assert(hints.AllRecordable == std::ranges::all_of(resources, isRecordable));
+        assert(hints.AllPipelinesReady == std::ranges::all_of(pipelines, isReady));
+#endif
+
+        DecideShortcuts shortcuts
+        {
+            .AllRecordable = hints.AllRecordable,
+            .AllPipelinesReady = hints.AllPipelinesReady,
             .AnySkippedWriter = false,
         };
 

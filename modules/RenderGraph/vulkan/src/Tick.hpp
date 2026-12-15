@@ -9,6 +9,10 @@ namespace loom
 {
     struct GraphImpl;
 
+    // Realize: fills graph.CopyAspects, the aspects each copy's image barriers name, so that RecordBatch does not look
+    // up the format again
+    void PrepareBarrierAspects(GraphImpl& graph);
+
     // Step 7: issues the destroys of retired objects that exist, and drops the destroys that finished.
     void RetireObjects(GraphImpl& graph);
 
