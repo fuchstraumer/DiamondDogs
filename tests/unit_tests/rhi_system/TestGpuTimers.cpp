@@ -201,6 +201,85 @@ TEST_F(GpuTimersTest, NestedScopesDepthsAndDroppedScopes)
     EXPECT_TRUE(timers.TakeCompleted().empty());
 }
 
+// A frame loop that hashes once and takes into a kept vector: the results match the name path, and after the first
+// frame neither the taken blocks nor Latest() get new Timings storage
+TEST_F(GpuTimersTest, PrehashedScopesAndTakeIntoKeptVectorReuseStorage)
+{
+    const TestBuffer& target = createBuffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    rhi::GpuTimers timers(*device, rhi::GpuTimersCreateInfo{ graphicsFamily, 2u, 4u });
+    ASSERT_TRUE(timers.Active()) << timers.InactiveReason();
+
+    constexpr std::string_view k_Fill = "prehashed fill";
+    constexpr uint64_t k_FillHash = rhi::HashGpuTimerName(k_Fill);
+    constexpr uint32_t k_Frames = 4u;
+    std::vector<rhi::GpuTimingBlock> taken;
+    const rhi::GpuTiming* firstStorage = nullptr;
+
+    for (uint32_t frame = 0; frame < k_Frames; ++frame)
+    {
+        // the last frame's submit has finished, so the pool may be reset
+        ASSERT_TRUE(graphicsPool->Reset().IsSuccess());
+        rhi::CommandBuffer cmd(graphicsPool->GetCommandBuffer(0));
+        ASSERT_TRUE(cmd.Begin().IsSuccess());
+
+        {
+            rhi::GpuTimerBlock block(timers, cmd, frame);
+            ASSERT_TRUE(block.Active());
+            rhi::ScopedGpuTimer fill(block, k_FillHash, k_Fill);
+            cmd.FillBuffer(target.Handle(), 0, rhi::k_WholeSize, frame);
+
+            {
+                rhi::ScopedGpuTimer named(block, "named");
+                const rhi::GlobalBarrier fillToFill{ rhi::PipelineStage::Clear, rhi::Access::TransferWrite, rhi::PipelineStage::Clear, rhi::Access::TransferWrite };
+                cmd.Barrier(rhi::DependencyInfo{ std::span{ &fillToFill, 1 }, {}, {} });
+                cmd.FillBuffer(target.Handle(), 0, rhi::k_WholeSize, frame + 1u);
+            }
+
+        }
+
+        ASSERT_TRUE(cmd.End().IsSuccess());
+        submitAndWait(device->GetGeneralQueue(), cmd);
+        timers.Collect(frame + 1u);
+        timers.TakeCompleted(taken);
+
+        ASSERT_EQ(taken.size(), 1u);
+        const rhi::GpuTimingBlock& result = taken.front();
+        EXPECT_EQ(result.Submission, frame);
+        ASSERT_EQ(result.Timings.size(), 2u);
+        EXPECT_EQ(result.Timings[0].Hash, k_FillHash);
+        EXPECT_EQ(result.Timings[0].Depth, 0u);
+        EXPECT_EQ(result.Timings[1].Hash, rhi::HashGpuTimerName("named"));
+        EXPECT_EQ(result.Timings[1].Depth, 1u);
+        EXPECT_GT(result.Timings[1].Nanoseconds, 0.0);
+        EXPECT_DOUBLE_EQ(result.TopLevelNanoseconds, result.Timings[0].Nanoseconds);
+        EXPECT_EQ(timers.Name(k_FillHash), k_Fill);
+
+        // Latest() and the taken block hold the same values
+        const std::optional<rhi::GpuTimingBlock> latest = timers.Latest();
+        ASSERT_TRUE(latest.has_value());
+        EXPECT_EQ(latest->Submission, frame);
+        ASSERT_EQ(latest->Timings.size(), 2u);
+        EXPECT_DOUBLE_EQ(latest->Timings[0].Nanoseconds, result.Timings[0].Nanoseconds);
+        ASSERT_TRUE(timers.Find(k_FillHash).has_value());
+        EXPECT_DOUBLE_EQ(*timers.Find(k_Fill), result.Timings[0].Nanoseconds);
+
+        // two buffers swap between `taken` and the ring each frame, so frame 2 sees frame 0's storage again
+        if (frame == 0u)
+        {
+            firstStorage = result.Timings.data();
+        }
+
+        if (frame == 2u)
+        {
+            EXPECT_EQ(result.Timings.data(), firstStorage);
+        }
+
+    }
+
+    timers.TakeCompleted(taken);
+    EXPECT_TRUE(taken.empty());
+}
+
 TEST_F(GpuTimersTest, BlocksRunOutWhilePendingAndComeBackAfterCollect)
 {
     const TestBuffer& target = createBuffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);

@@ -1035,13 +1035,19 @@ namespace
 {
 
     // Adds `blocks` to `merged`: a block of a later frame replaces it, a block of the same frame adds its scopes
-    void MergeTimings(std::optional<rhi::GpuTimingBlock>& merged, std::vector<rhi::GpuTimingBlock>&& blocks)
+    // Copies, not moves, so that `merged` and the taken blocks both keep their Timings capacity
+    void MergeTimings(std::optional<rhi::GpuTimingBlock>& merged, const std::vector<rhi::GpuTimingBlock>& blocks)
     {
-        for (rhi::GpuTimingBlock& block : blocks)
+        for (const rhi::GpuTimingBlock& block : blocks)
         {
-            if (!merged.has_value() || block.Submission > merged->Submission)
+            if (!merged.has_value())
             {
-                merged = std::move(block);
+                merged.emplace();
+            }
+
+            if (block.Submission > merged->Submission)
+            {
+                *merged = block;
                 continue;
             }
 
@@ -1075,8 +1081,10 @@ void CollectTimings(GraphImpl& graph, uint64_t completed)
 
     // graphics first, so that a frame's merged scopes list the graphics lane, then the compute lane
     graph.ComputeTimers->Collect(completed + 1u);
-    MergeTimings(graph.MergedTimings, graph.Timers->TakeCompleted());
-    MergeTimings(graph.MergedTimings, graph.ComputeTimers->TakeCompleted());
+    graph.Timers->TakeCompleted(graph.TakenTimings);
+    MergeTimings(graph.MergedTimings, graph.TakenTimings);
+    graph.ComputeTimers->TakeCompleted(graph.TakenTimings);
+    MergeTimings(graph.MergedTimings, graph.TakenTimings);
 }
 
 namespace
@@ -2082,7 +2090,7 @@ namespace
 
             if (timerBlock.has_value())
             {
-                scope.emplace(*timerBlock, data.Frozen.Passes[passIndex].Key.Name);
+                scope.emplace(*timerBlock, graph.PassTimerHashes[passIndex], data.Frozen.Passes[passIndex].Key.Name);
             }
 
             bool recorded = true;

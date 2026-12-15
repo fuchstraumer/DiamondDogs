@@ -201,6 +201,7 @@ namespace loom
         std::vector<VkImageAspectFlags> CopyAspects;            // [copy]: PrepareBarrierAspects
 
         std::optional<rhi::GpuTimers> Timers;
+        std::vector<uint64_t> PassTimerHashes;          // [pass]: rhi::HashGpuTimerName of the pass name, at Realize
         uint32_t CreatedRowCount{ 0u };
         uint32_t SupplierWaitRows{ 0u };   // the rows whose SupplierWait has a value
         bool AllRowsSettled{ false };
@@ -253,6 +254,7 @@ namespace loom
         std::vector<uint8_t> ReadsFrameConstants;       // [pass]
         std::optional<rhi::GpuTimers> ComputeTimers;
         std::optional<rhi::GpuTimingBlock> MergedTimings;   // the latest frame's scopes of both lanes
+        std::vector<rhi::GpuTimingBlock> TakenTimings;      // CollectTimings' scratch; its blocks keep their capacity
         // the submit's scratch: every wait and signal, then the batches that point into them
         std::vector<rhi::SemaphoreSubmitInfo> ComputeWaitScratch;
         std::vector<rhi::SemaphoreSubmitInfo> SegmentSemaphores;

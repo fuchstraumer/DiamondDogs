@@ -177,3 +177,15 @@ The statistic names are specific to each vendor. Do not match names on other ven
 ### Requirement
 
 The device must enable `VK_KHR_pipeline_executable_properties`. If it does not, the function returns `ExtensionNotEnabled`.
+
+## GPU timers
+
+`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). Two calls are
+for frame loops, so that a steady loop allocates nothing:
+
+- `ScopedGpuTimer(block, hash, name)`: `hash` must equal `HashGpuTimerName(name)`. Hash each name once, not each frame.
+  Loom hashes its pass names at Realize.
+- `TakeCompleted(out)`: fills a vector that the caller keeps. It swaps storage with `out`'s blocks, so their `Timings`
+  vectors keep their capacity. `TakeCompleted()` by value allocates each call.
+
+`Latest()` returns a copy, so it allocates. `Find` does not.

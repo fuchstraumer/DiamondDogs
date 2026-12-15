@@ -251,6 +251,16 @@ namespace
 
             impl->Timers.emplace(inputs.Device, timersInfo);
 
+            // RecordFrame opens one scope per pass each frame, so each name is hashed once here
+            const std::vector<FrozenPass>& frozenPasses = impl->Compiled.Data().Frozen.Passes;
+            impl->PassTimerHashes.reserve(frozenPasses.size());
+
+            for (const FrozenPass& frozenPass : frozenPasses)
+            {
+                impl->PassTimerHashes.push_back(rhi::HashGpuTimerName(frozenPass.Key.Name));
+            }
+
+
             // a compute family with no timestamp bits makes these inactive: its scopes record nothing (explain says so)
             if (async)
             {
