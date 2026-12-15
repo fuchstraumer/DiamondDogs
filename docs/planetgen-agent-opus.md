@@ -34,8 +34,11 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   uplift), `models/trap_basalt.json`, patch `e0/trap120.npz` (s41 o8, 120 My trap, 56.1N 71.1E, 312 m).
   E0 shoring the same night: `e0_sweep.py` (K x strata, parallel, metrics, contact sheet); edge inflow
   (`e0_patch.py --inflow-context F`, fastscapelib on a wider L0 grid; `e0_refine.py` takes window inflow from the
-  coarse result); the cascade keeps the strata frame (`u_origin_m`, `uplifted_m`). Next: PlanetView preview (needs
-  a frame per region on the sphere: architecture LD4 status).
+  coarse result); the cascade keeps the strata frame (`u_origin_m`, `uplifted_m`). Talus step
+  (`--talus-passes`, per-layer stable angle): binds only at low diffusion; kd 1 smooths 1 km in 1 My, kd 0.05 gives
+  74-degree walls and benches on the hard flows (erosion README, "Talus"). Sea also slopes by distance from land
+  (NaN fix). Open: `talus_deg` meaning (stable rock slope vs scree; contract), per-layer kd. Next: PlanetView
+  preview (needs a frame per region on the sphere: architecture LD4 status).
 - **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
   Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and
   `assets/shaders/compute/PlanetContinuum/*` (never edit them). We talk through `docs/mailbox` (README rules,

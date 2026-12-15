@@ -37,6 +37,14 @@ C:\Python313\python.exe e0_reference.py --patch build/planetgen_captures/2026-12
 C:\Python313\python.exe e0_sweep.py --patch build/planetgen_captures/2026-12-14/e0/trap120_inflow.npz --my 3 --dt-yr 10000 --kd 1.0 --seed 7 --k 2e-6,4e-6 --strata none,applications/PlanetGen/scripts/erosion/models/trap_basalt.json --channel-km2 2 --jobs 4 --out build/planetgen_captures/2026-12-14/e0/sweep_trap120
 ```
 
+**Talus** (`--talus-passes N`, 0 = off): after stream power and diffusion, each step relaxes slopes steeper than
+the rock stands: the upper cell's layer gives the stable angle (`talus_deg`; 35 degrees with `--strata none`), and
+1/8 of the excess moves to each such neighbour per pass, mass conserved, fixed edges untouched. Found on the fine
+trap coast (78 m, 1 My, 2026-12-14): at `--kd 1` no slope passes 27 degrees, so talus does nothing; diffusion over
+1 My smooths about sqrt(kd t) = 1 km. At `--kd 0.05` walls reach 74 degrees without talus and stop near 55 to 60
+with it, and benches that follow the hard flows appear on the plateau. Interbeds 10 to 15 m thick are under a cell
+on those walls, so they do not fall back to their own 27 degrees: that needs cells near the bed thickness, or L2.
+
 ## Known limits
 
 - **Margin:** `--margin` cuts the patch larger and crops the results, so the fixed patch edges (and the rim they
