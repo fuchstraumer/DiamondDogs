@@ -107,6 +107,57 @@ PlanetView draws it; PlanetContinuumSphere can call it at its capture cadence. T
     (rounding and grain size of sediment) until erosion weights each source by how much it erodes. At order 7 a
     step is about 50 km, so it is a regional value.
 
+## Stratigraphy (`geo/Strata.hpp`, `assets/shaders/common/Geo/ddStrata.slang`)
+
+The stratigraphy function s(p): which rock layer is at a 3D point. Erosion (K from the layer), the terrain shader
+(the material) and the Megascans selector all call it, so they agree on the rock. It has no state and reads no
+grid: the same inputs give the same answer anywhere. Three copies, which must stay equal:
+
+- `geo::EvaluateStrata` (double): the reference.
+- `ddStrata.slang` (`EvaluateStrata`, `StrataDatum`): the GPU copy. A cook that imports it adds
+  `PLANET_GEO_SHADER_DIR` to `INCLUDE_DIRS`, as for ddHealpix.
+- `applications/PlanetGen/scripts/erosion/strata.py`: the numpy copy for the E0 harness.
+
+**Inputs.** `u`: the horizontal position in a local frame that the caller chooses (m). `z`: the elevation (m). In
+float, keep `|u|` under about 1000 km (0.1 m steps). For erosion, `z` is the elevation in the rock frame (the height
+minus the uplift so far), so the layers move with the rock.
+
+**The datum** is a surface that every layer is parallel to:
+
+    datum(u) = Datum + Dip . u + fold(w) + throw(w),   w = u + WarpAmplitude * (N(u / L_w), N'(u / L_w))
+
+- `fold`: a wave across `FoldAxis` with wavelength L, a blend of sine and chevron (`Sharpness`). The amplitude
+  makes the steepest limb dip at `acos(Shortening)` (buckle folds; material contract, `fold_shortening`):
+  `A = tan(acos(lambda)) / (k ((1 - s) + s 2/pi))`, k = 2 pi / L. `PlungeVariation` scales it down by up to that
+  fraction along the axis with a second noise, so folds plunge and close.
+- `throw`: vertical faults, parallel planes `FaultSpacing_m` apart across `FaultNormal`; each block moves by its own
+  hashed throw in `[-FaultThrow_m, FaultThrow_m]`.
+- `N`: 2D gradient noise in [-1, 1] (8 gradient directions, quintic fade), hashed with lowbias32 (Chris Wellons).
+  It is integer and table based, so the three copies give the same values.
+
+**The layer.** `Depth = datum - z`. Layers `0 .. LayerCount - 1` repeat with depth (their thicknesses sum to the
+period), above the datum too; below `BasementDepth_m`, with `HasBasement`, the point is the basement (index
+`LayerCount`). Each layer has a thickness, an erodibility (the stream-power K multiplier), a talus angle, a rock
+family and a colour. `ContactDistance_m` is the depth distance to the nearest contact, for blends.
+
+**The bedding normal** (the Megascans selector's request, 2026-12-14): the unit normal of the layer plane, up,
+`normalize(-d datum / du, 1)`. It is exact: the derivatives of the noise, the warp (its Jacobian), the folds, the
+plunge and the dip. Faults move blocks and do not tilt them. At a chevron hinge the slope jumps; the hinge takes 0.
+Banded textures align to this normal, so bands follow the folds and do not cut flat across them.
+
+**GPU layout.** `geo::PackStrataGpu` writes `geo::StrataGpuModel`, the `StrataModel` struct of ddStrata: five
+float4, one uint4, then nine layer records (the layers, then the basement). Only float4 and uint4 members, so the
+std430 layout is the C++ layout (a `static_assert` checks the size).
+
+**Checks.**
+- `planet_geo_tests` (suite `Strata`): limb dips (sine and chevron) against `acos(Shortening)`, layers and
+  basement, faults, the noise and the bedding normal against central differences (1e-6).
+- `StrataGpuTest`: four models x 8192 points at up to 100 km, GPU against double. Datum within 4.4 cm, noise within
+  8e-7, normal within 4.5e-5, no layer mismatch (points within 0.15 m of a contact or fault plane are skipped,
+  about 1.2%; chevron hinges 0.2%).
+- `strata_check.py --dump <folder>` on the samples that `StrataGpuTest --dump=<folder>` writes: the numpy copy
+  equals the C++ copy (0 difference on all 32768 samples, 2026-12-14).
+
 ## Precision
 
 Positions are `math::Double3` (`math/MathDouble.hpp`). Leave double early: subtract two positions (a point minus the

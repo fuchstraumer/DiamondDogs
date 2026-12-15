@@ -106,6 +106,43 @@ def gnomonic_patch(lat_c, lon_c, size_km, px):
     return lat, lon, dx_km * 1000.0
 
 
+def edge_inflow(hp, now_km, lat_c, lon_c, full_km, full_px, context, cell_km):
+    """The drainage area (m^2) that enters the patch from outside, per patch pixel (the second ring from the edge).
+
+    A context grid `context` times wider than the patch, on the same gnomonic plane (so plane positions map
+    linearly), at half an L0 cell, carries the same elevation. fastscapelib routes it (steepest descent, sinks
+    resolved) and accumulates the area. Each context cell outside the patch whose receiver lies inside gives its
+    area to the patch pixel at the receiver's position."""
+    import fastscapelib as fs
+
+    context_km = full_km * context
+    context_px = int(math.ceil(context_km / (0.5 * cell_km)))
+    lat, lon, dx_c = gnomonic_patch(lat_c, lon_c, context_km, context_px)
+    elevation = hp.interpolate_bilinear_lonlat(np.mod(lon, 360.0) * u.deg, lat * u.deg, now_km) * 1000.0
+    grid = fs.RasterGrid([context_px, context_px], [dx_c, dx_c], fs.NodeStatus.FIXED_VALUE)
+    flow = fs.FlowGraph(grid, [fs.SingleFlowRouter(), fs.MSTSinkResolver()])
+    flow.update_routes(elevation)
+    area = flow.accumulate(1.0).ravel()
+    receivers = np.asarray(flow.impl().receivers)[:, 0]
+
+    # plane positions (km from the centre; x east, y north) of every context cell, and the patch footprint
+    offsets = (np.arange(context_px) - 0.5 * (context_px - 1)) * (context_km / context_px)
+    plane_x, plane_y = np.meshgrid(offsets, -offsets)
+    plane_x = plane_x.ravel()
+    plane_y = plane_y.ravel()
+    half = 0.5 * full_km
+    inside = (np.abs(plane_x) <= half) & (np.abs(plane_y) <= half)
+    crossing = (~inside) & inside[receivers] & (elevation.ravel() > 0.0)
+
+    inflow = np.zeros((full_px, full_px))
+    patch_dx_km = full_km / full_px
+    target = receivers[crossing]
+    cols = np.clip(np.round(plane_x[target] / patch_dx_km + 0.5 * (full_px - 1)).astype(int), 1, full_px - 2)
+    rows = np.clip(np.round(0.5 * (full_px - 1) - plane_y[target] / patch_dx_km).astype(int), 1, full_px - 2)
+    np.add.at(inflow, (rows, cols), area[crossing])
+    return inflow
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--run", required=True)
@@ -116,6 +153,7 @@ def main() -> int:
     parser.add_argument("--px", type=int)
     parser.add_argument("--margin", type=float, help="extra border on each side, as a fraction of --size-km; eroded, then cropped")
     parser.add_argument("--out")
+    parser.add_argument("--inflow-context", type=float, help="0, or how many times wider the context grid for edge inflow is (e0_reference.py adds the inflow)")
     parser.add_argument("--list-uplift", type=int, help="print the land cells with the most uplift, then stop")
     args = parser.parse_args()
 
@@ -149,8 +187,8 @@ def main() -> int:
 
         return 0
 
-    if not (args.center and args.size_km and args.px and args.out and args.margin is not None):
-        raise SystemExit("--center (or --roi), --size-km, --px, --margin and --out are required for a patch")
+    if not (args.center and args.size_km and args.px and args.out and args.margin is not None and args.inflow_context is not None):
+        raise SystemExit("--center (or --roi), --size-km, --px, --margin, --inflow-context and --out are required for a patch")
 
     lat_c, lon_c = (float(v) for v in args.center.split(","))
     margin_px = int(round(args.margin * args.px))
@@ -180,6 +218,9 @@ def main() -> int:
         k_cells = k_cells * (1.0 + (BASALT_HARDEST - 1.0) * np.clip(lip / BASALT_FULL_KM, 0.0, 1.0))
 
     start_m = sample(now_km) * 1000.0
+    full_km = args.size_km * full_px / args.px
+    inflow = (edge_inflow(hp, now_km, lat_c, lon_c, full_km, full_px, args.inflow_context, cell_km)
+              if args.inflow_context > 0.0 else np.zeros_like(start_m))
     patch = {
         "start_m": start_m.astype(np.float32),
         "uplift_mm_yr": np.where(start_m > 0.0, sample(uplift_cells), 0.0).astype(np.float32),
@@ -190,16 +231,17 @@ def main() -> int:
         "dx_m": np.float64(dx),
         "t_my": np.float64(times[frame]),
         "margin_px": np.int64(margin_px),
+        "inflow_m2": inflow.astype(np.float32),
         "source": np.array(json.dumps({"run": os.path.abspath(args.run), "frame": frame, "center": [lat_c, lon_c],
                                         "size_km": args.size_km, "px": args.px,
-                                        "margin": args.margin})),
+                                        "margin": args.margin, "inflow_context": args.inflow_context})),
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     np.savez_compressed(args.out, **patch)
     up = patch["uplift_mm_yr"]
     print(f"t = {times[frame]:.2f} My, {args.px}^2 (+{margin_px} px margin) at {dx:.0f} m/px, land {100.0 * (1.0 - patch['ocean'].mean()):.1f}%, "
           f"elevation {start_m.min():.0f} .. {start_m.max():.0f} m, uplift {up.min():.3f} .. {up.max():.3f} mm/yr, "
-          f"k_mult {patch['k_mult'].min():.2f} .. {patch['k_mult'].max():.2f} -> {args.out}")
+          f"k_mult {patch['k_mult'].min():.2f} .. {patch['k_mult'].max():.2f}, inflow {inflow.sum() / 1e6:.0f} km^2 at {np.count_nonzero(inflow)} px -> {args.out}")
     return 0
 
 

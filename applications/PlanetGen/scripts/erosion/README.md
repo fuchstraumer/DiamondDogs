@@ -1,14 +1,17 @@
 # Erosion E0: the reference harness
 
-Milestone E0 of `docs/planetgen-gpu-erosion-plan.md`. Four offline Python scripts (Opus). The GPU erosion (the
+Milestone E0 of `docs/planetgen-gpu-erosion-plan.md`. Offline Python scripts (Opus). The GPU erosion (the
 author's kernels) will read the same patch files and write the same result layout, so its results can be compared
 with this reference.
 
 | Script | Job |
 |---|---|
-| `e0_patch.py` | Cuts one gnomonic patch from a `PlanetContinuumSphere --dump-raw` capture into an `.npz` file: start elevation, uplift rate, erodibility multiplier, ocean mask. `--list-uplift N` prints the land cells with the most uplift, to find a patch. |
+| `e0_patch.py` | Cuts one gnomonic patch from a `PlanetContinuumSphere --dump-raw` capture into an `.npz` file: start elevation, uplift rate, erodibility multiplier, ocean mask, edge inflow (`--inflow-context`). `--list-uplift N` prints the land cells with the most uplift, to find a patch. |
 | `e0_reference.py` | Runs fastscapelib on a patch: stream power (`m = 0.5`, `n = 1`, multiple flow directions with exponent 1.1) plus hillslope diffusion, with the patch's U and K, the ocean held as base level. Writes `height_m.npy`, `area_m2.npy`, `run.json` and PNG views. |
-| `e0_refine.py` | The cascade step: takes a window of an eroded coarse result, upsamples it (cubic B-spline) with the coarse ocean mask, and writes a finer patch file for `e0_reference.py`. |
+| `e0_refine.py` | The cascade step: takes a window of an eroded coarse result, upsamples it (cubic B-spline) with the coarse ocean mask, and writes a finer patch file for `e0_reference.py`, with the coarse inflow into the window and the strata frame (`u_origin_m`, `uplifted_m`). |
+| `strata.py` | The stratigraphy function s(p) in numpy (the copy of `geo::EvaluateStrata`; PlanetGeo README, "Stratigraphy"). Reads a model JSON (`models/`). |
+| `strata_check.py` | Checks `strata.py` against the C++ copy on the samples that `StrataGpuTest --dump=<folder>` writes. |
+| `e0_sweep.py` | One command: `e0_reference.py` for every K x strata model (parallel processes), then `e0_metrics.py`, then `sheet.png` (each run's eroded and geology views, labelled). |
 | `e0_metrics.py` | Compares result folders by statistics: hypsometry, slope against area (concavity theta), the exceedance distribution of drainage area, drainage density. Prints one line per result and writes one plot. |
 
 Needs Python 3.13 (`C:\Python313`) with numpy, scipy, Pillow, matplotlib, astropy-healpix and fastscapelib.
@@ -18,9 +21,20 @@ fastscapelib is GPL-3.0: offline study only, never shipped.
 
 ```powershell
 C:\Python313\python.exe e0_patch.py --run build/planetgen_captures/2026-12-13/opus_lip_series/s41 --t-my 90 --list-uplift 12
-C:\Python313\python.exe e0_patch.py --run build/planetgen_captures/2026-12-13/opus_lip_series/s41 --t-my 90 --center 37.5,95.6 --size-km 600 --px 512 --margin 0.15 --out build/planetgen_captures/2026-12-14/e0/orogen_s41_90my.npz
-C:\Python313\python.exe e0_reference.py --patch build/planetgen_captures/2026-12-14/e0/orogen_s41_90my.npz --my 3 --dt-yr 10000 --k 4e-6 --kd 1.5 --seed 7 --out build/planetgen_captures/2026-12-14/e0/ref_orogen
+C:\Python313\python.exe e0_patch.py --run build/planetgen_captures/2026-12-13/opus_lip_series/s41 --t-my 90 --center 37.5,95.6 --size-km 600 --px 512 --margin 0.15 --inflow-context 4 --out build/planetgen_captures/2026-12-14/e0/orogen_s41_90my.npz
+C:\Python313\python.exe e0_reference.py --patch build/planetgen_captures/2026-12-14/e0/orogen_s41_90my.npz --my 3 --dt-yr 10000 --k 4e-6 --kd 1.5 --seed 7 --strata none --out build/planetgen_captures/2026-12-14/e0/ref_orogen
 C:\Python313\python.exe e0_metrics.py --channel-km2 20 --out build/planetgen_captures/2026-12-14/e0/metrics.png build/planetgen_captures/2026-12-14/e0/ref_orogen
+```
+
+`e0_reference.py --strata` takes `none` (K from the patch's `k_mult`) or a model JSON. With a model, K is `k` times
+the erodibility of the layer at the surface, every step; the layers ride up with the uplift (s(p) at the height
+minus the uplift so far). It also writes `layer.npy` and `2_geology.png` (the surface layer's colour over the
+hillshade). `models/trap_basalt.json` is a flood-basalt stack: hard flows with soft interbeds.
+
+```powershell
+C:\Python313\python.exe e0_patch.py --run build/planetgen_captures/2026-12-14/opus_o8_s41 --t-my 120 --center 56.1,71.1 --size-km 160 --px 512 --margin 0.15 --inflow-context 4 --out build/planetgen_captures/2026-12-14/e0/trap120_inflow.npz
+C:\Python313\python.exe e0_reference.py --patch build/planetgen_captures/2026-12-14/e0/trap120_inflow.npz --my 3 --dt-yr 10000 --k 4e-6 --kd 1.0 --seed 7 --strata applications/PlanetGen/scripts/erosion/models/trap_basalt.json --out build/planetgen_captures/2026-12-14/e0/trap120_strata
+C:\Python313\python.exe e0_sweep.py --patch build/planetgen_captures/2026-12-14/e0/trap120_inflow.npz --my 3 --dt-yr 10000 --kd 1.0 --seed 7 --k 2e-6,4e-6 --strata none,applications/PlanetGen/scripts/erosion/models/trap_basalt.json --channel-km2 2 --jobs 4 --out build/planetgen_captures/2026-12-14/e0/sweep_trap120
 ```
 
 ## Known limits
@@ -30,11 +44,18 @@ C:\Python313\python.exe e0_metrics.py --channel-km2 20 --out build/planetgen_cap
 - **Base level is the sea surface.** The erosion sees the seafloor scaled by `SEA_SLOPE_SCALE` (within metres of
   0 m), and land stays at or above `LAND_FLOOR_M`. Before 2026-12-14 the erosion saw the real seafloor, and 17% of
   the land of one patch fell below sea level (to -378 m). A flat sea (exactly 0 m) gives NaN weights in the
-  multiple-flow router; the small slope prevents it.
-- **No edge inflow yet.** Rivers that enter from outside the patch are missing. E0.5 (`geo::ClassifyDrainage`) has the area per L0 cell; a source term at the edge cells is the
-  next step (erosion plan, section 5, item 4).
+  multiple-flow router; the small slope prevents it. The sea also falls 1 mm per pixel of distance from land
+  (`SEA_DISTANCE_SLOPE_M`): a refined patch has ocean pixels at or above 0 m near the coast (cubic upsample), and the
+  scale alone made them an exactly flat sea (NaN in the first fine trap run, 2026-12-14).
+- **Edge inflow** (2026-12-14): `e0_patch.py --inflow-context F` routes a grid F times wider than the patch, at half an L0
+  cell, with fastscapelib (single flow, sinks resolved). Each context cell outside the patch that drains into it gives
+  its area to the patch pixel at its receiver; `e0_reference.py` adds it to the accumulated area
+  (`source = 1 + inflow / dx^2`). The context sees L0 elevation only, so a river is placed to about one context cell
+  (it lands inside the margin). `e0_refine.py` takes the inflow of a window from the coarse result (D8 on the
+  coarse height). Not yet a `geo::ClassifyDrainage` export: the two route differently at flats.
 - **Resample:** bilinear on the HEALPix cells plus a Gaussian of half a cell, a stand-in for the plan's C1 filter.
-- **Rock:** `k_mult` comes from rift damage (weaker) and flood basalt (harder) only. The material contract's
-  `rock_family` and the stratigraphy function replace it (`docs/planetgen-architecture.md`, LD3 and LD4).
+- **Rock:** without `--strata`, `k_mult` comes from rift damage (weaker) and flood basalt (harder) only. With
+  `--strata`, the model is a design file: the L0 fold fields and `rock_family` (architecture LD1, LD3) do not
+  feed it yet. A layer thinner than about a cell (here 300 m wide at the surface) shows only as K noise.
 - **Ocean:** this fastscapelib build has no per-node status setter, so the ocean is held by `K = 0` and a reset to
   its near-sea-level height after each step.

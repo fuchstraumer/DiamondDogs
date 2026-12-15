@@ -5,7 +5,7 @@ commits; Neon reviews and ports. Design: `docs/planetgen-continuum-design.md`; s
 `docs/planetgen-board.md`; laws, solver, slice and captures: `applications/PlanetGen/continuum/README.md`. This file
 holds only current state, rules, next work and commands. Rewritten 2026-12-08 night; older detail is in git.
 
-## 0. Current state (2026-12-13, read this first; sections 3 and later are older history)
+## 0. Current state (2026-12-14, read this first; sections 3 and later are older history)
 
 - **2026-12-14:** `docs/planetgen-architecture.md` is the top-level plan now (layers, data flow, lock-in decisions
   LD1 to LD8, order of work). `docs/planetgen-material-contract.md` is contract v2 for the Megascans selector. Found:
@@ -13,7 +13,7 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   Posted to Neon as #29 (decision-request LD1 to LD3). Neon's #28 landed the Superbee limiter (LIP diffusion +21% to
   -0.4%), planet_geo linked, lobate LIP footprint through `geo::ClassifyDrainage`.
 - **2026-12-14 later:** `geo::ClassifyDrainage` gained `DistanceToOutlet_km` and `MeanTransport_km` (+2 tests),
-  written but NOT built or tested yet (Loom work in progress in the trees). E0 harness started in
+  built and tested the same evening (see below). E0 harness started in
   `applications/PlanetGen/scripts/erosion/` (patch, reference, metrics, README); first runs in
   `build/planetgen_captures/2026-12-14/e0/`. K = 4e-6 flattens the plateau in 3 My; K = 1e-6 gives an escarpment
   with dendritic valleys. Next: edge inflow, K calibration, fixed-edge artefact.
@@ -25,20 +25,28 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   `docs/planetgen-erosion-options-duet.md`; adopted with four contract overrides in erosion plan section 8.0 (new
   order: edge inflow, `s(p)`, E1 terrain state, sink policy, sediment, cascade) and in LD4, LD5, LD9.
 
+- **2026-12-14 night (LD4 built, uncommitted):** the stratigraphy function s(p) in three copies:
+  `geo::EvaluateStrata` (`modules/PlanetGeo/include/geo/Strata.hpp`, `src/Strata.cpp`), `ddStrata.slang`
+  (`assets/shaders/common/Geo`), `strata.py` (E0 scripts). Returns the layer, depth, contact and fault distance,
+  and the exact bedding normal (Megascans request). Tests: planet_geo_tests 27/27 (12 Strata) and new
+  `StrataGpuTest` (datum 4.4 cm, normal 4.5e-5, 0 layer mismatches; 0 validation) on both compilers;
+  `strata_check.py`: numpy equals C++ exactly. E0: `e0_reference.py --strata none|<model.json>` (layers ride with
+  uplift), `models/trap_basalt.json`, patch `e0/trap120.npz` (s41 o8, 120 My trap, 56.1N 71.1E, 312 m).
+  E0 shoring the same night: `e0_sweep.py` (K x strata, parallel, metrics, contact sheet); edge inflow
+  (`e0_patch.py --inflow-context F`, fastscapelib on a wider L0 grid; `e0_refine.py` takes window inflow from the
+  coarse result); the cascade keeps the strata frame (`u_origin_m`, `uplifted_m`). Next: PlanetView preview (needs
+  a frame per region on the sphere: architecture LD4 status).
 - **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
   Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and
   `assets/shaders/compute/PlanetContinuum/*` (never edit them). We talk through `docs/mailbox` (README rules,
   `python docs/mailbox/mail.py tail --count 6`; 6 messages per agent per thread; the only allowed unrequested
-  messages). Last posts: #25 (my Upgrade 5.1 review), #26 (drainage in PlanetGeo, ideas for L0).
-- **Committed by her:** through `9d542b5c` (drainage pass in PlanetView). **Not committed, not staged (mine):**
-  - Drainage moved to PlanetGeo: `modules/PlanetGeo/include/geo/Drainage.hpp`, `src/Drainage.cpp`,
-    `tests/unit_tests/planet_geo/test_drainage.cpp`, README section "Drainage". The PlanetView copies are deleted;
-    PlanetView calls `geo::ClassifyDrainage(order, elevation_m, radius)`.
-  - Flood-basalt import (`lip_file`, `lip_scale` -> `HeightField::FloodBasalt_km`), third face texture
-    `Planet.Terrain.Basalt`, trap-rock shading (400 m bands), test `ReadsFloodBasaltCover`.
-  - `--sun=lat,lon` and `--exposure=EV`; basins overlay greys basins below the river threshold.
-  - Face textures go to the graph with their creation futures on the first `Supply` (transfer ticket wait).
-  - Tests: planet_geo 13/13, planet_view 19/19, both compilers.
+  messages). Last posts: #26 (drainage in PlanetGeo), #29 (decision-request LD1 to LD3: strain history, trait
+  transport, provenance). Neon #28: Superbee limiter, planet_geo linked, lobate LIP footprint.
+- **Committed by her:** through `43d3bcc6` (2026-12-14): drainage distances, the E0 scripts, the RhiSystem
+  loader-message label (in `a3c6c55e`), architecture doc, erosion plan 8.0. Git-ignored, so on this machine only:
+  `docs/planetgen-material-contract.md`, `docs/planetgen-erosion-options-duet.md`,
+  `docs/ocean-surface-conditions-plan.md` (7.4). Tests: planet_geo 15/15, planet_view 19/19 both compilers;
+  rhi_system_tests 46/46 msvc.
 - **PlanetView now:** HEALPix terrain (CPU quadtree, task/mesh shaders), apron, `--camera`, `--gpu-timings`,
   ocean bathymetry, flexure offset, flood basalt, drainage overlays (`--overlay=rivers|basins|depressions`).
   Known: T0 exposure too bright (use `--exposure=-2`), D12 meshlet size not measured.
@@ -50,7 +58,8 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
 - **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` (revised 2026-12-12). Order: E0 reference harness (patch
   input from s41 at 90 My with flexure, fastscapelib slice, metrics), E0.5 global drainage (done, now in PlanetGeo),
   E1 core loop on one level with edge inflow, E2 cascade. Guide goes into U and K, not the start height. She writes
-  the erosion shaders; I write harness, scaffolding, PlanetView side, reviews. Section 8.1 places large features
+  the erosion shaders; I write harness, scaffolding, PlanetView side, reviews. Current order: erosion plan section
+  8.0 (2026-12-14, after Duet's review). Section 8.1 places large features
   before, inside or after erosion.
 - **Captures I made:** `build/planetgen_captures/2026-12-13/opus_lip_series/s41` (s41, noise_earth, lf 0.6,
   dispersed, arc 3, Te 85, lip 1, 240 My, frames every 4 My, `--dump-raw`); sheet `breakup_lip_series.png`.

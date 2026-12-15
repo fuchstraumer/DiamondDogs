@@ -93,6 +93,11 @@ Each item says what is true today, what the later layers need, and what becomes 
   lookup. A datum that is folded and tilted is a special case of `s(p)`.
 - **Why decide now:** if E4 is built on a 2D rock map, the shading and the erosion disagree, and the change is a
   rewrite of E4. The function is small. Build it before E4.
+- **Status (2026-12-14):** built. `geo::EvaluateStrata` (double), `ddStrata.slang`, `strata.py`; StrataGpuTest
+  and `strata_check.py` hold the three equal (PlanetGeo README, "Stratigraphy"). Returns the bedding normal too
+  (Megascans request). Inputs today are a design model file; the L0 fold fields (LD1) and `rock_family` (LD3) feed
+  it when they exist. Open: the frame on the sphere. `u` is local, so PlanetView needs one frame per region with
+  blends between frames, or per-region phases.
 
 ### LD5. The erosion data layout carries sediment provenance and a layer stack from E1
 
