@@ -1,0 +1,207 @@
+"""E0 patch input: cut one erosion patch from a PlanetContinuumSphere raw capture (docs/planetgen-gpu-erosion-plan.md, E0).
+
+The patch file (npz) is the fixed input of the erosion reference (e0_reference.py) and, later, of the GPU erosion.
+Both read the same file, so their results can be compared.
+
+What it holds (row 0 is north, column 0 is west, dx_m per pixel):
+- start_m: the L0 elevation at the frame, metres above the frame's sea level. The elevation law is PlanetView's
+  (applications/PlanetView/src/CaptureImport.cpp): Airy isostasy on land, blended into the ocean elevation over
+  ocean_blend_km of crust, plus the flexure offset.
+- uplift_mm_yr: the change of that elevation between the frame and the frame before it (km/My = mm/yr). Land only.
+- k_mult: an erodibility multiplier per pixel from the L0 rock fields: rift damage makes rock weaker, flood basalt
+  cover makes it harder. A first guess; the material contract's rock_family replaces it (docs/planetgen-architecture.md,
+  LD3).
+- ocean: 1 where the start elevation is below sea level. These pixels are the base level and stay fixed.
+- lat_deg, lon_deg: the position of each pixel.
+- margin_px: the border on each side. The patch is cut larger, eroded whole, and the results are cropped by this
+  border, so the fixed patch edges (and the rim they leave) fall outside the kept area.
+
+Resample: bilinear on the HEALPix cells (astropy-healpix), then a Gaussian of half a cell width. Bilinear alone has
+kinks at the cell edges, and erosion copies kinks into the drainage. The erosion plan asks for a C1 filter; the
+Gaussian is the cheap stand-in.
+
+Usage:
+  python e0_patch.py --run <capture dir> --t-my <time> --center <lat,lon> --size-km <width> --px <pixels> --margin <fraction> --out <file.npz>
+  python e0_patch.py --run <capture dir> --roi "<inspector ROI text>" --px <pixels> --margin <fraction> --out <file.npz>
+  python e0_patch.py --run <capture dir> --t-my <time> --list-uplift <count>
+The ROI text is what the continuum inspector copies: roi_lat=[a, b] roi_lon=[c, d] and (t=N My). It sets the
+centre, the time and the size (the larger side of the ROI).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+
+import astropy.units as u
+import numpy as np
+from astropy_healpix import HEALPix
+from scipy import ndimage
+
+EARTH_RADIUS_KM = 6371.0
+# erodibility: rift damage D = ln(beta) weakens rock up to this factor; full basalt cover hardens it to this factor
+DAMAGE_WEAKEST = 2.0
+DAMAGE_FULL = 0.5
+BASALT_HARDEST = 0.3
+BASALT_FULL_KM = 1.0
+
+
+def parse_roi(text):
+    lat = re.search(r"roi_lat=\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]", text)
+    lon = re.search(r"roi_lon=\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]", text)
+    t = re.search(r"t=([-\d.]+)\s*My", text)
+
+    if not (lat and lon and t):
+        raise SystemExit("ROI text needs roi_lat=[a, b], roi_lon=[c, d] and (t=N My)")
+
+    lat_a, lat_b = float(lat.group(1)), float(lat.group(2))
+    lon_a, lon_b = float(lon.group(1)), float(lon.group(2))
+    lat_c = 0.5 * (lat_a + lat_b)
+    height_km = math.radians(abs(lat_b - lat_a)) * EARTH_RADIUS_KM
+    width_km = math.radians(abs(lon_b - lon_a)) * EARTH_RADIUS_KM * math.cos(math.radians(lat_c))
+    return lat_c, 0.5 * (lon_a + lon_b), max(height_km, width_km), float(t.group(1))
+
+
+def read_frame(run_dir, index, name, frame):
+    data = np.fromfile(os.path.join(run_dir, name), dtype=np.float32).reshape(-1, index["cells"])
+    return data[frame].astype(np.float64)
+
+
+def elevation_km(run_dir, index, frame):
+    law = index["elevation"]
+    t = read_frame(run_dir, index, "T_frames.f32", frame)
+    airy = (t - law["t0_km"]) * law["elev_per_t"]
+
+    if "ocean_elev_file" in index:
+        ocean = read_frame(run_dir, index, index["ocean_elev_file"], frame)
+        x = np.clip(t / index["ocean_blend_km"], 0.0, 1.0)
+        blend = x * x * (3.0 - 2.0 * x)
+        seamount = ocean + t * law["elev_per_t"]
+        isostatic = seamount + (airy - seamount) * blend
+    else:
+        isostatic = np.where(t > law["land_eps_km"], airy, law["ocean_floor_km"])
+
+    if "flexure_offset_file" in index:
+        isostatic = isostatic + read_frame(run_dir, index, index["flexure_offset_file"], frame)
+
+    return isostatic - index["frames"][frame]["sea_level_km"]
+
+
+def gnomonic_patch(lat_c, lon_c, size_km, px):
+    dx_km = size_km / px
+    la, lo = math.radians(lat_c), math.radians(lon_c)
+    center = np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
+    east = np.cross([0.0, 0.0, 1.0], center)
+    east /= np.linalg.norm(east)
+    north = np.cross(center, east)
+    offsets = (np.arange(px) - 0.5 * (px - 1)) * dx_km / EARTH_RADIUS_KM
+    gx, gy = np.meshgrid(offsets, -offsets)
+    d = center + gx[..., None] * east + gy[..., None] * north
+    d /= np.linalg.norm(d, axis=-1, keepdims=True)
+    lat = np.degrees(np.arcsin(np.clip(d[..., 2], -1.0, 1.0)))
+    lon = np.degrees(np.arctan2(d[..., 1], d[..., 0]))
+    return lat, lon, dx_km * 1000.0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--t-my", type=float)
+    parser.add_argument("--roi", help="the inspector ROI text (sets centre, size and time)")
+    parser.add_argument("--center", help="lat,lon in degrees")
+    parser.add_argument("--size-km", type=float)
+    parser.add_argument("--px", type=int)
+    parser.add_argument("--margin", type=float, help="extra border on each side, as a fraction of --size-km; eroded, then cropped")
+    parser.add_argument("--out")
+    parser.add_argument("--list-uplift", type=int, help="print the land cells with the most uplift, then stop")
+    args = parser.parse_args()
+
+    if args.roi:
+        lat_c, lon_c, args.size_km, args.t_my = parse_roi(args.roi)
+        args.center = f"{lat_c},{lon_c}"
+
+    if args.t_my is None:
+        raise SystemExit("--t-my or --roi is required")
+
+    index = json.load(open(os.path.join(args.run, "raw_frames.json")))
+    times = np.array([f["t_my"] for f in index["frames"]])
+    frame = int(np.argmin(np.abs(times - args.t_my)))
+
+    if frame == 0:
+        raise SystemExit("the uplift needs a frame before the chosen one")
+
+    hp = HEALPix(nside=1 << index["order"], order="nested")
+    now_km = elevation_km(args.run, index, frame)
+    before_km = elevation_km(args.run, index, frame - 1)
+    land = now_km > 0.0
+    uplift_cells = np.where(land, (now_km - before_km) / (times[frame] - times[frame - 1]), 0.0)
+
+    if args.list_uplift:
+        best = np.argsort(-uplift_cells)[: args.list_uplift]
+        lon, lat = hp.healpix_to_lonlat(best)
+
+        for cell, la, lo in zip(best, lat.to_value(u.deg), lon.to_value(u.deg)):
+            print(f"cell {cell}: lat {la:7.2f} lon {lo:8.2f}  uplift {uplift_cells[cell]:.3f} mm/yr  "
+                  f"elevation {now_km[cell] * 1000.0:.0f} m")
+
+        return 0
+
+    if not (args.center and args.size_km and args.px and args.out and args.margin is not None):
+        raise SystemExit("--center (or --roi), --size-km, --px, --margin and --out are required for a patch")
+
+    lat_c, lon_c = (float(v) for v in args.center.split(","))
+    margin_px = int(round(args.margin * args.px))
+    full_px = args.px + 2 * margin_px
+    lat, lon, dx = gnomonic_patch(lat_c, lon_c, args.size_km * full_px / args.px, full_px)
+    # astropy-healpix's bilinear weights fail for negative longitudes: wrap into [0, 360)
+    lon_q = np.mod(lon, 360.0) * u.deg
+    lat_q = lat * u.deg
+    cell_km = math.sqrt(4.0 * math.pi * EARTH_RADIUS_KM ** 2 / index["cells"])
+    sigma_px = 0.5 * cell_km * 1000.0 / dx
+
+    def sample(values):
+        result = hp.interpolate_bilinear_lonlat(lon_q, lat_q, values)
+
+        if not np.all(np.isfinite(result)):
+            raise SystemExit("HEALPix sampling returned non-finite values")
+
+        return ndimage.gaussian_filter(result, sigma_px, mode="nearest")
+
+    damage = read_frame(args.run, index, "damage_frames.f32", frame)
+    t = read_frame(args.run, index, "T_frames.f32", frame)
+    damage_frac = np.clip(np.where(t > 1e-6, damage / np.maximum(t, 1e-6), 0.0) / DAMAGE_FULL, 0.0, 1.0)
+    k_cells = 1.0 + (DAMAGE_WEAKEST - 1.0) * damage_frac
+
+    if "lip_file" in index:
+        lip = read_frame(args.run, index, index["lip_file"], frame)
+        k_cells = k_cells * (1.0 + (BASALT_HARDEST - 1.0) * np.clip(lip / BASALT_FULL_KM, 0.0, 1.0))
+
+    start_m = sample(now_km) * 1000.0
+    patch = {
+        "start_m": start_m.astype(np.float32),
+        "uplift_mm_yr": np.where(start_m > 0.0, sample(uplift_cells), 0.0).astype(np.float32),
+        "k_mult": sample(k_cells).astype(np.float32),
+        "ocean": (start_m <= 0.0).astype(np.uint8),
+        "lat_deg": lat.astype(np.float32),
+        "lon_deg": lon.astype(np.float32),
+        "dx_m": np.float64(dx),
+        "t_my": np.float64(times[frame]),
+        "margin_px": np.int64(margin_px),
+        "source": np.array(json.dumps({"run": os.path.abspath(args.run), "frame": frame, "center": [lat_c, lon_c],
+                                        "size_km": args.size_km, "px": args.px,
+                                        "margin": args.margin})),
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    np.savez_compressed(args.out, **patch)
+    up = patch["uplift_mm_yr"]
+    print(f"t = {times[frame]:.2f} My, {args.px}^2 (+{margin_px} px margin) at {dx:.0f} m/px, land {100.0 * (1.0 - patch['ocean'].mean()):.1f}%, "
+          f"elevation {start_m.min():.0f} .. {start_m.max():.0f} m, uplift {up.min():.3f} .. {up.max():.3f} mm/yr, "
+          f"k_mult {patch['k_mult'].min():.2f} .. {patch['k_mult'].max():.2f} -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

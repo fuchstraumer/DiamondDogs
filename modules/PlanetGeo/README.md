@@ -99,6 +99,13 @@ PlanetView draws it; PlanetContinuumSphere can call it at its capture cadence. T
   level. Each records its spill level, spill cell (the first cell on the path out), cell count and depth. They are
   recorded, not filled: precipitation later decides which become lakes, terminal basins or breached channels.
 - **No ocean:** the planet drains to its lowest cell.
+- **Distances** (great circles between cell centres, in km):
+  - `DistanceToOutlet_km`: the flow-path length to the outlet, in pop order (a cell adds its step to its receiver's).
+  - `MeanTransport_km`: the mean flow-path length from every cell upstream to this one, each upstream cell with the
+    same weight. In reverse pop order, each cell gives its receiver its upstream cell count `n` and its path sum
+    `s`, and the receiver adds `s + n * step`. It stands in for the material contract's `transport_distance_km`
+    (rounding and grain size of sediment) until erosion weights each source by how much it erodes. At order 7 a
+    step is about 50 km, so it is a regional value.
 
 ## Precision
 

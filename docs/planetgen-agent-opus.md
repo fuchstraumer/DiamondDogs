@@ -12,6 +12,18 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   L0 code has no accumulated strain and no lithology fractions, although the continuum design lists both (LD1, LD3).
   Posted to Neon as #29 (decision-request LD1 to LD3). Neon's #28 landed the Superbee limiter (LIP diffusion +21% to
   -0.4%), planet_geo linked, lobate LIP footprint through `geo::ClassifyDrainage`.
+- **2026-12-14 later:** `geo::ClassifyDrainage` gained `DistanceToOutlet_km` and `MeanTransport_km` (+2 tests),
+  written but NOT built or tested yet (Loom work in progress in the trees). E0 harness started in
+  `applications/PlanetGen/scripts/erosion/` (patch, reference, metrics, README); first runs in
+  `build/planetgen_captures/2026-12-14/e0/`. K = 4e-6 flattens the plateau in 3 My; K = 1e-6 gives an escarpment
+  with dendritic valleys. Next: edge inflow, K calibration, fixed-edge artefact.
+- **2026-12-14 evening:** drainage distances built and tested (planet_geo 15/15, both compilers). E0 gained
+  `--margin` and `e0_refine.py` (cascade); fixed two reference bugs (base level was the seafloor: 17% of land below
+  sea level; a flat sea gives NaN in MFD). o8 capture `build/planetgen_captures/2026-12-14/opus_o8_s41`; regions A
+  (her tile), B (orogen 52 My), C (coastal range 150 My, theta 0.42). RhiSystem debug callback prints loader messages
+  as `[vulkan loader]` lines (README, CLAUDE.md). Duet's erosion review is in
+  `docs/planetgen-erosion-options-duet.md`; adopted with four contract overrides in erosion plan section 8.0 (new
+  order: edge inflow, `s(p)`, E1 terrain state, sink policy, sediment, cascade) and in LD4, LD5, LD9.
 
 - **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
   Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and

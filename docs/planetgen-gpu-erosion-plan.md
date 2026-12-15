@@ -154,6 +154,66 @@ No step reads back to the host. Each step runs a fixed number of sweeps.
 - **Later:** orographic precipitation (discharge in place of area; lakes and endorheic basins from the water
   balance of the E0.5 sinks).
 
+## 8.0 Revision 2026-12-14: Duet's erosion review, and the new order
+
+Source: `docs/planetgen-erosion-options-duet.md` (Duet, 2026-12-14; the author accepted the changes below). Where it
+differs from the material and ocean contracts, the contracts win (`docs/planetgen-architecture.md`, LD4 and LD9).
+
+**Adopted from it:**
+
+- **Erosion is a family of nodes that pass one terrain state**, not a height. The state (the E1 buffer layout,
+  architecture LD5): bedrock height, sediment thickness, ice thickness, rock datum and strata parameters for `s(p)`,
+  U, K multiplier, precipitation, sediment provenance weights, and the drainage graph (receivers, area, sinks). The
+  height is bedrock + sediment + ice. A node reads what it needs and writes what it changes.
+- **Side outputs:** wear (eroded depth), deposits, flow (area or discharge), rock index, sediment thickness. They are
+  the material contract's `exposed_cover`, `sediment_family` and `transport_distance_km` inputs.
+- **Sink policy on top of E0.5:** each recorded sink becomes a lake (fill to spill and route through; Barnes 2021
+  Fill-Spill-Merge), an endorheic basin (evaporation beats inflow; needs aridity), or a breach (carve through the
+  lip; for small pits). Then carve-to-route: each path descends by at least a small gradient. Decided globally first,
+  so two patches never disagree about where a lake drains.
+- **Talus with an angle per rock layer, depositing into sediment**, not back into bedrock.
+- **Sediment:** Yuan et al. 2019 deposition (one parameter G) in the implicit stream power.
+- **Cascade fine levels:** Schott et al. 2024 bounded erosion guided by the coarse result. The first E0 cascade test
+  (2026-12-14, 594 m from 2.4 km) kept the trunk rivers but added almost no detail in 2 My.
+- **Glacial:** glacial stream power (Liebl et al. 2023) first, with an equilibrium-line altitude from lapse rate and
+  latitude and a cycle curve; the ice-flow model (Cordonnier et al. 2023) only where the camera stays.
+- **Events in time** (as section 8.1 already says): dip-slope landslide and megaflood first; each event reclassifies
+  drainage. The Columbia Gorge is the acceptance scene after E2 (layered basalt, a south dip, an uplift arch across an
+  older river, repeated floods, slides on the dip-toward side). Candidate site: a trap province of the s41 run
+  (eruptions near 52, 112, 168 My) crossed by a classified trunk river.
+- **Band ownership:** physics owns what must be consistent over distance (drainage, gorges, strata exposure, glacial
+  troughs, lake levels) down to 250 m; the diffusion model adds texture below that, conditioned on the side outputs.
+
+**Changed by the contracts:**
+
+1. **Strata:** the erosion calls the shared 3D stratigraphy function `s(p)` (LD4), not a private 2D datum lookup.
+   Duet's "height minus a folded datum" is a special case of it. One function, so cliff bands and the rock under them
+   agree, for erosion, shading and the Megascans selector.
+2. **Talus amplification at L2 conserves mass.** LD9 needs the mean of four children to equal the parent, or coasts
+   and levels jump as the camera descends. A cone takes its volume from the cliff band above it (a cliff retreats by
+   what its apron gains), or the cones are baked into a fine erosion tile and enter the pyramid bottom-up.
+3. **Lakes report their water level.** A lake from the sink policy is a water surface not at sea level.
+   `PlanetSurface` reports water presence and the water surface elevation per pixel (LD9), for the ocean and the
+   terrain shading.
+4. **The diffusion model runs inside `PlanetSurface` under LD9's rules:** deterministic per pixel, zero mean over
+   each set of four children, and no change to land fraction near coasts. Band-limiting its output gives all three;
+   a breach-only drainage guard after it is still needed.
+
+**Order from now** (replaces the order of E1 to E4 above; E5 to E7 are unchanged):
+
+1. E0 completion: edge inflow (area from the global pass), then a longer run for the concavity (target 0.4 to 0.6).
+2. Strata/Rock: the `s(p)` module, tested in the E0 harness with a dipping, folded datum and layered basalt.
+3. E1 core loop with the terrain-state layout, talus per layer into sediment.
+4. Sink policy and carve-to-route on top of `geo::ClassifyDrainage`, global first, then per patch.
+5. Sediment (Yuan G).
+6. E2 cascade with Schott-style bounded fine levels.
+7. Glacial stream power.
+8. Events (landslide, megaflood) and the Columbia Gorge scene.
+9. Orographic precipitation; then L2 talus amplification (mass-conserving); then diffusion conditioning.
+
+Performance numbers marked *(brief)* in Duet's document are not checked against the papers. Read FastFlow (Jain et al.
+2024), Janner et al. 2024 and 2026, and Cordonnier et al. 2023 before we plan on them.
+
 ## 8.1 Large-scale terrain features: where each one goes (author, 2026-12-12)
 
 Order by geological age: a feature erodes for the time since it formed (Deccan traps, 66 My: deep stepped valleys;

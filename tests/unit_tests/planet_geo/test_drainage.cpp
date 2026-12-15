@@ -1,6 +1,8 @@
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -145,4 +147,95 @@ TEST(Drainage, APlanetWithNoOceanDrainsToItsLowestCell)
 
     EXPECT_EQ(terminals, 1u);
     ExpectAreaConserved(field, drainage);
+}
+
+namespace
+{
+    // the great-circle distance between two cell centres at k_Order (km)
+    [[nodiscard]] double CentreDistanceKm(uint64_t from, uint64_t to)
+    {
+        const math::Double3 a = geo::HealpixPixelCenter(from, k_Order);
+        const math::Double3 b = geo::HealpixPixelCenter(to, k_Order);
+        const double cosine = std::clamp((a.x * b.x) + (a.y * b.y) + (a.z * b.z), -1.0, 1.0);
+        return (k_RadiusM / 1000.0) * std::acos(cosine);
+    }
+
+    [[nodiscard]] bool IsLand(const Field& field, int64_t cell)
+    {
+        return cell >= 0 && field.Elevation_m[static_cast<uint64_t>(cell)] >= 0.0f;
+    }
+}
+
+TEST(Drainage, DistanceToOutletGrowsUpstream)
+{
+    const Field field = TiltedPlanet();
+    const geo::DrainageField drainage = geo::ClassifyDrainage(k_Order, field.Elevation_m, k_RadiusM);
+
+    for (uint64_t cell = 0u; cell < field.Elevation_m.size(); ++cell)
+    {
+        const int64_t receiver = drainage.Receiver[cell];
+
+        if (!IsLand(field, static_cast<int64_t>(cell)) || !IsLand(field, receiver))
+        {
+            EXPECT_EQ(drainage.DistanceToOutlet_km[cell], 0.0f) << cell;
+            continue;
+        }
+
+        const uint64_t next = static_cast<uint64_t>(receiver);
+        const double expected = static_cast<double>(drainage.DistanceToOutlet_km[next]) + CentreDistanceKm(cell, next);
+        EXPECT_NEAR(drainage.DistanceToOutlet_km[cell], expected, 1e-4 * expected) << cell;
+        EXPECT_GT(drainage.DistanceToOutlet_km[cell], drainage.DistanceToOutlet_km[next]) << cell;
+    }
+}
+
+TEST(Drainage, MeanTransportMatchesEveryPathWalked)
+{
+    Field field = TiltedPlanet();
+    // a pit, so that one path crosses a filled depression
+    field.Elevation_m[geo::HealpixNestedIndex(math::Double3{ 0.6, 0.0, 0.8 }, k_Order)] = 10.0f;
+    const geo::DrainageField drainage = geo::ClassifyDrainage(k_Order, field.Elevation_m, k_RadiusM);
+
+    // brute force: walk the path from every land cell, and add the distance so far to each cell on it
+    const uint64_t cells = field.Elevation_m.size();
+    std::vector<double> count(cells, 0.0);
+    std::vector<double> sum(cells, 0.0);
+
+    for (uint64_t start = 0u; start < cells; ++start)
+    {
+        if (!IsLand(field, static_cast<int64_t>(start)))
+        {
+            continue;
+        }
+
+        uint64_t cell = start;
+        double travelled = 0.0;
+        count[cell] += 1.0;
+
+        while (IsLand(field, drainage.Receiver[cell]))
+        {
+            const uint64_t next = static_cast<uint64_t>(drainage.Receiver[cell]);
+            travelled += CentreDistanceKm(cell, next);
+            cell = next;
+            count[cell] += 1.0;
+            sum[cell] += travelled;
+        }
+    }
+
+    double largest = 0.0;
+
+    for (uint64_t cell = 0u; cell < cells; ++cell)
+    {
+        if (!IsLand(field, static_cast<int64_t>(cell)))
+        {
+            EXPECT_EQ(drainage.MeanTransport_km[cell], 0.0f) << cell;
+            continue;
+        }
+
+        const double expected = sum[cell] / count[cell];
+        EXPECT_NEAR(drainage.MeanTransport_km[cell], expected, 1e-3 + (1e-4 * expected)) << cell;
+        largest = std::max(largest, expected);
+    }
+
+    // the outlets of the tilted planet gather paths of thousands of km
+    EXPECT_GT(largest, 1000.0);
 }

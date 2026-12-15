@@ -136,11 +136,40 @@ RhiSystem fixes: `ShaderProgram` binds null TASK/MESH for classic programs when 
 `test_mesh.cpp` (15), LoomMeshTest (3 scenarios). Not done: mesh in LoomDrawTest's GBuffer (LoomMeshTest's mixed
 scenario covers the classic-plus-mesh case instead); a WebGPU vertex fallback path (a user's path list).
 
-**NEXT (her words, 2026-12-14):** she reviews async compute (a few minor notes coming), then a light CPU performance
-pass on `Graph::Tick` (it shows in her CPU profiles). Start from the 2026-12-04 baseline in section 6 (runs 15/16:
-`Graph::Tick` 64 us per step, `RecordDispatch` 34, barriers 13, `BindPassResources` 9) and measure before and after
-with `scripts/profiler` (`cpu_query --compare`). The async path adds per-segment walks over all runs
-(`RecordFrame` per segment is O(segments x runs)); check it too.
+**Async compute is STAGED by her (2026-12-14); she commits it soon.** OceanGraph.cpp is now
+`applications/OceanFft/OceanGraph.cpp` (not `loom/`); still hers.
+
+**Tick performance pass, round 1 (2026-12-14), BUILT, not staged.** Her answers to the audit:
+- Applied: `DecideHints` (DecideRuns overload; the Vulkan backend passes `AllRowsRecordable` and `AllPipelinesReady`
+  from PollRows and PollPipelines; Debug asserts they equal the scans; the old overload scans, for tests and WebGPU).
+  `RecordBatch` writes `VkImageMemoryBarrier2` and calls `vkCmdPipelineBarrier2` directly; `CopyAspects` [copy] is
+  filled at Realize (`PrepareBarrierAspects`). RhiSystem `ShaderProgram::BindShaders`: one `vkCmdBindShadersEXT`
+  (null handles for unused stages). `PassRuntime` arrays flattened into `GraphImpl::DescriptorSets`, `WrittenEpochs`,
+  `InstanceGenerations` (offsets per pass). `bind::PassInstances` returns `SmallVector<…, 3>`.
+- Refused: a cached barrier plan (she does not want the risk). If ever, follow the content compiler's rule: a cache
+  miss is routine control flow, and a miss can never give wrong behavior. Make PlanBarriers itself faster instead.
+- She said SmallVector only where it fits; flat arrays elsewhere. Do not overfit.
+
+**TODO-SOON (she may want it today):** per-segment work lists. PlanQueues writes, for each segment, the run indices
+and the barrier indices it owns, so `RecordFrame`/`RecordBatch` stop walking every run and barrier once per segment
+(today O(segments x (runs + barriers))).
+
+**GPU timers cleanup (RhiSystem), proposed as one subagent pass:** precompute the pass-name hashes (ScopedGpuTimer
+hashes each name every frame); `Collect` allocates a `Timings` vector per block, copies the block into `Latest`, and
+pushes/pops a deque; `TakeCompleted` allocates per frame with async compute. Candidates: reuse block storage,
+SmallVector or reserved storage, the flat map.
+
+**Apps to fix after her async commit (she asked; the "owner fixes the callers" job):** per-frame `SetBufferData` ->
+`ResourceContext::Wait` -> `Supply` of a different ring buffer: `OceanGraph.cpp` 409-411, 434, 453 (hers: ask first
+how she wants it changed), `PlanetView/src/TerrainLoom.cpp` 425-430. Startup `WaitFor`/`WaitForFuture` before
+`Supply` in OceanGraph, PlanetGraph, PlanetSky, TerrainLoom: not needed, Supply takes a pending future. Each per-frame
+Supply also costs Tick (epoch, PollRows rescan, global SupplyGeneration -> WriteDescriptors walk, MarkRowChanged,
+sync reset). A blocking wait also cannot work on WebGPU. Design fork for her: Loom-owned host-written rows
+(`graph.Write(key, bytes)` into a mapped copy per frame slot), so the wrong pattern is hard to write. Add a usage note
+for agents in the README.
+
+**Before round 1 measurements:** baseline is section 6 (runs 15/16: `Graph::Tick` 64 us per step, `RecordDispatch` 34,
+barriers 13, `BindPassResources` 9); measure with `scripts/profiler` (`cpu_query --compare`).
 
 **Other candidates, her call:** WebGPU parity step 6; an NVIDIA driver repro of the visibility bug (offered); a
 Release build of the debug-mode refusal path; the LM506 hint text; the parked ergonomics round (only when she asks);

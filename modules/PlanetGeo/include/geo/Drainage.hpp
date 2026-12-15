@@ -32,6 +32,13 @@ namespace geo
         std::vector<float> PondDepth_m;
         // the last land cell on the cell's flow path (where the water reaches the ocean); -1 for ocean cells
         std::vector<int64_t> Outlet;
+        // land: the length of the flow path from the cell to its outlet, along the receivers (km); 0 at the outlet
+        // and for ocean cells
+        std::vector<float> DistanceToOutlet_km;
+        // land: the mean flow-path length from each cell upstream of this one (the cell itself included, at 0) to this
+        // one (km). Every upstream cell has the same weight. It is the mean transport distance of the material that
+        // passes through the cell; ocean: 0
+        std::vector<float> MeanTransport_km;
         // index into Sinks; -1 outside every depression
         std::vector<int32_t> Sink;
         std::vector<SinkBasin> Sinks;

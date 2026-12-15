@@ -21,6 +21,7 @@ add a field, a buffer layout or an export.
 | **L1 erosion cascade** | gnomonic patches, 2 km down to 250 m | Uplift against stream power, talus, sediment, rock. Produces height, cover and rivers. | Shared: author, Neon, Opus as applicable or desired | Planned: E0 next. |
 | **L2 amplification** | on view, to metres | Detail under the L1 pixel: noise aligned to L0 structure, and the stratigraphy function (LD4). | Opus, later | Not started. |
 | **Render and material selection** | per pixel | PlanetView terrain, Megascans selector. Reads all layers at native scale. | Neon; Megascans agent | PlanetView imports L0; selector contract v2. |
+| **Ocean surface** | clipmap, HEALPix orders 7 to about 20 | Reads `PlanetSurface` (LD9), sea level, shore type, river mouths. | Ocean agent | Contract in `ocean-surface-conditions-plan.md`, section 7. |
 | **Climate** | L0 grid, then L1 | Temperature, wind, precipitation (orographic), aridity, ice. | open | Not started. Global knobs stand in. |
 
 ## 2. Data flow
@@ -63,6 +64,10 @@ Each item says what is true today, what the later layers need, and what becomes 
   (b) Marker-in-cell, about 4 markers per land cell (Gerya): no diffusion, but particle seeding, reseeding and a
   GPU sort. Recommendation: (a) now for the tier 1 fields, with a measured diffusion budget per trait; (b) when runs
   pass about 300 My or a trait fails its budget. Neon decides the method.
+- **Markers cost less than they look (author, 2026-12-14):** the marker bookkeeping (bin each marker by cell,
+  compact, reseed) has the shape of the old pixel-plate domain work. The author's sort kernel for that path (K values
+  per thread, then wave ops, LDS, and wave ops again for the tail) was deleted in the plate cleanup but is in git
+  history. Start there, with the lessons of that path, if LD2 moves to markers.
 
 ### LD3. Provenance is a first-class L0 output
 
@@ -84,6 +89,8 @@ Each item says what is true today, what the later layers need, and what becomes 
   noise warp and fault offsets. `s` gives the layer index; a table gives the layer's family, hardness, talus angle
   and colour. E4 uses `hardness(s(p))` for K. The terrain shader uses the same `s(p)` for the material.
   Deterministic, no state, evaluable anywhere.
+- **Erosion calls it too** (Duet review, 2026-12-14): the strata node of the erosion is `s(p)`, not a private datum
+  lookup. A datum that is folded and tilted is a special case of `s(p)`.
 - **Why decide now:** if E4 is built on a 2D rock map, the shading and the erosion disagree, and the change is a
   rewrite of E4. The function is small. Build it before E4.
 
@@ -94,6 +101,10 @@ Each item says what is true today, what the later layers need, and what becomes 
   sediment thickness (a two-layer stack at least); travel distance.
 - **Why decide now:** going from one sediment channel to 6 to 8 changes memory and bandwidth several times, and
   every kernel signature. E1 can fill only one family, but its layout must have the channels.
+- **The layout** (Duet review, 2026-12-14; erosion plan, section 8.0): one terrain state that every erosion node
+  reads and writes: bedrock height, sediment thickness, ice thickness, strata parameters for `s(p)`, U, K multiplier,
+  precipitation, sediment provenance weights, and the drainage graph (receivers, area, sinks). The height is
+  bedrock + sediment + ice.
 - **Owner:** the author (kernels), Opus (budget numbers in E0).
 
 ### LD6. One event clock per cell
@@ -108,6 +119,31 @@ Each item says what is true today, what the later layers need, and what becomes 
 - The selector and L2 read each field at its native scale. No layer upsamples a category as a hard label.
 - Every contract field exists from the first version, as a constant or a global knob if no layer computes it yet
   (`fe_oxide`, `aridity`). Climate then replaces constants without a change to the readers.
+
+### LD9. One surface function for every consumer (added 2026-12-14, for the ocean contract)
+
+- **Need:** the ocean (`docs/ocean-surface-conditions-plan.md`, section 7) asks for land fraction, depth and coast
+  data per nested pixel up to order 16 to 20. PlanetView's terrain needs the height at the same pixels.
+- **Rule:** one Slang module, `PlanetSurface`, returns the signed elevation (and the fields derived from it) for any
+  nested HEALPix pixel at any order. Terrain draws it; the ocean takes land fraction and depth from it at the same
+  order. Two separate functions give a seam at every coast.
+- **Sources:** an L1 erosion tile where one exists (to about order 15, 250 m); else L2 amplification of the coarse
+  data, seeded by the pixel index (deterministic).
+- **Consistency (parent = mean of the four children):** L2 detail must have a zero mean over each set of four
+  children. Where an erosion tile exists, the parent levels are built bottom-up from the tile (a mip pyramid,
+  GpuPyramid), not top-down from L0, because erosion lowers the mean.
+- **Shared values:** the frame's sea level comes from L0 for every consumer.
+- **Water that is not sea** (added after the Duet review): a lake from the erosion's sink policy has its own surface
+  level. `PlanetSurface` reports, per pixel, whether water covers it and the water surface elevation (sea level or
+  the lake level), so the ocean and terrain shading agree on lakes too.
+- **Detail that adds mass must take it from nearby.** L2 talus cones take their volume from the cliff band above
+  them (the cliff retreats by what the apron gains), so the mean of four children stays the parent. The same rule
+  holds for any L2 node.
+- **The diffusion model** runs inside `PlanetSurface` under these rules: deterministic per pixel, zero mean over each
+  set of four children, no change to land fraction near coasts (band-limited output), then a breach-only drainage
+  guard. Physics owns structure that must be consistent over distance down to 250 m; diffusion adds texture below.
+- **Why decide now:** terrain and ocean would otherwise each start their own refinement, and the bottom-up rule
+  must exist before the first erosion tile does.
 
 ### LD8. Raster patches now, HEALPix tiles later (unchanged)
 
