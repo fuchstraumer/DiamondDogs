@@ -2,6 +2,8 @@
 #ifndef DIAMOND_DOGS_LOOM_FRAME_PLAN_HPP
 #define DIAMOND_DOGS_LOOM_FRAME_PLAN_HPP
 #include "RhiFlags.hpp"
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -144,6 +146,26 @@ namespace loom
         int32_t Count{ 0 };
     };
 
+    // Async compute (PlanQueues.hpp): the two queues a backend submits to. A graph with no compute queue uses only
+    // Graphics, and plans no segments.
+    enum class QueueLane : uint8_t
+    {
+        Graphics = 0,
+        Compute = 1
+    };
+
+    inline constexpr size_t k_QueueLaneCount = 2u;
+
+    // One command buffer of one lane in one Tick. Value is what the segment signals on its lane's segment timeline;
+    // WaitValue is the value of the other lane's segment timeline that it waits for first (0: none). A lane's segments
+    // are in submission order. A segment can be empty: it still signals its value.
+    struct QueueSegment
+    {
+        QueueLane Lane{ QueueLane::Graphics };
+        uint64_t Value{ 0u };
+        uint64_t WaitValue{ 0u };
+    };
+
     // One Tick's plan. PrepareFramePlan sizes every array once, at Realize, so a Tick allocates nothing.
     struct FramePlan
     {
@@ -166,6 +188,21 @@ namespace loom
         std::vector<uint8_t> WrittenThisTick;
         // scratch, [row]: an aliased row whose memory this Tick already took over from the rows that share it
         std::vector<uint8_t> AliasClaimed;
+
+        // Async compute (PlanQueues), empty when the graph has no compute queue. RunSegments[run] is the segment that
+        // records the run. BarrierSegments[barrier][lane] is the segment of that lane that records the barrier, or -1.
+        // FirstSegments and LastSegments: each lane's first and last segment of the Tick, or -1 for a lane with none.
+        std::vector<QueueSegment> Segments;
+        std::vector<int32_t> RunSegments;
+        std::vector<std::array<int32_t, k_QueueLaneCount>> BarrierSegments;
+        std::array<int32_t, k_QueueLaneCount> FirstSegments{ -1, -1 };
+        std::array<int32_t, k_QueueLaneCount> LastSegments{ -1, -1 };
+
+        // scratch for PlanQueues: [copy, then LoomFrame] the lanes that use the entry in the open level, and the lane
+        // of its first use; [barrier] the lanes that record it
+        std::vector<uint8_t> LevelLanes;
+        std::vector<int8_t> LevelFirstLane;
+        std::vector<uint8_t> BarrierLanes;
     };
 
     // FramePlan.cpp: sizes every array of `plan` for the graph.

@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_LOOM_ALIAS_LAYOUT_HPP
 #define DIAMOND_DOGS_LOOM_ALIAS_LAYOUT_HPP
+#include "Declarations.hpp"
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -23,13 +24,16 @@ namespace loom
 
     // A row that may share memory, and the levels it is live in (first use to last use, both included). Two
     // candidates can share bytes only when their level ranges do not overlap: the passes of one level run with no
-    // barrier between them, so they can run at the same time.
+    // barrier between them, so they can run at the same time. Queue: the one queue whose passes use the row. Rows of
+    // two queues never share a heap, because only a barrier on one queue orders their levels; a row that both queues
+    // use is no candidate.
     struct AliasCandidate
     {
         int32_t Row{ -1 };
         int32_t FirstLevel{ -1 };
         int32_t LastLevel{ -1 };
         AliasClass Class{ AliasClass::Invalid };
+        QueueAffinity Queue{ QueueAffinity::Invalid };
     };
 
     // What the device says one candidate needs. A Size of 0 means the backend could not ask, and the row is not aliased.

@@ -100,7 +100,8 @@ namespace
     // One batch, one vkCmdPipelineBarrier2 with one global barrier (plan decision B5). Every buffer uses concurrent
     // sharing, so a memory barrier over the union of the rows' scopes orders the same work as one barrier per row.
     // Images (step 6) need their own barriers for layout changes. ExplainLastTick still lists each row.
-    void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const BarrierBatch& batch);
+    // `segment` -1: every barrier of the batch. Otherwise only the barriers that PlanQueues gave to that segment.
+    void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const BarrierBatch& batch, int32_t segment);
     // The aspects of an image row: depth (and stencil) for a depth format, color for the rest and for frame targets
     rhi::ImageAspect AspectOfRow(const CompiledData& data, int32_t row);
 
@@ -116,13 +117,16 @@ namespace
                         int32_t pass_index,
                         int32_t frame_slot,
                         int32_t& bound_pipeline);
+    // `segment` -1: the whole frame. Otherwise only the work of that segment (PlanQueues).
     bool RecordFrame(GraphImpl& graph,
                      rhi::CommandBuffer& command_buffer,
                      int32_t frame_slot,
-                     uint64_t signal_value);
+                     uint64_t signal_value,
+                     int32_t segment);
     // CC-R2: every row a running pass uses that is Created and not Complete waits for its completion, from any
-    // timeline. One wait per semaphore, at the highest value.
-    void GatherWaits(GraphImpl& graph);
+    // timeline. One wait per semaphore, at the highest value. With a lane, only the runs on that lane count, and the
+    // acquired targets only on the graphics lane.
+    void GatherWaits(GraphImpl& graph, std::optional<QueueLane> lane, std::vector<rhi::SemaphoreSubmitInfo>& waits);
 
 }
 
@@ -785,7 +789,7 @@ namespace
 bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 {
     FrameSlotRuntime& slot = graph.FrameSlots[frame_slot];
-    GatherWaits(graph);
+    GatherWaits(graph, std::nullopt, graph.WaitScratch);
 
     if (slot.Pool.Reset().IsFailure())
     {
@@ -799,7 +803,7 @@ bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
         return false;
     }
 
-    const bool recorded = RecordFrame(graph, commandBuffer, frame_slot, signal_value);
+    const bool recorded = RecordFrame(graph, commandBuffer, frame_slot, signal_value, -1);
 
     if (commandBuffer.End().IsFailure() || !recorded)
     {
@@ -837,6 +841,222 @@ bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
     };
 
     return rhi::QueueSubmit(graph.Queue, submit).IsSuccess();
+}
+
+namespace
+{
+
+    size_t LaneIndex(QueueLane lane)
+    {
+        return static_cast<size_t>(lane);
+    }
+
+    // Records one command buffer per segment, in plan order, into graph.SegmentCommandBuffers
+    bool RecordSegments(GraphImpl& graph, FrameSlotRuntime& slot, int32_t frame_slot, uint64_t signal_value)
+    {
+        const FramePlan& plan = graph.Plan;
+        graph.SegmentCommandBuffers.clear();
+        std::array<uint32_t, k_QueueLaneCount> used{ 0u, 0u };
+
+        for (int32_t segment = 0; segment < static_cast<int32_t>(plan.Segments.size()); ++segment)
+        {
+            const QueueLane lane = plan.Segments[segment].Lane;
+            uint32_t& next = used[LaneIndex(lane)];
+
+            if (next >= graph.SegmentBuffers)
+            {
+                return false;
+            }
+
+            rhi::CommandPool& pool = lane == QueueLane::Graphics ? slot.Pool : *slot.ComputePool;
+            rhi::CommandBuffer commandBuffer(pool.GetCommandBuffer(next));
+            ++next;
+
+            if (commandBuffer.Begin().IsFailure())
+            {
+                return false;
+            }
+
+            const bool recorded = RecordFrame(graph, commandBuffer, frame_slot, signal_value, segment);
+
+            if (commandBuffer.End().IsFailure() || !recorded)
+            {
+                return false;
+            }
+
+            graph.SegmentCommandBuffers.push_back(commandBuffer.Handle());
+        }
+
+        return true;
+    }
+
+    // A span over the semaphores pushed since `first`. SegmentSemaphores never grows past its reserve during a
+    // submit, so the span stays valid.
+    std::span<const rhi::SemaphoreSubmitInfo> SemaphoresSince(const GraphImpl& graph, size_t first)
+    {
+        return std::span<const rhi::SemaphoreSubmitInfo>{ graph.SegmentSemaphores.data() + first,
+                                                          graph.SegmentSemaphores.size() - first };
+    }
+
+    // One batch per segment, into GraphicsBatches and ComputeBatches. A lane's first segment also waits for the
+    // lane's outside waits (and the acquires, on graphics); the graphics lane's last segment also signals each
+    // acquired target's render-done semaphore.
+    void BuildSegmentBatches(GraphImpl& graph)
+    {
+        const FramePlan& plan = graph.Plan;
+
+        for (int32_t segment = 0; segment < static_cast<int32_t>(plan.Segments.size()); ++segment)
+        {
+            const QueueSegment& planned = plan.Segments[segment];
+            const bool graphics = planned.Lane == QueueLane::Graphics;
+            const size_t firstWait = graph.SegmentSemaphores.size();
+
+            if (segment == plan.FirstSegments[LaneIndex(planned.Lane)])
+            {
+                const std::vector<rhi::SemaphoreSubmitInfo>& outside = graphics ? graph.WaitScratch : graph.ComputeWaitScratch;
+                graph.SegmentSemaphores.insert(graph.SegmentSemaphores.end(), outside.begin(), outside.end());
+            }
+
+            if (planned.WaitValue > 0u)
+            {
+                const rhi::TimelineSemaphore& other = graphics ? *graph.ComputeSegments : *graph.GraphicsSegments;
+                graph.SegmentSemaphores.emplace_back(other.Handle(), planned.WaitValue, rhi::PipelineStage::AllCommands);
+            }
+
+            const std::span<const rhi::SemaphoreSubmitInfo> waits = SemaphoresSince(graph, firstWait);
+            const size_t firstSignal = graph.SegmentSemaphores.size();
+            const rhi::TimelineSemaphore& own = graphics ? *graph.GraphicsSegments : *graph.ComputeSegments;
+            graph.SegmentSemaphores.emplace_back(own.Handle(), planned.Value, rhi::PipelineStage::AllCommands);
+
+            if (graphics && segment == plan.LastSegments[LaneIndex(QueueLane::Graphics)])
+            {
+                for (const TargetRuntime& target : graph.Targets)
+                {
+                    if (target.Acquired.has_value() && target.Acquired->RenderDone.IsValid())
+                    {
+                        graph.SegmentSemaphores.emplace_back(target.Acquired->RenderDone, rhi::PipelineStage::AllCommands);
+                    }
+
+                }
+            }
+
+            const rhi::SubmitInfo batch
+            {
+                waits,
+                std::span<const rhi::CommandBufferHandle>{ &graph.SegmentCommandBuffers[segment], 1u },
+                SemaphoresSince(graph, firstSignal)
+            };
+
+            (graphics ? graph.GraphicsBatches : graph.ComputeBatches).push_back(batch);
+        }
+    }
+
+    // The most semaphores one submit can push: two per segment and the join, every outside wait, every target
+    size_t SemaphoresNeeded(const GraphImpl& graph)
+    {
+        return graph.Plan.Segments.size() * 2u + 2u + graph.WaitScratch.size() + graph.ComputeWaitScratch.size() +
+               graph.Targets.size();
+    }
+
+}
+
+bool SubmitSegments(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
+{
+    FrameSlotRuntime& slot = graph.FrameSlots[frame_slot];
+    GatherWaits(graph, QueueLane::Graphics, graph.WaitScratch);
+    GatherWaits(graph, QueueLane::Compute, graph.ComputeWaitScratch);
+
+    if (slot.Pool.Reset().IsFailure() || slot.ComputePool->Reset().IsFailure())
+    {
+        return false;
+    }
+
+    if (!RecordSegments(graph, slot, frame_slot, signal_value))
+    {
+        return false;
+    }
+
+    graph.SegmentSemaphores.clear();
+    graph.SegmentSemaphores.reserve(SemaphoresNeeded(graph));
+    graph.GraphicsBatches.clear();
+    graph.ComputeBatches.clear();
+    BuildSegmentBatches(graph);
+
+    // the join: no command buffer; waits for the compute lane's last segment, then signals the frame's value
+    const size_t firstWait = graph.SegmentSemaphores.size();
+    const int32_t lastCompute = graph.Plan.LastSegments[LaneIndex(QueueLane::Compute)];
+
+    if (lastCompute >= 0)
+    {
+        graph.SegmentSemaphores.emplace_back(graph.ComputeSegments->Handle(), graph.Plan.Segments[lastCompute].Value,
+                                             rhi::PipelineStage::AllCommands);
+    }
+
+    const std::span<const rhi::SemaphoreSubmitInfo> joinWaits = SemaphoresSince(graph, firstWait);
+    const size_t firstSignal = graph.SegmentSemaphores.size();
+    graph.SegmentSemaphores.emplace_back(graph.Timeline.Handle(), signal_value, rhi::PipelineStage::AllCommands);
+    graph.GraphicsBatches.push_back(rhi::SubmitInfo{ joinWaits, {}, SemaphoresSince(graph, firstSignal) });
+
+    // a graphics segment may wait for a compute value that is submitted after it: timeline semaphores allow that
+    if (rhi::QueueSubmit(graph.Queue, std::span<const rhi::SubmitInfo>{ graph.GraphicsBatches }).IsFailure())
+    {
+        return false;
+    }
+
+    if (graph.ComputeBatches.empty())
+    {
+        return true;
+    }
+
+    return rhi::QueueSubmit(graph.ComputeQueue, std::span<const rhi::SubmitInfo>{ graph.ComputeBatches }).IsSuccess();
+}
+
+namespace
+{
+
+    // Adds `blocks` to `merged`: a block of a later frame replaces it, a block of the same frame adds its scopes
+    void MergeTimings(std::optional<rhi::GpuTimingBlock>& merged, std::vector<rhi::GpuTimingBlock>&& blocks)
+    {
+        for (rhi::GpuTimingBlock& block : blocks)
+        {
+            if (!merged.has_value() || block.Submission > merged->Submission)
+            {
+                merged = std::move(block);
+                continue;
+            }
+
+            if (block.Submission < merged->Submission)
+            {
+                continue;
+            }
+
+            merged->Timings.insert(merged->Timings.end(), block.Timings.begin(), block.Timings.end());
+            merged->TopLevelNanoseconds += block.TopLevelNanoseconds;
+            merged->DroppedScopes += block.DroppedScopes;
+        }
+
+    }
+
+}
+
+void CollectTimings(GraphImpl& graph, uint64_t completed)
+{
+    if (!graph.Timers.has_value())
+    {
+        return;
+    }
+
+    graph.Timers->Collect(completed + 1u);
+
+    if (!graph.ComputeTimers.has_value())
+    {
+        return;
+    }
+
+    // graphics first, so that a frame's merged scopes list the graphics lane, then the compute lane
+    graph.ComputeTimers->Collect(completed + 1u);
+    MergeTimings(graph.MergedTimings, graph.Timers->TakeCompleted());
+    MergeTimings(graph.MergedTimings, graph.ComputeTimers->TakeCompleted());
 }
 
 namespace
@@ -1144,15 +1364,78 @@ namespace
         return rhi::BufferHandle{ graph.Rows[row].Future.Get().VkHandle };
     }
 
-    void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const BarrierBatch& batch)
+    // The stages and accesses that a compute queue has
+    constexpr rhi::PipelineStage k_ComputeLaneStages = rhi::PipelineStage::TopOfPipe | rhi::PipelineStage::DrawIndirect |
+                                                       rhi::PipelineStage::ComputeShader | rhi::PipelineStage::AllTransfer |
+                                                       rhi::PipelineStage::BottomOfPipe | rhi::PipelineStage::Host |
+                                                       rhi::PipelineStage::AllCommands |
+                                                       rhi::PipelineStage::ConditionalRendering | rhi::PipelineStage::Copy |
+                                                       rhi::PipelineStage::Clear | rhi::PipelineStage::CopyIndirect;
+
+    constexpr rhi::Access k_ComputeLaneAccesses = rhi::Access::IndirectCommandRead | rhi::Access::UniformRead |
+                                                  rhi::Access::ShaderRead | rhi::Access::ShaderWrite |
+                                                  rhi::Access::TransferRead | rhi::Access::TransferWrite |
+                                                  rhi::Access::HostRead | rhi::Access::HostWrite |
+                                                  rhi::Access::MemoryRead | rhi::Access::MemoryWrite |
+                                                  rhi::Access::ConditionalRenderingRead | rhi::Access::ShaderSampledRead |
+                                                  rhi::Access::ShaderStorageRead | rhi::Access::ShaderStorageWrite;
+
+    // A barrier on the compute lane keeps only what a compute queue has. The part it drops is work on the graphics
+    // queue, which the segment's semaphore wait already ordered. A scope that loses stages waits on all commands, so
+    // that the barrier (a layout change) still chains after the wait.
+    SyncScope ScopeOnLane(const SyncScope& scope, QueueLane lane)
+    {
+        if (lane == QueueLane::Graphics)
+        {
+            return scope;
+        }
+
+        const rhi::PipelineStage kept = scope.Stages & k_ComputeLaneStages;
+        const rhi::Access accesses = scope.Accesses & k_ComputeLaneAccesses;
+
+        if (kept == scope.Stages)
+        {
+            return SyncScope{ .Stages = kept, .Accesses = accesses };
+        }
+
+        return SyncScope{ .Stages = rhi::PipelineStage::AllCommands, .Accesses = accesses };
+    }
+
+    // The lane of a segment; the graphics lane for -1 (the whole frame on one queue)
+    QueueLane LaneOfSegment(const GraphImpl& graph, int32_t segment)
+    {
+        return segment < 0 ? QueueLane::Graphics : graph.Plan.Segments[segment].Lane;
+    }
+
+    // True when the segment records this barrier: always for -1, else when PlanQueues gave it to the segment
+    bool SegmentRecords(const GraphImpl& graph, int32_t barrier, int32_t segment)
+    {
+        if (segment < 0)
+        {
+            return true;
+        }
+
+        const size_t lane = static_cast<size_t>(LaneOfSegment(graph, segment));
+        return graph.Plan.BarrierSegments[barrier][lane] == segment;
+    }
+
+    void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const BarrierBatch& batch, int32_t segment)
     {
         rhi::GlobalBarrier merged{};
         bool anyGlobal = false;
         graph.ImageBarrierScratch.clear();
+        const QueueLane lane = LaneOfSegment(graph, segment);
 
         for (int32_t index = batch.FirstBarrier; index < batch.FirstBarrier + batch.Count; ++index)
         {
+            if (!SegmentRecords(graph, index, segment))
+            {
+                continue;
+            }
+
             const PlannedBarrier& planned = graph.Plan.Barriers[index];
+            const SyncScope before = ScopeOnLane(planned.Before, lane);
+            const SyncScope after = ScopeOnLane(planned.After, lane);
 
             // every mip and layer, of the aspects the image has
             if (planned.ChangesLayout())
@@ -1160,10 +1443,10 @@ namespace
                 graph.ImageBarrierScratch.push_back(rhi::ImageBarrier
                 {
                     .Image = rhi::ImageHandle{ reinterpret_cast<uint64_t>(ImageOfCopy(graph, planned.Resource)) },
-                    .SrcStages = planned.Before.Stages,
-                    .SrcAccess = planned.Before.Accesses,
-                    .DstStages = planned.After.Stages,
-                    .DstAccess = planned.After.Accesses,
+                    .SrcStages = before.Stages,
+                    .SrcAccess = before.Accesses,
+                    .DstStages = after.Stages,
+                    .DstAccess = after.Accesses,
                     .OldLayout = planned.OldLayout,
                     .NewLayout = planned.NewLayout,
                     .Range = rhi::ImageSubresourceRange{ .Aspects = AspectOfRow(graph.Compiled.Data(), graph.Compiled.Data().CopyRows[planned.Resource]) },
@@ -1172,10 +1455,10 @@ namespace
                 continue;
             }
 
-            merged.SrcStages |= planned.Before.Stages;
-            merged.SrcAccess |= planned.Before.Accesses;
-            merged.DstStages |= planned.After.Stages;
-            merged.DstAccess |= planned.After.Accesses;
+            merged.SrcStages |= before.Stages;
+            merged.SrcAccess |= before.Accesses;
+            merged.DstStages |= after.Stages;
+            merged.DstAccess |= after.Accesses;
             anyGlobal = true;
         }
 
@@ -1193,13 +1476,14 @@ namespace
                 const PlannedBarrier& planned = graph.Plan.Barriers[index];
                 const bool buffer = data.Frozen.Resources[data.CopyRows[planned.Resource]].Kind == ResourceKind::Buffer;
 
-                if (!planned.Takeover || !buffer)
+                if (!planned.Takeover || !buffer || !SegmentRecords(graph, index, segment))
                 {
                     continue;
                 }
 
-                afterPoison.DstStages |= planned.After.Stages;
-                afterPoison.DstAccess |= planned.After.Accesses;
+                const SyncScope after = ScopeOnLane(planned.After, lane);
+                afterPoison.DstStages |= after.Stages;
+                afterPoison.DstAccess |= after.Accesses;
                 anyPoison = true;
             }
         }
@@ -1209,6 +1493,12 @@ namespace
             merged.DstStages |= rhi::PipelineStage::AllTransfer;
             merged.DstAccess |= rhi::Access::TransferWrite;
             anyGlobal = true;
+        }
+
+        // a segment can record none of a batch: its barriers are on the other lane
+        if (!anyGlobal && graph.ImageBarrierScratch.empty())
+        {
+            return;
         }
 
         const std::span<const rhi::GlobalBarrier> globals{ &merged, anyGlobal ? 1u : 0u };
@@ -1227,7 +1517,7 @@ namespace
             const PlannedBarrier& planned = graph.Plan.Barriers[index];
             const bool buffer = data.Frozen.Resources[data.CopyRows[planned.Resource]].Kind == ResourceKind::Buffer;
 
-            if (!planned.Takeover || !buffer)
+            if (!planned.Takeover || !buffer || !SegmentRecords(graph, index, segment))
             {
                 continue;
             }
@@ -1673,22 +1963,30 @@ namespace
         return true;
     }
 
-    bool RecordFrame(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t frame_slot, uint64_t signal_value)
+    bool RecordFrame(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t frame_slot, uint64_t signal_value,
+                     int32_t segment)
     {
         const CompiledData& data = graph.Compiled.Data();
+        const FramePlan& plan = graph.Plan;
+        const bool whole = segment < 0;
+        const QueueLane lane = LaneOfSegment(graph, segment);
+        std::optional<rhi::GpuTimers>& timers = lane == QueueLane::Compute ? graph.ComputeTimers : graph.Timers;
         std::optional<rhi::GpuTimerBlock> timerBlock;
 
-        if (graph.Timers.has_value())
+        if (timers.has_value())
         {
-            timerBlock.emplace(*graph.Timers, command_buffer, signal_value);
+            timerBlock.emplace(*timers, command_buffer, signal_value);
         }
 
-        if (graph.HasLoomFrame)
+        // LoomFrame and the poison fills: the graphics lane's first segment (PlanQueues counts them as its writes)
+        const bool frameStart = whole || segment == plan.FirstSegments[static_cast<size_t>(QueueLane::Graphics)];
+
+        if (frameStart && graph.HasLoomFrame)
         {
             RecordFrameConstants(graph, command_buffer);
         }
 
-        if (LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.Poison)
+        if (frameStart && LOOM_DEBUG_MODES_ENABLED != 0 && graph.Debug.Poison)
         {
             RecordPoison(graph, command_buffer);
         }
@@ -1709,10 +2007,17 @@ namespace
 
         // OnNoHistory::Clear and a target's Clear fallback: the batch before the clears, then the clears, before
         // every run
-        if (!graph.Plan.Batches.empty() && graph.Plan.Batches.front().BeforeRun == k_BeforeClears)
+        // the clears go with their batch, which PlanQueues puts in one graphics segment
+        if (!plan.Batches.empty() && plan.Batches.front().BeforeRun == k_BeforeClears)
         {
-            RecordBatch(graph, command_buffer, graph.Plan.Batches.front());
-            RecordClears(graph, command_buffer);
+            const BarrierBatch& clears = plan.Batches.front();
+
+            if (SegmentRecords(graph, clears.FirstBarrier, segment))
+            {
+                RecordBatch(graph, command_buffer, clears, segment);
+                RecordClears(graph, command_buffer);
+            }
+
             ++batch;
         }
 
@@ -1720,15 +2025,20 @@ namespace
 
         for (int32_t runIndex = 0; runIndex < runCount; ++runIndex)
         {
-            const bool batchHere = batch < graph.Plan.Batches.size() && graph.Plan.Batches[batch].BeforeRun == runIndex;
+            const bool batchHere = batch < plan.Batches.size() && plan.Batches[batch].BeforeRun == runIndex;
 
             if (batchHere)
             {
-                RecordBatch(graph, command_buffer, graph.Plan.Batches[batch]);
+                RecordBatch(graph, command_buffer, plan.Batches[batch], segment);
                 ++batch;
             }
 
-            const int32_t passIndex = graph.Plan.Runs[runIndex];
+            if (!whole && plan.RunSegments[runIndex] != segment)
+            {
+                continue;
+            }
+
+            const int32_t passIndex = plan.Runs[runIndex];
             std::optional<rhi::ScopedGpuTimer> scope;
 
             if (timerBlock.has_value())
@@ -1781,9 +2091,9 @@ namespace
         }
 
         // the frame-end batch: each acquired target goes to the layout it hands back in
-        if (batch < graph.Plan.Batches.size() && graph.Plan.Batches[batch].BeforeRun == k_AfterRuns)
+        if (batch < plan.Batches.size() && plan.Batches[batch].BeforeRun == k_AfterRuns)
         {
-            RecordBatch(graph, command_buffer, graph.Plan.Batches[batch]);
+            RecordBatch(graph, command_buffer, plan.Batches[batch], segment);
         }
 
         return true;
@@ -1791,7 +2101,7 @@ namespace
 
     // One more semaphore wait for the submit. A second wait on the same timeline keeps the larger value: tickets only
     // grow, so the larger one covers the smaller.
-    void AddWait(GraphImpl& graph, const rhi::GpuWait& wait)
+    void AddWait(std::vector<rhi::SemaphoreSubmitInfo>& waits, const rhi::GpuWait& wait)
     {
         if (wait.Value == 0u || !wait.Submitted)
         {
@@ -1800,7 +2110,7 @@ namespace
 
         const rhi::SemaphoreSubmitInfo candidate{ wait.Semaphore, wait.Value, rhi::PipelineStage::AllCommands };
 
-        for (rhi::SemaphoreSubmitInfo& existing : graph.WaitScratch)
+        for (rhi::SemaphoreSubmitInfo& existing : waits)
         {
             if (existing.Semaphore == candidate.Semaphore)
             {
@@ -1810,19 +2120,20 @@ namespace
 
         }
 
-        graph.WaitScratch.push_back(candidate);
+        waits.push_back(candidate);
     }
 
-    void GatherWaits(GraphImpl& graph)
+    void GatherWaits(GraphImpl& graph, std::optional<QueueLane> lane, std::vector<rhi::SemaphoreSubmitInfo>& waits)
     {
-        graph.WaitScratch.clear();
+        waits.clear();
+        const bool graphics = !lane.has_value() || *lane == QueueLane::Graphics;
 
         // an acquired image is ready only when its acquire semaphore signals
         for (const TargetRuntime& target : graph.Targets)
         {
-            if (target.Acquired.has_value() && target.Acquired->Acquired.IsValid())
+            if (graphics && target.Acquired.has_value() && target.Acquired->Acquired.IsValid())
             {
-                graph.WaitScratch.push_back(rhi::SemaphoreSubmitInfo{ target.Acquired->Acquired, rhi::PipelineStage::AllCommands });
+                waits.push_back(rhi::SemaphoreSubmitInfo{ target.Acquired->Acquired, rhi::PipelineStage::AllCommands });
             }
         }
 
@@ -1835,6 +2146,11 @@ namespace
 
         for (const int32_t passIndex : graph.Plan.Runs)
         {
+            if (lane.has_value() && graph.PassLanes[passIndex] != *lane)
+            {
+                continue;
+            }
+
             const CompiledPass& pass = data.Passes[passIndex];
 
             for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
@@ -1851,13 +2167,13 @@ namespace
 
                 if (readiness == ResourceReadiness::Created)
                 {
-                    AddWait(graph, graph.Rows[row].Future.Completion());
+                    AddWait(waits, graph.Rows[row].Future.Completion());
                 }
 
                 // the supplier's outside work counts whether or not the contents are on the GPU yet
                 if (readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete)
                 {
-                    AddWait(graph, graph.Rows[row].SupplierWait);
+                    AddWait(waits, graph.Rows[row].SupplierWait);
                 }
             }
         }

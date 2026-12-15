@@ -94,6 +94,10 @@ namespace loom
         std::span<const FrameTargetBinding> FrameTargets;
         double TargetSettleSeconds{ -1.0 };
         LoomDebugModes Debug{};
+        // Async compute: a queue from rhi::Device::GetComputeQueue (or a second graphics queue) for the passes with
+        // QueueAffinity::AsyncCompute. The app makes sure that only one thread submits to it. An empty handle, or the
+        // device's general queue, runs those passes on the graphics queue.
+        rhi::QueueHandle AsyncComputeQueue{};
     };
 
     // Why Realize refused a graph. The "NotYet" values name work of later steps; the rest are API failures.
@@ -215,8 +219,11 @@ namespace loom
         // The heaps and the rows in each, as text
         [[nodiscard]] std::string ExplainAliasing() const;
         [[nodiscard]] const CompiledGraph& Compiled() const noexcept;
-        // The per-pass times of the latest collected frame, when Realize had PassTimestamps::On.
+        // The per-pass times of the latest collected frame, when Realize had PassTimestamps::On. With async compute,
+        // the scopes of both queues, graphics first.
         [[nodiscard]] std::optional<rhi::GpuTimingBlock> LatestTimings() const;
+        // True when the AsyncCompute passes run on their own queue: the graph has one, and RealizeInputs gave a queue.
+        [[nodiscard]] bool RunsAsyncCompute() const noexcept;
 
     private:
         explicit Graph(std::unique_ptr<GraphImpl> _impl) noexcept;

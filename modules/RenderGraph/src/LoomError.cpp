@@ -69,6 +69,8 @@ namespace loom
                               "A Record pass has a RunIf predicate. Loom cannot put a callback's commands under a predicate: add the pass outside the predicated group scope." },
             CatalogEntry{ LM123, "LM123", k_Error,
                               "A draw's form does not fit its shaders: MeshShaders takes a DrawMeshTasks form and no vertex or index buffer, and Shaders takes the other forms." },
+            CatalogEntry{ LM124, "LM124", k_Error,
+                              "An AsyncCompute pass does graphics work: it is a Draw pass, or a Record pass with a target, a vertex or index buffer use, or a frame target. Give it QueueAffinity::Graphics." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },

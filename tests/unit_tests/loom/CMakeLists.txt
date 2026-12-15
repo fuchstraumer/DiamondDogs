@@ -21,6 +21,7 @@ set(LOOM_TEST_SOURCES
     test_iteration.cpp
     test_predicate.cpp
     test_mesh.cpp
+    test_queues.cpp
 )
 
 add_unit_test_target(loom_tests

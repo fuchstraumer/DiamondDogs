@@ -1021,9 +1021,71 @@ namespace
         return RealizeError::Invalid;
     }
 
+    void PrepareAsyncCompute(GraphImpl& graph, const RealizeInputs& inputs)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+
+        const auto asyncPass = [](const FrozenPass& pass)
+        {
+            return pass.Affinity == QueueAffinity::AsyncCompute;
+        };
+
+        const bool anyAsync = std::ranges::any_of(data.Frozen.Passes, asyncPass);
+        const rhi::QueueHandle queue = inputs.AsyncComputeQueue;
+
+        // no async pass, no queue, or the graphics queue itself: one lane, as before async compute
+        if (!anyAsync || !queue.IsValid() || queue == graph.Device.GetGeneralQueue())
+        {
+            return;
+        }
+
+        // the queue's family: the compute family when it is one of its queues, else the graphics family
+        graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Graphics;
+
+        for (uint32_t index = 0u; index < graph.Device.GetComputeQueueCount(); ++index)
+        {
+            if (graph.Device.GetComputeQueue(index) == queue)
+            {
+                graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Compute;
+                break;
+            }
+
+        }
+
+        graph.ComputeQueue = queue;
+        graph.GraphicsSegments.emplace(graph.Device.Handle());
+        graph.ComputeSegments.emplace(graph.Device.Handle());
+        // a segment opens only for work: at most one per run and one per level batch (no more levels than runs), plus
+        // the frame-start work, the clears and the frame-end batch
+        graph.SegmentBuffers = static_cast<uint32_t>(graph.Compiled.PassCount()) * 2u + 3u;
+        graph.PassLanes.assign(data.Passes.size(), QueueLane::Graphics);
+        graph.ReadsFrameConstants.assign(data.Passes.size(), uint8_t{ 0u });
+
+        for (size_t pass = 0u; pass < data.Passes.size(); ++pass)
+        {
+            if (data.Frozen.Passes[pass].Affinity == QueueAffinity::AsyncCompute)
+            {
+                graph.PassLanes[pass] = QueueLane::Compute;
+            }
+
+            const BoundPass& bound = data.BoundPasses[pass];
+
+            for (int32_t slot = bound.FirstSlot; slot < bound.FirstSlot + bound.SlotCount; ++slot)
+            {
+                if (data.Slots[slot].BuiltIn == BuiltInBinding::LoomFrame)
+                {
+                    graph.ReadsFrameConstants[pass] = 1u;
+                }
+
+            }
+        }
+    }
+
     RealizeError CreateFrameSlots(GraphImpl& graph, int32_t frame_slots)
     {
         const uint32_t family = graph.Device.GetQueueFamilyIndices().Graphics;
+        const bool async = graph.ComputeQueue.IsValid();
+        const uint32_t buffers = async ? graph.SegmentBuffers : 1u;
         graph.FrameSlots.reserve(static_cast<size_t>(frame_slots));
 
         for (int32_t frameSlot = 0; frameSlot < frame_slots; ++frameSlot)
@@ -1031,7 +1093,19 @@ namespace
             FrameSlotRuntime& slot = graph.FrameSlots.emplace_back(
                 FrameSlotRuntime{ rhi::CommandPool(graph.Device.Handle(), rhi::CommandPool::Type::Graphics, family), 0u });
 
-            if (slot.Pool.AllocateCommandBuffers(1u).IsFailure())
+            if (slot.Pool.AllocateCommandBuffers(buffers).IsFailure())
+            {
+                return RealizeError::CommandPoolFailed;
+            }
+
+            if (!async)
+            {
+                continue;
+            }
+
+            slot.ComputePool.emplace(graph.Device.Handle(), rhi::CommandPool::Type::Compute, graph.ComputeFamily);
+
+            if (slot.ComputePool->AllocateCommandBuffers(buffers).IsFailure())
             {
                 return RealizeError::CommandPoolFailed;
             }
@@ -1292,6 +1366,20 @@ namespace
         graph.BufferInfoScratch.reserve(data.Slots.size());
         graph.ImageInfoScratch.reserve(data.Slots.size());
         graph.ImageBarrierScratch.reserve(data.CopyRows.size());
+
+        if (!graph.ComputeQueue.IsValid())
+        {
+            return;
+        }
+
+        // async compute: per segment, at most a wait, the rows' waits, a signal and the targets' signals
+        PrepareQueueSync(graph.Compiled, graph.QueueSync, graph.Plan);
+        const size_t segments = static_cast<size_t>(graph.SegmentBuffers) * k_QueueLaneCount + 1u;
+        graph.ComputeWaitScratch.reserve(static_cast<size_t>(data.RowCount));
+        graph.SegmentSemaphores.reserve(segments * 2u + static_cast<size_t>(data.RowCount) * 2u + k_LoomMaxFrameTargets * 2u);
+        graph.SegmentCommandBuffers.reserve(segments);
+        graph.GraphicsBatches.reserve(segments);
+        graph.ComputeBatches.reserve(segments);
     }
 
 }

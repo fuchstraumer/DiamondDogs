@@ -13,6 +13,7 @@
 #include "Tick.hpp"
 #include "DecideRuns.hpp"
 #include "PlanBarriers.hpp"
+#include "PlanQueues.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceBarriers.hpp"
 #include "RhiResourceFlags.hpp"
@@ -30,6 +31,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -203,6 +205,7 @@ namespace
 
         if (error == RealizeError::Invalid)
         {
+            PrepareAsyncCompute(*impl, inputs);
             error = CreateFrameSlots(*impl, inputs.FrameSlots);
         }
 
@@ -234,14 +237,26 @@ namespace
 
         if (inputs.Timestamps == PassTimestamps::On)
         {
+            // async compute: one block per segment, so a frame can use every command buffer of its slot
+            const bool async = impl->ComputeQueue.IsValid();
+            const uint32_t blocksPerFrame = async ? impl->SegmentBuffers : 1u;
+
             const rhi::GpuTimersCreateInfo timersInfo
             {
                 .QueueFamily = inputs.Device.GetQueueFamilyIndices().Graphics,
-                .BlockCount = static_cast<uint32_t>(inputs.FrameSlots) + 1u,
+                .BlockCount = (static_cast<uint32_t>(inputs.FrameSlots) + 1u) * blocksPerFrame,
                 .MaxScopesPerBlock = static_cast<uint32_t>(impl->Compiled.PassCount()),
             };
 
             impl->Timers.emplace(inputs.Device, timersInfo);
+
+            // a compute family with no timestamp bits makes these inactive: its scopes record nothing (explain says so)
+            if (async)
+            {
+                rhi::GpuTimersCreateInfo computeInfo = timersInfo;
+                computeInfo.QueueFamily = impl->ComputeFamily;
+                impl->ComputeTimers.emplace(inputs.Device, computeInfo);
+            }
         }
 
         impl->TimelineRegistration = inputs.Resources.RegisterConsumerTimeline(impl->Timeline.Handle());
@@ -276,10 +291,7 @@ namespace
             return TickResult{ .Status = TickStatus::NoFrameSlot };
         }
 
-        if (graph.Timers.has_value())
-        {
-            graph.Timers->Collect(completed + 1u);
-        }
+        CollectTimings(graph, completed);
 
         // step 7: retired objects, the target extents, and the OfTarget images that a settled resize made
         RetireObjects(graph);
@@ -334,11 +346,27 @@ namespace
         }
 
         PlanBarriers(graph.Compiled, graph.States, graph.Sync, graph.Aliases, graph.FrameIndex, graph.Plan);
+
+        if (graph.ComputeQueue.IsValid())
+        {
+            const QueueInputs queueInputs
+            {
+                .PassLanes = graph.PassLanes,
+                .ReadsFrameConstants = graph.ReadsFrameConstants,
+                .WritesFrameConstants = graph.HasLoomFrame,
+                .FrameStartWrites = graph.PoisonCopies,
+            };
+
+            PlanQueues(graph.Compiled, queueInputs, graph.FrameIndex, graph.QueueSync, graph.Plan);
+        }
+
         WriteDescriptors(graph, frameSlot);
 
         const uint64_t signalValue = graph.LastSignaled + 1u;
+        const bool submitted = graph.ComputeQueue.IsValid() ? SubmitSegments(graph, frameSlot, signalValue) :
+                                                              SubmitFrame(graph, frameSlot, signalValue);
 
-        if (!SubmitFrame(graph, frameSlot, signalValue))
+        if (!submitted)
         {
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
@@ -461,7 +489,17 @@ namespace
             return std::nullopt;
         }
 
+        if (impl->ComputeQueue.IsValid())
+        {
+            return impl->MergedTimings;
+        }
+
         return impl->Timers->Latest();
+    }
+
+    bool Graph::RunsAsyncCompute() const noexcept
+    {
+        return impl->ComputeQueue.IsValid();
     }
 
     void Graph::setParams(KeyRef params, std::span<const std::byte> bytes, uint32_t alignment, std::source_location where)
@@ -540,7 +578,49 @@ namespace
 
     std::string Graph::ExplainLastTick() const
     {
-        return loom::ExplainLastTick(impl->Compiled, impl->Plan);
+        std::string text = loom::ExplainLastTick(impl->Compiled, impl->Plan);
+        const FramePlan& plan = impl->Plan;
+
+        const auto asyncPass = [](const FrozenPass& pass)
+        {
+            return pass.Affinity == QueueAffinity::AsyncCompute;
+        };
+
+        if (!std::ranges::any_of(impl->Compiled.Data().Frozen.Passes, asyncPass))
+        {
+            return text;
+        }
+
+        if (!impl->ComputeQueue.IsValid())
+        {
+            text += "async compute: no compute queue in RealizeInputs, so the AsyncCompute passes ran on the graphics queue\n";
+            return text;
+        }
+
+        // each run's lane and segment, then the segments and their waits
+        for (size_t run = 0u; run < plan.Runs.size(); ++run)
+        {
+            const int32_t pass = plan.Runs[run];
+            const bool compute = impl->PassLanes[pass] == QueueLane::Compute;
+            text += std::format("  {} on {} segment {}\n", impl->Compiled.Data().Frozen.Passes[pass].Key.Name,
+                                compute ? "compute" : "graphics", plan.RunSegments[run]);
+        }
+
+        for (size_t segment = 0u; segment < plan.Segments.size(); ++segment)
+        {
+            const QueueSegment& planned = plan.Segments[segment];
+            const bool compute = planned.Lane == QueueLane::Compute;
+            text += std::format("  segment {}: {} value {}, waits for {} value {}\n", segment,
+                                compute ? "compute" : "graphics", planned.Value, compute ? "graphics" : "compute",
+                                planned.WaitValue);
+        }
+
+        if (impl->ComputeTimers.has_value() && !impl->ComputeTimers->Active())
+        {
+            text += std::format("async compute: no timestamps on the compute queue ({})\n", impl->ComputeTimers->InactiveReason());
+        }
+
+        return text;
     }
 
     void Graph::SetDebugBarriers(int32_t first_pass, int32_t last_pass)

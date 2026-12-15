@@ -13,6 +13,7 @@
 #include "GpuTimers.hpp"
 #include "LoomGraph.hpp"
 #include "ParamsStore.hpp"
+#include "PlanQueues.hpp"
 #include "ResourceFuture.hpp"
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
@@ -91,10 +92,13 @@ namespace loom
         std::vector<uint64_t> InstanceGeneration;   // lets us skip descriptor writes when nothing is updated
     };
 
+    // With async compute, Pool has one command buffer per graphics segment and ComputePool one per compute segment
+    // (GraphImpl::SegmentBuffers each); without it, Pool has one and ComputePool is empty.
     struct FrameSlotRuntime
     {
         rhi::CommandPool Pool;
         uint64_t SignaledValue{ 0u };   // the timeline value of the last submit that used this slot
+        std::optional<rhi::CommandPool> ComputePool;
     };
 
     // One frame target (step 7). Target is the caller's object. Acquired is this Tick's image, or nothing. Presented:
@@ -222,6 +226,28 @@ namespace loom
         std::vector<uint8_t> PoisonEveryFrame;          // [row]: a buffer that may alias (AliasCandidates)
         std::vector<int32_t> PoisonCopies;
         std::vector<rhi::ImageBarrier> PoisonImages;
+
+        // Async compute (PlanQueues.hpp; the README, "Async compute"). ComputeQueue is valid only when a pass has
+        // QueueAffinity::AsyncCompute and RealizeInputs gave a queue; otherwise every pass runs on Queue and the rest
+        // of this block is empty. Each lane's segments signal its own segment timeline. The frame's last batch, on the
+        // graphics queue, waits for the compute lane's last segment and signals Timeline, so Timeline (the frame
+        // slots, LastSubmit, teardown) still means "the whole frame is done".
+        rhi::QueueHandle ComputeQueue;
+        uint32_t ComputeFamily{ 0u };
+        std::optional<rhi::TimelineSemaphore> GraphicsSegments;
+        std::optional<rhi::TimelineSemaphore> ComputeSegments;
+        uint32_t SegmentBuffers{ 0u };                  // command buffers per pool: the most segments a lane can have
+        QueueSyncState QueueSync;
+        std::vector<QueueLane> PassLanes;               // [pass]
+        std::vector<uint8_t> ReadsFrameConstants;       // [pass]
+        std::optional<rhi::GpuTimers> ComputeTimers;
+        std::optional<rhi::GpuTimingBlock> MergedTimings;   // the latest frame's scopes of both lanes
+        // the submit's scratch: every wait and signal, then the batches that point into them
+        std::vector<rhi::SemaphoreSubmitInfo> ComputeWaitScratch;
+        std::vector<rhi::SemaphoreSubmitInfo> SegmentSemaphores;
+        std::vector<rhi::CommandBufferHandle> SegmentCommandBuffers;
+        std::vector<rhi::SubmitInfo> GraphicsBatches;
+        std::vector<rhi::SubmitInfo> ComputeBatches;
     };
 
     // GraphImpl.cpp: blocks until the graph's timeline reaches `value`, or the timeout passes. False on a timeout.

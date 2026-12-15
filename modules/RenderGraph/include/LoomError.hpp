@@ -56,6 +56,7 @@ namespace loom
         LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
         LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
         LM123 = 123, // A draw's form does not fit its shaders (mesh and vertex), or a mesh draw has vertex or index buffers
+        LM124 = 124, // An AsyncCompute pass does graphics work (a Draw pass, or a Record pass with a graphics use)
 
         // Resolve
         LM201 = 201, // Unknown module or entry point

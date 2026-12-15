@@ -165,11 +165,12 @@ namespace
         AliasLayout layout;
         layout.Placements.assign(static_cast<size_t>(row_count), AliasPlacement{});
 
-        // groups: one per (class, memory type mask), in the order their first member appears
+        // groups: one per (class, memory type mask, queue), in the order their first member appears
         struct Group
         {
             AliasClass Class{ AliasClass::Invalid };
             uint32_t MemoryTypeBits{ 0u };
+            QueueAffinity Queue{ QueueAffinity::Invalid };
             std::vector<int32_t> Members;
         };
 
@@ -186,14 +187,17 @@ namespace
 
             const auto sameGroup = [&candidates, &need, candidate](const Group& group)
             {
-                return group.Class == candidates[candidate].Class && group.MemoryTypeBits == need.MemoryTypeBits;
+                const AliasCandidate& member = candidates[candidate];
+                const bool sameClass = group.Class == member.Class && group.MemoryTypeBits == need.MemoryTypeBits;
+                return sameClass && group.Queue == member.Queue;
             };
 
             auto found = std::ranges::find_if(groups, sameGroup);
 
             if (found == groups.end())
             {
-                groups.push_back(Group{ .Class = candidates[candidate].Class, .MemoryTypeBits = need.MemoryTypeBits });
+                groups.push_back(Group{ .Class = candidates[candidate].Class, .MemoryTypeBits = need.MemoryTypeBits,
+                                        .Queue = candidates[candidate].Queue });
                 found = std::prev(groups.end());
             }
 

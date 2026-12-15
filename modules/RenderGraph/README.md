@@ -166,6 +166,13 @@ Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset 
 - **Debug modes (Vulkan, non-Release builds via `LOOM_DEBUG_MODES_ENABLED`):** `RealizeInputs::Debug` provides `FullBarriers` (all-to-all barrier after passes, narrowable with `SetDebugBarriers`), `HostFence` (CPU-wait after every submit), and `Poison` (fills buffers/color images with a quiet NaN on creation/frame start to catch uninitialized reads).
 - **GPU-predicated passes (`RunIf`):** `pass.RunIf(buffer, offset, sense)` (or on `PassGroupScope`) skips a dispatch or draw on the GPU using `VK_EXT_conditional_rendering` based on a 32-bit value written earlier in the frame. Cannot be used on Record passes or passes writing history rings.
 - **Mesh draws (`MeshShaders`):** `MeshShaders(module, task, mesh, fragment)` with `DrawMeshTasks`, `DrawMeshTasksIndirect`, and `DrawMeshTasksIndirectCount` (requires `VK_EXT_mesh_shader`). Mixes with classic draws in the same graph.
+- **Async compute (Vulkan):** give a pass `QueueAffinity::AsyncCompute`, and give `RealizeInputs::AsyncComputeQueue` a queue (`Device::GetComputeQueue`). The app makes sure that only one thread submits to that queue. With no queue (and on WebGPU) those passes run on the graphics queue; `RunsAsyncCompute()` and `ExplainLastTick()` say which. Rules:
+  - An async pass is a Dispatch pass, or a Record pass with only compute and transfer uses (else LM124). `RunIf` works.
+  - Overlap is inside one frame only. `PlanQueues` (`src/runtime/PlanQueues.cpp`, device-free) cuts each lane's runs into segments where a hazard crosses queues. Each segment is one command buffer that waits on the other lane's segment timeline. Each queue gets one `vkQueueSubmit2` per frame.
+  - The frame's last graphics batch waits for the compute lane, then signals the graph timeline. `LastSubmit()`, the frame slots and teardown still mean "the whole frame".
+  - Barriers stay as `PlanBarriers` planned them. Each barrier goes to the lanes that use its copy, and the compute lane drops the graphics stages, which the semaphore wait covers. A `Frame` row that both queues use never aliases.
+  - Timestamps: one timer pool per queue; `LatestTimings()` merges both lanes. A compute family with no timestamp bits records no compute scopes (explain says so).
+  - Sync validation (SDK 1.4.363) reports no hazard across queues, even with no waits at all. Only a data check catches a missing cross-queue wait (`LoomAsyncTest`).
 
 ## Formats & Lodestone Stubs
 
@@ -182,12 +189,13 @@ Temporary workarounds waiting on Lodestone:
 
 ## Tests
 
-- **Unit tests (`loom_tests`, `tests/unit_tests/loom/`, no GPU):** Covers builders, all six compile stages, path lists, views, iteration/groups/rings, mesh draws, `RunIf`, `DecideRuns`, `PlanBarriers`, `ParamsStore`, aliasing, and diagnostics.
+- **Unit tests (`loom_tests`, `tests/unit_tests/loom/`, no GPU):** Covers builders, all six compile stages, path lists, views, iteration/groups/rings, mesh draws, `RunIf`, async compute (`PlanQueues`, LM124), `DecideRuns`, `PlanBarriers`, `ParamsStore`, aliasing, and diagnostics.
 - **Vulkan integration tests (`tests/integration_tests/`):**
   - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`.
   - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
+  - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback.
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.

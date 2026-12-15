@@ -14,6 +14,9 @@ namespace loom
     [[nodiscard]] RealizeError CheckSupported(const CompiledData& data, const RealizeInputs& inputs);
     [[nodiscard]] RealizeError CreatePipelines(GraphImpl& graph);
     [[nodiscard]] RealizeError CreateDescriptors(GraphImpl& graph, int32_t frame_slots);
+    // Async compute: picks the compute lane's queue and family, and each pass's lane. Leaves the graph on one lane when
+    // no pass is AsyncCompute or the inputs give no separate queue. Before CreateFrameSlots and PrepareCoreState.
+    void PrepareAsyncCompute(GraphImpl& graph, const RealizeInputs& inputs);
     [[nodiscard]] RealizeError CreateFrameSlots(GraphImpl& graph, int32_t frame_slots);
     // Step 7: binds each frame target, and loads the dynamic-state entry points when the graph draws
     [[nodiscard]] RealizeError PrepareTargets(GraphImpl& graph, const RealizeInputs& inputs);

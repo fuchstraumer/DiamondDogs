@@ -66,7 +66,7 @@ history to the archive instead of growing the log.
 - `AddEdge` has a default argument: her deliberate exception, not a rule.
 - VS Code search skips the gitignored `docs/`.
 
-## 4. State (2026-12-09)
+## 4. State (2026-12-14)
 
 **Built and committed:** spec steps 1-7 (Freeze, Resolve, Bind, Size, Order, Layout, `Compile`; `DecideRuns`,
 `PlanBarriers`, `ParamsStore`; `loom_vulkan` compute, images, history rings, Draw and Record passes, frame targets,
@@ -103,9 +103,28 @@ usage on the image: a Loom-created image gets it only if some pass samples it (R
 the chain reports that in `Error()`. GpuPyramidTest has two Loom cases (paint copy -> chain -> readback copy, as one
 sequence). Verified msvc + clang-cl Debug: GpuPyramidTest, loom_tests 332, LoomCompute, LoomImage clean.
 
-**Mips B is STAGED by me at her request (2026-12-09), for her review.**
+**Mips B and mesh shaders: COMMITTED by her (5ff8f77e, 2abcbdfb).** Since then other agents (her choice, small
+fixes): BC6H/BC7 formats and imported cube images (b45e8196), `VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT` for a mesh
+stage with no task stage in RhiSystem's ShaderProgram (0b4b0e1b; LoomMeshTest has no scenario for it yet). She cut the
+README to about 270 lines (6f308859): keep README entries short; design history goes here.
 
-**Mesh shaders, BUILT 2026-12-09, not staged.** Her questions took the recommendations (same `DrawBuilder`, one
+**Async compute v1, BUILT 2026-12-14, not staged** (her grill Q1-Q13; plan `docs/loom-async-compute-plan.md`; README
+"Async compute"). `QueueAffinity::AsyncCompute`, LM124, `RealizeInputs::AsyncComputeQueue`, `Graph::RunsAsyncCompute`,
+core `PlanQueues` (segments, cross-queue timeline waits, LoomFrame and poison as frame-start graphics writes), per-queue
+aliasing (`AliasCandidate::Queue`), Vulkan segments (one command buffer each, one `vkQueueSubmit2` per queue, an empty
+join batch that signals the graph timeline), per-lane barrier stage filter, compute timers merged into
+`LatestTimings`. Deviations from the grill, told to her: affinity is per pass only (every `Add*` already takes one;
+groups and sequences have none, so Q10's inheritance has nothing to apply to); Q9's `AsyncComputeQueue` capability not
+built (the device already creates every compute queue; the capability would need a new NeedKind in BootstrapVulkan);
+Q12's import waits go on each lane's first segment, not the first segment that uses the row (earlier, still correct).
+Tests: `test_queues.cpp` (9), `LoomAsyncTest` (async 8 frames, async 1 frame, fallback). FINDING: sync validation
+(SDK 1.4.363, submit-time on) reports nothing for cross-queue plants, even with every wait dropped; the data check
+caught each plant (compute side, graphics side, both). Verified msvc + clang-cl Debug: loom_tests 356, LoomAsync,
+Compute, Image, Draw, View, Mesh, Iterate, GpuPyramid, ContentGpu, bootstrap 59, bootstrap_vulkan 16, all clean (OBS
+off). Full builds fail only on the NoiseGraph cook (Lodestone HostTypeLayoutConflict on `Fractal<BASIS, RULE>`), not
+Loom's.
+
+**Mesh shaders, BUILT 2026-12-09 (now committed).** Her questions took the recommendations (same `DrawBuilder`, one
 `MeshShader` capability, mips first). She said there is NO RhiSystem agent: RhiSystem is shared code, fix bugs there
 and update its README. README section "Mesh draws (`MeshShaders`)". New: LM123, `DrawForm::DrawMeshTasks*`,
 `IsMeshDraw`/`IsCountDraw`/`DrawArgumentStride` (Records.hpp), `ShaderRecord::TaskEntryPoint`/`Mesh`, task limits in
@@ -116,6 +135,12 @@ RhiSystem fixes: `ShaderProgram` binds null TASK/MESH for classic programs when 
 08690); the planner excludes `primitiveFragmentShadingRateMeshShader` from "all supported" (07033). Tests:
 `test_mesh.cpp` (15), LoomMeshTest (3 scenarios). Not done: mesh in LoomDrawTest's GBuffer (LoomMeshTest's mixed
 scenario covers the classic-plus-mesh case instead); a WebGPU vertex fallback path (a user's path list).
+
+**NEXT (her words, 2026-12-14):** she reviews async compute (a few minor notes coming), then a light CPU performance
+pass on `Graph::Tick` (it shows in her CPU profiles). Start from the 2026-12-04 baseline in section 6 (runs 15/16:
+`Graph::Tick` 64 us per step, `RecordDispatch` 34, barriers 13, `BindPassResources` 9) and measure before and after
+with `scripts/profiler` (`cpu_query --compare`). The async path adds per-segment walks over all runs
+(`RecordFrame` per segment is O(segments x runs)); check it too.
 
 **Other candidates, her call:** WebGPU parity step 6; an NVIDIA driver repro of the visibility bug (offered); a
 Release build of the debug-mode refusal path; the LM506 hint text; the parked ergonomics round (only when she asks);
