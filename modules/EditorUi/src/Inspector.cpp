@@ -4,6 +4,7 @@
 #include "UiLayout.hpp"
 #include "containers/SmallVector.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "reflect/Describe.hpp"
 #include "reflect/ValueAccess.hpp"
 #include <algorithm>

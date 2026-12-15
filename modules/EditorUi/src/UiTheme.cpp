@@ -87,6 +87,8 @@ namespace dd::ui
         style.ItemInnerSpacing = ImVec2{ Px(theme.Spacing.Space2), Px(theme.Spacing.Space1) };
         style.CellPadding = ImVec2{ Px(theme.Spacing.Space2), Px(k_CellPaddingY) };
         style.ScrollbarSize = Px(k_ScrollbarSize);
+        // a 2 px grab inside the 4 px bar; the default padding of 2 leaves it 0 px wide, which 1.93 does not draw
+        style.ScrollbarPadding = Px(1.0f);
         style.GrabMinSize = Px(k_GrabMinSize);
 
         style.WindowRounding = 0.0f;

@@ -146,6 +146,16 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
 
 ## How the planner works with subagents (what this session learned)
 
+- **Superseded in part (2026-12-15).** She now prefers that the agent writes its own code, with no builder
+  subagent: a cold subagent re-reads the context and uses more of her budget. Keep context light instead (a current
+  handbook and compactions that she prompts); she says it is the biggest lever on usage, and that agents focus
+  better in their niche this way. She gives each agent ownership of its code, as she does any engineer. The model
+  split and brief checklist below still apply when she asks for a subagent.
+- **One compiler per turn (2026-12-15).** Build and test only `ninja-clang-cl` (the compiler is clang++, not
+  clang-cl). Her shipping builds are clang, it is 10 to 20 % faster, and the second compiler gave the same result 99
+  times in 100. She builds `ninja-msvc` herself before major merges and ship milestones. This overrides the "both
+  presets" lines below and in `CLAUDE.md`.
+
 - **Opus plans, reviews and talks with her. Sonnet ports and tests. Haiku does narrow jobs that have a pass/fail
   check.** Haiku did the display probe, the style passes, the package checks and the lock replacement well. Read-only
   surveys on Haiku can still cost a lot (the container inventory used 322k tokens), so scope them tightly.

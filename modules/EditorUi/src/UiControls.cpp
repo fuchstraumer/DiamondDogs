@@ -83,7 +83,7 @@ namespace dd::ui
 
         if (lineStart < lineEnd)
         {
-            drawList->AddLine(ImVec2{ lineStart, lineY }, ImVec2{ lineEnd, lineY }, theme.Colors.LineWeak, 1.0f);
+            drawList->AddLineH(lineStart, lineEnd, lineY, theme.Colors.LineWeak, 1.0f);
         }
 
         ImGui::Dummy(ImVec2{ availWidth, labelHeight + Px(theme.Spacing.Space1) });
@@ -509,10 +509,7 @@ namespace
                 if (selected)
                 {
                     const float underlineY = cellTop + cellHeight - Px(1.0f);
-                    drawList->AddLine(ImVec2{ textX, underlineY },
-                                      ImVec2{ textX + textWidth, underlineY },
-                                      selected_color,
-                                      1.0f);
+                    drawList->AddLineH(textX, textX + textWidth, underlineY, selected_color, 1.0f);
                 }
 
                 cellLeft += cellWidth;
@@ -677,21 +674,21 @@ namespace
         const float zeroX = origin.x + 0.5f * grabSize + zeroFraction * usableWidth;
         const float fillStartX = centered ? zeroX : origin.x;
 
-        drawList->AddLine(ImVec2{ origin.x, trackY },
-                          ImVec2{ origin.x + width, trackY },
-                          theme.Colors.LineStrong,
-                          1.0f);
+        drawList->AddLineH(origin.x, origin.x + width, trackY, theme.Colors.LineStrong, 1.0f);
+        // the 2 px fill keeps the pre-1.93 centred stroke; the look pass decides its new position
         drawList->AddLine(ImVec2{ fillStartX, trackY },
                           ImVec2{ handleX, trackY },
                           theme.Colors.Accent,
-                          2.0f);
+                          2.0f,
+                          ImDrawFlags_StrokeLegacy);
 
         if (centered)
         {
-            drawList->AddLine(ImVec2{ zeroX, trackY - Px(k_ZeroTickHalfHeight) },
-                              ImVec2{ zeroX, trackY + Px(k_ZeroTickHalfHeight) },
-                              theme.Colors.LineStrong,
-                              1.0f);
+            drawList->AddLineV(zeroX,
+                               trackY - Px(k_ZeroTickHalfHeight),
+                               trackY + Px(k_ZeroTickHalfHeight),
+                               theme.Colors.LineStrong,
+                               1.0f);
         }
 
         const bool hot = hovered || active;

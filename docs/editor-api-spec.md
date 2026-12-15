@@ -1,6 +1,6 @@
 # Editor API spec (working draft)
 
-Started 2026-11-24. Status: rounds 1 to 3 locked. No code yet.
+Started 2026-11-24. Status (2026-12-15): rounds 1 to 3 locked; E2 settled 2026-12-15. Phases 1a, 1b and 2 are done and committed. Phase 3a is committed and not yet in CMake. `docs/editor-agent.md` has the live state and plan.
 
 This file is the running record for the DiamondDogs editor shell, layout layer, descriptor-driven UI, and JSON persistence. Each decision goes into "Decisions" with its date when the author answers it.
 
@@ -30,7 +30,7 @@ This file is the running record for the DiamondDogs editor shell, layout layer, 
 
 ### ImGui and Loom (`modules/ImGuiModule`, `modules/RenderGraph`, `modules/ColorPipe`, `modules/InputSystem`)
 
-- `third_party/imgui` is Dear ImGui `1.92.4 WIP` on the `master` branch (docking commented out).
+- `third_party/imgui` is Dear ImGui `1.92.4 WIP` on the `master` branch (docking commented out), pinned at `d4f722d`. On 2026-12-15 she decided to update it to `v1.93.1` (or `v1.93.1-docking` with Phase 0).
 - `ImGuiModule` sets `io.IniFilename = nullptr` and uses `IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE` for its descriptor pool.
 - Loom already has both `vulkan` and `webgpu` backends, `OffscreenFrameTarget`, and `TargetSettleSeconds` resize debouncing.
 - `ColorPipe` targets HDR (`ScRgbLinear`, `Hdr10Pq`) and avoids `_SRGB` swapchains. Stock `imgui_impl_vulkan` does not encode UI colors for HDR transfer functions.
@@ -38,7 +38,7 @@ This file is the running record for the DiamondDogs editor shell, layout layer, 
 
 ### OceanFft (`applications/OceanFft`)
 
-- `OceanUi.cpp` is 2,105 lines and repeats manual `GetCursorScreenPos`, column widths, and `ImDrawList` geometry across controls.
+- `OceanUi.cpp` was 2,105 lines (1,544 on 2026-12-15, after the Loom port; the panel itself is now `OceanPanel` in `OceanLoomUi.cpp`, 647 lines) and repeats manual `GetCursorScreenPos`, column widths, and `ImDrawList` geometry across controls.
 - `OceanScene::drawPanel()` hand-wires every `SeaState` slider even though `SeaState.reflect.hpp` already describes those fields.
 - `SeaState` already follows "The One Simple Trick": artists author `SeaState`, and `ApplySeaState` transforms it into runtime `SpectrumParameters` and `SeaStateReadout`.
 
@@ -47,7 +47,7 @@ This file is the running record for the DiamondDogs editor shell, layout layer, 
 Locked across rounds 1 to 3:
 
 - **E1 Single-window docking.** Switch `third_party/imgui` to the official `docking` branch and enable `ImGuiConfigFlags_DockingEnable` only. Do not enable OS multi-viewports (`ViewportsEnable`). This keeps the backend small and keeps WebGPU parity open.
-- **E2 ImGui renderer backend deferral.** Decide on a custom Loom/Slang ImGui renderer (and `InputFrame` bridge) after the `OceanFft` port to Loom completes. Hide texture handles behind a small `ImGuiModule` facade now so swapping backends later touches zero `EditorUi` or `EditorShell` code.
+- **E2 ImGui renderer backend: a Loom backend of our own** (settled 2026-12-15; was a deferral). Replace `imgui_impl_vulkan` with a renderer backend that records ImGui draw data as a Loom pass, with Slang shaders through Lodestone. Keep `imgui_impl_glfw`. Her reasons: no tonemapping or color conversion of the UI as a special case, and UI work goes through Loom directly, not through Record callbacks. Texture handles stay behind the `ImGuiModule` facade (`ImTextureID` is the bindless index), so `EditorUi` and `EditorShell` code does not change.
 - **E3 Build topology (Path A).** Split applications into one runtime library (for example `OceanRuntime`) plus two thin entrypoints (`OceanFft` standalone and `OceanFftEditor`). Standalone links zero editor code. Runtime passes, simulation, and shaders contain zero `#ifdef WITH_EDITOR` branches.
 - **E4 Snapshot-based PIE.** Play serializes authored reflected state to an in-memory snapshot and runs the simulation live. Stop decodes the snapshot back and resets simulation history. An optional Keep Changes action skips restore.
 - **E5 RAII layout scopes (Style A).** Build `VBox`, `HBox`, `Grid`, `Card`, and `PropertyRow` as RAII scopes over Dear ImGui, not lambda trees. Each slot call moves ImGui's cursor, sets item width, and returns a `Rect`, so standard `ImGui::*` widgets and custom `ImDrawList` controls mix in one row.
@@ -635,7 +635,7 @@ namespace dd::editor
 }
 ```
 
-## Phased roadmap (starting after `OceanFft -> Loom` port)
+## Phased roadmap (the `OceanFft -> Loom` port is done)
 
 ### Phase 0: Docking branch and `ImGuiModule` prep
 - Switch `third_party/imgui` to the official `docking` branch (single-window docking enabled).
@@ -662,7 +662,7 @@ namespace dd::editor
 ### Phase 4: `EditorShell` and Path A split on `OceanFftLoom`
 - Split `OceanFft` Loom code into `OceanRuntime` library + `OceanFft` standalone + `OceanFftEditor`.
 - Wire `EditorShell` with `ViewportPanel` (bound to Loom's `OffscreenFrameTarget`), `PresetStore`, `SessionStore`, and snapshot-based PIE Play/Pause/Stop/Keep Changes.
-- After `OceanFftEditor` is running, evaluate replacing `imgui_impl_vulkan` + `imgui_impl_glfw` with a custom Loom/Slang ImGui pass + `InputFrame` bridge for HDR paper-white correctness and WebGPU portability.
+- The Loom ImGui backend (E2) comes before this phase (`docs/editor-agent.md`, step 4). An `InputFrame` bridge to replace `imgui_impl_glfw` is still open.
 
 ## Open items (deferred until implementation)
 

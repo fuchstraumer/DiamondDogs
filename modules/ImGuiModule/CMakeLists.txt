@@ -23,6 +23,16 @@ ADD_MODULE(imgui_module
 # the Dear ImGui sources are third-party code, so they compile without our PCH
 set_source_files_properties(${imgui_source_files} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
+# every user must see the same imgui.h, so the define is public. It turns legacy argument orders into compile errors
+target_compile_definitions(imgui_module PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+
+# MSVC 19.44 and later miscompile ImDrawList::_AddRectTinyRounding() at /O2 (imgui #9651). The fix, e2a3de38, is in
+# no tag yet. /O1 does not unroll that loop. Remove this when the pin contains e2a3de38. clang is not affected
+if(DIAMOND_DOGS_COMPILER_IS_CL)
+    set_property(SOURCE "../../third_party/imgui/imgui_draw.cpp" APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<NOT:$<CONFIG:Debug>>:/O1>")
+endif()
+
 target_link_libraries(imgui_module PUBLIC rhi_system glfw ${Vulkan_LIBRARY})
 
 # users call ImGui:: directly, so the imgui folder is public
