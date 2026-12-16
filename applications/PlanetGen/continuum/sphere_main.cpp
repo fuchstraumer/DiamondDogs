@@ -59,7 +59,8 @@ int main(int argc, char** argv)
                                                    options.CaptureEveryMy,
                                                    options.Seed,
                                                    options.LandFraction,
-                                                   options.CycleStyle);
+                                                   options.CycleStyle,
+                                                   options.CratonInteriorKm);
 
     if (mesh.Order < k_MgCoarsestOrder)
     {

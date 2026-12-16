@@ -357,14 +357,14 @@ internal float ArrowCoverage(float2 local, float2 panelSize, bool polarMode, flo
     return saturate(1.5f - dist);
 }
 
-internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi, bool land, float seaLevelKm)
+internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi, bool land, float seaLevelKm, float dynTopoMean)
 {
     const PanelPoint right = PanelPointAt(local + float2(1.0f, 0.0f), panelSize, polarMode, hemi);
     const PanelPoint below = PanelPointAt(local + float2(0.0f, 1.0f), panelSize, polarMode, hemi);
     const uint rightPix = right.Valid ? HealpixVecToPix(right.Dir, Uniforms.Order) : 0u;
     const uint belowPix = below.Valid ? HealpixVecToPix(below.Dir, Uniforms.Order) : 0u;
-    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], OceanElevIn[rightPix], DynamicTopoIn[rightPix], seaLevelKm);
-    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], OceanElevIn[belowPix], DynamicTopoIn[belowPix], seaLevelKm);
+    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], OceanElevIn[rightPix], DynamicTopoIn[rightPix] - dynTopoMean, seaLevelKm);
+    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], OceanElevIn[belowPix], DynamicTopoIn[belowPix] - dynTopoMean, seaLevelKm);
     return (right.Valid && rightLand != land) || (below.Valid && belowLand != land);
 }
 
@@ -378,7 +378,7 @@ internal float3 MantleColor(float sourceMap, bool land)
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
+void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, uniform float dynTopoMean)
 {
     // sheetParams: x = width, y = height, z = seaLevelKm, w = mode (0 = equirectangular, 1 = polar)
     const uint width = uint(sheetParams.x);
@@ -432,7 +432,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     const float lipVal = LipIn[pix];
     const float oceanElevKm = OceanElevIn[pix];
     const float flexOffsetKm = FlexureOffsetIn[pix];
-    const float dynTopoKm = DynamicTopoIn[pix];
+    const float dynTopoKm = DynamicTopoIn[pix] - dynTopoMean;
     const bool land = IsAboveSea(tVal, oceanElevKm, dynTopoKm, seaLevelKm);
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
@@ -473,7 +473,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     // Mantle and motion panels: coastlines and flow arrows (the mantle drive, or the crust velocity)
     if (panel == k_PanelMantle || panel == k_PanelMotion)
     {
-        if (IsCoast(local, panelSize, polarMode, hemi, land, seaLevelKm))
+        if (IsCoast(local, panelSize, polarMode, hemi, land, seaLevelKm, dynTopoMean))
         {
             rgb = lerp(rgb, float3(0.95f, 0.93f, 0.85f), 0.85f);
         }

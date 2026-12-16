@@ -629,6 +629,26 @@ namespace continuum::sphere
                 return false;
             }
 
+            // Remove sphere-wide mean from dynamic topography so mantle swells/troughs stay volume-neutral.
+            double dynTopoSum = 0.0;
+
+            for (const float dVal : scratchDynTopo)
+            {
+                dynTopoSum += static_cast<double>(dVal);
+            }
+
+            const float dynTopoMean = (!scratchDynTopo.empty())
+                ? static_cast<float>(dynTopoSum / static_cast<double>(scratchDynTopo.size()))
+                : 0.0f;
+
+            if (dynTopoMean != 0.0f)
+            {
+                for (float& dVal : scratchDynTopo)
+                {
+                    dVal -= dynTopoMean;
+                }
+            }
+
             double captureCfl = 0.0;
 
             if (bufs.FoldFieldReadback)
@@ -653,7 +673,9 @@ namespace continuum::sphere
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
-            const double seaLevelKm = (options.Scene == SphereSceneKind::G2Earth)
+            const bool useWaterVolumeSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
+                || (options.Scene == SphereSceneKind::NoiseEarth);
+            const double seaLevelKm = useWaterVolumeSeaLevel
                 ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, targetWaterVolume)
                 : initialSeaLevel;
             capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
@@ -838,6 +860,7 @@ namespace continuum::sphere
                             static_cast<float>(seaLevelKm),
                             0.0f,
                         },
+                        .dynTopoMean = dynTopoMean,
                     };
                     graph->Set(RenderSheetPushKey, sheetPush);
 
@@ -872,6 +895,7 @@ namespace continuum::sphere
                                 static_cast<float>(seaLevelKm),
                                 1.0f,
                             },
+                            .dynTopoMean = dynTopoMean,
                         };
                         graph->Set(RenderSheetPushKey, polarPush);
 
@@ -1165,10 +1189,24 @@ namespace continuum::sphere
                 rawIndex << "  ]\n}\n";
             }
 
+            std::string escapedCmd{};
+            escapedCmd.reserve(options.CommandLine.size() + 16u);
+
+            for (const char ch : options.CommandLine)
+            {
+                if (ch == '\\' || ch == '"')
+                {
+                    escapedCmd.push_back('\\');
+                }
+
+                escapedCmd.push_back(ch);
+            }
+
             std::string json{};
             json.reserve(4096u);
             json += "{\n";
             json += std::format("  \"name\": \"{}\",\n", scene.Name);
+            json += std::format("  \"command_line\": \"{}\",\n", escapedCmd);
             json += std::format("  \"order\": {},\n", mesh.Order);
             json += std::format("  \"cell_count\": {},\n", mesh.CellCount);
             json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);

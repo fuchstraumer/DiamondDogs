@@ -16,7 +16,8 @@ namespace continuum::sphere
                                                    double capture_every_my,
                                                    uint32_t seed,
                                                    double land_fraction,
-                                                   CycleStyleKind cycle_style);
+                                                   CycleStyleKind cycle_style,
+                                                   double craton_interior_km);
     [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                           std::span<const float> dynamic_topo_km,

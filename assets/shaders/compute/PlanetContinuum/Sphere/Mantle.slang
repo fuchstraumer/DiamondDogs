@@ -131,8 +131,9 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         dynTopoKm += envelope * swellKm * swellNearest;
     }
 
+    const float dynRamp = smoothstep(0.0f, 15.0f, timeMy);
     DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));
-    DynamicTopoOut[idx] = clamp(dynTopoKm * Uniforms.DynamicTopoScale, -2.0f, 2.5f);
+    DynamicTopoOut[idx] = clamp(dynTopoKm * dynRamp * Uniforms.DynamicTopoScale, -2.0f, 2.5f);
 }
 
 [shader("compute")]

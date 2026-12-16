@@ -106,12 +106,14 @@ namespace continuum::sphere
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
+        double CratonInteriorKm;
         CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;
         uint32_t Seed;
         double LandFraction;
+        std::string CommandLine;
         bool LoomFullBarriers;
         bool LoomHostFence;
         bool LoomPoison;

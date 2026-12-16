@@ -37,6 +37,7 @@ namespace continuum::sphere
                                  double land_fraction,
                                  bool traits_enabled,
                                  bool tectonic_v2,
+                                 double craton_interior_km,
                                  SphereSceneData& scene);
         std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
         double SeedUniform(uint64_t& state) noexcept;
@@ -61,7 +62,8 @@ namespace continuum::sphere
                                      double capture_every_my,
                                      uint32_t seed,
                                      double land_fraction,
-                                     CycleStyleKind cycle_style)
+                                     CycleStyleKind cycle_style,
+                                     double craton_interior_km)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -271,7 +273,7 @@ namespace continuum::sphere
         if (noiseContinents)
         {
             const bool tectonicV2 = cycle_style != CycleStyleKind::Legacy;
-            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, scene);
+            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, scene);
             scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style);
         }
         else
@@ -614,6 +616,7 @@ namespace continuum::sphere
                              double land_fraction,
                              bool traits_enabled,
                              bool tectonic_v2,
+                             double craton_interior_km,
                              SphereSceneData& scene)
     {
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -622,7 +625,7 @@ namespace continuum::sphere
         std::vector<double> province(nCells, 0.0);
         const double provinceFreq = tectonic_v2 ? 5.5 : k_NoiseProvinceFreq;
         const double coastRampKm = tectonic_v2 ? 160.0 : k_NoiseCoastRampKm;
-        const double initInteriorKm = tectonic_v2 ? 34.0 : k_T0Km;
+        const double initInteriorKm = tectonic_v2 ? craton_interior_km : k_T0Km;
 
         // Continent score: domain-warped macro fBm plus unwarped detail. Provinces: an independent warped fBm.
         for (size_t i = 0u; i < nCells; ++i)

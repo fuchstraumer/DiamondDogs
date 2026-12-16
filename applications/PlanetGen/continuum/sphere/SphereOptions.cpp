@@ -54,12 +54,14 @@ namespace continuum::sphere
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .CratonInteriorKm = 36.0,
             .CycleStyle = CycleStyleKind::Legacy,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
             .LandFraction = k_NoiseLandFraction,
+            .CommandLine = {},
             .LoomFullBarriers = false,
             .LoomHostFence = false,
             .LoomPoison = false,
@@ -77,6 +79,29 @@ namespace continuum::sphere
 
     bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
     {
+        out_options.CommandLine.clear();
+
+        for (size_t idx = 0u; idx < arguments.size(); ++idx)
+        {
+            if (idx > 0u)
+            {
+                out_options.CommandLine.push_back(' ');
+            }
+
+            const std::string_view token{ arguments[idx] };
+
+            if (token.find(' ') != std::string_view::npos)
+            {
+                out_options.CommandLine.push_back('"');
+                out_options.CommandLine.append(token);
+                out_options.CommandLine.push_back('"');
+            }
+            else
+            {
+                out_options.CommandLine.append(token);
+            }
+        }
+
         for (size_t idx = 1u; idx < arguments.size(); ++idx)
         {
             const std::string_view arg{ arguments[idx] };
@@ -212,6 +237,10 @@ namespace continuum::sphere
             else if (arg.starts_with("--hotspot-scale="))
             {
                 out_options.HotspotScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--craton-interior-km="))
+            {
+                out_options.CratonInteriorKm = std::clamp(std::stod(std::string(arg.substr(21u))), 20.0, 50.0);
             }
             else if (arg == "--tectonic-v2")
             {

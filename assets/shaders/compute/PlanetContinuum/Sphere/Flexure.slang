@@ -105,8 +105,18 @@ void FlexureCommitCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float dh = (Uniforms.FlexureLambdaKm2 > 0.0f)
+    float dh = (Uniforms.FlexureLambdaKm2 > 0.0f)
         ? Uniforms.FlexureGain * (FlexBaseIn[i] - FlexStateIn[i].x)
         : 0.0f;
+
+    // Until L0 routes sediment into foreland basins, fill subaerial flexural moats to alluvial base level
+    // so inland ranges are bordered by low plains rather than open-water rings.
+    const float hLoad = FlexBaseIn[i];
+
+    if (hLoad > 0.0f && dh < 0.0f)
+    {
+        dh = max(dh, min(0.0f, 0.05f - hLoad));
+    }
+
     FlexureOffsetOut[i] = dh;
 }
