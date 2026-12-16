@@ -158,6 +158,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
@@ -429,6 +430,7 @@ namespace continuum::sphere
                     pass.Bind("DriveBIn", DriveBKey);
                     pass.Bind("MantleSourcesIn", MantleSourcesKey);
                     pass.Bind("DriveOut", DriveKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("DynamicTopoOut", DynamicTopoKey, loom::AccessModifier::WriteOnly);
                     pass.Params(MantleDrivePushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1573,6 +1575,7 @@ namespace continuum::sphere
                     pass.Bind("EdotIn", EdotKey);
                     pass.Bind("OceanElevIn", OceanElevKey);
                     pass.Bind("FlexureOffsetIn", FlexureOffsetKey);
+                    pass.Bind("DynamicTopoIn", DynamicTopoKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("DriveIn", DriveKey);
                     pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);

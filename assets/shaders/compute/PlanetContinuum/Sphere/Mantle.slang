@@ -13,10 +13,16 @@ __include Sphere.Common;
 //      w = 1 / eps
 //   3: x = deposit rate at a sample (km/My), y = deposit trait, z = 1 / (2 sigma^2) on the unit sphere, w = map sign
 //   4: start, ramp in, end, ramp out (My)
-//   5: x = lipFlag (>0 for flat-top super-Gaussian flood basalt written to LipRW), yzw = reserved
+//   5: x = lipFlag (>0 for flat-top super-Gaussian flood basalt written to LipRW),
+//      y = swellKm (signed dynamic topography amplitude in km; >0 plume swell, <0 downwelling trough),
+//      zw = reserved
 // continuum/README.md ("Mantle sources") has the law.
 
 static const uint k_MantleSourceStride = 6u;
+// Minimum dynamic-topography half-widths on the unit sphere (Arnould & Coltice 2020):
+// 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
+static const float k_DynamicTopoHotspotMinEps = 0.01228f;
+static const float k_DynamicTopoFlowMinEps = 0.03978f;
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -47,6 +53,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     const float3 r = CellPosIn[idx].xyz;
     float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
     float sourceMap = 0.0f;
+    float dynTopoKm = 0.0f;
 
     // Self-limiting collision / slab breakoff: continents do not subduct, so downwelling pull stalls
     // as local crust thickness approaches CollisionStallKm (0 = disabled). Upwellings/rifts stay untouched.
@@ -72,29 +79,41 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         const float4 axis = MantleSourcesIn[base + 1u];
         const float4 shape = MantleSourcesIn[base + 2u];
         const float mapSign = MantleSourcesIn[base + 3u].w;
+        const float swellKm = MantleSourcesIn[base + 5u].y;
+        const float minSwellEps = (shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps;
+        const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
 
         float3 toward = float3(0.0f, 0.0f, 0.0f);
         float3 around = float3(0.0f, 0.0f, 0.0f);
         float nearest = 0.0f;
+        float swellNearest = 0.0f;
 
         // Gradient of the regularized Green's function of the sphere Laplacian, -ln(1 - cos(gamma) + eps)
         for (uint k = 0u; k < sampleCount; ++k)
         {
             const float3 p = MantleSample(first.xyz, axis.xyz, axis.w * float(k));
             const float cosGamma = dot(r, p);
-            const float invDenom = 1.0f / (1.0f - cosGamma + shape.x);
+            const float oneMinusCos = max(1.0f - cosGamma, 0.0f);
+            const float invDenom = 1.0f / (oneMinusCos + shape.x);
             toward += (p - cosGamma * r) * invDenom;
             around += cross(p, r) * invDenom;
-            nearest = max(nearest, exp(-(1.0f - cosGamma) * shape.w));
+            nearest = max(nearest, exp(-oneMinusCos * shape.w));
+
+            if (swellKm != 0.0f)
+            {
+                swellNearest = max(swellNearest, exp(-oneMinusCos * invSwellEps));
+            }
         }
 
         const float pullScale = (shape.y < 0.0f) ? downwellScale : 1.0f;
         drive += envelope * pullScale * (-shape.y * toward + shape.z * around);
         sourceMap += envelope * mapSign * nearest;
+        dynTopoKm += envelope * swellKm * swellNearest;
     }
 
     DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));
+    DynamicTopoOut[idx] = clamp(dynTopoKm * Uniforms.DynamicTopoScale, -2.0f, 2.5f);
 }
 
 [shader("compute")]

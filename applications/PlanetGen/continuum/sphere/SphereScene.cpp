@@ -296,24 +296,32 @@ namespace continuum::sphere
     }
 
     ShelfStats MeasureShelf(std::span<const float> thickness,
+                            std::span<const float> dynamic_topo_km,
                             const SphereMeshData& mesh,
                             double sea_level_km,
-                            double time_my)
+                            double time_my,
+                            double max_cfl)
     {
         std::vector<uint8_t> isLand(thickness.size(), 0u);
         int64_t landCells = 0;
         int64_t crustCells = 0;
         int64_t shelfCells = 0;
+        int64_t filmCells = 0;
+        double landThickSum = 0.0;
+        const float ruptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
 
         for (size_t i = 0; i < thickness.size(); ++i)
         {
-            const double elev = CellElevationKm(thickness[i]);
-            const bool crust = thickness[i] > static_cast<float>(k_EpsKm);
+            const float tVal = thickness[i];
+            const double dynKm = (i < dynamic_topo_km.size()) ? static_cast<double>(dynamic_topo_km[i]) : 0.0;
+            const double elev = CellElevationKm(tVal) + dynKm;
+            const bool crust = tVal > static_cast<float>(k_EpsKm);
 
             if (elev >= sea_level_km)
             {
                 isLand[i] = 1u;
                 ++landCells;
+                landThickSum += static_cast<double>(tVal);
             }
             else if (crust && elev > k_OceanFloorKm)
             {
@@ -323,6 +331,11 @@ namespace continuum::sphere
             if (crust)
             {
                 ++crustCells;
+
+                if (tVal < ruptureKm)
+                {
+                    ++filmCells;
+                }
             }
         }
 
@@ -351,18 +364,26 @@ namespace continuum::sphere
         stats.ShelfOfCrustFrac = (crustCells > 0) ? static_cast<double>(shelfCells) / static_cast<double>(crustCells) : 0.0;
         stats.CoastKm = coastKm;
         stats.MeanShelfWidthKm = (coastKm > 0.0) ? shelfAreaKm2 / coastKm : 0.0;
+        stats.MeanLandThickKm = (landCells > 0) ? (landThickSum / static_cast<double>(landCells)) : 0.0;
+        stats.FilmFrac = static_cast<double>(filmCells) / cellCount;
+        stats.MaxCfl = max_cfl;
         return stats;
     }
 
-    double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness, double cell_area_km2, double sea_level_km) noexcept
+    double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
+                                         std::span<const float> dynamic_topo_km,
+                                         double cell_area_km2,
+                                         double sea_level_km) noexcept
     {
         double vol = 0.0;
 
-        for (const float tVal : thickness)
+        for (size_t i = 0u; i < thickness.size(); ++i)
         {
-            const double elev = (tVal > static_cast<float>(k_EpsKm))
+            const float tVal = thickness[i];
+            const double dynKm = (i < dynamic_topo_km.size()) ? static_cast<double>(dynamic_topo_km[i]) : 0.0;
+            const double elev = ((tVal > static_cast<float>(k_EpsKm))
                 ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
-                : k_OceanFloorKm;
+                : k_OceanFloorKm) + dynKm;
 
             if (sea_level_km > elev)
             {
@@ -373,7 +394,10 @@ namespace continuum::sphere
         return vol * cell_area_km2;
     }
 
-    double SolveSeaLevelForWaterVolume(std::span<const float> thickness, double cell_area_km2, double target_water_vol) noexcept
+    double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
+                                       std::span<const float> dynamic_topo_km,
+                                       double cell_area_km2,
+                                       double target_water_vol) noexcept
     {
         double lo = -6.0;
         double hi = 10.0;
@@ -381,7 +405,7 @@ namespace continuum::sphere
         for (int32_t it = 0; it < 40; ++it)
         {
             const double mid = 0.5 * (lo + hi);
-            const double vol = ComputeWaterVolumeForSeaLevel(thickness, cell_area_km2, mid);
+            const double vol = ComputeWaterVolumeForSeaLevel(thickness, dynamic_topo_km, cell_area_km2, mid);
 
             if (vol < target_water_vol)
             {
@@ -514,6 +538,7 @@ namespace continuum::sphere
         const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
         u.MarkerPoolTiles = static_cast<uint32_t>(markerPoolTiles);
         u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
+        u.DynamicTopoScale = static_cast<float>(options.DynamicTopoScale);
 
         return u;
     }
@@ -787,7 +812,7 @@ namespace continuum::sphere
         // One source switched on over [start - fade / 2, start + fade / 2] and off over [end - fade / 2, end + fade / 2].
         // The first cycle's assembly is fully on at t = 0.
         const auto addSource = [&](Vec3d start_dir, Vec3d end_dir, double radius_km, double speed_km_per_my,
-                                   double swirl_km_per_my, double on_my, double off_my)
+                                   double swirl_km_per_my, double swell_km, double on_my, double off_my)
         {
             const bool fromStart = on_my <= 0.0;
             sources.push_back(MantleSourceSpec
@@ -800,6 +825,7 @@ namespace continuum::sphere
                 .DepositKm3PerYr = 0.0,
                 .DepositTrait = 0.0,
                 .LipFactor = 0.0,
+                .SwellKm = swell_km,
                 .StartMy = fromStart ? -k_CycleSwitchRampMy : on_my - halfFade,
                 .RampInMy = fromStart ? k_CycleSwitchRampMy : fadeMy,
                 .EndMy = std::min(off_my + halfFade, afterEnd),
@@ -821,6 +847,7 @@ namespace continuum::sphere
                 .DepositKm3PerYr = volKm3PerYr,
                 .DepositTrait = k_CycleLipV2Trait,
                 .LipFactor = 1.0,
+                .SwellKm = 1.30,
                 .StartMy = start_my,
                 .RampInMy = k_CycleLipV2RampMy,
                 .EndMy = start_my + k_CycleLipV2DurationMy + k_CycleLipV2RampMy,
@@ -843,7 +870,7 @@ namespace continuum::sphere
             const Vec3d sutureStart = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, -std::sin(halfArcRad)));
             const Vec3d sutureEnd = Add3(Scale3(gather, std::cos(halfArcRad)), Scale3(along, std::sin(halfArcRad)));
             addSource(sutureStart, sutureEnd, sutureRadiusKm, -sutureSpeed,
-                      swirlSign * k_CycleSutureSwirlKmPerMy, cycleStart, breakupStart);
+                      swirlSign * k_CycleSutureSwirlKmPerMy, -1.05, cycleStart, breakupStart);
 
             if (tectonicV2)
             {
@@ -855,7 +882,7 @@ namespace continuum::sphere
                 const double secHalf = 0.35;
                 const Vec3d secStart = Add3(Scale3(secDir, std::cos(secHalf)), Scale3(secTan, -std::sin(secHalf)));
                 const Vec3d secEnd = Add3(Scale3(secDir, std::cos(secHalf)), Scale3(secTan, std::sin(secHalf)));
-                addSource(secStart, secEnd, 400.0, -(dispersed ? 22.0 : 28.0), -swirlSign * 8.0, cycleStart, breakupStart);
+                addSource(secStart, secEnd, 400.0, -(dispersed ? 22.0 : 28.0), -swirlSign * 8.0, -0.85, cycleStart, breakupStart);
 
                 // Mid-assembly continental flood basalt trap (Deccan / Siberian Traps scale)
                 const Vec3d trapAsmDir = Norm3(Add3(Scale3(secDir, 0.85), Scale3(gather, 0.52)));
@@ -871,12 +898,12 @@ namespace continuum::sphere
                                                  Scale3(across, -std::sin(halfFarRidgeRad)));
                 const Vec3d farRidgeEnd = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
                                                Scale3(across, std::sin(halfFarRidgeRad)));
-                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0,
+                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0, 0.75,
                           cycleStart, breakupStart);
             }
             else
             {
-                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0, 0.75,
                           cycleStart, breakupStart);
             }
 
@@ -892,7 +919,7 @@ namespace continuum::sphere
             const double halfRiftRad = 0.5 * k_CycleRiftArcDeg * std::numbers::pi / 180.0;
             const Vec3d riftStart = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, -std::sin(halfRiftRad)));
             const Vec3d riftEnd = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, std::sin(halfRiftRad)));
-            addSource(riftStart, riftEnd, breakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, breakupStart, breakupEnd);
+            addSource(riftStart, riftEnd, breakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, 1.35, breakupStart, breakupEnd);
 
             if (tectonicV2)
             {
@@ -901,12 +928,12 @@ namespace continuum::sphere
                                                  Scale3(riftDir, -std::sin(halfFarRidgeRad)));
                 const Vec3d farRidgeEnd = Add3(Scale3(antipode, std::cos(halfFarRidgeRad)),
                                                Scale3(riftDir, std::sin(halfFarRidgeRad)));
-                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0,
+                addSource(farRidgeStart, farRidgeEnd, 650.0, k_CycleFarUpwellingKmPerMy, 0.0, 0.75,
                           breakupStart, breakupEnd);
             }
             else
             {
-                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0,
+                addSource(antipode, antipode, k_CycleFarUpwellingRadiusKm, k_CycleFarUpwellingKmPerMy, 0.0, 0.75,
                           breakupStart, breakupEnd);
             }
 
@@ -923,7 +950,7 @@ namespace continuum::sphere
                     const double a1 = center + halfSubArc;
                     const Vec3d arcStart = Add3(Scale3(along, std::cos(a0)), Scale3(across, std::sin(a0)));
                     const Vec3d arcEnd = Add3(Scale3(along, std::cos(a1)), Scale3(across, std::sin(a1)));
-                    addSource(arcStart, arcEnd, ringRadiusKm, -ringSpeed, 0.0, breakupStart, breakupEnd);
+                    addSource(arcStart, arcEnd, ringRadiusKm, -ringSpeed, 0.0, -0.80, breakupStart, breakupEnd);
                 }
             }
             else
@@ -934,7 +961,7 @@ namespace continuum::sphere
                     const double a1 = 2.0 * std::numbers::pi * static_cast<double>(arc + 1) / static_cast<double>(k_CycleRingArcs);
                     const Vec3d ringStart = Add3(Scale3(along, std::cos(a0)), Scale3(across, std::sin(a0)));
                     const Vec3d ringEnd = Add3(Scale3(along, std::cos(a1)), Scale3(across, std::sin(a1)));
-                    addSource(ringStart, ringEnd, ringRadiusKm, -ringSpeed, 0.0, breakupStart, breakupEnd);
+                    addSource(ringStart, ringEnd, ringRadiusKm, -ringSpeed, 0.0, -0.80, breakupStart, breakupEnd);
                 }
             }
 
@@ -959,6 +986,7 @@ namespace continuum::sphere
                     .DepositKm3PerYr = k_CycleLipKm3PerYr,
                     .DepositTrait = 0.0,
                     .LipFactor = 0.0,
+                    .SwellKm = 1.30,
                     .StartMy = breakupStart,
                     .RampInMy = k_CycleSwitchRampMy,
                     .EndMy = breakupStart + k_CycleLipDurationMy + k_CycleSwitchRampMy,
@@ -986,6 +1014,7 @@ namespace continuum::sphere
                 .DepositKm3PerYr = k_CycleHotspotKm3PerYr,
                 .DepositTrait = 0.0,
                 .LipFactor = 0.0,
+                .SwellKm = 0.95,
                 .StartMy = -k_CycleSwitchRampMy,
                 .RampInMy = k_CycleSwitchRampMy,
                 .EndMy = afterEnd,
@@ -1015,6 +1044,7 @@ namespace continuum::sphere
                 .DepositKm3PerYr = volumeKm3PerYr,
                 .DepositTrait = 0.0,
                 .LipFactor = 0.0,
+                .SwellKm = 0.95,
                 .StartMy = startMy,
                 .RampInMy = k_CycleSwitchRampMy,
                 .EndMy = startMy + on_my,
@@ -1119,7 +1149,7 @@ namespace continuum::sphere
                 arc.Eps, upScale, swirlScale, 1.0 / arc.Eps,
                 depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
                 spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
-                spec.LipFactor, 0.0, 0.0, 0.0,
+                spec.LipFactor, spec.SwellKm, 0.0, 0.0,
             };
             const size_t base = s * k_MantleSourceStride * 4u;
 

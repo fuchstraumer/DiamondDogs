@@ -92,6 +92,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
             CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
+            CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
@@ -346,9 +347,10 @@ namespace continuum::sphere
     const double initialSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
         ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
         : -0.5;
-    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, mesh.CellAreaKm2, initialSeaLevel);
+    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, std::span<const float>{}, mesh.CellAreaKm2, initialSeaLevel);
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -362,6 +364,7 @@ namespace continuum::sphere
     std::vector<float> capturedEdot;
     std::vector<float> capturedOceanElev;
     std::vector<float> capturedFlexureOffset;
+    std::vector<float> capturedDynamicTopo;
     std::vector<float> capturedRockFamily;
     std::vector<float> capturedResurfaceAge;
     std::vector<float> capturedFoldStrike;
@@ -400,6 +403,7 @@ namespace continuum::sphere
     StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     double maxRelResid = 0.0;
     float maxEdotSeen = 0.0f;
+    double maxCflSeen = 0.0;
     float finalTMax = 0.0f;
     float finalTMin = 0.0f;
     double finalVol = v0;
@@ -620,10 +624,39 @@ namespace continuum::sphere
                 return false;
             }
 
+            if (!ReadbackFloats(resources, *graph, bufs.DynamicTopo, bufs.CellReadback, scratchDynTopo))
+            {
+                return false;
+            }
+
+            double captureCfl = 0.0;
+
+            if (bufs.FoldFieldReadback)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.Vel, bufs.FoldFieldReadback, scratchFoldField))
+                {
+                    return false;
+                }
+
+                double maxSpeedSq = 0.0;
+                const size_t nCells = static_cast<size_t>(mesh.CellCount);
+
+                for (size_t c = 0u; c < nCells; ++c)
+                {
+                    const double vx = static_cast<double>(scratchFoldField[c * 4u + 0u]);
+                    const double vy = static_cast<double>(scratchFoldField[c * 4u + 1u]);
+                    const double vz = static_cast<double>(scratchFoldField[c * 4u + 2u]);
+                    maxSpeedSq = std::max(maxSpeedSq, vx * vx + vy * vy + vz * vz);
+                }
+
+                captureCfl = std::sqrt(maxSpeedSq) * scene.DtMy / mesh.DxKm;
+                maxCflSeen = std::max(maxCflSeen, captureCfl);
+            }
+
             const double seaLevelKm = (options.Scene == SphereSceneKind::G2Earth)
-                ? SolveSeaLevelForWaterVolume(scratchCell, mesh.CellAreaKm2, targetWaterVolume)
+                ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, targetWaterVolume)
                 : initialSeaLevel;
-            capturedShelf.push_back(MeasureShelf(scratchCell, mesh, seaLevelKm, tMy));
+            capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
 
             if (isFinal)
             {
@@ -632,15 +665,16 @@ namespace continuum::sphere
                 finalTMin = 1e9f;
                 int32_t landCells = 0;
 
-                for (const float tVal : scratchCell)
+                for (size_t i = 0u; i < scratchCell.size(); ++i)
                 {
+                    const float tVal = scratchCell[i];
                     finalVol += static_cast<double>(tVal);
                     finalTMax = std::max(finalTMax, tVal);
                     finalTMin = std::min(finalTMin, tVal);
 
-                    const double elev = (tVal > static_cast<float>(k_EpsKm))
+                    const double elev = ((tVal > static_cast<float>(k_EpsKm))
                         ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
-                        : k_OceanFloorKm;
+                        : k_OceanFloorKm) + static_cast<double>(scratchDynTopo[i]);
 
                     if (elev >= seaLevelKm)
                     {
@@ -655,6 +689,7 @@ namespace continuum::sphere
             if (rawFrame)
             {
                 capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
+                capturedDynamicTopo.insert(capturedDynamicTopo.end(), scratchDynTopo.begin(), scratchDynTopo.end());
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
@@ -992,6 +1027,7 @@ namespace continuum::sphere
         out_result.FinalTMinKm = finalTMin;
         out_result.FinalLandFrac = finalLandFrac;
         out_result.MaxEdot = maxEdotSeen;
+        out_result.MaxCfl = maxCflSeen;
         out_result.MaxRelResid = maxRelResid;
         out_result.WallSeconds = wallSeconds;
         out_result.Timings = totalTimings;
@@ -1009,6 +1045,7 @@ namespace continuum::sphere
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
+        out_result.CapturedDynamicTopo = std::move(capturedDynamicTopo);
         out_result.CapturedRockFamily = std::move(capturedRockFamily);
         out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
         out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
@@ -1060,7 +1097,8 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "lip_frames.f32", result.CapturedLip) &&
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
-                    WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset);
+                    WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
+                    WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo);
 
                 if (!result.CapturedRockFamily.empty())
                 {
@@ -1095,6 +1133,8 @@ namespace continuum::sphere
                 rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
                 rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
                                         options.FlexureTeKm, options.FlexureGain);
+                rawIndex << "  \"dynamic_topo_file\": \"dynamic_topo_frames.f32\",\n";
+                rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
                 rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
@@ -1142,6 +1182,7 @@ namespace continuum::sphere
             json += std::format("  \"pt_iters_max\": {},\n", maxPtIters);
             json += std::format("  \"max_rel_resid\": {:.6e},\n", result.MaxRelResid);
             json += std::format("  \"max_edot\": {:.6e},\n", result.MaxEdot);
+            json += std::format("  \"max_cfl\": {:.4f},\n", result.MaxCfl);
             json += std::format("  \"gpu_ms_per_step\": {:.4f},\n", gpuMsPerStep);
             json += std::format("  \"gpu_ms_prep\": {:.4f},\n", result.Timings.PrepMs / stepCountD);
             json += std::format("  \"gpu_ms_pt\": {:.4f},\n", result.Timings.PtMs / stepCountD);
@@ -1166,9 +1207,11 @@ namespace continuum::sphere
                 const bool last = (i + 1u == result.CapturedShelf.size());
                 json += std::format("    {{\"t_my\": {:.3f}, \"land_frac\": {:.5f}, \"crust_frac\": {:.5f}, "
                                     "\"shelf_frac\": {:.5f}, \"shelf_of_crust_frac\": {:.5f}, \"coast_km\": {:.1f}, "
-                                    "\"mean_shelf_width_km\": {:.1f}}}{}\n",
+                                    "\"mean_shelf_width_km\": {:.1f}, \"mean_land_thick_km\": {:.2f}, "
+                                    "\"film_frac\": {:.5f}, \"max_cfl\": {:.4f}}}{}\n",
                                     shelf.TimeMy, shelf.LandFrac, shelf.CrustFrac, shelf.ShelfFrac,
-                                    shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm, last ? "" : ",");
+                                    shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm,
+                                    shelf.MeanLandThickKm, shelf.FilmFrac, shelf.MaxCfl, last ? "" : ",");
             }
 
             json += "  ]\n";
@@ -1182,10 +1225,12 @@ namespace continuum::sphere
 
         std::cout << std::format(
             "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
+            "meanT_land={:.1f}km film={:.2f}% cfl={:.3f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
             "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={} lost={}) wall={:.2f}s pngs={}\n",
             scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
-            result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0,
+            result.FinalTMaxKm, result.FinalTMinKm, finalShelf.MeanLandThickKm, finalShelf.FilmFrac * 100.0,
+            result.MaxCfl, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
             meanPtIters, maxPtIters, result.MaxRelResid, gpuMsPerStep,
             result.Timings.PrepMs / stepCountD, result.Timings.PtMs / stepCountD,
@@ -1244,6 +1289,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Drive);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
+        WaitAndDestroy(resources, bufs.DynamicTopo);
         WaitAndDestroy(resources, bufs.FlexureOffset);
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.OceanState);

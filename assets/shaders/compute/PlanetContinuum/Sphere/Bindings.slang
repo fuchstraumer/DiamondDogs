@@ -58,6 +58,8 @@ struct SphereUniforms
     float LipScale;
     uint MarkerPoolTiles;
     uint MarkerMigrateCap;
+
+    float DynamicTopoScale;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
@@ -143,6 +145,12 @@ StructuredBuffer<float> FlexBaseIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> FlexureOffsetOut;
 StructuredBuffer<float> FlexureOffsetIn;
+
+// Dynamic topography vertical deflection from mantle plumes (+) and downwellings (-) in km
+[ls_resource_tags("Access:WriteOnly SameAs:DynamicTopo")]
+RWStructuredBuffer<float> DynamicTopoOut;
+[ls_resource_tags("SameAs:DynamicTopo")]
+StructuredBuffer<float> DynamicTopoIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B

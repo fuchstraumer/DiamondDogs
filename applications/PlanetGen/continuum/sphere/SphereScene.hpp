@@ -19,13 +19,17 @@ namespace continuum::sphere
                                                    CycleStyleKind cycle_style);
     [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
+                                          std::span<const float> dynamic_topo_km,
                                           const SphereMeshData& mesh,
                                           double sea_level_km,
-                                          double time_my);
+                                          double time_my,
+                                          double max_cfl);
     [[nodiscard]] double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
+                                                       std::span<const float> dynamic_topo_km,
                                                        double cell_area_km2,
                                                        double sea_level_km) noexcept;
     [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
+                                                     std::span<const float> dynamic_topo_km,
                                                      double cell_area_km2,
                                                      double target_water_vol) noexcept;
     [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,

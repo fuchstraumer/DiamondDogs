@@ -60,6 +60,7 @@ namespace continuum::sphere
         double DepositKm3PerYr;    // crust volume added per year (0: none)
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
         double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
+        double SwellKm;            // signed dynamic topography amplitude in km (> 0 plume swell, < 0 downwelling trough)
         double StartMy;
         double RampInMy;
         double EndMy;
@@ -99,6 +100,7 @@ namespace continuum::sphere
         double FlexureTeKm;
         double FlexureGain;
         double LipScale;
+        double DynamicTopoScale;
         CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;
@@ -241,6 +243,7 @@ namespace continuum::sphere
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
         GraphicsResource FlexureOffset;
+        GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
@@ -270,6 +273,9 @@ namespace continuum::sphere
         double ShelfOfCrustFrac;
         double CoastKm;
         double MeanShelfWidthKm;
+        double MeanLandThickKm;
+        double FilmFrac;
+        double MaxCfl;
     };
 
     struct StepTimings
@@ -309,6 +315,7 @@ namespace continuum::sphere
         double FinalTMinKm;
         double FinalLandFrac;
         double MaxEdot;
+        double MaxCfl;
         double MaxRelResid;
         double WallSeconds;
         StepTimings Timings;
@@ -326,6 +333,7 @@ namespace continuum::sphere
         std::vector<float> CapturedEdot;
         std::vector<float> CapturedOceanElev;
         std::vector<float> CapturedFlexureOffset;
+        std::vector<float> CapturedDynamicTopo;
         std::vector<float> CapturedRockFamily;
         std::vector<float> CapturedResurfaceAge;
         std::vector<float> CapturedFoldStrike;

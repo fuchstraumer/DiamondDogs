@@ -52,6 +52,7 @@ namespace continuum::sphere
             .FlexureTeKm = 0.0,
             .FlexureGain = 1.0,
             .LipScale = 1.0,
+            .DynamicTopoScale = 1.0,
             .CycleStyle = CycleStyleKind::Legacy,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
@@ -202,6 +203,10 @@ namespace continuum::sphere
             else if (arg.starts_with("--lip-scale="))
             {
                 out_options.LipScale = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--dynamic-topo-scale="))
+            {
+                out_options.DynamicTopoScale = std::clamp(std::stod(std::string(arg.substr(21u))), 0.0, 5.0);
             }
             else if (arg == "--tectonic-v2")
             {

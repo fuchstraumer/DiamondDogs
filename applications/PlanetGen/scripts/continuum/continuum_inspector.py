@@ -378,6 +378,28 @@ def render_raw_layer_png(
             ],
             axis=-1,
         ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "dynamic_topo" and "dynamic_topo_km" in raw_fields:
+        arr = raw_fields["dynamic_topo_km"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        dyn_km = arr[fi][pix]
+        # Match Atlas sea-level coastline (Airy elevation + dynamic topo >= sea level -0.5 km)
+        elev_km = np.where(t_img > 0.5, (t_img - 36.0) * (1.0 - 2800.0 / 3300.0), -4.0) + dyn_km
+        above_sea = elev_km >= -0.5
+        coast = np.zeros_like(above_sea)
+        coast[:, :-1] |= (above_sea[:, :-1] != above_sea[:, 1:])
+        coast[:-1, :] |= (above_sea[:-1, :] != above_sea[1:, :])
+        dt = np.clip(dyn_km / 1.5, -1.0, 1.0)
+        pos = np.clip(dt, 0.0, 1.0)
+        neg = np.clip(-dt, 0.0, 1.0)
+        base = np.where(above_sea, 1.0, 0.62)
+        r = (58 + 194 * pos - 38 * neg) * base
+        g = (64 + 128 * pos - 14 * neg) * base
+        b = (74 - 46 * pos + 172 * neg) * base
+        rgb = np.stack([r, g, b], axis=-1).clip(0, 255).astype(np.uint8)
+        rgb[coast] = np.array([235, 232, 220], dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
     else:
         return None
 
@@ -411,6 +433,7 @@ class RawFieldCache:
             ("trait", ("trait_frames.f32", "trait.f32")),
             ("damage", ("damage_frames.f32",)),
             ("lip_km", ("lip_frames.f32",)),
+            ("dynamic_topo_km", ("dynamic_topo_frames.f32",)),
             ("edot", ("edot_frames.f32", "edot.f32")),
             ("resurface_age", ("resurface_age_frames.f32",)),
             ("fold_shortening", ("fold_shortening_frames.f32",)),
@@ -565,6 +588,8 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
                 marker_layers.append("peak_damage")
             if os.path.isfile(os.path.join(dirpath, "lip_frames.f32")):
                 marker_layers.append("lip")
+            if os.path.isfile(os.path.join(dirpath, "dynamic_topo_frames.f32")):
+                marker_layers.append("dynamic_topo")
 
         frames = [{"idx": idx, "my": my, "file": fn} for idx, my, fn in sheets]
         runs.append(
