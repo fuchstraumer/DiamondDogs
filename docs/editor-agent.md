@@ -124,6 +124,11 @@ panel today is `OceanPanel` (`applications/OceanFft/OceanLoomUi.cpp`, 647 lines)
    `modules/ImGuiModule/README.md`: `SetImageData` in place of a staging ring; the composite blends in its shader
    (LM503); the `drawIndirectFirstInstance` need; `SV_VulkanVertexID`; the y flip. OceanFft wiring and the UI-tick
    policy wait until after this STOP.)
+   - **Next (after her review):** her answers on the review bundle (LM503 for a blended Clear attachment). Then the
+     OceanFft wiring: run `git status` and tell her what is uncommitted in `applications/OceanFft` before any edit.
+     Then the UI-tick policy (input at once, 60 Hz cap while animating, 4 Hz idle). Not proven yet: texture destroy,
+     set growth, the k_MaxDraws cap. Run windowed tests with a timeout (Start-Process, WaitForExit 120 s): a hang
+     keeps a window on her GPU.
    - The 1.92 texture protocol (`ImGuiBackendFlags_RendererHasTextures`): `ImTextureData` as Loom images. The font
      atlas grows at run time, so updates are partial and frequent.
    - `ImTextureID` is the bindless index (the `UiTextureHandle` facade). A scene view in a panel is then an image.

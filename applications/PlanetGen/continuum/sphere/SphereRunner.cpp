@@ -102,6 +102,22 @@ namespace continuum::sphere
             CreateReadbackBuffer(resources, sizeof(float), "Sphere.NormReadback", bufs.NormReadback) &&
             CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback);
 
+        bool markerCreated = true;
+
+        if (cfg.MarkerTileCount > 0)
+        {
+            const std::vector<int32_t> zeroAlloc(static_cast<size_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), 0);
+            const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
+            markerCreated =
+                CreateAndSupplyBufferBytes(resources, graph, MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), "Sphere.MarkerAllocator", bufs.MarkerAllocator) &&
+                CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
+                CreateAndSupplyBufferBytes(resources, graph, ResurfaceAgeKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ResurfaceAge", bufs.ResurfaceAge) &&
+                CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
+                CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
+                CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
+        }
+
         bool mgCreated = true;
         const auto supplyBytes = [&](loom::ResourceKey<loom::Buffer> key, std::span<const std::byte> bytes, const std::string& name)
         {
@@ -231,7 +247,7 @@ namespace continuum::sphere
                 && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", out_sim.BicgScalarsReadback);
         }
 
-        if (!created || !mgCreated)
+        if (!created || !markerCreated || !mgCreated)
         {
             std::cerr << "PlanetContinuumSphere: buffer creation failed\n";
             return false;
@@ -332,8 +348,11 @@ namespace continuum::sphere
     const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, mesh.CellAreaKm2, initialSeaLevel);
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
+    std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
     int32_t activeLipSourceIdx = -1;
+    const bool markersActive = options.MarkersEnabled && mesh.Order >= 3u;
     std::vector<float> capturedT;
     std::vector<float> capturedVolc;
     std::vector<float> capturedTrait;
@@ -342,6 +361,10 @@ namespace continuum::sphere
     std::vector<float> capturedEdot;
     std::vector<float> capturedOceanElev;
     std::vector<float> capturedFlexureOffset;
+    std::vector<float> capturedRockFamily;
+    std::vector<float> capturedResurfaceAge;
+    std::vector<float> capturedFoldStrike;
+    std::vector<float> capturedFoldShortening;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
@@ -369,7 +392,7 @@ namespace continuum::sphere
         capturedOceanElev.reserve(totalFloats);
     }
 
-    StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0 };
+    StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     double maxRelResid = 0.0;
     float maxEdotSeen = 0.0f;
     float finalTMax = 0.0f;
@@ -380,6 +403,18 @@ namespace continuum::sphere
     size_t nextCaptureIdx = 0u;
 
     const auto wallStart = std::chrono::steady_clock::now();
+
+    if (markersActive)
+    {
+        double initMarkerMs = 0.0;
+
+        if (!TickGroup(*graph, resources, MarkerInitGroup, initMarkerMs))
+        {
+            return false;
+        }
+
+        totalTimings.MarkerMs += initMarkerMs;
+    }
 
     for (int32_t step = 0; step <= scene.Steps; ++step)
     {
@@ -687,6 +722,40 @@ namespace continuum::sphere
                 }
 
                 capturedFlexureOffset.insert(capturedFlexureOffset.end(), scratchCell.begin(), scratchCell.end());
+
+                if (markersActive)
+                {
+                    if (!ReadbackFloats(resources, *graph, bufs.RockFamily, bufs.RockFamilyReadback, scratchRockFamily))
+                    {
+                        return false;
+                    }
+
+                    capturedRockFamily.insert(capturedRockFamily.end(), scratchRockFamily.begin(), scratchRockFamily.end());
+
+                    if (!ReadbackFloats(resources, *graph, bufs.ResurfaceAge, bufs.CellReadback, scratchCell))
+                    {
+                        return false;
+                    }
+
+                    capturedResurfaceAge.insert(capturedResurfaceAge.end(), scratchCell.begin(), scratchCell.end());
+
+                    if (!ReadbackFloats(resources, *graph, bufs.FoldField, bufs.FoldFieldReadback, scratchFoldField))
+                    {
+                        return false;
+                    }
+
+                    const size_t nCells = static_cast<size_t>(mesh.CellCount);
+                    capturedFoldStrike.reserve(capturedFoldStrike.size() + nCells * 3u);
+                    capturedFoldShortening.reserve(capturedFoldShortening.size() + nCells);
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 0u]);
+                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 1u]);
+                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 2u]);
+                        capturedFoldShortening.push_back(scratchFoldField[c * 4u + 3u]);
+                    }
+                }
             }
 
             if (shouldCapture)
@@ -842,6 +911,43 @@ namespace continuum::sphere
         }
 
         totalTimings.TransportMs += transportMs;
+
+        if (markersActive)
+        {
+            const MarkerTileSortPushParams markerPush
+            {
+                .timeMidMy = static_cast<float>(timeMidMy),
+                .lipStepFrac = lipStepFrac,
+            };
+            graph->Set(MarkerTileSortPushKey, markerPush);
+
+            double markerMs = 0.0;
+
+            if (!TickGroup(*graph, resources, MarkerStepGroup, markerMs))
+            {
+                return false;
+            }
+
+            totalTimings.MarkerMs += markerMs;
+        }
+    }
+
+    int32_t markerActiveTilesFinal = 0;
+    int32_t markerOverflowCount = 0;
+
+    if (markersActive)
+    {
+        std::vector<float> allocDump(static_cast<size_t>(k_MarkerAllocHeaderInts) + static_cast<size_t>(initialUniforms.MarkerPoolTiles), 0.0f);
+
+        if (ReadbackFloats(resources, *graph, bufs.MarkerAllocator, bufs.MarkerAllocReadback, allocDump))
+        {
+            int32_t freeTop = 0;
+            int32_t overflow = 0;
+            std::memcpy(&freeTop, &allocDump[0], sizeof(int32_t));
+            std::memcpy(&overflow, &allocDump[1], sizeof(int32_t));
+            markerActiveTilesFinal = static_cast<int32_t>(initialUniforms.MarkerPoolTiles) - freeTop;
+            markerOverflowCount = overflow;
+        }
     }
 
     const auto wallEnd = std::chrono::steady_clock::now();
@@ -876,6 +982,12 @@ namespace continuum::sphere
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
+        out_result.CapturedRockFamily = std::move(capturedRockFamily);
+        out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
+        out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
+        out_result.CapturedFoldShortening = std::move(capturedFoldShortening);
+        out_result.MarkerActiveTilesFinal = markerActiveTilesFinal;
+        out_result.MarkerOverflowCount = markerOverflowCount;
         out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
         out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
         frameCapture.reset();
@@ -901,14 +1013,14 @@ namespace continuum::sphere
         const double stepCountD = static_cast<double>(scene.Steps + 1);
         const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
         const double totalGpuMs = result.Timings.PrepMs + result.Timings.PtMs
-            + result.Timings.VelMs + result.Timings.TransportMs;
+            + result.Timings.VelMs + result.Timings.TransportMs + result.Timings.MarkerMs;
         const double gpuMsPerStep = totalGpuMs / stepCountD;
 
         if (!options.OutDir.empty())
         {
             if (options.DumpRawFrames)
             {
-                const bool wrote =
+                bool wrote =
                     WriteBinaryFloats(options.OutDir / "T_frames.f32", result.CapturedT) &&
                     WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
@@ -917,6 +1029,15 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
                     WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset);
+
+                if (!result.CapturedRockFamily.empty())
+                {
+                    wrote = wrote &&
+                        WriteBinaryFloats(options.OutDir / "rock_family_frames.f32", result.CapturedRockFamily) &&
+                        WriteBinaryFloats(options.OutDir / "resurface_age_frames.f32", result.CapturedResurfaceAge) &&
+                        WriteBinaryFloats(options.OutDir / "fold_strike_frames.f32", result.CapturedFoldStrike) &&
+                        WriteBinaryFloats(options.OutDir / "fold_shortening_frames.f32", result.CapturedFoldShortening);
+                }
 
                 if (!wrote)
                 {
@@ -940,6 +1061,16 @@ namespace continuum::sphere
                                         options.FlexureTeKm, options.FlexureGain);
                 rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
+
+                if (!result.CapturedRockFamily.empty())
+                {
+                    rawIndex << "  \"rock_family_file\": \"rock_family_frames.f32\",\n";
+                    rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\"],\n";
+                    rawIndex << "  \"resurface_age_file\": \"resurface_age_frames.f32\",\n";
+                    rawIndex << "  \"fold_strike_file\": \"fold_strike_frames.f32\",\n";
+                    rawIndex << "  \"fold_shortening_file\": \"fold_shortening_frames.f32\",\n";
+                }
+
                 rawIndex << "  \"frames\": [\n";
 
                 for (size_t i = 0; i < result.RawTimes.size(); ++i)
@@ -975,6 +1106,9 @@ namespace continuum::sphere
             json += std::format("  \"gpu_ms_pt\": {:.4f},\n", result.Timings.PtMs / stepCountD);
             json += std::format("  \"gpu_ms_vel\": {:.4f},\n", result.Timings.VelMs / stepCountD);
             json += std::format("  \"gpu_ms_transport\": {:.4f},\n", result.Timings.TransportMs / stepCountD);
+            json += std::format("  \"gpu_ms_markers\": {:.4f},\n", result.Timings.MarkerMs / stepCountD);
+            json += std::format("  \"marker_active_tiles\": {},\n", result.MarkerActiveTilesFinal);
+            json += std::format("  \"marker_overflow\": {},\n", result.MarkerOverflowCount);
             json += std::format("  \"wall_seconds\": {:.3f},\n", result.WallSeconds);
             json += std::format("  \"final_tmax\": {:.4f},\n", result.FinalTMaxKm);
             json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
@@ -1007,13 +1141,14 @@ namespace continuum::sphere
         std::cout << std::format(
             "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
-            "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f}) wall={:.2f}s pngs={}\n",
+            "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={}) wall={:.2f}s pngs={}\n",
             scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
             result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
             meanPtIters, maxPtIters, result.MaxRelResid, gpuMsPerStep,
             result.Timings.PrepMs / stepCountD, result.Timings.PtMs / stepCountD,
             result.Timings.VelMs / stepCountD, result.Timings.TransportMs / stepCountD,
+            result.Timings.MarkerMs / stepCountD, result.MarkerActiveTilesFinal, result.MarkerOverflowCount,
             result.WallSeconds, result.PngWritten);
         return true;
     }
@@ -1050,6 +1185,13 @@ namespace continuum::sphere
         }
 
         SimBuffers& bufs = sim.Buffers;
+        WaitAndDestroy(resources, bufs.FoldFieldReadback);
+        WaitAndDestroy(resources, bufs.RockFamilyReadback);
+        WaitAndDestroy(resources, bufs.MarkerAllocReadback);
+        WaitAndDestroy(resources, bufs.FoldField);
+        WaitAndDestroy(resources, bufs.ResurfaceAge);
+        WaitAndDestroy(resources, bufs.RockFamily);
+        WaitAndDestroy(resources, bufs.MarkerAllocator);
         WaitAndDestroy(resources, bufs.CellReadback);
         WaitAndDestroy(resources, bufs.NormReadback);
         WaitAndDestroy(resources, bufs.NormResult);

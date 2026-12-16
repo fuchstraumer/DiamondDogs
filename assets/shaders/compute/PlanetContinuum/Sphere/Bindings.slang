@@ -56,8 +56,17 @@ struct SphereUniforms
 
     float FlexureGain;
     float LipScale;
-    float FlexurePad2;
-    float FlexurePad3;
+    uint MarkerPoolTiles;
+    uint MarkerMigrateCap;
+};
+
+// Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
+struct MarkerRecord
+{
+    float4 F;
+    float2 OctPos;
+    uint PackedHalfs;
+    uint Meta;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -74,27 +83,42 @@ StructuredBuffer<float4> EdgeNormalLenIn;  // xyz = unit outward normal from A t
 StructuredBuffer<float4> EdgeMidDistIn;    // xyz = unit edge midpoint m_e, w = geodesic distance d_AB (km)
 
 // Persistent state & drive buffers
+[ls_resource_tags("SameAs:Thickness")]
 RWStructuredBuffer<float> ThicknessRW;
+[ls_resource_tags("SameAs:Thickness")]
 StructuredBuffer<float> ThicknessIn;
 
+[ls_resource_tags("SameAs:Volc")]
 RWStructuredBuffer<float> VolcRW;
+[ls_resource_tags("SameAs:Volc")]
 StructuredBuffer<float> VolcIn;
 
+[ls_resource_tags("SameAs:Trait")]
 RWStructuredBuffer<float> TraitRW;
+[ls_resource_tags("SameAs:Trait")]
 StructuredBuffer<float> TraitIn;
 
+[ls_resource_tags("SameAs:Damage")]
 RWStructuredBuffer<float> DamageRW;
+[ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageIn;
 
+[ls_resource_tags("SameAs:Lip")]
 RWStructuredBuffer<float> LipRW;
+[ls_resource_tags("SameAs:Lip")]
 StructuredBuffer<float> LipIn;
+[ls_resource_tags("SameAs:LipDeposit")]
 StructuredBuffer<float> LipDepositIn;
 
+[ls_resource_tags("SameAs:Edot")]
 RWStructuredBuffer<float> EdotRW;
+[ls_resource_tags("SameAs:Edot")]
 StructuredBuffer<float> EdotIn;
 
 // Oceanic age (x, My) and subduction trench depth (y, km), plus bathymetric ocean elevation (km)
+[ls_resource_tags("SameAs:OceanState")]
 RWStructuredBuffer<float2> OceanStateRW;
+[ls_resource_tags("SameAs:OceanState")]
 StructuredBuffer<float2> OceanStateIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float2> OceanStateOut;
@@ -334,6 +358,46 @@ StructuredBuffer<float4> DotBIn;
 StructuredBuffer<float4> OpXIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> OpOut;
+
+// Sparse 8x8 tiled Marker-in-Cell buffers (LD1/LD2/LD3/LD6)
+[ls_resource_tags("SameAs:MarkerPool")]
+RWStructuredBuffer<MarkerRecord> MarkerPoolRW;
+[ls_resource_tags("SameAs:MarkerPageTable")]
+RWStructuredBuffer<uint> MarkerPageTableRW;
+[ls_resource_tags("SameAs:MarkerPageTable")]
+StructuredBuffer<uint> MarkerPageTableIn;
+[ls_resource_tags("SameAs:MarkerTileCount")]
+RWStructuredBuffer<uint> MarkerTileCountRW;
+[ls_resource_tags("SameAs:MarkerTileCount")]
+StructuredBuffer<uint> MarkerTileCountIn;
+[ls_resource_tags("SameAs:MarkerAllocator")]
+RWStructuredBuffer<int> MarkerAllocatorRW;
+[ls_resource_tags("SameAs:MarkerAllocator")]
+StructuredBuffer<int> MarkerAllocatorIn;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerMigrateBuf")]
+RWStructuredBuffer<MarkerRecord> MarkerMigrateBufRW;
+[ls_resource_tags("SameAs:MarkerMigrateBuf")]
+StructuredBuffer<MarkerRecord> MarkerMigrateBufIn;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerMigrateCell")]
+RWStructuredBuffer<uint> MarkerMigrateCellRW;
+[ls_resource_tags("SameAs:MarkerMigrateCell")]
+StructuredBuffer<uint> MarkerMigrateCellIn;
+[ls_resource_tags("SameAs:MarkerTileNeed")]
+RWStructuredBuffer<uint> MarkerTileNeedRW;
+[ls_resource_tags("SameAs:MarkerTileNeed")]
+StructuredBuffer<uint> MarkerTileNeedIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerTraitRaw")]
+RWStructuredBuffer<float> MarkerTraitRawOut;
+[ls_resource_tags("SameAs:MarkerTraitRaw")]
+StructuredBuffer<float> MarkerTraitRawIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:RockFamily")]
+RWStructuredBuffer<float> RockFamilyOut;
+[ls_resource_tags("Access:WriteOnly SameAs:ResurfaceAge")]
+RWStructuredBuffer<float> ResurfaceAgeOut;
+[ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
+RWStructuredBuffer<float4> FoldFieldOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

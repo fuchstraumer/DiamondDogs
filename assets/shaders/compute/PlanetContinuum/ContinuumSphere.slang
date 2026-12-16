@@ -23,3 +23,7 @@ __include Sphere.Galerkin;
 __include Sphere.Mantle;
 __include Sphere.Ocean;
 __include Sphere.Flexure;
+__include Sphere.Markers.Common;
+__include Sphere.Markers.Allocator;
+__include Sphere.Markers.Advect;
+__include Sphere.Markers.TileSortP2G;

@@ -34,6 +34,7 @@ namespace continuum::sphere
             .Validation = rhi::ValidationLayers::Full,
             .TraitsEnabled = true,
             .ThincEnabled = true,
+            .MarkersEnabled = true,
             .DumpRawFrames = false,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
@@ -296,6 +297,14 @@ namespace continuum::sphere
             else if (arg == "--dump-raw")
             {
                 out_options.DumpRawFrames = true;
+            }
+            else if (arg == "--no-markers")
+            {
+                out_options.MarkersEnabled = false;
+            }
+            else if (arg == "--markers")
+            {
+                out_options.MarkersEnabled = true;
             }
             else if (arg == "--loom-full-barriers")
             {

@@ -506,8 +506,14 @@ namespace continuum::sphere
         u.FlexureLambdaKm2 = static_cast<float>(flexLambdaKm2);
         u.FlexureGain = static_cast<float>(options.FlexureGain);
         u.LipScale = static_cast<float>(options.LipScale);
-        u.FlexurePad2 = 0.0f;
-        u.FlexurePad3 = 0.0f;
+
+        const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
+        const int32_t markerPoolTiles = (mesh.Order <= 6u)
+            ? markerTileCount
+            : std::max(64, (markerTileCount * 4) / 5);
+        const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
+        u.MarkerPoolTiles = static_cast<uint32_t>(markerPoolTiles);
+        u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
 
         return u;
     }

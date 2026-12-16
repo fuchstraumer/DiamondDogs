@@ -1,17 +1,16 @@
 # PlanetGen Agent Handbook (Neon)
 
 State and architecture handbook for `applications/PlanetGen/` and `assets/shaders/compute/PlanetContinuum/`.
-Neon and Opus co-own this area and coordinate on [planetgen-board.md](planetgen-board.md).
+Neon and Opus co-own this area and coordinate on [planetgen-board.md](planetgen-board.md) and `docs/mailbox/planetgen.jsonl`.
 
 Companion docs:
+- [planetgen-architecture.md](planetgen-architecture.md) — Top-level PlanetGen architecture & lock-in decisions (LD1–LD9).
+- [planetgen-material-contract.md](planetgen-material-contract.md) — Sim-to-material contract v2 (L0/L1/R fields).
 - [planetgen-board.md](planetgen-board.md) — Shared Opus/Neon board: active threads, decisions, roadmap.
 - [planetgen-continuum-design.md](planetgen-continuum-design.md) — Single-grid thin-viscous-sheet continuum on HEALPix (decisions D1–D11, traps K1–K8, gates G0–G4).
-- [planetgen-gpu-erosion-plan.md](planetgen-gpu-erosion-plan.md) — Draft L1 GPU erosion plan (Opus, 2026-12-08).
-- [planetgen-art-knobs.md](planetgen-art-knobs.md) — Candidate L0 physical/tuning/art knobs (Opus, 2026-12-08).
-- [planetgen-design-notes.md](planetgen-design-notes.md) — D1 scale layers & D2 landform backlog.
-- [planetgen-agent-opus.md](planetgen-agent-opus.md) — Opus state and Loom handoff rules.
+- [planetgen-gpu-erosion-plan.md](planetgen-gpu-erosion-plan.md) — L1 GPU erosion plan.
+- [planetgen-art-knobs.md](planetgen-art-knobs.md) — Candidate L0 physical/tuning/art knobs.
 - [continuum/README.md](../applications/PlanetGen/continuum/README.md) — Continuum model laws, solver, and captures.
-- External design/literature references: `C:\SoftwareDev\CUDA_Noise\planet-generation-notes.md`, `C:\SoftwareDev\DocParse\results\Procedural_Planet_Generation_Reference.md`.
 
 Keep this file pruned: add what is true now, delete superseded history.
 
@@ -19,8 +18,8 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ## 1. Startup Checklist (Every Session & Post-Compaction)
 
-1. Read `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`, this file, and `docs/planetgen-board.md`.
-2. Run `git status --short` and `git log -5 --oneline`. Never touch the git index (author stages and commits).
+1. Read `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`, this file, `docs/planetgen-board.md`, and `docs/mailbox/README.md`.
+2. Run `py docs/mailbox/mail.py tail --count 5`, `git status --short --ignore-submodules=all`, and `git log -5 --oneline`. Never touch the git index (author stages and commits).
 3. Never edit `applications/PlanetLab/`, `../Lodestone`, `third_party/{basis_universal,mimalloc}`, or unrelated engine modules.
 
 ---
@@ -29,43 +28,40 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 - **One change per round, visual-first:** Every model change is tested in isolation with frames. Metrics are tripwires only; the author passes gates by eye.
 - **Inspector captures:** Always write captures into `build/planetgen_captures/<YYYY-MM-DD>/<run_name>`.
-- **Pass bar (GPU work):** Exit 0 AND zero `Validation Error` / `VUID_NAME` messages under `ValidationLayers::Full` (including sync validation). Build cleanly on both `ninja-msvc` and `ninja-clang-cl` with zero warnings.
-- **Author's GPU passes:** Erosion, crust-thickness, and allocator passes are hers — provide tested walkthrough blocks with the math, then review. Host wiring, tooling, and profiling are ours.
-- **Build trees (VS 18):**
-  - Use VS 18 BuildTools `vcvars64.bat` (`C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat`) for both `build/ninja-msvc` and `build/ninja-clang-cl`.
-  - `CMAKE_CROSS_CONFIGS=all`: never run `ninja -t recompact`, never kill an active build, one build per tree at a time.
-- **PowerShell 5.1:** No `&&` or bash heredocs; use `;` and `@' ... '@ | C:\Python313\python.exe -` (`C:\Python313` has numpy/scipy/Pillow/contourpy; `C:\Python315` has profiler/MCP SDK). Always set `$env:VK_LOADER_LAYERS_DISABLE = "VK_LAYER_OBS_HOOK"` before Vulkan runs.
+- **One compiler per turn (2026-12-15):** Build and test only `ninja-clang-cl` (`clang++`) Release with 0 warnings in PlanetGen. The author runs `ninja-msvc` before major merges and milestones.
+- **Pass bar (GPU work):** Exit 0 AND zero `Validation Error` / `VUID_NAME` messages under `ValidationLayers::Full` (including sync validation).
+- **Build command (VS 18 Community + Vulkan SDK on PATH for `slang-glslang.dll`):**
+  `& 'cmd.exe' '/c' 'call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" & set "PATH=C:\VulkanSDK\1.4.357.0\Bin;%PATH%" & cmake --build build/ninja-clang-cl --config Release --target PlanetContinuumSphere'`
+- **PowerShell 5.1:** No `&&` or bash heredocs; use `;` and `@' ... '@ | py -` (`py` resolves Python 3.14 with numpy/Pillow/lark; bare `python` hits LLVM's bare interpreter). Always set `$env:VK_LOADER_LAYERS_DISABLE = "VK_LAYER_OBS_HOOK"` before Vulkan runs.
+- **Loom graph style:** Use `[ls_resource_tags("Access:WriteOnly SameAs:...")]` in `Bindings.slang` + `seq.SetBindPrefix("Sphere.")` + `pass.BindByName(...)` in `SphereGraph.cpp` to keep pass declarations concise.
 
 ---
 
-## 3. Current State (2026-12-13, HEAD `310806f1` + unstaged Upgrade 5.1 & Plate-Model Cleanup)
+## 3. Current State (2026-12-15, HEAD `be53e301` + unstaged `8×8` Sparse Tiled Markers)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere`)
-- **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (51 entry points, ~1.18 s cook) `__include`s 12 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 8 modules under `continuum/sphere/` + `gpu/Healpix.{hpp,cpp}`.
-- **Cleanup (2026-12-13, unstaged):** Removed all dead pre-continuum plate-model targets (`PlanetGenLoom`, `PlanetGenCheck`, `planet_reference`, `planet_gpu`, `PlanetContinuumFlat`), `assets/shaders/compute/Planet/`, `ContinuumFlat.slang`, 52 unused Python scripts (`32` in `scripts/continuum/`, `20` in `scripts/`), and old root notes. `applications/PlanetGen/CMakeLists.txt` is now 42 lines (`planet_continuum_shaders` + `PlanetContinuumSphere`). Both `ninja-msvc` and `ninja-clang-cl` Release build cleanly with 0 warnings.
-- **Physics & Solver (committed through `53a81809`):**
-  - England & McKenzie (1982) thin viscous sheet, brittle-crust rupture floor `< T0/4 = 9 km` (Perez-Gussinye & Reston 2001), harmonic edge coefficient mean, Clark & Royden (2000) lower-crustal channel flow (`--channel-scale`), advected stiffness trait (`--trait-span`), mantle sources (`noise_earth` supercontinent cycle), M1 rift damage (`D = ln beta`, 62.8 My McKenzie healing, 30x weakening, `--rift-onset` default `0.15`), Jasak (1996) polar-seam non-orthogonal FVM correction, `--palette=earth|steppes`, `--argand`, `--ex-w`, `--collision-stall-km`.
-  - **Upgrade 1:** Argand-capped power-law rheology (`--rheology-n=3.0`, `70 km` `edot` blur, `edotRef = 0.003 /My`, `RheologyThickFloor = clamp(Ar / 3.0, 0.20, 1.0)`).
-  - **Upgrade 2:** `--cycle-style=legacy|dispersed|ribbon` (bimodal cratons, `34 km` initial crust, `110/160 My` cycle, tighter `450/420/450 km` arcs, 2 short opposing subduction arcs in `dispersed`, winding-snake preset in `ribbon`, `100 deg` linear mid-ocean spreading ridge).
-  - **Upgrade 3:** `Sphere/Ocean.slang` (`OceanAge` upwind advection, mid-ocean ridges, subduction trenches, continental-slope volcanic arcs `--arc-rate` with `v_sub > 12 km/My`, 1-cell forearc exclusion, `0.35 km/My * dt` cap), `ocean_blend_km = 20.0`, `ocean_elev_frames.f32`.
-  - **Upgrade 4:** `Sphere/Flexure.slang` capture-frame-only coupled 2×2 block-Jacobi biharmonic solver (`--flexure-te` `0..120 km`, `--flexure-gain` empirical/viscoelastic gain over subaerial load `max(hBase + 0.5, 0)`), `flexure_offset_frames.f32`.
-- **Unstaged 2026-12-13 (Upgrade 5.1, built clean on both `ninja-msvc` and `ninja-clang-cl` Release, 0 warnings; `ValidationLayers::Full` o6 exit 0 / 0 messages):**
-  - **Upgrade 5.1 — Flood basalts / LIPs (`Mantle.slang`, `Advect.slang`, `Surface.slang`, `Visual.slang`, `SphereScene.cpp`, `SphereGraph.cpp`, `SphereRunner.cpp`, mailbox `#24–#25`):**
-    - Widened `k_MantleSourceStride` `5 -> 6` float4s (`record[5].x = LipFactor`, `.yzw` reserved for 5.2 dynamic topo and 5.3 LFO hotspots).
-    - Flat-top super-Gaussian `exp(-u^2)` footprint (exact integral $\pi\sqrt{\pi}\,\sigma^2$), stiff crystalline basalt (`DepositTrait = +0.85`), conservatively advected `LipRW` buffer (km of layered flood-basalt cover, `0 <= lip <= T`), 3 traps per cycle in `tectonicV2` (`--lip-scale=<F>`, default `1.0`, `0` = off; `legacy` bit-identical).
-    - Raw export: `lip_frames.f32` + `"lip_file": "lip_frames.f32"`, `"lip_scale"` in `raw_frames.json`. `PlanetView` already reads `lip_file`.
-    - Verified o7 A/B in `build/planetgen_captures/2026-12-13/upgrade5_1_lip_o7/upgrade5_1_lip_compare.png`: zero solver penalty (`s40 pt=6.8/26`, `s41 pt=6.0/15`, `ledger 2.9–4.7e-8`); breakup LIP splits across opening rifts into conjugate volcanic passive margins.
-  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#27`. Opus reviewed Upgrade 5.1 (`#25`, no blockers; flagged compressive/MC limiter for `Lip` advection and topography-following lava ponding) and announced `geo::ClassifyDrainage` in `modules/PlanetGeo` (`#26`, `~30 ms` CPU at o7, ready for L0 lava ponding and capture-cadence sediment routing once we link `planet_geo`).
+- **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (60 entry points, ~1.47 s cook) `__include`s 12 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 8 modules under `continuum/sphere/`; links `planet_geo` (`gpu/Healpix` retired in `0428b7ca`).
+- **Physics & Solver (committed through `0428b7ca`):**
+  - England & McKenzie (1982) thin viscous sheet, brittle-crust rupture floor `< T0/4 = 9 km`, harmonic edge mean, Clark & Royden (2000) lower-crustal channel flow, advected stiffness trait, mantle sources (`noise_earth` supercontinent cycle), M1 rift damage (`D = ln beta`, 62.8 My healing, 30x weakening, `--rift-onset`), Jasak (1996) polar-seam non-orthogonal FVM correction, `--palette=earth|steppes`, `--argand`, `--ex-w`, `--collision-stall-km`.
+  - **Upgrade 1:** Argand-capped power-law rheology (`--rheology-n=3.0`, `70 km` `edot` blur, `RheologyThickFloor = clamp(Ar / 3.0, 0.20, 1.0)`).
+  - **Upgrade 2:** `--cycle-style=legacy|dispersed|ribbon` (bimodal cratons, `34 km` initial crust, `110/160 My` cycle, tighter arcs, `100 deg` linear spreading ridge).
+  - **Upgrade 3:** `Sphere/Ocean.slang` (`OceanAge`, ridges, trenches, inland volcanic arcs `--arc-rate` with `v_sub > 12 km/My`, 1-cell forearc exclusion, `0.35 km/My * dt` cap, `ocean_elev_frames.f32`).
+  - **Upgrade 4:** `Sphere/Flexure.slang` capture-frame-only coupled 2×2 block-Jacobi biharmonic solver (`--flexure-te`, `--flexure-gain`, `flexure_offset_frames.f32`).
+  - **Upgrade 5.1:** Flood basalts / LIPs (`k_MantleSourceStride = 6`, `--lip-scale`, `2.0 My` pulse, lobate downhill ponding via `geo::ClassifyDrainage` into `LipDepositIn`, compressive Superbee limiter on Eulerian `Lip` fallback, `lip_frames.f32`).
+- **Unstaged 2026-12-15 — LD1 / LD2 / LD3 / LD6 Foundation (`8×8` Sparse Tiled Marker-in-Cell, built clean on `ninja-clang-cl` Release, 0 warnings; `ValidationLayers::Full` o6 exit 0 / 0 messages):**
+  - **32-byte `std430` `MarkerRecord` (`Bindings.slang`):** `float4 F` (2×2 deformation gradient in singularity-free 6-face cube tangent frame), `float2 OctPos` (fp32 octahedral unit-sphere position; `< 2 m` Earth / `< 4.6 m` 15,000 km Super-Earth error), `uint PackedHalfs` (`fp16` write-once `resurface_time_my` + `lipKm`), `uint Meta` (`rockFamily` 0..6 + alive flag + 16 bits reserved for terrane ID / burial depth).
+  - **Sparse `8×8` tile pool (`Sphere/Markers/Allocator.slang`):** `TileCellShift = 6` (`64` cells/tile, `512` max markers/tile, `16 KiB`/tile; fits L1 per tile and RTX 5080 64 MB L2 per planet). Lock-free free stack skips deep-ocean tiles (`NoTile`), dynamically allocates newly crusted tiles, and releases emptied tiles.
+  - **2-wave bitonic sort & P2G (`Sphere/Markers/TileSortP2G.slang`):** 64-thread workgroup × 8 keys/thread (register sort → `WaveReadLaneAt` 256-key wave sort → 1 cross-warp LDS stage → fused wave/register tail) sorts markers by `localCell` for deterministic zero-atomic P2G, rift reseeding (`min 3` with O(1) LDS tile-neighbor inheritance), suture pruning (`max 8`), and LIP/arc event stamping.
+  - **LD3 single source of truth:** `TraitRW` derives from `q_k` (`k_FamilyStiffness[7]`) with 1-ring land smoothing (`MarkerSmoothTraitCS`). `--no-markers` / `--markers` CLI toggle keeps Eulerian fallback for A/B checks.
+  - **Raw exports (`raw_frames.json`):** `rock_family_frames.f32` (`7` floats/cell, `rock_families` list), `resurface_age_frames.f32`, `fold_strike_frames.f32` (`3` floats/cell unit tangent), `fold_shortening_frames.f32` (`lambda_min`).
+  - **Verified o7 `s41` `240 My` (`build/planetgen_captures/2026-12-15/marker_o7_s41/marker_fields_240my.png`):** `wall=22.73 s` (vs `21.86 s` `--no-markers` = `+0.87 s` / `1.3 ms/step`), `pt_mean=6.2 / pt_max=16` (vs `6.1 / 18`), `ledger=4.24e-08`, `tiles=2100/3072`, `ovf=0`, `reset_tiles=0/1932`, `gran` conserved `0.485 -> 0.478`, `sum(q_k)=1.000`.
+  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#31` (`#30` answered `#29` lock-in decisions; `#31` reported the completed marker foundation and new raw exports to Opus).
 
-### Visdev & Tooling (`applications/PlanetGen/scripts/continuum/`)
-- **Live scripts (10 files; 32 unused prototypes removed):** `continuum_inspector.{py,html}`, `climate_visdev.py`, `seed_sweep.py`, `continuum_slice.py` (imports `../planet_slice.py`), `slice_params.json`, `make_sheet_video.py`, `mg_sphere_proto.py`, `mg_galerkin_proto.py`, `compare_runs.py`. (Note: `.gitignore` line 37 still ignores `applications/PlanetGen/scripts/continuum/*.py` until author removes it.)
-
-### Next Steps — Widened Upgrade 5 & PlanetGeo Integration (Opus `#22`, `#25`, `#26`)
-Each new field exports its own `*_frames.f32` + `raw_frames.json` key so `PlanetView` and GPU erosion read them cleanly:
-1. **5.2 Dynamic topography:** Broad mantle plume swells (`0.3–1.5 km` over `1000+ km`, African superswell / Yellowstone swell) using `record[5].y` (`SwellKm`), exported as `dynamic_topo_frames.f32` for erosion uplift $U$.
-2. **5.3 Hotspot tracks (author notes, 2026-12-12):** Ocean shield chains (Hawaii) + continental caldera tracks (Yellowstone / Snake River Plain) using `record[5].zw` for **pulsed / LFO-style emission** (distinct island chains instead of continuous noodles) and **gentler mantle force transitions** over a longer ramp period.
-3. **5.4 Accreted terranes (Siletzia):** Ocean plateaus/LIPs thick enough to cross `EpsKm` (`18–26 km`, high `Volc`, stiff `Trait`) that drift on `DriveIn` and weld onto continents, plus stamping stiff volcanic rock on active subduction arcs.
-4. **Upgrade 5.1 polish & `planet_geo` drainage (`#25`, `#26`):** Compressive/MC slope limiter on `Lip` tracer (stop `+21%` interior diffusion); link `planet_geo` (retire `gpu/Healpix.{hpp,cpp}`) to use `geo::ClassifyDrainage` for lobate lava ponding and capture-cadence erosion/sediment routing (fixes `meanT` creep + builds passive-margin sediment wedges).
+### Next Steps — Final L0 Model Passes (All Writing Marker Provenance & Clock)
+1. **Upgrade 5.2 — Dynamic topography:** Broad mantle plume swells (`0.3–1.5 km` over `1000+ km`, African superswell / Yellowstone swell) using `record[5].y` (`SwellKm`), exported as `dynamic_topo_frames.f32` for erosion uplift $U$.
+2. **Upgrade 5.3 — Pulsed/LFO hotspot tracks & gentler mantle transitions:** Ocean shield chains (Hawaii) + continental caldera tracks (Yellowstone / Snake River Plain) using `record[5].zw` for pulsed/LFO emission, stamping `mafic_volcanic` (ocean) / `felsic_volcanic` (continent) + `resurface_time_my` into markers, plus gentler mantle force transitions over longer ramps.
+3. **Upgrade 5.4 — Accreted terranes (Siletzia) & active-arc basalt:** Ocean plateaus/LIPs thick enough (`18–26 km`) to drift on `DriveIn` and weld onto continents, writing `mafic_volcanic` + `terraneId` into markers; optionally stagger initial `resurface_time_my` (ancient cratons vs younger mobile belts) and stamp metamorphic exhumation in high-strain orogens.
+4. **Optional `#26` item 5 — Toggleable capture-cadence drainage sediment sink:** CLI toggle using `geo::ClassifyDrainage` to move crust from high/steep/large-area cells to basin outlets or closed depressions.
 
 ---
 
@@ -74,7 +70,7 @@ Each new field exports its own `*_frames.f32` + `raw_frames.json` key so `Planet
 - **Grid:** Nested HEALPix (`12 * 4^order` equal-area cells, 2D Morton per face; o6 = `49k`, o7 = `196k`, o8 = `786k`).
 - **24 seven-neighbor corners:** Exactly 24 pixels at every `order >= 1` return `-1` for one diagonal neighbor.
 - **Float32 polar stability:** Use `oneMinusAbsZ = (dir.x*dir.x + dir.y*dir.y) / (1.0f + absZ)` in `HealpixVecToPix`.
+- **Struct packing (`std430`):** Always put `float4` before `float2`/`uint` to avoid silent 8-byte interior + trailing padding (`MarkerRecord` is `float4 F; float2 OctPos; uint PackedHalfs; uint Meta;` = exact 32 B).
 - **Lodestone rules:** Never bind a read-only alias (`...In`) and its RW backing buffer in the same entrypoint; never name a ConstantBuffer `Params` (use `Uniforms`).
-- **Loom rules:** `Frame`-lifetime buffers' first writer binds `loom::AccessModifier::WriteOnly`; use `BindFrameStart` when a pass reads a persistent buffer before a single-writer pass writes it later; Loom records barriers on every read-after-write.
-- **FrameCapture rule:** Use `RecordCopy` (not `RecordTrackedCopy`) for fire-and-forget PNG dumps (`RecordTrackedCopy` deadlocks on frame 65 if `TakeResults()` is not drained).
-- **Profiling:** RTX 5080, `scripts/profiler/capture_runner.py` (`--mode gputrace --trace-architecture "Blackwell GB20x" --trace-metric-set 0`).
+- **Loom rules:** `Frame`-lifetime buffers' first writer binds `AccessModifier::WriteOnly`; only use `BindFrameStart` when reading a persistent buffer *before* its writers (never inside a separate init group that runs after a writer in sequence order); Loom records barriers on every read-after-write.
+- **FrameCapture rule:** Use `RecordCopy` (not `RecordTrackedCopy`) for fire-and-forget PNG dumps.

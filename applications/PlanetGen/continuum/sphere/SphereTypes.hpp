@@ -81,6 +81,7 @@ namespace continuum::sphere
         rhi::ValidationLayers Validation;
         bool TraitsEnabled;
         bool ThincEnabled;
+        bool MarkersEnabled;
         bool DumpRawFrames;
         double DumpRawFromMy;
         double DumpRawToMy;
@@ -175,6 +176,9 @@ namespace continuum::sphere
         int32_t ChannelSubsteps;
         int32_t FlexureSweeps;
         int32_t PartialCount;
+        int32_t MarkerTileCount;
+        int32_t MarkerPoolTiles;
+        int32_t MarkerMigrateCap;
         uint32_t SheetWidth;
         uint32_t SheetHeight;
         int64_t MantleSourceBytes;
@@ -246,6 +250,13 @@ namespace continuum::sphere
         GraphicsResource NormResult;
         GraphicsResource NormReadback;
         GraphicsResource CellReadback;
+        GraphicsResource MarkerAllocator;
+        GraphicsResource RockFamily;
+        GraphicsResource ResurfaceAge;
+        GraphicsResource FoldField;
+        GraphicsResource MarkerAllocReadback;
+        GraphicsResource RockFamilyReadback;
+        GraphicsResource FoldFieldReadback;
     };
 
     // Shelf measure of one capture: crust below sea level and above the ocean floor
@@ -266,6 +277,7 @@ namespace continuum::sphere
         double PtMs;
         double VelMs;
         double TransportMs;
+        double MarkerMs;
         double RenderMs;
     };
 
@@ -313,6 +325,12 @@ namespace continuum::sphere
         std::vector<float> CapturedEdot;
         std::vector<float> CapturedOceanElev;
         std::vector<float> CapturedFlexureOffset;
+        std::vector<float> CapturedRockFamily;
+        std::vector<float> CapturedResurfaceAge;
+        std::vector<float> CapturedFoldStrike;
+        std::vector<float> CapturedFoldShortening;
+        int32_t MarkerActiveTilesFinal;
+        int32_t MarkerOverflowCount;
         uint32_t PngWritten;
         uint32_t PngFailed;
     };

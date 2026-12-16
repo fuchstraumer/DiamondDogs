@@ -17,6 +17,7 @@ namespace continuum::sphere
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
     using MantleDrivePushParams = shaders::ContinuumSphere::MantleDriveCS::Params<shaders::CookProfile::Spirv>;
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
+    using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
     using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
     using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
@@ -30,6 +31,14 @@ namespace continuum::sphere
     constexpr int32_t k_PtBatchSize = 32;
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
+
+    // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers.slang)
+    constexpr int32_t k_MarkerTileShift = 6;
+    constexpr int32_t k_MarkerTileCells = 64;
+    constexpr int32_t k_MarkerTileCapacity = 512;
+    constexpr int32_t k_MarkerRecordBytes = 32;
+    constexpr int32_t k_MarkerFamilyCount = 7;
+    constexpr int32_t k_MarkerAllocHeaderInts = 3;
 
     constexpr uint32_t k_SheetWidth = 2304u;
     constexpr uint32_t k_SheetHeight = 768u;
@@ -221,6 +230,18 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
     constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };
 
+    constexpr loom::ResourceKey<loom::Buffer> MarkerPoolKey{ "Sphere.MarkerPool" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerPageTableKey{ "Sphere.MarkerPageTable" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTileCountKey{ "Sphere.MarkerTileCount" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerAllocatorKey{ "Sphere.MarkerAllocator" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerMigrateBufKey{ "Sphere.MarkerMigrateBuf" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerMigrateCellKey{ "Sphere.MarkerMigrateCell" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTileNeedKey{ "Sphere.MarkerTileNeed" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTraitRawKey{ "Sphere.MarkerTraitRaw" };
+    constexpr loom::ResourceKey<loom::Buffer> RockFamilyKey{ "Sphere.RockFamily" };
+    constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
+    constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
+
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
     constexpr loom::ResourceKey<loom::Buffer> BicgScalarsKey{ "Sphere.BicgScalars" };
@@ -238,6 +259,8 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey PtBatchGroup{ "Sphere.Group.PtBatch" };
     constexpr loom::PassGroupKey VelAndEdotGroup{ "Sphere.Group.VelAndEdot" };
     constexpr loom::PassGroupKey TransportGroup{ "Sphere.Group.Transport" };
+    constexpr loom::PassGroupKey MarkerInitGroup{ "Sphere.Group.MarkerInit" };
+    constexpr loom::PassGroupKey MarkerStepGroup{ "Sphere.Group.MarkerStep" };
     constexpr loom::PassGroupKey FlexureGroup{ "Sphere.Group.Flexure" };
     constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
     constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
@@ -247,6 +270,7 @@ namespace continuum::sphere
 
     constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
     constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };
+    constexpr loom::ParamsKey<MarkerTileSortPushParams> MarkerTileSortPushKey{ "Sphere.MarkerTileSortPush" };
     constexpr loom::ParamsKey<RenderSheetPushParams> RenderSheetPushKey{ "Sphere.RenderSheetPush" };
 }
 

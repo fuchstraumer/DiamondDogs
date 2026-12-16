@@ -95,6 +95,12 @@ namespace continuum::sphere
             return false;
         }
 
+        const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
+        const int32_t markerPoolTiles = (mesh.Order <= 6u)
+            ? markerTileCount
+            : std::max(64, (markerTileCount * 4) / 5);
+        const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
+
         out_config = GraphConfig
         {
             .CellCount = mesh.CellCount,
@@ -103,6 +109,9 @@ namespace continuum::sphere
             .ChannelSubsteps = channelSubsteps,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
+            .MarkerTileCount = markerTileCount,
+            .MarkerPoolTiles = markerPoolTiles,
+            .MarkerMigrateCap = markerMigrateCap,
             .SheetWidth = k_SheetWidth * options.SheetScale,
             .SheetHeight = k_SheetHeight * options.SheetScale,
             .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
@@ -156,6 +165,16 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PtDvKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
+
+        if (cfg.MarkerTileCount > 0)
+        {
+            const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
+                * static_cast<int64_t>(sizeof(int32_t));
+            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = cellF1Bytes * k_MarkerFamilyCount });
+            graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = cellF4Bytes });
+        }
 
         const auto declarePersistent = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
         {
@@ -338,8 +357,27 @@ namespace continuum::sphere
         declareFrame(LipScratchKey, cellF1Bytes);
         declareFrame(OceanStateScratchKey, cellF2Bytes);
         declareFrame(ArcAKey, cellF1Bytes);
-        declareFrame(ArcBKey, cellF1Bytes);
+        declarePersistent(ArcBKey, cellF1Bytes);
         declareFrame(FlexStateAKey, cellF2Bytes);
+
+        if (cfg.MarkerTileCount > 0)
+        {
+            const int64_t poolBytes = static_cast<int64_t>(cfg.MarkerPoolTiles)
+                * static_cast<int64_t>(k_MarkerTileCapacity)
+                * static_cast<int64_t>(k_MarkerRecordBytes);
+            const int64_t tileU32Bytes = static_cast<int64_t>(cfg.MarkerTileCount) * static_cast<int64_t>(sizeof(uint32_t));
+            const int64_t migrateRecBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(k_MarkerRecordBytes);
+            const int64_t migrateCellBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(sizeof(uint32_t));
+
+            declarePersistent(MarkerPoolKey, poolBytes);
+            declarePersistent(MarkerPageTableKey, tileU32Bytes);
+            declarePersistent(MarkerTileCountKey, tileU32Bytes);
+
+            declareFrame(MarkerMigrateBufKey, migrateRecBytes);
+            declareFrame(MarkerMigrateCellKey, migrateCellBytes);
+            declareFrame(MarkerTileNeedKey, tileU32Bytes);
+            declareFrame(MarkerTraitRawKey, cellF1Bytes);
+        }
 
         if (cfg.FlexureSweeps > 0)
         {
@@ -1392,6 +1430,76 @@ namespace continuum::sphere
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.ArcDeposit"), k_Trigger, k_Queue, arcDeposit);
+            }
+
+            // -----------------------------------------------------------------
+            // Group 4a-init & 4a-step: Sparse 8x8 Tiled Marker-in-Cell (LD1/LD2/LD3/LD6)
+            // -----------------------------------------------------------------
+            if (cfg.MarkerTileCount > 0)
+            {
+                namespace sc = shaders::ContinuumSphere;
+                seq.SetBindPrefix("Sphere.");
+
+                const auto addMarkerPass = [&](const char* pass_name,
+                                               std::string_view entry,
+                                               std::span<const std::string_view> bindings,
+                                               int32_t threads)
+                {
+                    const auto build = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", entry);
+                        pass.BindByName(bindings);
+                        pass.DispatchThreads(threads, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey(pass_name), k_Trigger, k_Queue, build);
+                };
+
+                {
+                    loom::PassGroupScope scope = seq.OpenGroup(MarkerInitGroup);
+                    addMarkerPass("Sphere.MarkerInitPool", "MarkerInitPoolCS", sc::MarkerInitPoolCS::Bindings, std::max(cfg.MarkerTileCount, cfg.MarkerPoolTiles));
+                    addMarkerPass("Sphere.MarkerSeedTiles", "MarkerSeedTilesCS", sc::MarkerSeedTilesCS::Bindings, cfg.MarkerTileCount * k_MarkerTileCells);
+                    addMarkerPass("Sphere.MarkerInitSmoothTrait", "MarkerSmoothTraitCS", sc::MarkerSmoothTraitCS::Bindings, cfg.CellCount);
+                }
+
+                {
+                    loom::PassGroupScope scope = seq.OpenGroup(MarkerStepGroup);
+
+                    const auto clearFrame = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerClearFrameCS");
+                        pass.BindByName(sc::MarkerClearFrameCS::Bindings);
+                        pass.Bind("MarkerTileNeedRW", MarkerTileNeedKey, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.MarkerTileCount, 1, 1);
+                    };
+
+                    const auto advectMarkers = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerAdvectCS");
+                        pass.BindByName(sc::MarkerAdvectCS::Bindings);
+                        pass.Bind("VelIn", VelKey);
+                        pass.DispatchThreads(cfg.MarkerTileCount * k_MarkerTileCells, 1, 1);
+                    };
+
+                    const auto sortAndP2G = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerTileSortAndP2GCS");
+                        pass.BindByName(sc::MarkerTileSortAndP2GCS::Bindings);
+                        pass.Bind("ArcIn", ArcBKey);
+                        pass.Params(MarkerTileSortPushKey);
+                        pass.DispatchThreads(cfg.MarkerTileCount * k_MarkerTileCells, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey("Sphere.MarkerClearFrame"), k_Trigger, k_Queue, clearFrame);
+                    seq.AddDispatch(makeKey("Sphere.MarkerAdvect"), k_Trigger, k_Queue, advectMarkers);
+                    addMarkerPass("Sphere.MarkerAllocTiles", "MarkerAllocTilesCS", sc::MarkerAllocTilesCS::Bindings, cfg.MarkerTileCount);
+                    addMarkerPass("Sphere.MarkerMigrate", "MarkerMigrateCS", sc::MarkerMigrateCS::Bindings, cfg.MarkerMigrateCap);
+                    seq.AddDispatch(makeKey("Sphere.MarkerTileSortAndP2G"), k_Trigger, k_Queue, sortAndP2G);
+                    addMarkerPass("Sphere.MarkerSmoothTrait", "MarkerSmoothTraitCS", sc::MarkerSmoothTraitCS::Bindings, cfg.CellCount);
+                    addMarkerPass("Sphere.MarkerReleaseEmpty", "MarkerReleaseEmptyTilesCS", sc::MarkerReleaseEmptyTilesCS::Bindings, cfg.MarkerTileCount);
+                }
+
+                seq.SetBindPrefix("");
             }
 
             // -----------------------------------------------------------------
