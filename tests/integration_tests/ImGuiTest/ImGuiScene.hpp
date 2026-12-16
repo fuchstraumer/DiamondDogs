@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_IMGUI_TEST_SCENE_HPP
 #define DIAMOND_DOGS_IMGUI_TEST_SCENE_HPP
 #include "VulkanScene.hpp"
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -11,16 +12,25 @@ namespace rhi
 }
 
 class ImGuiModule;
+class ResourceContext;
+
+namespace capture
+{
+    class FrameCapture;
+}
 
 /** Clears the swapchain image and draws the Dear ImGui demo window over it, through ImGuiModule. */
 class ImGuiScene : public VulkanScene
 {
 public:
-    ImGuiScene(rhi::RhiSystem* rhiSystem, PlatformWindowSystem* platformSystem);
+    // capture_frame: the frame to write to imgui_official.png, or -1 for no capture
+    ImGuiScene(rhi::RhiSystem* rhiSystem, PlatformWindowSystem* platformSystem, ResourceContext& resources, int32_t capture_frame);
     ~ImGuiScene();
 
     void Initialize(void* user_data) final;
     void Destroy() final;
+    // after Destroy: true when the capture frame was written
+    [[nodiscard]] bool CaptureWritten() const noexcept;
 
 protected:
     void update() final;
@@ -29,6 +39,11 @@ protected:
 
     std::vector<std::unique_ptr<rhi::CommandPool>> commandPools;
     std::unique_ptr<ImGuiModule> imgui;
+    ResourceContext& resources;
+    std::unique_ptr<capture::FrameCapture> frameCapture;
+    int32_t captureFrame{ -1 };
+    int32_t recordedFrames{ 0 };
+    bool captureWritten{ false };
     bool setup{ false };
 };
 

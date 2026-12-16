@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 
+struct ImDrawData;
 struct ImFont;
 
 namespace rhi
@@ -25,6 +26,17 @@ struct ImGuiFontSet
     ImFont* SectionMichroma{ nullptr };
 };
 
+/** @brief What draws ImGui's lists */
+enum class ImGuiRenderer : uint8_t
+{
+    Invalid = 0,
+    /** @brief imgui_impl_vulkan: Render records the draws into a command buffer */
+    OfficialVulkan = 1,
+    /** @brief imgui_loom: EndFrame gives the draw data to imgui_loom::Renderer. Instance, Device, the image counts and
+     *  ColorFormat are not read */
+    Loom = 2
+};
+
 struct ImGuiModuleCreateInfo
 {
     void* PlatformWindowHandle{ nullptr };
@@ -40,10 +52,11 @@ struct ImGuiModuleCreateInfo
     bool InstallInputCallbacks{ false };
     /** @brief Optional root folder of the engine's TTF fonts (assets/fonts). Empty keeps ImGui's default font. */
     std::filesystem::path FontDirectory{};
+    ImGuiRenderer Renderer{ ImGuiRenderer::OfficialVulkan };
 };
 
 /**
- * @brief Dear ImGui on the official GLFW and Vulkan backends, with dynamic rendering.
+ * @brief Dear ImGui on the official GLFW backend, and the official Vulkan backend (dynamic rendering) or imgui_loom.
  *
  * One instance owns the ImGui context, so at most one may exist at a time. Draw on the thread that owns the window.
  */
@@ -58,9 +71,11 @@ public:
 
     /** @brief Starts an ImGui frame. ImGui calls are valid until Render. */
     void BeginFrame();
-    /** @brief Ends the ImGui frame and records its draws. The caller has begun dynamic rendering on cmd, with one color
-     *  attachment of the ColorFormat given at creation. */
+    /** @brief OfficialVulkan only. Ends the ImGui frame and records its draws. The caller has begun dynamic rendering on
+     *  cmd, with one color attachment of the ColorFormat given at creation. */
     void Render(const rhi::CommandBufferHandle& cmd);
+    /** @brief Loom only. Ends the ImGui frame and returns its draw data, for imgui_loom::Renderer::Update. */
+    [[nodiscard]] ImDrawData& EndFrame();
     /** @brief Call after the swapchain is recreated with another minimum image count. */
     void SetMinImageCount(uint32_t min_image_count);
     /** @brief Returns the loaded font slots. Every slot is non-null: missing files fall back to ImGui's default font. */
@@ -68,6 +83,7 @@ public:
 
 private:
     ImGuiFontSet fonts{};
+    ImGuiRenderer renderer{ ImGuiRenderer::Invalid };
 };
 
 #endif // !DIAMOND_DOGS_IMGUI_MODULE_HPP

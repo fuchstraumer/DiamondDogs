@@ -374,6 +374,8 @@ namespace
             existing->FrameStart = existingReads ? (existing->FrameStart && use.FrameStart) : use.FrameStart;
         }
 
+        // a row that the pass needs anyway is not optional
+        existing->Optional = existing->Optional && use.Optional;
         existing->Access = Combine(existing->Access, use.Access);
         existing->Layout = CombineLayouts(existing->Layout, use.Layout);
         existing->Scope.Stages |= use.Scope.Stages;
@@ -668,6 +670,15 @@ namespace
                 }
 
                 AddUse(data.Uses, pass.FirstUse, use);
+
+                // BindArray: the filler above is a normal read; each element is the same read, optional
+                for (int32_t element = 0; std::cmp_less(element, slot.FirstElement < 0 ? 0u : slot.ArrayCount); ++element)
+                {
+                    PassUse elementUse = use;
+                    elementUse.Resource = data.ArrayElements[slot.FirstElement + element].Value;
+                    elementUse.Optional = true;
+                    AddUse(data.Uses, pass.FirstUse, elementUse);
+                }
             }
 
             pass.Kind = frozenPass.Kind;

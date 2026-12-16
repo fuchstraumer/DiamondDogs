@@ -37,6 +37,13 @@ namespace loom::order
                 .Where = binding.Where
             };
             results.emplace_back(result);
+
+            // BindArray: each element is a read too, so a writer of an element runs first
+            for (const ResourceIndex element : binding.Elements)
+            {
+                result.Slot = SlotOfResource(element);
+                results.emplace_back(result);
+            }
         }
     }
 

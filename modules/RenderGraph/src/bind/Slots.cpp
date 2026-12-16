@@ -146,6 +146,20 @@ namespace
             return;
         }
 
+        // an unbounded array (ArrayCount 0) is bindless, not a BindArray slot
+        const bool arrayBinding = resource.ArrayCount() > 1u;
+        const bool arrayFits = bind.Array ?
+            resource.Kind() == lodestone::BindingKind::Texture && std::cmp_equal(bind.Elements.size(), resource.ArrayCount()) :
+            !arrayBinding;
+
+        if (!arrayFits)
+        {
+            Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM312, pass, bind.Where, name);
+            diag.Resource = context.Frozen.Resources[bind.Resource.Value].Key;
+            context.Sink.Report(diag);
+            return;
+        }
+
         const ResourceAccess reflected = ToResourceAccess(resource.Access());
         const ResourceAccess narrowed = NarrowedAccess(reflected, EffectiveNarrowing(bind.Narrowing, resource));
         if (AddsAccess(narrowed, reflected))

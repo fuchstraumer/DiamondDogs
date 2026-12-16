@@ -76,8 +76,36 @@ namespace loom::freeze
             return false;
         }
 
+        // BindArray: the filler and each element are whole images (LM118 for a view)
+        FrozenBind FreezeArrayBind(FreezeContext& context, const BindRecord& bind)
+        {
+            FrozenBind frozen
+            {
+                .BindingName = bind.BindingName,
+                .Resource = ResolveWholeImage(context, bind.Resource, bind.Where),
+                .Kind = bind.Kind,
+                .Narrowing = bind.Narrowing,
+                .Array = true,
+                .Where = bind.Where
+            };
+
+            frozen.Elements.reserve(bind.Elements.size());
+
+            for (const KeyRef& element : bind.Elements)
+            {
+                frozen.Elements.push_back(ResolveWholeImage(context, element, bind.Where));
+            }
+
+            return frozen;
+        }
+
         FrozenBind FreezeExplicitBind(FreezeContext& context, const BindRecord& bind)
         {
+            if (bind.Array)
+            {
+                return FreezeArrayBind(context, bind);
+            }
+
             return FrozenBind
             {
                 .BindingName = bind.BindingName,

@@ -157,6 +157,21 @@ namespace loom
         record->Binds.push_back(MakeBind(binding_name, resource.ToRef(), ResourceKind::Sampler, BindNarrowing::Reflected, BindTime::Current, where));
     }
 
+    void ShaderPassBuilder::BindArray(std::string_view binding_name, std::span<const ResourceKey<Image>> elements,
+        ResourceKey<Image> filler, std::source_location where)
+    {
+        BindRecord bind = MakeBind(binding_name, filler.ToRef(), ResourceKind::Image, BindNarrowing::ReadOnly, BindTime::Current, where);
+        bind.Array = true;
+        bind.Elements.reserve(elements.size());
+
+        for (const ResourceKey<Image>& element : elements)
+        {
+            bind.Elements.push_back(element.ToRef());
+        }
+
+        record->Binds.push_back(std::move(bind));
+    }
+
     // A history read never writes, so its narrowing is ReadOnly by construction.
     void ShaderPassBuilder::BindPrevious(std::string_view binding_name, ResourceKey<Buffer> resource, std::source_location where)
     {

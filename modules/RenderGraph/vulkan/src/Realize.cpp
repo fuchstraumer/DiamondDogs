@@ -56,11 +56,12 @@ namespace
     {
         switch (slot.Kind)
         {
+        case lodestone::BindingKind::Texture:
+            // BindArray: a sampled texture array of fixed size
+            return slot.ArrayCount == 1u || (slot.ArrayCount > 1u && slot.FirstElement >= 0);
         case lodestone::BindingKind::UniformBuffer:
             [[fallthrough]];
         case lodestone::BindingKind::StorageBuffer:
-            [[fallthrough]];
-        case lodestone::BindingKind::Texture:
             [[fallthrough]];
         case lodestone::BindingKind::StorageTexture:
             [[fallthrough]];
@@ -967,9 +968,9 @@ namespace
 
             for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
             {
-                // CheckSupported let only kinds with a descriptor type through
+                // CheckSupported let only kinds with a descriptor type through; an array slot takes one per element
                 countType(*ToDescriptorType(data.Slots[slotIndex].Kind, data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read),
-                          instances);
+                          instances * static_cast<int32_t>(data.Slots[slotIndex].ArrayCount));
             }
         }
 
@@ -1376,7 +1377,7 @@ namespace
         graph.Destroys.reserve(data.CopyRows.size());
         graph.WriteScratch.reserve(data.Slots.size());
         graph.BufferInfoScratch.reserve(data.Slots.size());
-        graph.ImageInfoScratch.reserve(data.Slots.size());
+        graph.ImageInfoScratch.reserve(data.Slots.size() + data.ArrayElements.size());
         graph.ImageBarrierScratch.reserve(data.CopyRows.size());
 
         if (!graph.ComputeQueue.IsValid())

@@ -2,6 +2,8 @@
 #include "CommandBuffer.hpp"
 #include "CommandPool.hpp"
 #include "Device.hpp"
+#include "FrameCapture.hpp"
+#include "ImGuiLoomRun.hpp"
 #include "ImGuiModule.hpp"
 #include "PlatformSystem.hpp"
 #include "RhiAssert.hpp"
@@ -10,9 +12,15 @@
 #include "Swapchain.hpp"
 #include "imgui.h"
 #include <vulkan/vulkan_core.h>
+#include <filesystem>
+#include <format>
+#include <iostream>
 
-ImGuiScene::ImGuiScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system) :
-    VulkanScene(rhi_system, platform_system)
+ImGuiScene::ImGuiScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, ResourceContext& _resources,
+                       int32_t capture_frame) :
+    VulkanScene(rhi_system, platform_system),
+    resources{ _resources },
+    captureFrame{ capture_frame }
 {}
 
 ImGuiScene::~ImGuiScene()
@@ -45,6 +53,14 @@ void ImGuiScene::Initialize(void* user_data)
         true
     };
     imgui = std::make_unique<ImGuiModule>(createInfo);
+
+    // window positions from an earlier run would make two captures differ
+    if (captureFrame >= 0)
+    {
+        ImGui::GetIO().IniFilename = nullptr;
+        frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, std::filesystem::current_path(), 1u);
+    }
+
     setup = true;
 }
 
@@ -58,18 +74,28 @@ void ImGuiScene::Destroy()
     setup = false;
 
     device->WaitDeviceIdle();
+
+    if (frameCapture)
+    {
+        frameCapture->Flush();
+        captureWritten = captureWritten && frameCapture->WrittenCount() == 1u;
+        frameCapture.reset();
+    }
+
     imgui.reset();
     destroyFrameSyncObjects();
     commandPools.clear();
 }
 
+bool ImGuiScene::CaptureWritten() const noexcept
+{
+    return captureWritten;
+}
+
 void ImGuiScene::update()
 {
     imgui->BeginFrame();
-    ImGui::ShowDemoWindow();
-    ImGui::Begin("DiamondDogs");
-    ImGui::Text("Frame time: %.3f ms", 1000.0f / ImGui::GetIO().Framerate);
-    ImGui::End();
+    DrawTestUi(captureFrame >= 0);
 }
 
 void ImGuiScene::recordCommands()
@@ -103,6 +129,34 @@ void ImGuiScene::recordCommands()
     cmd.BeginRendering(renderingInfo);
     imgui->Render(cmd.Handle());
     cmd.EndRendering();
+
+    // the copy leaves the image as a color attachment, so the barrier below is unchanged
+    if (frameCapture && recordedFrames == captureFrame)
+    {
+        capture::CaptureSource source{};
+        source.Image = image;
+        source.Width = static_cast<uint32_t>(swapchainExtent.x);
+        source.Height = static_cast<uint32_t>(swapchainExtent.y);
+        source.Format = swapchain->ImageFormat();
+        source.Encoding = CaptureEncodingOf(*swapchain);
+        source.CurrentLayout = rhi::ImageLayout::ColorAttachment;
+        source.SrcStages = rhi::PipelineStage::ColorAttachmentOutput;
+        source.SrcAccess = rhi::Access::ColorAttachmentWrite;
+        source.FinalLayout = rhi::ImageLayout::ColorAttachment;
+        source.DstStages = rhi::PipelineStage::ColorAttachmentOutput;
+        source.DstAccess = rhi::Access::ColorAttachmentWrite;
+        captureWritten = frameCapture->RecordCopy(cmd, 0u, source, "imgui_official");
+
+        if (!captureWritten)
+        {
+            std::cerr << std::format("the capture copy was not recorded (component format {}, color space {})\n",
+                                     static_cast<int32_t>(source.Format.ComponentFormat),
+                                     static_cast<int32_t>(swapchain->ColorSpace()));
+        }
+
+    }
+
+    ++recordedFrames;
 
     const rhi::ImageBarrier toPresent
     {

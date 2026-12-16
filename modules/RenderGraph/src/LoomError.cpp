@@ -109,6 +109,8 @@ namespace loom
                                "A binding's tag string has a tag that Loom does not know. Loom reads SameAs:<root> and Access:ReadOnly|WriteOnly." },
             CatalogEntry{ LM311, "LM311", k_Error,
                                "A binding's tag string repeats a tag, or gives a bad value (Access takes ReadOnly or WriteOnly)." },
+            CatalogEntry{ LM312, "LM312", k_Error,
+                               "BindArray names a binding that is not a texture array of the same element count, or Bind names an array binding (use BindArray)." },
 
             CatalogEntry{ LM401, "LM401", k_Error,
                                "A binding needs a byte size, an extent or a layer count that the resource does not have." },

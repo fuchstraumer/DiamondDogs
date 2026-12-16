@@ -72,6 +72,13 @@ namespace loom
         void Bind(std::string_view binding_name, ResourceKey<Sampler> resource,
                   std::source_location where = std::source_location::current());
 
+        // Binds a sampled texture array (Texture2D[N]) to one image per element; the element count must equal N
+        // (LM312). The pass reads each element that is recordable. An element that is not (an import not supplied
+        // yet, an image still in creation) gets the filler's descriptor and does not stop the pass. The filler is a
+        // normal read: the pass waits for it. The elements and the filler are whole images (LM118 for a view).
+        void BindArray(std::string_view binding_name, std::span<const ResourceKey<Image>> elements,
+                       ResourceKey<Image> filler, std::source_location where = std::source_location::current());
+
         // Binds each name to the key named <prefix><name>, where the prefix is the sequence's
         // (SequenceBuilder::SetBindPrefix) and empty outside a sequence. Pass the generated ep::Bindings or
         // ep::SomeVariantsBindings, or a list. Freeze resolves the names, so declaration order does not matter: a name

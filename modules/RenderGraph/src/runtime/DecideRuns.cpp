@@ -61,13 +61,18 @@ namespace
         {
             const int32_t row = data.Uses[useIndex].Resource;
             const ResourceReadiness readiness = resources[row].Readiness;
+            const bool recordable = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+
+            // a BindArray element that is not recordable takes the filler's descriptor
+            if (data.Uses[useIndex].Optional && !recordable)
+            {
+                continue;
+            }
 
             if (readiness == ResourceReadiness::Failed)
             {
                 return PassDecision{ .Reason = SkipReason::Failed, .Cause = row };
             }
-
-            const bool recordable = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
 
             if (!recordable)
             {

@@ -122,6 +122,7 @@ namespace loom
         }
 
         data->Slots = std::move(bound->Slots);
+        data->ArrayElements = std::move(bound->ArrayElements);
         data->BoundPasses = std::move(bound->Passes);
         data->Frozen = std::move(*frozen);
         data->Ordered = std::move(*ordered);

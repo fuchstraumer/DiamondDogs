@@ -484,6 +484,7 @@ void PollRows(GraphImpl& graph)
             continue;
         }
 
+        const bool wasRecordable = state.Readiness == ResourceReadiness::Created;
         state.Readiness = ReadinessOfRow(graph, row);
 
         const bool exists = state.Readiness == ResourceReadiness::Created ||
@@ -514,6 +515,14 @@ void PollRows(GraphImpl& graph)
             state.Readiness = ReadinessWithViews(graph, row, state.Readiness);
         }
 
+        // a BindArray element that becomes recordable replaces the filler: WriteDescriptors must look again
+        const bool recordable = state.Readiness == ResourceReadiness::Created || state.Readiness == ResourceReadiness::Complete;
+
+        if (recordable && !wasRecordable)
+        {
+            ++graph.SupplyGeneration;
+        }
+
         if (state.Readiness == ResourceReadiness::Failed && runtime.Reported != state.Epoch)
         {
             ReportRow(graph, DiagnosticCode::LM702, row);
@@ -536,6 +545,49 @@ void PollRows(GraphImpl& graph)
     graph.AllRowsSettled = std::cmp_equal(settledCount, graph.Rows.size());
     // the frame-target rows after Rows are always Created (Realize)
     graph.AllRowsRecordable = std::cmp_equal(createdCount + completeCount, graph.Rows.size());
+}
+
+namespace
+{
+
+    // One write for a whole BindArray slot. An element with no object to read takes the filler's view; the pass
+    // waits for the filler, so it is recordable when the pass runs. The scratch was reserved for every element.
+    void WriteArraySlot(GraphImpl& graph, const BindingSlot& slot, int32_t slot_index, VkDescriptorSet set)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+        const VkImageLayout layout = static_cast<VkImageLayout>(data.SlotLayouts[slot_index]);
+        const size_t firstInfo = graph.ImageInfoScratch.size();
+
+        const auto viewOf = [&graph, &data](int32_t row)
+        {
+            return reinterpret_cast<VkImageView>(FutureOfCopy(graph, CopyOf(data, row, graph.FrameIndex, false)).Get().VkViewHandle);
+        };
+
+        const VkImageView filler = viewOf(slot.Resource.Value);
+
+        for (int32_t element = 0; std::cmp_less(element, slot.ArrayCount); ++element)
+        {
+            const int32_t row = data.ArrayElements[slot.FirstElement + element].Value;
+            const ResourceReadiness readiness = graph.States[row].Readiness;
+            const bool recordable = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+            graph.ImageInfoScratch.push_back(VkDescriptorImageInfo{ VK_NULL_HANDLE, recordable ? viewOf(row) : filler, layout });
+        }
+
+        graph.WriteScratch.push_back(VkWriteDescriptorSet
+        {
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            nullptr,
+            set,
+            slot.Binding,
+            0u,
+            slot.ArrayCount,
+            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            &graph.ImageInfoScratch[firstInfo],
+            nullptr,
+            nullptr
+        });
+    }
+
 }
 
 // A frame slot's sets are rewritten only where a row changed epoch since the last write. The GPU is done with the
@@ -606,6 +658,13 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
             }
 
             const int32_t row = slot.Resource.Value;
+
+            // BindArray: few slots, so each write of the instance writes every element again
+            if (slot.FirstElement >= 0)
+            {
+                WriteArraySlot(graph, slot, slotIndex, graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group]);
+                continue;
+            }
 
             if (written == graph.States[row].Epoch)
             {

@@ -25,6 +25,8 @@ namespace
 
 ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
 {
+    assert(create_info.Renderer == ImGuiRenderer::OfficialVulkan || create_info.Renderer == ImGuiRenderer::Loom);
+    renderer = create_info.Renderer;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -37,6 +39,12 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
     GLFWwindow* window = static_cast<GLFWwindow*>(create_info.PlatformWindowHandle);
     const bool glfwInitialized = ImGui_ImplGlfw_InitForVulkan(window, create_info.InstallInputCallbacks);
     assert(glfwInitialized);
+
+    // imgui_loom::Renderer sets the renderer backend fields of ImGuiIO itself
+    if (renderer == ImGuiRenderer::Loom)
+    {
+        return;
+    }
 
     const rhi::Device& device = *create_info.Device;
     // the backend deep-copies the format list, so a local is enough
@@ -66,26 +74,47 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
 
 ImGuiModule::~ImGuiModule()
 {
-    ImGui_ImplVulkan_Shutdown();
+    if (renderer == ImGuiRenderer::OfficialVulkan)
+    {
+        ImGui_ImplVulkan_Shutdown();
+    }
+
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
 }
 
 void ImGuiModule::BeginFrame()
 {
-    ImGui_ImplVulkan_NewFrame();
+    if (renderer == ImGuiRenderer::OfficialVulkan)
+    {
+        ImGui_ImplVulkan_NewFrame();
+    }
+
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 }
 
 void ImGuiModule::Render(const rhi::CommandBufferHandle& cmd)
 {
+    assert(renderer == ImGuiRenderer::OfficialVulkan);
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd.As<VkCommandBuffer>());
 }
 
+ImDrawData& ImGuiModule::EndFrame()
+{
+    assert(renderer == ImGuiRenderer::Loom);
+    ImGui::Render();
+    return *ImGui::GetDrawData();
+}
+
 void ImGuiModule::SetMinImageCount(uint32_t min_image_count)
 {
+    if (renderer != ImGuiRenderer::OfficialVulkan)
+    {
+        return;
+    }
+
     ImGui_ImplVulkan_SetMinImageCount(min_image_count);
 }
 

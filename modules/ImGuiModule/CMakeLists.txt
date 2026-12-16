@@ -41,3 +41,18 @@ target_include_directories(imgui_module PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../foundation/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/imgui"
     ${Vulkan_INCLUDE_DIR})
+
+# imgui_loom: ImGui's renderer backend on Loom (her decision E2). Separate, so that imgui_module does not depend on Loom
+ADD_MODULE(imgui_loom
+    "loom/include/ImGuiLoomRenderer.hpp"
+    "loom/src/ImGuiLoomRenderer.cpp"
+    "shaders/ImGuiDraw.slang")
+target_include_directories(imgui_loom PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/loom/include")
+target_link_libraries(imgui_loom PUBLIC imgui_module loom_vulkan rhi_resources)
+set_source_files_properties("shaders/ImGuiDraw.slang" PROPERTIES HEADER_FILE_ONLY ON)
+
+# The module has no bundle of its own: a consumer adds this file to the MODULES of its lodestone_add_shader_cook, so
+# one ShaderLibrary serves the consumer's shaders and the UI
+set(IMGUI_LOOM_SHADER_MODULE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ImGuiDraw.slang"
+    CACHE INTERNAL "The ImGuiDraw Slang module, for consumers to cook into their bundles")
+diamond_dogs_register_shader_modules(MODULES "${IMGUI_LOOM_SHADER_MODULE}")

@@ -144,6 +144,9 @@ namespace loom
         // only the hash.
         bool ByName{ false };
         std::string KeyName;
+        // BindArray: Resource is the filler, Elements the image of each array element
+        bool Array{ false };
+        std::vector<KeyRef> Elements;
         std::source_location Where;
     };
 

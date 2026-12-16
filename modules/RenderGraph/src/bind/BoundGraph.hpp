@@ -43,6 +43,8 @@ namespace loom
         bool Previous{ false };                                 // BindPrevious: the history ring's last-frame copy
         bool FrameStart{ false };                               // BindFrameStart: the contents before this frame's writers
         BuiltInBinding BuiltIn{ BuiltInBinding::None };         // LoomFrame: Resource is invalid
+        // BindArray: Resource is the filler, and the elements are ArrayElements[FirstElement, FirstElement + ArrayCount)
+        int32_t FirstElement{ -1 };
     };
 
     // The entry point constants of one pass. ParamsIndex points into FrozenPass::Params, and is -1 when the pass has no
@@ -78,6 +80,7 @@ namespace loom
     {
         std::vector<BindingSlot> Slots;
         std::vector<SlotSource> Sources;
+        std::vector<ResourceIndex> ArrayElements;               // BindArray elements, BindingSlot::FirstElement
         std::vector<BoundPass> Passes;
         BindAccessTable Accesses;
     };

@@ -117,7 +117,13 @@ panel today is `OceanPanel` (`applications/OceanFft/OceanLoomUi.cpp`, 647 lines)
      `LiveEditOnInputScalar` (typed values commit on validate, which changes Preview proposals); 1.92.6 makes
      `BeginPopupContext*(…, 0)` mean right button; `FontDataOwnedByAtlas = false` now keeps the pointer, so font
      data must live until the atlas dies; 1.92.7 `Separator()` has height. `applications/OceanFft` was clean.
-4. Loom renderer backend for ImGui (E2).
+4. Loom renderer backend for ImGui (E2). (Built 2026-12-15, at the STOP with captures. `imgui_loom` in
+   `modules/ImGuiModule/loom`, the shader in `modules/ImGuiModule/shaders`, Loom `BindArray` with a review bundle in
+   `docs/review-queue/loom.md`. ImGuiTest `--backend=loom --capture=100` against the official backend: max 2 code
+   values, the UI pixels only. Planted fault (first update rect dropped): max 186. Changes from the design are in
+   `modules/ImGuiModule/README.md`: `SetImageData` in place of a staging ring; the composite blends in its shader
+   (LM503); the `drawIndirectFirstInstance` need; `SV_VulkanVertexID`; the y flip. OceanFft wiring and the UI-tick
+   policy wait until after this STOP.)
    - The 1.92 texture protocol (`ImGuiBackendFlags_RendererHasTextures`): `ImTextureData` as Loom images. The font
      atlas grows at run time, so updates are partial and frequent.
    - `ImTextureID` is the bindless index (the `UiTextureHandle` facade). A scene view in a panel is then an image.
@@ -128,6 +134,36 @@ panel today is `OceanPanel` (`applications/OceanFft/OceanLoomUi.cpp`, 647 lines)
    - `ImDrawCallback` user callbacks and the reset-render-state callback.
    - Proof: the official and the Loom backend draw the demo window; compare captures, zero validation
      messages. `ImGuiTest` keeps passing. **STOP.** Show her the captures.
+   - **Her decisions (2026-12-15):** a new Loom feature, tightly scoped, with a small texture array (no bindless;
+     bindless is the Loom agent's big work). She allows the editor agent to change Loom code. The draw waits on the
+     transfer ticket through Loom (Supply with the future), never by a manual wait on the main thread.
+   - **Design (2026-12-15), proposed to her:**
+     - Buffers need no Loom change. The backend owns a ring of host-visible buffers (vertices, indices, commands,
+       count), one set per frame slot, and calls `Graph::Supply(key, ReferenceResource(buffer))` each frame. A set
+       is reused only after `LastSubmit()` passes its frame. Growth: make a bigger set, Supply it, free the old
+       one after `LastSubmit()`.
+     - The draw is one `DrawIndirectCount` (indexed, uint16, `vertexOffset` per command). `firstInstance` is the
+       command index; the shader reads `SV_VulkanInstanceID` to get the command record (clip rect, texture index).
+       The scissor is a fragment discard against the integer clip rect (same pixels as a hardware scissor).
+     - The one Loom feature: `pass.BindArray(name, span<ResourceKey<Image>> elements, ResourceKey<Image> filler)`
+       for a `Texture2D[N]` slot. An element that is not Created gets the filler's descriptor and does not stop the
+       pass (`PassUse::Optional`: DecideRuns skips it; PlanBarriers plans only recordable rows). Touches the builder,
+       Records, Freeze, Bind (count must equal the shader's array count, new LM codes), Uses, DecideRuns,
+       PlanBarriers, Realize (`SlotIsSupported`), Tick (descriptor writes per element), loom_tests.
+     - Textures: each `ImTextureData` is an imported image key `ImGui.Texture.<i>`, i < 64; `ImTextureID` = i
+       (the `UiTextureHandle` facade). WantCreate: CreateImage + upload, Supply. WantUpdates: `CopyBufferToImageRegions`
+       for the changed rects, then Supply again with the copy's `GpuWait` (`supplier_wait`). WantDestroy: free after
+       `LastSubmit()`. The filler is a 1x1 image.
+     - Shader: `assets/shaders/.../ImGuiDraw.slang`, vertex pulling of `ImDrawVert` as five 4-byte fields
+       (stride 20). Target `R8G8B8A8_UNORM`, straight alpha blend in encoded values.
+     - Callbacks: ResetRenderState and SetSamplerLinear are no-ops; any other user callback asserts.
+     - **UI rate, her request (2026-12-15):** ImGui must not run at the engine rate (up to 244 Hz). The UI pass is
+       `RunPolicy::OnTrigger` and draws into its own persistent 8-bit UI image; the composite samples that image
+       every frame (contents persist because the writer is not EveryFrame). The app runs NewFrame/Render and
+       triggers the pass only on a UI tick: on input (mouse move, key, wheel, resize) at once, else at a cap
+       (60 Hz proposed) while something animates (an active item, a value that changes), and at a low idle rate
+       (proposed 4 Hz, for readouts such as FPS) otherwise. Frames between UI ticks cost no ImGui CPU and no UI
+       draw. Captures and the ImGuiTest comparison force a UI tick per frame.
 5. Foundation fixes (section 5, items 1 to 14), before EditorUi has callers. Small, tested changes. **STOP.**
 6. Token and type pass. Waits on her decisions (section 6). One theme source, the generator, A/B captures of the
    composited output against today's theme, the typeface trial for the digit test. **STOP.**
@@ -238,6 +274,8 @@ Ask at step 6 if they are not recorded here.
   you expose them widely; she may want names with a metaphor.
 
 ## 8. Log (one line per session, newest first)
+
+- **2026-12-15.** Step 4 to its STOP: Loom `BindArray` (loom_tests 363/363, planted faults), `imgui_loom`, ImGuiTest `--backend`/`--capture`. Clang: ImGuiTest official and loom, capture and `--resize` 240 frames, exit 0, zero validation. Three bugs found by the capture: Loom's y-up viewport, `drawIndirectFirstInstance` off, Slang `SV_VertexID` drops `vertexOffset`.
 
 - **2026-12-15.** Step 3: ImGui at `v1.93.1-docking` (Phase 0 approved). Clang: `editor_ui_tests` 13/13, `foundation_tests` 317/317, `agent_tools_tests` 68/68, ImGuiTest 120 frames and `--resize` clean, OceanFft capture clean. Scratch capture script: `ui_capture.py` (sidecar `McpClient`, `hold_time` 10, `hide_ui` false).
 
