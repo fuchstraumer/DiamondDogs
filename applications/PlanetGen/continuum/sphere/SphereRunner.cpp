@@ -113,6 +113,7 @@ namespace continuum::sphere
                 CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
                 CreateAndSupplyBufferBytes(resources, graph, ResurfaceAgeKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ResurfaceAge", bufs.ResurfaceAge) &&
                 CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
+                CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
@@ -365,6 +366,10 @@ namespace continuum::sphere
     std::vector<float> capturedResurfaceAge;
     std::vector<float> capturedFoldStrike;
     std::vector<float> capturedFoldShortening;
+    std::vector<float> capturedTerraneId;
+    std::vector<float> capturedPeakBurial;
+    std::vector<float> capturedPaleoLat;
+    std::vector<float> capturedPeakDamage;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
@@ -755,6 +760,24 @@ namespace continuum::sphere
                         capturedFoldStrike.push_back(scratchFoldField[c * 4u + 2u]);
                         capturedFoldShortening.push_back(scratchFoldField[c * 4u + 3u]);
                     }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
+                    {
+                        return false;
+                    }
+
+                    capturedTerraneId.reserve(capturedTerraneId.size() + nCells);
+                    capturedPeakBurial.reserve(capturedPeakBurial.size() + nCells);
+                    capturedPaleoLat.reserve(capturedPaleoLat.size() + nCells);
+                    capturedPeakDamage.reserve(capturedPeakDamage.size() + nCells);
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        capturedTerraneId.push_back(scratchFoldField[c * 4u + 0u]);
+                        capturedPeakBurial.push_back(scratchFoldField[c * 4u + 1u]);
+                        capturedPaleoLat.push_back(scratchFoldField[c * 4u + 2u]);
+                        capturedPeakDamage.push_back(scratchFoldField[c * 4u + 3u]);
+                    }
                 }
             }
 
@@ -934,6 +957,7 @@ namespace continuum::sphere
 
     int32_t markerActiveTilesFinal = 0;
     int32_t markerOverflowCount = 0;
+    int32_t markerLostCount = 0;
 
     if (markersActive)
     {
@@ -943,10 +967,13 @@ namespace continuum::sphere
         {
             int32_t freeTop = 0;
             int32_t overflow = 0;
+            int32_t lost = 0;
             std::memcpy(&freeTop, &allocDump[0], sizeof(int32_t));
             std::memcpy(&overflow, &allocDump[1], sizeof(int32_t));
+            std::memcpy(&lost, &allocDump[3], sizeof(int32_t));
             markerActiveTilesFinal = static_cast<int32_t>(initialUniforms.MarkerPoolTiles) - freeTop;
             markerOverflowCount = overflow;
+            markerLostCount = lost;
         }
     }
 
@@ -986,8 +1013,13 @@ namespace continuum::sphere
         out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
         out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
         out_result.CapturedFoldShortening = std::move(capturedFoldShortening);
+        out_result.CapturedTerraneId = std::move(capturedTerraneId);
+        out_result.CapturedPeakBurial = std::move(capturedPeakBurial);
+        out_result.CapturedPaleoLat = std::move(capturedPaleoLat);
+        out_result.CapturedPeakDamage = std::move(capturedPeakDamage);
         out_result.MarkerActiveTilesFinal = markerActiveTilesFinal;
         out_result.MarkerOverflowCount = markerOverflowCount;
+        out_result.MarkerLostCount = markerLostCount;
         out_result.PngWritten = frameCapture ? frameCapture->WrittenCount() : 0u;
         out_result.PngFailed = frameCapture ? frameCapture->FailedCount() : 0u;
         frameCapture.reset();
@@ -1036,7 +1068,11 @@ namespace continuum::sphere
                         WriteBinaryFloats(options.OutDir / "rock_family_frames.f32", result.CapturedRockFamily) &&
                         WriteBinaryFloats(options.OutDir / "resurface_age_frames.f32", result.CapturedResurfaceAge) &&
                         WriteBinaryFloats(options.OutDir / "fold_strike_frames.f32", result.CapturedFoldStrike) &&
-                        WriteBinaryFloats(options.OutDir / "fold_shortening_frames.f32", result.CapturedFoldShortening);
+                        WriteBinaryFloats(options.OutDir / "fold_shortening_frames.f32", result.CapturedFoldShortening) &&
+                        WriteBinaryFloats(options.OutDir / "terrane_id_frames.f32", result.CapturedTerraneId) &&
+                        WriteBinaryFloats(options.OutDir / "peak_burial_frames.f32", result.CapturedPeakBurial) &&
+                        WriteBinaryFloats(options.OutDir / "paleo_lat_frames.f32", result.CapturedPaleoLat) &&
+                        WriteBinaryFloats(options.OutDir / "peak_damage_frames.f32", result.CapturedPeakDamage);
                 }
 
                 if (!wrote)
@@ -1069,6 +1105,11 @@ namespace continuum::sphere
                     rawIndex << "  \"resurface_age_file\": \"resurface_age_frames.f32\",\n";
                     rawIndex << "  \"fold_strike_file\": \"fold_strike_frames.f32\",\n";
                     rawIndex << "  \"fold_shortening_file\": \"fold_shortening_frames.f32\",\n";
+                    rawIndex << "  \"terrane_id_file\": \"terrane_id_frames.f32\",\n";
+                    rawIndex << "  \"peak_burial_file\": \"peak_burial_frames.f32\",\n";
+                    rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
+                    rawIndex << "  \"paleo_lat_file\": \"paleo_lat_frames.f32\",\n";
+                    rawIndex << "  \"peak_damage_file\": \"peak_damage_frames.f32\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1109,6 +1150,7 @@ namespace continuum::sphere
             json += std::format("  \"gpu_ms_markers\": {:.4f},\n", result.Timings.MarkerMs / stepCountD);
             json += std::format("  \"marker_active_tiles\": {},\n", result.MarkerActiveTilesFinal);
             json += std::format("  \"marker_overflow\": {},\n", result.MarkerOverflowCount);
+            json += std::format("  \"marker_lost\": {},\n", result.MarkerLostCount);
             json += std::format("  \"wall_seconds\": {:.3f},\n", result.WallSeconds);
             json += std::format("  \"final_tmax\": {:.4f},\n", result.FinalTMaxKm);
             json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
@@ -1141,7 +1183,7 @@ namespace continuum::sphere
         std::cout << std::format(
             "[{}:o{}] cells={} dx={:.1f}km dt={:.3f}My steps={} frames={} Tmax={:.2f} Tmin={:.4f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
-            "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={}) wall={:.2f}s pngs={}\n",
+            "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={} lost={}) wall={:.2f}s pngs={}\n",
             scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
             result.FinalTMaxKm, result.FinalTMinKm, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
@@ -1149,7 +1191,7 @@ namespace continuum::sphere
             result.Timings.PrepMs / stepCountD, result.Timings.PtMs / stepCountD,
             result.Timings.VelMs / stepCountD, result.Timings.TransportMs / stepCountD,
             result.Timings.MarkerMs / stepCountD, result.MarkerActiveTilesFinal, result.MarkerOverflowCount,
-            result.WallSeconds, result.PngWritten);
+            result.MarkerLostCount, result.WallSeconds, result.PngWritten);
         return true;
     }
 
@@ -1188,6 +1230,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.FoldFieldReadback);
         WaitAndDestroy(resources, bufs.RockFamilyReadback);
         WaitAndDestroy(resources, bufs.MarkerAllocReadback);
+        WaitAndDestroy(resources, bufs.MarkerHistory);
         WaitAndDestroy(resources, bufs.FoldField);
         WaitAndDestroy(resources, bufs.ResurfaceAge);
         WaitAndDestroy(resources, bufs.RockFamily);

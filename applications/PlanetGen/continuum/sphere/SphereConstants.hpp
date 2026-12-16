@@ -32,13 +32,13 @@ namespace continuum::sphere
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
 
-    // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers.slang)
+    // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers/Common.slang)
     constexpr int32_t k_MarkerTileShift = 6;
     constexpr int32_t k_MarkerTileCells = 64;
     constexpr int32_t k_MarkerTileCapacity = 512;
     constexpr int32_t k_MarkerRecordBytes = 32;
     constexpr int32_t k_MarkerFamilyCount = 7;
-    constexpr int32_t k_MarkerAllocHeaderInts = 3;
+    constexpr int32_t k_MarkerAllocHeaderInts = 4;
 
     constexpr uint32_t k_SheetWidth = 2304u;
     constexpr uint32_t k_SheetHeight = 768u;
@@ -241,6 +241,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> RockFamilyKey{ "Sphere.RockFamily" };
     constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 

@@ -398,6 +398,8 @@ RWStructuredBuffer<float> RockFamilyOut;
 RWStructuredBuffer<float> ResurfaceAgeOut;
 [ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
 RWStructuredBuffer<float4> FoldFieldOut;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]
+RWStructuredBuffer<float4> MarkerHistoryOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

@@ -508,7 +508,7 @@ namespace continuum::sphere
         u.LipScale = static_cast<float>(options.LipScale);
 
         const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
-        const int32_t markerPoolTiles = (mesh.Order <= 6u)
+        const int32_t markerPoolTiles = (mesh.Order <= 7u)
             ? markerTileCount
             : std::max(64, (markerTileCount * 4) / 5);
         const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);

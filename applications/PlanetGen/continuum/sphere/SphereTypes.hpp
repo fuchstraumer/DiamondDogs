@@ -254,6 +254,7 @@ namespace continuum::sphere
         GraphicsResource RockFamily;
         GraphicsResource ResurfaceAge;
         GraphicsResource FoldField;
+        GraphicsResource MarkerHistory;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;
@@ -329,8 +330,13 @@ namespace continuum::sphere
         std::vector<float> CapturedResurfaceAge;
         std::vector<float> CapturedFoldStrike;
         std::vector<float> CapturedFoldShortening;
+        std::vector<float> CapturedTerraneId;
+        std::vector<float> CapturedPeakBurial;
+        std::vector<float> CapturedPaleoLat;
+        std::vector<float> CapturedPeakDamage;
         int32_t MarkerActiveTilesFinal;
         int32_t MarkerOverflowCount;
+        int32_t MarkerLostCount;
         uint32_t PngWritten;
         uint32_t PngFailed;
     };

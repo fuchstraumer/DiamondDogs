@@ -27,17 +27,16 @@
   }
   #app {
     display: grid;
-    grid-template-rows: 46px 1fr 56px;
+    grid-template-rows: auto 1fr 56px;
     grid-template-columns: 1fr 340px;
     width: 100vw; height: 100vh;
   }
   /* Top bar */
   #topbar {
     grid-column: 1 / -1;
-    display: flex; align-items: center; gap: 7px;
-    padding: 0 12px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px;
+    padding: 6px 12px;
     background: var(--panel); border-bottom: 1px solid var(--border);
-    overflow-x: auto; white-space: nowrap;
   }
   .brand { font-weight: 700; color: var(--accent); letter-spacing: 0.4px; margin-right: 4px; }
   select, button, input[type="text"], textarea {
@@ -50,7 +49,7 @@
   button:hover { border-color: var(--accent); }
   button.active { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
   .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
-  #layer-pills { display: flex; gap: 4px; align-items: center; }
+  #layer-pills { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .pill { padding: 3px 7px; border-radius: 3px; font-size: 11.5px; font-family: var(--mono); }
   .pill kbd { opacity: 0.55; font-size: 10px; margin-right: 3px; }
 
@@ -334,8 +333,87 @@
     }
   ];
 
+  const MARKER_LAYERS = [
+    {
+      id: "rock_family", label: "Rock Family", key: "", col: -3, row: -3, raw: true,
+      desc: "Dominant basement rock_family from markers (LD3). Rose = granitic craton, olive = shale/slate, violet = metamorphic, coral = felsic arc, charcoal = mafic basalt.",
+      grad: "linear-gradient(90deg, #3e4452 0%, #da7868 20%, #da9caa 40%, #d8b872 60%, #768a68 80%, #906aae 100%)",
+      ticks: ["Mafic", "Felsic", "Granitic", "Sand", "Shale", "Meta"]
+    },
+    {
+      id: "terrane_id", label: "Terrane ID", key: "", col: -3, row: -3, raw: true,
+      desc: "Dominant 11-bit terrane / event ID (mode per cell). Neighbouring colours show tectonic sutures and distinct strata seeds.",
+      grad: "linear-gradient(90deg, #d96b6b 0%, #d9c86b 25%, #6bd98a 50%, #6ba8d9 75%, #c06bd9 100%)",
+      ticks: ["Distinct terrane / event IDs (categorical)"]
+    },
+    {
+      id: "fold_shortening", label: "Fold Short", key: "", col: -3, row: -3, raw: true,
+      desc: "Accumulated fold shortening lambda_min from deformation gradient F (LD1). Dark = undeformed (1.0), magenta = moderate (0.5), yellow = tight folds (<= 0.2).",
+      grad: "linear-gradient(90deg, #161824 0%, #783068 45%, #d95a4a 75%, #fff066 100%)",
+      ticks: ["1.0 (flat)", "0.7", "0.5", "0.2 (tight)"]
+    },
+    {
+      id: "fold_strike", label: "Fold Strike", key: "", col: -3, row: -3, raw: true,
+      desc: "Principal fold strike azimuth (180-deg cyclic hue wheel), brightness modulated by shortening (1 - lambda_min).",
+      grad: "linear-gradient(90deg, #f54242 0%, #f5e642 25%, #42f57b 50%, #427bf5 75%, #f54242 100%)",
+      ticks: ["0 deg (N-S)", "45 deg", "90 deg (E-W)", "135 deg", "180 deg"]
+    },
+    {
+      id: "resurface_age", label: "Resurf Age", key: "", col: -3, row: -3, raw: true,
+      desc: "Time since last volcanic/arc/LIP resurfacing (LD6). Gold = fresh (< 30 My), coral/violet = mid-age, dark indigo = ancient untouched craton.",
+      grad: "linear-gradient(90deg, #fae14b 0%, #d96b52 38%, #6b4896 72%, #24264f 100%)",
+      ticks: ["0 My (fresh)", "Mid", "Ancient"]
+    },
+    {
+      id: "peak_burial", label: "Peak Burial", key: "", col: -3, row: -3, raw: true,
+      desc: "Running maximum crustal thickness (km) experienced by markers (7-bit Meta). Separates slate (< 40 km), schist (40-55 km), and gneiss (> 55 km).",
+      grad: "linear-gradient(90deg, #1c1878 0%, #8a2c8a 38%, #eb8a2f 74%, #ffffff 100%)",
+      ticks: ["25 km", "40 km", "55 km", "70+ km"]
+    },
+    {
+      id: "exhumation", label: "Exhumation", key: "", col: -3, row: -3, raw: true,
+      desc: "Exhumed depth max(peak_burial - T_now, 0) in km. Bright cyan/gold highlights deep orogenic roots brought back toward the surface.",
+      grad: "linear-gradient(90deg, #182030 0%, #1d788a 42%, #44d4c4 75%, #f5e862 100%)",
+      ticks: ["0 km", "8 km", "16 km", "25+ km"]
+    },
+    {
+      id: "paleo_lat", label: "Paleo Lat", key: "", col: -3, row: -3, raw: true,
+      desc: "Palaeolatitude sin(lat) recorded when crust formed (6-bit Meta). Gold = equatorial tropics, cyan = southern high lat, cobalt = northern high lat.",
+      grad: "linear-gradient(90deg, #288cb8 0%, #f0c448 50%, #3b68c7 100%)",
+      ticks: ["South Pole", "Equator", "North Pole"]
+    },
+    {
+      id: "peak_damage", label: "Peak Damage", key: "", col: -3, row: -3, raw: true,
+      desc: "Running maximum rift/fault damage D (3-bit Meta). Bright gold/crimson marks active and fossil fault corridors.",
+      grad: "linear-gradient(90deg, #2a303c 0%, #a82834 45%, #f5a623 78%, #fff275 100%)",
+      ticks: ["0 (intact)", "0.5", "1.0", "1.5+ (fault)"]
+    },
+    {
+      id: "lip", label: "LIP Cover", key: "", col: -3, row: -3, raw: true,
+      desc: "Flood basalt / Large Igneous Province cover thickness (km) advected on markers.",
+      grad: "linear-gradient(90deg, #20242e 0%, #9e3a1e 45%, #e88424 78%, #ffd25a 100%)",
+      ticks: ["0 km", "2 km", "5 km", "8+ km"]
+    }
+  ];
+
   function activeLayers() {
-    return (state.run && state.run.kind === "visdev") ? VISDEV_LAYERS : LAYERS;
+    if (state.run && state.run.kind === "visdev") return VISDEV_LAYERS;
+    const extra = (state.run && Array.isArray(state.run.marker_layers))
+      ? MARKER_LAYERS.filter(l => state.run.marker_layers.includes(l.id))
+      : [];
+    return LAYERS.concat(extra);
+  }
+
+  function layerImageUrl(run, frame, layerId) {
+    const layer = getLayer(layerId);
+    if (layer && layer.raw) {
+      const fi = frame ? frame.idx : 0;
+      return `/api/layer?run=${encodeURIComponent(run.id)}&frame=${fi}&layer=${encodeURIComponent(layerId)}`;
+    }
+    if (layerId === "polar") {
+      return fileUrl(run.id, run.polar_file || "sheet_polar_final.png");
+    }
+    return frame ? fileUrl(run.id, frame.file) : null;
   }
 
   const state = {
@@ -636,17 +714,18 @@
     const frame = currentFrameObj(state.run, state.frameIdx);
     if (!frame) return;
     const activeId = (state.layerId === "sheet" || state.layerId === "polar") ? activeLayers()[0].id : state.layerId;
-    const imgA = loadImage(fileUrl(state.run.id, frame.file), () => render());
+    const urlA = layerImageUrl(state.run, frame, activeId);
+    const imgA = loadImage(urlA, () => render());
     const readyA = uploadGlobeTexture(0, globe.texA, imgA, activeId, "keyA");
 
     let wipeOn = false;
     if (isWipeActive()) {
       let imgB = imgA;
       let layerB = state.compareLayerId || activeId;
-      if (state.compareRun) {
-        const frameB = matchCompareFrame(state.compareRun, frame);
-        if (frameB) imgB = loadImage(fileUrl(state.compareRun.id, frameB.file), () => render());
-      }
+      const runB = state.compareRun || state.run;
+      const frameB = state.compareRun ? matchCompareFrame(state.compareRun, frame) : frame;
+      const urlB = frameB ? layerImageUrl(runB, frameB, layerB) : null;
+      if (urlB) imgB = loadImage(urlB, () => render());
       wipeOn = uploadGlobeTexture(1, globe.texB, imgB, layerB, "keyB");
       const rightLabel = state.compareRun
         ? `${state.compareRun.id.split("/").pop()} (${getLayer(layerB).label})`
@@ -774,7 +853,7 @@
   function drawLayerSlice(img, run, layerId, dx, dy, dw, dh) {
     if (!img || !img.complete || img.naturalWidth === 0) return;
     const layer = getLayer(layerId);
-    if (layer.id === "sheet" || layer.id === "polar") {
+    if (layer.raw || layer.id === "sheet" || layer.id === "polar") {
       ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
       return;
     }
@@ -824,10 +903,10 @@
     const dh = h * state.zoom;
 
     const frame = currentFrameObj(state.run, state.frameIdx);
-    const primaryFile = (state.layerId === "polar") ? (state.run.polar_file || "sheet_polar_final.png") : (frame ? frame.file : null);
+    const primaryUrl = layerImageUrl(state.run, frame, state.layerId);
 
-    if (primaryFile) {
-      const imgA = loadImage(fileUrl(state.run.id, primaryFile), () => render());
+    if (primaryUrl) {
+      const imgA = loadImage(primaryUrl, () => render());
       drawLayerSlice(imgA, state.run, state.layerId, dx, dy, dw, dh);
 
       if (isWipeActive() && frame) {
@@ -839,8 +918,14 @@
         if (state.compareRun) {
           runB = state.compareRun;
           const frameB = matchCompareFrame(runB, frame);
-          if (frameB) {
-            imgB = loadImage(fileUrl(runB.id, frameB.file), () => render());
+          const urlB = frameB ? layerImageUrl(runB, frameB, layerB) : null;
+          if (urlB) {
+            imgB = loadImage(urlB, () => render());
+          }
+        } else {
+          const urlB = layerImageUrl(state.run, frame, layerB);
+          if (urlB) {
+            imgB = loadImage(urlB, () => render());
           }
         }
 

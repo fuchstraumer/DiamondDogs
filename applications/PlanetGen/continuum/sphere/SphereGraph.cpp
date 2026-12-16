@@ -96,7 +96,7 @@ namespace continuum::sphere
         }
 
         const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
-        const int32_t markerPoolTiles = (mesh.Order <= 6u)
+        const int32_t markerPoolTiles = (mesh.Order <= 7u)
             ? markerTileCount
             : std::max(64, (markerTileCount * 4) / 5);
         const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
@@ -174,6 +174,7 @@ namespace continuum::sphere
             graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = cellF1Bytes * k_MarkerFamilyCount });
             graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = cellF1Bytes });
             graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = cellF4Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = cellF4Bytes });
         }
 
         const auto declarePersistent = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)

@@ -5,6 +5,44 @@ __include Sphere.Markers.Common;
 // Marker Advection (RK2 + Deformation Gradient F) and Inter-Tile Migration
 // =============================================================================
 
+internal float3 EvalInterpolatedVel(uint cellIdx, float3 p)
+{
+    const float3 r = CellPosIn[cellIdx].xyz;
+    const float3 dxKm = ProjectTangent(p - r, r) * Uniforms.PlanetRadiusKm;
+    const float3 v = VelIn[cellIdx].xyz + EvalCellGradAlong(cellIdx, dxKm);
+    return ProjectTangent(v, p);
+}
+
+internal float3 EvalInterpolatedGradAlong(uint cellIdx, float3 p, float3 dir)
+{
+    const float dAng = Uniforms.DxKm / max(Uniforms.PlanetRadiusKm, 1.0f);
+    const float eps2 = 0.25f * dAng * dAng;
+
+    const float3 dSelf = p - CellPosIn[cellIdx].xyz;
+    const float wSelf = 1.0f / (dot(dSelf, dSelf) + eps2);
+    float3 accum = wSelf * EvalCellGradAlong(cellIdx, dir);
+    float wSum = wSelf;
+
+    const uint4 packedEdges = CellEdgesIn[cellIdx];
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], cellIdx);
+
+        if (ThicknessIn[nb] > k_MarkerAliveThickKm)
+        {
+            const float3 dNb = p - CellPosIn[nb].xyz;
+            const float wNb = 1.0f / (dot(dNb, dNb) + eps2);
+            accum += wNb * EvalCellGradAlong(nb, dir);
+            wSum += wNb;
+        }
+    }
+
+    return accum / max(wSum, k_SmallEps);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void MarkerAdvectCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
@@ -41,12 +79,12 @@ void MarkerAdvectCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
 
         const float3 p0 = OctDecode(rec.OctPos);
         const uint cell0 = HealpixVecToPix(p0, Uniforms.Order);
-        const float3 v0 = VelIn[cell0].xyz;
+        const float3 v0 = EvalInterpolatedVel(cell0, p0);
 
-        // RK2 midpoint advection on the unit sphere
+        // RK2 midpoint advection on the unit sphere with sub-cell velocity interpolation
         const float3 pMid = normalize(p0 + halfDtOverR * v0);
         const uint cellMid = HealpixVecToPix(pMid, Uniforms.Order);
-        const float3 vMid = VelIn[cellMid].xyz;
+        const float3 vMid = EvalInterpolatedVel(cellMid, pMid);
         const float3 p1 = normalize(p0 + dtOverR * vMid);
 
         // LD1: integrate deformation gradient F <- (I + dt * grad v) F and parallel-transport to p1
@@ -55,37 +93,16 @@ void MarkerAdvectCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
         float3 e1 = rec.F.x * t1Old + rec.F.z * t2Old;
         float3 e2 = rec.F.y * t1Old + rec.F.w * t2Old;
 
-        e1 += Uniforms.DtMy * EvalCellGradAlong(cellMid, e1);
-        e2 += Uniforms.DtMy * EvalCellGradAlong(cellMid, e2);
+        e1 += Uniforms.DtMy * EvalInterpolatedGradAlong(cellMid, pMid, e1);
+        e2 += Uniforms.DtMy * EvalInterpolatedGradAlong(cellMid, pMid, e2);
 
         e1 = ParallelTransport(e1, p0, p1);
         e2 = ParallelTransport(e2, p0, p1);
 
-        // Guard against extreme singular-value overflow over 1000+ My while preserving strike direction
-        const float len1 = length(e1);
-        const float len2 = length(e2);
-
-        if (len1 > 50.0f)
-        {
-            e1 *= (50.0f / len1);
-        }
-        else if (len1 < 0.02f && len1 > k_SmallEps)
-        {
-            e1 *= (0.02f / len1);
-        }
-
-        if (len2 > 50.0f)
-        {
-            e2 *= (50.0f / len2);
-        }
-        else if (len2 < 0.02f && len2 > k_SmallEps)
-        {
-            e2 *= (0.02f / len2);
-        }
-
         float3 t1New, t2New;
         CubeTangentBasis(p1, t1New, t2New);
-        rec.F = float4(dot(e1, t1New), dot(e2, t1New), dot(e1, t2New), dot(e2, t2New));
+        const float4 fNew = float4(dot(e1, t1New), dot(e2, t1New), dot(e1, t2New), dot(e2, t2New));
+        rec.F = ClampDeformationGradient(fNew, 0.02f, 50.0f);
         rec.OctPos = OctEncode(p1);
 
         const uint cell1 = HealpixVecToPix(p1, Uniforms.Order);
@@ -113,6 +130,10 @@ void MarkerAdvectCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
                 MarkerMigrateBufRW[uint(dst)] = rec;
                 MarkerMigrateCellRW[uint(dst)] = cell1;
             }
+            else
+            {
+                InterlockedAdd(MarkerAllocatorRW[k_AllocSlotLostCount], 1);
+            }
         }
     }
 }
@@ -122,7 +143,7 @@ void MarkerAdvectCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
 void MarkerMigrateCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
-    const uint count = min(uint(max(MarkerAllocatorIn[k_AllocSlotMigrateCount], 0)), Uniforms.MarkerMigrateCap);
+    const uint count = min(uint(max(MarkerAllocatorRW[k_AllocSlotMigrateCount], 0)), Uniforms.MarkerMigrateCap);
 
     if (idx >= count)
     {
@@ -135,6 +156,7 @@ void MarkerMigrateCS(uint3 tid : SV_DispatchThreadID)
 
     if (poolTile == k_MarkerNoTile)
     {
+        InterlockedAdd(MarkerAllocatorRW[k_AllocSlotLostCount], 1);
         return;
     }
 
@@ -144,5 +166,9 @@ void MarkerMigrateCS(uint3 tid : SV_DispatchThreadID)
     if (slot < k_MarkerTileCapacity)
     {
         MarkerPoolRW[poolTile * k_MarkerTileCapacity + slot] = MarkerMigrateBufIn[idx];
+    }
+    else
+    {
+        InterlockedAdd(MarkerAllocatorRW[k_AllocSlotLostCount], 1);
     }
 }

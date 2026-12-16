@@ -5,6 +5,27 @@ __include Sphere.Markers.Common;
 // Sparse 8x8 Tile Pool Allocator: Init, Seed, Frame Clear, Alloc, and Release
 // =============================================================================
 
+internal uint TryAllocPoolTile()
+{
+    int curTop = MarkerAllocatorRW[k_AllocSlotFreeTop];
+
+    while (curTop > 0)
+    {
+        int orig = 0;
+        InterlockedCompareExchange(MarkerAllocatorRW[k_AllocSlotFreeTop], curTop, curTop - 1, orig);
+
+        if (orig == curTop)
+        {
+            return uint(MarkerAllocatorRW[k_AllocFreeBase + uint(curTop - 1)]);
+        }
+
+        curTop = orig;
+    }
+
+    InterlockedAdd(MarkerAllocatorRW[k_AllocSlotOverflow], 1);
+    return k_MarkerNoTile;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MarkerInitPoolCS(uint3 tid : SV_DispatchThreadID)
@@ -18,6 +39,7 @@ void MarkerInitPoolCS(uint3 tid : SV_DispatchThreadID)
         MarkerAllocatorRW[k_AllocSlotFreeTop] = int(poolTiles);
         MarkerAllocatorRW[k_AllocSlotOverflow] = 0;
         MarkerAllocatorRW[k_AllocSlotMigrateCount] = 0;
+        MarkerAllocatorRW[k_AllocSlotLostCount] = 0;
     }
 
     if (idx < poolTiles)
@@ -68,18 +90,12 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
 
         if (running > 0u)
         {
-            int prevTop = 0;
-            InterlockedAdd(MarkerAllocatorRW[k_AllocSlotFreeTop], -1, prevTop);
+            poolTile = TryAllocPoolTile();
 
-            if (prevTop > 0)
+            if (poolTile != k_MarkerNoTile)
             {
-                poolTile = uint(MarkerAllocatorRW[k_AllocFreeBase + uint(prevTop - 1)]);
                 MarkerPageTableRW[tile] = poolTile;
                 MarkerTileCountRW[tile] = running;
-            }
-            else
-            {
-                InterlockedAdd(MarkerAllocatorRW[k_AllocSlotOverflow], 1);
             }
         }
 
@@ -101,6 +117,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
 
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         return;
     }
@@ -114,7 +131,9 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const uint family = InitialFamilyFromTrait(traitNorm);
         const float lipVal = LipIn[cell];
         const uint packedHalfs = PackMarkerHalfs(0.0f, lipVal);
-        const uint meta = PackMarkerMeta(family, true);
+        const uint province = CoarseProvinceOfCell(cell);
+        const uint terraneId = 1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask);
+        const uint meta = PackMarkerMetaFull(family, true, terraneId, tSelf, r.z, 0.0f);
 
         [unroll]
         for (uint k = 0u; k < k_MarkerSeedPerCell; ++k)
@@ -134,6 +153,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
 
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        MarkerHistoryOut[cell] = float4(float(terraneId), DecodePeakThick(meta), DecodePaleoSinLat(meta), 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];
     }
     else
@@ -145,6 +165,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
 
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
     }
 
@@ -207,12 +228,10 @@ void MarkerAllocTilesCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    int prevTop = 0;
-    InterlockedAdd(MarkerAllocatorRW[k_AllocSlotFreeTop], -1, prevTop);
+    const uint poolTile = TryAllocPoolTile();
 
-    if (prevTop > 0)
+    if (poolTile != k_MarkerNoTile)
     {
-        const uint poolTile = uint(MarkerAllocatorRW[k_AllocFreeBase + uint(prevTop - 1)]);
         MarkerPageTableRW[tile] = poolTile;
         MarkerTileCountRW[tile] = 0u;
 
@@ -222,10 +241,6 @@ void MarkerAllocTilesCS(uint3 tid : SV_DispatchThreadID)
         {
             MarkerPoolRW[tileBase + s].Meta = 0u;
         }
-    }
-    else
-    {
-        InterlockedAdd(MarkerAllocatorRW[k_AllocSlotOverflow], 1);
     }
 }
 

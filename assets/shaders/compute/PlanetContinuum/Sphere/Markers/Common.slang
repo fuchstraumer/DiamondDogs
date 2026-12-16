@@ -17,10 +17,28 @@ static const uint k_MarkerMinPerCell = 3u;
 static const uint k_MarkerSeedPerCell = 4u;
 static const uint k_MarkerMaxPerCell = 8u;
 
+// Meta word bit layout (32 bits total):
+//   bits  0..3  (4b): rockFamily   (0..6)
+//   bit   4     (1b): alive
+//   bits  5..15 (11b): terraneId   (0..2047, 0 = none/ocean)
+//   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
+//   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
+//   bits 29..31 (3b): peakDamage   (D in [0, 1.5] -> 0..7, ~0.21 steps)
+static const uint k_MetaTerraneShift = 5u;
+static const uint k_MetaTerraneMask = 0x7FFu;
+static const uint k_MetaPeakThickShift = 16u;
+static const uint k_MetaPeakThickMask = 0x7Fu;
+static const uint k_MetaPaleoLatShift = 23u;
+static const uint k_MetaPaleoLatMask = 0x3Fu;
+static const uint k_MetaPeakDamageShift = 29u;
+static const uint k_MetaPeakDamageMask = 0x07u;
+static const float k_MetaPeakDamageMax = 1.5f;
+
 static const int k_AllocSlotFreeTop = 0;
 static const int k_AllocSlotOverflow = 1;
 static const int k_AllocSlotMigrateCount = 2;
-static const uint k_AllocFreeBase = 3u;
+static const int k_AllocSlotLostCount = 3;
+static const uint k_AllocFreeBase = 4u;
 
 static const float k_MarkerSeedThickKm = 0.5f;
 static const float k_MarkerAliveThickKm = 0.25f;
@@ -38,7 +56,8 @@ static const float k_FamilyStiffness[7] =
     0.10f,  // 6: metamorphic (deformed basement)
 };
 
-groupshared uint gs_MarkerKeys[k_MarkerTileCapacity];
+groupshared uint gs_MarkerKeyHi[k_MarkerTileCapacity];
+groupshared uint gs_MarkerKeyLo[k_MarkerTileCapacity];
 groupshared uint gs_CellStart[k_MarkerTileCells];
 groupshared uint gs_CellEnd[k_MarkerTileCells];
 groupshared uint gs_CellProtoSlot[k_MarkerTileCells];
@@ -108,9 +127,70 @@ internal float UnpackLipKm(uint packedHalfs)
     return f16tof32((packedHalfs >> 16u) & 0xFFFFu);
 }
 
-internal uint PackMarkerMeta(uint rockFamily, bool alive)
+internal uint EncodePeakThick(float thickKm)
 {
-    return (rockFamily & k_MarkerFamilyMask) | (alive ? k_MarkerAliveBit : 0u);
+    return min(uint(max(thickKm, 0.0f) + 0.5f), k_MetaPeakThickMask);
+}
+
+internal float DecodePeakThick(uint meta)
+{
+    return float((meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask);
+}
+
+internal uint EncodePaleoSinLat(float sinLat)
+{
+    return uint(clamp(sinLat * 0.5f + 0.5f, 0.0f, 1.0f) * float(k_MetaPaleoLatMask) + 0.5f);
+}
+
+internal float DecodePaleoSinLat(uint meta)
+{
+    return (float((meta >> k_MetaPaleoLatShift) & k_MetaPaleoLatMask) / float(k_MetaPaleoLatMask)) * 2.0f - 1.0f;
+}
+
+internal uint EncodePeakDamage(float dmg)
+{
+    return uint(clamp(dmg / k_MetaPeakDamageMax, 0.0f, 1.0f) * float(k_MetaPeakDamageMask) + 0.5f);
+}
+
+internal float DecodePeakDamage(uint meta)
+{
+    return (float((meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask) / float(k_MetaPeakDamageMask)) * k_MetaPeakDamageMax;
+}
+
+internal uint UnpackTerraneId(uint meta)
+{
+    return (meta >> k_MetaTerraneShift) & k_MetaTerraneMask;
+}
+
+internal uint PackMarkerMetaFull(uint rockFamily,
+                                 bool alive,
+                                 uint terraneId,
+                                 float peakThickKm,
+                                 float paleoSinLat,
+                                 float peakDamage)
+{
+    return (rockFamily & k_MarkerFamilyMask)
+        | (alive ? k_MarkerAliveBit : 0u)
+        | ((terraneId & k_MetaTerraneMask) << k_MetaTerraneShift)
+        | (EncodePeakThick(peakThickKm) << k_MetaPeakThickShift)
+        | (EncodePaleoSinLat(paleoSinLat) << k_MetaPaleoLatShift)
+        | (EncodePeakDamage(peakDamage) << k_MetaPeakDamageShift);
+}
+
+internal uint UpdateMarkerMetaPeaks(uint meta, float thickKm, float damage)
+{
+    const uint oldThick = (meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask;
+    const uint newThick = max(oldThick, EncodePeakThick(thickKm));
+    const uint oldDmg = (meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask;
+    const uint newDmg = max(oldDmg, EncodePeakDamage(damage));
+    const uint clearMask = ~((k_MetaPeakThickMask << k_MetaPeakThickShift) | (k_MetaPeakDamageMask << k_MetaPeakDamageShift));
+    return (meta & clearMask) | (newThick << k_MetaPeakThickShift) | (newDmg << k_MetaPeakDamageShift);
+}
+
+internal uint CoarseProvinceOfCell(uint cellIdx)
+{
+    const uint shift = (Uniforms.Order > 2u) ? (2u * (Uniforms.Order - 2u)) : 0u;
+    return cellIdx >> shift;
 }
 
 internal uint HashUint(uint x)
@@ -121,6 +201,60 @@ internal uint HashUint(uint x)
     x *= 0x846CA68Bu;
     x ^= x >> 16u;
     return x;
+}
+
+internal void HashOctPos(float2 octPos, out uint h1, out uint h2)
+{
+    const uint x = asuint(octPos.x);
+    const uint y = asuint(octPos.y);
+    h1 = HashUint(x ^ HashUint(y + 0x9E3779B9u));
+    h2 = HashUint(y ^ HashUint(x + 0x85EBCA6Bu));
+}
+
+// Clamps the singular values of a 2x2 deformation gradient F = [[x, y], [z, w]] to [minSv, maxSv]
+// via exact 2x2 SVD only when a bound is exceeded, preserving principal stretch directions and orientation.
+internal float4 ClampDeformationGradient(float4 F, float minSv, float maxSv)
+{
+    const float c00 = F.x * F.x + F.z * F.z;
+    const float c01 = F.x * F.y + F.z * F.w;
+    const float c11 = F.y * F.y + F.w * F.w;
+    const float tr = c00 + c11;
+    const float diff = c00 - c11;
+    const float rad = sqrt(max(0.25f * diff * diff + c01 * c01, 0.0f));
+    const float lam1 = max(0.5f * tr + rad, 0.0f);
+    const float lam2 = max(0.5f * tr - rad, 0.0f);
+    const float s1 = sqrt(lam1);
+    const float s2 = sqrt(lam2);
+
+    if (s1 <= maxSv && s2 >= minSv)
+    {
+        return F;
+    }
+
+    float2 v1 = float2(1.0f, 0.0f);
+
+    if (rad > 1e-6f)
+    {
+        v1 = (abs(c01) > 1e-7f)
+            ? normalize(float2(lam1 - c11, c01))
+            : ((c00 >= c11) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f));
+    }
+
+    const float2 v2 = float2(-v1.y, v1.x);
+    const float2 fv1 = float2(F.x * v1.x + F.y * v1.y, F.z * v1.x + F.w * v1.y);
+    const float fv1Len = length(fv1);
+    const float2 u1 = (fv1Len > k_SmallEps) ? (fv1 / fv1Len) : float2(1.0f, 0.0f);
+    const float detSign = ((F.x * F.w - F.y * F.z) >= 0.0f) ? 1.0f : -1.0f;
+    const float2 u2 = float2(-u1.y, u1.x) * detSign;
+
+    const float s1c = clamp(s1, minSv, maxSv);
+    const float s2c = clamp(s2, minSv, maxSv);
+
+    return float4(
+        s1c * u1.x * v1.x + s2c * u2.x * v2.x,
+        s1c * u1.x * v1.y + s2c * u2.x * v2.y,
+        s1c * u1.y * v1.x + s2c * u2.y * v2.x,
+        s1c * u1.y * v1.y + s2c * u2.y * v2.y);
 }
 
 internal float3 JitterCellPosition(uint cellIdx, uint slotSeed, float3 cellCenter)

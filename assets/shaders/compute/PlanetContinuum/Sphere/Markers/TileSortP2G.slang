@@ -5,6 +5,21 @@ __include Sphere.Markers.Common;
 // Per-Tile 2-Wave Bitonic Sort (8 keys/thread), Reseed/Prune, P2G, and Trait Smooth
 // =============================================================================
 
+internal void CompareSwapMarkerKey(inout uint hiA, inout uint loA, inout uint hiB, inout uint loB, bool ascending)
+{
+    const bool aGreater = (hiA > hiB) || (hiA == hiB && loA > loB);
+
+    if (aGreater == ascending)
+    {
+        const uint tHi = hiA;
+        const uint tLo = loA;
+        hiA = hiB;
+        loA = loB;
+        hiB = tHi;
+        loB = tLo;
+    }
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
@@ -33,6 +48,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -40,9 +56,11 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
     const uint tileBase = poolTile * k_MarkerTileCapacity;
 
-    // Step 1: Load 8 keys per thread (64 threads x 8 = 512 slots)
+    // Step 1: Load 8 keys per thread (64 threads x 8 = 512 slots).
+    // Deterministic 48-bit OctPos hash breaks intra-cell ties independently of MarkerMigrateCS slot order.
     static const uint k_KeysPerThread = 8u;
-    uint localKeys[k_KeysPerThread];
+    uint localKeyHi[k_KeysPerThread];
+    uint localKeyLo[k_KeysPerThread];
     const uint localKeyStart = lane * k_KeysPerThread;
 
     [unroll]
@@ -54,11 +72,15 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         if ((rec.Meta & k_MarkerAliveBit) != 0u)
         {
             const uint lc = HealpixVecToPix(OctDecode(rec.OctPos), Uniforms.Order) & 63u;
-            localKeys[k] = (lc << 10u) | slot;
+            uint h1, h2;
+            HashOctPos(rec.OctPos, h1, h2);
+            localKeyHi[k] = (lc << 25u) | (h1 & 0x01FFFFFFu);
+            localKeyLo[k] = (h2 & 0xFFFFFE00u) | (slot & 0x1FFu);
         }
         else
         {
-            localKeys[k] = 0xFFFFFFFFu;
+            localKeyHi[k] = 0xFFFFFFFFu;
+            localKeyLo[k] = 0xFFFFFFFFu;
         }
     }
 
@@ -76,10 +98,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 {
                     const uint partner = i | stride;
                     const bool ascending = ((localKeyStart + i) & stepSize) == 0u;
-                    const uint a = localKeys[i];
-                    const uint b = localKeys[partner];
-                    localKeys[i] = ascending ? min(a, b) : max(a, b);
-                    localKeys[partner] = ascending ? max(a, b) : min(a, b);
+                    CompareSwapMarkerKey(localKeyHi[i], localKeyLo[i], localKeyHi[partner], localKeyLo[partner], ascending);
                 }
             }
         }
@@ -104,9 +123,16 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 for (uint i = 0u; i < k_KeysPerThread; ++i)
                 {
                     const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
-                    const uint val = localKeys[i];
-                    const uint partnerVal = WaveReadLaneAt(val, partnerLane);
-                    localKeys[i] = (isLow == ascending) ? min(val, partnerVal) : max(val, partnerVal);
+                    const uint valHi = localKeyHi[i];
+                    const uint valLo = localKeyLo[i];
+                    const uint partnerHi = WaveReadLaneAt(valHi, partnerLane);
+                    const uint partnerLo = WaveReadLaneAt(valLo, partnerLane);
+                    const bool partnerSmaller = (partnerHi < valHi) || (partnerHi == valHi && partnerLo < valLo);
+                    const bool takePartner = (isLow == ascending)
+                        ? partnerSmaller
+                        : (!partnerSmaller && (partnerHi != valHi || partnerLo != valLo));
+                    localKeyHi[i] = takePartner ? partnerHi : valHi;
+                    localKeyLo[i] = takePartner ? partnerLo : valLo;
                 }
             }
             else
@@ -118,10 +144,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                     {
                         const uint partner = i | waveStride;
                         const bool ascending = ((localKeyStart + i) & waveStepSize) == 0u;
-                        const uint a = localKeys[i];
-                        const uint b = localKeys[partner];
-                        localKeys[i] = ascending ? min(a, b) : max(a, b);
-                        localKeys[partner] = ascending ? max(a, b) : min(a, b);
+                        CompareSwapMarkerKey(localKeyHi[i], localKeyLo[i], localKeyHi[partner], localKeyLo[partner], ascending);
                     }
                 }
             }
@@ -132,7 +155,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     [unroll]
     for (uint k = 0u; k < k_KeysPerThread; ++k)
     {
-        gs_MarkerKeys[localKeyStart + k] = localKeys[k];
+        gs_MarkerKeyHi[localKeyStart + k] = localKeyHi[k];
+        gs_MarkerKeyLo[localKeyStart + k] = localKeyLo[k];
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -149,14 +173,15 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const uint low = block * (stride << 1u) + offset;
                 const uint high = low + stride;
                 const bool ascending = (low & stepSize) == 0u;
-                const uint lowKey = gs_MarkerKeys[low];
-                const uint highKey = gs_MarkerKeys[high];
-
-                if ((lowKey > highKey) == ascending)
-                {
-                    gs_MarkerKeys[low] = highKey;
-                    gs_MarkerKeys[high] = lowKey;
-                }
+                uint lowHi = gs_MarkerKeyHi[low];
+                uint lowLo = gs_MarkerKeyLo[low];
+                uint highHi = gs_MarkerKeyHi[high];
+                uint highLo = gs_MarkerKeyLo[high];
+                CompareSwapMarkerKey(lowHi, lowLo, highHi, highLo, ascending);
+                gs_MarkerKeyHi[low] = lowHi;
+                gs_MarkerKeyLo[low] = lowLo;
+                gs_MarkerKeyHi[high] = highHi;
+                gs_MarkerKeyLo[high] = highLo;
             }
 
             GroupMemoryBarrierWithGroupSync();
@@ -165,7 +190,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         [unroll]
         for (uint k = 0u; k < k_KeysPerThread; ++k)
         {
-            localKeys[k] = gs_MarkerKeys[localKeyStart + k];
+            localKeyHi[k] = gs_MarkerKeyHi[localKeyStart + k];
+            localKeyLo[k] = gs_MarkerKeyLo[localKeyStart + k];
         }
 
         for (uint waveStride = waveBlockSize >> 1u; waveStride > 0u; waveStride >>= 1u)
@@ -180,9 +206,16 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 for (uint i = 0u; i < k_KeysPerThread; ++i)
                 {
                     const bool ascending = ((localKeyStart + i) & stepSize) == 0u;
-                    const uint val = localKeys[i];
-                    const uint partnerVal = WaveReadLaneAt(val, partnerLane);
-                    localKeys[i] = (isLow == ascending) ? min(val, partnerVal) : max(val, partnerVal);
+                    const uint valHi = localKeyHi[i];
+                    const uint valLo = localKeyLo[i];
+                    const uint partnerHi = WaveReadLaneAt(valHi, partnerLane);
+                    const uint partnerLo = WaveReadLaneAt(valLo, partnerLane);
+                    const bool partnerSmaller = (partnerHi < valHi) || (partnerHi == valHi && partnerLo < valLo);
+                    const bool takePartner = (isLow == ascending)
+                        ? partnerSmaller
+                        : (!partnerSmaller && (partnerHi != valHi || partnerLo != valLo));
+                    localKeyHi[i] = takePartner ? partnerHi : valHi;
+                    localKeyLo[i] = takePartner ? partnerLo : valLo;
                 }
             }
             else
@@ -194,10 +227,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                     {
                         const uint partner = i | waveStride;
                         const bool ascending = ((localKeyStart + i) & stepSize) == 0u;
-                        const uint a = localKeys[i];
-                        const uint b = localKeys[partner];
-                        localKeys[i] = ascending ? min(a, b) : max(a, b);
-                        localKeys[partner] = ascending ? max(a, b) : min(a, b);
+                        CompareSwapMarkerKey(localKeyHi[i], localKeyLo[i], localKeyHi[partner], localKeyLo[partner], ascending);
                     }
                 }
             }
@@ -206,7 +236,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         [unroll]
         for (uint k = 0u; k < k_KeysPerThread; ++k)
         {
-            gs_MarkerKeys[localKeyStart + k] = localKeys[k];
+            gs_MarkerKeyHi[localKeyStart + k] = localKeyHi[k];
+            gs_MarkerKeyLo[localKeyStart + k] = localKeyLo[k];
         }
 
         GroupMemoryBarrierWithGroupSync();
@@ -221,18 +252,18 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     for (uint k = 0u; k < k_KeysPerThread; ++k)
     {
         const uint i = localKeyStart + k;
-        const uint key = gs_MarkerKeys[i];
+        const uint keyHi = gs_MarkerKeyHi[i];
 
-        if (key != 0xFFFFFFFFu)
+        if (keyHi != 0xFFFFFFFFu)
         {
-            const uint lc = key >> 10u;
+            const uint lc = (keyHi >> 25u) & 63u;
 
-            if (i == 0u || (gs_MarkerKeys[i - 1u] >> 10u) != lc)
+            if (i == 0u || ((gs_MarkerKeyHi[i - 1u] >> 25u) & 63u) != lc)
             {
                 gs_CellStart[lc] = i;
             }
 
-            if (i == (k_MarkerTileCapacity - 1u) || gs_MarkerKeys[i + 1u] == 0xFFFFFFFFu || (gs_MarkerKeys[i + 1u] >> 10u) != lc)
+            if (i == (k_MarkerTileCapacity - 1u) || gs_MarkerKeyHi[i + 1u] == 0xFFFFFFFFu || ((gs_MarkerKeyHi[i + 1u] >> 25u) & 63u) != lc)
             {
                 gs_CellEnd[lc] = i + 1u;
             }
@@ -246,9 +277,11 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     const uint cEnd = gs_CellEnd[lane];
     const uint cCount = (cStart < cEnd) ? (cEnd - cStart) : 0u;
     const float tSelf = ThicknessIn[cell];
+    const float dmgSelf = DamageIn[cell];
     const float3 cellPos = CellPosIn[cell].xyz;
+    const uint province = CoarseProvinceOfCell(cell);
 
-    gs_CellProtoSlot[lane] = (cCount > 0u) ? (gs_MarkerKeys[cStart] & 0x3FFu) : 0xFFFFFFFFu;
+    gs_CellProtoSlot[lane] = (cCount > 0u) ? (gs_MarkerKeyLo[cStart] & 0x1FFu) : 0xFFFFFFFFu;
     GroupMemoryBarrierWithGroupSync();
 
     MarkerRecord kept[k_MarkerMaxPerCell];
@@ -273,7 +306,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             for (uint k = 0u; k < take; ++k)
             {
                 const uint pick = cStart + (k * cCount) / take;
-                const uint srcSlot = gs_MarkerKeys[pick] & 0x3FFu;
+                const uint srcSlot = gs_MarkerKeyLo[pick] & 0x1FFu;
                 kept[k] = MarkerPoolRW[tileBase + srcSlot];
             }
 
@@ -304,32 +337,46 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             if (keptCount > 0u)
             {
                 MarkerRecord clone = kept[0];
-                clone.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
+                const uint srcHash = HashUint(asuint(clone.OctPos.x) ^ (asuint(clone.OctPos.y) * 1664525u));
+                clone.OctPos = OctEncode(JitterCellPosition(cell, srcHash ^ (keptCount * 73856093u + uint(timeMidMy * 10.0f)), cellPos));
                 kept[keptCount] = clone;
             }
             else if (protoSlot != 0xFFFFFFFFu)
             {
                 MarkerRecord clone = MarkerPoolRW[tileBase + protoSlot];
-                clone.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
+                const uint srcHash = HashUint(asuint(clone.OctPos.x) ^ (asuint(clone.OctPos.y) * 1664525u));
+                clone.OctPos = OctEncode(JitterCellPosition(cell, srcHash ^ (keptCount * 73856093u + uint(timeMidMy * 10.0f)), cellPos));
                 kept[keptCount] = clone;
             }
             else
             {
+                // Newly crusted cell with no neighbor in this tile: default to mafic_volcanic (new L0 crust)
+                const uint freshId = 1u + (HashUint((province << 8u) ^ uint(timeMidMy * 0.25f) ^ 0x1A2B3C4Du) % k_MetaTerraneMask);
                 MarkerRecord fresh;
                 fresh.F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 fresh.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
                 fresh.PackedHalfs = PackMarkerHalfs(timeMidMy, 0.0f);
-                fresh.Meta = PackMarkerMeta(4u, true);
+                fresh.Meta = PackMarkerMetaFull(0u, true, freshId, tSelf, cellPos.z, dmgSelf);
                 kept[keptCount] = fresh;
             }
 
             keptCount += 1u;
         }
 
+        // Update running maxima of burial thickness and fault damage for all live markers in this cell
+        for (uint k = 0u; k < keptCount; ++k)
+        {
+            kept[k].Meta = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
+        }
+
+        // LIPs always write lipKm cover and update the surface clock; basement q_k, terraneId, paleoLat, peaks,
+        // and F reset only when basalt dominates the crustal column (thick rift trap / oceanic plateau).
         const float lipAdded = (lipStepFrac > 0.0f) ? (LipDepositIn[cell] * lipStepFrac) : 0.0f;
 
         if (lipAdded > 1e-4f)
         {
+            const uint lipTerraneId = 1u + (HashUint(uint(timeMidMy * 0.1f) ^ 0x55AA33CCu) % k_MetaTerraneMask);
+
             for (uint k = 0u; k < keptCount; ++k)
             {
                 const float prevTime = UnpackResurfaceTimeMy(kept[k].PackedHalfs);
@@ -337,33 +384,35 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float newTime = (newLip >= 0.25f) ? timeMidMy : prevTime;
                 kept[k].PackedHalfs = PackMarkerHalfs(newTime, newLip);
 
-                if (newLip >= 0.25f)
+                if (newLip >= 0.5f * tSelf)
                 {
-                    kept[k].Meta = PackMarkerMeta(0u, true);
-                }
-
-                if (newLip >= 1.5f)
-                {
+                    kept[k].Meta = PackMarkerMetaFull(0u, true, lipTerraneId, tSelf, cellPos.z, 0.0f);
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
         }
 
+        // Arcs update the surface clock across the arc belt and replace basement provenance + reset F in the
+        // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
             ? ArcIn[cell]
             : 0.0f;
 
         if (arcVal > 0.05f)
         {
+            const uint arcTerraneId = 1u + (HashUint((province << 6u) ^ uint(timeMidMy * 0.05f) ^ 0x77EE1122u) % k_MetaTerraneMask);
+
             for (uint k = 0u; k < keptCount; ++k)
             {
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
-                const uint arcFamily = ((k & 1u) == 0u) ? 2u : 1u;
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
-                kept[k].Meta = PackMarkerMeta(arcFamily, true);
 
                 if (arcVal > 0.20f)
                 {
+                    uint h1, h2;
+                    HashOctPos(kept[k].OctPos, h1, h2);
+                    const uint arcFamily = ((h1 & 1u) == 0u) ? 2u : 1u;
+                    kept[k].Meta = PackMarkerMetaFull(arcFamily, true, arcTerraneId, tSelf, cellPos.z, 0.0f);
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -414,6 +463,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -432,16 +482,43 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
     float sumAge = 0.0f;
     float sumLip = 0.0f;
+    float sumPeakThick = 0.0f;
+    float sumPaleoLat = 0.0f;
+    float sumPeakDmg = 0.0f;
     float c00 = 0.0f;
     float c01 = 0.0f;
     float c11 = 0.0f;
 
+    uint bestTerrane = UnpackTerraneId(kept[0].Meta);
+    uint bestTerraneCount = 0u;
+
     for (uint k = 0u; k < keptCount; ++k)
     {
-        const uint fam = min(kept[k].Meta & k_MarkerFamilyMask, k_MarkerFamilyCount - 1u);
+        const uint metaK = kept[k].Meta;
+        const uint fam = min(metaK & k_MarkerFamilyMask, k_MarkerFamilyCount - 1u);
         famCounts[fam] += 1.0f;
         sumAge += max(timeMidMy - UnpackResurfaceTimeMy(kept[k].PackedHalfs), 0.0f);
         sumLip += UnpackLipKm(kept[k].PackedHalfs);
+        sumPeakThick += DecodePeakThick(metaK);
+        sumPaleoLat += DecodePaleoSinLat(metaK);
+        sumPeakDmg += DecodePeakDamage(metaK);
+
+        const uint idK = UnpackTerraneId(metaK);
+        uint idCount = 0u;
+
+        for (uint j = 0u; j < keptCount; ++j)
+        {
+            if (UnpackTerraneId(kept[j].Meta) == idK)
+            {
+                idCount += 1u;
+            }
+        }
+
+        if (idCount > bestTerraneCount)
+        {
+            bestTerraneCount = idCount;
+            bestTerrane = idK;
+        }
 
         const float3 mp = OctDecode(kept[k].OctPos);
         float3 t1, t2;
@@ -495,6 +572,11 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
     const float3 strike3 = normalize(vMax.x * b1 + vMax.y * b2);
     FoldFieldOut[cell] = float4(strike3, shortening);
+    MarkerHistoryOut[cell] = float4(
+        float(bestTerrane),
+        sumPeakThick * invCount,
+        sumPaleoLat * invCount,
+        sumPeakDmg * invCount);
 }
 
 [shader("compute")]

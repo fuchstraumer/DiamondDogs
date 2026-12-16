@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import functools
 import http.server
+import io
 import json
 import math
 import mimetypes
@@ -30,6 +31,7 @@ from collections import OrderedDict
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 TWO_PI = 2.0 * math.pi
 HALF_PI = 0.5 * math.pi
@@ -125,6 +127,266 @@ def _read_png_dimensions(path: str) -> tuple[int, int]:
     return 2304, 768
 
 
+_LUT_LOCK = threading.Lock()
+_LUT_CACHE: dict[tuple[int, int, int], np.ndarray] = {}
+
+ROCK_FAMILY_NAMES = (
+    "mafic_volcanic",
+    "felsic_volcanic",
+    "granitic",
+    "sandstone",
+    "shale_slate",
+    "limestone",
+    "metamorphic",
+)
+
+ROCK_FAMILY_RGB = np.array(
+    [
+        [62, 68, 82],     # 0: mafic_volcanic (basalt charcoal)
+        [218, 120, 104],  # 1: felsic_volcanic (arc coral)
+        [218, 156, 170],  # 2: granitic (craton rose)
+        [216, 184, 114],  # 3: sandstone (tan)
+        [118, 138, 104],  # 4: shale_slate (olive)
+        [208, 202, 184],  # 5: limestone (cream)
+        [144, 106, 174],  # 6: metamorphic (violet)
+    ],
+    dtype=np.uint8,
+)
+
+
+def _spread_bits_16_vec(v: np.ndarray) -> np.ndarray:
+    v = v.astype(np.int32) & 0xFFFF
+    v = (v | (v << 8)) & 0x00FF00FF
+    v = (v | (v << 4)) & 0x0F0F0F0F
+    v = (v | (v << 2)) & 0x33333333
+    v = (v | (v << 1)) & 0x55555555
+    return v
+
+
+def get_equirect_lut(order: int, w: int, h: int) -> np.ndarray:
+    key = (order, w, h)
+    with _LUT_LOCK:
+        cached = _LUT_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    side = 1 << order
+    max_coord = side - 1
+    u = (np.arange(w, dtype=np.float64) + 0.5) / float(w)
+    v = (np.arange(h, dtype=np.float64) + 0.5) / float(h)
+    lon = (u - 0.5) * TWO_PI
+    lat = (0.5 - v) * math.pi
+    lon_g, lat_g = np.meshgrid(lon, lat)
+    cl = np.cos(lat_g)
+    dx = cl * np.cos(lon_g)
+    dy = cl * np.sin(lon_g)
+    dz = np.sin(lat_g)
+    abs_z = np.abs(dz)
+
+    phi = np.arctan2(dy, dx)
+    phi = np.where(phi < 0.0, phi + TWO_PI, phi)
+    quarter_turns = np.minimum(phi * INV_HALF_PI, 3.9999995)
+
+    base_face = np.zeros(dx.shape, dtype=np.int32)
+    face_x = np.zeros(dx.shape, dtype=np.int32)
+    face_y = np.zeros(dx.shape, dtype=np.int32)
+
+    eq = abs_z <= (2.0 / 3.0 + 1.0e-11)
+    if np.any(eq):
+        belt_along = float(side) * (0.5 + quarter_turns[eq])
+        belt_across = float(side) * dz[eq] * 0.75
+        diag_desc = np.floor(belt_along - belt_across).astype(np.int32)
+        diag_asc = np.floor(belt_along + belt_across).astype(np.int32)
+        desc_band = diag_desc >> order
+        asc_band = diag_asc >> order
+        base_face[eq] = np.where(
+            desc_band == asc_band,
+            desc_band | 4,
+            np.where(desc_band < asc_band, desc_band, asc_band + 8),
+        )
+        face_x[eq] = diag_asc & max_coord
+        face_y[eq] = side - (diag_desc & max_coord) - 1
+
+    pol = ~eq
+    if np.any(pol):
+        qt = quarter_turns[pol]
+        quadrant = np.minimum(qt.astype(np.int32), 3)
+        q_frac = qt - quadrant.astype(np.float64)
+        one_minus_abs_z = (dx[pol] * dx[pol] + dy[pol] * dy[pol]) / (1.0 + abs_z[pol])
+        radial_pix = float(side) * np.sqrt(np.maximum(0.0, 3.0 * one_minus_abs_z))
+        cw = np.minimum((q_frac * radial_pix).astype(np.int32), max_coord)
+        ccw = np.minimum(((1.0 - q_frac) * radial_pix).astype(np.int32), max_coord)
+        north = dz[pol] >= 0.0
+        base_face[pol] = np.where(north, quadrant, quadrant + 8)
+        face_x[pol] = np.where(north, side - ccw - 1, cw)
+        face_y[pol] = np.where(north, side - cw - 1, ccw)
+
+    pix = (base_face << (2 * order)) | _spread_bits_16_vec(face_x) | (_spread_bits_16_vec(face_y) << 1)
+    with _LUT_LOCK:
+        _LUT_CACHE[key] = pix
+    return pix
+
+
+def render_raw_layer_png(
+    raw_fields: dict[str, np.ndarray],
+    order: int,
+    frame_idx: int,
+    layer_id: str,
+    w: int = 768,
+    h: int = 384,
+) -> bytes | None:
+    if "thickness_km" not in raw_fields:
+        return None
+
+    pix = get_equirect_lut(order, w, h)
+    t_arr = raw_fields["thickness_km"]
+    fi_t = max(0, min(frame_idx, t_arr.shape[0] - 1))
+    t_img = t_arr[fi_t][pix]
+    land = t_img > 0.25
+    ocean_rgb = np.array([14, 22, 38], dtype=np.uint8)
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+
+    if layer_id == "rock_family" and "rock_family" in raw_fields:
+        arr = raw_fields["rock_family"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        dom = np.argmax(arr[fi], axis=-1)[pix]
+        rgb = ROCK_FAMILY_RGB[dom]
+    elif layer_id == "resurface_age" and "resurface_age" in raw_fields:
+        arr = raw_fields["resurface_age"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        age = arr[fi][pix]
+        max_age = max(float(np.percentile(age[land], 98)) if np.any(land) else 240.0, 20.0)
+        u = np.clip(age / max_age, 0.0, 1.0)
+        # Young = bright gold, mid = coral/violet, ancient = deep indigo
+        rgb = np.stack(
+            [
+                250 - 200 * np.clip(u * 1.35, 0.0, 1.0),
+                225 - 195 * np.clip(u * 1.45, 0.0, 1.0),
+                75 + 115 * np.sin(u * math.pi) - 20 * u,
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "fold_shortening" and "fold_shortening" in raw_fields:
+        arr = raw_fields["fold_shortening"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        # 1.0 = undeformed (dark), 0.2 = intense folding (bright yellow)
+        u = np.clip((1.0 - arr[fi][pix]) / 0.8, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                22 + 233 * np.clip(u * 1.6, 0.0, 1.0),
+                24 + 216 * np.clip(u * 1.5 - 0.35, 0.0, 1.0),
+                36 + 110 * np.sin(u * math.pi) - 20 * u,
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "fold_strike" and "fold_strike" in raw_fields:
+        arr = raw_fields["fold_strike"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        st = arr[fi][pix]
+        u_lon = (np.arange(w, dtype=np.float32) + 0.5) / float(w)
+        v_lat = (np.arange(h, dtype=np.float32) + 0.5) / float(h)
+        lon_g, lat_g = np.meshgrid((u_lon - 0.5) * TWO_PI, (0.5 - v_lat) * math.pi)
+        east_x, east_y = -np.sin(lon_g), np.cos(lon_g)
+        north_x = -np.sin(lat_g) * np.cos(lon_g)
+        north_y = -np.sin(lat_g) * np.sin(lon_g)
+        north_z = np.cos(lat_g)
+        se = st[..., 0] * east_x + st[..., 1] * east_y
+        sn = st[..., 0] * north_x + st[..., 1] * north_y + st[..., 2] * north_z
+        ang = np.arctan2(se, sn) % math.pi
+        hue = ang / math.pi  # [0, 1) cyclic 180-deg strike wheel
+        # HSV -> RGB
+        h6 = hue * 6.0
+        c = np.ones_like(hue)
+        x = 1.0 - np.abs((h6 % 2.0) - 1.0)
+        r = np.select([h6 < 1, h6 < 2, h6 < 3, h6 < 4, h6 < 5], [c, x, 0, 0, x], default=c)
+        g = np.select([h6 < 1, h6 < 2, h6 < 3, h6 < 4, h6 < 5], [x, c, c, x, 0], default=0)
+        b = np.select([h6 < 1, h6 < 2, h6 < 3, h6 < 4, h6 < 5], [0, 0, x, c, c], default=x)
+        if "fold_shortening" in raw_fields:
+            fs_arr = raw_fields["fold_shortening"]
+            fi_fs = max(0, min(frame_idx, fs_arr.shape[0] - 1))
+            mod = np.clip((1.0 - fs_arr[fi_fs][pix]) * 2.4, 0.18, 1.0)
+        else:
+            mod = 1.0
+        rgb = np.stack([r * mod * 245, g * mod * 245, b * mod * 245], axis=-1).clip(0, 255).astype(np.uint8)
+    elif layer_id == "terrane_id" and "terrane_id" in raw_fields:
+        arr = raw_fields["terrane_id"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        tid = arr[fi][pix].astype(np.uint32)
+        r = ((tid * np.uint32(2654435761)) >> np.uint32(16)) & np.uint32(0xFF)
+        g = ((tid * np.uint32(2246822519)) >> np.uint32(16)) & np.uint32(0xFF)
+        b = ((tid * np.uint32(3266489917)) >> np.uint32(16)) & np.uint32(0xFF)
+        rgb = np.stack([55 + (r * 190) // 255, 55 + (g * 190) // 255, 55 + (b * 190) // 255], axis=-1).astype(np.uint8)
+    elif layer_id == "peak_burial" and "peak_burial" in raw_fields:
+        arr = raw_fields["peak_burial"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        u = np.clip((arr[fi][pix] - 25.0) / 55.0, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                np.clip(u * 2.0, 0.0, 1.0) * 255,
+                np.clip(u * 1.4 - 0.15, 0.0, 1.0) * 255,
+                np.clip(1.0 - u * 1.2 + np.maximum(u - 0.7, 0.0) * 3.0, 0.0, 1.0) * 255,
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "exhumation" and "peak_burial" in raw_fields:
+        arr = raw_fields["peak_burial"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        exh = np.maximum(arr[fi][pix] - t_img, 0.0)
+        u = np.clip(exh / 25.0, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                24 + 220 * np.clip(u * 1.8 - 0.6, 0.0, 1.0),
+                32 + 205 * np.clip(u * 1.4, 0.0, 1.0),
+                48 + 185 * np.sin(u * math.pi * 0.85),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "paleo_lat" and "paleo_lat" in raw_fields:
+        arr = raw_fields["paleo_lat"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        pl = arr[fi][pix]
+        eq_warm = np.clip(1.0 - np.abs(pl) * 1.6, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                40 + 210 * eq_warm + 40 * np.clip(pl, 0.0, 1.0),
+                80 + 140 * eq_warm + 60 * np.clip(-pl, 0.0, 1.0),
+                210 - 160 * eq_warm + 30 * np.clip(-pl, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "peak_damage" and "peak_damage" in raw_fields:
+        arr = raw_fields["peak_damage"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        u = np.clip(arr[fi][pix] / 1.5, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                42 + 213 * np.clip(u * 1.8, 0.0, 1.0),
+                48 + 200 * np.clip(u * 1.6 - 0.45, 0.0, 1.0),
+                60 - 38 * np.clip(u * 2.0, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "lip" and "lip_km" in raw_fields:
+        arr = raw_fields["lip_km"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        u = np.clip(arr[fi][pix] / 8.0, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                32 + 223 * np.clip(u * 2.0, 0.0, 1.0),
+                36 + 175 * np.clip(u * 1.4 - 0.15, 0.0, 1.0),
+                46 - 20 * np.clip(u * 1.5, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    else:
+        return None
+
+    rgb[~land] = ocean_rgb
+    buf = io.BytesIO()
+    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
 class RawFieldCache:
     """Thread-safe LRU cache of memmapped continuum raw float32 frame dumps."""
 
@@ -142,19 +404,42 @@ class RawFieldCache:
         raw_dir = os.path.join(run_dir, "raw")
         search_dir = raw_dir if os.path.isdir(raw_dir) else run_dir
         fields: dict[str, np.ndarray] = {}
-        for name, fname in (
-            ("thickness_km", "thickness.f32"),
-            ("volc_km", "volc.f32"),
-            ("trait", "trait.f32"),
-            ("edot", "edot.f32"),
+
+        scalar_specs = (
+            ("thickness_km", ("T_frames.f32", "thickness.f32")),
+            ("volc_km", ("volc_frames.f32", "volc.f32")),
+            ("trait", ("trait_frames.f32", "trait.f32")),
+            ("damage", ("damage_frames.f32",)),
+            ("lip_km", ("lip_frames.f32",)),
+            ("edot", ("edot_frames.f32", "edot.f32")),
+            ("resurface_age", ("resurface_age_frames.f32",)),
+            ("fold_shortening", ("fold_shortening_frames.f32",)),
+            ("terrane_id", ("terrane_id_frames.f32",)),
+            ("peak_burial", ("peak_burial_frames.f32",)),
+            ("paleo_lat", ("paleo_lat_frames.f32",)),
+            ("peak_damage", ("peak_damage_frames.f32",)),
+        )
+        for name, candidates in scalar_specs:
+            for fname in candidates:
+                fpath = os.path.join(search_dir, fname)
+                if os.path.isfile(fpath) and cell_count > 0:
+                    size_floats = os.path.getsize(fpath) // 4
+                    if size_floats >= cell_count and size_floats % cell_count == 0:
+                        n_frames = size_floats // cell_count
+                        fields[name] = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count))
+                        break
+
+        for name, fname, stride in (
+            ("rock_family", "rock_family_frames.f32", 7),
+            ("fold_strike", "fold_strike_frames.f32", 3),
         ):
             fpath = os.path.join(search_dir, fname)
             if os.path.isfile(fpath) and cell_count > 0:
                 size_floats = os.path.getsize(fpath) // 4
-                if size_floats >= cell_count and size_floats % cell_count == 0:
-                    n_frames = size_floats // cell_count
-                    arr = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count))
-                    fields[name] = arr
+                frame_floats = cell_count * stride
+                if size_floats >= frame_floats and size_floats % frame_floats == 0:
+                    n_frames = size_floats // frame_floats
+                    fields[name] = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count, stride))
 
         if not fields:
             return None
@@ -254,9 +539,32 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
         gifs = sorted(fn for fn in filenames if fn.lower().endswith(".gif"))
 
         raw_dir = os.path.join(dirpath, "raw")
-        has_raw = os.path.isfile(os.path.join(raw_dir, "thickness.f32")) or os.path.isfile(
-            os.path.join(dirpath, "thickness.f32")
+        has_raw = (
+            os.path.isfile(os.path.join(dirpath, "T_frames.f32"))
+            or os.path.isfile(os.path.join(raw_dir, "thickness.f32"))
+            or os.path.isfile(os.path.join(dirpath, "thickness.f32"))
         )
+        marker_layers: list[str] = []
+        if os.path.isfile(os.path.join(dirpath, "T_frames.f32")):
+            if os.path.isfile(os.path.join(dirpath, "rock_family_frames.f32")):
+                marker_layers.append("rock_family")
+            if os.path.isfile(os.path.join(dirpath, "resurface_age_frames.f32")):
+                marker_layers.append("resurface_age")
+            if os.path.isfile(os.path.join(dirpath, "fold_shortening_frames.f32")):
+                marker_layers.append("fold_shortening")
+            if os.path.isfile(os.path.join(dirpath, "fold_strike_frames.f32")):
+                marker_layers.append("fold_strike")
+            if os.path.isfile(os.path.join(dirpath, "terrane_id_frames.f32")):
+                marker_layers.append("terrane_id")
+            if os.path.isfile(os.path.join(dirpath, "peak_burial_frames.f32")):
+                marker_layers.append("peak_burial")
+                marker_layers.append("exhumation")
+            if os.path.isfile(os.path.join(dirpath, "paleo_lat_frames.f32")):
+                marker_layers.append("paleo_lat")
+            if os.path.isfile(os.path.join(dirpath, "peak_damage_frames.f32")):
+                marker_layers.append("peak_damage")
+            if os.path.isfile(os.path.join(dirpath, "lip_frames.f32")):
+                marker_layers.append("lip")
 
         frames = [{"idx": idx, "my": my, "file": fn} for idx, my, fn in sheets]
         runs.append(
@@ -273,6 +581,7 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
                 "has_polar": has_polar,
                 "polar_file": polar_file,
                 "has_raw": has_raw,
+                "marker_layers": marker_layers,
                 "mp4s": mp4s,
                 "gifs": gifs,
                 "summary": summary,
@@ -420,6 +729,40 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
             self._send_file(resolved, immutable=rel_file.lower().endswith(".png"))
             return
 
+        if path == "/api/layer":
+            run_id = qs.get("run", [""])[0]
+            layer_id = qs.get("layer", [""])[0]
+            run = self.state.get_run(run_id)
+            if run is None:
+                self.send_error(404, "Unknown run")
+                return
+            try:
+                frame_idx = int(qs.get("frame", ["0"])[0])
+            except ValueError:
+                self.send_error(400, "Invalid frame")
+                return
+            summary = run.get("summary") or {}
+            order = int(summary.get("order", 7))
+            cell_count = int(summary.get("cell_count", 12 * (4 ** order)))
+            run_dir = os.path.abspath(os.path.join(self.state.captures_root, run_id))
+            raw_fields = self.state.raw_cache.get(run_dir, cell_count)
+            if not raw_fields:
+                self.send_error(404, "No raw frames")
+                return
+            w = int(run.get("panel_w", 768))
+            h = int(run.get("panel_h", 384))
+            png_bytes = render_raw_layer_png(raw_fields, order, frame_idx, layer_id, w=w, h=h)
+            if png_bytes is None:
+                self.send_error(404, "Layer unavailable")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png_bytes)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(png_bytes)
+            return
+
         if path == "/api/probe":
             run_id = qs.get("run", [""])[0]
             run = self.state.get_run(run_id)
@@ -458,10 +801,19 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
                 run_dir = os.path.abspath(os.path.join(self.state.captures_root, run_id))
                 raw_fields = self.state.raw_cache.get(run_dir, cell_count)
                 if raw_fields:
-                    sampled: dict[str, float] = {}
+                    sampled: dict[str, Any] = {}
                     for fname, arr in raw_fields.items():
                         fi = max(0, min(frame_idx, arr.shape[0] - 1))
-                        sampled[fname] = round(float(arr[fi, pix]), 5)
+                        if arr.ndim == 2:
+                            sampled[fname] = round(float(arr[fi, pix]), 4)
+                        elif fname == "rock_family":
+                            w_vec = arr[fi, pix]
+                            dom = int(np.argmax(w_vec))
+                            sampled["rock_family"] = ROCK_FAMILY_NAMES[dom] if float(w_vec.sum()) > 0.0 else "ocean"
+                    if "peak_burial" in sampled and "thickness_km" in sampled:
+                        sampled["exhumation_km"] = round(max(float(sampled["peak_burial"]) - float(sampled["thickness_km"]), 0.0), 3)
+                    if "paleo_lat" in sampled:
+                        sampled["paleo_lat_deg"] = round(math.degrees(math.asin(max(-1.0, min(1.0, float(sampled["paleo_lat"]))))), 1)
                     result["fields"] = sampled
 
             self._send_json(result)
