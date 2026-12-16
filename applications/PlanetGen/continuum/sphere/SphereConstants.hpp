@@ -37,7 +37,7 @@ namespace continuum::sphere
     constexpr int32_t k_MarkerTileCells = 64;
     constexpr int32_t k_MarkerTileCapacity = 512;
     constexpr int32_t k_MarkerRecordBytes = 32;
-    constexpr int32_t k_MarkerFamilyCount = 7;
+    constexpr int32_t k_MarkerFamilyCount = 10;
     constexpr int32_t k_MarkerAllocHeaderInts = 4;
 
     constexpr uint32_t k_SheetWidth = 2304u;
@@ -139,10 +139,13 @@ namespace continuum::sphere
     constexpr double k_CycleLipV2DurationMy = 1.5;
     constexpr double k_CycleLipV2RampMy = 0.5;
     constexpr double k_CycleLipV2Trait = 0.85;
-    // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); a typical hotspot less
+    // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); global intraplate flux ~1.1 km^3/yr (Clift & Vannucchi 2009)
     constexpr int32_t k_CycleHotspotCount = 3;
     constexpr double k_CycleHotspotRadiusKm = 150.0;
     constexpr double k_CycleHotspotKm3PerYr = 0.1;
+    constexpr int32_t k_CycleHotspotV2Count = 7;
+    constexpr double k_CycleHotspotV2RadiusKm = 95.0;
+    constexpr double k_CycleHotspotV2Km3PerYr = 0.07;
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
     // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
@@ -192,6 +195,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
     constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
+    constexpr loom::ResourceKey<loom::Buffer> HotspotDepositKey{ "Sphere.HotspotDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };

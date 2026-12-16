@@ -392,6 +392,31 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             }
         }
 
+        // Pulsed hotspot tracks stamp mafic_volcanic (0) on ocean/thin crust (Hawaii/Iceland) and
+        // felsic_volcanic (1) on thick continental crust (Yellowstone / Snake River Plain), updating
+        // resurface_time_my and terraneId per volcanic bead.
+        const float2 hsDep = HotspotDepositIn[cell];
+        const float hsAdded = hsDep.x;
+
+        if (hsAdded >= 0.02f)
+        {
+            const uint hsTag = uint(hsDep.y + 0.5f);
+            const uint hsFamily = (tSelf < 24.0f) ? 0u : 1u;
+            const uint hsTerraneId = 1u + (HashUint((hsTag * 2654435761u) ^ 0x3C6EF372u) % k_MetaTerraneMask);
+
+            for (uint k = 0u; k < keptCount; ++k)
+            {
+                const float curLip = UnpackLipKm(kept[k].PackedHalfs);
+                kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
+
+                if (hsAdded >= 0.08f || tSelf < 18.0f)
+                {
+                    kept[k].Meta = PackMarkerMetaFull(hsFamily, true, hsTerraneId, tSelf, cellPos.z, 0.0f);
+                    kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
+                }
+            }
+        }
+
         // Arcs update the surface clock across the arc belt and replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)

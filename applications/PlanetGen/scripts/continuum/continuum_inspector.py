@@ -138,6 +138,9 @@ ROCK_FAMILY_NAMES = (
     "shale_slate",
     "limestone",
     "metamorphic",
+    "impact_breccia",
+    "regolith",
+    "ice_rich",
 )
 
 ROCK_FAMILY_RGB = np.array(
@@ -149,6 +152,9 @@ ROCK_FAMILY_RGB = np.array(
         [118, 138, 104],  # 4: shale_slate (olive)
         [208, 202, 184],  # 5: limestone (cream)
         [144, 106, 174],  # 6: metamorphic (violet)
+        [168, 122, 86],   # 7: impact_breccia (ochre-brown)
+        [182, 168, 136],  # 8: regolith (dusty buff)
+        [142, 212, 238],  # 9: ice_rich (glacial cyan)
     ],
     dtype=np.uint8,
 )
@@ -452,8 +458,20 @@ class RawFieldCache:
                         fields[name] = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count))
                         break
 
+        rock_stride = len(ROCK_FAMILY_NAMES)
+        raw_meta_path = os.path.join(search_dir, "raw_frames.json")
+        if os.path.isfile(raw_meta_path):
+            try:
+                with open(raw_meta_path, "r", encoding="utf-8") as mf:
+                    raw_meta = json.load(mf)
+                fams = raw_meta.get("rock_families")
+                if isinstance(fams, list) and len(fams) > 0:
+                    rock_stride = len(fams)
+            except OSError:
+                pass
+
         for name, fname, stride in (
-            ("rock_family", "rock_family_frames.f32", 7),
+            ("rock_family", "rock_family_frames.f32", rock_stride),
             ("fold_strike", "fold_strike_frames.f32", 3),
         ):
             fpath = os.path.join(search_dir, fname)
@@ -463,6 +481,11 @@ class RawFieldCache:
                 if size_floats >= frame_floats and size_floats % frame_floats == 0:
                     n_frames = size_floats // frame_floats
                     fields[name] = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count, stride))
+                elif name == "rock_family" and stride != 7:
+                    fallback_floats = cell_count * 7
+                    if size_floats >= fallback_floats and size_floats % fallback_floats == 0:
+                        n_frames = size_floats // fallback_floats
+                        fields[name] = np.memmap(fpath, dtype=np.float32, mode="r", shape=(n_frames, cell_count, 7))
 
         if not fields:
             return None

@@ -12,13 +12,13 @@ static const uint k_MarkerTileCapacity = 512u;
 static const uint k_MarkerNoTile = 0xFFFFFFFFu;
 static const uint k_MarkerAliveBit = 0x10u;
 static const uint k_MarkerFamilyMask = 0x0Fu;
-static const uint k_MarkerFamilyCount = 7u;
+static const uint k_MarkerFamilyCount = 10u;
 static const uint k_MarkerMinPerCell = 3u;
 static const uint k_MarkerSeedPerCell = 4u;
 static const uint k_MarkerMaxPerCell = 8u;
 
 // Meta word bit layout (32 bits total):
-//   bits  0..3  (4b): rockFamily   (0..6)
+//   bits  0..3  (4b): rockFamily   (0..9)
 //   bit   4     (1b): alive
 //   bits  5..15 (11b): terraneId   (0..2047, 0 = none/ocean)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
@@ -43,17 +43,20 @@ static const uint k_AllocFreeBase = 4u;
 static const float k_MarkerSeedThickKm = 0.5f;
 static const float k_MarkerAliveThickKm = 0.25f;
 
-// Stiffness trait per rock_family (contract v2 order: mafic_volcanic, felsic_volcanic, granitic,
-// sandstone, shale_slate, limestone, metamorphic). Single source of truth for Trait (LD3).
-static const float k_FamilyStiffness[7] =
+// Stiffness trait per rock_family (contract v2 order 0..6 + planetary surface families 7..9).
+// Single source of truth for Trait (LD3).
+static const float k_FamilyStiffness[10] =
 {
-    0.85f,  // 0: mafic_volcanic (flood basalt / LIP / mafic underplate)
-    0.25f,  // 1: felsic_volcanic (arc volcanics / calderas)
+    0.85f,  // 0: mafic_volcanic (flood basalt / LIP / ocean shields)
+    0.25f,  // 1: felsic_volcanic (arc volcanics / continental calderas)
     0.85f,  // 2: granitic (craton shields / granitoid batholiths)
     -0.60f, // 3: sandstone
     -0.70f, // 4: shale_slate (weak mobile margin / mudstone)
     -0.30f, // 5: limestone
     0.10f,  // 6: metamorphic (deformed basement)
+    -0.40f, // 7: impact_breccia (fractured impact melt/breccia sheet)
+    -0.75f, // 8: regolith (unconsolidated weathered plains cover)
+    -0.85f, // 9: ice_rich (cryospheric / permafrost-rich crust)
 };
 
 groupshared uint gs_MarkerKeyHi[k_MarkerTileCapacity];

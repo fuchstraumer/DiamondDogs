@@ -161,10 +161,10 @@ internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanE
         col = lerp(float3(0.55f, 0.44f, 0.38f), float3(0.95f, 0.95f, 0.97f), (s - 0.85f) / 0.15f);
     }
 
-    // Subtle volcanic tint (non-LIP arcs/hotspots in red; flood-basalt traps in dark charcoal basalt)
+    // Subtle volcanic tint (non-LIP arcs/shields in dark volcanic brown; flood-basalt traps in dark charcoal basalt)
     const float nonLipVolc = max(volcVal - lipVal, 0.0f);
-    const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.5f) : 0.0f;
-    col = lerp(col, float3(0.85f, 0.22f, 0.14f), volcFrac * 0.55f);
+    const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.0f) : 0.0f;
+    col = lerp(col, float3(0.38f, 0.28f, 0.24f), volcFrac * 0.48f);
     const float lipFrac = saturate(lipVal / 6.0f);
     return lerp(col, float3(0.26f, 0.24f, 0.26f), lipFrac * 0.55f);
 }
@@ -305,11 +305,12 @@ internal PanelPoint PanelPointAt(float2 local, float2 panelSize, bool polarMode,
     return here;
 }
 
-internal bool IsAboveSea(float tVal, float dynTopoKm, float seaLevelKm)
+internal bool IsAboveSea(float tVal, float oceanElevKm, float dynTopoKm, float seaLevelKm)
 {
-    const float elev = ((tVal > Uniforms.EpsKm)
-        ? (tVal - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f)
-        : -4.0f) + dynTopoKm;
+    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
+    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
+    const float seamountElev = oceanElevKm + tVal * elevPerT;
+    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + dynTopoKm;
     return elev >= seaLevelKm;
 }
 
@@ -362,8 +363,8 @@ internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi
     const PanelPoint below = PanelPointAt(local + float2(0.0f, 1.0f), panelSize, polarMode, hemi);
     const uint rightPix = right.Valid ? HealpixVecToPix(right.Dir, Uniforms.Order) : 0u;
     const uint belowPix = below.Valid ? HealpixVecToPix(below.Dir, Uniforms.Order) : 0u;
-    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], DynamicTopoIn[rightPix], seaLevelKm);
-    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], DynamicTopoIn[belowPix], seaLevelKm);
+    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], OceanElevIn[rightPix], DynamicTopoIn[rightPix], seaLevelKm);
+    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], OceanElevIn[belowPix], DynamicTopoIn[belowPix], seaLevelKm);
     return (right.Valid && rightLand != land) || (below.Valid && belowLand != land);
 }
 
@@ -432,7 +433,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams)
     const float oceanElevKm = OceanElevIn[pix];
     const float flexOffsetKm = FlexureOffsetIn[pix];
     const float dynTopoKm = DynamicTopoIn[pix];
-    const bool land = IsAboveSea(tVal, dynTopoKm, seaLevelKm);
+    const bool land = IsAboveSea(tVal, oceanElevKm, dynTopoKm, seaLevelKm);
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
 

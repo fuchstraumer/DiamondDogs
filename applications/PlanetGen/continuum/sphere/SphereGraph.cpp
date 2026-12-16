@@ -360,6 +360,7 @@ namespace continuum::sphere
         declareFrame(OceanStateScratchKey, cellF2Bytes);
         declareFrame(ArcAKey, cellF1Bytes);
         declarePersistent(ArcBKey, cellF1Bytes);
+        declarePersistent(HotspotDepositKey, cellF2Bytes);
         declareFrame(FlexStateAKey, cellF2Bytes);
 
         if (cfg.MarkerTileCount > 0)
@@ -1373,6 +1374,7 @@ namespace continuum::sphere
                     pass.Bind("VolcRW", VolcKey);
                     pass.Bind("TraitRW", TraitKey);
                     pass.Bind("LipRW", LipKey);
+                    pass.Bind("HotspotDepositOut", HotspotDepositKey, loom::AccessModifier::WriteOnly);
                     pass.Params(MantleDepositPushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };

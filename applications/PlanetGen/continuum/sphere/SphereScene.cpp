@@ -539,6 +539,7 @@ namespace continuum::sphere
         u.MarkerPoolTiles = static_cast<uint32_t>(markerPoolTiles);
         u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
         u.DynamicTopoScale = static_cast<float>(options.DynamicTopoScale);
+        u.HotspotScale = static_cast<float>(options.HotspotScale);
 
         return u;
     }
@@ -798,13 +799,13 @@ namespace continuum::sphere
         const bool ribbon = cycle_style == CycleStyleKind::Ribbon;
         const double assemblyMy = tectonicV2 ? 110.0 : k_CycleAssemblyMy;
         const double breakupMy = tectonicV2 ? 160.0 : k_CycleBreakupMy;
-        const double fadeMy = tectonicV2 ? 35.0 : k_CycleFadeMy;
+        const double fadeMy = tectonicV2 ? 45.0 : k_CycleFadeMy;
         const double sutureRadiusKm = tectonicV2 ? 450.0 : k_CycleSutureRadiusKm;
         const double sutureSpeed = dispersed ? 28.0 : (ribbon ? 34.0 : k_CycleSutureKmPerMy);
         const double breakupRadiusKm = tectonicV2 ? 420.0 : k_CycleBreakupRadiusKm;
         const double ringRadiusKm = ribbon ? 550.0 : (dispersed ? 450.0 : k_CycleRingRadiusKm);
         const double ringSpeed = ribbon ? 20.0 : (dispersed ? 15.0 : k_CycleRingKmPerMy);
-        const int32_t hotspotCount = tectonicV2 ? 6 : k_CycleHotspotCount;
+        const int32_t hotspotCount = tectonicV2 ? k_CycleHotspotV2Count : k_CycleHotspotCount;
         const double halfFade = 0.5 * fadeMy;
         const double afterEnd = span_my + k_CycleSwitchRampMy;
         std::vector<MantleSourceSpec> sources;
@@ -1004,17 +1005,30 @@ namespace continuum::sphere
         for (int32_t h = 0; h < hotspotCount; ++h)
         {
             const Vec3d dir = SeedDirection(state);
+            const Vec3d driftAxis = Norm3(Cross3(dir, SeedDirection(state)));
+            const double driftSpeedKmPerMy = tectonicV2 ? (5.0 + 5.0 * SeedUniform(state)) : 0.0;
+            const double pulsePeriodMy = tectonicV2 ? (22.0 + 10.0 * SeedUniform(state)) : 0.0;
+            const double pulsePhaseMy = tectonicV2 ? (pulsePeriodMy * SeedUniform(state)) : 0.0;
+            const double radiusKm = tectonicV2 ? k_CycleHotspotV2RadiusKm : k_CycleHotspotRadiusKm;
+            const double fluxKm3PerYr = tectonicV2
+                ? (k_CycleHotspotV2Km3PerYr * (0.75 + 0.50 * SeedUniform(state)))
+                : k_CycleHotspotKm3PerYr;
+
             sources.push_back(MantleSourceSpec
             {
                 .Start = dir,
                 .End = dir,
-                .RadiusKm = k_CycleHotspotRadiusKm,
+                .RadiusKm = radiusKm,
                 .UpwellingKmPerMy = 0.0,
                 .SwirlKmPerMy = 0.0,
-                .DepositKm3PerYr = k_CycleHotspotKm3PerYr,
+                .DepositKm3PerYr = fluxKm3PerYr,
                 .DepositTrait = 0.0,
                 .LipFactor = 0.0,
                 .SwellKm = 0.95,
+                .DriftAxis = driftAxis,
+                .DriftRadPerMy = driftSpeedKmPerMy / k_PlanetRadiusKm,
+                .PulsePeriodMy = pulsePeriodMy,
+                .PulsePhaseMy = pulsePhaseMy,
                 .StartMy = -k_CycleSwitchRampMy,
                 .RampInMy = k_CycleSwitchRampMy,
                 .EndMy = afterEnd,
@@ -1142,14 +1156,17 @@ namespace continuum::sphere
             const double invTwoSigmaSq = (k_PlanetRadiusKm * k_PlanetRadiusKm) / (2.0 * sigmaKm * sigmaKm);
             const double mapSign = (spec.UpwellingKmPerMy < 0.0) ? -1.0 : 1.0;
 
+            const Vec3d packedAxis = (arc.Count == 1 && spec.DriftRadPerMy != 0.0) ? Norm3(spec.DriftAxis) : arc.Axis;
+            const double packedAxisW = (arc.Count == 1 && spec.DriftRadPerMy != 0.0) ? spec.DriftRadPerMy : arc.StepRad;
+
             const std::array<double, k_MantleSourceStride * 4u> record
             {
                 arc.First.X, arc.First.Y, arc.First.Z, static_cast<double>(arc.Count),
-                arc.Axis.X, arc.Axis.Y, arc.Axis.Z, arc.StepRad,
+                packedAxis.X, packedAxis.Y, packedAxis.Z, packedAxisW,
                 arc.Eps, upScale, swirlScale, 1.0 / arc.Eps,
                 depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
                 spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
-                spec.LipFactor, spec.SwellKm, 0.0, 0.0,
+                spec.LipFactor, spec.SwellKm, spec.PulsePeriodMy, spec.PulsePhaseMy,
             };
             const size_t base = s * k_MantleSourceStride * 4u;
 
@@ -1217,8 +1234,9 @@ namespace continuum::sphere
             for (size_t s = 0; s < sourceCount; ++s)
             {
                 const MantleSourceSpec& spec = scene.MantleSources[s];
-                envelope[s] = std::clamp((t - spec.StartMy) / spec.RampInMy, 0.0, 1.0)
-                    * std::clamp((spec.EndMy - t) / spec.RampOutMy, 0.0, 1.0);
+                const double uIn = std::clamp((t - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+                const double uOut = std::clamp((spec.EndMy - t) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+                envelope[s] = (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
             }
 
             for (size_t c = 0; c < cells.size(); ++c)

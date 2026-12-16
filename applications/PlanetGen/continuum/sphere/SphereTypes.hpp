@@ -61,6 +61,10 @@ namespace continuum::sphere
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
         double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
         double SwellKm;            // signed dynamic topography amplitude in km (> 0 plume swell, < 0 downwelling trough)
+        Vec3d DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
+        double DriftRadPerMy;      // angular drift rate in rad/My (0: stationary)
+        double PulsePeriodMy;      // > 0: LFO pulse period in My (0: steady emission)
+        double PulsePhaseMy;       // LFO phase offset in My
         double StartMy;
         double RampInMy;
         double EndMy;
@@ -101,6 +105,7 @@ namespace continuum::sphere
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
+        double HotspotScale;
         CycleStyleKind CycleStyle;
         double RiftOnsetStrain;
         uint32_t SheetScale;

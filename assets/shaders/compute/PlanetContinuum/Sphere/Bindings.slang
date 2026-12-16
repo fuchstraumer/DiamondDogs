@@ -60,6 +60,7 @@ struct SphereUniforms
     uint MarkerMigrateCap;
 
     float DynamicTopoScale;
+    float HotspotScale;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
@@ -151,6 +152,12 @@ StructuredBuffer<float> FlexureOffsetIn;
 RWStructuredBuffer<float> DynamicTopoOut;
 [ls_resource_tags("SameAs:DynamicTopo")]
 StructuredBuffer<float> DynamicTopoIn;
+
+// Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
+[ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
+RWStructuredBuffer<float2> HotspotDepositOut;
+[ls_resource_tags("SameAs:HotspotDeposit")]
+StructuredBuffer<float2> HotspotDepositIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B

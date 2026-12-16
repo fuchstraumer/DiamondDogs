@@ -101,7 +101,8 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, PtDvKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.PtDv", bufs.PtDv) &&
             CreateAndSupplyBufferBytes(resources, graph, NormResultKey, std::as_bytes(std::span{ zeroNorm }), "Sphere.NormResult", bufs.NormResult) &&
             CreateReadbackBuffer(resources, sizeof(float), "Sphere.NormReadback", bufs.NormReadback) &&
-            CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback);
+            CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback) &&
+            CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
 
         bool markerCreated = true;
 
@@ -116,8 +117,7 @@ namespace continuum::sphere
                 CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
                 CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
-                CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback) &&
-                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
+                CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback);
         }
 
         bool mgCreated = true;
@@ -1135,13 +1135,14 @@ namespace continuum::sphere
                                         options.FlexureTeKm, options.FlexureGain);
                 rawIndex << "  \"dynamic_topo_file\": \"dynamic_topo_frames.f32\",\n";
                 rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
+                rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
                 rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
                 if (!result.CapturedRockFamily.empty())
                 {
                     rawIndex << "  \"rock_family_file\": \"rock_family_frames.f32\",\n";
-                    rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\"],\n";
+                    rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\", \"impact_breccia\", \"regolith\", \"ice_rich\"],\n";
                     rawIndex << "  \"resurface_age_file\": \"resurface_age_frames.f32\",\n";
                     rawIndex << "  \"fold_strike_file\": \"fold_strike_frames.f32\",\n";
                     rawIndex << "  \"fold_shortening_file\": \"fold_shortening_frames.f32\",\n";
@@ -1182,6 +1183,7 @@ namespace continuum::sphere
             json += std::format("  \"pt_iters_max\": {},\n", maxPtIters);
             json += std::format("  \"max_rel_resid\": {:.6e},\n", result.MaxRelResid);
             json += std::format("  \"max_edot\": {:.6e},\n", result.MaxEdot);
+            json += std::format("  \"capture_max_cfl\": {:.4f},\n", result.MaxCfl);
             json += std::format("  \"max_cfl\": {:.4f},\n", result.MaxCfl);
             json += std::format("  \"gpu_ms_per_step\": {:.4f},\n", gpuMsPerStep);
             json += std::format("  \"gpu_ms_prep\": {:.4f},\n", result.Timings.PrepMs / stepCountD);
@@ -1312,9 +1314,9 @@ namespace continuum::sphere
     {
         double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
         {
-            const double rampIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-            const double rampOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-            return rampIn * rampOut;
+            const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+            const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+            return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
         }
 
         // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
