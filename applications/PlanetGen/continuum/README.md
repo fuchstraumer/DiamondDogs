@@ -277,6 +277,57 @@ per step. Every heavy pass is DRAM-bound (long-scoreboard stalls 85-97 %, DRAM 8
 `SmoothSweeps` grows as `(Lw/dx)^2`, so it is 4 times larger at each order; the probing count does not depend on the
 order. Inside an iteration, the level 0 smoother sweeps take about 38 % and level 1 about 27 %.
 
+**After direct assembly and the neighbour table (second trace, same step).** Setup 15.9 ms (`MgSetupAssembleL0`
+2.6, `MgSetupRapL1` 6.4), BiCGStab 9.1 ms per iteration, `SmoothEdot` 1.8 ms for all sweeps (10 us each, was 113),
+everything else about 5 ms. The iterations are now about three quarters of a step. o8 s41 400 My Release: 345.0 s
+(probes) -> 263.2 s (direct assembly) -> 216.8 s (neighbour table), 84 ms per step.
+
+**The neighbour table (`CellNbrs`, `CellNbrW`, `CellLand`, 2026-12-16).** Cell kernels found a neighbour through
+`CellEdges` -> `EdgeCells` -> `OtherCell`, and loaded a 16-byte `CellCoeff` only to test it for land. The mesh now
+stores each cell's 4 neighbours (`CellNbrs`, in `CellEdges` slot order) and its Laplacian weights
+`invArea * L_k / max(d_k, eps)` (`CellNbrW`, static); `CellLandCS` writes one word per cell after `PrepCellsCS` (bit 0
+the cell, bit 1 + k neighbour k; level 0 only). `SmoothEdotCS` reads only these and `SmoothIn`; `PtCellGradCS` and
+the assembly use them for neighbours and land tests. The step-0 solve is bit-identical to before (42 dumped buffers
+through 3 iterations); `SmoothEdot` changes by rounding (1.7 % of atlas pixels at 400 My). Most of the `SmoothEdot`
+gain is cache, not bytes: its working set is now about 37 MB, inside the 4080's 64 MB L2, where the old one (about
+110 MB of edge and cell data) went to DRAM on every sweep. Working sets that fit in L2 are the next lever for the
+solver.
+
+**Coarse residual: frame coordinates and 8 lanes per row (2026-12-16).** The level 1 residual ran at 35 % of DRAM
+bandwidth, 3 % SM: one thread per row walked about 26 blocks, and the lanes of a wave read slots about 400 bytes
+apart, so each step of the loop touched 32 cache lines. Two changes:
+- `GalToFrameCS` writes each coarse level's `MgX` as `float2` frame coordinates (`GalXF`) before every residual, so a
+  column gather is 8 bytes with no `CellPos` load and no basis. Alone this gave level 1 only 8-12 % (level 2+ 36 %):
+  the gather was not the limit.
+- `GalResidualCS` runs `k_GalRowLanes` = 8 lanes per row (CSR "vector" kernel): lane j takes slots j, j + 8, ..., so
+  a wave reads consecutive blocks, and `WaveReadLaneAt` with `lane ^ offset` (a subgroup shuffle) adds the 8 partial
+  sums. Level 1 residual 226-289 -> 117-130 us, at 92 % of DRAM bandwidth.
+Per BiCGStab iteration (o8, base clocks): 9.07 -> 6.96 ms; level 1 2.93 -> 1.42, level 2+ 1.05 -> 0.61, level 0
+unchanged at 3.98. Results change by summation order only (step-0 dumps within 7e-5 of each buffer's scale after 3
+iterations). o8 s41 400 My Release: 216.8 -> 180.7 s (70 ms per step; 345.0 s at the start of 2026-12-16), iterations
+7.31 mean, p50/p90/p99 7/10/13, max 29; o6 `--validation=full` clean.
+
+**Assembled level 0 smoother, 16-bit blocks, fused sweep (2026-12-16).** `--l0-smoother=assembled|matrix-free`
+(default assembled). Level 0 is DRAM-bound (87-91 %), so only fewer bytes help:
+- `GalPackHalfCS` (setup, every level that smooths) writes `GalBlocksH`: each block divided by its row's largest
+  magnitude (`GalRowScale`) and packed as 4 halves in 2 words (`f32tof16` / `f16tof32`, so no 16-bit device feature).
+  Only the V-cycle reads this copy; R A P and the smoother blocks read the float blocks, and BiCGStab applies the
+  exact matrix-free operator, so the 16-bit error (about 5e-4 of a row's largest entry) only changes the
+  preconditioner. Iterations did not change.
+- In `assembled` mode level 0 smooths and takes its residual like the coarse levels (`GalToFrameCS`, then the 8-lane
+  `GalResidualCS` or `GalSweepCS`) instead of `PtCellGradCS` + `PtEdgeTractionCS` + `GalJacobiFineCS`. With float
+  blocks it moved the same bytes as matrix-free (163 MB of blocks per pass) and was no faster; with 16-bit blocks the
+  level 0 residual is 212 us against about 320.
+- `GalSweepCS` fuses the residual and the update: the first lane of a row applies `x += omega B S^-1 r` itself. This is
+  safe because every lane gathers the old x from `GalXF`, not from `MgX`. A sweep is 2 passes (`GalToFrameCS`,
+  `GalSweepCS`); `GalUpdateCS` is gone. With `--dump-groups`, the `DbgAfterPreR` copy no longer shows a sweep residual
+  (sweeps do not write `MgR`).
+Per BiCGStab iteration (o8, base clocks): 6.96 ms -> 6.18 (16-bit coarse levels, matrix-free level 0) -> 5.35
+(assembled level 0, before the fused sweep). o8 s41 400 My Release: 180.7 s -> 167.0 (matrix-free level 0) -> 154.4
+(assembled, unfused) -> 146.0 (fused sweep; 56.6 ms per step, 345.0 s at the start of 2026-12-16; iterations 7.31
+mean, max 28, none at the cap). At o7 the assembled level 0 is slower (4.35 s against 3.97 s for 100 My): there the matrix-free
+working set is small enough to stay in L2. o6 `--validation=full` clean in both modes.
+
 The Profile timers (`gpu_ms_*`) under-count this: `MgSetupGroup` is credited to the "solve" slot, and about 13 % of
 the timer blocks are never collected (`gpu_blocks_seen` / `gpu_submits`). GPU timers exist only in the Profile and Debug
 configurations (`RHI_GPU_TIMERS_ENABLED` is 0 in Release, so Release prints `gpu_timers: compiled out`). `TickGroup`

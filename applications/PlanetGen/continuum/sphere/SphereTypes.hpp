@@ -58,6 +58,14 @@ namespace continuum::sphere
         Probe = 2,
     };
 
+    // How the V-cycle smooths and takes the residual on level 0 (continuum README, "Assembled level 0 smoother").
+    enum class FineSmootherKind : uint8_t
+    {
+        Invalid = 0,
+        Assembled = 1,
+        MatrixFree = 2,
+    };
+
     struct Vec3d
     {
         double X;
@@ -130,6 +138,7 @@ namespace continuum::sphere
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
+        FineSmootherKind FineSmoother;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;
@@ -164,6 +173,8 @@ namespace continuum::sphere
         std::vector<uint32_t> EdgeCells;  // 2 uint32s/edge
         std::vector<float> EdgeNormalLen; // 4 floats/edge
         std::vector<float> EdgeMidDist;   // 4 floats/edge
+        std::vector<uint32_t> CellNbrs;   // 4 uint32s/cell: the cell across edge slot k of CellEdges
+        std::vector<float> CellNbrW;      // 4 floats/cell: invArea * L_k / d_k, the Laplacian weight of slot k
     };
 
     struct SphereSceneData
@@ -219,6 +230,7 @@ namespace continuum::sphere
         std::vector<int32_t> LevelGalEntries;
         uint32_t ProbeColours;
         GalAssembleKind GalAssemble;
+        FineSmootherKind FineSmoother;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
@@ -241,6 +253,9 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
+        loom::ResourceKey<loom::Buffer> GalXF;
+        loom::ResourceKey<loom::Buffer> GalBlocksH;
+        loom::ResourceKey<loom::Buffer> GalRowScale;
         loom::ResourceKey<loom::Buffer> GalRowStart;
         loom::ResourceKey<loom::Buffer> GalCols;
         loom::ResourceKey<loom::Buffer> GalBlocks;
@@ -263,6 +278,8 @@ namespace continuum::sphere
         GraphicsResource EdgeCells;
         GraphicsResource EdgeNormalLen;
         GraphicsResource EdgeMidDist;
+        GraphicsResource CellNbrs;
+        GraphicsResource CellNbrW;
         GraphicsResource Thickness;
         GraphicsResource Volc;
         GraphicsResource Trait;

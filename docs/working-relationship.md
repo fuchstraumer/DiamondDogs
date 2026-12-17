@@ -25,6 +25,9 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
 - **She is preparing to interview again** (unemployed since Halo Studios let her go, more than a year before
   2026-11-03). She uses spaced repetition. Anki cards from the sessions are in `docs/study/`; add cards when a session
   teaches a new fundamental.
+- **Numerical solvers are a gap, performance is not** (2026-12-16). She left college before numerical methods, so
+  Krylov solvers, multigrid and preconditioning are new to her; GPU performance reasoning (bytes, L2 residency,
+  coalescing, occupancy) is not. Explain solver choices from first principles; skip the hardware basics.
 - She uses an LG ULTRAGEAR+ OLED, because deep blacks matter more to her than peak brightness. Local dimming is a
   scourge. Her husband sometimes runs a packaged demo on a laptop with a 4080. She sends him the package with the DLLs
   bundled; the static-runtime build was removed (2026-11-02). Do not treat his builds as a standing constraint.

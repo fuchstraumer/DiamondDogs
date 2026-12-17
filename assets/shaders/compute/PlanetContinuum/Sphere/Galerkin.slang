@@ -143,7 +143,7 @@ internal float2 GalEdgeMapApply(GalEdgeMap m, float nv, float tv)
 // zero, as a probe vector is zero there.
 internal void GalAddColumn(uint begin, uint end, uint col, GalEdgeMap m, float3 nIn, float3 tIn, float scale)
 {
-    if (CellCoeffIn[col].x <= 0.0f)
+    if (!LandSelf(CellLandIn[col]))
     {
         return;
     }
@@ -175,20 +175,21 @@ internal void GalAddGradTerms(uint begin, uint end, uint c, GalEdgeMap m, float 
     const float3 tc = b1 * dot(m.t, b1) + b2 * dot(m.t, b2);
     const float3 nc = b1 * dot(m.n, b1) + b2 * dot(m.n, b2);
     const uint4 packedEdges = CellEdgesIn[c];
+    const uint4 nbrs = CellNbrsIn[c];
+    const uint land = CellLandIn[c];
     float hSum = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint packed = packedEdges[k];
-        const uint eIdx = UnpackEdgeIdx(packed);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], c);
-
-        if (CellCoeffIn[nb].x <= 0.0f)
+        if (!LandNbr(land, k))
         {
             continue;
         }
 
+        const uint packed = packedEdges[k];
+        const uint eIdx = UnpackEdgeIdx(packed);
+        const uint nb = nbrs[k];
         const float4 nLen = EdgeNormalLenIn[eIdx];
         const float h = 0.5f * cellPos.w * nLen.w * dot(nLen.xyz * UnpackEdgeSign(packed), tc);
         GalAddColumn(begin, end, nb, m, nc, tc, scale * h);
@@ -449,10 +450,13 @@ void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
     MgX[idx] = float4(ProjectTangent(x + omega * FromFrame(cellPos.xyz, dx), cellPos.xyz), 0.0f);
 }
 
-// Coarse levels: r = b - A x with the assembled blocks
+// Lanes per row in GalResidualCS (SphereConstants.hpp k_GalRowLanes); a power of two that divides the subgroup size
+static const uint k_GalRowLanes = 8u;
+
+// Coarse levels: x in each cell's frame, so that GalResidualCS gathers 8 bytes per column and builds no basis
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void GalResidualCS(uint3 tid : SV_DispatchThreadID)
+void GalToFrameCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
@@ -461,30 +465,97 @@ void GalResidualCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    GalXFOut[idx] = ToFrame(CellPosIn[idx].xyz, MgXIn[idx].xyz);
+}
+
+// (A x)_idx in idx's frame from the 16-bit blocks, without the row scale, summed over the k_GalRowLanes lanes of the
+// row: lane j takes slots begin + j, begin + j + k_GalRowLanes, ..., so that a wave reads consecutive blocks. Every
+// lane of the wave must call it (the shuffles), with land false for an invalid or ocean row.
+internal float2 GalRowProduct(uint idx, uint lane, bool land)
+{
+    float2 ax = float2(0.0f, 0.0f);
+
+    if (land)
+    {
+        const uint end = GalRowStartIn[idx + 1u];
+
+        for (uint s = GalRowStartIn[idx] + lane; s < end; s += k_GalRowLanes)
+        {
+            const uint2 packed = GalBlocksHIn[s];
+            const float4 block = float4(f16tof32(packed.x), f16tof32(packed.x >> 16u), f16tof32(packed.y), f16tof32(packed.y >> 16u));
+            ax += BlockMulVec(block, GalXFIn[GalColsIn[s]]);
+        }
+    }
+
+    [unroll]
+    for (uint offset = k_GalRowLanes / 2u; offset > 0u; offset /= 2u)
+    {
+        ax += WaveReadLaneAt(ax, WaveGetLaneIndex() ^ offset);
+    }
+
+    return ax;
+}
+
+// r = b - A x with the assembled blocks, before the restriction (k_GalRowLanes lanes per row)
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalResidualCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x / k_GalRowLanes;
+    const uint lane = tid.x % k_GalRowLanes;
+    const bool valid = idx < Uniforms.CellCount;
+    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const float2 ax = GalRowProduct(idx, lane, land);
+
+    if (!valid || lane != 0u)
+    {
+        return;
+    }
+
+    if (!land)
     {
         MgROut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
     const float3 r = CellPosIn[idx].xyz;
-    float2 acc = ToFrame(r, MgBIn[idx].xyz);
-    const uint begin = GalRowStartIn[idx];
-    const uint end = GalRowStartIn[idx + 1u];
-
-    for (uint s = begin; s < end; ++s)
-    {
-        const uint col = GalColsIn[s];
-        acc -= BlockMulVec(GalBlocksIn[s], ToFrame(CellPosIn[col].xyz, MgXIn[col].xyz));
-    }
-
-    MgROut[idx] = float4(FromFrame(r, acc), 0.0f);
+    MgROut[idx] = float4(FromFrame(r, ToFrame(r, MgBIn[idx].xyz) - GalRowScaleIn[idx] * ax), 0.0f);
 }
 
-// Coarse levels: x += omega B S^-1 B^T r, S the l1 smoother block
+// One smoother sweep, x += omega B S^-1 (b - A x) in the frame, S the l1 smoother block (k_GalRowLanes lanes per row).
+// A x reads the frame copy GalXF of the old x, so writing MgX in the same pass is safe.
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void GalUpdateCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+{
+    const uint idx = tid.x / k_GalRowLanes;
+    const uint lane = tid.x % k_GalRowLanes;
+    const bool valid = idx < Uniforms.CellCount;
+    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const float2 ax = GalRowProduct(idx, lane, land);
+
+    if (!valid || lane != 0u)
+    {
+        return;
+    }
+
+    if (!land)
+    {
+        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    const float2 resid = ToFrame(r, MgBIn[idx].xyz) - GalRowScaleIn[idx] * ax;
+    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], resid);
+    MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
+}
+
+// The 16-bit copy of one row's blocks for GalResidualCS: each block divided by the row's largest magnitude. This
+// copy only preconditions; R A P and the smoother blocks read the float blocks.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
@@ -493,15 +564,25 @@ void GalUpdateCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    const uint begin = GalRowStartIn[idx];
+    const uint end = GalRowStartIn[idx + 1u];
+    float rowMax = 0.0f;
+
+    for (uint s = begin; s < end; ++s)
     {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
+        const float4 m = abs(GalBlocksIn[s]);
+        rowMax = max(rowMax, max(max(m.x, m.y), max(m.z, m.w)));
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], ToFrame(r, MgRIn[idx].xyz));
-    MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
+    const float scale = (rowMax > 0.0f) ? rowMax : 1.0f;
+    const float invScale = 1.0f / scale;
+    GalRowScaleOut[idx] = scale;
+
+    for (uint s = begin; s < end; ++s)
+    {
+        const float4 m = GalBlocksIn[s] * invScale;
+        GalBlocksHOut[s] = uint2(f32tof16(m.x) | (f32tof16(m.y) << 16u), f32tof16(m.z) | (f32tof16(m.w) << 16u));
+    }
 }
 
 // Coarsest level (order 1, 48 cells, 96 unknowns). The setup inverts the matrix once (GalInvertCS); each V-cycle then

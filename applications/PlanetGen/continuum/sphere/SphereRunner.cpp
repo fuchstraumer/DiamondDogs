@@ -83,6 +83,8 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, EdgeCellsKey, std::as_bytes(std::span{ mesh.EdgeCells }), "Sphere.EdgeCells", bufs.EdgeCells) &&
             CreateAndSupplyBufferBytes(resources, graph, EdgeNormalLenKey, std::as_bytes(std::span{ mesh.EdgeNormalLen }), "Sphere.EdgeNormalLen", bufs.EdgeNormalLen) &&
             CreateAndSupplyBufferBytes(resources, graph, EdgeMidDistKey, std::as_bytes(std::span{ mesh.EdgeMidDist }), "Sphere.EdgeMidDist", bufs.EdgeMidDist) &&
+            CreateAndSupplyBufferBytes(resources, graph, CellNbrsKey, std::as_bytes(std::span{ mesh.CellNbrs }), "Sphere.CellNbrs", bufs.CellNbrs) &&
+            CreateAndSupplyBufferBytes(resources, graph, CellNbrWKey, std::as_bytes(std::span{ mesh.CellNbrW }), "Sphere.CellNbrW", bufs.CellNbrW) &&
             CreateAndSupplyBufferBytes(resources, graph, ThicknessKey, std::as_bytes(std::span{ scene.T0 }), "Sphere.Thickness", bufs.Thickness) &&
             CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
@@ -1393,6 +1395,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Trait);
         WaitAndDestroy(resources, bufs.Volc);
         WaitAndDestroy(resources, bufs.Thickness);
+        WaitAndDestroy(resources, bufs.CellNbrW);
+        WaitAndDestroy(resources, bufs.CellNbrs);
         WaitAndDestroy(resources, bufs.EdgeMidDist);
         WaitAndDestroy(resources, bufs.EdgeNormalLen);
         WaitAndDestroy(resources, bufs.EdgeCells);

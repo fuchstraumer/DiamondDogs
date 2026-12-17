@@ -91,6 +91,31 @@ StructuredBuffer<uint2> EdgeCellsIn;       // x = cellA, y = cellB
 StructuredBuffer<float4> EdgeNormalLenIn;  // xyz = unit outward normal from A to B, w = edge length L_e (km)
 [ls_resource_tags("SameAs:EdgeMidDist")]
 StructuredBuffer<float4> EdgeMidDistIn;    // xyz = unit edge midpoint m_e, w = geodesic distance d_AB (km)
+// Level 0 only: the cell across edge slot k of CellEdges, and the Laplacian weight invArea * L_k / d_k of that slot
+[ls_resource_tags("SameAs:CellNbrs")]
+StructuredBuffer<uint4> CellNbrsIn;
+[ls_resource_tags("SameAs:CellNbrW")]
+StructuredBuffer<float4> CellNbrWIn;
+// Level 0 only, written each step after PrepCells: bit 0 = the cell is land, bit 1 + k = neighbour k is land
+[ls_resource_tags("Access:WriteOnly SameAs:CellLand")]
+RWStructuredBuffer<uint> CellLandOut;
+[ls_resource_tags("SameAs:CellLand")]
+StructuredBuffer<uint> CellLandIn;
+// Coarse levels: MgX in each cell's tangent frame (GalToFrameCS), gathered by GalResidualCS
+[ls_resource_tags("Access:WriteOnly SameAs:GalXF")]
+RWStructuredBuffer<float2> GalXFOut;
+[ls_resource_tags("SameAs:GalXF")]
+StructuredBuffer<float2> GalXFIn;
+// Levels that smooth with the assembled blocks: GalBlocks / GalRowScale as 4 halves per block (GalPackHalfCS), streamed
+// by GalResidualCS. GalRowScale is the row's largest magnitude, so every half is in [-1, 1].
+[ls_resource_tags("Access:WriteOnly SameAs:GalBlocksH")]
+RWStructuredBuffer<uint2> GalBlocksHOut;
+[ls_resource_tags("SameAs:GalBlocksH")]
+StructuredBuffer<uint2> GalBlocksHIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GalRowScale")]
+RWStructuredBuffer<float> GalRowScaleOut;
+[ls_resource_tags("SameAs:GalRowScale")]
+StructuredBuffer<float> GalRowScaleIn;
 
 // Persistent state & drive buffers
 [ls_resource_tags("SameAs:Thickness")]

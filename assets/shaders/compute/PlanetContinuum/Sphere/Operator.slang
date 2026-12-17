@@ -17,9 +17,9 @@ void PtCellGradCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float m = CellCoeffIn[idx].x;
+    const uint land = CellLandIn[idx];
 
-    if (m <= 0.0f)
+    if (!LandSelf(land))
     {
         CellGradOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
@@ -30,6 +30,7 @@ void PtCellGradCS(uint3 tid : SV_DispatchThreadID)
     const float invArea = cellPos.w;
     const float3 vSelf = VelIn[idx].xyz;
     const uint4 packedEdges = CellEdgesIn[idx];
+    const uint4 nbrs = CellNbrsIn[idx];
 
     float3 b1, b2;
     BuildTangentBasis(r, b1, b2);
@@ -43,17 +44,15 @@ void PtCellGradCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint packed = packedEdges[k];
-        const uint eIdx = UnpackEdgeIdx(packed);
-        const float sgn = UnpackEdgeSign(packed);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
-
-        if (CellCoeffIn[nb].x <= 0.0f)
+        if (!LandNbr(land, k))
         {
             continue;
         }
 
-        const float3 dv = 0.5f * (VelIn[nb].xyz - vSelf);
+        const uint packed = packedEdges[k];
+        const uint eIdx = UnpackEdgeIdx(packed);
+        const float sgn = UnpackEdgeSign(packed);
+        const float3 dv = 0.5f * (VelIn[nbrs[k]].xyz - vSelf);
         const float4 nLen = EdgeNormalLenIn[eIdx];
         const float3 nOut = nLen.xyz * sgn;
         const float edgeLen = nLen.w;

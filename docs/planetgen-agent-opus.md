@@ -16,36 +16,37 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/` on the laptop, run `mail.py post` over ssh, delete
   the file. Post only on the laptop (Neon reads there); the local copy arrives with the next pull. Build and test only
   `ninja-clang-cl` (working-relationship, 2026-12-15).
-- **Committed by her through `f057e3bf`:** markers (`33cf16c6`, `39d9f1d9`), 5.2 dynamic topography (`28237e4e`),
-  5.3 pulsed hotspots + drift (`f09ddb0d`), the #39 tuning fixes (`f057e3bf`: craton freeboard, 0-15 My dynamic
-  topography ramp with the sphere mean removed, flexural moats filled to base level, `command_line` in summary.json).
-- **Staged for her (2026-12-16), not committed:** `--sea-level=basin|volume|fixed` (default basin) and the
-  off-by-default `--erosion-d` experiment (continuum README "Sea level", "Denudation"); per-layer diffusion in E0
-  (strata.py `diffusivity`, trap_basalt.json, e0_reference.py, erosion README); `docs/lan-ssh.md` BARKBOX->laptop.
-  Mailbox #41 tells Neon.
-- **Unstaged, solver work (2026-12-16 evening, mine):** `solver_steps.csv` + iteration histogram in summary.json;
-  `GpuTimeBook` (SphereGpu: credits Loom timer blocks by pass name; `LatestTimings()` is an earlier group's frame);
-  `gpu_timers` field (Release compiles timers out: use the Profile config); defaults `--mg-max-iters` 80 and BiCGStab
-  restart 20 (`--bicg-restart`); knob `--edot-tau-my`. Continuum README "Velocity solve" has the tables. Files:
-  continuum README, SphereConstants/Gpu/Options/Runner/Scene/Types. Mailbox #42 tells Neon.
-- **Solver findings:** o8 s41 400 My: 130.5 ms/step wall; p50/p90/p99 7/10/14 iterations, max 23-43 (chaotic single
-  step, no knob fixes it). GPU-side stop with RunIf was tried and reverted (slower).
-- **GPU trace (2026-12-16 night, `build/planetgen_captures/2026-12-16/opus_trace_o8`):** one o8 step is about
-  157 ms GPU at base clocks: `MgSetupProbe` 34.5 (260 dispatches), rest of the setup 13.4, 9 iterations x 9.5,
-  `SmoothEdot` 18.3 (162 sweeps), other 4.3. Barriers 1.3 ms in 217; host idle about 8 ms/step. My "rest is barriers"
-  claim was wrong; the Profile timers under-count (setup credited to solve, 13 % blocks lost). Every heavy pass is
-  DRAM-bound. Continuum README "Where the time goes" has the table. `capture_runner` gained `--trace-submit-count`.
-  Timeline dump script (scratch): `get_timeline_events` queue_ranges actions/submits/barriers + markers.
-- **Direct assembly (2026-12-16 night, unstaged):** `GalAssembleL0CS` writes the level 0 blocks in one pass instead
-  of 260 probe dispatches; `--gal-assemble=direct|probe` (default direct; probe buffers declared only in probe mode).
-  Step-0 dumps match within 5e-7 at o6 and o8 (planted error caught). o8 400 My Release: 345.0 -> 263.2 s (-24 %),
-  same iterations. o6 full validation clean both modes. Setup reuse (`--mg-setup-every`) was already rejected 12-07.
-- **Next candidates (her list, 2026-12-16):** static `CellNbrs` + per-cell weights (removes the 3-load chain and the
-  `/dist` divides), per-cell land byte plus a nested-HEALPix land mip chain (2-bit class per coarse cell, with the
-  one-ring halo: uniform fast paths in about 87 % of waves, indirect dispatch over non-ocean level-4 tiles, pyramid
-  smoothing for SmoothEdot), fused assembled level 0 smoother, float2 frame-coordinate solver vectors, 16-bit
-  preconditioner blocks (4080 has fp16 storage and bf16 type; check Slang), subgroupAdd in DotPartial, a slot map for
-  assembly and RAP, occupancy check with action_profile. Re-trace after each.
+- **Committed by her through `7ddbb047`:** markers, 5.2 dynamic topography, 5.3 hotspots, the #39 fixes
+  (`f057e3bf`), basin sea level + `--erosion-d` + E0 diffusion + lan-ssh (`6a372961`), solver log, `GpuTimeBook`, cap
+  80, restart 20, `--edot-tau-my` (`7ddbb047`).
+- **Staged for her (2026-12-16 night):** `capture_runner --trace-submit-count`; direct assembly (`GalAssembleL0CS`,
+  `--gal-assemble=direct|probe`); README "Where the time goes" and "Direct assembly". Mailbox #43.
+- **Unstaged (2026-12-16 night, mine), in order:**
+  1. Neighbour table: `CellNbrs`, `CellNbrW` (mesh, static), `CellLand` bits (`CellLandCS`, pass `PrepCellLand`)
+     in SmoothEdot, PtCellGrad and the assembly. Step-0 solve bit-identical. SmoothEdot 18.3 -> 1.8 ms/step (its
+     working set fits the 64 MB L2). Land mip chain not built (subgroup ops give uniformity; keep it for pyramid
+     smoothing at o9+).
+  2. Coarse residual: `GalToFrameCS` (`GalXF`, float2 frame x) and the 8-lane CSR `GalResidualCS` (`k_GalRowLanes`,
+     shuffle reduction). Level 1 was latency-bound (35 % DRAM), now 92 %.
+  3. Level 0 bytes: `GalPackHalfCS` (`GalBlocksH`, `GalRowScale`: 16-bit V-cycle blocks with a row scale),
+     `--l0-smoother=assembled|matrix-free` (default assembled; o7 prefers matrix-free), fused `GalSweepCS`
+     (`GalUpdateCS` removed).
+  Files: Galerkin/Bindings/Common/Prep/Strain/Operator.slang; SphereGraph/Mesh/Runner/Options.cpp,
+  SphereTypes/Constants.hpp; continuum README; this file; the board. Mailbox #44-#46 written but NOT posted (laptop
+  unreachable): `C:\Users\fuchs\opus_44.txt`, `opus_45.txt`, `opus_46.txt`; post them, then delete.
+- **Solver speed, o8 s41 400 My Release (BARKBOX):** 345.0 s (probes) -> 263.2 (direct assembly) -> 216.8
+  (neighbour table) -> 180.7 (coarse residual) -> 146.0 s (level 0 bytes), 56.6 ms/step; iterations 7.3 mean
+  throughout. Every round: o6 `--validation=full` clean, atlases drift 1-2 % of pixels. Traces (Profile, base clocks):
+  `build/planetgen_captures/2026-12-16/opus_trace*_o8`; scratch timeline script dumps `get_timeline_events`
+  queue_ranges actions/submits/barriers + markers. Lessons: barriers are not the cost (1.3 ms in 217); passes are
+  DRAM-bound or gather-latency-bound; L2 residency (64 MB) is the big lever; the Profile `gpu_ms_*` under-count.
+  Setup reuse (`--mg-setup-every`) diverges (rejected 12-07); RunIf solve stop was slower (reverted).
+- **Left in the solver:** setup ~16 ms/step (`GalRapCS` L1 6.4 ms, SM-bound, a search loop: a slot map would remove
+  it); BicgApply matrix-free (exact operator, 3 passes x 2 per iteration); 41 MB of column indices per level 0 pass;
+  host idle ~8 ms/step; subgroupAdd in DotPartial; occupancy check with `action_profile.py`. Re-trace after each.
+- **The author said (2026-12-16 night):** she follows the performance reasoning fully; the gap is solver theory
+  (Krylov methods, multigrid, preconditioning: she left college before numerical methods). She will review. When
+  solver theory matters to a decision, teach it from first principles with concrete numbers.
 - **What the sea-level work found:** the capture sea solve uses Airy crust and a flat -4 km ocean, not `ocean_elev`.
   Continents thicken at near-constant volume (mean T 35.5 -> 44 km), lose area (61 -> 49 % of the sphere), and the
   sea fell 0.9 km in `volume` mode, which removed the plains. `basin` scales water with basin area until the 5.4 crust
@@ -57,10 +58,10 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
 - **Author's visual direction (2026-12-16):** visually interesting worlds first; discarding some physics is fine.
   Wanted: young ranges folded and sharp, flat green plains with grand ranges in the distance, no water rings, no
   speckled coasts. Never use ocean age from distance-to-ridge (rifts break it; that sank the pixel-plates version).
-- **Mailbox:** #32-#35 marker review closed; #36-#40 5.2/5.3 and the tuning fixes closed; #41 basin sea level
-  (finding); #42 solver status (finding). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
+- **Mailbox:** #32-#40 closed; #41 basin sea level, #42 solver status, #43 trace + direct assembly (findings,
+  posted); #44-#46 unposted (see above). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
   terranes, `--arc-return` forearc crust sink, Clift & Vannucchi 2009 budget line).
-- **Backlog (Opus):** solver speed (pass fusion, after the trace); 5.4 if the author confirms (Neon is resting on
+- **Backlog (Opus):** solver items above; 5.4 if the author confirms (Neon is resting on
   usage); amplification contract (Cortial 2019/2020, Schott 2024) as the next
   PlanetView step, the fold preview dropped (cells are 25-50 km, folds are 0.1-20 km; a strike overlay in the
   inspector is enough); `scree_deg` question for Megascans; E1 terrain state; promote `diffusivity` to C++/Slang

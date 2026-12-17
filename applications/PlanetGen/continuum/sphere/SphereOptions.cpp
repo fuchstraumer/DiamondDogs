@@ -61,6 +61,7 @@ namespace continuum::sphere
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
+            .FineSmoother = FineSmootherKind::Assembled,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
@@ -304,6 +305,24 @@ namespace continuum::sphere
                 else
                 {
                     std::cerr << std::format("Unknown --sea-level={} (expected basin, volume, or fixed)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--l0-smoother="))
+            {
+                const std::string_view val = arg.substr(14u);
+
+                if (val == "assembled")
+                {
+                    out_options.FineSmoother = FineSmootherKind::Assembled;
+                }
+                else if (val == "matrix-free")
+                {
+                    out_options.FineSmoother = FineSmootherKind::MatrixFree;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --l0-smoother={} (expected assembled or matrix-free)\n", val);
                     return false;
                 }
             }

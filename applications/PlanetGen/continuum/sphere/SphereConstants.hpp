@@ -20,7 +20,7 @@ namespace continuum::sphere
     using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
     using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
-    using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
+    using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
     using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
@@ -31,6 +31,8 @@ namespace continuum::sphere
     constexpr int32_t k_PtBatchSize = 32;
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
+    // The shader's k_SmallEps: the floor on an edge's centre distance in the Laplacian weights (CellNbrW)
+    constexpr float k_MeshSmallEps = 1e-9f;
 
     // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers/Common.slang)
     constexpr int32_t k_MarkerTileShift = 6;
@@ -166,6 +168,8 @@ namespace continuum::sphere
     constexpr float k_GalJacobiOmega = 1.0f;
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
+    // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
+    constexpr int32_t k_GalRowLanes = 8;
     constexpr int32_t k_BicgRestartIters = 20;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
@@ -190,6 +194,9 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> EdgeCellsKey{ "Sphere.EdgeCells" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeNormalLenKey{ "Sphere.EdgeNormalLen" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeMidDistKey{ "Sphere.EdgeMidDist" };
+    constexpr loom::ResourceKey<loom::Buffer> CellNbrsKey{ "Sphere.CellNbrs" };
+    constexpr loom::ResourceKey<loom::Buffer> CellNbrWKey{ "Sphere.CellNbrW" };
+    constexpr loom::ResourceKey<loom::Buffer> CellLandKey{ "Sphere.CellLand" };
 
     constexpr loom::ResourceKey<loom::Buffer> ThicknessKey{ "Sphere.Thickness" };
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };

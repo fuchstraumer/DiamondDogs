@@ -49,36 +49,34 @@ void SmoothEdotCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    const uint land = CellLandIn[idx];
+
+    if (!LandSelf(land))
     {
         SmoothOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
     const float2 fSelf = SmoothIn[idx];
-    const float invArea = CellPosIn[idx].w;
-    const uint4 packedEdges = CellEdgesIn[idx];
+    const uint4 nbrs = CellNbrsIn[idx];
+    const float4 weights = CellNbrWIn[idx];
 
+    // lap is already scaled by invArea (CellNbrW)
     float2 lap = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
-
-        if (CellCoeffIn[nb].x > 0.0f)
+        if (LandNbr(land, k))
         {
-            const float edgeLen = EdgeNormalLenIn[eIdx].w;
-            const float dist = EdgeMidDistIn[eIdx].w;
-            lap += (edgeLen / max(dist, k_SmallEps)) * (SmoothIn[nb] - fSelf);
+            lap += weights[k] * (SmoothIn[nbrs[k]] - fSelf);
         }
     }
 
     // Uniforms.SmoothK = L_W^2 / (2 * n_sweeps) in km^2.
     // Keep full 200 km blur on .x (M1 rift divergence), but tighten .y (E&M strain-rate invariant) to ~70 km
     // so power-law shear bands can localize without smearing across 8 cells.
-    SmoothOut[idx] = fSelf + Uniforms.SmoothK * invArea * float2(lap.x, 0.12f * lap.y);
+    SmoothOut[idx] = fSelf + Uniforms.SmoothK * float2(lap.x, 0.12f * lap.y);
 }
 
 [shader("compute")]

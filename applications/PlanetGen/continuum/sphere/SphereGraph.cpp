@@ -123,6 +123,7 @@ namespace continuum::sphere
             .LevelGalEntries = std::move(levelGalEntries),
             .ProbeColours = mg.ColourCount,
             .GalAssemble = options.GalAssemble,
+            .FineSmoother = options.FineSmoother,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
         };
@@ -150,6 +151,8 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = edgeU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = edgeF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = edgeF4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = cellU4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrWKey, .ByteSize = cellF4Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = ThicknessKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellF1Bytes });
@@ -193,6 +196,8 @@ namespace continuum::sphere
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
         };
+
+        declarePersistent(CellLandKey, cellF1Bytes);
 
         const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
         {
@@ -241,6 +246,9 @@ namespace continuum::sphere
                 .MgX = runtimeKey(prefix + "MgX"),
                 .MgB = runtimeKey(prefix + "MgB"),
                 .MgR = runtimeKey(prefix + "MgR"),
+                .GalXF = runtimeKey(prefix + "GalXF"),
+                .GalBlocksH = runtimeKey(prefix + "GalBlocksH"),
+                .GalRowScale = runtimeKey(prefix + "GalRowScale"),
                 .GalRowStart = runtimeKey(prefix + "GalRowStart"),
                 .GalCols = runtimeKey(prefix + "GalCols"),
                 .GalBlocks = runtimeKey(prefix + "GalBlocks"),
@@ -297,6 +305,13 @@ namespace continuum::sphere
                 declarePersistent(keys.MgR, f1 * 4);
                 declarePersistent(keys.GalFrameW, f1 * 16);
                 declarePersistent(keys.GalSmoothInv, f1 * 4);
+
+                if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
+                {
+                    declarePersistent(keys.GalXF, f1 * 2);
+                    declarePersistent(keys.GalBlocksH, galEntries * 8);
+                    declarePersistent(keys.GalRowScale, f1);
+                }
             }
 
             declarePersistent(keys.MgX, f1 * 4);
@@ -466,6 +481,16 @@ namespace continuum::sphere
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
+                const auto cellLand = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "CellLandCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellNbrsIn", CellNbrsKey);
+                    pass.Bind("CellCoeffIn", CellCoeffKey);
+                    pass.Bind("CellLandOut", CellLandKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+
                 const auto rhsNorm = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "RhsNormCS");
@@ -487,6 +512,7 @@ namespace continuum::sphere
 
                 seq.AddDispatch(makeKey("Sphere.MantleDrive"), k_Trigger, k_Queue, mantleDrive);
                 seq.AddDispatch(makeKey("Sphere.PrepCells"), k_Trigger, k_Queue, prepCells);
+                seq.AddDispatch(makeKey("Sphere.PrepCellLand"), k_Trigger, k_Queue, cellLand);
                 seq.AddDispatch(makeKey("Sphere.PrepForce"), k_Trigger, k_Queue, prepForce);
                 seq.AddDispatch(makeKey("Sphere.RhsNorm"), k_Trigger, k_Queue, rhsNorm);
                 seq.AddDispatch(makeKey("Sphere.RhsNormFinish"), k_Trigger, k_Queue, rhsFinish);
@@ -504,9 +530,9 @@ namespace continuum::sphere
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
                     pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                    pass.Bind("CellNbrsIn", CellNbrsKey);
+                    pass.Bind("CellLandIn", CellLandKey);
                     pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("CellGradOut", CellGradKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -677,20 +703,20 @@ namespace continuum::sphere
                         switch (iteration.Index % 2u)
                         {
                         case 0u:
-                            pass.Shader("ContinuumSphere", "GalResidualCS");
-                            pass.BindByName(sc::GalResidualCS::Bindings);
+                            pass.Shader("ContinuumSphere", "GalToFrameCS");
+                            pass.BindByName(sc::GalToFrameCS::Bindings);
                             pass.DispatchThreads(cells, 1, 1);
                             break;
                         default:
-                            pass.Shader("ContinuumSphere", "GalUpdateCS");
-                            pass.BindByName(sc::GalUpdateCS::Bindings);
-                            pass.StaticParams(GalUpdateParams{ .omega = k_GalJacobiOmega });
-                            pass.DispatchThreads(cells, 1, 1);
+                            pass.Shader("ContinuumSphere", "GalSweepCS");
+                            pass.BindByName(sc::GalSweepCS::Bindings);
+                            pass.StaticParams(GalSweepParams{ .omega = k_GalJacobiOmega });
+                            pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
                             break;
                         }
                     };
 
-                    if (level == 0)
+                    if (level == 0 && cfg.FineSmoother == FineSmootherKind::MatrixFree)
                     {
                         seq.AddIterated(makeKey(name), sweeps * 3u, k_Trigger, k_Queue, fineSweep);
                     }
@@ -828,7 +854,7 @@ namespace continuum::sphere
                             addDebugCopy(at + "DbgAfterPreR", fine.MgR, 3u, cellsOf(level));
                         }
 
-                        if (level == 0)
+                        if (level == 0 && cfg.FineSmoother == FineSmootherKind::MatrixFree)
                         {
                             addByName(at + "ResGrad", "PtCellGradCS", sc::PtCellGradCS::Bindings, cellsOf(level));
                             addByName(at + "ResTraction", "PtEdgeTractionCS", sc::PtEdgeTractionCS::Bindings, edgesOf(level));
@@ -836,7 +862,8 @@ namespace continuum::sphere
                         }
                         else
                         {
-                            addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level));
+                            addByName(at + "ToFrame", "GalToFrameCS", sc::GalToFrameCS::Bindings, cellsOf(level));
+                            addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level) * k_GalRowLanes);
                         }
 
                         if (copies)
@@ -1042,6 +1069,19 @@ namespace continuum::sphere
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupSmoothL{}", level)), k_Trigger, k_Queue, smoothInv);
+
+                        // the 16-bit copy that GalResidualCS streams, on every level that uses it
+                        if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
+                        {
+                            const auto packHalf = [&](loom::DispatchBuilder& pass)
+                            {
+                                pass.Shader("ContinuumSphere", "GalPackHalfCS");
+                                pass.BindByName(sc::GalPackHalfCS::Bindings);
+                                pass.DispatchThreads(smoothCells, 1, 1);
+                            };
+
+                            seq.AddDispatch(makeKey(std::format("Sphere.MgSetupPackL{}", level)), k_Trigger, k_Queue, packHalf);
+                        }
                     }
 
                     // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)
@@ -1154,12 +1194,9 @@ namespace continuum::sphere
                     {
                         pass.Shader("ContinuumSphere", "SmoothEdotCS");
                         pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
-                        pass.Bind("CellCoeffIn", CellCoeffKey);
+                        pass.Bind("CellNbrsIn", CellNbrsKey);
+                        pass.Bind("CellNbrWIn", CellNbrWKey);
+                        pass.Bind("CellLandIn", CellLandKey);
                         pass.Bind("SmoothIn", smoothSrc);
                         pass.Bind("SmoothOut", smoothDst, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);

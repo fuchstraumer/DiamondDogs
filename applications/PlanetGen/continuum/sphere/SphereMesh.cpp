@@ -215,6 +215,27 @@ namespace continuum::sphere
 
         mesh.EdgeCount = static_cast<int32_t>(mesh.EdgeCells.size() / 2u);
 
+        // Per-cell neighbour table and Laplacian weights, so that cell kernels skip the CellEdges -> EdgeCells chain
+        mesh.CellNbrs.resize(static_cast<size_t>(cellCount) * 4u, 0u);
+        mesh.CellNbrW.resize(static_cast<size_t>(cellCount) * 4u, 0.0f);
+
+        for (int32_t i = 0; i < cellCount; ++i)
+        {
+            const float invArea = mesh.CellPos[static_cast<size_t>(i) * 4u + 3u];
+
+            for (int32_t k = 0; k < 4; ++k)
+            {
+                const size_t slot = static_cast<size_t>(i) * 4u + static_cast<size_t>(k);
+                const uint32_t eIdx = mesh.CellEdges[slot] & ~k_EdgeSignMask;
+                const uint32_t cellA = mesh.EdgeCells[static_cast<size_t>(eIdx) * 2u];
+                const uint32_t cellB = mesh.EdgeCells[static_cast<size_t>(eIdx) * 2u + 1u];
+                const float edgeLen = mesh.EdgeNormalLen[static_cast<size_t>(eIdx) * 4u + 3u];
+                const float dist = std::max(mesh.EdgeMidDist[static_cast<size_t>(eIdx) * 4u + 3u], k_MeshSmallEps);
+                mesh.CellNbrs[slot] = (cellA == static_cast<uint32_t>(i)) ? cellB : cellA;
+                mesh.CellNbrW[slot] = invArea * (edgeLen / dist);
+            }
+        }
+
         // Validate discrete Gauss-Green closure sum_k (s_k * L_k * n_k) projected onto cell tangent plane
         double maxClosure = 0.0;
 

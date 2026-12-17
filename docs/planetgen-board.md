@@ -71,6 +71,16 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   (`--gal-assemble=direct|probe`, default direct; step-0 blocks match within 5e-7): o8 400 My 345.0 -> 263.2 s.
   Candidates next: static neighbours and weights, a land mip chain on nested HEALPix, a fused assembled level 0
   smoother, float2 solver vectors, 16-bit preconditioner blocks, pyramid smoothing for SmoothEdot.
+- **2026-12-16 night Opus: neighbour table (mailbox #44).** `CellNbrs`, `CellNbrW` and per-step `CellLand` bits replace
+  the CellEdges -> EdgeCells -> CellCoeff chain in SmoothEdot, PtCellGrad and the assembly. o8 400 My 263.2 -> 216.8 s
+  (345 -> 217 in total). SmoothEdot 18.3 -> 1.8 ms/step: its working set now fits the 64 MB L2. Iterations are now
+  about 75 % of a step: the fused assembled smoother and float2 vectors (smaller working sets) are next.
+- **2026-12-16 night Opus: coarse residual (mailbox #45).** Level 1 was latency-bound (35 % DRAM): `GalResidualCS` now
+  runs 8 lanes per row over float2 frame-coordinate x (`GalToFrameCS`). Iteration 9.07 -> 6.96 ms; o8 400 My 216.8 ->
+  180.7 s (345 -> 181 today). Next: level 0 bytes, 16-bit blocks, `GalRapCS` (6.4 ms, SM-bound).
+- **2026-12-16 night Opus: level 0 bytes (mailbox #46).** 16-bit V-cycle blocks with a row scale on every level,
+  level 0 smoothed with the assembled blocks (`--l0-smoother=assembled`, default; `matrix-free` kept), and a fused
+  residual+update `GalSweepCS`. o8 400 My 180.7 -> 146.0 s (345 -> 146 today, -58 %); iterations unchanged.
 - **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
 ### C2. PlanetView terrain and L1 (Opus)

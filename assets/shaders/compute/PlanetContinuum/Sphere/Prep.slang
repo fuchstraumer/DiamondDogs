@@ -78,6 +78,33 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     CellCoeffOut[idx] = float4(landMask, a, cVal, gpe);
 }
 
+// The land bits of each cell and its 4 neighbours, after PrepCellsCS has set this step's coastline
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void CellLandCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    uint bits = (CellCoeffIn[idx].x > 0.0f) ? 1u : 0u;
+    const uint4 nbrs = CellNbrsIn[idx];
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        if (CellCoeffIn[nbrs[k]].x > 0.0f)
+        {
+            bits |= 2u << k;
+        }
+    }
+
+    CellLandOut[idx] = bits;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void PrepForceCS(uint3 tid : SV_DispatchThreadID)

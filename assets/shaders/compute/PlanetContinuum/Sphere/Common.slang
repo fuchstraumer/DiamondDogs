@@ -110,6 +110,16 @@ internal float UnpackEdgeSign(uint packed)
     return ((packed & k_EdgeSignMask) != 0u) ? -1.0f : 1.0f;
 }
 
+internal bool LandSelf(uint landBits)
+{
+    return (landBits & 1u) != 0u;
+}
+
+internal bool LandNbr(uint landBits, uint k)
+{
+    return (landBits & (2u << k)) != 0u;
+}
+
 internal uint OtherCell(uint2 edgeCells, uint cellIdx)
 {
     return (edgeCells.x == cellIdx) ? edgeCells.y : edgeCells.x;
