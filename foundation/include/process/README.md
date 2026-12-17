@@ -75,6 +75,28 @@ working directory, `Terminate`, the job (the test kills only the parent, and the
 child that exited, the refusals, and `FindOnPath`. A watchdog terminates a child that hangs, so a deadlock fails the
 test instead of hanging the run.
 
+## Crash report
+
+`InstallCrashReport()` (`CrashReport.hpp`) makes a crash print a report to stderr before the process ends. Call it
+once, at the start of `main`. `HeadlessBoot` and `PlanetContinuumSphere` call it.
+
+- **A fault** (an access violation, a stack overflow, a divide by zero): the unhandled exception filter prints the
+  code and its name, the faulting address (and, for an access violation, read or write of which address), and up to
+  32 frames of the stack. Each frame gives module + offset; with a PDB, also the function, the file and the line.
+- **An uncaught C++ exception**: the runtime raises it as code `0xE06D7363`. The filter passes that code to the
+  runtime's own filter, which calls `std::terminate`, and the terminate handler prints the type and `what()`.
+- **Output before the crash:** a pipe buffers stdout in full, so a crash used to lose it. The handlers flush stdout
+  and stderr first. The report itself goes out through `WriteFile`, not the C runtime.
+- **After the report** the filter returns `EXCEPTION_CONTINUE_SEARCH`: a debugger and Windows Error Reporting see the
+  crash as before. The exit code is the exception code (`0xC0000005` = -1073741819 is an access violation; it is not a
+  bootstrap result).
+- A stack guarantee of 64 KiB keeps room for the report after a stack overflow. The Debug runtime's `abort()` message
+  box is off, because it blocks an unattended run.
+- `/GS` failures and `__fastfail` end the process without any filter; they print nothing.
+
+Tests: `CrashReportTest` runs `child_process_helper crash` (a write through a null pointer after a line on stdout) and
+`throw`, and checks stdout and the report. The function name check runs only when the helper has a PDB.
+
 ## What is not here
 
 - POSIX. The seam is one source file: `posix_spawn`, pipes, and a process group in place of the job.

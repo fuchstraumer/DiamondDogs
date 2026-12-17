@@ -4,6 +4,7 @@
 #include "DeviceRequirements.hpp"
 #include "ModuleDescriptor.hpp"
 #include "SpineNeeds.hpp"
+#include "process/CrashReport.hpp"
 #include <iostream>
 #include <span>
 #include <vector>
@@ -19,6 +20,8 @@ bool StartHeadlessBoot(HeadlessBoot& boot,
                        std::span<const bootstrap::Need> app_needs,
                        const bootstrap::DeviceConfig& config)
 {
+    foundation::process::InstallCrashReport();
+
     if (!Report(boot.Launch.Start(arguments, std::span<const bootstrap::ModuleDescriptor>{}, bootstrap::Stage::Gpu)))
     {
         return false;

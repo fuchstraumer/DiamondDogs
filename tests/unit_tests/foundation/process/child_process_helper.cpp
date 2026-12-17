@@ -7,15 +7,21 @@
 //   sleep <seconds>         sleeps, then exits 0
 //   parent <pid file>       starts "sleep 60" as its own child, writes that child's process id to <pid file>, then
 //                           sleeps 60 seconds
+//   crash                   installs the crash report, writes a line to stdout through the C runtime (no flush), then
+//                           writes through a null pointer
+//   throw                   installs the crash report, then throws a std::runtime_error that nothing catches
 // It reads and writes the raw standard handles, so that the C runtime does not translate line ends.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include "process/ChildProcess.hpp"
+#include "process/CrashReport.hpp"
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
+#include <stdexcept>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +36,15 @@ namespace
     constexpr int32_t k_StartFailedExitCode = 101;
     constexpr DWORD k_ChunkBytes = 64u * 1024u;
     constexpr int32_t k_ParentSleepSeconds = 60;
+    constexpr const char* k_BeforeCrashText = "written before the crash";
+    constexpr const char* k_ThrowText = "thrown and never caught";
+
+    // noinline, so that the report's stack shows this frame by name
+    __declspec(noinline) void WriteThroughNull() noexcept
+    {
+        volatile int* target = nullptr;
+        *target = 1;
+    }
 
     [[nodiscard]] bool WriteAll(HANDLE handle, std::span<const char> bytes) noexcept;
     [[nodiscard]] int32_t Echo() noexcept;
@@ -84,6 +99,21 @@ int main(int argc, char** argv)
     if (mode == "parent" && argc == 3)
     {
         return StartGrandchildAndSleep(argv[2], argv[0]);
+    }
+
+    if (mode == "crash")
+    {
+        foundation::process::InstallCrashReport();
+        std::printf("%s\n", k_BeforeCrashText);
+        WriteThroughNull();
+
+        return 0;
+    }
+
+    if (mode == "throw")
+    {
+        foundation::process::InstallCrashReport();
+        throw std::runtime_error(k_ThrowText);
     }
 
     return k_UsageExitCode;

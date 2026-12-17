@@ -72,7 +72,9 @@ endif()
 if(WIN32)
     set(foundation_process_source_files
         "include/process/ChildProcess.hpp"
-        "src/process/ChildProcessWin32.cpp")
+        "src/process/ChildProcessWin32.cpp"
+        "include/process/CrashReport.hpp"
+        "src/process/CrashReportWin32.cpp")
 else()
     set(foundation_process_source_files)
 endif()

@@ -152,6 +152,47 @@ TEST(ChildProcessTest, ArgumentsWithSpacesQuotesAndBackslashesArriveUnchanged)
     EXPECT_EQ(exit->Stdout.Bytes, expected);
 }
 
+TEST(CrashReportTest, AFaultPrintsTheReportAndKeepsTheOutputBeforeIt)
+{
+    std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(HelperDescription({ "crash" }, StdinMode::Empty, OutputMode::Capture));
+    ASSERT_TRUE(child.has_value()) << ToString(child.error());
+
+    const std::expected<ChildExit, ProcessResult> exit = child->Wait();
+    ASSERT_TRUE(exit.has_value());
+
+    const std::string& report = exit->Stderr.Bytes;
+
+    EXPECT_EQ(static_cast<uint32_t>(exit->ExitCode), static_cast<uint32_t>(EXCEPTION_ACCESS_VIOLATION));
+    EXPECT_NE(exit->Stdout.Bytes.find("written before the crash"), std::string::npos) << "stdout was lost";
+    EXPECT_NE(report.find("=== crash: access violation (0xC0000005)"), std::string::npos) << report;
+    EXPECT_NE(report.find("write of address 0x0"), std::string::npos) << report;
+    EXPECT_NE(report.find("child_process_helper.exe+0x"), std::string::npos) << report;
+
+    // Function names need the PDB; a Release build has none, and the report then gives module + offset only
+    const std::filesystem::path pdb = std::filesystem::path{ CHILD_PROCESS_HELPER_PATH }.replace_extension(".pdb");
+
+    if (std::filesystem::exists(pdb))
+    {
+        EXPECT_NE(report.find("WriteThroughNull"), std::string::npos) << report;
+    }
+}
+
+TEST(CrashReportTest, AnUncaughtExceptionPrintsItsMessage)
+{
+    std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(HelperDescription({ "throw" }, StdinMode::Empty, OutputMode::Capture));
+    ASSERT_TRUE(child.has_value()) << ToString(child.error());
+
+    const std::expected<ChildExit, ProcessResult> exit = child->Wait();
+    ASSERT_TRUE(exit.has_value());
+
+    const std::string& report = exit->Stderr.Bytes;
+
+    EXPECT_NE(exit->ExitCode, 0);
+    EXPECT_NE(report.find("=== uncaught exception"), std::string::npos) << report;
+    EXPECT_NE(report.find("runtime_error"), std::string::npos) << report;
+    EXPECT_NE(report.find("thrown and never caught"), std::string::npos) << report;
+}
+
 TEST(ChildProcessTest, TheChildRunsInTheWorkingDirectoryThatWeChose)
 {
     const std::filesystem::path directory = std::filesystem::temp_directory_path();
