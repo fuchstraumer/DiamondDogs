@@ -41,6 +41,15 @@ namespace continuum::sphere
         Ribbon = 3,
     };
 
+    // How the capture-time sea level is found (continuum README, "Sea level").
+    enum class SeaLevelKind : uint8_t
+    {
+        Invalid = 0,
+        Basin = 1,
+        Volume = 2,
+        Fixed = 3,
+    };
+
     struct Vec3d
     {
         double X;
@@ -106,8 +115,10 @@ namespace continuum::sphere
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
+        double ErosionDKm2PerMy;
         double CratonInteriorKm;
         CycleStyleKind CycleStyle;
+        SeaLevelKind SeaLevel;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;

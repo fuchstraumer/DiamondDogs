@@ -161,6 +161,41 @@ is the sum of the mesh edges between a land cell and a water cell. Mean shelf wi
 The console line prints the final shelf fraction and width. `scripts/continuum/plot_shelf.py <png> <label>=<dir> ...`
 plots the entries over time.
 
+## Denudation (sphere, experiment, 2026-12-16; off by default)
+
+`--erosion-d=D` (km²/My, default 0) adds hillslope transport to the channel-flow edge flux in `ChannelFluxCS`: rock
+volume `D w dh / dist * edgeLen * dt` moves downhill between neighbours, where `dh` is the Airy freeboard difference
+(capped at the freeboard of the higher cell) and `w = freeboard / 1 km`, clamped to [0, 4]. Freeboard is measured from
+the initial sea level (-0.5 km). It is conservative (it moves T and its tracers like channel flow) and shares the
+channel substeps; its cost is one edge pass inside the existing substeps.
+
+Result on o8 `s41` 400 My, flexure gain 1.25 (author's ROIs at 60, 168, 248 and 396 My): it does not bring the plains
+back. Land below 0.5 km stays at 2-5 %, and the sea still falls to -1.44 km. It lowers peaks (frame 15 max 7.34 ->
+6.38 km at D = 300, 5.34 at 1000) but halves to thirds the local relief everywhere, the young belts included (edge
+roughness p90 1.07 -> 0.52 -> 0.32 km). Diffusion cannot lower flat high ground, which has no slope; it only smooths.
+The ledger error also rose from 5e-9 to about 2e-6, and pt_max from 24 to 29-39.
+
+The cause of the lost plains is the sea level (next section).
+
+## Sea level (sphere, 2026-12-16)
+
+The capture-time sea level comes from `--sea-level`:
+
+- `basin` (default): water volume = the t = 0 volume x (basin cells now / basin cells at t = 0). A basin cell has
+  T <= 20 km. Dynamic topography still floods and drains land locally, but the sea does not drift.
+- `volume`: the t = 0 water volume, held constant (physical, and the 5.2 behaviour).
+- `fixed`: -0.5 km (G2Earth: the 30 % land level).
+
+The solve uses Airy elevation for crust and a flat -4 km floor for open ocean; it does not read `ocean_elev`.
+
+Why `basin`: in `volume` mode on o8 `s41` 400 My the sea falls from -0.5 to -1.44 km. Continents thicken (mean
+T 35.5 -> 44 km) at near-constant crust volume, so their area falls from 61 % to 49 % of the sphere, the basins grow,
+and the same water spreads over more of them. On Earth, erosion and sediment rebuild margins and keep continental area
+near steady; L0 has neither yet. With the sea 0.9 km lower, land below 0.5 km fell from 16-30 % to 3-5 % in the
+author's ROIs. `basin` gives up exact water conservation to keep that signal out until the crust budget (5.4) and a
+sediment sink exist. Same run with `basin`: the sea stays between -0.43 and -0.67 km, land below 0.5 km is back to
+9-18 %, and local relief is unchanged (roughness p90 within 3 % of `volume`).
+
 ## Slice: erosion on one region (offline experiment, 2026-12-08)
 
 `scripts/continuum/continuum_slice.py` amplifies one region of a sphere run with an erosion layer (fastscapelib,

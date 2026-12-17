@@ -38,6 +38,7 @@ class Layer:
     name: str
     thickness_m: float
     erodibility: float
+    diffusivity: float
     talus_deg: float
     family: str
     color: list
@@ -68,6 +69,7 @@ class Model:
 
 def _layer_from(record):
     return Layer(name=record["name"], thickness_m=float(record["thickness_m"]), erodibility=float(record["erodibility"]),
+                 diffusivity=float(record["diffusivity"]),
                  talus_deg=float(record["talus_deg"]), family=record["family"], color=list(record["color"]))
 
 
@@ -76,10 +78,10 @@ def model_from_dict(record):
     if "layers" in record:
         layers = [_layer_from(layer) for layer in record["layers"]]
     else:
-        layers = [Layer(f"layer{i}", float(t), 1.0, 35.0, "sandstone", [0.5, 0.5, 0.5])
+        layers = [Layer(f"layer{i}", float(t), 1.0, 1.0, 35.0, "sandstone", [0.5, 0.5, 0.5])
                   for i, t in enumerate(record["thickness_m"])]
 
-    basement = _layer_from(record["basement"]) if "basement" in record else Layer("basement", 0.0, 1.0, 35.0, "granitic", [0.5, 0.5, 0.5])
+    basement = _layer_from(record["basement"]) if "basement" in record else Layer("basement", 0.0, 1.0, 1.0, 35.0, "granitic", [0.5, 0.5, 0.5])
     return Model(fold_axis=tuple(record["fold_axis"]), dip=tuple(record["dip"]), datum_m=float(record["datum_m"]),
                  shortening=float(record["shortening"]), wavelength_m=float(record["wavelength_m"]),
                  sharpness=float(record["sharpness"]), phase_rad=float(record["phase_rad"]),

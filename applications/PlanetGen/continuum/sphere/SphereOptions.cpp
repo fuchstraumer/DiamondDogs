@@ -54,8 +54,10 @@ namespace continuum::sphere
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .ErosionDKm2PerMy = 0.0,
             .CratonInteriorKm = 36.0,
             .CycleStyle = CycleStyleKind::Legacy,
+            .SeaLevel = SeaLevelKind::Basin,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
@@ -238,6 +240,10 @@ namespace continuum::sphere
             {
                 out_options.HotspotScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 5.0);
             }
+            else if (arg.starts_with("--erosion-d="))
+            {
+                out_options.ErosionDKm2PerMy = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5000.0);
+            }
             else if (arg.starts_with("--craton-interior-km="))
             {
                 out_options.CratonInteriorKm = std::clamp(std::stod(std::string(arg.substr(21u))), 20.0, 50.0);
@@ -265,6 +271,28 @@ namespace continuum::sphere
                 else
                 {
                     std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, or ribbon)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--sea-level="))
+            {
+                const std::string_view val = arg.substr(12u);
+
+                if (val == "basin")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Basin;
+                }
+                else if (val == "volume")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Volume;
+                }
+                else if (val == "fixed")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Fixed;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --sea-level={} (expected basin, volume, or fixed)\n", val);
                     return false;
                 }
             }

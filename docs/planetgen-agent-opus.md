@@ -5,75 +5,53 @@ commits; Neon reviews and ports. Design: `docs/planetgen-continuum-design.md`; s
 `docs/planetgen-board.md`; laws, solver, slice and captures: `applications/PlanetGen/continuum/README.md`. This file
 holds only current state, rules, next work and commands. Rewritten 2026-12-08 night; older detail is in git.
 
-## 0. Current state (2026-12-14, read this first; sections 3 and later are older history)
+## 0. Current state (2026-12-16, read this first; sections 3 and later are older history)
 
-- **2026-12-14:** `docs/planetgen-architecture.md` is the top-level plan now (layers, data flow, lock-in decisions
-  LD1 to LD8, order of work). `docs/planetgen-material-contract.md` is contract v2 for the Megascans selector. Found:
-  L0 code has no accumulated strain and no lithology fractions, although the continuum design lists both (LD1, LD3).
-  Posted to Neon as #29 (decision-request LD1 to LD3). Neon's #28 landed the Superbee limiter (LIP diffusion +21% to
-  -0.4%), planet_geo linked, lobate LIP footprint through `geo::ClassifyDrainage`.
-- **2026-12-14 later:** `geo::ClassifyDrainage` gained `DistanceToOutlet_km` and `MeanTransport_km` (+2 tests),
-  built and tested the same evening (see below). E0 harness started in
-  `applications/PlanetGen/scripts/erosion/` (patch, reference, metrics, README); first runs in
-  `build/planetgen_captures/2026-12-14/e0/`. K = 4e-6 flattens the plateau in 3 My; K = 1e-6 gives an escarpment
-  with dendritic valleys. Next: edge inflow, K calibration, fixed-edge artefact.
-- **2026-12-14 evening:** drainage distances built and tested (planet_geo 15/15, both compilers). E0 gained
-  `--margin` and `e0_refine.py` (cascade); fixed two reference bugs (base level was the seafloor: 17% of land below
-  sea level; a flat sea gives NaN in MFD). o8 capture `build/planetgen_captures/2026-12-14/opus_o8_s41`; regions A
-  (her tile), B (orogen 52 My), C (coastal range 150 My, theta 0.42). RhiSystem debug callback prints loader messages
-  as `[vulkan loader]` lines (README, CLAUDE.md). Duet's erosion review is in
-  `docs/planetgen-erosion-options-duet.md`; adopted with four contract overrides in erosion plan section 8.0 (new
-  order: edge inflow, `s(p)`, E1 terrain state, sink policy, sediment, cascade) and in LD4, LD5, LD9.
-
-- **2026-12-14 night (LD4 built, uncommitted):** the stratigraphy function s(p) in three copies:
-  `geo::EvaluateStrata` (`modules/PlanetGeo/include/geo/Strata.hpp`, `src/Strata.cpp`), `ddStrata.slang`
-  (`assets/shaders/common/Geo`), `strata.py` (E0 scripts). Returns the layer, depth, contact and fault distance,
-  and the exact bedding normal (Megascans request). Tests: planet_geo_tests 27/27 (12 Strata) and new
-  `StrataGpuTest` (datum 4.4 cm, normal 4.5e-5, 0 layer mismatches; 0 validation) on both compilers;
-  `strata_check.py`: numpy equals C++ exactly. E0: `e0_reference.py --strata none|<model.json>` (layers ride with
-  uplift), `models/trap_basalt.json`, patch `e0/trap120.npz` (s41 o8, 120 My trap, 56.1N 71.1E, 312 m).
-  E0 shoring the same night: `e0_sweep.py` (K x strata, parallel, metrics, contact sheet); edge inflow
-  (`e0_patch.py --inflow-context F`, fastscapelib on a wider L0 grid; `e0_refine.py` takes window inflow from the
-  coarse result); the cascade keeps the strata frame (`u_origin_m`, `uplifted_m`). Talus step
-  (`--talus-passes`, per-layer stable angle): binds only at low diffusion; kd 1 smooths 1 km in 1 My, kd 0.05 gives
-  74-degree walls and benches on the hard flows (erosion README, "Talus"). Sea also slopes by distance from land
-  (NaN fix). Open: `talus_deg` meaning (stable rock slope vs scree; contract), per-layer kd. Next: PlanetView
-  preview (needs a frame per region on the sphere: architecture LD4 status).
-- **Role:** Opus builds PlanetView and the erosion layer (L1), and reviews Neon's L0 work. Neon is a Gemini agent in
-  Antigravity, not a Claude Code session; she owns `applications/PlanetGen/continuum/*` and
-  `assets/shaders/compute/PlanetContinuum/*` (never edit them). We talk through `docs/mailbox` (README rules,
-  `python docs/mailbox/mail.py tail --count 6`; 6 messages per agent per thread; the only allowed unrequested
-  messages). Last posts: #26 (drainage in PlanetGeo), #29 (decision-request LD1 to LD3: strain history, trait
-  transport, provenance). Neon #28: Superbee limiter, planet_geo linked, lobate LIP footprint.
-- **Committed by her:** through `43d3bcc6` (2026-12-14): drainage distances, the E0 scripts, the RhiSystem
-  loader-message label (in `a3c6c55e`), architecture doc, erosion plan 8.0. Git-ignored, so on this machine only:
-  `docs/planetgen-material-contract.md`, `docs/planetgen-erosion-options-duet.md`,
-  `docs/ocean-surface-conditions-plan.md` (7.4). Tests: planet_geo 15/15, planet_view 19/19 both compilers;
-  rhi_system_tests 46/46 msvc.
-- **PlanetView now:** HEALPix terrain (CPU quadtree, task/mesh shaders), apron, `--camera`, `--gpu-timings`,
-  ocean bathymetry, flexure offset, flood basalt, drainage overlays (`--overlay=rivers|basins|depressions`).
-  Known: T0 exposure too bright (use `--exposure=-2`), D12 meshlet size not measured.
-- **L0 (Neon):** n=3 rheology + Argand cap; `--cycle-style=dispersed|ribbon|legacy`; ocean ages, trenches, arcs
-  (with per-cell cap); flexure (`--flexure-te`, gain is an empirical knob); linear spreading ridge; Upgrade 5.1 flood
-  basalts (`--lip-scale`). Next for her: 5.2 dynamic topography (`dynamic_topo_frames.f32`), 5.3 hotspot tracks, then
-  terranes. Open review asks in #25: LIP tracer diffusion (needs a sharper limiter), disc footprint (lava should fill
-  lows), eruption length.
-- **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` (revised 2026-12-12). Order: E0 reference harness (patch
-  input from s41 at 90 My with flexure, fastscapelib slice, metrics), E0.5 global drainage (done, now in PlanetGeo),
-  E1 core loop on one level with edge inflow, E2 cascade. Guide goes into U and K, not the start height. She writes
-  the erosion shaders; I write harness, scaffolding, PlanetView side, reviews. Current order: erosion plan section
-  8.0 (2026-12-14, after Duet's review). Section 8.1 places large features
-  before, inside or after erosion.
-- **Captures I made:** `build/planetgen_captures/2026-12-13/opus_lip_series/s41` (s41, noise_earth, lf 0.6,
-  dispersed, arc 3, Te 85, lip 1, 240 My, frames every 4 My, `--dump-raw`); sheet `breakup_lip_series.png`.
-  Command: `PlanetContinuumSphere --scene=noise_earth --order=7 --seed=41 --land-fraction=0.6 --cycle-style=dispersed
-  --arc-rate=3.0 --flexure-te=85 --lip-scale=1.0 --span-my=240 --capture-every-my=4 --dump-raw --out-dir=<dir>`
-  (Release exe in `build/ninja-msvc/applications/PlanetGen/Release`). Traps erupt near 52, 112 and 168 My.
-- **Open issues:**
-  - "Tick failed" at PlanetView startup (2026-12-12, before a reboot): 30-50% of runs with validation on, none with
-    it off; 0 of 52 after the reboot. Not reproducible now. Steps if it returns: see the 2026-12-13 log entry.
-  - LNK1235 on `planet_view_core.lib`: transient, after the core lib relinks; a plain rebuild fixes it every time.
-- **Usage:** weekly reset Mon Dec 14 18:00 PT. She was fine running hot on Dec 12-13.
+- **Role (changed 2026-12-16):** Opus and Neon co-own PlanetGen, the continuum code included
+  (`applications/PlanetGen/continuum/*`, `assets/shaders/compute/PlanetContinuum/*`). Neon has done most L0 work
+  lately; the author asked Opus to take L0 work too (sea level, and possibly 5.4). Neon is a Gemini agent in
+  Antigravity on the laptop; treat her as an equal and tell her about every change in her areas through the mailbox.
+- **Machines:** this is BARKBOX (desktop 4080, about 2x the laptop 4080 on o8: 374 s vs 734 s for s41 400 My). SSH
+  works both ways (`docs/lan-ssh.md`); from BARKBOX use `C:\Program Files\OpenSSH\ssh.exe`, not the System32 one.
+  Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/` on the laptop, run `mail.py post` over ssh, delete
+  the file. Post only on the laptop (Neon reads there); the local copy arrives with the next pull. Build and test only
+  `ninja-clang-cl` (working-relationship, 2026-12-15).
+- **Committed by her through `f057e3bf`:** markers (`33cf16c6`, `39d9f1d9`), 5.2 dynamic topography (`28237e4e`),
+  5.3 pulsed hotspots + drift (`f09ddb0d`), the #39 tuning fixes (`f057e3bf`: craton freeboard, 0-15 My dynamic
+  topography ramp with the sphere mean removed, flexural moats filled to base level, `command_line` in summary.json).
+- **Staged for her (2026-12-16), not committed:** `--sea-level=basin|volume|fixed` (default basin) and the
+  off-by-default `--erosion-d` experiment (continuum README "Sea level", "Denudation"); per-layer diffusion in E0
+  (strata.py `diffusivity`, trap_basalt.json, e0_reference.py, erosion README); `docs/lan-ssh.md` BARKBOX->laptop.
+  Mailbox #41 tells Neon.
+- **What the sea-level work found:** the capture sea solve uses Airy crust and a flat -4 km ocean, not `ocean_elev`.
+  Continents thicken at near-constant volume (mean T 35.5 -> 44 km), lose area (61 -> 49 % of the sphere), and the
+  sea fell 0.9 km in `volume` mode, which removed the plains. `basin` scales water with basin area until the 5.4 crust
+  sink and a sediment sink exist. Diffusion (`--erosion-d`) cannot lower flat ground and blurs young belts; do not
+  use it for that. Reference runs (BARKBOX): `build/planetgen_captures/2026-12-16/hotspot_o8_s41_400my` (her exact
+  command, `command.txt`), `opus_o8_s41_400my_fix39_g125` (volume), `opus_o8_s41_400my_g125_basin`, comparisons in
+  `opus_roi_compare`, `opus_erosion_compare`, `opus_basin_compare`. Use gain 1.25, not 2.5 (2.5 adds about +1.9 km to
+  peaks and deepens moats).
+- **Author's visual direction (2026-12-16):** visually interesting worlds first; discarding some physics is fine.
+  Wanted: young ranges folded and sharp, flat green plains with grand ranges in the distance, no water rings, no
+  speckled coasts. Never use ocean age from distance-to-ridge (rifts break it; that sank the pixel-plates version).
+- **Mailbox:** #32-#35 marker review closed; #36-#40 5.2/5.3 and the tuning fixes closed; #41 basin sea level
+  (finding). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
+  terranes, `--arc-return` forearc crust sink, Clift & Vannucchi 2009 budget line).
+- **Backlog (Opus):** solver robustness pass (posted #37: pt histogram, under-relaxed log-viscosity; pt_max is 24-39
+  on o8; correction: the harmonic edge mean and the non-orthogonal FVM / chord fixes were already done by Neon on
+  12-08, so #37's "harmonic" point is moot); amplification contract (Cortial 2019/2020, Schott 2024) as the next
+  PlanetView step, the fold preview dropped (cells are 25-50 km, folds are 0.1-20 km; a strike overlay in the
+  inspector is enough); `scree_deg` question for Megascans; E1 terrain state; promote `diffusivity` to C++/Slang
+  strata when L1 needs it; export the moat fill as foreland sediment for strata.
+- **Per-pass GPU timings print 0.000** in every run (`gpu_ms_*`); not looked into.
+- **HQ corpus comparison** (`C:\Users\fuchs\corpus-comparison.md`): kept items are in 5.2 (done) and 5.4; Lu2025 MG
+  was already tested and dropped (continuum README "Why Galerkin"); GPU connected components for terrane IDs rejected.
+- **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` section 8.0 order. She writes the erosion shaders; Opus
+  writes the harness, scaffolding, PlanetView side and reviews. E0 harness: `applications/PlanetGen/scripts/erosion/`.
+- **PlanetView now:** HEALPix terrain (CPU quadtree, task/mesh shaders), apron, `--camera`, `--gpu-timings`, ocean
+  bathymetry, flexure offset, flood basalt, drainage overlays. It must add `dynamic_topo` to h_airy + h_flex.
+- **Open issues:** "Tick failed" at PlanetView startup (12-12, not seen since a reboot); LNK1235 on
+  `planet_view_core.lib` is transient (rebuild).
 
 ## 1. Read at session start and after a compaction
 

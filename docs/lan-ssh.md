@@ -20,7 +20,22 @@ Account on both: `fuchs`.
 - The laptop key is `C:\Users\fuchs\.ssh\id_ed25519` (no copy leaves the laptop). Its public line is in
   `C:\ProgramData\ssh\administrators_authorized_keys` on BARKBOX, because `fuchs` is an administrator. That file must
   allow only Administrators and SYSTEM, or sshd ignores it.
-- Only the laptop can connect to BARKBOX. The other direction is not set up.
+- BARKBOX to the laptop works too (2026-12-16). The laptop runs the same preview sshd (OpenSSH_for_Windows_10.4).
+  BARKBOX's key is `C:\Users\fuchs\.ssh\id_ed25519` (`fuchs@BARKBOX`, SHA256:GSAqLFZSo0XfeXCME3JDyND1AZfEIhpf9TRqJ4uD9XE,
+  no passphrase); its public line is in the laptop's `administrators_authorized_keys`. The laptop host key is
+  SHA256:zObuZKAQfpciNoHP6rqKiiZ60UwvjOxDYYtzAdPcyyk, in BARKBOX's `known_hosts`.
+- **On BARKBOX, use `C:\Program Files\OpenSSH\ssh.exe`, not `ssh` on PATH.** PATH finds the old System32 client, which
+  cannot negotiate a key exchange with the preview server ("choose_kex: unsupported KEX method sntrup761x25519").
+
+## Commands (from BARKBOX)
+
+```powershell
+& "C:\Program Files\OpenSSH\ssh.exe" -o BatchMode=yes fuchs@192.168.0.167 hostname
+& "C:\Program Files\OpenSSH\scp.exe" -o BatchMode=yes <local file> fuchs@192.168.0.167:D:/DiamondDogs/<path>
+```
+
+Mailbox post from BARKBOX: scp the text file to the laptop, then run
+`python D:\DiamondDogs\docs\mailbox\mail.py post ... --text-file <file>` over ssh, then delete the file.
 
 ## Commands (from the laptop)
 

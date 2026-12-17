@@ -94,6 +94,13 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
+    // Subaerial denudation (continuum README, "Denudation"): weight 1 at 1 km freeboard, capped at 4 (4 km and up),
+    // freeboard measured from the initial sea level.
+    constexpr double k_ErosionHRefKm = 1.0;
+    constexpr double k_ErosionWMax = 4.0;
+    constexpr double k_ErosionSeaKm = -0.5;
+    // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
+    constexpr double k_SeaBasinThickKm = 20.0;
     constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
     constexpr double k_FlexureYoungsModulusPa = 7.0e10;

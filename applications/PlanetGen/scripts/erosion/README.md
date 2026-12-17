@@ -45,6 +45,12 @@ trap coast (78 m, 1 My, 2026-12-14): at `--kd 1` no slope passes 27 degrees, so 
 with it, and benches that follow the hard flows appear on the plateau. Interbeds 10 to 15 m thick are under a cell
 on those walls, so they do not fall back to their own 27 degrees: that needs cells near the bed thickness, or L2.
 
+**Per-layer diffusion**: with `--strata`, the diffusion each step is `--kd` times the `diffusivity` of the exposed
+layer (bare hard rock makes little soil and creeps slowly; clay-rich beds creep fast). Fine trap coast, `--kd 0.5`
+(flows 0.05, bole 1.0, granite 0.25), 8 talus passes, 1 My (2026-12-15, `kd_layer_compare.png`): bole p99 slope
+29 degrees (55 with uniform kd 0.05), flows p99 51, bole exposure 4 % to 13 %. The bole widens into ledges between
+the flow cliffs: the stair steps of a trap landscape. The C++ and Slang strata copies do not carry `diffusivity` yet.
+
 ## Known limits
 
 - **Margin:** `--margin` cuts the patch larger and crops the results, so the fixed patch edges (and the rim they

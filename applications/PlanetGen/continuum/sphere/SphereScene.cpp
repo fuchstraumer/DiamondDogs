@@ -396,6 +396,21 @@ namespace continuum::sphere
         return vol * cell_area_km2;
     }
 
+    int64_t CountBasinCells(std::span<const float> thickness) noexcept
+    {
+        int64_t count = 0;
+
+        for (const float tVal : thickness)
+        {
+            if (static_cast<double>(tVal) <= k_SeaBasinThickKm)
+            {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
     double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
                                        std::span<const float> dynamic_topo_km,
                                        double cell_area_km2,
@@ -542,6 +557,11 @@ namespace continuum::sphere
         u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
         u.DynamicTopoScale = static_cast<float>(options.DynamicTopoScale);
         u.HotspotScale = static_cast<float>(options.HotspotScale);
+
+        u.ErosionKSub = static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
+        u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);
+        u.ErosionWMax = static_cast<float>(k_ErosionWMax);
+        u.ErosionSeaKm = static_cast<float>(k_ErosionSeaKm);
 
         return u;
     }

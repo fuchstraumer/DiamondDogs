@@ -120,7 +120,7 @@ def main() -> int:
     parser.add_argument("--my", type=float, required=True, help="erosion time in My")
     parser.add_argument("--dt-yr", type=float, required=True)
     parser.add_argument("--k", type=float, required=True, help="stream power K (m^(1-2m)/yr)")
-    parser.add_argument("--kd", type=float, required=True, help="hillslope diffusion (m^2/yr)")
+    parser.add_argument("--kd", type=float, required=True, help="hillslope diffusion (m^2/yr); with --strata, times the diffusivity of the exposed layer")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--strata", required=True, help="none, or a strata model JSON (strata.py)")
     parser.add_argument("--talus-passes", type=int, required=True,
@@ -165,6 +165,7 @@ def main() -> int:
 
     if model is not None:
         erodibility = strata.layer_table(model, "erodibility")
+        diffusivity = strata.layer_table(model, "diffusivity")
         talus_tan = np.tan(np.radians(strata.layer_table(model, "talus_deg")))
         k_field = np.where(ocean, 0.0, args.k * erodibility[layer_now(h)])
 
@@ -182,7 +183,9 @@ def main() -> int:
         uplifted = uplifted + uplift * args.dt_yr
 
         if model is not None:
-            spl.k_coef = np.where(ocean, 0.0, args.k * erodibility[layer_now(h)])
+            exposed = layer_now(h)
+            spl.k_coef = np.where(ocean, 0.0, args.k * erodibility[exposed])
+            diffusion.k_coef = args.kd * diffusivity[exposed]
 
         flow.update_routes(h)
         area = flow.accumulate(source)

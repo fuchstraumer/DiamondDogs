@@ -42,9 +42,11 @@ namespace continuum::sphere
         const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters)
             / (12.0 * k_ChannelMuPaS);
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
+        // Denudation shares the channel substeps; its peak coefficient is D * w_max.
+        const double erosionPeak = options.ErosionDKm2PerMy * k_ErosionWMax;
         const int32_t channelSubsteps = std::max(
             1,
-            static_cast<int32_t>(std::ceil(scene.DtMy * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil(scene.DtMy * std::max(kFull, erosionPeak) / (0.18 * mesh.DxKm * mesh.DxKm))));
 
         int32_t flexureSweeps = 0;
 

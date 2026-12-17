@@ -29,6 +29,7 @@ namespace continuum::sphere
                                                        std::span<const float> dynamic_topo_km,
                                                        double cell_area_km2,
                                                        double sea_level_km) noexcept;
+    [[nodiscard]] int64_t CountBasinCells(std::span<const float> thickness) noexcept;
     [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
                                                      std::span<const float> dynamic_topo_km,
                                                      double cell_area_km2,

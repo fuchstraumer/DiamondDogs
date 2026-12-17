@@ -61,6 +61,13 @@ struct SphereUniforms
 
     float DynamicTopoScale;
     float HotspotScale;
+    // Subaerial denudation (Surface.slang, ChannelFluxCS): dt_sub * D (km^2), the freeboard where the weight is 1 (km),
+    // the weight cap, and the reference sea level for freeboard (km).
+    float ErosionKSub;
+    float ErosionHRefKm;
+
+    float ErosionWMax;
+    float ErosionSeaKm;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)

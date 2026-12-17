@@ -348,6 +348,7 @@ namespace continuum::sphere
         ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
         : -0.5;
     const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, std::span<const float>{}, mesh.CellAreaKm2, initialSeaLevel);
+    const double initialBasinCells = std::max(1.0, static_cast<double>(CountBasinCells(scene.T0)));
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -673,10 +674,15 @@ namespace continuum::sphere
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
-            const bool useWaterVolumeSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
-                || (options.Scene == SphereSceneKind::NoiseEarth);
+            const bool useWaterVolumeSeaLevel = ((options.Scene == SphereSceneKind::G2Earth)
+                || (options.Scene == SphereSceneKind::NoiseEarth))
+                && (options.SeaLevel != SeaLevelKind::Fixed);
+            // Basin mode scales the water with the basin area, so thickening continents do not drain the sea.
+            const double waterVolumeNow = (options.SeaLevel == SeaLevelKind::Basin)
+                ? targetWaterVolume * (static_cast<double>(CountBasinCells(scratchCell)) / initialBasinCells)
+                : targetWaterVolume;
             const double seaLevelKm = useWaterVolumeSeaLevel
-                ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, targetWaterVolume)
+                ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, waterVolumeNow)
                 : initialSeaLevel;
             capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
 
@@ -1159,6 +1165,8 @@ namespace continuum::sphere
                                         options.FlexureTeKm, options.FlexureGain);
                 rawIndex << "  \"dynamic_topo_file\": \"dynamic_topo_frames.f32\",\n";
                 rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
+                rawIndex << std::format("  \"erosion_d_km2_per_my\": {:.1f},\n", options.ErosionDKm2PerMy);
+                rawIndex << std::format("  \"sea_level_mode\": {},\n", static_cast<int32_t>(options.SeaLevel));
                 rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
                 rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
