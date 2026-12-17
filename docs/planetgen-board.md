@@ -62,11 +62,12 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   agree; (2) Upgrade 5.4: ocean plateaus/LIPs (18-26 km) carried by the drive weld onto continents as terranes, and
   `--arc-return` forearc crust sink (Clift & Vannucchi 2009) with a crust budget line; watch continental area and sea
   level. Owner: the author decides (Opus offered, 12-16).
-- **Solver robustness (Opus, mailbox #37):** pt_max is 24-39 on o8. Measure first: a histogram of PT iterations per
-  step. Then under-relax the log-viscosity update; then Chebyshev-Jacobi or GMRES(k); operator-dependent MG
-  interpolation is the real fix if pt_max stays above about 25.
-- **Open:** per-pass `gpu_ms_*` print 0.000 in every run. The moat fill could be exported as foreland sediment for
-  strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
+- **2026-12-16 Opus: solver (mailbox #42).** Measured: o8 p50/p90/p99 7/10/14 iterations, max 23-43 (one chaotic
+  step; edot memory and restart knobs do not fix it). Defaults now cap 80, restart 20. 130.5 ms/step at o8 (Profile,
+  BARKBOX): 62.5 ms solve, about 8.6 ms per iteration; the rest is mostly barriers between passes. A GPU-side stop
+  with RunIf was tried and reverted (same results, slower). Next: GPU trace of one o8 step, then fuse passes (about
+  150 barriered dispatches per iteration). GPU timers exist only in Profile/Debug builds.
+- **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
 ### C2. PlanetView terrain and L1 (Opus)
 

@@ -29,7 +29,7 @@ namespace continuum::sphere
             .PtCfl = 0.35f,
             .PtMaxIters = 2048,
             .Solver = SolverKind::Multigrid,
-            .MgMaxIters = 40,
+            .MgMaxIters = 80,
             .MgSetupEvery = k_MgSetupEverySteps,
             .Validation = rhi::ValidationLayers::Full,
             .TraitsEnabled = true,
@@ -55,6 +55,8 @@ namespace continuum::sphere
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
             .ErosionDKm2PerMy = 0.0,
+            .EdotTauMy = k_TauEMy,
+            .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
@@ -239,6 +241,14 @@ namespace continuum::sphere
             else if (arg.starts_with("--hotspot-scale="))
             {
                 out_options.HotspotScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--edot-tau-my="))
+            {
+                out_options.EdotTauMy = std::clamp(std::stod(std::string(arg.substr(14u))), 0.05, 50.0);
+            }
+            else if (arg.starts_with("--bicg-restart="))
+            {
+                out_options.BicgRestartIters = std::clamp(std::stoi(std::string(arg.substr(15u))), 1, 1000);
             }
             else if (arg.starts_with("--erosion-d="))
             {

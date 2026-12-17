@@ -4,12 +4,14 @@
 
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 class ResourceContext;
 
@@ -55,10 +57,42 @@ namespace continuum::sphere
                               uint64_t byte_size,
                               std::string_view name,
                               GraphicsResource& out_handle);
+    // GPU time per runner category. Loom's LatestTimings() is the latest *collected* frame, which is an earlier
+    // group's frame, so each block is credited by the passes it holds (timer hash = pass key name), once per submission.
+    enum class GpuTimeSlot : int32_t
+    {
+        Prep = 0,
+        Solve = 1,
+        Vel = 2,
+        Transport = 3,
+        Markers = 4,
+        Render = 5,
+        Count = 6,
+    };
+
+    struct GpuTimeBook
+    {
+        std::unordered_map<uint64_t, GpuTimeSlot> SlotOfHash;
+        std::array<double, static_cast<size_t>(GpuTimeSlot::Count)> Ms;
+        uint64_t LastSubmission;
+        int64_t BlocksSeen;
+        int64_t Submits;
+    };
+
+    struct GpuTimeGroup
+    {
+        loom::PassGroupKey Group;
+        GpuTimeSlot Slot;
+    };
+
+    // Maps every pass of each group to its slot. False when a group names no trigger set.
+    bool BuildGpuTimeBook(const loom::Graph& graph, std::span<const GpuTimeGroup> groups, GpuTimeBook& out_book);
+
+    // Fires `group`, ticks until it is submitted, and credits any newly collected timer block to `book`.
     bool TickGroup(loom::Graph& graph,
                    ResourceContext& resources,
                    loom::PassGroupKey group,
-                   double& out_gpu_ms);
+                   GpuTimeBook& book);
     bool ReadbackFloats(ResourceContext& resources,
                         const loom::Graph& graph,
                         GraphicsResource src,

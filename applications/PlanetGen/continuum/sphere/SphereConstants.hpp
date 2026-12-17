@@ -166,7 +166,7 @@ namespace continuum::sphere
     constexpr float k_GalJacobiOmega = 1.0f;
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
-    constexpr int32_t k_BicgRestartIters = 10;
+    constexpr int32_t k_BicgRestartIters = 20;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
     // The multigrid setup (probes, R A P, coarsest inverse) runs every this many steps (--mg-setup-every). It must be 1:

@@ -116,6 +116,8 @@ namespace continuum::sphere
         double DynamicTopoScale;
         double HotspotScale;
         double ErosionDKm2PerMy;
+        double EdotTauMy;
+        int32_t BicgRestartIters;
         double CratonInteriorKm;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
@@ -337,7 +339,14 @@ namespace continuum::sphere
         double MaxRelResid;
         double WallSeconds;
         StepTimings Timings;
+        // Timer blocks credited and group submits: the share of frames the GPU times cover
+        int64_t GpuBlocksSeen;
+        int64_t GpuSubmits;
         std::vector<int32_t> PtItersPerStep;
+        // Per step: model time, relative residual before the first iteration and at exit (solver_steps.csv)
+        std::vector<float> StepTimeMy;
+        std::vector<float> PtInitResidPerStep;
+        std::vector<float> PtFinalResidPerStep;
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;

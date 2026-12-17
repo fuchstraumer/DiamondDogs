@@ -136,7 +136,10 @@ RhiSystem fixes: `ShaderProgram` binds null TASK/MESH for classic programs when 
 `test_mesh.cpp` (15), LoomMeshTest (3 scenarios). Not done: mesh in LoomDrawTest's GBuffer (LoomMeshTest's mixed
 scenario covers the classic-plus-mesh case instead); a WebGPU vertex fallback path (a user's path list).
 
-**Async compute is STAGED by her (2026-12-14); she commits it soon.** OceanGraph.cpp is now
+**COMMITTED by her (2026-12-14): async compute (bb52b49c), Tick round 1 (a3c6c55e), GPU timers cleanup (b4ed2cdf).**
+**Not committed: the shader binary cache** (RhiSystem `ShaderBinaryCache.*`, `TestShaderBinaryCache.cpp`, Loom
+`RealizeInputs::ShaderCache`, LoomComputeTest `SHADER_CACHE` scenario). Where the older notes below say "not staged"
+for the first three, they are now committed. OceanGraph.cpp is now
 `applications/OceanFft/OceanGraph.cpp` (not `loom/`); still hers.
 
 **Tick performance pass, round 1 (2026-12-14), BUILT, not staged.** Her answers to the audit:
@@ -158,6 +161,20 @@ and the barrier indices it owns, so `RecordFrame`/`RecordBatch` stop walking eve
 hashes each name every frame); `Collect` allocates a `Timings` vector per block, copies the block into `Latest`, and
 pushes/pops a deque; `TakeCompleted` allocates per frame with async compute. Candidates: reuse block storage,
 SmallVector or reserved storage, the flat map.
+
+**GPU timers cleanup: DONE 2026-12-14 (subagent), not staged.** Pre-hashed `ScopedGpuTimer`, ring of reserved
+blocks, `TakeCompleted(std::vector&)`; Loom `PassTimerHashes`, `TakenTimings`. OceanFftTest fails 25 checks with and
+without it (proven against HEAD's GpuTimers): an ocean problem (CascadeLayouts, QuadtreeBuildIndirectArgsCS variants).
+
+**Shader binary cache: BUILT 2026-12-14 (subagent), not staged; she said KEEP IT, OFF BY DEFAULT** (nothing passes a
+cache; `RealizeInputs::ShaderCache` member default nullptr). Measured on her 4080: no gain over NVIDIA's warm disk
+cache (LoomDrawTest 7.8 ms ours-warm vs 5.8-7.0 driver-warm; driver cold 23-100 ms). Helps only when the driver cache
+is cold and ours warm. Design, her answers Q1-Q6: measure first (driver cache cold
+and warm, with and without ours); `rhi::ShaderBinaryCache` in RhiSystem, as simple as possible, an explicit argument
+to `ShaderProgram::CreateFromBinary`; Loom's pipeline worker is the only user (handoff, no lock); one entry per
+program, key = SPIR-V, entry points, stages, nextStage, flags, set layouts, push ranges, specialization data; header
+= magic, format version, shaderBinaryUUID/Version, driver version, key, checksum; temp file then rename; every
+mismatch or error is a miss that rebuilds from SPIR-V; Vulkan only; tests in rhi_system_tests and a Loom GPU test.
 
 **Apps to fix after her async commit (she asked; the "owner fixes the callers" job):** per-frame `SetBufferData` ->
 `ResourceContext::Wait` -> `Supply` of a different ring buffer: `OceanGraph.cpp` 409-411, 434, 453 (hers: ask first

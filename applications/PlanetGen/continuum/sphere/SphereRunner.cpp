@@ -14,6 +14,7 @@
 #include "ResourceContext.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
+#include <map>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -381,6 +382,12 @@ namespace continuum::sphere
     std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
     ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    std::vector<float> stepTimeMy;
+    std::vector<float> ptInitResidPerStep;
+    std::vector<float> ptFinalResidPerStep;
+    stepTimeMy.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
 
     if (options.DumpRawFrames)
     {
@@ -401,6 +408,28 @@ namespace continuum::sphere
         capturedOceanElev.reserve(totalFloats);
     }
 
+    const std::array<GpuTimeGroup, 12> timeGroups
+    {
+        GpuTimeGroup{ PrepGroup, GpuTimeSlot::Prep },
+        GpuTimeGroup{ MgSetupGroup, GpuTimeSlot::Solve },
+        GpuTimeGroup{ BicgInitGroup, GpuTimeSlot::Solve },
+        GpuTimeGroup{ BicgIterGroup, GpuTimeSlot::Solve },
+        GpuTimeGroup{ SolveFinalGroup, GpuTimeSlot::Solve },
+        GpuTimeGroup{ PtBatchGroup, GpuTimeSlot::Solve },
+        GpuTimeGroup{ VelAndEdotGroup, GpuTimeSlot::Vel },
+        GpuTimeGroup{ TransportGroup, GpuTimeSlot::Transport },
+        GpuTimeGroup{ MarkerInitGroup, GpuTimeSlot::Markers },
+        GpuTimeGroup{ MarkerStepGroup, GpuTimeSlot::Markers },
+        GpuTimeGroup{ FlexureGroup, GpuTimeSlot::Render },
+        GpuTimeGroup{ RenderSheetGroup, GpuTimeSlot::Render },
+    };
+    GpuTimeBook gpuBook{};
+
+    if (!BuildGpuTimeBook(*graph, timeGroups, gpuBook))
+    {
+        return false;
+    }
+
     StepTimings totalTimings{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     double maxRelResid = 0.0;
     float maxEdotSeen = 0.0f;
@@ -416,14 +445,10 @@ namespace continuum::sphere
 
     if (markersActive)
     {
-        double initMarkerMs = 0.0;
-
-        if (!TickGroup(*graph, resources, MarkerInitGroup, initMarkerMs))
+        if (!TickGroup(*graph, resources, MarkerInitGroup, gpuBook))
         {
             return false;
         }
-
-        totalTimings.MarkerMs += initMarkerMs;
     }
 
     for (int32_t step = 0; step <= scene.Steps; ++step)
@@ -440,38 +465,32 @@ namespace continuum::sphere
         const MantleDrivePushParams drivePush{ .timeMy = static_cast<float>(tMy), .driveAlpha = driveAlpha };
         graph->Set(MantleDrivePushKey, drivePush);
 
-        double prepMs = 0.0;
-
-        if (!TickGroup(*graph, resources, PrepGroup, prepMs))
+        if (!TickGroup(*graph, resources, PrepGroup, gpuBook))
         {
             return false;
         }
 
-        totalTimings.PrepMs += prepMs;
-
         int32_t iters = 0;
         double relResid = 1.0;
-        float solveTol = options.PtTol;
+        double initResid = -1.0;
+        const float solveTol = options.PtTol;
 
         if (options.Solver == SolverKind::Multigrid)
         {
-            double setupMs = 0.0;
-            double initMs = 0.0;
-
             const bool runSetup = (step % options.MgSetupEvery) == 0;
 
-            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, setupMs)) || !TickGroup(*graph, resources, BicgInitGroup, initMs))
+            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, gpuBook)) || !TickGroup(*graph, resources, BicgInitGroup, gpuBook))
             {
                 return false;
             }
 
-            totalTimings.PtMs += setupMs + initMs;
             const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
 
             if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
             {
                 return false;
             }
+
             std::array<float, k_BicgScalarCount> scalars{};
 
             if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
@@ -481,31 +500,25 @@ namespace continuum::sphere
 
             const double fNorm = std::sqrt(std::max(static_cast<double>(scalars[k_SlotFF]), 1e-30));
             relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
+            initResid = relResid;
 
             while (!(relResid <= static_cast<double>(solveTol)) && iters < options.MgMaxIters)
             {
-                double iterMs = 0.0;
-
                 // Restart from the true residual: in float32 the updated residual drifts from b - A x, and the
                 // iteration stalls just above the tolerance (order 8, Earth scene, 150 My)
-                if (iters > 0 && iters % k_BicgRestartIters == 0)
+                if (iters > 0 && iters % options.BicgRestartIters == 0)
                 {
-                    double restartMs = 0.0;
-
-                    if (!TickGroup(*graph, resources, BicgInitGroup, restartMs))
+                    if (!TickGroup(*graph, resources, BicgInitGroup, gpuBook))
                     {
                         return false;
                     }
-
-                    totalTimings.PtMs += restartMs;
                 }
 
-                if (!TickGroup(*graph, resources, BicgIterGroup, iterMs))
+                if (!TickGroup(*graph, resources, BicgIterGroup, gpuBook))
                 {
                     return false;
                 }
 
-                totalTimings.PtMs += iterMs;
                 ++iters;
 
                 if (dumpGroups && iters <= k_DumpGroupIters
@@ -522,14 +535,10 @@ namespace continuum::sphere
                 relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
             }
 
-            double finalMs = 0.0;
-
-            if (!TickGroup(*graph, resources, SolveFinalGroup, finalMs))
+            if (!TickGroup(*graph, resources, SolveFinalGroup, gpuBook))
             {
                 return false;
             }
-
-            totalTimings.PtMs += finalMs;
         }
         else
         {
@@ -544,14 +553,10 @@ namespace continuum::sphere
 
             while (iters < options.PtMaxIters)
             {
-                double ptMs = 0.0;
-
-                if (!TickGroup(*graph, resources, PtBatchGroup, ptMs))
+                if (!TickGroup(*graph, resources, PtBatchGroup, gpuBook))
                 {
                     return false;
                 }
-
-                totalTimings.PtMs += ptMs;
                 iters += k_PtBatchSize;
 
                 float rNormSq = 0.0f;
@@ -571,6 +576,9 @@ namespace continuum::sphere
         }
 
         ptItersPerStep.push_back(iters);
+        stepTimeMy.push_back(static_cast<float>(tMy));
+        ptInitResidPerStep.push_back(static_cast<float>(initResid));
+        ptFinalResidPerStep.push_back(static_cast<float>(relResid));
         maxRelResid = std::max(maxRelResid, relResid);
 
         // Solver prototype input (multigrid work): the mesh, the solve inputs and the PT velocity of one step.
@@ -592,14 +600,10 @@ namespace continuum::sphere
             return false;
         }
 
-        double velMs = 0.0;
-
-        if (!TickGroup(*graph, resources, VelAndEdotGroup, velMs))
+        if (!TickGroup(*graph, resources, VelAndEdotGroup, gpuBook))
         {
             return false;
         }
-
-        totalTimings.VelMs += velMs;
 
         const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
         const bool rawFrame = options.DumpRawFrames && shouldCapture
@@ -610,14 +614,10 @@ namespace continuum::sphere
         {
             if (options.FlexureTeKm > 0.0)
             {
-                double flexureMs = 0.0;
-
-                if (!TickGroup(*graph, resources, FlexureGroup, flexureMs))
+                if (!TickGroup(*graph, resources, FlexureGroup, gpuBook))
                 {
                     return false;
                 }
-
-                totalTimings.RenderMs += flexureMs;
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
@@ -870,14 +870,10 @@ namespace continuum::sphere
                     };
                     graph->Set(RenderSheetPushKey, sheetPush);
 
-                    double renderMs = 0.0;
-
-                    if (!TickGroup(*graph, resources, RenderSheetGroup, renderMs))
+                    if (!TickGroup(*graph, resources, RenderSheetGroup, gpuBook))
                     {
                         return false;
                     }
-
-                    totalTimings.RenderMs += renderMs;
 
                     const GraphicsResource sheetImage = graph->ImageOf(SheetImageKey);
                     const std::string capName = std::format("sheet_{:03d}_{:03d}my",
@@ -905,14 +901,10 @@ namespace continuum::sphere
                         };
                         graph->Set(RenderSheetPushKey, polarPush);
 
-                        double polarMs = 0.0;
-
-                        if (!TickGroup(*graph, resources, RenderSheetGroup, polarMs))
+                        if (!TickGroup(*graph, resources, RenderSheetGroup, gpuBook))
                         {
                             return false;
                         }
-
-                        totalTimings.RenderMs += polarMs;
 
                         if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, "sheet_polar_final"))
                         {
@@ -991,14 +983,10 @@ namespace continuum::sphere
         };
         graph->Set(MantleDepositPushKey, depositPush);
 
-        double transportMs = 0.0;
-
-        if (!TickGroup(*graph, resources, TransportGroup, transportMs))
+        if (!TickGroup(*graph, resources, TransportGroup, gpuBook))
         {
             return false;
         }
-
-        totalTimings.TransportMs += transportMs;
 
         if (markersActive)
         {
@@ -1009,14 +997,10 @@ namespace continuum::sphere
             };
             graph->Set(MarkerTileSortPushKey, markerPush);
 
-            double markerMs = 0.0;
-
-            if (!TickGroup(*graph, resources, MarkerStepGroup, markerMs))
+            if (!TickGroup(*graph, resources, MarkerStepGroup, gpuBook))
             {
                 return false;
             }
-
-            totalTimings.MarkerMs += markerMs;
         }
     }
 
@@ -1060,8 +1044,19 @@ namespace continuum::sphere
         out_result.MaxCfl = maxCflSeen;
         out_result.MaxRelResid = maxRelResid;
         out_result.WallSeconds = wallSeconds;
+        totalTimings.PrepMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Prep)];
+        totalTimings.PtMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Solve)];
+        totalTimings.VelMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Vel)];
+        totalTimings.TransportMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Transport)];
+        totalTimings.MarkerMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Markers)];
+        totalTimings.RenderMs = gpuBook.Ms[static_cast<size_t>(GpuTimeSlot::Render)];
         out_result.Timings = totalTimings;
+        out_result.GpuBlocksSeen = gpuBook.BlocksSeen;
+        out_result.GpuSubmits = gpuBook.Submits;
         out_result.PtItersPerStep = std::move(ptItersPerStep);
+        out_result.StepTimeMy = std::move(stepTimeMy);
+        out_result.PtInitResidPerStep = std::move(ptInitResidPerStep);
+        out_result.PtFinalResidPerStep = std::move(ptFinalResidPerStep);
         out_result.CapturedTimes = std::move(capturedTimes);
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
         out_result.RawTimes = std::move(rawTimes);
@@ -1111,6 +1106,29 @@ namespace continuum::sphere
 
         const double stepCountD = static_cast<double>(scene.Steps + 1);
         const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
+
+        // Solver histogram: percentiles, steps that hit the iteration cap, and the count for each iteration number
+        std::vector<int32_t> sortedIters = result.PtItersPerStep;
+        std::sort(sortedIters.begin(), sortedIters.end());
+        const auto iterPercentile = [&sortedIters](double q)
+        {
+            if (sortedIters.empty())
+            {
+                return 0;
+            }
+
+            const size_t at = static_cast<size_t>(q * static_cast<double>(sortedIters.size() - 1u));
+            return sortedIters[at];
+        };
+        const int32_t iterCap = (options.Solver == SolverKind::Multigrid) ? options.MgMaxIters : options.PtMaxIters;
+        const int64_t stepsAtCap = std::count_if(result.PtItersPerStep.begin(), result.PtItersPerStep.end(),
+                                                 [iterCap](int32_t it) { return it >= iterCap; });
+        std::map<int32_t, int64_t> iterHistogram;
+
+        for (const int32_t it : result.PtItersPerStep)
+        {
+            ++iterHistogram[it];
+        }
         const double totalGpuMs = result.Timings.PrepMs + result.Timings.PtMs
             + result.Timings.VelMs + result.Timings.TransportMs + result.Timings.MarkerMs;
         const double gpuMsPerStep = totalGpuMs / stepCountD;
@@ -1227,10 +1245,26 @@ namespace continuum::sphere
             json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
             json += std::format("  \"pt_iters_mean\": {:.2f},\n", meanPtIters);
             json += std::format("  \"pt_iters_max\": {},\n", maxPtIters);
+            json += std::format("  \"pt_iters_p50_p90_p99\": [{}, {}, {}],\n",
+                                iterPercentile(0.50), iterPercentile(0.90), iterPercentile(0.99));
+            json += std::format("  \"pt_iters_cap\": {},\n  \"pt_steps_at_cap\": {},\n", iterCap, stepsAtCap);
+            json += "  \"pt_iters_histogram\": {";
+
+            bool firstBin = true;
+
+            for (const auto& [it, count] : iterHistogram)
+            {
+                json += std::format("{}\"{}\": {}", firstBin ? "" : ", ", it, count);
+                firstBin = false;
+            }
+
+            json += "},\n";
             json += std::format("  \"max_rel_resid\": {:.6e},\n", result.MaxRelResid);
             json += std::format("  \"max_edot\": {:.6e},\n", result.MaxEdot);
             json += std::format("  \"capture_max_cfl\": {:.4f},\n", result.MaxCfl);
             json += std::format("  \"max_cfl\": {:.4f},\n", result.MaxCfl);
+            json += std::format("  \"gpu_timers\": \"{}\",\n", (RHI_GPU_TIMERS_ENABLED != 0) ? "on" : "compiled out (Release)");
+            json += std::format("  \"gpu_blocks_seen\": {},\n  \"gpu_submits\": {},\n", result.GpuBlocksSeen, result.GpuSubmits);
             json += std::format("  \"gpu_ms_per_step\": {:.4f},\n", gpuMsPerStep);
             json += std::format("  \"gpu_ms_prep\": {:.4f},\n", result.Timings.PrepMs / stepCountD);
             json += std::format("  \"gpu_ms_pt\": {:.4f},\n", result.Timings.PtMs / stepCountD);
@@ -1267,6 +1301,17 @@ namespace continuum::sphere
 
             std::ofstream summaryFile(options.OutDir / "summary.json", std::ios::binary);
             summaryFile.write(json.data(), static_cast<std::streamsize>(json.size()));
+
+            std::string csv = "step,t_my,iters,init_resid,final_resid\n";
+
+            for (size_t i = 0u; i < result.PtItersPerStep.size(); ++i)
+            {
+                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", i, result.StepTimeMy[i], result.PtItersPerStep[i],
+                                   result.PtInitResidPerStep[i], result.PtFinalResidPerStep[i]);
+            }
+
+            std::ofstream stepsFile(options.OutDir / "solver_steps.csv", std::ios::binary);
+            stepsFile.write(csv.data(), static_cast<std::streamsize>(csv.size()));
         }
 
         const ShelfStats finalShelf = result.CapturedShelf.empty() ? ShelfStats{} : result.CapturedShelf.back();

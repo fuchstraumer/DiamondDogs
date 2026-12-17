@@ -23,6 +23,17 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   off-by-default `--erosion-d` experiment (continuum README "Sea level", "Denudation"); per-layer diffusion in E0
   (strata.py `diffusivity`, trap_basalt.json, e0_reference.py, erosion README); `docs/lan-ssh.md` BARKBOX->laptop.
   Mailbox #41 tells Neon.
+- **Unstaged, solver work (2026-12-16 evening, mine):** `solver_steps.csv` + iteration histogram in summary.json;
+  `GpuTimeBook` (SphereGpu: credits Loom timer blocks by pass name; `LatestTimings()` is an earlier group's frame);
+  `gpu_timers` field (Release compiles timers out: use the Profile config); defaults `--mg-max-iters` 80 and BiCGStab
+  restart 20 (`--bicg-restart`); knob `--edot-tau-my`. Continuum README "Velocity solve" has the tables. Files:
+  continuum README, SphereConstants/Gpu/Options/Runner/Scene/Types. Mailbox #42 tells Neon.
+- **Solver findings:** o8 s41 400 My (Profile, BARKBOX): 130.5 ms/step wall, 83 ms timed dispatches, 62.5 solve
+  (8.6 ms per BiCGStab iteration); p50/p90/p99 7/10/14 iterations, max 23-43 (chaotic single step, no knob fixes
+  it). Wall minus timers is barriers and flushes between passes, not host time. GPU-side stop with RunIf was tried and
+  reverted: same results, slower (+14 % solve o7, +72 % o8 per predicated pass). Lever: fewer passes (about 150
+  barriered dispatches per iteration). Next: Nsight GPU Trace of one o8 step (`scripts/profiler/gpu_trace.py`) and
+  `action_profile.py` (it replaced `dispatch_profile.py` in `b7087bd1`), then fuse copy, dot and sweep chains.
 - **What the sea-level work found:** the capture sea solve uses Airy crust and a flat -4 km ocean, not `ocean_elev`.
   Continents thicken at near-constant volume (mean T 35.5 -> 44 km), lose area (61 -> 49 % of the sphere), and the
   sea fell 0.9 km in `volume` mode, which removed the plains. `basin` scales water with basin area until the 5.4 crust
@@ -35,15 +46,13 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   Wanted: young ranges folded and sharp, flat green plains with grand ranges in the distance, no water rings, no
   speckled coasts. Never use ocean age from distance-to-ridge (rifts break it; that sank the pixel-plates version).
 - **Mailbox:** #32-#35 marker review closed; #36-#40 5.2/5.3 and the tuning fixes closed; #41 basin sea level
-  (finding). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
+  (finding); #42 solver status (finding). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
   terranes, `--arc-return` forearc crust sink, Clift & Vannucchi 2009 budget line).
-- **Backlog (Opus):** solver robustness pass (posted #37: pt histogram, under-relaxed log-viscosity; pt_max is 24-39
-  on o8; correction: the harmonic edge mean and the non-orthogonal FVM / chord fixes were already done by Neon on
-  12-08, so #37's "harmonic" point is moot); amplification contract (Cortial 2019/2020, Schott 2024) as the next
+- **Backlog (Opus):** solver speed (pass fusion, after the trace); 5.4 if the author confirms (Neon is resting on
+  usage); amplification contract (Cortial 2019/2020, Schott 2024) as the next
   PlanetView step, the fold preview dropped (cells are 25-50 km, folds are 0.1-20 km; a strike overlay in the
   inspector is enough); `scree_deg` question for Megascans; E1 terrain state; promote `diffusivity` to C++/Slang
   strata when L1 needs it; export the moat fill as foreland sediment for strata.
-- **Per-pass GPU timings print 0.000** in every run (`gpu_ms_*`); not looked into.
 - **HQ corpus comparison** (`C:\Users\fuchs\corpus-comparison.md`): kept items are in 5.2 (done) and 5.4; Lu2025 MG
   was already tested and dropped (continuum README "Why Galerkin"); GPU connected components for terrane IDs rejected.
 - **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` section 8.0 order. She writes the erosion shaders; Opus

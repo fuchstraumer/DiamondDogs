@@ -231,6 +231,51 @@ the edge tractions). Ocean cells take the drive.
 comparison. Both stop the run when a step ends above the tolerance (`--pt-tol`, 1e-3 relative): a velocity that did not
 converge is wrong, and its frames look valid.
 
+**Solver log (2026-12-16).** Each run writes `solver_steps.csv` (step, time, iterations, relative residual before the
+first iteration and at exit), and `summary.json` gets `pt_iters_p50_p90_p99`, `pt_iters_cap` (`--mg-max-iters`,
+default 40), `pt_steps_at_cap` and `pt_iters_histogram`. Reference run (`s41` dispersed, n = 3, gain 1.25):
+
+| Order | Steps | p50 / p90 / p99 | Max | At cap |
+|---|---|---|---|---|
+| 7, 240 My | 674 | 6 / 8 / 12 | 22 | 0 |
+| 8, 400 My | 2581 | 7 / 10 / 14 | 33 (at 1.7 My) | 0 |
+
+The tail is the first 7 My (the start state settles) and a few single steps later (33.6, 51 and 252 My at o8). The
+residual before the first iteration is 0.5-1 of `|f|` even though the previous velocity is the start: in a
+high-contrast operator a small change in the stiff regions gives a large `A x` change, so it measures little.
+n = 1 at o7 gives max 12 (against 22 for n = 3): the lagged nonlinear viscosity makes about half of the tail.
+The histogram dips at 11 and rises at 12-13: the restart every 10 iterations (`k_BicgRestartIters`) costs about two.
+
+**Tail trials (2026-12-16, o8 `s41` 400 My, Profile build, cap 80):**
+
+| Trial | Mean | p99 | Max | GPU ms/step (solve) | Wall |
+|---|---|---|---|---|---|
+| base (edot tau 0.65 My, restart 10) | 7.33 | 14 | 33 | 83.3 (62.9) | 338 s |
+| `--edot-tau-my=1.3` | 7.43 | 14 | 23 | 84.1 (63.6) | 340 s |
+| `--edot-tau-my=2.6` | 7.60 | 15 | 43 | 85.5 (65.0) | 344 s |
+| `--bicg-restart=20` | 7.29 | 13 | 28 | 83.0 (62.5) | 337 s |
+| `--bicg-restart=1000` (none) | 7.31 | 14 | 29 | 83.1 (62.6) | 337 s |
+
+The final atlases look the same. The maximum is a single step that moves between 23 and 43 with small changes, so no
+knob removes it; a longer edot memory (`--edot-tau-my`, which under-relaxes the n = 3 viscosity) is not monotonic and
+stays at 0.65 My. Defaults now: `--mg-max-iters=80` (insurance: no cost on normal steps; tau 2.6 would have failed at
+40) and restart every 20 (`--bicg-restart`; float32 drift did not stall a run with no restart at all).
+
+**Where the time goes (o8, Profile):** 83 ms of GPU time per step, 63 of it the solve (8.6 ms per BiCGStab iteration
+with its V-cycle). Wall time is 131 ms per step: about 48 ms per step is host time, mostly one submit and one
+readback per BiCGStab iteration. GPU timers exist only in the Profile and Debug configurations (`RHI_GPU_TIMERS_ENABLED`
+is 0 in Release, so Release prints `gpu_timers: compiled out`). `TickGroup` credits each collected timer block by its
+pass names (`GpuTimeBook`), because `LatestTimings()` is the previous group's frame; `gpu_blocks_seen` /
+`gpu_submits` in summary.json is the coverage (about 87 %).
+
+**Correction, and a RunIf trial (2026-12-16, reverted).** Wall time minus the timer total is not host time: the
+timers cover each pass's dispatch, not the barriers and cache flushes between passes. A trial stopped the solve on the
+GPU (a convergence kernel wrote a run word; N iterations per submit, each under Loom's RunIf). Results matched the host
+loop step for step, but it was slower: o8 136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Skipped
+iterations were cheap (the chunk size hardly mattered); each predicated pass that ran cost more (+14 % on the solve at
+o7, +72 % at o8). So the per-iteration round trips are not the cost: about 150 dispatches per BiCGStab iteration, each
+behind a full barrier, are. Fewer, fused passes are the lever. The trial code was removed; these numbers are its record.
+
 Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
 

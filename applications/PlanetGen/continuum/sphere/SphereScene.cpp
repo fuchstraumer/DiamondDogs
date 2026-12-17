@@ -471,7 +471,7 @@ namespace continuum::sphere
         const double lcKm = std::sqrt(
             2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
 
-        const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
+        const double edotDecayW = std::exp(-scene.DtMy / options.EdotTauMy);
         const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);
         const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
         const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
