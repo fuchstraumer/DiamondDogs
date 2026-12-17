@@ -325,14 +325,51 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
     for (uint q = 0u; q < 4u; ++q)
     {
         const uint col = src[q];
-        const float w = (CoarseCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
+        const float w = (CoarseCellCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
         GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
 
-// One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I, the fine
-// blocks (a, b) and the prolongation slots q' of b whose target is J, of W[a, q]^T A[a, b] W[b, q']. Bound on the coarse
-// level; the Fine* slots are the level below. Each thread owns its block, so the sum order is fixed.
+// One block of A P per thread, bound on the fine level: (A P)[a, J] = sum over the blocks (a, b) of row a and the
+// prolongation slots q of b whose target is J, of A[a, b] W[b, q]. The thread owns its block, so the sum order is fixed.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void GalApCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint s = tid.x;
+
+    if (s >= ApRowStartIn[Uniforms.CellCount])
+    {
+        return;
+    }
+
+    const uint a = ApRowOfIn[s];
+    const uint col = ApColsIn[s];
+    const uint begin = GalRowStartIn[a];
+    const uint end = GalRowStartIn[a + 1u];
+    float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (uint fs = begin; fs < end; ++fs)
+    {
+        const uint b = GalColsIn[fs];
+        const uint4 src = ProlongIdxIn[b];
+
+        [unroll]
+        for (uint q = 0u; q < 4u; ++q)
+        {
+            if (src[q] == col)
+            {
+                acc += BlockMul(GalBlocksIn[fs], GalFrameWIn[b * 4u + q]);
+            }
+        }
+    }
+
+    ApBlocksOut[s] = acc;
+}
+
+// One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I of
+// W[a, q]^T (A P)[a, J]. Bound on the coarse level; the Fine* slots are the level below. Each thread owns its block,
+// so the sum order is fixed.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void GalRapCS(uint3 tid : SV_DispatchThreadID)
@@ -364,21 +401,22 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
                 continue;
             }
 
-            const uint aBegin = FineGalRowStartIn[a];
-            const uint aEnd = FineGalRowStartIn[a + 1u];
+            // The columns of a row of A P ascend; stop at the first one past col
+            const uint aBegin = FineApRowStartIn[a];
+            const uint aEnd = FineApRowStartIn[a + 1u];
 
-            for (uint fs = aBegin; fs < aEnd; ++fs)
+            for (uint t = aBegin; t < aEnd; ++t)
             {
-                const uint b = FineGalColsIn[fs];
-                const uint4 src = FineProlongIdxIn[b];
+                const uint apCol = FineApColsIn[t];
 
-                [unroll]
-                for (uint q = 0u; q < 4u; ++q)
+                if (apCol >= col)
                 {
-                    if (src[q] == col)
+                    if (apCol == col)
                     {
-                        acc += BlockMul(BlockMul(left, FineGalBlocksIn[fs]), FineGalFrameWIn[b * 4u + q]);
+                        acc += BlockMul(left, FineApBlocksIn[t]);
                     }
+
+                    break;
                 }
             }
         }

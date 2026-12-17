@@ -420,9 +420,42 @@ namespace continuum::sphere
             }
         }
 
+        // A_k P for each level k but the coarsest: row a has the coarse cells P names for every column of row a of A_k.
+        // GalApCS fills it; GalRapCS reads it.
+        data.ApRowStart.resize(static_cast<size_t>(data.LevelCount));
+        data.ApCols.resize(static_cast<size_t>(data.LevelCount));
+
         // Level k + 1: row I of R A_k P has the columns P names for every column of A_k in the rows R gathers into I
         for (int32_t level = 0; level + 1 < data.LevelCount; ++level)
         {
+            {
+                const std::vector<uint32_t>& rowStart = data.GalRowStart[static_cast<size_t>(level)];
+                const std::vector<uint32_t>& rowCols = data.GalCols[static_cast<size_t>(level)];
+                const std::vector<uint32_t>& targets = data.ProlongIdx[static_cast<size_t>(level)];
+                std::vector<uint32_t>& apStart = data.ApRowStart[static_cast<size_t>(level)];
+                std::vector<uint32_t>& apCols = data.ApCols[static_cast<size_t>(level)];
+                const size_t fineCells = rowStart.size() - 1u;
+                apStart.assign(fineCells + 1u, 0u);
+                std::vector<uint32_t> apScratch;
+
+                for (size_t a = 0; a < fineCells; ++a)
+                {
+                    apScratch.clear();
+
+                    for (uint32_t s = rowStart[a]; s < rowStart[a + 1u]; ++s)
+                    {
+                        const size_t b = rowCols[s];
+                        apScratch.insert(apScratch.end(), targets.begin() + static_cast<std::ptrdiff_t>(b * 4u),
+                                         targets.begin() + static_cast<std::ptrdiff_t>(b * 4u + 4u));
+                    }
+
+                    std::sort(apScratch.begin(), apScratch.end());
+                    apScratch.erase(std::unique(apScratch.begin(), apScratch.end()), apScratch.end());
+                    apCols.insert(apCols.end(), apScratch.begin(), apScratch.end());
+                    apStart[a + 1u] = static_cast<uint32_t>(apCols.size());
+                }
+            }
+
             const std::vector<uint32_t>& fineStart = data.GalRowStart[static_cast<size_t>(level)];
             const std::vector<uint32_t>& fineCols = data.GalCols[static_cast<size_t>(level)];
             const std::vector<uint32_t>& prolong = data.ProlongIdx[static_cast<size_t>(level)];

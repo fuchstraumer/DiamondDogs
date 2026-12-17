@@ -74,6 +74,7 @@ namespace continuum::sphere
             .LoomBarrierFirst = -1,
             .LoomBarrierLast = -1,
             .LoomListPasses = false,
+            .LoomDiagnostics = false,
             .LoomAliasingOff = false,
             .LoomTimestampsOff = false,
             .LoomOneFrameSlot = false,
@@ -471,6 +472,10 @@ namespace continuum::sphere
             else if (arg == "--loom-list-passes")
             {
                 out_options.LoomListPasses = true;
+            }
+            else if (arg == "--loom-diagnostics")
+            {
+                out_options.LoomDiagnostics = true;
             }
             else if (arg == "--loom-poison")
             {

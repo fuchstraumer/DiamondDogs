@@ -21,6 +21,7 @@
 #include "RhiSystem.hpp"
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
+#include "process/CrashReport.hpp"
 #include <cstddef>
 #include <format>
 #include <iostream>
@@ -34,6 +35,7 @@
 int main(int argc, char** argv)
 {
     using namespace continuum::sphere;
+    foundation::process::InstallCrashReport();
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
     RunOptions options = DefaultRunOptions();
@@ -145,6 +147,12 @@ int main(int argc, char** argv)
         std::cerr << "PlanetContinuumSphere: loom::Compile failed\n";
         PrintDiagnostics(sink);
         return 1;
+    }
+
+    // Notes and warnings of a compile that worked (LM119 lists explicit binds that BindByName makes redundant)
+    if (options.LoomDiagnostics)
+    {
+        PrintDiagnostics(sink);
     }
 
     ResourceContext& resources = boot.Gpu.Resources();

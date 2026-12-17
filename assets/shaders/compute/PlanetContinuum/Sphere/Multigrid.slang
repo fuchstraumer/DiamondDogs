@@ -31,7 +31,7 @@ internal float ProlongWeight(uint fine_cell, uint slot)
 {
     const float norm = FineProlongNormIn[fine_cell];
 
-    if (FineCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
+    if (FineCellCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
     {
         return 0.0f;
     }
@@ -66,7 +66,7 @@ void MgCoarsenCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint c = 0u; c < 4u; ++c)
     {
-        const float4 child = FineCoeffIn[idx * 4u + c];
+        const float4 child = FineCellCoeffIn[idx * 4u + c];
 
         if (child.x > 0.0f)
         {
@@ -99,7 +99,7 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        norm += (CoarseCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
+        norm += (CoarseCellCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
     }
 
     ProlongNormOut[idx] = norm;
@@ -131,7 +131,7 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
     for (uint e = begin; e < end; ++e)
     {
         const uint2 entry = RestrictListIn[e];
-        acc += ProlongWeight(entry.x, entry.y) * FineRIn[entry.x].xyz;
+        acc += ProlongWeight(entry.x, entry.y) * FineMgRIn[entry.x].xyz;
     }
 
     MgBOut[idx] = float4(ProjectTangent(acc, CellPosIn[idx].xyz), 0.0f);
@@ -162,9 +162,9 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        if (CoarseCoeffIn[src[s]].x > 0.0f)
+        if (CoarseCellCoeffIn[src[s]].x > 0.0f)
         {
-            e += w[s] * CoarseXIn[src[s]].xyz;
+            e += w[s] * CoarseMgXIn[src[s]].xyz;
         }
     }
 

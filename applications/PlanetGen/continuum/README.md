@@ -325,7 +325,8 @@ iterations). o8 s41 400 My Release: 216.8 -> 180.7 s (70 ms per step; 345.0 s at
 Per BiCGStab iteration (o8, base clocks): 6.96 ms -> 6.18 (16-bit coarse levels, matrix-free level 0) -> 5.35
 (assembled level 0, before the fused sweep). o8 s41 400 My Release: 180.7 s -> 167.0 (matrix-free level 0) -> 154.4
 (assembled, unfused) -> 146.0 (fused sweep; 56.6 ms per step, 345.0 s at the start of 2026-12-16; iterations 7.31
-mean, max 28, none at the cap). At o7 the assembled level 0 is slower (4.35 s against 3.97 s for 100 My): there the matrix-free
+mean, max 28, none at the cap). Two-pass R A P (2026-12-17, "Coarse operators"): -9.7 % against the same build on the
+same day. At o7 the assembled level 0 is slower (4.35 s against 3.97 s for 100 My): there the matrix-free
 working set is small enough to stay in L2. o6 `--validation=full` clean in both modes.
 
 The Profile timers (`gpu_ms_*`) under-count this: `MgSetupGroup` is credited to the "solve" slot, and about 13 % of
@@ -379,11 +380,22 @@ scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
   - `GalFrameWeightsCS` (one thread per fine cell) stores `W[a, q] = (B_a^T B_c) P[a, c]` for each of the 4
     prolongation targets `c`, zero when `a` or `c` is ocean. The restriction factor is its transpose,
     `(B_c^T B_a) P[a, c] = W[a, q]^T`, so one array serves both sides.
-  - `GalRapCS` runs one thread per coarse block `(I, J)`: `A_c[I, J] = sum of W[a, q]^T A[a, b] W[b, q']` over
-    the restriction entries `(a, q)` of row `I`, the fine blocks `(a, b)`, and the slots `q'` of `b` whose target is
-    `J`. The inner loop is an index compare and two 2x2 products. Each thread owns its block, so there are no atomics
-    and the sum order is fixed (the result is deterministic). `GalRowOf` (host, per coarse level) gives each block its
-    row.
+  - Two passes per coarse level, `A_c = P^T (A P)` (2026-12-17). `GalApCS` (bound on the fine level) runs one thread
+    per block of `A P`: `(A P)[a, J] = sum of A[a, b] W[b, q]` over the blocks `(a, b)` of row `a` and the slots `q` of
+    `b` whose target is `J`. `GalRapCS` (bound on the coarse level) runs one thread per coarse block:
+    `A_c[I, J] = sum of W[a, q]^T (A P)[a, J]` over the restriction entries `(a, q)` of row `I`; it finds column `J` in
+    row `a` of `A P` by a short scan (columns ascend, about 14 per row). Each thread owns its block, so there are no
+    atomics and the sum order is fixed (deterministic). The host builds the `A P` pattern once (`ApRowStart`, `ApCols`,
+    `ApRowOf`, per level but the coarsest); `ApBlocks` is scratch, about 180 MB at o8 level 0.
+  - Why: the one-pass version (one thread per coarse block, scanning every fine block of every restriction entry for
+    targets equal to its column) did about 830 index compares per thread, about 26x the useful products. The two
+    passes do about 52 + about 120. A list of every contribution would remove the compares, but has about 163 M
+    entries at o8 level 0 (more than 600 MB).
+  - Result (o8, 2026-12-17): R A P per step 11.85 ms -> 5.41 ms at base clocks (level 1: 6.38 -> 1.38 + 1.78; level 2:
+    3.41 -> 0.82 + 0.61). The coarse blocks match the one-pass blocks within 1.2e-6 (level 1) to 3e-5 (level 7) of
+    each row's scale; level 0 is bit-identical. s41 400 My Release, same day, same command: 161.4 / 160.5 s (one pass)
+    against 146.1 / 144.2 / 145.4 s (two passes), -9.7 %. Wall times on BARKBOX move about 10 % between days (the
+    one-pass build ran in 146.0 s on 2026-12-16), so compare builds only on the same day. o6 `--validation=full` clean.
   - Cost (o7, 2026-12-07): the first version (one thread per coarse row, frames rebuilt in the inner loop) took
     25 ms per step, 63% of the GPU time; the coarse levels ran a few hundred threads at under 1% occupancy. This version
     takes about 1.5 ms, and o7 100 My runs in 3.9 s instead of 11.5 s. The blocks match the old ones within 2.4e-6 of
@@ -465,11 +477,33 @@ digits. On solve states that the sphere executable writes with `--dump-solve-ste
 - BiCGStab restarts from the true residual every 10 iterations: in float32 the updated residual drifts from `b - A x`.
 ### Bindings
 
-Each level's buffers have the keys `<prefix><root>`, with the prefix `Sphere.` on level 0 and `Sphere.L<k>.` on level
-k. The shader's `SameAs:<root>` tags give the roots, so every multigrid pass binds by name under its level's prefix.
-The operator passes bind `VelIn` by name to the level's correction `MgX`. Every level has `GalRowStart`, `GalCols`
-and `GalBlocks`; level 0 also has `GalColour`, `GalProbeX` and `GalProbeY`. Explicit binds remain for the slots that
-read another level (`Fine*`, `Coarse*`), for the probe vectors in the operator passes, and for the BiCGStab vectors.
+Every pass of the sphere graph binds by name (2026-12-17). The sequence prefix is `Sphere.`; the multigrid passes set
+their level's prefix (`Sphere.L<k>.` on level k) and restore `Sphere.` after. The shader's `SameAs:<root>` and
+`Access:WriteOnly` tags give each slot its key root and its access, so a pass needs no bind that repeats them.
+Explicit binds remain only where a pass chooses a buffer the slot's name cannot give (87 of 255 before the change):
+
+- history reads (`BindFrameStart`, 11): `BindByName` never reads history;
+- ping-pong and per-pass vectors (`SmoothIn`/`SmoothOut`, `VecSrcIn`, `OpXIn`, `DotAIn`, `ArcA`/`ArcB`,
+  `FlexStateA`, `SmoothA`, `BiR`): the `[pass]` group of `Bindings.slang`, and the passes that alternate two keys;
+- aliases: `VelIn` is `SameAs:MgX` for the multigrid, so the level 0 operator passes bind it to `Sphere.Vel`; the
+  probe passes bind it to `GalProbeX`; `MarkerTileNeedRW` stays explicit because the marker passes bind it by name
+  as read-write;
+- other levels: a slot named `Fine<root>In` or `Coarse<root>In` reads `<root>` of the level below or above.
+  `bindOtherLevel(pass, bindings, side, level)` (SphereGraph) binds each such name in the shader's list to
+  `<level prefix><root>`. This rule is ours, not Loom's: Loom has no level-relative tag. A pass that forgets the call
+  fails with LM103, because no key has the slot's own name.
+
+`Bindings.slang` groups the slots by how often their buffers change, with a header per group,
+`// ==== [frequency] Title ====`: `[static]` (mesh, uniforms), `[step]` (state, drive, scratch, markers), `[setup]`
+(Galerkin operators and factors, rebuilt once per step), `[iteration]` (V-cycle and BiCGStab vectors), `[pass]`
+(slots the host binds per pass) and `[frame]` (capture output). Loom does not use the groups; they are for readers
+and scripts. Parameter blocks per group are not done: Lodestone reflects a `ParameterBlock`'s uniform data, but
+whether Loom binds the resources inside one by name, with their tags, is not tested.
+
+Check of the change: an o6 30 My run with `--dump-raw` is bit-identical to the run before (24 data files), Loom
+reports no LM1xx, and o6 `--validation=full` is clean in the default, `--gal-assemble=probe` and
+`--l0-smoother=matrix-free` modes. `--loom-diagnostics` prints Loom's notes and warnings after a compile that works
+(LM119 names an explicit bind that `BindByName` makes redundant).
 
 The Galerkin prototype is `scripts/continuum/mg_galerkin_proto.py`: it probes the operator of a dumped state, builds
 the same hierarchy, and runs BiCGStab with it.

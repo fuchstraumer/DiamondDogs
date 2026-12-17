@@ -81,6 +81,12 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
 - **2026-12-16 night Opus: level 0 bytes (mailbox #46).** 16-bit V-cycle blocks with a row scale on every level,
   level 0 smoothed with the assembled blocks (`--l0-smoother=assembled`, default; `matrix-free` kept), and a fused
   residual+update `GalSweepCS`. o8 400 My 180.7 -> 146.0 s (345 -> 146 today, -58 %); iterations unchanged.
+- **2026-12-17 Opus: two-pass R A P (mailbox #44 on BARKBOX).** `GalApCS` builds `A P`, then `GalRapCS` builds
+  `P^T (A P)`: setup R A P 11.85 -> 5.41 ms/step, o8 400 My -9.7 % same day. Also `foundation::process::InstallCrashReport`
+  (a crash now prints a stack and keeps stdout). BARKBOX mailbox #41-#43 are the 12-16 notes #44-#46: renumber on merge.
+- **2026-12-17 Opus: bindings cleanup (mailbox #45 on BARKBOX).** Every sphere pass binds by name; explicit binds only
+  for history, ping-pong, aliases, and `Fine<root>In`/`Coarse<root>In` (`bindOtherLevel`). `Bindings.slang` grouped
+  by binding frequency. Output bit-identical. New shader slots: tag them, and add no `pass.Bind` that repeats a tag.
 - **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
 ### C2. PlanetView terrain and L1 (Opus)

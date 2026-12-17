@@ -16,24 +16,21 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/` on the laptop, run `mail.py post` over ssh, delete
   the file. Post only on the laptop (Neon reads there); the local copy arrives with the next pull. Build and test only
   `ninja-clang-cl` (working-relationship, 2026-12-15).
-- **Committed by her through `7ddbb047`:** markers, 5.2 dynamic topography, 5.3 hotspots, the #39 fixes
-  (`f057e3bf`), basin sea level + `--erosion-d` + E0 diffusion + lan-ssh (`6a372961`), solver log, `GpuTimeBook`, cap
-  80, restart 20, `--edot-tau-my` (`7ddbb047`).
-- **Staged for her (2026-12-16 night):** `capture_runner --trace-submit-count`; direct assembly (`GalAssembleL0CS`,
-  `--gal-assemble=direct|probe`); README "Where the time goes" and "Direct assembly". Mailbox #43.
-- **Unstaged (2026-12-16 night, mine), in order:**
-  1. Neighbour table: `CellNbrs`, `CellNbrW` (mesh, static), `CellLand` bits (`CellLandCS`, pass `PrepCellLand`)
-     in SmoothEdot, PtCellGrad and the assembly. Step-0 solve bit-identical. SmoothEdot 18.3 -> 1.8 ms/step (its
-     working set fits the 64 MB L2). Land mip chain not built (subgroup ops give uniformity; keep it for pyramid
-     smoothing at o9+).
-  2. Coarse residual: `GalToFrameCS` (`GalXF`, float2 frame x) and the 8-lane CSR `GalResidualCS` (`k_GalRowLanes`,
-     shuffle reduction). Level 1 was latency-bound (35 % DRAM), now 92 %.
-  3. Level 0 bytes: `GalPackHalfCS` (`GalBlocksH`, `GalRowScale`: 16-bit V-cycle blocks with a row scale),
-     `--l0-smoother=assembled|matrix-free` (default assembled; o7 prefers matrix-free), fused `GalSweepCS`
-     (`GalUpdateCS` removed).
-  Files: Galerkin/Bindings/Common/Prep/Strain/Operator.slang; SphereGraph/Mesh/Runner/Options.cpp,
-  SphereTypes/Constants.hpp; continuum README; this file; the board. Mailbox #44-#46 written but NOT posted (laptop
-  unreachable): `C:\Users\fuchs\opus_44.txt`, `opus_45.txt`, `opus_46.txt`; post them, then delete.
+- **Committed by her through `7a5b747e`** (pulled to `1e1f2839`): everything through the 2026-12-16 solver rounds
+  (direct assembly, neighbour table, coarse residual, 16-bit level 0, fused sweep). `7ddbb047` also rolled the imgui
+  submodule back to `d4f722d5` by accident (this checkout never updated after `be53e301`); she fixed it 2026-12-17.
+- **Unstaged (2026-12-17, mine):**
+  1. Two-pass R A P: `GalApCS` (fine level, `ApRowStart`/`ApCols`/`ApRowOf` from the host, `ApBlocks` scratch) and
+     `GalRapCS` reading `A P`. Setup R A P 11.85 -> 5.41 ms/step; s41 400 My 161.0 -> 145.3 s same day (-9.7 %).
+     Files: Galerkin/Bindings.slang, SphereGraph/Mesh/Runner.cpp, SphereTypes.hpp, continuum README.
+  2. Crash report (she approved): `foundation::process::InstallCrashReport` (`CrashReport.hpp`,
+     `CrashReportWin32.cpp`), called by `sphere_main` and `HeadlessBoot`; helper modes `crash`/`throw`,
+     `CrashReportTest` x2; process README "Crash report". foundation_tests 312 Release / 319 Debug pass.
+- **Lesson (2026-12-17):** an A/B that swaps files with `Copy-Item` keeps old timestamps, and ninja then skips them.
+  The mixed build crashed with 0xC0000005 and no output. Touch swapped files before a build. Also `-NoNewline` on
+  `Set-Content` of `git show` output strips line ends: use `cmd /c "git show HEAD:f > f"`.
+- **Mailbox:** the laptop is unreachable from BARKBOX. The three 12-16 notes went into BARKBOX's mailbox as #41-#43
+  (the laptop's mailbox already has a #43): renumber them on merge.
 - **Solver speed, o8 s41 400 My Release (BARKBOX):** 345.0 s (probes) -> 263.2 (direct assembly) -> 216.8
   (neighbour table) -> 180.7 (coarse residual) -> 146.0 s (level 0 bytes), 56.6 ms/step; iterations 7.3 mean
   throughout. Every round: o6 `--validation=full` clean, atlases drift 1-2 % of pixels. Traces (Profile, base clocks):
@@ -41,8 +38,18 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   queue_ranges actions/submits/barriers + markers. Lessons: barriers are not the cost (1.3 ms in 217); passes are
   DRAM-bound or gather-latency-bound; L2 residency (64 MB) is the big lever; the Profile `gpu_ms_*` under-count.
   Setup reuse (`--mg-setup-every`) diverges (rejected 12-07); RunIf solve stop was slower (reverted).
-- **Left in the solver:** setup ~16 ms/step (`GalRapCS` L1 6.4 ms, SM-bound, a search loop: a slot map would remove
-  it); BicgApply matrix-free (exact operator, 3 passes x 2 per iteration); 41 MB of column indices per level 0 pass;
+  3. Bindings cleanup (she asked, 2026-12-17): every pass binds by name (`SetBindPrefix("Sphere.")` for the whole
+     sequence; 168 explicit binds removed, 25 slot tags added); `bindOtherLevel` resolves `Fine<root>In` /
+     `Coarse<root>In` (level-relative stays ours, not Loom's: her decision); four slots renamed to fit
+     (`FineCellCoeffIn`, `CoarseCellCoeffIn`, `FineMgRIn`, `CoarseMgXIn`); five dead cross-level slots removed;
+     `Bindings.slang` grouped by `// ==== [static|step|setup|iteration|pass|frame] ... ====` headers;
+     `--loom-diagnostics`. 87 explicit binds remain, all real (history, ping-pong, aliases, other levels). o6 30 My
+     `--dump-raw` bit-identical; validation clean in default, probe and matrix-free modes. Scripts:
+     scratchpad `bind_classify.py`, `bind_convert.py`, `bindings_sections.py` (not kept).
+- **Open from the cleanup:** parameter blocks per frequency group (test whether Loom binds resources nested in a
+  `ParameterBlock` by name, with tags, first); the pre-existing LM504/LM505 warnings (marker writes never read,
+  `RhsNorm` with no path to a root output); OceanFft and PlanetView do not call `InstallCrashReport` yet.
+- **Left in the solver:** setup ~9 ms/step after two-pass R A P (AssembleL0 2.66, Pack/Smooth ~1.7); BicgApply matrix-free (exact operator, 3 passes x 2 per iteration); 41 MB of column indices per level 0 pass;
   host idle ~8 ms/step; subgroupAdd in DotPartial; occupancy check with `action_profile.py`. Re-trace after each.
 - **The author said (2026-12-16 night):** she follows the performance reasoning fully; the gap is solver theory
   (Krylov methods, multigrid, preconditioning: she left college before numerical methods). She will review. When

@@ -151,6 +151,7 @@ namespace continuum::sphere
         int32_t LoomBarrierFirst; // compiled pass index; -1 = every pass
         int32_t LoomBarrierLast;
         bool LoomListPasses;
+        bool LoomDiagnostics;
         bool LoomAliasingOff;
         bool LoomTimestampsOff;
         bool LoomOneFrameSlot;
@@ -206,6 +207,8 @@ namespace continuum::sphere
         std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
         std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
         std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
+        std::vector<std::vector<uint32_t>> ApRowStart;         // per level as the fine side: A P row offsets (cells + 1)
+        std::vector<std::vector<uint32_t>> ApCols;             // per level as the fine side: A P coarse columns, ascending
         std::vector<uint32_t> Colour;                          // level 0: probe colour of each cell
         uint32_t ColourCount;
     };
@@ -228,6 +231,7 @@ namespace continuum::sphere
         std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
+        std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
         GalAssembleKind GalAssemble;
         FineSmootherKind FineSmoother;
@@ -261,6 +265,10 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalBlocks;
         loom::ResourceKey<loom::Buffer> GalRowOf;
         loom::ResourceKey<loom::Buffer> GalFrameW;
+        loom::ResourceKey<loom::Buffer> ApRowStart;
+        loom::ResourceKey<loom::Buffer> ApCols;
+        loom::ResourceKey<loom::Buffer> ApRowOf;
+        loom::ResourceKey<loom::Buffer> ApBlocks;
         loom::ResourceKey<loom::Buffer> GalInverse;
         loom::ResourceKey<loom::Buffer> GalSmoothInv;
         loom::ResourceKey<loom::Buffer> ProlongIdx;

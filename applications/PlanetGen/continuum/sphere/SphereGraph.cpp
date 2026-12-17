@@ -83,6 +83,13 @@ namespace continuum::sphere
             levelGalEntries.push_back(static_cast<int32_t>(cols.size()));
         }
 
+        std::vector<int32_t> levelApEntries;
+
+        for (const std::vector<uint32_t>& cols : mg.ApCols)
+        {
+            levelApEntries.push_back(static_cast<int32_t>(cols.size()));
+        }
+
         if (options.Solver == SolverKind::Multigrid && levelCells.back() != k_GalDirectCells)
         {
             std::cerr << std::format("PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}\n",
@@ -121,6 +128,7 @@ namespace continuum::sphere
             .LevelEdges = std::move(levelEdges),
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
+            .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
             .GalAssemble = options.GalAssemble,
             .FineSmoother = options.FineSmoother,
@@ -254,6 +262,10 @@ namespace continuum::sphere
                 .GalBlocks = runtimeKey(prefix + "GalBlocks"),
                 .GalRowOf = runtimeKey(prefix + "GalRowOf"),
                 .GalFrameW = runtimeKey(prefix + "GalFrameW"),
+                .ApRowStart = runtimeKey(prefix + "ApRowStart"),
+                .ApCols = runtimeKey(prefix + "ApCols"),
+                .ApRowOf = runtimeKey(prefix + "ApRowOf"),
+                .ApBlocks = runtimeKey(prefix + "ApBlocks"),
                 .GalInverse = runtimeKey(prefix + "GalInverse"),
                 .GalSmoothInv = runtimeKey(prefix + "GalSmoothInv"),
                 .ProlongIdx = runtimeKey(prefix + "ProlongIdx"),
@@ -304,6 +316,11 @@ namespace continuum::sphere
                 declarePersistent(keys.ProlongNorm, f1);
                 declarePersistent(keys.MgR, f1 * 4);
                 declarePersistent(keys.GalFrameW, f1 * 16);
+                const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
+                graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
+                declarePersistent(keys.ApBlocks, apEntries * 16);
                 declarePersistent(keys.GalSmoothInv, f1 * 4);
 
                 if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
@@ -433,6 +450,11 @@ namespace continuum::sphere
 
         const auto buildSequence = [&](loom::SequenceBuilder& seq)
         {
+            // Every pass binds by name under "Sphere." (the multigrid passes use their level's prefix, then restore it).
+            // Explicit binds remain only for history reads, ping-pong slots, aliases, and other levels' buffers.
+            namespace sc = shaders::ContinuumSphere;
+            seq.SetBindPrefix("Sphere.");
+
             // -----------------------------------------------------------------
             // Group 1: PrepGroup
             // -----------------------------------------------------------------
@@ -442,14 +464,8 @@ namespace continuum::sphere
                 const auto mantleDrive = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "MantleDriveCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
+                    pass.BindByName(sc::MantleDriveCS::Bindings);
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
-                    pass.Bind("DriveAIn", DriveAKey);
-                    pass.Bind("DriveBIn", DriveBKey);
-                    pass.Bind("MantleSourcesIn", MantleSourcesKey);
-                    pass.Bind("DriveOut", DriveKey, loom::AccessModifier::WriteOnly);
-                    pass.Bind("DynamicTopoOut", DynamicTopoKey, loom::AccessModifier::WriteOnly);
                     pass.Params(MantleDrivePushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -457,55 +473,39 @@ namespace continuum::sphere
                 const auto prepCells = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PrepCellsCS");
-                    pass.Bind("Uniforms", ParamsKey);
+                    pass.BindByName(sc::PrepCellsCS::Bindings);
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.BindFrameStart("TraitIn", TraitKey);
                     pass.BindFrameStart("DamageIn", DamageKey);
                     pass.BindFrameStart("EdotIn", EdotKey);
-                    pass.Bind("CellCoeffOut", CellCoeffKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto prepForce = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PrepForceCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                    pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("DriveIn", DriveKey);
-                    pass.Bind("CellForceOut", CellForceKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::PrepForceCS::Bindings);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto cellLand = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "CellLandCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellNbrsIn", CellNbrsKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("CellLandOut", CellLandKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::CellLandCS::Bindings);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto rhsNorm = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "RhsNormCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("CellForceIn", CellForceKey);
-                    pass.Bind("PartialNormOut", PartialNormKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::RhsNormCS::Bindings);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto rhsFinish = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "ReduceNormFinishCS");
-                    pass.Bind("PartialNormIn", PartialNormKey);
-                    pass.Bind("NormResultOut", NormResultKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::ReduceNormFinishCS::Bindings);
                     pass.StaticParams(ReduceFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
                     pass.DispatchThreads(k_ReduceThreads, 1, 1);
                 };
@@ -527,43 +527,23 @@ namespace continuum::sphere
                 const auto ptGrad = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PtCellGradCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("CellNbrsIn", CellNbrsKey);
-                    pass.Bind("CellLandIn", CellLandKey);
-                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
+                    pass.BindByName(sc::PtCellGradCS::Bindings);
                     pass.Bind("VelIn", VelKey);
-                    pass.Bind("CellGradOut", CellGradKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto ptTraction = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PtEdgeTractionCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                    pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
+                    pass.BindByName(sc::PtEdgeTractionCS::Bindings);
                     pass.Bind("VelIn", VelKey);
-                    pass.Bind("CellGradIn", CellGradKey);
-                    pass.Bind("EdgeTractionOut", EdgeTractionKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.EdgeCount, 1, 1);
                 };
 
                 const auto ptUpdate = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PtUpdateCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("CellForceIn", CellForceKey);
-                    pass.Bind("EdgeTractionIn", EdgeTractionKey);
-                    pass.Bind("VelRW", VelKey);
-                    pass.Bind("PtDvRW", PtDvKey);
+                    pass.BindByName(sc::PtUpdateCS::Bindings);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
@@ -581,22 +561,15 @@ namespace continuum::sphere
                 const auto ptResid = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PtResidualNormCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("CellForceIn", CellForceKey);
-                    pass.Bind("EdgeTractionIn", EdgeTractionKey);
+                    pass.BindByName(sc::PtResidualNormCS::Bindings);
                     pass.Bind("VelIn", VelKey);
-                    pass.Bind("PartialNormOut", PartialNormKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
                 const auto ptResidFinish = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "ReduceNormFinishCS");
-                    pass.Bind("PartialNormIn", PartialNormKey);
-                    pass.Bind("NormResultOut", NormResultKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::ReduceNormFinishCS::Bindings);
                     pass.StaticParams(ReduceFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
                     pass.DispatchThreads(k_ReduceThreads, 1, 1);
                 };
@@ -612,7 +585,6 @@ namespace continuum::sphere
             // -----------------------------------------------------------------
             if (levelCount > 0)
             {
-                namespace sc = shaders::ContinuumSphere;
                 const auto levelKeys = [&](int32_t level) -> const MgLevelKeys&
                 {
                     return out_level_keys[static_cast<size_t>(level)];
@@ -631,6 +603,23 @@ namespace continuum::sphere
                 const auto setLevel = [&](int32_t level)
                 {
                     seq.SetBindPrefix(levelKeys(level).Prefix);
+                };
+
+                // Binds the shader's "<side><root>In" slots (side "Fine" or "Coarse") to "<level prefix><root>" of
+                // `level`. BindByName finds no key for these names, so a pass that skips this fails with LM103.
+                const auto bindOtherLevel = [&](loom::DispatchBuilder& pass, std::span<const std::string_view> names,
+                                                std::string_view side, const MgLevelKeys& level)
+                {
+                    for (const std::string_view name : names)
+                    {
+                        if (!name.starts_with(side) || !name.ends_with("In"))
+                        {
+                            continue;
+                        }
+
+                        const std::string_view rootName = name.substr(side.size(), name.size() - side.size() - 2u);
+                        pass.Bind(name, runtimeKey(level.Prefix + std::string(rootName)));
+                    }
                 };
 
                 const auto addByName = [&](const std::string& name, std::string_view entry,
@@ -877,10 +866,7 @@ namespace continuum::sphere
                         {
                             pass.Shader("ContinuumSphere", "MgRestrictCS");
                             pass.BindByName(sc::MgRestrictCS::Bindings);
-                            pass.Bind("FineCoeffIn", fine.CellCoeff);
-                            pass.Bind("FineRIn", fine.MgR);
-                            pass.Bind("FineProlongWIn", fine.ProlongW);
-                            pass.Bind("FineProlongNormIn", fine.ProlongNorm);
+                            bindOtherLevel(pass, sc::MgRestrictCS::Bindings, "Fine", fine);
                             pass.DispatchThreads(coarseCells, 1, 1);
                         };
 
@@ -907,8 +893,7 @@ namespace continuum::sphere
                         {
                             pass.Shader("ContinuumSphere", "MgProlongAddCS");
                             pass.BindByName(sc::MgProlongAddCS::Bindings);
-                            pass.Bind("CoarseCoeffIn", coarse.CellCoeff);
-                            pass.Bind("CoarseXIn", coarse.MgX);
+                            bindOtherLevel(pass, sc::MgProlongAddCS::Bindings, "Coarse", coarse);
                             pass.DispatchThreads(cells, 1, 1);
                         };
 
@@ -933,7 +918,7 @@ namespace continuum::sphere
                         {
                             pass.Shader("ContinuumSphere", "MgCoarsenCS");
                             pass.BindByName(sc::MgCoarsenCS::Bindings);
-                            pass.Bind("FineCoeffIn", fine.CellCoeff);
+                            bindOtherLevel(pass, sc::MgCoarsenCS::Bindings, "Fine", fine);
                             pass.DispatchThreads(cells, 1, 1);
                         };
 
@@ -946,7 +931,7 @@ namespace continuum::sphere
                         {
                             pass.Shader("ContinuumSphere", "MgProlongNormCS");
                             pass.BindByName(sc::MgProlongNormCS::Bindings);
-                            pass.Bind("CoarseCoeffIn", coarse.CellCoeff);
+                            bindOtherLevel(pass, sc::MgProlongNormCS::Bindings, "Coarse", coarse);
                             pass.DispatchThreads(fineCells, 1, 1);
                         };
 
@@ -1028,28 +1013,32 @@ namespace continuum::sphere
                         {
                             pass.Shader("ContinuumSphere", "GalFrameWeightsCS");
                             pass.BindByName(sc::GalFrameWeightsCS::Bindings);
-                            pass.Bind("FineCoeffIn", fine.CellCoeff);
-                            pass.Bind("FineProlongWIn", fine.ProlongW);
-                            pass.Bind("FineProlongNormIn", fine.ProlongNorm);
-                            pass.Bind("CoarseCoeffIn", coarse.CellCoeff);
-                            pass.Bind("CoarseCellPosIn", coarse.CellPos);
+                            bindOtherLevel(pass, sc::GalFrameWeightsCS::Bindings, "Fine", fine);
+                            bindOtherLevel(pass, sc::GalFrameWeightsCS::Bindings, "Coarse", coarse);
                             pass.DispatchThreads(fineCells, 1, 1);
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupFrameWL{}", level - 1)), k_Trigger, k_Queue, frameWeights);
 
-                        // R A P, one thread per block of the coarse operator
+                        // A P on the fine level, one thread per block
+                        const int32_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level - 1)];
+                        const auto ap = [&](loom::DispatchBuilder& pass)
+                        {
+                            pass.Shader("ContinuumSphere", "GalApCS");
+                            pass.BindByName(sc::GalApCS::Bindings);
+                            pass.DispatchThreads(apEntries, 1, 1);
+                        };
+
+                        seq.AddDispatch(makeKey(std::format("Sphere.MgSetupApL{}", level - 1)), k_Trigger, k_Queue, ap);
+
+                        // R (A P), one thread per block of the coarse operator
                         setLevel(level);
                         const int32_t entries = cfg.LevelGalEntries[static_cast<size_t>(level)];
                         const auto rap = [&](loom::DispatchBuilder& pass)
                         {
                             pass.Shader("ContinuumSphere", "GalRapCS");
                             pass.BindByName(sc::GalRapCS::Bindings);
-                            pass.Bind("FineGalFrameWIn", fine.GalFrameW);
-                            pass.Bind("FineProlongIdxIn", fine.ProlongIdx);
-                            pass.Bind("FineGalRowStartIn", fine.GalRowStart);
-                            pass.Bind("FineGalColsIn", fine.GalCols);
-                            pass.Bind("FineGalBlocksIn", fine.GalBlocks);
+                            bindOtherLevel(pass, sc::GalRapCS::Bindings, "Fine", fine);
                             pass.DispatchThreads(entries, 1, 1);
                         };
 
@@ -1163,7 +1152,7 @@ namespace continuum::sphere
                     seq.AddDispatch(makeKey("Sphere.SolveFinalGrad"), k_Trigger, k_Queue, grad);
                 }
 
-                seq.SetBindPrefix("");
+                seq.SetBindPrefix("Sphere.");
             }
 
             // -----------------------------------------------------------------
@@ -1175,11 +1164,7 @@ namespace continuum::sphere
                 const auto postStrain = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "PostSolveStrainCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
-                    pass.Bind("CellGradIn", CellGradKey);
-                    pass.Bind("DriveIn", DriveKey);
-                    pass.Bind("VelRW", VelKey);
+                    pass.BindByName(sc::PostSolveStrainCS::Bindings);
                     pass.Bind("SmoothOut", SmoothAKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1193,10 +1178,7 @@ namespace continuum::sphere
                     const auto smoothPass = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "SmoothEdotCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellNbrsIn", CellNbrsKey);
-                        pass.Bind("CellNbrWIn", CellNbrWKey);
-                        pass.Bind("CellLandIn", CellLandKey);
+                        pass.BindByName(sc::SmoothEdotCS::Bindings);
                         pass.Bind("SmoothIn", smoothSrc);
                         pass.Bind("SmoothOut", smoothDst, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -1208,12 +1190,9 @@ namespace continuum::sphere
                 const auto updateEdot = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "UpdateEdotCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
+                    pass.BindByName(sc::UpdateEdotCS::Bindings);
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.Bind("SmoothIn", smoothSrc);
-                    pass.Bind("EdotRW", EdotKey);
-                    pass.Bind("DamageRW", DamageKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.UpdateEdot"), k_Trigger, k_Queue, updateEdot);
@@ -1255,52 +1234,32 @@ namespace continuum::sphere
                     const auto gradPass = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "AdvectGradCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
+                        pass.BindByName(sc::AdvectGradCS::Bindings);
                         bindBaseOrBuf(pass, "ThicknessIn", tIn);
-                        pass.Bind("AdvectGradOut", AdvectGradKey, loom::AccessModifier::WriteOnly);
-                        pass.Bind("AdvectRangeOut", AdvectRangeKey, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
 
                     const auto fluxPass = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "AdvectEdgeFluxCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
+                        pass.BindByName(sc::AdvectEdgeFluxCS::Bindings);
                         pass.Bind("VelIn", VelKey);
                         bindBaseOrBuf(pass, "ThicknessIn", tIn);
-                        pass.Bind("AdvectGradIn", AdvectGradKey);
-                        pass.Bind("AdvectRangeIn", AdvectRangeKey);
-                        pass.Bind("EdgeFluxOut", EdgeFluxKey, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.EdgeCount, 1, 1);
                     };
 
                     const auto posPass = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "AdvectPositivityCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
+                        pass.BindByName(sc::AdvectPositivityCS::Bindings);
                         bindBaseOrBuf(pass, "ThicknessIn", tIn);
-                        pass.Bind("EdgeFluxIn", EdgeFluxKey);
-                        pass.Bind("ScaleOut", ScaleKey, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
 
                     const auto applyPass = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "AdvectApplyCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.BindByName(sc::AdvectApplyCS::Bindings);
                         bindBaseOrBuf(pass, "ThicknessIn", tIn);
                         bindBaseOrBuf(pass, "VolcIn", vIn);
                         bindBaseOrBuf(pass, "TraitIn", trIn);
@@ -1309,10 +1268,7 @@ namespace continuum::sphere
                         pass.BindFrameStart("ThicknessBaseIn", ThicknessKey);
                         pass.BindFrameStart("VolcBaseIn", VolcKey);
                         pass.BindFrameStart("TraitBaseIn", TraitKey);
-                        pass.Bind("DamageBaseIn", DamageKey);
                         pass.BindFrameStart("LipBaseIn", LipKey);
-                        pass.Bind("EdgeFluxIn", EdgeFluxKey);
-                        pass.Bind("ScaleIn", ScaleKey);
                         pass.Bind("ThicknessOut", tOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", vOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", trOut, loom::AccessModifier::WriteOnly);
@@ -1357,28 +1313,20 @@ namespace continuum::sphere
                     const auto chFlux = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "ChannelFluxCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
+                        pass.BindByName(sc::ChannelFluxCS::Bindings);
                         pass.Bind("ThicknessIn", chSrcT);
-                        pass.Bind("EdgeFluxOut", EdgeFluxKey, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.EdgeCount, 1, 1);
                     };
 
                     const auto chApply = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "ChannelApplyCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.BindByName(sc::ChannelApplyCS::Bindings);
                         pass.Bind("ThicknessIn", chSrcT);
                         pass.Bind("VolcIn", chSrcV);
                         pass.Bind("TraitIn", chSrcTr);
                         pass.Bind("DamageIn", chSrcDmg);
                         pass.Bind("LipIn", chSrcLip);
-                        pass.Bind("EdgeFluxIn", EdgeFluxKey);
                         pass.Bind("ThicknessOut", chDstT, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", chDstV, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", chDstTr, loom::AccessModifier::WriteOnly);
@@ -1401,17 +1349,12 @@ namespace continuum::sphere
                 const auto copyBack = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "CopyStateCS");
-                    pass.Bind("Uniforms", ParamsKey);
+                    pass.BindByName(sc::CopyStateCS::Bindings);
                     pass.Bind("ThicknessIn", chSrcT);
                     pass.Bind("VolcIn", chSrcV);
                     pass.Bind("TraitIn", chSrcTr);
                     pass.Bind("DamageIn", chSrcDmg);
                     pass.Bind("LipIn", chSrcLip);
-                    pass.Bind("ThicknessRW", ThicknessKey);
-                    pass.Bind("VolcRW", VolcKey);
-                    pass.Bind("TraitRW", TraitKey);
-                    pass.Bind("DamageRW", DamageKey);
-                    pass.Bind("LipRW", LipKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
@@ -1420,15 +1363,7 @@ namespace continuum::sphere
                 const auto depositPass = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "MantleDepositCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("MantleSourcesIn", MantleSourcesKey);
-                    pass.Bind("LipDepositIn", LipDepositKey);
-                    pass.Bind("ThicknessRW", ThicknessKey);
-                    pass.Bind("VolcRW", VolcKey);
-                    pass.Bind("TraitRW", TraitKey);
-                    pass.Bind("LipRW", LipKey);
-                    pass.Bind("HotspotDepositOut", HotspotDepositKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::MantleDepositCS::Bindings);
                     pass.Params(MantleDepositPushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1438,16 +1373,9 @@ namespace continuum::sphere
                 const auto oceanStep = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "OceanStepCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("CellPosIn", CellPosKey);
-                    pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                    pass.Bind("ThicknessIn", ThicknessKey);
+                    pass.BindByName(sc::OceanStepCS::Bindings);
                     pass.Bind("VelIn", VelKey);
-                    pass.Bind("DriveIn", DriveKey);
                     pass.BindFrameStart("OceanStateIn", OceanStateKey);
-                    pass.Bind("OceanStateOut", OceanStateScratchKey, loom::AccessModifier::WriteOnly);
                     pass.Bind("ArcOut", ArcAKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1462,10 +1390,7 @@ namespace continuum::sphere
                     const auto arcProp = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "ArcPropagateCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("ThicknessIn", ThicknessKey);
+                        pass.BindByName(sc::ArcPropagateCS::Bindings);
                         pass.Bind("ArcIn", arcSrc);
                         pass.Bind("ArcOut", arcDst, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -1478,14 +1403,9 @@ namespace continuum::sphere
                 const auto arcDeposit = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "ArcDepositCS");
-                    pass.Bind("Uniforms", ParamsKey);
+                    pass.BindByName(sc::ArcDepositCS::Bindings);
                     pass.Bind("OceanStateIn", OceanStateScratchKey);
                     pass.Bind("ArcIn", arcSrc);
-                    pass.Bind("ThicknessRW", ThicknessKey);
-                    pass.Bind("VolcRW", VolcKey);
-                    pass.Bind("TraitRW", TraitKey);
-                    pass.Bind("OceanStateRW", OceanStateKey);
-                    pass.Bind("OceanElevOut", OceanElevKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.ArcDeposit"), k_Trigger, k_Queue, arcDeposit);
@@ -1496,9 +1416,6 @@ namespace continuum::sphere
             // -----------------------------------------------------------------
             if (cfg.MarkerTileCount > 0)
             {
-                namespace sc = shaders::ContinuumSphere;
-                seq.SetBindPrefix("Sphere.");
-
                 const auto addMarkerPass = [&](const char* pass_name,
                                                std::string_view entry,
                                                std::span<const std::string_view> bindings,
@@ -1557,8 +1474,6 @@ namespace continuum::sphere
                     addMarkerPass("Sphere.MarkerSmoothTrait", "MarkerSmoothTraitCS", sc::MarkerSmoothTraitCS::Bindings, cfg.CellCount);
                     addMarkerPass("Sphere.MarkerReleaseEmpty", "MarkerReleaseEmptyTilesCS", sc::MarkerReleaseEmptyTilesCS::Bindings, cfg.MarkerTileCount);
                 }
-
-                seq.SetBindPrefix("");
             }
 
             // -----------------------------------------------------------------
@@ -1570,10 +1485,7 @@ namespace continuum::sphere
                 const auto flexInit = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "FlexureInitCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("ThicknessIn", ThicknessKey);
-                    pass.Bind("OceanElevIn", OceanElevKey);
-                    pass.Bind("FlexBaseOut", FlexBaseKey, loom::AccessModifier::WriteOnly);
+                    pass.BindByName(sc::FlexureInitCS::Bindings);
                     pass.Bind("FlexStateOut", FlexStateAKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1587,13 +1499,7 @@ namespace continuum::sphere
                     const auto flexStep = [&](loom::DispatchBuilder& pass)
                     {
                         pass.Shader("ContinuumSphere", "FlexureStepCS");
-                        pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
-                        pass.Bind("FlexBaseIn", FlexBaseKey);
+                        pass.BindByName(sc::FlexureStepCS::Bindings);
                         pass.Bind("FlexStateIn", flexSrc);
                         pass.Bind("FlexStateOut", flexDst, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -1605,10 +1511,8 @@ namespace continuum::sphere
                 const auto flexCommit = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "FlexureCommitCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("FlexBaseIn", FlexBaseKey);
+                    pass.BindByName(sc::FlexureCommitCS::Bindings);
                     pass.Bind("FlexStateIn", flexSrc);
-                    pass.Bind("FlexureOffsetOut", FlexureOffsetKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.FlexureCommit"), k_Trigger, k_Queue, flexCommit);
@@ -1623,18 +1527,8 @@ namespace continuum::sphere
                 const auto renderSheet = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "RenderSheetCS");
-                    pass.Bind("Uniforms", ParamsKey);
-                    pass.Bind("ThicknessIn", ThicknessKey);
-                    pass.Bind("VolcIn", VolcKey);
-                    pass.Bind("LipIn", LipKey);
-                    pass.Bind("TraitIn", TraitKey);
-                    pass.Bind("EdotIn", EdotKey);
-                    pass.Bind("OceanElevIn", OceanElevKey);
-                    pass.Bind("FlexureOffsetIn", FlexureOffsetKey);
-                    pass.Bind("DynamicTopoIn", DynamicTopoKey);
+                    pass.BindByName(sc::RenderSheetCS::Bindings);
                     pass.Bind("VelIn", VelKey);
-                    pass.Bind("DriveIn", DriveKey);
-                    pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);
                     pass.Params(RenderSheetPushKey);
                     pass.DispatchThreads(static_cast<int32_t>(cfg.SheetWidth),
                                          static_cast<int32_t>(cfg.SheetHeight),
