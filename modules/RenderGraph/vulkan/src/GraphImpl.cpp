@@ -48,7 +48,8 @@ namespace
         Queue{ inputs.Device.GetGeneralQueue() },
         Timeline{ inputs.Device.Handle() },
         SettleSeconds{ inputs.TargetSettleSeconds },
-        Debug{ inputs.Debug }
+        Debug{ inputs.Debug },
+        ShaderCache{ inputs.ShaderCache }
     {
     }
 

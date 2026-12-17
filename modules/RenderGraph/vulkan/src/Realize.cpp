@@ -532,6 +532,7 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const BoundPass& bound = data.BoundPasses[compiled.LayoutPass];
         const int32_t groups = GroupCountOf(data, compiled.LayoutPass);
+        PipelineJob& job = graph.PipelineJobs.emplace_back();
 
         for (int32_t group = 0; group < groups; ++group)
         {
@@ -549,6 +550,12 @@ namespace
                 // CheckSupported let only kinds with a descriptor type through
                 const VkDescriptorType type = *ToDescriptorType(slot.Kind, data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read);
                 bindings.push_back(VkDescriptorSetLayoutBinding{ slot.Binding, type, slot.ArrayCount, ToVkShaderStages(slot.Stages), nullptr });
+                job.LayoutBindings.push_back(rhi::DescriptorBindingDescription{ static_cast<uint32_t>(group),
+                                                                                slot.Binding,
+                                                                                static_cast<uint32_t>(type),
+                                                                                slot.ArrayCount,
+                                                                                ToVkShaderStages(slot.Stages),
+                                                                                0u });
             }
 
             const VkDescriptorSetLayoutCreateInfo layoutInfo
@@ -595,7 +602,6 @@ namespace
         pipeline.PushBytes = compiled.PushConstantBytes;
 
         // the shader objects come later, on the compile thread: the job keeps what their create call needs
-        PipelineJob& job = graph.PipelineJobs.emplace_back();
         job.Pipeline = pipeline_index;
         job.LayoutHandles.resize(pipeline.SetLayouts.size());
 
@@ -610,8 +616,8 @@ namespace
     }
 
     // The compile thread's work for one pipeline. It writes only pipeline.Program and the job's failure fields.
-    bool MakeShaderObjects(const rhi::Device& device, const CompiledPipeline& compiled, PipelineJob& job,
-                           PipelineRuntime& pipeline)
+    bool MakeShaderObjects(const rhi::Device& device, rhi::ShaderBinaryCache* cache, const CompiledPipeline& compiled,
+                           PipelineJob& job, PipelineRuntime& pipeline)
     {
         const std::span<rhi::PushConstantRange> pushSpan{ &job.PushConstant, job.HasPush ? 1u : 0u };
 
@@ -629,9 +635,10 @@ namespace
                                  stage.EntryPoint,
                                  pushSpan,
                                  layoutSpan);
+            options.back().LayoutBindings = job.LayoutBindings;
         }
 
-        const rhi::Result result = rhi::ShaderProgram::CreateFromBinary(device.Handle(), options, pipeline.Program);
+        const rhi::Result result = rhi::ShaderProgram::CreateFromBinary(device.Handle(), options, cache, pipeline.Program);
 
         if (result.IsFailure())
         {
@@ -902,7 +909,8 @@ namespace
                     return;
                 }
 
-                const bool made = MakeShaderObjects(graph.Device, compiledData.Pipelines[job.Pipeline], job,
+                const bool made = MakeShaderObjects(graph.Device, graph.ShaderCache,
+                                                    compiledData.Pipelines[job.Pipeline], job,
                                                     graph.Pipelines[job.Pipeline]);
                 const PipelineReadiness state = made ? PipelineReadiness::Ready : PipelineReadiness::Failed;
                 graph.PipelineAtomics[job.Pipeline].store(state, std::memory_order_release);

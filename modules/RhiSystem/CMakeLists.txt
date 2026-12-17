@@ -72,12 +72,14 @@ set(RHI_OBJECT_SOURCES
 
 set(RHI_SHADER_SYSTEM_HEADERS
     "include/shaders/ExecutableStatistics.hpp"
+    "include/shaders/ShaderBinaryCache.hpp"
     "include/shaders/ShaderLibrary.hpp"
     "include/shaders/ShaderProgram.hpp"
     "include/shaders/ShaderTypes.hpp")
 
 set(RHI_SHADER_SYSTEM_SOURCES
     "src/shaders/ExecutableStatistics.cpp"
+    "src/shaders/ShaderBinaryCache.cpp"
     "src/shaders/ShaderLibrary.cpp"
     "src/shaders/ShaderProgram.cpp")
 

@@ -327,7 +327,7 @@ namespace rhi
         const lodestone::WorkgroupSize workgroup = instances.front().Workgroup();
         programImpl->Workgroup = { workgroup.X, workgroup.Y, workgroup.Z };
 
-        if (ShaderProgram::CreateFromBinary(device, binaryOptions, programImpl->Program).IsFailure())
+        if (ShaderProgram::CreateFromBinary(device, binaryOptions, nullptr, programImpl->Program).IsFailure())
         {
             return std::unexpected(ShaderLibraryError::ShaderProgramCreationFailed);
         }

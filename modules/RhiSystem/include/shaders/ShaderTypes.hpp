@@ -48,6 +48,18 @@ namespace rhi
         std::vector<Member> Members;
     };
 
+    // One binding of a descriptor set layout, as plain numbers. A ShaderBinaryCache key needs the contents of each
+    // layout, and a layout handle cannot give them back. Type, Stages and Flags hold the Vulkan values
+    struct DescriptorBindingDescription
+    {
+        uint32_t Set{ 0u };
+        uint32_t Binding{ 0u };
+        uint32_t Type{ 0u };
+        uint32_t Count{ 0u };
+        uint32_t Stages{ 0u };
+        uint32_t Flags{ 0u };
+    };
+
     /**
      * @brief Raw bytecode options for pre-compiled shaders
      */
@@ -72,6 +84,9 @@ namespace rhi
         // Push constants need to be provided separately since we don't reflect on them
         std::span<PushConstantRange> PushConstants{};
         std::span<rhi::DescriptorSetLayoutHandle> DescriptorLayouts{};
+        // Read only with a ShaderBinaryCache: the bindings of every layout in DescriptorLayouts, for the key. With a
+        // cache, a caller that leaves this empty gets a key that does not see a layout change
+        std::span<const DescriptorBindingDescription> LayoutBindings{};
         // Compute only. Code that exchanges data across lanes (wave ops) and assumes lane == local thread index needs
         // both: a fixed subgroup size, and every subgroup full. The workgroup X size must be a multiple of the size.
         // 0 leaves the size to the driver. Needs the subgroupSizeControl and computeFullSubgroups features (1.3)

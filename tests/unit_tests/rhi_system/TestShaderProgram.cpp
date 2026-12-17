@@ -135,7 +135,7 @@ TEST_F(ShaderProgramTest, CreateFromBakedBinary)
 
     std::span<rhi::ShaderBinaryOptions> binaryOptionsSpan(&testBinaryOptions, 1);
     std::unique_ptr<rhi::ShaderProgram> shaderProgram = nullptr;
-    rhi::Result result = rhi::ShaderProgram::CreateFromBinary(TestDevice, binaryOptionsSpan, shaderProgram);
+    rhi::Result result = rhi::ShaderProgram::CreateFromBinary(TestDevice, binaryOptionsSpan, nullptr, shaderProgram);
     ASSERT_TRUE(result.IsSuccess());
     ASSERT_NE(shaderProgram, nullptr);
 
@@ -168,7 +168,7 @@ TEST_F(ShaderProgramTest, PushConstantRangeSharedByTwoStages)
     std::span<rhi::ShaderBinaryOptions> binaryOptionsSpan(&testBinaryOptions, 1);
     std::unique_ptr<rhi::ShaderProgram> shaderProgram = nullptr;
     rhi::Result result = rhi::Result::Success();
-    ASSERT_NO_THROW(result = rhi::ShaderProgram::CreateFromBinary(TestDevice, binaryOptionsSpan, shaderProgram));
+    ASSERT_NO_THROW(result = rhi::ShaderProgram::CreateFromBinary(TestDevice, binaryOptionsSpan, nullptr, shaderProgram));
     ASSERT_TRUE(result.IsSuccess());
     ASSERT_NE(shaderProgram, nullptr);
 }

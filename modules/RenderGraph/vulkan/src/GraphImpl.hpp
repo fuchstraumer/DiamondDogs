@@ -73,6 +73,7 @@ namespace loom
     {
         int32_t Pipeline{ -1 };
         foundation::SmallVector<rhi::DescriptorSetLayoutHandle, 8> LayoutHandles;
+        foundation::SmallVector<rhi::DescriptorBindingDescription, 16> LayoutBindings;     // for the cache key
         rhi::PushConstantRange PushConstant{};
         bool HasPush{ false };
         int32_t FailureCode{ 0 };       // the native result of a failed create, for LM705
@@ -234,6 +235,7 @@ namespace loom
         // LoomDebugModes (the README, "Debug modes"). DebugBarrierPass[pass] is 1 for each pass that gets the extra
         // barrier. PoisonCopies and PoisonImages are Tick's scratch: the copies to fill or clear in this frame.
         LoomDebugModes Debug{};
+        rhi::ShaderBinaryCache* ShaderCache{ nullptr };     // RealizeInputs::ShaderCache: only the pipeline thread uses it
         std::vector<uint8_t> DebugBarrierPass;
         std::vector<uint8_t> PoisonEveryFrame;          // [row]: a buffer that may alias (AliasCandidates)
         std::vector<int32_t> PoisonCopies;

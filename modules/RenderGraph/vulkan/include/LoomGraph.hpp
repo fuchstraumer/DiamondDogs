@@ -28,6 +28,7 @@ class ResourceContext;
 namespace rhi
 {
     class Device;
+    class ShaderBinaryCache;
 }
 
 // loom_vulkan: the Vulkan backend of Loom. Realize turns a CompiledGraph into a runtime Graph on one
@@ -98,6 +99,9 @@ namespace loom
         // QueueAffinity::AsyncCompute. The app makes sure that only one thread submits to it. An empty handle, or the
         // device's general queue, runs those passes on the graphics queue.
         rhi::QueueHandle AsyncComputeQueue{};
+        // Shader object binaries on disk, or nullptr for none. From Realize until the graph is destroyed, only the
+        // graph's pipeline thread uses the cache: the caller must not use it or give it to another graph in that time
+        rhi::ShaderBinaryCache* ShaderCache{ nullptr };
     };
 
     // Why Realize refused a graph. The "NotYet" values name work of later steps; the rest are API failures.

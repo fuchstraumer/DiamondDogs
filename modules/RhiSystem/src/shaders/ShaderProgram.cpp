@@ -1,4 +1,6 @@
 #include "ShaderProgram.hpp"
+#include "ShaderBinaryCache.hpp"
+#include "content/HashSink.hpp"
 #include "containers/SmallVector.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "RhiFlags.hpp"
@@ -13,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -22,7 +25,10 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <cstring>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #ifdef RHI_SYSTEM_USE_VULKAN
     #include <vulkan/vulkan.h>
@@ -38,6 +44,7 @@ namespace rhi
     static PFN_vkCreateShadersEXT pfn_vkCreateShadersEXT = nullptr;
     static PFN_vkDestroyShaderEXT pfn_vkDestroyShaderEXT = nullptr;
     static PFN_vkCmdBindShadersEXT pfn_vkCmdBindShadersEXT = nullptr;
+    static PFN_vkGetShaderBinaryDataEXT pfn_vkGetShaderBinaryDataEXT = nullptr;
 
     constexpr size_t FlattenStageFlagsToIndex(const ShaderStageFlags stage)
     {
@@ -96,6 +103,208 @@ namespace rhi
         return vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCmdDrawMeshTasksEXT") != nullptr;
     }
 
+    // Raise this when the key starts or stops reading an input, so that old entries miss
+    constexpr uint32_t k_ShaderBinaryKeyVersion = 1u;
+
+    // A shader binary must start on a 16-byte boundary (VUID-VkShaderCreateInfoEXT-pCode-08492)
+    constexpr uintptr_t k_ShaderBinaryAlignment = 16u;
+
+    template<typename T>
+    void HashValue(foundation::content::HashSink& sink, const T& value) noexcept
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+        sink.WriteRawBytes(std::as_bytes(std::span{ &value, 1u }));
+    }
+
+    void HashBytes(foundation::content::HashSink& sink, const void* data, size_t size) noexcept
+    {
+        HashValue(sink, static_cast<uint64_t>(size));
+        sink.WriteRawBytes(std::span{ static_cast<const std::byte*>(data), size });
+    }
+
+    // The specialization info and the pNext chain are hashed although no caller sets them today, so that a new input
+    // cannot reuse an old entry
+    void HashSpecialization(foundation::content::HashSink& sink, const VkSpecializationInfo* info) noexcept
+    {
+        HashValue(sink, info != nullptr);
+
+        if (info == nullptr)
+        {
+            return;
+        }
+
+        HashValue(sink, info->mapEntryCount);
+
+        for (const VkSpecializationMapEntry& entry : std::span{ info->pMapEntries, info->mapEntryCount })
+        {
+            HashValue(sink, entry.constantID);
+            HashValue(sink, entry.offset);
+            HashValue(sink, static_cast<uint64_t>(entry.size));
+        }
+
+        HashBytes(sink, info->pData, info->dataSize);
+    }
+
+    void HashChain(foundation::content::HashSink& sink, const void* next) noexcept
+    {
+        for (const auto* link = static_cast<const VkBaseInStructure*>(next); link != nullptr; link = link->pNext)
+        {
+            HashValue(sink, link->sType);
+
+            if (link->sType == VK_STRUCTURE_TYPE_SHADER_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT)
+            {
+                HashValue(sink, reinterpret_cast<const VkShaderRequiredSubgroupSizeCreateInfoEXT*>(link)->requiredSubgroupSize);
+            }
+        }
+    }
+
+    // Everything that the create call reads, per stage. The set layouts come from LayoutBindings, because a handle
+    // cannot give back its bindings
+    [[nodiscard]] ShaderBinaryKey KeyOf(std::span<const VkShaderCreateInfoEXT> infos,
+                                        std::span<const ShaderBinaryOptions> options) noexcept
+    {
+        foundation::content::HashSink sink;
+        HashValue(sink, k_ShaderBinaryKeyVersion);
+        HashValue(sink, static_cast<uint64_t>(infos.size()));
+
+        for (auto&& [info, option] : std::views::zip(infos, options))
+        {
+            HashValue(sink, info.flags);
+            HashValue(sink, info.stage);
+            HashValue(sink, info.nextStage);
+            HashValue(sink, info.codeType);
+            HashBytes(sink, info.pCode, info.codeSize);
+            HashBytes(sink, info.pName, std::strlen(info.pName));
+            HashValue(sink, info.setLayoutCount);
+            HashValue(sink, info.pushConstantRangeCount);
+
+            for (const VkPushConstantRange& range : std::span{ info.pPushConstantRanges, info.pushConstantRangeCount })
+            {
+                HashValue(sink, range);
+            }
+
+            HashSpecialization(sink, info.pSpecializationInfo);
+            HashChain(sink, info.pNext);
+            HashValue(sink, static_cast<uint64_t>(option.LayoutBindings.size()));
+
+            for (const DescriptorBindingDescription& binding : option.LayoutBindings)
+            {
+                HashValue(sink, binding);
+            }
+        }
+
+        const foundation::content::Hash128 hash = sink.Finish();
+        return ShaderBinaryKey{ hash.Low, hash.High };
+    }
+
+    void DestroyShaders(VkDevice device, std::span<VkShaderEXT> shaders) noexcept
+    {
+        for (VkShaderEXT& shader : shaders)
+        {
+            if (shader != VK_NULL_HANDLE)
+            {
+                pfn_vkDestroyShaderEXT(device, shader, nullptr);
+                shader = VK_NULL_HANDLE;
+            }
+        }
+    }
+
+    // Any result but VK_SUCCESS (VK_INCOMPATIBLE_SHADER_BINARY_EXT among them) is a miss, and leaves no shader behind
+    [[nodiscard]] bool CreateFromCachedBinaries(VkDevice device, std::span<const VkShaderCreateInfoEXT> infos,
+                                                std::span<const std::vector<std::byte>> binaries,
+                                                std::span<VkShaderEXT> out_shaders)
+    {
+        foundation::SmallVector<VkShaderCreateInfoEXT, 4> binaryInfos;
+        binaryInfos.append_range(infos);
+
+        for (auto&& [info, binary] : std::views::zip(binaryInfos, binaries))
+        {
+            if (reinterpret_cast<uintptr_t>(binary.data()) % k_ShaderBinaryAlignment != 0u)
+            {
+                return false;
+            }
+
+            info.codeType = VK_SHADER_CODE_TYPE_BINARY_EXT;
+            info.codeSize = binary.size();
+            info.pCode = binary.data();
+        }
+
+        const VkResult created = pfn_vkCreateShadersEXT(device,
+                                                        static_cast<uint32_t>(binaryInfos.size()),
+                                                        binaryInfos.data(),
+                                                        nullptr,
+                                                        out_shaders.data());
+
+        if (created != VK_SUCCESS)
+        {
+            DestroyShaders(device, out_shaders);
+            return false;
+        }
+
+        return true;
+    }
+
+    [[nodiscard]] bool ReadBinaries(VkDevice device, std::span<const VkShaderEXT> shaders,
+                                    std::vector<std::vector<std::byte>>& out_binaries)
+    {
+        out_binaries.clear();
+        out_binaries.resize(shaders.size());
+
+        for (auto&& [shader, binary] : std::views::zip(shaders, out_binaries))
+        {
+            size_t size = 0u;
+
+            if (pfn_vkGetShaderBinaryDataEXT(device, shader, &size, nullptr) != VK_SUCCESS || size == 0u)
+            {
+                return false;
+            }
+
+            binary.resize(size);
+
+            if (pfn_vkGetShaderBinaryDataEXT(device, shader, &size, binary.data()) != VK_SUCCESS)
+            {
+                return false;
+            }
+
+            binary.resize(size);
+        }
+
+        return true;
+    }
+
+    // One program's create call. With a cache: a valid entry makes the shaders from binaries; anything else is a miss,
+    // which makes them from SPIR-V and writes a new entry
+    [[nodiscard]] Result CreateShaders(VkDevice device, std::span<const VkShaderCreateInfoEXT> infos,
+                                       std::span<const ShaderBinaryOptions> options, ShaderBinaryCache* cache,
+                                       std::span<VkShaderEXT> out_shaders)
+    {
+        if (cache == nullptr)
+        {
+            return pfn_vkCreateShadersEXT(device, static_cast<uint32_t>(infos.size()), infos.data(), nullptr,
+                                          out_shaders.data());
+        }
+
+        const ShaderBinaryKey key = KeyOf(infos, options);
+        std::vector<std::vector<std::byte>> binaries;
+
+        if (cache->Load(key, infos.size(), binaries) && CreateFromCachedBinaries(device, infos, binaries, out_shaders))
+        {
+            cache->CountHit();
+            return Result::Success();
+        }
+
+        cache->CountMiss();
+        const VkResult created = pfn_vkCreateShadersEXT(device, static_cast<uint32_t>(infos.size()), infos.data(),
+                                                        nullptr, out_shaders.data());
+
+        if (created == VK_SUCCESS && ReadBinaries(device, out_shaders, binaries))
+        {
+            cache->Store(key, binaries);
+        }
+
+        return created;
+    }
+
     struct ShaderProgramImpl
     {
         // In order to later discriminate how to handle unbound shader stages during binding, we need to be cognizant
@@ -122,12 +331,15 @@ namespace rhi
         ShaderProgramImpl(const DeviceHandle& device) :
             ParentDevice{ device }
         {
-            if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr))
+            if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr) ||
+                (pfn_vkGetShaderBinaryDataEXT == nullptr))
             {
+                pfn_vkGetShaderBinaryDataEXT = reinterpret_cast<PFN_vkGetShaderBinaryDataEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkGetShaderBinaryDataEXT"));
                 pfn_vkCreateShadersEXT = reinterpret_cast<PFN_vkCreateShadersEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCreateShadersEXT"));
                 pfn_vkDestroyShaderEXT = reinterpret_cast<PFN_vkDestroyShaderEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkDestroyShaderEXT"));
                 pfn_vkCmdBindShadersEXT = reinterpret_cast<PFN_vkCmdBindShadersEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCmdBindShadersEXT"));
-                if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr))
+                if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr) ||
+                    (pfn_vkGetShaderBinaryDataEXT == nullptr))
                 {
                     throw std::runtime_error("Failed to load Vulkan shader object extension functions");
                 }
@@ -150,7 +362,7 @@ namespace rhi
             return VkPushConstantRange{ vk::ToVulkanStages(range.StageFlags), range.Offset, range.Size };
         }
 
-        Result CreateShaderObjects(std::span<ShaderBinaryOptions> stages_to_create)
+        Result CreateShaderObjects(std::span<ShaderBinaryOptions> stages_to_create, ShaderBinaryCache* cache)
         {
             if (stages_to_create.front().Stage == ShaderStageFlags::Compute)
             {
@@ -214,11 +426,11 @@ namespace rhi
 
                 VkShaderEXT createdShader = VK_NULL_HANDLE;
 
-                Result result = pfn_vkCreateShadersEXT(ParentDevice.As<VkDevice>(),
-                                                        1,
-                                                        &createInfo,
-                                                        nullptr,
-                                                        &createdShader);
+                Result result = CreateShaders(ParentDevice.As<VkDevice>(),
+                                              std::span{ &createInfo, 1u },
+                                              stages_to_create,
+                                              cache,
+                                              std::span{ &createdShader, 1u });
                 RhiAssert(result);
 
                 Shaders.emplace_back(createdShader);
@@ -301,11 +513,11 @@ namespace rhi
                 }
 
                 assert(pfn_vkCreateShadersEXT);
-                Result result = pfn_vkCreateShadersEXT(ParentDevice.As<VkDevice>(),
-                                                        static_cast<uint32_t>(createInfos.size()),
-                                                        createInfos.data(),
-                                                        nullptr,
-                                                        createdShaders.data());
+                Result result = CreateShaders(ParentDevice.As<VkDevice>(),
+                                              createInfos,
+                                              stages_to_create,
+                                              cache,
+                                              createdShaders);
                 RhiAssert(result);
 
                 
@@ -525,12 +737,13 @@ namespace rhi
     Result ShaderProgram::CreateFromBinary(
         const DeviceHandle& device,
         std::span<ShaderBinaryOptions> binary_options,
+        ShaderBinaryCache* cache,
         std::unique_ptr<ShaderProgram>& out_program)
     {
         try
         {
             auto impl = std::make_unique<ShaderProgramImpl>(device);
-            Result result = impl->CreateShaderObjects(binary_options);
+            Result result = impl->CreateShaderObjects(binary_options, cache);
             if (result.IsFailure())
             {
                 return result;

@@ -85,6 +85,26 @@ A mesh program with no task stage creates its mesh shader with `VK_SHADER_CREATE
 stage is then bound to null, and a draw with a null task stage is valid only when the mesh shader has that flag
 (08694). LoomMeshTest always has a task stage, so PlanetView's T0 terrain draw (mesh stage only) found this.
 
+### Shader binary cache
+
+`ShaderBinaryCache` (`shaders/ShaderBinaryCache.hpp`) keeps shader object binaries (`vkGetShaderBinaryDataEXT`) on
+disk. `ShaderProgram::CreateFromBinary` takes it as an explicit argument; `nullptr` means no cache.
+
+- **Key:** one entry per program, because linked stages are made together. XXH3-128 of each stage's create info: the
+  SPIR-V, the entry point, the stage, `nextStage`, the flags, the push constant ranges, the specialization info, the
+  required subgroup size, and `ShaderBinaryOptions::LayoutBindings`. A layout handle cannot give back its bindings, so
+  a caller with a cache must fill `LayoutBindings`.
+- **File:** `<folder>/<key hex>`. A header (magic, format version, `shaderBinaryUUID`, `shaderBinaryVersion`, the
+  driver version, vendor and device IDs, the key, the size, an XXH3-128 checksum), then each stage's blob. A store
+  writes a temporary file and renames it over the entry.
+- **Miss rule:** a missing file, any header mismatch, a wrong size, a bad checksum, or any result but `VK_SUCCESS`
+  from the binary create (`VK_INCOMPATIBLE_SHADER_BINARY_EXT` included) is a miss. A miss makes the program from SPIR-V
+  and writes a new entry. `Counts()` gives hits, misses, rejected entries and writes.
+- **Threads:** one thread at a time uses a cache object. It has no lock. Two objects may share a folder.
+- No eviction and no size cap.
+- **Worth:** on the RTX 4080 the NVIDIA driver's own disk cache already makes a warm create fast, so the cache helps
+  only when the driver cache is cold. A driver update changes `shaderBinaryUUID`, and then both caches miss.
+
 ### The supports function
 
 `SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from
