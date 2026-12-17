@@ -543,7 +543,7 @@ def build_trace_command(ngfx_exe: Path, exe_path: Path, out_dir: Path, args: arg
         "--output-dir", str(out_dir),
     ]
     if args.trace_start_submits is not None:
-        cmd += ["--start-after-submits", str(args.trace_start_submits), "--limit-to-submits", "1"]
+        cmd += ["--start-after-submits", str(args.trace_start_submits), "--limit-to-submits", str(args.trace_submit_count)]
     else:
         cmd += ["--start-after-frames", str(args.trace_start_frame), "--limit-to-frames", "1"]
 
@@ -734,6 +734,9 @@ def main() -> int:
     parser.add_argument("--trace-start-submits", type=int, default=None,
                         help="GPU Trace mode: start after this many queue submits and record one submit, "
                              "in place of frames. Use it for a headless app that never presents")
+    parser.add_argument("--trace-submit-count", type=int, default=1,
+                        help="GPU Trace mode, with --trace-start-submits: the number of queue submits to "
+                             "record, for example all the submits of one simulation step (default: 1)")
     parser.add_argument("--trace-architecture", default="Ada",
                         help="GPU Trace mode: the GPU family for the metric options, as ngfx.exe --help-all "
                              "lists them, for example Ada or Blackwell GB20x (default: Ada, the RTX 4080)")

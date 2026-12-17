@@ -261,20 +261,33 @@ knob removes it; a longer edot memory (`--edot-tau-my`, which under-relaxes the 
 stays at 0.65 My. Defaults now: `--mg-max-iters=80` (insurance: no cost on normal steps; tau 2.6 would have failed at
 40) and restart every 20 (`--bicg-restart`; float32 drift did not stall a run with no restart at all).
 
-**Where the time goes (o8, Profile):** 83 ms of GPU time per step, 63 of it the solve (8.6 ms per BiCGStab iteration
-with its V-cycle). Wall time is 131 ms per step: about 48 ms per step is host time, mostly one submit and one
-readback per BiCGStab iteration. GPU timers exist only in the Profile and Debug configurations (`RHI_GPU_TIMERS_ENABLED`
-is 0 in Release, so Release prints `gpu_timers: compiled out`). `TickGroup` credits each collected timer block by its
-pass names (`GpuTimeBook`), because `LatestTimings()` is the previous group's frame; `gpu_blocks_seen` /
-`gpu_submits` in summary.json is the coverage (about 87 %).
+**Where the time goes (o8, Nsight GPU Trace, 2026-12-16).** One traced step (s41 at about 16 My, Profile, GPU clocks
+locked to base, 9 BiCGStab iterations) is about 157 ms of GPU time. The GPU is busy for 95 % of the traced span: the
+barriers between dispatches total 1.3 ms in 217 ms, and the idle time between submits (host round trips) is about 8 ms
+per step. Every heavy pass is DRAM-bound (long-scoreboard stalls 85-97 %, DRAM 80-90 % of peak).
 
-**Correction, and a RunIf trial (2026-12-16, reverted).** Wall time minus the timer total is not host time: the
-timers cover each pass's dispatch, not the barriers and cache flushes between passes. A trial stopped the solve on the
-GPU (a convergence kernel wrote a run word; N iterations per submit, each under Loom's RunIf). Results matched the host
-loop step for step, but it was slower: o8 136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Skipped
-iterations were cheap (the chunk size hardly mattered); each predicated pass that ran cost more (+14 % on the solve at
-o7, +72 % at o8). So the per-iteration round trips are not the cost: about 150 dispatches per BiCGStab iteration, each
-behind a full barrier, are. Fewer, fused passes are the lever. The trial code was removed; these numbers are its record.
+| Part of one step | Dispatches | GPU ms (base clocks) |
+|---|---|---|
+| `MgSetupProbe` (26 colours x 2 axes x 5 passes; now `--gal-assemble=probe` only, "Direct assembly") | 260 | 34.5 |
+| `MgSetupRapL1`-`L7` and the rest of the setup | 36 | 13.4 |
+| BiCGStab iterations (two V-cycles each) | 208 per iteration | 9.3-9.9 per iteration |
+| `SmoothEdot_*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
+| Rest of the velocity group, transport, markers, prep | about 50 | 4.3 |
+
+`SmoothSweeps` grows as `(Lw/dx)^2`, so it is 4 times larger at each order; the probing count does not depend on the
+order. Inside an iteration, the level 0 smoother sweeps take about 38 % and level 1 about 27 %.
+
+The Profile timers (`gpu_ms_*`) under-count this: `MgSetupGroup` is credited to the "solve" slot, and about 13 % of
+the timer blocks are never collected (`gpu_blocks_seen` / `gpu_submits`). GPU timers exist only in the Profile and Debug
+configurations (`RHI_GPU_TIMERS_ENABLED` is 0 in Release, so Release prints `gpu_timers: compiled out`). `TickGroup`
+credits each collected timer block by its pass names (`GpuTimeBook`), because `LatestTimings()` is the previous group's
+frame. Use the trace for the split: `capture_runner --mode gputrace --trace-start-submits 1500 --trace-submit-count 30`.
+
+**A RunIf trial (2026-12-16, reverted).** A trial stopped the solve on the GPU (a convergence kernel wrote a run word;
+N iterations per submit, each under Loom's RunIf). Results matched the host loop step for step, but it was slower: o8
+136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Each predicated pass that ran cost more (+14 % on the
+solve at o7, +72 % at o8). The trace later showed that the host round trips are only about 8 ms per step, so the trial
+had little to gain. The trial code was removed; these numbers are its record.
 
 Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
@@ -288,7 +301,27 @@ scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
   each cell's tangent frame, `BuildTangentBasis`) for a cell and its neighbours and theirs. The CPU colours the cells
   so that no matrix row holds two cells of one colour (about 26 colours). Applying the operator to "frame axis k on
   every cell of colour c" then gives column k of every block of colour c, without overlap: 2 x colours applications
-  give the whole matrix.
+  give the whole matrix. `--gal-assemble=probe` keeps this path, as the reference for direct assembly.
+- **Direct assembly** (`GalAssembleL0CS`, every step, the default since 2026-12-16). The same blocks, written down
+  instead of probed: one thread per row, no atomics. The operator is linear, so the kernel differentiates
+  `PtCellGradCS`, `PtEdgeTractionCS` and `ApplyOpCS` by hand:
+  - row `i` gets `a_i I` on its diagonal, then `-invArea_i * sgn_e * traction_e` for each of its 4 edges;
+  - an edge traction (land on both sides) is `M_u (x_B - x_A) / dist + M_q dV/dt`, with
+    `M_u = L C ((4 / cN) n n^T + (1 / cN) t t^T)` and `M_q = L C (-(4 cT / cN) n n^T + 2 n t^T - (cT / cN) t t^T + t n^T)`
+    (`L` the edge length, `C` the harmonic edge coefficient, `cN` and `cT` the chord terms of the FVM correction);
+  - `dV/dt = 0.5 (grad_A t + grad_B t)`, and a land cell's gradient along `t` is `P_c sum_k h_k (x_nb - x_c)`
+    over its land neighbours, `h_k = 0.5 invArea_c len_k (n_out_k . P_c t)`;
+  - each term goes into block `(i, j)` as `B_i^T M (P B_j)`; ocean columns and ocean rows stay zero, as with probes.
+  Check: `--dump-groups-step=0` with each `--gal-assemble` mode, then compare the `GalBlocks` dumps. The two agree
+  within 5e-7 of each row's largest entry on every level 0 entry at o6 and o8 (10.2 M entries at o8, 61 k neighbour
+  pairs with C contrast above 100x), and within 2e-5 on the coarse levels. A planted error (one traction term dropped)
+  showed 190 k entries off by up to 8 %. A comparison at a later step does not work: the two runs drift apart within
+  the solver tolerance (964 land flips by step 200 at o8). o8 s41 400 My, Release, BARKBOX: 263.2 s against 345.0 s
+  with probes (-24 %, 102 against 134 ms per step); iterations 7.34 against 7.29 mean, p50/p90/p99 7/10/14 against
+  7/10/13, max 44 against 28 (the tail is chaotic: one-step changes moved it between 23 and 43 before). The atlases show
+  the same world; 2 % of pixels differ at 400 My. o6 `--validation=full`: exit 0, no messages, in both modes. The probe
+  buffers (`GalColour`, `GalProbeX`, `GalProbeY`) exist only in probe mode: a declared buffer that no pass uses gets
+  usage 0 (VUID-VkBufferCreateInfo-None-09500), and `--dump-groups` hides that by adding readback usage.
 - **Coarse operators** (`GalFrameWeightsCS`, then `GalRapCS`, every step). `A_{k+1} = R A_k P` with `R = P^T`, on block
   patterns that the CPU builds once (`BuildGalerkinPatterns`, the union over all land masks). Each block includes the
   change between the fine and coarse cells' tangent frames.

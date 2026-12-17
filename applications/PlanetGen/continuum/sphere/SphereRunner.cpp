@@ -144,7 +144,7 @@ namespace continuum::sphere
                 supplyBytes(keys.RestrictStart, std::as_bytes(std::span{ mg.RestrictStart[level] }), keys.Prefix + "RestrictStart");
                 supplyBytes(keys.RestrictList, std::as_bytes(std::span{ mg.RestrictList[level] }), keys.Prefix + "RestrictList");
             }
-            else
+            else if (cfg.GalAssemble == GalAssembleKind::Probe)
             {
                 supplyBytes(GalColourKey, std::as_bytes(std::span{ mg.Colour }), "Sphere.GalColour");
             }

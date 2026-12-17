@@ -60,6 +60,7 @@ namespace continuum::sphere
             .CratonInteriorKm = 36.0,
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
+            .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
@@ -303,6 +304,24 @@ namespace continuum::sphere
                 else
                 {
                     std::cerr << std::format("Unknown --sea-level={} (expected basin, volume, or fixed)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--gal-assemble="))
+            {
+                const std::string_view val = arg.substr(15u);
+
+                if (val == "direct")
+                {
+                    out_options.GalAssemble = GalAssembleKind::Direct;
+                }
+                else if (val == "probe")
+                {
+                    out_options.GalAssemble = GalAssembleKind::Probe;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --gal-assemble={} (expected direct or probe)\n", val);
                     return false;
                 }
             }

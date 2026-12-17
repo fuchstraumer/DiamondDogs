@@ -63,10 +63,14 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   `--arc-return` forearc crust sink (Clift & Vannucchi 2009) with a crust budget line; watch continental area and sea
   level. Owner: the author decides (Opus offered, 12-16).
 - **2026-12-16 Opus: solver (mailbox #42).** Measured: o8 p50/p90/p99 7/10/14 iterations, max 23-43 (one chaotic
-  step; edot memory and restart knobs do not fix it). Defaults now cap 80, restart 20. 130.5 ms/step at o8 (Profile,
-  BARKBOX): 62.5 ms solve, about 8.6 ms per iteration; the rest is mostly barriers between passes. A GPU-side stop
-  with RunIf was tried and reverted (same results, slower). Next: GPU trace of one o8 step, then fuse passes (about
-  150 barriered dispatches per iteration). GPU timers exist only in Profile/Debug builds.
+  step; edot memory and restart knobs do not fix it). Defaults now cap 80, restart 20. A GPU-side stop with RunIf was
+  tried and reverted (same results, slower). GPU timers exist only in Profile/Debug builds, and they under-count.
+- **2026-12-16 night Opus: GPU trace and direct assembly (mailbox #43).** The trace corrects #42: barriers are 1.3 ms
+  of 217, host idle about 8 ms/step, every heavy pass DRAM-bound. One o8 step: probing 34.5 ms, rest of setup 13.4,
+  9.5 ms per iteration, SmoothEdot 18.3 (162 sweeps). `GalAssembleL0CS` now writes the level 0 blocks directly
+  (`--gal-assemble=direct|probe`, default direct; step-0 blocks match within 5e-7): o8 400 My 345.0 -> 263.2 s.
+  Candidates next: static neighbours and weights, a land mip chain on nested HEALPix, a fused assembled level 0
+  smoother, float2 solver vectors, 16-bit preconditioner blocks, pyramid smoothing for SmoothEdot.
 - **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
 ### C2. PlanetView terrain and L1 (Opus)

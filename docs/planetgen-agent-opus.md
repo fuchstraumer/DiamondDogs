@@ -28,12 +28,24 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   `gpu_timers` field (Release compiles timers out: use the Profile config); defaults `--mg-max-iters` 80 and BiCGStab
   restart 20 (`--bicg-restart`); knob `--edot-tau-my`. Continuum README "Velocity solve" has the tables. Files:
   continuum README, SphereConstants/Gpu/Options/Runner/Scene/Types. Mailbox #42 tells Neon.
-- **Solver findings:** o8 s41 400 My (Profile, BARKBOX): 130.5 ms/step wall, 83 ms timed dispatches, 62.5 solve
-  (8.6 ms per BiCGStab iteration); p50/p90/p99 7/10/14 iterations, max 23-43 (chaotic single step, no knob fixes
-  it). Wall minus timers is barriers and flushes between passes, not host time. GPU-side stop with RunIf was tried and
-  reverted: same results, slower (+14 % solve o7, +72 % o8 per predicated pass). Lever: fewer passes (about 150
-  barriered dispatches per iteration). Next: Nsight GPU Trace of one o8 step (`scripts/profiler/gpu_trace.py`) and
-  `action_profile.py` (it replaced `dispatch_profile.py` in `b7087bd1`), then fuse copy, dot and sweep chains.
+- **Solver findings:** o8 s41 400 My: 130.5 ms/step wall; p50/p90/p99 7/10/14 iterations, max 23-43 (chaotic single
+  step, no knob fixes it). GPU-side stop with RunIf was tried and reverted (slower).
+- **GPU trace (2026-12-16 night, `build/planetgen_captures/2026-12-16/opus_trace_o8`):** one o8 step is about
+  157 ms GPU at base clocks: `MgSetupProbe` 34.5 (260 dispatches), rest of the setup 13.4, 9 iterations x 9.5,
+  `SmoothEdot` 18.3 (162 sweeps), other 4.3. Barriers 1.3 ms in 217; host idle about 8 ms/step. My "rest is barriers"
+  claim was wrong; the Profile timers under-count (setup credited to solve, 13 % blocks lost). Every heavy pass is
+  DRAM-bound. Continuum README "Where the time goes" has the table. `capture_runner` gained `--trace-submit-count`.
+  Timeline dump script (scratch): `get_timeline_events` queue_ranges actions/submits/barriers + markers.
+- **Direct assembly (2026-12-16 night, unstaged):** `GalAssembleL0CS` writes the level 0 blocks in one pass instead
+  of 260 probe dispatches; `--gal-assemble=direct|probe` (default direct; probe buffers declared only in probe mode).
+  Step-0 dumps match within 5e-7 at o6 and o8 (planted error caught). o8 400 My Release: 345.0 -> 263.2 s (-24 %),
+  same iterations. o6 full validation clean both modes. Setup reuse (`--mg-setup-every`) was already rejected 12-07.
+- **Next candidates (her list, 2026-12-16):** static `CellNbrs` + per-cell weights (removes the 3-load chain and the
+  `/dist` divides), per-cell land byte plus a nested-HEALPix land mip chain (2-bit class per coarse cell, with the
+  one-ring halo: uniform fast paths in about 87 % of waves, indirect dispatch over non-ocean level-4 tiles, pyramid
+  smoothing for SmoothEdot), fused assembled level 0 smoother, float2 frame-coordinate solver vectors, 16-bit
+  preconditioner blocks (4080 has fp16 storage and bf16 type; check Slang), subgroupAdd in DotPartial, a slot map for
+  assembly and RAP, occupancy check with action_profile. Re-trace after each.
 - **What the sea-level work found:** the capture sea solve uses Airy crust and a flat -4 km ocean, not `ocean_elev`.
   Continents thicken at near-constant volume (mean T 35.5 -> 44 km), lose area (61 -> 49 % of the sphere), and the
   sea fell 0.9 km in `volume` mode, which removed the plains. `basin` scales water with basin area until the 5.4 crust

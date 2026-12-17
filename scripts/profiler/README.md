@@ -251,6 +251,8 @@ The runner sets all three. It checks `REPRO_INFO.xls` after the trace and prints
 - `--trace-args` sets the app arguments (default `--frames=1500 --validation=off`).
 - `--trace-start-frame` sets the frame that starts the trace (default 120).
 - `--trace-start-submits` starts the trace on submits instead (see above).
+- `--trace-submit-count` sets the number of submits that a submit trace records (default 1). A PlanetContinuumSphere
+  step at o8 is about 14 submits (one per BiCGStab iteration, plus the other pass groups).
 - `--trace-architecture` sets the GPU family (default `Ada`, the RTX 4080).
 - `--trace-metric-set` sets the metric set index (default 1).
 - `--multi-pass-metrics` collects more counters over several frames. It is off by default: it is not tested with

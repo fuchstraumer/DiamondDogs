@@ -50,6 +50,14 @@ namespace continuum::sphere
         Fixed = 3,
     };
 
+    // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
+    enum class GalAssembleKind : uint8_t
+    {
+        Invalid = 0,
+        Direct = 1,
+        Probe = 2,
+    };
+
     struct Vec3d
     {
         double X;
@@ -121,6 +129,7 @@ namespace continuum::sphere
         double CratonInteriorKm;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
+        GalAssembleKind GalAssemble;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;
@@ -209,6 +218,7 @@ namespace continuum::sphere
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         uint32_t ProbeColours;
+        GalAssembleKind GalAssemble;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel

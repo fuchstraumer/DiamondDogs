@@ -122,6 +122,7 @@ namespace continuum::sphere
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .ProbeColours = mg.ColourCount,
+            .GalAssemble = options.GalAssemble,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
         };
@@ -276,7 +277,7 @@ namespace continuum::sphere
                 declarePersistent(keys.CellCoeff, f1 * 4);
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
             }
-            else
+            else if (cfg.GalAssemble == GalAssembleKind::Probe)
             {
                 graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = f1 });
                 declarePersistent(GalProbeXKey, f1 * 4);
@@ -972,7 +973,21 @@ namespace continuum::sphere
                         }
                     };
 
-                    seq.AddIterated(makeKey("Sphere.MgSetupProbe"), cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+                    const auto assemble = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "GalAssembleL0CS");
+                        pass.BindByName(sc::GalAssembleL0CS::Bindings);
+                        pass.DispatchThreads(cells0, 1, 1);
+                    };
+
+                    if (cfg.GalAssemble == GalAssembleKind::Probe)
+                    {
+                        seq.AddIterated(makeKey("Sphere.MgSetupProbe"), cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+                    }
+                    else
+                    {
+                        seq.AddDispatch(makeKey("Sphere.MgSetupAssembleL0"), k_Trigger, k_Queue, assemble);
+                    }
 
                     for (int32_t level = 1; level < levelCount; ++level)
                     {
