@@ -85,6 +85,15 @@ namespace
         return use.Access == ResourceAccess::Write || use.Access == ResourceAccess::ReadWrite;
     }
 
+    // A BindArray element with no object to record against: the pass reads the filler in its place, so the row gets
+    // no barrier and keeps its sync state
+    bool SkipsUse(const PassUse& use, std::span<const ResourceState> resources)
+    {
+        const ResourceReadiness readiness = resources[use.Resource].Readiness;
+        const bool recordable = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+        return use.Optional && !recordable;
+    }
+
     // One barrier per row in the open batch: a second need on the same row widens the first.
     void AddBarrier(FramePlan& plan,
                     int32_t row,
@@ -425,6 +434,12 @@ namespace
                 for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
                 {
                     const PassUse& use = data.Uses[useIndex];
+
+                    if (SkipsUse(use, resources))
+                    {
+                        continue;
+                    }
+
                     const int32_t copy = CopyOf(data, use.Resource, frame_index, use.Previous);
 
                     // a placed row has no history ring, so its copy is the row
@@ -448,6 +463,12 @@ namespace
                 for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
                 {
                     const PassUse& use = data.Uses[useIndex];
+
+                    if (SkipsUse(use, resources))
+                    {
+                        continue;
+                    }
+
                     Apply(sync[CopyOf(data, use.Resource, frame_index, use.Previous)], use);
                 }
             }

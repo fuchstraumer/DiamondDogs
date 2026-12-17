@@ -23,15 +23,19 @@ void PostSolveStrainCS(uint3 tid : SV_DispatchThreadID)
     {
         // D5: ocean and passive thin crust move with the mantle drive
         VelRW[idx] = float4(DriveIn[idx].xyz, 0.0f);
-        SmoothOut[idx] = 0.0f;
+        SmoothOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
     const float4 g = CellGradIn[idx];
     const float e11 = g.x;
     const float e22 = g.w;
-    // Signed areal divergence, d ln(beta) / dt: the damage source (README, "Rift damage")
-    SmoothOut[idx] = e11 + e22;
+    const float e12 = 0.5f * (g.y + g.z);
+    // x: signed areal divergence d ln(beta) / dt (M1 damage source);
+    // y: England & McKenzie (1982) 2nd invariant of 3D incompressible strain rate (e_zz = -(e11 + e22)).
+    const float divV = e11 + e22;
+    const float edotE = sqrt(max(e11 * e11 + e22 * e22 + e11 * e22 + e12 * e12, 0.0f));
+    SmoothOut[idx] = float2(divV, edotE);
 }
 
 [shader("compute")]
@@ -45,34 +49,34 @@ void SmoothEdotCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    const uint land = CellLandIn[idx];
+
+    if (!LandSelf(land))
     {
-        SmoothOut[idx] = 0.0f;
+        SmoothOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float fSelf = SmoothIn[idx];
-    const float invArea = CellPosIn[idx].w;
-    const uint4 packedEdges = CellEdgesIn[idx];
+    const float2 fSelf = SmoothIn[idx];
+    const uint4 nbrs = CellNbrsIn[idx];
+    const float4 weights = CellNbrWIn[idx];
 
-    float lap = 0.0f;
+    // lap is already scaled by invArea (CellNbrW)
+    float2 lap = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
-
-        if (CellCoeffIn[nb].x > 0.0f)
+        if (LandNbr(land, k))
         {
-            const float edgeLen = EdgeNormalLenIn[eIdx].w;
-            const float dist = EdgeMidDistIn[eIdx].w;
-            lap += (edgeLen / max(dist, k_SmallEps)) * (SmoothIn[nb] - fSelf);
+            lap += weights[k] * (SmoothIn[nbrs[k]] - fSelf);
         }
     }
 
-    // Uniforms.SmoothK = L_W^2 / (2 * n_sweeps) in km^2
-    SmoothOut[idx] = fSelf + Uniforms.SmoothK * invArea * lap;
+    // Uniforms.SmoothK = L_W^2 / (2 * n_sweeps) in km^2.
+    // Keep full 200 km blur on .x (M1 rift divergence), but tighten .y (E&M strain-rate invariant) to ~70 km
+    // so power-law shear bands can localize without smearing across 8 cells.
+    SmoothOut[idx] = fSelf + Uniforms.SmoothK * float2(lap.x, 0.12f * lap.y);
 }
 
 [shader("compute")]
@@ -96,13 +100,13 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float prev = EdotRW[idx];
-    const float smoothed = SmoothIn[idx];
-    EdotRW[idx] = Uniforms.EdotDecayW * prev + (1.0f - Uniforms.EdotDecayW) * abs(smoothed);
+    const float2 smoothed = SmoothIn[idx];
+    EdotRW[idx] = Uniforms.EdotDecayW * prev + (1.0f - Uniforms.EdotDecayW) * smoothed.y;
 
     // Exact exponential step for dD/dt = div(v)_smooth - D / tau_heal, stored T-weighted as T * D.
     // Compression removes thinning damage; D stays at zero or above.
     const float prevD = max(DamageRW[idx] / tVal, 0.0f);
-    const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed * Uniforms.DamageGainMy, 0.0f);
+    const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed.x * Uniforms.DamageGainMy, 0.0f);
     DamageRW[idx] = nextD * tVal;
 }
 

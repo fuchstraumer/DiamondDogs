@@ -25,6 +25,8 @@ namespace
 
 ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
 {
+    assert(create_info.Renderer == ImGuiRenderer::OfficialVulkan || create_info.Renderer == ImGuiRenderer::Loom);
+    renderer = create_info.Renderer;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -38,6 +40,12 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
     const bool glfwInitialized = ImGui_ImplGlfw_InitForVulkan(window, create_info.InstallInputCallbacks);
     assert(glfwInitialized);
 
+    // imgui_loom::Renderer sets the renderer backend fields of ImGuiIO itself
+    if (renderer == ImGuiRenderer::Loom)
+    {
+        return;
+    }
+
     const rhi::Device& device = *create_info.Device;
     // the backend deep-copies the format list, so a local is enough
     const VkFormat vkColorFormat = ToVkFormat(create_info.ColorFormat);
@@ -50,14 +58,14 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
     initInfo.QueueFamily = device.GetQueueFamilyIndices().Graphics;
     initInfo.Queue = device.GetGraphicsQueue(0).As<VkQueue>();
     // the backend creates and owns its descriptor pool
-    initInfo.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE;
+    initInfo.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
     initInfo.MinImageCount = create_info.MinImageCount;
     initInfo.ImageCount = create_info.ImageCount;
-    initInfo.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     initInfo.UseDynamicRendering = true;
-    initInfo.PipelineRenderingCreateInfo = VkPipelineRenderingCreateInfoKHR{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR };
-    initInfo.PipelineRenderingCreateInfo.colorAttachmentCount = 1u;
-    initInfo.PipelineRenderingCreateInfo.pColorAttachmentFormats = &vkColorFormat;
+    initInfo.PipelineInfoMain.PipelineRenderingCreateInfo = VkPipelineRenderingCreateInfoKHR{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR };
+    initInfo.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1u;
+    initInfo.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &vkColorFormat;
     initInfo.CheckVkResultFn = CheckVkResult;
 
     const bool vulkanInitialized = ImGui_ImplVulkan_Init(&initInfo);
@@ -66,26 +74,47 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
 
 ImGuiModule::~ImGuiModule()
 {
-    ImGui_ImplVulkan_Shutdown();
+    if (renderer == ImGuiRenderer::OfficialVulkan)
+    {
+        ImGui_ImplVulkan_Shutdown();
+    }
+
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
 }
 
 void ImGuiModule::BeginFrame()
 {
-    ImGui_ImplVulkan_NewFrame();
+    if (renderer == ImGuiRenderer::OfficialVulkan)
+    {
+        ImGui_ImplVulkan_NewFrame();
+    }
+
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 }
 
 void ImGuiModule::Render(const rhi::CommandBufferHandle& cmd)
 {
+    assert(renderer == ImGuiRenderer::OfficialVulkan);
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd.As<VkCommandBuffer>());
 }
 
+ImDrawData& ImGuiModule::EndFrame()
+{
+    assert(renderer == ImGuiRenderer::Loom);
+    ImGui::Render();
+    return *ImGui::GetDrawData();
+}
+
 void ImGuiModule::SetMinImageCount(uint32_t min_image_count)
 {
+    if (renderer != ImGuiRenderer::OfficialVulkan)
+    {
+        return;
+    }
+
     ImGui_ImplVulkan_SetMinImageCount(min_image_count);
 }
 
@@ -143,7 +172,8 @@ namespace
 
         if (set.Body == nullptr)
         {
-            set.Body = atlas.AddFontDefault();
+            // the pixel font, as before 1.92.6 (AddFontDefault now picks the vector font at larger sizes)
+            set.Body = atlas.AddFontDefaultBitmap();
         }
 
         set.BodyBold = LoadFontOrFallback(atlas, font_directory / "Inria_Sans" / "InriaSans-Bold.ttf", 15.0f, 0.0f, set.Body);

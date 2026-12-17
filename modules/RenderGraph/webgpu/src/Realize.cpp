@@ -479,7 +479,7 @@ namespace
     }
 
     // The resources this backend can create: buffers, images of a known extent, samplers. An image sized from a frame
-    // target waits for a later step, and a cube for a request; a format with no ImageFormat or no WebGPU format cannot
+    // target waits for a later step, and a declared cube for a request (an imported cube is fine); a format with no ImageFormat or no WebGPU format cannot
     // be created.
     RealizeError CheckResource(const CompiledData& data, int32_t row)
     {
@@ -490,14 +490,15 @@ namespace
             return RealizeError::Invalid;
         }
 
-        if (data.Sized.Resources[row].Cube)
-        {
-            return RealizeError::ResourceKindNotYet;
-        }
-
+        // an imported image brings its own view, so an imported cube is fine
         if (frozen.Origin != ResourceOrigin::Declared)
         {
             return RealizeError::Invalid;
+        }
+
+        if (data.Sized.Resources[row].Cube)
+        {
+            return RealizeError::ResourceKindNotYet;
         }
 
         const ImageDeclaration& declaration = data.Frozen.Images[frozen.DeclarationIndex].Declaration;

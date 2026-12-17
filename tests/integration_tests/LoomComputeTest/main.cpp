@@ -24,16 +24,19 @@
 #include "RhiFlags.hpp"
 #include "RhiSystem.hpp"
 #include "SequenceBuilder.hpp"
+#include "ShaderBinaryCache.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "SpineNeeds.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -301,7 +304,8 @@ namespace
     // Compiles and realizes a graph. Returns null, and prints why, when either step fails.
     std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink,
                                                    const loom::GraphBuilder& builder, loom::MemoryAliasing aliasing,
-                                                   const loom::LoomDebugModes& debug, std::string_view variant_name)
+                                                   const loom::LoomDebugModes& debug, rhi::ShaderBinaryCache* cache,
+                                                   std::string_view variant_name)
     {
         ResourceContext& resources = boot.Gpu.Resources();
         const rhi::Device& device = *boot.Device.Rhi().GetDevice();
@@ -336,6 +340,7 @@ namespace
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
             .Debug = debug,
+            .ShaderCache = cache,
         };
 
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
@@ -351,19 +356,19 @@ namespace
 
     // The hash graph, with aliasing on: it has no alias candidate, so nothing is placed
     std::unique_ptr<loom::Graph> BuildAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink, bool hash_twice,
-                                                 std::string_view variant_name)
+                                                 rhi::ShaderBinaryCache* cache, std::string_view variant_name)
     {
         loom::GraphBuilder builder{ "LoomCompute.Graph", "LoomCompute.Shaders" };
         BuildGraph(builder, hash_twice);
-        return CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On, loom::LoomDebugModes{}, variant_name);
+        return CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On, loom::LoomDebugModes{}, cache, variant_name);
     }
 
-    int32_t RunVariant(HeadlessBoot& boot, bool hash_twice)
+    int32_t RunVariant(HeadlessBoot& boot, bool hash_twice, rhi::ShaderBinaryCache* cache, std::string_view prefix)
     {
-        const std::string variantName = std::format("HASH_TWICE={}", hash_twice);
+        const std::string variantName = std::format("{}HASH_TWICE={}", prefix, hash_twice);
         ResourceContext& resources = boot.Gpu.Resources();
         loom::CollectingSink sink;
-        std::unique_ptr<loom::Graph> graph = BuildAndRealize(boot, sink, hash_twice, variantName);
+        std::unique_ptr<loom::Graph> graph = BuildAndRealize(boot, sink, hash_twice, cache, variantName);
 
         if (!graph)
         {
@@ -411,7 +416,7 @@ namespace
         constexpr uint64_t k_ShortBytes = k_Bytes - sizeof(uint32_t);
         ResourceContext& resources = boot.Gpu.Resources();
         loom::CollectingSink sink;
-        std::unique_ptr<loom::Graph> graph = BuildAndRealize(boot, sink, true, k_Name);
+        std::unique_ptr<loom::Graph> graph = BuildAndRealize(boot, sink, true, nullptr, k_Name);
 
         if (!graph)
         {
@@ -623,7 +628,7 @@ namespace
 
         loom::GraphBuilder builder{ "LoomAlias.Graph", "LoomCompute.Shaders" };
         BuildAliasGraph(builder);
-        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, aliasing, loom::LoomDebugModes{}, variantName);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, aliasing, loom::LoomDebugModes{}, nullptr, variantName);
 
         if (!graph)
         {
@@ -700,7 +705,7 @@ namespace
             .PoisonWord = loom::k_DebugPoisonWord,
         };
 
-        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::Off, debug, k_Name);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::Off, debug, nullptr, k_Name);
 
         if (LOOM_DEBUG_MODES_ENABLED == 0)
         {
@@ -826,7 +831,7 @@ namespace
         loom::GraphBuilder builder{ "LoomPredicate.Graph", "LoomCompute.Shaders" };
         BuildPredicateGraph(builder);
         std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On,
-                                                               loom::LoomDebugModes{}, k_Name);
+                                                               loom::LoomDebugModes{}, nullptr, k_Name);
 
         if (!graph)
         {
@@ -857,6 +862,51 @@ namespace
             ++failures;
         }
 
+        return failures;
+    }
+
+    // The shader binary cache: the HASH_TWICE graph realized twice on one folder, each time with a new cache object, as
+    // two runs of a program would. The first run misses and writes every program; the second makes every program from
+    // the cache. Both runs must match the CPU
+    int32_t RunShaderCache(HeadlessBoot& boot)
+    {
+        constexpr std::string_view k_Name = "SHADER_CACHE";
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        std::random_device seed;
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() /
+                                             std::format("dd_loom_shader_cache_{:08x}{:08x}", seed(), seed());
+        int32_t failures = 0;
+        rhi::ShaderBinaryCacheCounts first{};
+        rhi::ShaderBinaryCacheCounts second{};
+
+        // RunVariant destroys its graph before it returns, so each cache has no user when it is read
+        {
+            rhi::ShaderBinaryCache cache(device, folder);
+            failures += RunVariant(boot, true, &cache, "SHADER_CACHE cold ");
+            first = cache.Counts();
+        }
+
+        {
+            rhi::ShaderBinaryCache cache(device, folder);
+            failures += RunVariant(boot, true, &cache, "SHADER_CACHE warm ");
+            second = cache.Counts();
+        }
+
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+
+        const bool coldMissed = first.Hits == 0u && first.Misses > 0u && first.Writes == first.Misses;
+        const bool warmHit = second.Hits == first.Misses && second.Misses == 0u && second.Rejected == 0u;
+
+        if (!coldMissed || !warmHit)
+        {
+            std::cerr << std::format("[{}] cold run: {} hits, {} misses, {} writes; warm run: {} hits, {} misses, {} rejected\n",
+                                     k_Name, first.Hits, first.Misses, first.Writes, second.Hits, second.Misses,
+                                     second.Rejected);
+            ++failures;
+        }
+
+        std::cout << std::format("[{}] {} programs written, then {} made from the cache\n", k_Name, first.Writes, second.Hits);
         return failures;
     }
 
@@ -892,8 +942,10 @@ int main(int argc, char* argv[])
 
     for (const bool hashTwice : { false, true })
     {
-        failures += RunVariant(boot, hashTwice);
+        failures += RunVariant(boot, hashTwice, nullptr, "");
     }
+
+    failures += RunShaderCache(boot);
 
     failures += RunShortImport(boot);
     failures += RunAliasing(boot, loom::MemoryAliasing::Off);
@@ -910,6 +962,7 @@ int main(int argc, char* argv[])
 
     std::cout << "LoomComputeTest: both variants match the CPU reference, LM701 caught the short import, and the aliased "
                  "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame, "
-                 "and RunIf ran the taken pass and skipped the other\n";
+                 "and RunIf ran the taken pass and skipped the other, and the second realize made every program from the "
+                 "shader binary cache\n";
     return 0;
 }

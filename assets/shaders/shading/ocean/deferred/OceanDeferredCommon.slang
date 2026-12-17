@@ -2,7 +2,6 @@ implementing OceanDeferred;
 __include OceanDeferredBindings;
 
 internal static const float DEFERRED_INV_PI = 0.31830988618379067154f;
-internal static const float k_MiddleGray = 0.18f;
 
 // Push constant definitions
 public struct SpecularAaPushConstants
@@ -12,35 +11,11 @@ public struct SpecularAaPushConstants
     public float Padding;
 };
 
-public struct HiZPushConstants
-{
-    public uint2 DstDimensions;
-    public uint2 SrcDimensions;
-};
-
 public struct DeferredLightingPushConstants
 {
     public float4 InvViewProjection[4];
     public uint2 Dimensions;
     public float2 InvDimensions;
-};
-
-public struct TaaPushConstants
-{
-    public uint2 Dimensions;
-    public float2 InvDimensions;
-};
-
-public struct AutoExposurePushConstants
-{
-    public uint2 Dimensions;
-    public float DeltaTime;
-    public float AdaptationSpeed;
-    public float MinLogLum;
-    public float MaxLogLum;
-    // stops added to the metered exposure
-    public float CompensationEv;
-    public float Padding;
 };
 
 internal float3 ClipToWorld(float4 clip, float4 invVp[4])
@@ -147,24 +122,6 @@ internal float3 RegularizeGrazingNormal(float3 V, float3 N, float2 sigmaSq)
     return normalize(float3(maskedXz.x, max(0.25f, N.y), maskedXz.y));
 }
 
-internal float3 RgbToYCoCg(float3 c)
-{
-    return float3(
-        0.25f * c.r + 0.5f * c.g + 0.25f * c.b,
-        0.5f * c.r - 0.5f * c.b,
-       -0.25f * c.r + 0.5f * c.g - 0.25f * c.b
-    );
-}
-
-internal float3 YCoCgToRgb(float3 c)
-{
-    return float3(
-        c.x + c.y - c.z,
-        c.x + c.z,
-        c.x - c.y - c.z
-    );
-}
-
 // -------------------------------------------------------------------------------------------------
 // Atmosphere debug modes (deferred path with the Bruneton sky only). View.ShadingParameters.z stores the mode.
 // A mode replaces the lighting output with the gray value s, and a reader decodes value = s * scale
@@ -254,6 +211,7 @@ internal static const uint SURF_DEBUG_SPECULAR_SPLIT = 10u;
 internal static const uint SURF_DEBUG_SLOPE_DIRECTION = 11u;
 internal static const uint SURF_DEBUG_COMPRESSION = 12u;
 internal static const uint SURF_DEBUG_FINE_ENERGY = 13u;
+internal static const uint SURF_DEBUG_WIREFRAME = 14u;
 
 internal uint GetSurfaceDebugMode()
 {

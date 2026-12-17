@@ -35,11 +35,14 @@ namespace loom
         Clear = 2
     };
     
-    // not implemented yet, stub for future expansion of queue affinities
+    // The queue a pass asks for. AsyncCompute runs on the compute queue that RealizeInputs gives; with none (and on
+    // WebGPU) the pass runs on the graphics queue. An AsyncCompute pass is a Dispatch pass, or a Record pass with only
+    // compute and transfer uses (LM124).
     enum class QueueAffinity : uint8_t
     {
         Invalid = 0,
         Graphics = 1,
+        AsyncCompute = 2,
     };
 
     enum class RunPolicy : uint8_t

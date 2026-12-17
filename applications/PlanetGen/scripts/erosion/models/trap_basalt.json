@@ -1,0 +1,27 @@
+{
+  "note": "Flood-basalt plateau (Deccan, Columbia River style): thick hard flows, thin soft weathered interbeds (red bole). Gentle dip, broad low folds (limb dip about 6 degrees), small faults. talus_deg is the stable slope of the rock (E0 talus step): hard flows stand at about 60 degrees, soft interbeds fall back to under 30. diffusivity multiplies --kd (E0): bare hard basalt makes little regolith and creeps slowly; the clay-rich bole creeps fast. A design model, not from the L0 fields yet.",
+  "fold_axis": [0.8, 0.6],
+  "dip": [0.003, 0.0],
+  "datum_m": 1350.0,
+  "shortening": 0.995,
+  "wavelength_m": 25000.0,
+  "sharpness": 0.0,
+  "phase_rad": 0.0,
+  "warp_amplitude_m": 400.0,
+  "warp_wavelength_m": 30000.0,
+  "plunge_variation": 0.5,
+  "plunge_wavelength_m": 40000.0,
+  "fault_normal": [0.6, -0.8],
+  "fault_spacing_m": 12000.0,
+  "fault_throw_m": 60.0,
+  "seed": 120,
+  "has_basement": true,
+  "basement_depth_m": 1900.0,
+  "layers": [
+    {"name": "flow_a", "thickness_m": 60.0, "erodibility": 0.25, "diffusivity": 0.1, "talus_deg": 58.0, "family": "mafic_volcanic", "color": [0.22, 0.20, 0.19]},
+    {"name": "bole_a", "thickness_m": 15.0, "erodibility": 3.0, "diffusivity": 2.0, "talus_deg": 28.0, "family": "shale_slate", "color": [0.58, 0.24, 0.13]},
+    {"name": "flow_b", "thickness_m": 90.0, "erodibility": 0.2, "diffusivity": 0.1, "talus_deg": 60.0, "family": "mafic_volcanic", "color": [0.14, 0.13, 0.13]},
+    {"name": "bole_b", "thickness_m": 10.0, "erodibility": 3.0, "diffusivity": 2.0, "talus_deg": 27.0, "family": "shale_slate", "color": [0.66, 0.40, 0.20]}
+  ],
+  "basement": {"name": "granite", "thickness_m": 0.0, "erodibility": 0.6, "diffusivity": 0.5, "talus_deg": 40.0, "family": "granitic", "color": [0.70, 0.60, 0.56]}
+}

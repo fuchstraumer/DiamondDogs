@@ -12,7 +12,7 @@ Write your text in ASD-STE100 (Simplified Technical English), as the style file 
 DiamondDogs is a Vulkan engine that the author uses for research. Its current job is to host the noise graph and
 planet generator (the plan is in `C:\SoftwareDev\CUDA_Noise\noise-audit-and-slang-plan.md`). The live modules are
 `foundation`, `ShaderBundle`, `Bootstrap`, `BootstrapVulkan`, `RhiSystem`, `PlatformSystem`, `RhiResources`, `RenderGraph` (Loom), `FrameCapture`, `GpuPyramid`,
-`ColorPipe`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
+`ColorPipe`, `PlanetGeo`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
 `VtfModule` and `modules/old` are out of the build; `docs/audit.md` section 6 says which to keep. OceanFft
 (`applications/OceanFft`) is the main application, and the test bed for the agent tools.
 
@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -50,15 +50,16 @@ DirectXMath). Guard those with `DIAMOND_DOGS_COMPILER_IS_CL`, which the root `CM
 Requirements:
 
 - Lodestone at `../Lodestone` with its submodules. `-DDIAMOND_DOGS_LODESTONE_DIR=<path>` overrides it.
-- Python with `lark` (`python -m pip install --user lark`). The extension header generator imports it.
-- The same Python needs numpy and pyyaml (`python -m pip install --user numpy pyyaml`). OceanFft's
-  `assets/scripts/ocean_fft_support.py` build step imports them, and configure fails without them. On this machine
-  CMake picks `C:\Python315`.
+- Python install paths differ on each machine. Find the interpreter in the build tree's `CMakeCache.txt`
+  (`_Python3_EXECUTABLE`, `OCEAN_FFT_TEXTURE_PYTHON`), and do not assume a fixed folder. Agents may install a missing
+  package with `python -m pip install --user <package>`, into the interpreter that needs it.
+- The Python that CMake finds needs `lark` (the extension header generator), and numpy and pyyaml (OceanFft's
+  `assets/scripts/ocean_fft_support.py` build step). Configure fails without them.
 - A Python with Pillow and numpy packs the OceanFft foam textures. Set it with
-  `-DOCEAN_FFT_TEXTURE_PYTHON=C:/Python313/python.exe`. Configure fails without it.
+  `-DOCEAN_FFT_TEXTURE_PYTHON=<path>/python.exe`. It can be the same Python. Configure fails without it.
 - CMake 4.x. `third_party/gli` asks for CMake 3.1, so the root file sets `CMAKE_POLICY_VERSION_MINIMUM` around it.
-- For the agent sidecar and `check_engine.py`: the MCP SDK, numpy and Pillow in `C:\Python315`
-  (`python -m pip install --user "mcp>=2,<3"`). `scripts/agent_sidecar/README.md` has the setup.
+- For the agent sidecar and `check_engine.py`: a Python with the MCP SDK (`"mcp>=2,<3"`), numpy and Pillow.
+  `scripts/agent_sidecar/README.md` has the setup.
 
 **Two third-party checkouts are dirty on purpose.** `git status` shows them as modified. Do not revert, stash or
 "fix" them:
@@ -90,8 +91,10 @@ exit code 0 alone proved nothing in the first audit (a filter hid every `vkCreat
 process, and its calls can make the validation layer print messages that our code did not cause. The author has
 confirmed these and ignores them. Do not ignore any other message. If you are not sure that a message comes from
 OBS, run the test again with the layer off (`set DISABLE_VULKAN_OBS_CAPTURE=1`, or `$env:DISABLE_VULKAN_OBS_CAPTURE=1`
-in PowerShell). A message that remains is ours. The loader line "Failed to open JSON file ... EOSOverlayVkLayer" is
-not a validation message: an Epic overlay layer that is registered but no longer installed causes it.
+in PowerShell). A message that remains is ours. Lines that start with `[vulkan loader]` are
+loader messages, not validation messages (RhiSystem README, "The debug callback"). Two are normal on this machine:
+"Failed to open JSON file ... EOSOverlayVkLayer" (an Epic overlay layer that is registered but no longer installed)
+and "Layer VK_LAYER_OBS_HOOK forced disabled" (the OBS filter at work).
 
 Synchronization validation is on for `ValidationLayers::WithSynchronization` and above, and every test uses `Full`.
 `Instance` sets the validation layer's `validate_sync` setting through `VK_EXT_layer_settings`, so no environment
@@ -108,6 +111,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | Target | Proves |
 |---|---|
 | `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), delegates, and `ChildProcess` (pipes, the stdin and stderr deadlock case, argument quoting, `Terminate`, the job that kills a grandchild when its parent dies) against `child_process_helper`. |
+| `math_double_scalar_tests` | The `MathDouble` SIMD types (`foundation_tests` suite `MathDoubleSimd`, AVX2 backend) built again with `DD_MATH_DOUBLE_FORCE_SCALAR`: both backends against one plain-double reference on random inputs (lanes, masks, `SinCos` within 2 ulp, the SoA points, the frustum, matrices, the planet helpers). |
 | `rhi_system_tests` | Instance and device creation per API version, extension resolution, shader objects. |
 | `platform_system_tests` | Displays, windows, swapchain creation, JSON configuration, the EDID refresh range and adaptive-sync signs (against the author's LG EDID, before and after VRR was turned on). |
 | `resource_context_tests` | `ResourceContext` on a real device: every create path, uploads read back word for word, fills, copies, maps, samplers, four threads at once, and shutdown with queued work. |
@@ -124,6 +128,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `LoomImageTest` | Loom step 6 on a real device: a storage image then sampled, an imported image with a sampler that sizes a dispatch, history rings (a buffer and an image, `OnNoHistory::Clear`), `WhenInputsChange` and `OnTrigger`, against the CPU. It cannot prove image layouts on NVIDIA (the Loom README says why). |
 | `LoomViewTest` | Loom's graph-declared image views on a real device, headless: two plane views of an imported NV12 image, written with `DispatchThreadsOver` each view and read back through a sampling pass, every byte against the CPU. |
 | `LoomMeshTest` | Loom's mesh draws on a real device, headless: a task stage that culls one of two triangles and a mesh stage that makes them, with `DrawMeshTasks`, `DrawMeshTasksIndirectCount`, and a classic draw before the mesh draw (RhiSystem's null bind of the task and mesh stages), every pixel against the CPU. Needs `MeshShader` and `DrawIndirectCount`. |
+| `LoomAsyncTest` | Loom's async compute on a real device, headless: Fill (compute) -> Again (graphics) -> AgainAsync (compute), a new seed each frame, every word of the three buffers against the CPU. Runs with a compute queue for eight frames and for one frame, and with no queue (the fallback). Sync validation does not see cross-queue hazards, so the data check is the proof: a planted missing wait on either lane fails it. |
 | `LoomDrawTest` | Loom step 7 on a real device, headless: a compute cull, a `DrawIndirectCount` depth prepass, a two-target GBuffer and a light pass into an `OffscreenFrameTarget`, every pixel against the CPU; then the Clear fallback with the light pass disabled. |
 | `LoomTriangleTest` | The same graph into `SwapchainFrameTarget`. Takes `--frames=N` and `--resize` like TriangleTest; with `--resize`, one recreation per resize, and the settled extents must equal the framebuffer. `--minimize` (no submit while minimized, frames resume), `--no-maintenance1` (the core presentation fallback), `--present-modes` (in-place mode switches), `--no-scaling`, `--deferred-memory` (crashes the NVIDIA driver; see the PlatformSystem README), `--present-wait` (every frame waits for the one before it to reach the display), `--present-wait-v1` and `--no-present-wait` (the fallbacks, with the features declined), `--no-fifo-latest-ready`. The loop runs through `FramePacer`: `--pacing=uncapped|vrr|cadence:<hz>` and `--latency=k`, with frame-gap statistics; a VRR run fails if two frames start closer than the ceiling. Also proves `Swapchain`'s acquire, present and release. |
 | `video_encode_tests` | VideoEncode with no GPU: the config checks against the encode capabilities, the level, CTB and transform choices, the coded extent and its conformance window, the VPS, SPS, PPS and VUI, the GOP plan, and the Annex-B file sink. |
@@ -134,11 +139,15 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
 | `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
+| `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). `HealpixFaceToDirection4` against the scalar map. |
+| `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
+| `StrataGpuTest` | ddStrata (`assets/shaders/common/Geo`, the stratigraphy function) on the GPU, headless: four models x 8192 points against `geo::EvaluateStrata` in double: the datum, the layer, the noise and the bedding normal. `--dump=<folder>` writes the samples for `strata_check.py` (the numpy copy). |
 | `color_pipe_tests` | The double-precision color reference (gamuts, adaptation, transfer functions, Kelvin), `ChooseSurface` and `ResolveDisplayTarget` on the author's real display pairs, and the CPU model of the composite. |
 | `ColorMathTest` | Every `ddColor` Slang function against the double reference, on the GPU. |
+| `PlanetGeoGpuTest` | ddHealpix (`assets/shaders/common/Geo`) on the GPU, headless: the float patch offsets at quadtree levels 0 to 22, polar corner patches included, within 1e-6 of the patch width of planet_geo's double map, and the absolute directions. |
 | `ColorPipeTest` | The HDR composite, headless: each tonemapper x encoding against the CPU model of the whole composite, within about one code value. |
 | `DisplayProbe` | Not a test: prints the display's Vulkan surface pairs, DXGI and DisplayConfig data, read-only. `--platform` adds PlatformSystem's view. |
-| `check_engine.py <OceanFft.exe> checks` | Not a CMake target (`scripts/agent_sidecar`). OceanFft through the MCP sidecar: captures, repeatable time, raw targets, auto exposure and GPU timings, against numpy. Run it with `C:\Python315\python.exe`. |
+| `check_engine.py <OceanFft.exe> checks` | Not a CMake target (`scripts/agent_sidecar`). OceanFft through the MCP sidecar: captures, repeatable time, raw targets, auto exposure and GPU timings, against numpy. Run it with the Python that has the MCP SDK. |
 
 ## Where the code lives
 
@@ -153,6 +162,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/RhiResources/` | `ResourceContext`: buffers, images, samplers, uploads, through messages to a worker thread and a transfer thread. Also `WriteManifestDescriptors`, which writes a descriptor set from the names, bindings and array counts that the cook reflected. |
 | `modules/GpuPyramid/` | `pyramid::MipGenerator`: fills mip chains with compute shaders. The shaders, `assets/shaders/compute/Pyramid`, are a Slang transcription of NVIDIA's nvpro_pyramid (Apache 2.0, attribution in each file). A consumer cooks `GPU_PYRAMID_SHADER_MODULE` into its own bundle. |
 | `modules/ColorPipe/` | The HDR color pipe. `color_math` is the double-precision CPU reference. `color_pipe` is the runtime: the scene and UI targets, and the composite (exposure, tonemapper, display primaries, encode). `README.md` explains it. |
+| `modules/PlanetGeo/` | `planet_geo` (namespace `geo`): HEALPix in the nested scheme and the surface shape interface, in double (`math/MathDouble.hpp`). `README.md` explains the conventions. |
 | `modules/ImGuiModule/` | Dear ImGui on `imgui_impl_glfw` and `imgui_impl_vulkan`. |
 | `modules/RenderGraph/` | Loom, the render graph (namespace `loom`): the builders, the diagnostics, and the Compile stages (Freeze, Resolve, Bind, Size, Order). `README.md` maps the pipeline. The author designs it. |
 | `modules/FrameCapture/` | Copies images and buffers out to PNG and raw files, for screenshots and the agent tools. `src/CaptureConversion` holds the CPU conversions. |
@@ -203,8 +213,6 @@ Blunt and specific beats reassuring. If a plan is wrong, say which part and why.
 She reserves the design work she enjoys. The transfer system rework, streaming, buffer device address, and bindless
 are hers: plan and explain, and do not write that code unless she asks. Conversion and port work is fine to do.
 
-She dislikes default arguments. Propose an explicit argument, an overload, or a named constant instead.
-
 Commit only when she asks.
 
 What eight sessions of working with her showed (2026-10-21):
@@ -226,25 +234,9 @@ What eight sessions of working with her showed (2026-10-21):
   every answer, finding and decision in the message text itself. Never write "below" about content that is only in
   the box.
 
-### Code spacing
+### Code style
 
-She reads and audits every line, so code must not look dense. Whitespace is free. In C++:
-
-- **Before a block:** put a blank line before each control block or brace block (`if`/`else`, `for`, `while`,
-  `switch`, a scoped `{}`, a multi-line lambda). Variables that exist only to feed that block's test sit directly
-  above it, with no blank line, as part of its chunk.
-- **After a block:** put a blank line after each closing `}`, before the next statement. That includes `continue`,
-  `break` and the final `return`.
-- **Between chunks:** separate chunks of straight-line code where the work changes step, for example a result
-  variable declared at the top, then the setup below it.
-- **No padding inside braces:** no blank line right after `{` or right before `}`. `else` stays attached to its `if`.
-  Inside a `switch`, no blank lines between cases. Never put a case on one line, not even one that only returns a
-  value: the label, each statement, and the `break` or `return` go on separate lines (the style file shows it).
-- **Private member functions are camelCase**, like private member variables (`applyButtonDown`). The style file has
-  the rule.
-- **Comments:** a comment line can take the place of a blank line.
-- **Scope:** apply this to new code and to code being edited. Don't reformat files that aren't otherwise being
-  touched.
+The code spacing rules, default arguments and every other style rule are in `.github/copilot-instructions.md`.
 
 ## Documents
 

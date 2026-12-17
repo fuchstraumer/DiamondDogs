@@ -72,6 +72,12 @@ namespace
                 slot.Previous = frozenBind.Previous;
                 slot.FrameStart = frozenBind.FrameStart;
                 accesses[bindIndex] = slot.Access;
+
+                if (frozenBind.Array)
+                {
+                    slot.FirstElement = static_cast<int32_t>(result.ArrayElements.size());
+                    result.ArrayElements.insert(result.ArrayElements.end(), frozenBind.Elements.begin(), frozenBind.Elements.end());
+                }
             }
             else if (bind::IsLoomFrameBinding(resource))
             {

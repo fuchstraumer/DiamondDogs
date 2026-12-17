@@ -34,8 +34,6 @@ assets/shaders/common/Color/ddColorGenerated.slang
 assets/shaders/compute/Ocean/OceanFftGenerated.slang
 applications/PlanetLab/
 # local cache for alien planets
-applications/AlienPlanets
-applications/PlanetGen/scripts/continuum/*.py
 assets/scripts/verify_ocean_deferred_math.py
 assets/scripts/make_card_donelan_math.py
 assets/scripts/plot_spreading_comparison.py

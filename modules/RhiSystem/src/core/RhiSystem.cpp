@@ -356,12 +356,24 @@ namespace
     }
 
     VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsMessengerCallback(VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
-                                                               [[maybe_unused]] VkDebugUtilsMessageTypeFlagBitsEXT message_type,
+                                                               VkDebugUtilsMessageTypeFlagBitsEXT message_type,
                                                                const VkDebugUtilsMessengerCallbackDataEXT* callback_data,
                                                                [[maybe_unused]] void* user_data)
     {
+        // Loader messages (a stale implicit layer's JSON, a layer that VK_LOADER_LAYERS_DISABLE turned off) are not
+        // validation: one labelled line, with no VUID and no object block, so they do not read as validation errors
+        const bool isGeneral = (message_type & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) != 0;
+        const bool isLoader = isGeneral && callback_data->pMessageIdName != nullptr &&
+                              std::string_view{ callback_data->pMessageIdName } == "Loader Message";
+
+        if (isLoader)
+        {
+            std::println(stdout, "[vulkan loader] {}", callback_data->pMessage);
+            return VK_FALSE;
+        }
+
         std::string outputMessage;
-        
+
         if (callback_data->messageIdNumber != 0u)
         {
             outputMessage += std::format("VUID:{}:VUID_NAME:{}\n", callback_data->messageIdNumber, callback_data->pMessageIdName);

@@ -8,4 +8,5 @@ __exported import NoiseField;
 
 __include BasisPerlin;
 __include BasisSimplex;
+__include BasisSimplex4;
 __include BasisValue;

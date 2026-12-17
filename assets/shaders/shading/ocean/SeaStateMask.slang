@@ -1,17 +1,25 @@
-// The sea-state mask: one wind-sea energy scale per texel of a world-space tile, which the surface and the shading
-// apply to the wind-sea cascades. It breaks the repetition of the fine cascades with large calm and gusty patches.
+// The sea-state mask: the slick field (R) and the cat's-paw gust probability (G) per texel of a world-space tile. The surface
+// and the shading turn them into an energy scale for the wind-sea cascades. It breaks the repetition of the fine cascades with large calm and gusty patches.
 // The ocean only reads the texture, so a weather or climate simulation can write it in place of this pass.
 module SeaStateMask;
 import LodestoneAttributes;
 import NoiseBases;
-import NoiseFractal;
 import NoiseRules;
+import NoiseFractal;
+import NoiseFractal4;
+import NoiseRules4;
+
+// the texel count of one side of the mask. The host pins it (OceanSeaStateMaskGraph), and it must match the image's extent
+[ls_axis_values("256, 512, 1024")][ls_axis_kind("tuning")]
+extern static const uint SEA_STATE_MASK_SIZE = 256u;
+
+internal static const float k_NoiseTwoPi = 6.283185307179586f;
+internal static const float k_InvNoiseTwoPi = 1.0f / k_NoiseTwoPi;
 
 public struct SeaStateMaskPushConstants
 {
-    // the tile's side in meters, and the texel count of that side
+    // the tile's side in meters
     public float WorldSizeMeters;
-    public uint Resolution;
     // the first octave's frequency in cycles per meter, and the octave ratios
     public float Frequency;
     public float Lacunarity;
@@ -22,16 +30,17 @@ public struct SeaStateMaskPushConstants
     // 1: billow (rounded calm cells between wind lanes), 0: fBm (softer, cloudier)
     public int UseBillow;
     //
-    // the energy scale at noise -1 and +1
-    public float MinEnergy;
-    public float MaxEnergy;
     // wind direction in radians (x = cos, z = sin) and along-wind stretch factor (>= 1)
     public float WindDirectionRadians;
     public float Anisotropy;
+    // scales how far the domain warp bends the slicks across the wind: more is shorter and more meandering windrows
+    public float WarpScale;
+
+    public float WindForce;
 };
 
-[format("r16f")]
-public RWTexture2D<float> SeaStateMaskOut;
+[format("rg16f")]
+public RWTexture2D<float2> SeaStateMaskOut;
 
 float2 WindStretchedPosition(float2 position_meters, SeaStateMaskPushConstants push)
 {
@@ -44,12 +53,35 @@ float2 WindStretchedPosition(float2 position_meters, SeaStateMaskPushConstants p
     return float2(along * invAniso, across);
 }
 
-float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
-{
-    const float2 stretched = WindStretchedPosition(position_meters, push);
 
-    // Low-frequency domain warp bends straight wind streaks into sinuous lanes and curving slicks
-    Fractal<Simplex3, Fbm> warpField;
+float4 TorusPoint4(float2 uv, float radiusU, float radiusV)
+{
+    float sinU, cosU;
+    float sinV, cosV;
+    sincos(k_NoiseTwoPi * uv.x, sinU, cosU);
+    sincos(k_NoiseTwoPi * uv.y, sinV, cosV);
+    return float4(radiusU * cosU, radiusU * sinU, radiusV * cosV, radiusV * sinV);
+}
+
+internal static const float4x4 k_OctaveRotation4 =
+{
+    float4(-0.44f, -0.72f, -0.48f, -0.24f),
+    float4( 0.72f, -0.44f, -0.24f,  0.48f),
+    float4( 0.48f,  0.24f, -0.44f, -0.72f),
+    float4( 0.24f, -0.48f,  0.72f, -0.44f)
+};
+
+float2 EvaluateSeaStateCoverage(float2 uv, SeaStateMaskPushConstants push)
+{
+    const float worldSize = max(push.WorldSizeMeters, 1e-3f);
+    const float invAniso = 1.0f / max(push.Anisotropy, 1.0f);
+    const float radiusWorld = worldSize * k_InvNoiseTwoPi;
+    
+    // get isotropic world-space torus for domain warp, macro gusts, and slick patterns.
+    // using this torus means fewer noise samples, but still seamless behavior!
+    const float4 isoPos = TorusPoint4(uv, radiusWorld, radiusWorld);
+
+    Fractal4<Simplex4, Fbm4> warpField;
     warpField.rule.gain = 0.5f;
     warpField.frequency = push.Frequency * 0.45f;
     warpField.lacunarity = 2.0f;
@@ -57,72 +89,62 @@ float EvaluateNoise(float2 position_meters, SeaStateMaskPushConstants push)
     warpField.rotateOctaves = 1;
 
     warpField.seed = push.Seed ^ 0x9E3779B9u;
-    const float wx = warpField.eval(float3(stretched.x, 0.0f, stretched.y));
+    const float warpX = warpField.eval(isoPos);
     warpField.seed = push.Seed ^ 0x85EBCA6Bu;
-    const float wz = warpField.eval(float3(stretched.x + 137.0f, 0.0f, stretched.y - 89.0f));
+    const float warpY = warpField.eval(isoPos);
 
-    const float warpAmplitude = 0.55f / max(push.Frequency, 1e-6f);
-    const float3 warpedPos = float3(stretched.x + wx * warpAmplitude, 0.0f, stretched.y + wz * warpAmplitude);
+    // damp along-wind warp so windrows stay long and parallel-ish while still meandering cross-wind
+    const float warpAmplitudeMeters = push.WarpScale * 0.55f / max(push.Frequency, 1e-6f);
+    const float2 warpedUV = uv + (float2(warpX * 0.30f, warpY) * (warpAmplitudeMeters / worldSize));
 
-    Fractal<Simplex3, Fbm> fbm;
-    fbm.rule.gain = push.Gain;
-    fbm.frequency = push.Frequency;
-    fbm.lacunarity = push.Lacunarity;
-    fbm.octaveCount = push.OctaveCount;
-    fbm.seed = push.Seed;
-    fbm.rotateOctaves = 1;
-    const float baseFbm = fbm.eval(warpedPos);
+    // local cat's-paws wind gusts: rounder patches of elevated short-wave energy that break up surfactant slicks
+    Fractal4<Simplex4, Fbm4> macroField;
+    macroField.rule.gain = 0.5f;
+    macroField.frequency = push.Frequency * 0.40f;
+    macroField.lacunarity = 2.0f;
+    macroField.octaveCount = 3;
+    macroField.seed = push.Seed ^ 0x27D4EB2Fu;
+    macroField.rotateOctaves = 1;
+    const float macro01 = saturate(0.5f * macroField.eval(isoPos) + 0.5f);
+    const float catspawMask = smoothstep(0.50f, 0.68f, macro01);
 
-    // Medium-scale (~2.2x frequency) elongated slick bands so ship-bridge / low-oblique views see distinct calm
-    // pools nearby, not only kilometer-scale wind lanes near the horizon
-    Fractal<Simplex3, Fbm> midSlick;
-    midSlick.rule.gain = 0.45f;
-    midSlick.frequency = push.Frequency * 2.2f;
-    midSlick.lacunarity = 2.0f;
-    midSlick.octaveCount = 2;
-    midSlick.seed = push.Seed ^ 0x27D4EB2Du;
-    midSlick.rotateOctaves = 1;
-    const float layeredFbm = lerp(baseFbm, midSlick.eval(warpedPos), 0.30f);
+    // low-frequency clustering mask: gently tapers slicks in and out instead of erasing most of the tile
+    const float4 clusterPos = TorusPoint4(warpedUV, radiusWorld * sqrt(invAniso), radiusWorld);
+    Fractal4<Simplex4, Fbm4> clusteringField;
+    clusteringField.rule.gain = 0.5f;
+    clusteringField.frequency = push.Frequency * 0.35f;
+    clusteringField.lacunarity = 2.0f;
+    clusteringField.octaveCount = 2;
+    clusteringField.seed = push.Seed ^ 0xC2B2AE25u;
+    clusteringField.rotateOctaves = 1;
+    const float clusterSample = (clusteringField.eval(clusterPos) * 0.50f) + 0.50f;
+    const float clusterMask = smoothstep(0.25f, 0.65f, clusterSample);
 
-    if (push.UseBillow != 0)
-    {
-        // Swiss turbulence adds filamented wind-shear ridges without the polka-dot cells of isotropic billow
-        Fractal<Simplex3, Swiss> swiss;
-        swiss.rule.gain = push.Gain;
-        swiss.rule.warpStrength = 0.15f;
-        swiss.rule.compoundingWarp = 0;
-        swiss.rule.warpFalloff = 1;
-        swiss.rule.smoothClamp = 1;
-        swiss.frequency = push.Frequency * 1.15f;
-        swiss.lacunarity = push.Lacunarity;
-        swiss.octaveCount = push.OctaveCount;
-        swiss.seed = push.Seed ^ 0xC2B2AE35u;
-        swiss.rotateOctaves = 1;
-        return lerp(layeredFbm, swiss.eval(warpedPos), 0.35f);
-    }
+    // anisotropic torus position for the wind-aligned "langmuir slicks". 
+    // idk why i quoted that langmuir is real but we're really taking some artistic liberties with the physics here
+    const float4 anisoPos = TorusPoint4(warpedUV, radiusWorld * invAniso, radiusWorld);
 
-    return layeredFbm;
-}
+    Fractal4<Simplex4, Swiss4> swiss;
+    swiss.rule.gain = push.Gain;
+    swiss.rule.warpStrength = 0.18f;
+    swiss.rule.compoundingWarp = 0;
+    swiss.rule.warpFalloff = 1;
+    swiss.rule.smoothClamp = 1;
+    swiss.frequency = push.Frequency * 1.15f;
+    swiss.lacunarity = push.Lacunarity;
+    swiss.octaveCount = push.OctaveCount;
+    swiss.seed = push.Seed ^ 0xC2B2AE35u;
+    swiss.rotateOctaves = 1;
+    // normalize the swiss fractal output to [0, 1] range
+    const float swiss01 = saturate((0.50f * swiss.eval(anisoPos)) + 0.50f);
+    // the slick field, before any threshold: the pinched ridge crests of the swiss noise, lowered where the clustering
+    // mask thins the slicks out. A field below 0.64 holds no slick. The render shader thresholds it per pixel
+    // (SlickCoverageFromField in OceanRenderCommon.slang), so the edge stays crisp up close and filters well in mips
+    const float slickField = saturate(swiss01 - 0.40f * (1.0f - clusterMask));
 
-// billow is 2|n| - 1, so its mean is below 0. Every texel averages the same fixed samples, far from the tile and
-// further apart than a feature, so the estimate's error is one constant offset for the whole mask, not a pattern
-static const int k_MeanSampleSide = 6;
-
-float EstimateNoiseMean(SeaStateMaskPushConstants push)
-{
-    const float spacing = 3.7f / max(push.Frequency, 1e-6f);
-    const float2 origin = float2(-11.3f, 17.9f) * push.WorldSizeMeters;
-    float sum = 0.0f;
-
-    for (int y = 0; y < k_MeanSampleSide; ++y)
-    {
-        for (int x = 0; x < k_MeanSampleSide; ++x)
-        {
-            sum += EvaluateNoise(origin + float2(float(x), float(y)) * spacing, push);
-        }
-    }
-
-    return sum / float(k_MeanSampleSide * k_MeanSampleSide);
+    // R: slick field, G: cat's-paw gust probability, both in 0..1. The render shader turns them into coverage, and
+    // then into energy (SeaStateEvaluate in OceanRenderCommon.slang). It also removes slicks under cat's-paws
+    return float2(slickField, catspawMask);
 }
 
 // dispatch (Resolution, Resolution, 1) threads
@@ -130,29 +152,11 @@ float EstimateNoiseMean(SeaStateMaskPushConstants push)
 [numthreads(8, 8, 1)]
 void SeaStateMaskCS(uint3 id : SV_DispatchThreadID, uniform SeaStateMaskPushConstants Push)
 {
-    if (any(id.xy >= Push.Resolution.xx))
+    if (any(id.xy >= SEA_STATE_MASK_SIZE.xx))
     {
         return;
     }
 
-    const float worldSize = Push.WorldSizeMeters;
-    const float2 uv = (float2(id.xy) + 0.5f) / float(Push.Resolution);
-    const float2 position = uv * worldSize;
-
-    // the noise does not tile, so four copies shifted by one tile are blended bilinearly: the blend at u = 1 equals
-    // the blend at u = 0. The copies are uncorrelated, so the blend's variance is sum(w^2) of the noise's, as low as
-    // 1/4 at the tile centre. The mean stays, and the deviation from it is divided by sqrt(sum(w^2))
-    const float4 weights = float4((1.0f - uv.x) * (1.0f - uv.y),
-                                  uv.x * (1.0f - uv.y),
-                                  (1.0f - uv.x) * uv.y,
-                                  uv.x * uv.y);
-    const float n00 = EvaluateNoise(position, Push);
-    const float n10 = EvaluateNoise(position - float2(worldSize, 0.0f), Push);
-    const float n01 = EvaluateNoise(position - float2(0.0f, worldSize), Push);
-    const float n11 = EvaluateNoise(position - float2(worldSize, worldSize), Push);
-    const float blended = dot(weights, float4(n00, n10, n01, n11));
-    const float mean = EstimateNoiseMean(Push);
-    const float noise = clamp(mean + (blended - mean) * rsqrt(dot(weights, weights)), -1.0f, 1.0f);
-
-    SeaStateMaskOut[id.xy] = lerp(Push.MinEnergy, Push.MaxEnergy, 0.5f * noise + 0.5f);
+    const float2 uv = (float2(id.xy) + 0.5f) / float(SEA_STATE_MASK_SIZE);
+    SeaStateMaskOut[id.xy] = EvaluateSeaStateCoverage(uv, Push);
 }

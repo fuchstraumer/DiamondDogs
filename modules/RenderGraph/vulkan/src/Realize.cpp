@@ -56,11 +56,12 @@ namespace
     {
         switch (slot.Kind)
         {
+        case lodestone::BindingKind::Texture:
+            // BindArray: a sampled texture array of fixed size
+            return slot.ArrayCount == 1u || (slot.ArrayCount > 1u && slot.FirstElement >= 0);
         case lodestone::BindingKind::UniformBuffer:
             [[fallthrough]];
         case lodestone::BindingKind::StorageBuffer:
-            [[fallthrough]];
-        case lodestone::BindingKind::Texture:
             [[fallthrough]];
         case lodestone::BindingKind::StorageTexture:
             [[fallthrough]];
@@ -328,7 +329,8 @@ namespace
     }
 
     // The resources this backend can create: buffers, images (an OfTarget image when its target first reports an
-    // extent), samplers. A cube waits for a request; a format with no ImageFormat cannot be created.
+    // extent), samplers. A declared cube waits for a request (an imported cube is fine); a format with no ImageFormat
+    // cannot be created.
     RealizeError CheckResource(const CompiledData& data, int32_t row)
     {
         const FrozenResource& frozen = data.Frozen.Resources[row];
@@ -338,14 +340,15 @@ namespace
             return RealizeError::Invalid;
         }
 
-        if (data.Sized.Resources[row].Cube)
-        {
-            return RealizeError::ResourceKindNotYet;
-        }
-
+        // an imported image brings its own view, so an imported cube is fine
         if (frozen.Origin != ResourceOrigin::Declared)
         {
             return RealizeError::Invalid;
+        }
+
+        if (data.Sized.Resources[row].Cube)
+        {
+            return RealizeError::ResourceKindNotYet;
         }
 
         const ImageDeclaration& declaration = data.Frozen.Images[frozen.DeclarationIndex].Declaration;
@@ -529,6 +532,7 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const BoundPass& bound = data.BoundPasses[compiled.LayoutPass];
         const int32_t groups = GroupCountOf(data, compiled.LayoutPass);
+        PipelineJob& job = graph.PipelineJobs.emplace_back();
 
         for (int32_t group = 0; group < groups; ++group)
         {
@@ -546,6 +550,12 @@ namespace
                 // CheckSupported let only kinds with a descriptor type through
                 const VkDescriptorType type = *ToDescriptorType(slot.Kind, data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read);
                 bindings.push_back(VkDescriptorSetLayoutBinding{ slot.Binding, type, slot.ArrayCount, ToVkShaderStages(slot.Stages), nullptr });
+                job.LayoutBindings.push_back(rhi::DescriptorBindingDescription{ static_cast<uint32_t>(group),
+                                                                                slot.Binding,
+                                                                                static_cast<uint32_t>(type),
+                                                                                slot.ArrayCount,
+                                                                                ToVkShaderStages(slot.Stages),
+                                                                                0u });
             }
 
             const VkDescriptorSetLayoutCreateInfo layoutInfo
@@ -592,7 +602,6 @@ namespace
         pipeline.PushBytes = compiled.PushConstantBytes;
 
         // the shader objects come later, on the compile thread: the job keeps what their create call needs
-        PipelineJob& job = graph.PipelineJobs.emplace_back();
         job.Pipeline = pipeline_index;
         job.LayoutHandles.resize(pipeline.SetLayouts.size());
 
@@ -607,8 +616,8 @@ namespace
     }
 
     // The compile thread's work for one pipeline. It writes only pipeline.Program and the job's failure fields.
-    bool MakeShaderObjects(const rhi::Device& device, const CompiledPipeline& compiled, PipelineJob& job,
-                           PipelineRuntime& pipeline)
+    bool MakeShaderObjects(const rhi::Device& device, rhi::ShaderBinaryCache* cache, const CompiledPipeline& compiled,
+                           PipelineJob& job, PipelineRuntime& pipeline)
     {
         const std::span<rhi::PushConstantRange> pushSpan{ &job.PushConstant, job.HasPush ? 1u : 0u };
 
@@ -626,9 +635,10 @@ namespace
                                  stage.EntryPoint,
                                  pushSpan,
                                  layoutSpan);
+            options.back().LayoutBindings = job.LayoutBindings;
         }
 
-        const rhi::Result result = rhi::ShaderProgram::CreateFromBinary(device.Handle(), options, pipeline.Program);
+        const rhi::Result result = rhi::ShaderProgram::CreateFromBinary(device.Handle(), options, cache, pipeline.Program);
 
         if (result.IsFailure())
         {
@@ -899,7 +909,8 @@ namespace
                     return;
                 }
 
-                const bool made = MakeShaderObjects(graph.Device, compiledData.Pipelines[job.Pipeline], job,
+                const bool made = MakeShaderObjects(graph.Device, graph.ShaderCache,
+                                                    compiledData.Pipelines[job.Pipeline], job,
                                                     graph.Pipelines[job.Pipeline]);
                 const PipelineReadiness state = made ? PipelineReadiness::Ready : PipelineReadiness::Failed;
                 graph.PipelineAtomics[job.Pipeline].store(state, std::memory_order_release);
@@ -937,6 +948,9 @@ namespace
             existing->descriptorCount += static_cast<uint32_t>(instances);
         };
 
+        int32_t epochCount = 0;
+        int32_t instanceCount = 0;
+
         for (int32_t passIndex = 0; passIndex < passCount; ++passIndex)
         {
             const int32_t pipeline = data.LaidOut.Passes[passIndex].Pipeline;
@@ -951,15 +965,20 @@ namespace
             pass.GroupCount = static_cast<int32_t>(graph.Pipelines[pipeline].SetLayouts.size());
             pass.Phases = PhasesOf(data, bound);
             const int32_t instances = frame_slots * pass.Phases;
-            pass.WrittenEpochs.assign(static_cast<size_t>(instances) * bound.SlotCount, 0u);
-            pass.InstanceGeneration.assign(static_cast<size_t>(instances), 0u);
+
+            // this pass's blocks in the graph's arrays
+            pass.FirstSet = static_cast<int32_t>(setCount);
+            pass.FirstWrittenEpoch = epochCount;
+            pass.FirstInstance = instanceCount;
             setCount += static_cast<uint32_t>(pass.GroupCount * instances);
+            epochCount += instances * bound.SlotCount;
+            instanceCount += instances;
 
             for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
             {
-                // CheckSupported let only kinds with a descriptor type through
+                // CheckSupported let only kinds with a descriptor type through; an array slot takes one per element
                 countType(*ToDescriptorType(data.Slots[slotIndex].Kind, data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read),
-                          instances);
+                          instances * static_cast<int32_t>(data.Slots[slotIndex].ArrayCount));
             }
         }
 
@@ -967,6 +986,10 @@ namespace
         {
             return RealizeError::Invalid;
         }
+
+        graph.DescriptorSets.assign(setCount, VK_NULL_HANDLE);
+        graph.WrittenEpochs.assign(static_cast<size_t>(epochCount), 0u);
+        graph.InstanceGenerations.assign(static_cast<size_t>(instanceCount), 0u);
 
         const VkDescriptorPoolCreateInfo poolInfo
         {
@@ -994,7 +1017,6 @@ namespace
 
             const PipelineRuntime& pipeline = graph.Pipelines[data.LaidOut.Passes[passIndex].Pipeline];
             const int32_t instances = frame_slots * pass.Phases;
-            pass.Sets.resize(static_cast<size_t>(pass.GroupCount) * instances, VK_NULL_HANDLE);
 
             for (int32_t instance = 0; instance < instances; ++instance)
             {
@@ -1007,7 +1029,8 @@ namespace
                     pipeline.SetLayouts.data()
                 };
 
-                VkDescriptorSet* sets = pass.Sets.data() + static_cast<size_t>(instance) * pass.GroupCount;
+                VkDescriptorSet* sets = graph.DescriptorSets.data() + pass.FirstSet +
+                                        static_cast<size_t>(instance) * pass.GroupCount;
 
                 if (vkAllocateDescriptorSets(graph.VulkanDevice, &allocateInfo, sets) != VK_SUCCESS)
                 {
@@ -1019,9 +1042,71 @@ namespace
         return RealizeError::Invalid;
     }
 
+    void PrepareAsyncCompute(GraphImpl& graph, const RealizeInputs& inputs)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+
+        const auto asyncPass = [](const FrozenPass& pass)
+        {
+            return pass.Affinity == QueueAffinity::AsyncCompute;
+        };
+
+        const bool anyAsync = std::ranges::any_of(data.Frozen.Passes, asyncPass);
+        const rhi::QueueHandle queue = inputs.AsyncComputeQueue;
+
+        // no async pass, no queue, or the graphics queue itself: one lane, as before async compute
+        if (!anyAsync || !queue.IsValid() || queue == graph.Device.GetGeneralQueue())
+        {
+            return;
+        }
+
+        // the queue's family: the compute family when it is one of its queues, else the graphics family
+        graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Graphics;
+
+        for (uint32_t index = 0u; index < graph.Device.GetComputeQueueCount(); ++index)
+        {
+            if (graph.Device.GetComputeQueue(index) == queue)
+            {
+                graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Compute;
+                break;
+            }
+
+        }
+
+        graph.ComputeQueue = queue;
+        graph.GraphicsSegments.emplace(graph.Device.Handle());
+        graph.ComputeSegments.emplace(graph.Device.Handle());
+        // a segment opens only for work: at most one per run and one per level batch (no more levels than runs), plus
+        // the frame-start work, the clears and the frame-end batch
+        graph.SegmentBuffers = static_cast<uint32_t>(graph.Compiled.PassCount()) * 2u + 3u;
+        graph.PassLanes.assign(data.Passes.size(), QueueLane::Graphics);
+        graph.ReadsFrameConstants.assign(data.Passes.size(), uint8_t{ 0u });
+
+        for (size_t pass = 0u; pass < data.Passes.size(); ++pass)
+        {
+            if (data.Frozen.Passes[pass].Affinity == QueueAffinity::AsyncCompute)
+            {
+                graph.PassLanes[pass] = QueueLane::Compute;
+            }
+
+            const BoundPass& bound = data.BoundPasses[pass];
+
+            for (int32_t slot = bound.FirstSlot; slot < bound.FirstSlot + bound.SlotCount; ++slot)
+            {
+                if (data.Slots[slot].BuiltIn == BuiltInBinding::LoomFrame)
+                {
+                    graph.ReadsFrameConstants[pass] = 1u;
+                }
+
+            }
+        }
+    }
+
     RealizeError CreateFrameSlots(GraphImpl& graph, int32_t frame_slots)
     {
         const uint32_t family = graph.Device.GetQueueFamilyIndices().Graphics;
+        const bool async = graph.ComputeQueue.IsValid();
+        const uint32_t buffers = async ? graph.SegmentBuffers : 1u;
         graph.FrameSlots.reserve(static_cast<size_t>(frame_slots));
 
         for (int32_t frameSlot = 0; frameSlot < frame_slots; ++frameSlot)
@@ -1029,7 +1114,19 @@ namespace
             FrameSlotRuntime& slot = graph.FrameSlots.emplace_back(
                 FrameSlotRuntime{ rhi::CommandPool(graph.Device.Handle(), rhi::CommandPool::Type::Graphics, family), 0u });
 
-            if (slot.Pool.AllocateCommandBuffers(1u).IsFailure())
+            if (slot.Pool.AllocateCommandBuffers(buffers).IsFailure())
+            {
+                return RealizeError::CommandPoolFailed;
+            }
+
+            if (!async)
+            {
+                continue;
+            }
+
+            slot.ComputePool.emplace(graph.Device.Handle(), rhi::CommandPool::Type::Compute, graph.ComputeFamily);
+
+            if (slot.ComputePool->AllocateCommandBuffers(buffers).IsFailure())
             {
                 return RealizeError::CommandPoolFailed;
             }
@@ -1288,8 +1385,22 @@ namespace
         graph.Destroys.reserve(data.CopyRows.size());
         graph.WriteScratch.reserve(data.Slots.size());
         graph.BufferInfoScratch.reserve(data.Slots.size());
-        graph.ImageInfoScratch.reserve(data.Slots.size());
+        graph.ImageInfoScratch.reserve(data.Slots.size() + data.ArrayElements.size());
         graph.ImageBarrierScratch.reserve(data.CopyRows.size());
+
+        if (!graph.ComputeQueue.IsValid())
+        {
+            return;
+        }
+
+        // async compute: per segment, at most a wait, the rows' waits, a signal and the targets' signals
+        PrepareQueueSync(graph.Compiled, graph.QueueSync, graph.Plan);
+        const size_t segments = static_cast<size_t>(graph.SegmentBuffers) * k_QueueLaneCount + 1u;
+        graph.ComputeWaitScratch.reserve(static_cast<size_t>(data.RowCount));
+        graph.SegmentSemaphores.reserve(segments * 2u + static_cast<size_t>(data.RowCount) * 2u + k_LoomMaxFrameTargets * 2u);
+        graph.SegmentCommandBuffers.reserve(segments);
+        graph.GraphicsBatches.reserve(segments);
+        graph.ComputeBatches.reserve(segments);
     }
 
 }

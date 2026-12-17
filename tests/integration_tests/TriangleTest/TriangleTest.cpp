@@ -479,7 +479,7 @@ void VulkanTriangle::setupShaderModules()
         ShaderBinaryOptions{ fragShaderCode, ShaderStageFlags::Fragment, "main", fragmentPushConstants, fragmentDescriptorSetLayouts }
     };
     std::span<ShaderBinaryOptions> shaderOptionsSpan(shaderOptions);
-    RhiAssert(ShaderProgram::CreateFromBinary(device->Handle(), shaderOptionsSpan, shaderProgram));
+    RhiAssert(ShaderProgram::CreateFromBinary(device->Handle(), shaderOptionsSpan, nullptr, shaderProgram));
 }
 
 void VulkanTriangle::setupDepthStencil() 

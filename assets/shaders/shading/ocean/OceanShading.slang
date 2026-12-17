@@ -49,7 +49,7 @@ internal void SampleSurfaceAndWhitecaps(
     float finestMipLevel = 0.0f;
     // the sea-state mask scales the wind sea's energy: its slopes and Jacobians take the square root, its variances
     // take the energy itself
-    const float seaStateEnergy = SeaStateEnergy(surface_xz, ddxXz, ddyXz);
+    const SeaStateSample seaStateEnergy = SeaStateEnergy(surface_xz, ddxXz, ddyXz);
 
     [unroll]
     for (uint cascade = 0; cascade < OCEAN_CASCADE_COUNT; ++cascade)
@@ -121,7 +121,8 @@ internal void SampleSurfaceAndWhitecaps(
                 const float4 scaledDeriv = derivatives * (weight * sqrt(crestGain) * cascadeAmplitude);
                 const float2 unwarpedSlope = CascadeToWorld(scaledDeriv.xy, cascade);
                 const float2 cascadeSlope = float2(dot(warpJtRow0, unwarpedSlope), dot(warpJtRow1, unwarpedSlope));
-                const float2 cascadeStretch = CascadeStretchToWorld(scaledDeriv.zw, cascade);
+                const float2 cascadeStretch =
+                    WarpTensor(float3(CascadeStretchToWorld(scaledDeriv.zw, cascade), 0.0f), warpJtRow0, warpJtRow1).xy;
                 totalSlope += cascadeSlope;
                 totalStretch += cascadeStretch;
 
@@ -132,7 +133,8 @@ internal void SampleSurfaceAndWhitecaps(
                 else
                 {
                     const float coarseScale = weight * cascadeAmplitude;
-                    coarseTensor += coarseScale * CascadeTensorToWorld(float3(derivatives.zw, moments.y), cascade);
+                    const float3 coarseWorld = CascadeTensorToWorld(float3(derivatives.zw, moments.y), cascade);
+                    coarseTensor += coarseScale * WarpTensor(coarseWorld, warpJtRow0, warpJtRow1);
                 }
 
                 // LEAN mapping (Olano and Baker 2010): the mean of the squared slope minus the square of the mean slope
@@ -146,7 +148,8 @@ internal void SampleSurfaceAndWhitecaps(
                 // only the diagonal of the slope covariance is stored, so the rotation drops its off-diagonal term, as
                 // CascadeStretchToWorld does
                 const float2 cascadeHiddenVariance =
-                    (crestGain * cascadeEnergy) * CascadeStretchToWorld(cascadeVariance, cascade);
+                    (crestGain * cascadeEnergy)
+                    * WarpVarianceDiagonal(CascadeStretchToWorld(cascadeVariance, cascade), warpJtRow0, warpJtRow1);
                 unresolvedVariance += cascadeHiddenVariance;
 
                 if (cascade + 2u >= OCEAN_CASCADE_COUNT)
@@ -157,15 +160,22 @@ internal void SampleSurfaceAndWhitecaps(
 
             if (foamWeight > 0.0f)
             {
-                const float jacobianDeviation = Displacement.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv).w - 1.0f;
-                const float kMean = jacobianDeviation + rest;
+                // Displacement.w is det(I + T) at the warped point; the warped surface has det(I + T J_p), so the
+                // difference of the two determinants corrects it
                 const float2 stretch = derivatives.zw;
+                const float3 unwarpedTensor = CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+                const float3 warpedTensor = WarpTensor(unwarpedTensor, warpJtRow0, warpJtRow1);
+                const float unwarpedDet = (1.0f + unwarpedTensor.x) * (1.0f + unwarpedTensor.y) - unwarpedTensor.z * unwarpedTensor.z;
+                const float warpedDet = (1.0f + warpedTensor.x) * (1.0f + warpedTensor.y) - warpedTensor.z * warpedTensor.z;
+                const float sampledJacobian = Displacement.SampleGrad(OceanSampler, uvw, ddxUv, ddyUv).w;
+                const float jacobianDeviation = sampledJacobian + (warpedDet - unwarpedDet) - 1.0f;
+                const float kMean = jacobianDeviation + rest;
 
                 // J - 1 is linear in the displacement, so the mask scales it by the amplitude and its variance by
                 // the energy
                 muA += rest + foamWeight * cascadeAmplitude * jacobianDeviation;
                 varA += foamWeight * foamWeight * cascadeEnergy * max(0.0f, moments.x - kMean * kMean);
-                tensor += (foamWeight * cascadeAmplitude) * CascadeTensorToWorld(float3(stretch, moments.y), cascade);
+                tensor += (foamWeight * cascadeAmplitude) * warpedTensor;
             }
             else
             {
@@ -239,7 +249,8 @@ internal bool IsGBufferSurfaceDebugMode(uint mode)
         || mode == SURF_DEBUG_CASCADE_WEIGHTS
         || mode == SURF_DEBUG_SLOPE_DIRECTION
         || mode == SURF_DEBUG_COMPRESSION
-        || mode == SURF_DEBUG_FINE_ENERGY;
+        || mode == SURF_DEBUG_FINE_ENERGY
+        || mode == SURF_DEBUG_WIREFRAME;
 }
 
 internal float3 HueToRgb(float hue)
@@ -334,6 +345,8 @@ public struct OceanSurfaceGBufferOutput
     public float4 GBufferNormalSigma : SV_Target0;
     public float4 GBufferFoamSss : SV_Target1;
     public float4 GBufferMotionFoamAlbedo : SV_Target2;
+    // the shared scene GBuffer's motion (SceneDeferred RT3), which TAA reads
+    public float2 SceneMotion : SV_Target3;
 };
 
 [shader("fragment")]
@@ -342,18 +355,37 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     const float3 worldPos = SurfaceWorldPosition(input.SurfaceXZ, float3(input.Displacement.xyz));
     const float viewDistance = length(worldPos - View.CameraPositionTime.xyz);
     const bool persistent = View.PersistentFoamParameters.x > 0.5f;
-    const float storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ, viewDistance) : 0.0f;
-    const float thresholdBias = View.PersistentFoamParameters.y * storedFoam;
+    const float2 storedFoam = persistent ? SamplePersistentFoam(input.SurfaceXZ, viewDistance) : 0.0f;
+    const float thresholdBias = View.PersistentFoamParameters.y * storedFoam.x;
 
     const float2 ddxXz = ddx(input.SurfaceXZ);
     const float2 ddyXz = ddy(input.SurfaceXZ);
 
     SurfaceSample surface;
     float breaking;
-    SampleSurfaceAndWhitecaps(input.SurfaceXZ, ddxXz, ddyXz, viewDistance, input.Displacement.y, thresholdBias, surface, breaking);
+    SampleSurfaceAndWhitecaps(input.SurfaceXZ,
+                              ddxXz,
+                              ddyXz,
+                              viewDistance,
+                              input.Displacement.y,
+                              thresholdBias,
+                              surface,
+                              breaking);
 
-    const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam) : 0.0f;
-    const float candidateFoam = max(breaking, maxResidualArea);
+    // the debug colour is evaluated here, so that only a float3 of it stays live across the foam block, not the
+    // whole SurfaceSample. The debug mode is a runtime value, so the compiler cannot sink the struct by itself
+    const uint surfDebugMode = GetSurfaceDebugMode();
+    const bool surfaceDebug = IsGBufferSurfaceDebugMode(surfDebugMode);
+    float3 surfaceDebugColor = float3(0.0f);
+
+    if (surfaceDebug)
+    {
+        surfaceDebugColor = EvaluateGBufferSurfaceDebug(surfDebugMode, surface);
+    }
+
+    const float maxResidualArea = persistent ? saturate(max(0.0f, View.FoamResidualParameters.x) * storedFoam.x) : 0.0f;
+    const float subsurfacePlume = persistent ? storedFoam.y : 0.0f;
+    const float candidateFoam = max(max(breaking, maxResidualArea), subsurfacePlume);
 
     bool needFoamSampling;
     if (OCEAN_USE_WAVE_OPS)
@@ -366,27 +398,38 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     }
 
     FoamMaterial material = {};
-    float whitecaps = breaking;
+    float whitecaps = 0.0f;
+    float underwaterFoam = 0.0f;
 
     if (needFoamSampling)
     {
         // the whole wave samples, so that the implicit derivatives stay valid, but only a pixel with foam keeps the
         // result. Otherwise a pixel's output would depend on which pixels share its wave, which changes per frame
-        const FoamMaterial sampled = SampleFoamMaterial(input.SurfaceXZ);
+        const FoamMaterial sampled = SampleFoamMaterial(input.SurfaceXZ,
+                                                         ddxXz,
+                                                         ddyXz,
+                                                         surface.RawSlope);
 
         if (candidateFoam > 1.0e-4f)
         {
             material = sampled;
 
-            if (persistent && maxResidualArea > 0.0f)
-            {
-                const float residual = EvaluateResidualFoam(input.SurfaceXZ, ddxXz, ddyXz, storedFoam, material.Mask);
-                whitecaps = max(breaking, residual);
-            }
+            const float maskedBreaking =
+                (breaking > 1.0e-4f)
+                    ? EvaluateBreakingFoam(ddxXz, ddyXz, breaking, material.Mask, material.MacroMask)
+                    : 0.0f;
+            const float residual =
+                (persistent && maxResidualArea > 0.0f)
+                    ? EvaluateResidualFoam(input.SurfaceXZ, ddxXz, ddyXz, storedFoam.x, material.Mask, material.MacroMask)
+                    : 0.0f;
+
+            whitecaps = max(maskedBreaking, residual);
+
+            // Billowy entrained bubble plume: persists well after surface lace dissolves
+            const float plumeMod = lerp(0.5f, 1.2f, material.MacroMask);
+            underwaterFoam = saturate(View.ShadingParameters.x * max(breaking, subsurfacePlume * plumeMod));
         }
     }
-
-    const float underwaterFoam = saturate(View.ShadingParameters.x * max(breaking, saturate(View.FoamResidualParameters.x * storedFoam)));
 
     // camera motion only: the waves' own motion between frames is not in the vector yet
     const float4 currClip = WorldToClip(worldPos);
@@ -399,15 +442,26 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
 
     OceanSurfaceGBufferOutput output;
     output.GBufferNormalSigma = float4(surface.Normal.x, surface.Normal.z, surface.SigmaSq.x, surface.SigmaSq.y);
-    const uint surfDebugMode = GetSurfaceDebugMode();
-    if (IsGBufferSurfaceDebugMode(surfDebugMode))
+    if (surfDebugMode == SURF_DEBUG_WIREFRAME)
     {
-        output.GBufferFoamSss = float4(EvaluateGBufferSurfaceDebug(surfDebugMode, surface), 1.0f);
+        const float qSize = max(input.QuadSize, 1.0e-3f);
+        const float2 grid = input.SurfaceXZ / qSize;
+        const float2 dGrid = max(fwidth(grid), float2(1.0e-5f));
+        const float2 edge = smoothstep(float2(0.0f), dGrid * 1.5f, abs(frac(grid - 0.5f) - 0.5f));
+        const float wire = 1.0f - min(edge.x, edge.y);
+        const float lodHue = frac(max(0.0f, log2(qSize)) * 0.14f);
+        const float3 wireColor = lerp(float3(0.04f, 0.08f, 0.14f), HueToRgb(lodHue), wire);
+        output.GBufferFoamSss = float4(wireColor, 1.0f);
+    }
+    else if (surfaceDebug)
+    {
+        output.GBufferFoamSss = float4(surfaceDebugColor, 1.0f);
     }
     else
     {
         output.GBufferFoamSss = float4(whitecaps, underwaterFoam, material.Roughness, foamLum);
     }
     output.GBufferMotionFoamAlbedo = float4(motionUv.x, motionUv.y, material.NormalXY.x, material.NormalXY.y);
+    output.SceneMotion = motionUv;
     return output;
 }

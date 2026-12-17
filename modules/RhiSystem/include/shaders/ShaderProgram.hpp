@@ -15,6 +15,7 @@
 namespace rhi
 {
     class Device;
+    class ShaderBinaryCache;
     struct ShaderProgramImpl;
 
     // the device feature that ShaderProgram and ManifestProgram need: they create shader objects. The device planner
@@ -48,9 +49,11 @@ namespace rhi
         [[nodiscard]] const std::vector<SpecializationConstantReflection>& GetSpecializationConstants() const noexcept;
         [[nodiscard]] const std::vector<PushConstantReflection>& GetPushConstantRanges() const noexcept;
 
+        // cache: nullptr makes the program from SPIR-V with no cache. With a cache, fill LayoutBindings in each option
         static Result CreateFromBinary(
             const DeviceHandle& device,
             std::span<ShaderBinaryOptions> binary_options,
+            ShaderBinaryCache* cache,
             std::unique_ptr<ShaderProgram>& out_program);
         
     private:

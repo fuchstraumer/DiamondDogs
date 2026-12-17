@@ -42,9 +42,29 @@ namespace continuum::sphere
         const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters)
             / (12.0 * k_ChannelMuPaS);
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
+        // Denudation shares the channel substeps; its peak coefficient is D * w_max.
+        const double erosionPeak = options.ErosionDKm2PerMy * k_ErosionWMax;
         const int32_t channelSubsteps = std::max(
             1,
-            static_cast<int32_t>(std::ceil(scene.DtMy * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil(scene.DtMy * std::max(kFull, erosionPeak) / (0.18 * mesh.DxKm * mesh.DxKm))));
+
+        int32_t flexureSweeps = 0;
+
+        if (options.FlexureTeKm > 0.0)
+        {
+            const double teM = options.FlexureTeKm * 1000.0;
+            const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
+                / (12.0 * (1.0 - k_FlexurePoisson * k_FlexurePoisson));
+            const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
+            const double lambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
+            const double c2d = 4.0 * lambdaKm2 / (mesh.DxKm * mesh.DxKm);
+            flexureSweeps = std::clamp(static_cast<int32_t>(std::ceil(12.0 * c2d)), 16, 320);
+
+            if ((flexureSweeps & 1) != 0)
+            {
+                ++flexureSweeps;
+            }
+        }
 
         std::vector<int32_t> levelCells{ mesh.CellCount };
         std::vector<int32_t> levelEdges{ mesh.EdgeCount };
@@ -77,13 +97,23 @@ namespace continuum::sphere
             return false;
         }
 
+        const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
+        const int32_t markerPoolTiles = (mesh.Order <= 7u)
+            ? markerTileCount
+            : std::max(64, (markerTileCount * 4) / 5);
+        const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
+
         out_config = GraphConfig
         {
             .CellCount = mesh.CellCount,
             .EdgeCount = mesh.EdgeCount,
             .SmoothSweeps = smoothSweeps,
             .ChannelSubsteps = channelSubsteps,
+            .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
+            .MarkerTileCount = markerTileCount,
+            .MarkerPoolTiles = markerPoolTiles,
+            .MarkerMigrateCap = markerMigrateCap,
             .SheetWidth = k_SheetWidth * options.SheetScale,
             .SheetHeight = k_SheetHeight * options.SheetScale,
             .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
@@ -92,6 +122,8 @@ namespace continuum::sphere
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .ProbeColours = mg.ColourCount,
+            .GalAssemble = options.GalAssemble,
+            .FineSmoother = options.FineSmoother,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
         };
@@ -119,12 +151,20 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = edgeU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = edgeF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = edgeF4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = cellU4Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrWKey, .ByteSize = cellF4Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = ThicknessKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DamageKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = LipKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = LipDepositKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
@@ -132,6 +172,17 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = PtDvKey, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
+
+        if (cfg.MarkerTileCount > 0)
+        {
+            const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
+                * static_cast<int64_t>(sizeof(int32_t));
+            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = cellF1Bytes * k_MarkerFamilyCount });
+            graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = cellF4Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = cellF4Bytes });
+        }
 
         const auto declarePersistent = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
         {
@@ -145,6 +196,8 @@ namespace continuum::sphere
                 .NoHistoryAction = loom::OnNoHistory::Invalid,
             });
         };
+
+        declarePersistent(CellLandKey, cellF1Bytes);
 
         const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
         {
@@ -193,6 +246,9 @@ namespace continuum::sphere
                 .MgX = runtimeKey(prefix + "MgX"),
                 .MgB = runtimeKey(prefix + "MgB"),
                 .MgR = runtimeKey(prefix + "MgR"),
+                .GalXF = runtimeKey(prefix + "GalXF"),
+                .GalBlocksH = runtimeKey(prefix + "GalBlocksH"),
+                .GalRowScale = runtimeKey(prefix + "GalRowScale"),
                 .GalRowStart = runtimeKey(prefix + "GalRowStart"),
                 .GalCols = runtimeKey(prefix + "GalCols"),
                 .GalBlocks = runtimeKey(prefix + "GalBlocks"),
@@ -229,7 +285,7 @@ namespace continuum::sphere
                 declarePersistent(keys.CellCoeff, f1 * 4);
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
             }
-            else
+            else if (cfg.GalAssemble == GalAssembleKind::Probe)
             {
                 graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = f1 });
                 declarePersistent(GalProbeXKey, f1 * 4);
@@ -249,6 +305,13 @@ namespace continuum::sphere
                 declarePersistent(keys.MgR, f1 * 4);
                 declarePersistent(keys.GalFrameW, f1 * 16);
                 declarePersistent(keys.GalSmoothInv, f1 * 4);
+
+                if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
+                {
+                    declarePersistent(keys.GalXF, f1 * 2);
+                    declarePersistent(keys.GalBlocksH, galEntries * 8);
+                    declarePersistent(keys.GalRowScale, f1);
+                }
             }
 
             declarePersistent(keys.MgX, f1 * 4);
@@ -296,8 +359,8 @@ namespace continuum::sphere
 
         // Frame-lifetime scratch buffers
         declareFrame(PartialNormKey, partialBytes);
-        declareFrame(SmoothAKey, cellF1Bytes);
-        declareFrame(SmoothBKey, cellF1Bytes);
+        declareFrame(SmoothAKey, cellF2Bytes);
+        declareFrame(SmoothBKey, cellF2Bytes);
         declareFrame(AdvectGradKey, cellF4Bytes);
         declareFrame(AdvectRangeKey, cellF2Bytes);
         declareFrame(EdgeFluxKey, edgeF1Bytes);
@@ -306,10 +369,43 @@ namespace continuum::sphere
         declareFrame(VolcStage1Key, cellF1Bytes);
         declareFrame(TraitStage1Key, cellF1Bytes);
         declareFrame(DamageStage1Key, cellF1Bytes);
+        declareFrame(LipStage1Key, cellF1Bytes);
         declareFrame(ThicknessScratchKey, cellF1Bytes);
         declareFrame(VolcScratchKey, cellF1Bytes);
         declareFrame(TraitScratchKey, cellF1Bytes);
         declareFrame(DamageScratchKey, cellF1Bytes);
+        declareFrame(LipScratchKey, cellF1Bytes);
+        declareFrame(OceanStateScratchKey, cellF2Bytes);
+        declareFrame(ArcAKey, cellF1Bytes);
+        declarePersistent(ArcBKey, cellF1Bytes);
+        declarePersistent(HotspotDepositKey, cellF2Bytes);
+        declareFrame(FlexStateAKey, cellF2Bytes);
+
+        if (cfg.MarkerTileCount > 0)
+        {
+            const int64_t poolBytes = static_cast<int64_t>(cfg.MarkerPoolTiles)
+                * static_cast<int64_t>(k_MarkerTileCapacity)
+                * static_cast<int64_t>(k_MarkerRecordBytes);
+            const int64_t tileU32Bytes = static_cast<int64_t>(cfg.MarkerTileCount) * static_cast<int64_t>(sizeof(uint32_t));
+            const int64_t migrateRecBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(k_MarkerRecordBytes);
+            const int64_t migrateCellBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(sizeof(uint32_t));
+
+            declarePersistent(MarkerPoolKey, poolBytes);
+            declarePersistent(MarkerPageTableKey, tileU32Bytes);
+            declarePersistent(MarkerTileCountKey, tileU32Bytes);
+
+            declareFrame(MarkerMigrateBufKey, migrateRecBytes);
+            declareFrame(MarkerMigrateCellKey, migrateCellBytes);
+            declareFrame(MarkerTileNeedKey, tileU32Bytes);
+            declareFrame(MarkerTraitRawKey, cellF1Bytes);
+        }
+
+        if (cfg.FlexureSweeps > 0)
+        {
+            declareFrame(FlexStateBKey, cellF2Bytes);
+        }
+
+        declareFrame(FlexBaseKey, cellF1Bytes);
 
         // GPU map sheet image for FrameCapture
         graph.Declare(loom::ImageDeclaration
@@ -348,10 +444,12 @@ namespace continuum::sphere
                     pass.Shader("ContinuumSphere", "MantleDriveCS");
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
+                    pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.Bind("DriveAIn", DriveAKey);
                     pass.Bind("DriveBIn", DriveBKey);
                     pass.Bind("MantleSourcesIn", MantleSourcesKey);
                     pass.Bind("DriveOut", DriveKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("DynamicTopoOut", DynamicTopoKey, loom::AccessModifier::WriteOnly);
                     pass.Params(MantleDrivePushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -363,6 +461,7 @@ namespace continuum::sphere
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
                     pass.BindFrameStart("TraitIn", TraitKey);
                     pass.BindFrameStart("DamageIn", DamageKey);
+                    pass.BindFrameStart("EdotIn", EdotKey);
                     pass.Bind("CellCoeffOut", CellCoeffKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -379,6 +478,16 @@ namespace continuum::sphere
                     pass.Bind("CellCoeffIn", CellCoeffKey);
                     pass.Bind("DriveIn", DriveKey);
                     pass.Bind("CellForceOut", CellForceKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+
+                const auto cellLand = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "CellLandCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellNbrsIn", CellNbrsKey);
+                    pass.Bind("CellCoeffIn", CellCoeffKey);
+                    pass.Bind("CellLandOut", CellLandKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
@@ -403,6 +512,7 @@ namespace continuum::sphere
 
                 seq.AddDispatch(makeKey("Sphere.MantleDrive"), k_Trigger, k_Queue, mantleDrive);
                 seq.AddDispatch(makeKey("Sphere.PrepCells"), k_Trigger, k_Queue, prepCells);
+                seq.AddDispatch(makeKey("Sphere.PrepCellLand"), k_Trigger, k_Queue, cellLand);
                 seq.AddDispatch(makeKey("Sphere.PrepForce"), k_Trigger, k_Queue, prepForce);
                 seq.AddDispatch(makeKey("Sphere.RhsNorm"), k_Trigger, k_Queue, rhsNorm);
                 seq.AddDispatch(makeKey("Sphere.RhsNormFinish"), k_Trigger, k_Queue, rhsFinish);
@@ -420,9 +530,9 @@ namespace continuum::sphere
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
                     pass.Bind("CellEdgesIn", CellEdgesKey);
-                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                    pass.Bind("CellNbrsIn", CellNbrsKey);
+                    pass.Bind("CellLandIn", CellLandKey);
                     pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                    pass.Bind("CellCoeffIn", CellCoeffKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("CellGradOut", CellGradKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -593,20 +703,20 @@ namespace continuum::sphere
                         switch (iteration.Index % 2u)
                         {
                         case 0u:
-                            pass.Shader("ContinuumSphere", "GalResidualCS");
-                            pass.BindByName(sc::GalResidualCS::Bindings);
+                            pass.Shader("ContinuumSphere", "GalToFrameCS");
+                            pass.BindByName(sc::GalToFrameCS::Bindings);
                             pass.DispatchThreads(cells, 1, 1);
                             break;
                         default:
-                            pass.Shader("ContinuumSphere", "GalUpdateCS");
-                            pass.BindByName(sc::GalUpdateCS::Bindings);
-                            pass.StaticParams(GalUpdateParams{ .omega = k_GalJacobiOmega });
-                            pass.DispatchThreads(cells, 1, 1);
+                            pass.Shader("ContinuumSphere", "GalSweepCS");
+                            pass.BindByName(sc::GalSweepCS::Bindings);
+                            pass.StaticParams(GalSweepParams{ .omega = k_GalJacobiOmega });
+                            pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
                             break;
                         }
                     };
 
-                    if (level == 0)
+                    if (level == 0 && cfg.FineSmoother == FineSmootherKind::MatrixFree)
                     {
                         seq.AddIterated(makeKey(name), sweeps * 3u, k_Trigger, k_Queue, fineSweep);
                     }
@@ -744,7 +854,7 @@ namespace continuum::sphere
                             addDebugCopy(at + "DbgAfterPreR", fine.MgR, 3u, cellsOf(level));
                         }
 
-                        if (level == 0)
+                        if (level == 0 && cfg.FineSmoother == FineSmootherKind::MatrixFree)
                         {
                             addByName(at + "ResGrad", "PtCellGradCS", sc::PtCellGradCS::Bindings, cellsOf(level));
                             addByName(at + "ResTraction", "PtEdgeTractionCS", sc::PtEdgeTractionCS::Bindings, edgesOf(level));
@@ -752,7 +862,8 @@ namespace continuum::sphere
                         }
                         else
                         {
-                            addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level));
+                            addByName(at + "ToFrame", "GalToFrameCS", sc::GalToFrameCS::Bindings, cellsOf(level));
+                            addByName(at + "Residual", "GalResidualCS", sc::GalResidualCS::Bindings, cellsOf(level) * k_GalRowLanes);
                         }
 
                         if (copies)
@@ -889,7 +1000,21 @@ namespace continuum::sphere
                         }
                     };
 
-                    seq.AddIterated(makeKey("Sphere.MgSetupProbe"), cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+                    const auto assemble = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "GalAssembleL0CS");
+                        pass.BindByName(sc::GalAssembleL0CS::Bindings);
+                        pass.DispatchThreads(cells0, 1, 1);
+                    };
+
+                    if (cfg.GalAssemble == GalAssembleKind::Probe)
+                    {
+                        seq.AddIterated(makeKey("Sphere.MgSetupProbe"), cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+                    }
+                    else
+                    {
+                        seq.AddDispatch(makeKey("Sphere.MgSetupAssembleL0"), k_Trigger, k_Queue, assemble);
+                    }
 
                     for (int32_t level = 1; level < levelCount; ++level)
                     {
@@ -944,6 +1069,19 @@ namespace continuum::sphere
                         };
 
                         seq.AddDispatch(makeKey(std::format("Sphere.MgSetupSmoothL{}", level)), k_Trigger, k_Queue, smoothInv);
+
+                        // the 16-bit copy that GalResidualCS streams, on every level that uses it
+                        if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
+                        {
+                            const auto packHalf = [&](loom::DispatchBuilder& pass)
+                            {
+                                pass.Shader("ContinuumSphere", "GalPackHalfCS");
+                                pass.BindByName(sc::GalPackHalfCS::Bindings);
+                                pass.DispatchThreads(smoothCells, 1, 1);
+                            };
+
+                            seq.AddDispatch(makeKey(std::format("Sphere.MgSetupPackL{}", level)), k_Trigger, k_Queue, packHalf);
+                        }
                     }
 
                     // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)
@@ -1056,12 +1194,9 @@ namespace continuum::sphere
                     {
                         pass.Shader("ContinuumSphere", "SmoothEdotCS");
                         pass.Bind("Uniforms", ParamsKey);
-                        pass.Bind("CellPosIn", CellPosKey);
-                        pass.Bind("CellEdgesIn", CellEdgesKey);
-                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
-                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
-                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
-                        pass.Bind("CellCoeffIn", CellCoeffKey);
+                        pass.Bind("CellNbrsIn", CellNbrsKey);
+                        pass.Bind("CellNbrWIn", CellNbrWKey);
+                        pass.Bind("CellLandIn", CellLandKey);
                         pass.Bind("SmoothIn", smoothSrc);
                         pass.Bind("SmoothOut", smoothDst, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -1094,7 +1229,7 @@ namespace continuum::sphere
                                               std::string_view slot,
                                               loom::ResourceKey<loom::Buffer> buf)
                 {
-                    if (buf == ThicknessKey || buf == VolcKey || buf == TraitKey)
+                    if (buf == ThicknessKey || buf == VolcKey || buf == TraitKey || buf == LipKey)
                     {
                         pass.BindFrameStart(slot, buf);
                     }
@@ -1109,10 +1244,12 @@ namespace continuum::sphere
                                                 loom::ResourceKey<loom::Buffer> vIn,
                                                 loom::ResourceKey<loom::Buffer> trIn,
                                                 loom::ResourceKey<loom::Buffer> dmgIn,
+                                                loom::ResourceKey<loom::Buffer> lipIn,
                                                 loom::ResourceKey<loom::Buffer> tOut,
                                                 loom::ResourceKey<loom::Buffer> vOut,
                                                 loom::ResourceKey<loom::Buffer> trOut,
                                                 loom::ResourceKey<loom::Buffer> dmgOut,
+                                                loom::ResourceKey<loom::Buffer> lipOut,
                                                 uint32_t isStage2)
                 {
                     const auto gradPass = [&](loom::DispatchBuilder& pass)
@@ -1168,16 +1305,19 @@ namespace continuum::sphere
                         bindBaseOrBuf(pass, "VolcIn", vIn);
                         bindBaseOrBuf(pass, "TraitIn", trIn);
                         pass.Bind("DamageIn", dmgIn);
+                        bindBaseOrBuf(pass, "LipIn", lipIn);
                         pass.BindFrameStart("ThicknessBaseIn", ThicknessKey);
                         pass.BindFrameStart("VolcBaseIn", VolcKey);
                         pass.BindFrameStart("TraitBaseIn", TraitKey);
                         pass.Bind("DamageBaseIn", DamageKey);
+                        pass.BindFrameStart("LipBaseIn", LipKey);
                         pass.Bind("EdgeFluxIn", EdgeFluxKey);
                         pass.Bind("ScaleIn", ScaleKey);
                         pass.Bind("ThicknessOut", tOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", vOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", trOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("DamageOut", dmgOut, loom::AccessModifier::WriteOnly);
+                        pass.Bind("LipOut", lipOut, loom::AccessModifier::WriteOnly);
                         pass.StaticParams(AdvectApplyPushParams{ .isStage2 = isStage2 });
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
@@ -1190,14 +1330,14 @@ namespace continuum::sphere
 
                 // SSP-RK2 Stage 1: Base -> Stage1
                 addAdvectStage("S1",
-                               ThicknessKey, VolcKey, TraitKey, DamageKey,
-                               ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key,
+                               ThicknessKey, VolcKey, TraitKey, DamageKey, LipKey,
+                               ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key,
                                0u);
 
                 // SSP-RK2 Stage 2: Stage1 + Base -> Scratch
                 addAdvectStage("S2",
-                               ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key,
-                               ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey,
+                               ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key,
+                               ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey, LipScratchKey,
                                1u);
 
                 // Explicit Clark & Royden channel flow substeps ping-ponging Scratch <-> Stage1
@@ -1205,10 +1345,12 @@ namespace continuum::sphere
                 loom::ResourceKey<loom::Buffer> chSrcV = VolcScratchKey;
                 loom::ResourceKey<loom::Buffer> chSrcTr = TraitScratchKey;
                 loom::ResourceKey<loom::Buffer> chSrcDmg = DamageScratchKey;
+                loom::ResourceKey<loom::Buffer> chSrcLip = LipScratchKey;
                 loom::ResourceKey<loom::Buffer> chDstT = ThicknessStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstV = VolcStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstTr = TraitStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstDmg = DamageStage1Key;
+                loom::ResourceKey<loom::Buffer> chDstLip = LipStage1Key;
 
                 for (int32_t sub = 0; sub < cfg.ChannelSubsteps; ++sub)
                 {
@@ -1235,11 +1377,13 @@ namespace continuum::sphere
                         pass.Bind("VolcIn", chSrcV);
                         pass.Bind("TraitIn", chSrcTr);
                         pass.Bind("DamageIn", chSrcDmg);
+                        pass.Bind("LipIn", chSrcLip);
                         pass.Bind("EdgeFluxIn", EdgeFluxKey);
                         pass.Bind("ThicknessOut", chDstT, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", chDstV, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", chDstTr, loom::AccessModifier::WriteOnly);
                         pass.Bind("DamageOut", chDstDmg, loom::AccessModifier::WriteOnly);
+                        pass.Bind("LipOut", chDstLip, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
 
@@ -1250,9 +1394,10 @@ namespace continuum::sphere
                     std::swap(chSrcV, chDstV);
                     std::swap(chSrcTr, chDstTr);
                     std::swap(chSrcDmg, chDstDmg);
+                    std::swap(chSrcLip, chDstLip);
                 }
 
-                // Copy final state back into persistent Thickness/Volc/Trait/Damage
+                // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip
                 const auto copyBack = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "CopyStateCS");
@@ -1261,10 +1406,12 @@ namespace continuum::sphere
                     pass.Bind("VolcIn", chSrcV);
                     pass.Bind("TraitIn", chSrcTr);
                     pass.Bind("DamageIn", chSrcDmg);
+                    pass.Bind("LipIn", chSrcLip);
                     pass.Bind("ThicknessRW", ThicknessKey);
                     pass.Bind("VolcRW", VolcKey);
                     pass.Bind("TraitRW", TraitKey);
                     pass.Bind("DamageRW", DamageKey);
+                    pass.Bind("LipRW", LipKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
@@ -1276,13 +1423,195 @@ namespace continuum::sphere
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("CellPosIn", CellPosKey);
                     pass.Bind("MantleSourcesIn", MantleSourcesKey);
+                    pass.Bind("LipDepositIn", LipDepositKey);
                     pass.Bind("ThicknessRW", ThicknessKey);
                     pass.Bind("VolcRW", VolcKey);
                     pass.Bind("TraitRW", TraitKey);
+                    pass.Bind("LipRW", LipKey);
+                    pass.Bind("HotspotDepositOut", HotspotDepositKey, loom::AccessModifier::WriteOnly);
                     pass.Params(MantleDepositPushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.MantleDeposit"), k_Trigger, k_Queue, depositPass);
+
+                // Oceanic age advection, ridge birth, subduction trenches, and coastal arc seeding
+                const auto oceanStep = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "OceanStepCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("CellPosIn", CellPosKey);
+                    pass.Bind("CellEdgesIn", CellEdgesKey);
+                    pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                    pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
+                    pass.Bind("ThicknessIn", ThicknessKey);
+                    pass.Bind("VelIn", VelKey);
+                    pass.Bind("DriveIn", DriveKey);
+                    pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                    pass.Bind("OceanStateOut", OceanStateScratchKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("ArcOut", ArcAKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.OceanStep"), k_Trigger, k_Queue, oceanStep);
+
+                // Propagate coastal subduction arc signal 3 passes inland (~100-150 km belt width)
+                loom::ResourceKey<loom::Buffer> arcSrc = ArcAKey;
+                loom::ResourceKey<loom::Buffer> arcDst = ArcBKey;
+
+                for (int32_t sw = 0; sw < 3; ++sw)
+                {
+                    const auto arcProp = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "ArcPropagateCS");
+                        pass.Bind("Uniforms", ParamsKey);
+                        pass.Bind("CellEdgesIn", CellEdgesKey);
+                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.Bind("ThicknessIn", ThicknessKey);
+                        pass.Bind("ArcIn", arcSrc);
+                        pass.Bind("ArcOut", arcDst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey(std::format("Sphere.ArcProp_{}", sw)), k_Trigger, k_Queue, arcProp);
+                    std::swap(arcSrc, arcDst);
+                }
+
+                // Commit OceanState/OceanElev and deposit bounded volcanic arcs on active margins
+                const auto arcDeposit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "ArcDepositCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("OceanStateIn", OceanStateScratchKey);
+                    pass.Bind("ArcIn", arcSrc);
+                    pass.Bind("ThicknessRW", ThicknessKey);
+                    pass.Bind("VolcRW", VolcKey);
+                    pass.Bind("TraitRW", TraitKey);
+                    pass.Bind("OceanStateRW", OceanStateKey);
+                    pass.Bind("OceanElevOut", OceanElevKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.ArcDeposit"), k_Trigger, k_Queue, arcDeposit);
+            }
+
+            // -----------------------------------------------------------------
+            // Group 4a-init & 4a-step: Sparse 8x8 Tiled Marker-in-Cell (LD1/LD2/LD3/LD6)
+            // -----------------------------------------------------------------
+            if (cfg.MarkerTileCount > 0)
+            {
+                namespace sc = shaders::ContinuumSphere;
+                seq.SetBindPrefix("Sphere.");
+
+                const auto addMarkerPass = [&](const char* pass_name,
+                                               std::string_view entry,
+                                               std::span<const std::string_view> bindings,
+                                               int32_t threads)
+                {
+                    const auto build = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", entry);
+                        pass.BindByName(bindings);
+                        pass.DispatchThreads(threads, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey(pass_name), k_Trigger, k_Queue, build);
+                };
+
+                {
+                    loom::PassGroupScope scope = seq.OpenGroup(MarkerInitGroup);
+                    addMarkerPass("Sphere.MarkerInitPool", "MarkerInitPoolCS", sc::MarkerInitPoolCS::Bindings, std::max(cfg.MarkerTileCount, cfg.MarkerPoolTiles));
+                    addMarkerPass("Sphere.MarkerSeedTiles", "MarkerSeedTilesCS", sc::MarkerSeedTilesCS::Bindings, cfg.MarkerTileCount * k_MarkerTileCells);
+                    addMarkerPass("Sphere.MarkerInitSmoothTrait", "MarkerSmoothTraitCS", sc::MarkerSmoothTraitCS::Bindings, cfg.CellCount);
+                }
+
+                {
+                    loom::PassGroupScope scope = seq.OpenGroup(MarkerStepGroup);
+
+                    const auto clearFrame = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerClearFrameCS");
+                        pass.BindByName(sc::MarkerClearFrameCS::Bindings);
+                        pass.Bind("MarkerTileNeedRW", MarkerTileNeedKey, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.MarkerTileCount, 1, 1);
+                    };
+
+                    const auto advectMarkers = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerAdvectCS");
+                        pass.BindByName(sc::MarkerAdvectCS::Bindings);
+                        pass.Bind("VelIn", VelKey);
+                        pass.DispatchThreads(cfg.MarkerTileCount * k_MarkerTileCells, 1, 1);
+                    };
+
+                    const auto sortAndP2G = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "MarkerTileSortAndP2GCS");
+                        pass.BindByName(sc::MarkerTileSortAndP2GCS::Bindings);
+                        pass.Bind("ArcIn", ArcBKey);
+                        pass.Params(MarkerTileSortPushKey);
+                        pass.DispatchThreads(cfg.MarkerTileCount * k_MarkerTileCells, 1, 1);
+                    };
+
+                    seq.AddDispatch(makeKey("Sphere.MarkerClearFrame"), k_Trigger, k_Queue, clearFrame);
+                    seq.AddDispatch(makeKey("Sphere.MarkerAdvect"), k_Trigger, k_Queue, advectMarkers);
+                    addMarkerPass("Sphere.MarkerAllocTiles", "MarkerAllocTilesCS", sc::MarkerAllocTilesCS::Bindings, cfg.MarkerTileCount);
+                    addMarkerPass("Sphere.MarkerMigrate", "MarkerMigrateCS", sc::MarkerMigrateCS::Bindings, cfg.MarkerMigrateCap);
+                    seq.AddDispatch(makeKey("Sphere.MarkerTileSortAndP2G"), k_Trigger, k_Queue, sortAndP2G);
+                    addMarkerPass("Sphere.MarkerSmoothTrait", "MarkerSmoothTraitCS", sc::MarkerSmoothTraitCS::Bindings, cfg.CellCount);
+                    addMarkerPass("Sphere.MarkerReleaseEmpty", "MarkerReleaseEmptyTilesCS", sc::MarkerReleaseEmptyTilesCS::Bindings, cfg.MarkerTileCount);
+                }
+
+                seq.SetBindPrefix("");
+            }
+
+            // -----------------------------------------------------------------
+            // Group 4b: FlexureGroup (post-step elastic plate flexural isostasy)
+            // -----------------------------------------------------------------
+            {
+                loom::PassGroupScope scope = seq.OpenGroup(FlexureGroup);
+
+                const auto flexInit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "FlexureInitCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("ThicknessIn", ThicknessKey);
+                    pass.Bind("OceanElevIn", OceanElevKey);
+                    pass.Bind("FlexBaseOut", FlexBaseKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("FlexStateOut", FlexStateAKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.FlexureInit"), k_Trigger, k_Queue, flexInit);
+
+                loom::ResourceKey<loom::Buffer> flexSrc = FlexStateAKey;
+                loom::ResourceKey<loom::Buffer> flexDst = FlexStateBKey;
+
+                for (int32_t sw = 0; sw < cfg.FlexureSweeps; ++sw)
+                {
+                    const auto flexStep = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "FlexureStepCS");
+                        pass.Bind("Uniforms", ParamsKey);
+                        pass.Bind("CellPosIn", CellPosKey);
+                        pass.Bind("CellEdgesIn", CellEdgesKey);
+                        pass.Bind("EdgeCellsIn", EdgeCellsKey);
+                        pass.Bind("EdgeNormalLenIn", EdgeNormalLenKey);
+                        pass.Bind("EdgeMidDistIn", EdgeMidDistKey);
+                        pass.Bind("FlexBaseIn", FlexBaseKey);
+                        pass.Bind("FlexStateIn", flexSrc);
+                        pass.Bind("FlexStateOut", flexDst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey(std::format("Sphere.FlexureStep_{}", sw)), k_Trigger, k_Queue, flexStep);
+                    std::swap(flexSrc, flexDst);
+                }
+
+                const auto flexCommit = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "FlexureCommitCS");
+                    pass.Bind("Uniforms", ParamsKey);
+                    pass.Bind("FlexBaseIn", FlexBaseKey);
+                    pass.Bind("FlexStateIn", flexSrc);
+                    pass.Bind("FlexureOffsetOut", FlexureOffsetKey, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.FlexureCommit"), k_Trigger, k_Queue, flexCommit);
             }
 
             // -----------------------------------------------------------------
@@ -1297,8 +1626,12 @@ namespace continuum::sphere
                     pass.Bind("Uniforms", ParamsKey);
                     pass.Bind("ThicknessIn", ThicknessKey);
                     pass.Bind("VolcIn", VolcKey);
+                    pass.Bind("LipIn", LipKey);
                     pass.Bind("TraitIn", TraitKey);
                     pass.Bind("EdotIn", EdotKey);
+                    pass.Bind("OceanElevIn", OceanElevKey);
+                    pass.Bind("FlexureOffsetIn", FlexureOffsetKey);
+                    pass.Bind("DynamicTopoIn", DynamicTopoKey);
                     pass.Bind("VelIn", VelKey);
                     pass.Bind("DriveIn", DriveKey);
                     pass.Bind("SheetImageOut", SheetImageKey, loom::AccessModifier::WriteOnly);

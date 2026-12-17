@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.10)
 set(EDITOR_UI_TEST_SOURCES
     test_main.cpp
     test_layout.cpp
+    test_inspector.cpp
 )
 
 add_unit_test_target(editor_ui_tests

@@ -13,6 +13,7 @@
 #include "GpuTimers.hpp"
 #include "LoomGraph.hpp"
 #include "ParamsStore.hpp"
+#include "PlanQueues.hpp"
 #include "ResourceFuture.hpp"
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
@@ -72,6 +73,7 @@ namespace loom
     {
         int32_t Pipeline{ -1 };
         foundation::SmallVector<rhi::DescriptorSetLayoutHandle, 8> LayoutHandles;
+        foundation::SmallVector<rhi::DescriptorBindingDescription, 16> LayoutBindings;     // for the cache key
         rhi::PushConstantRange PushConstant{};
         bool HasPush{ false };
         int32_t FailureCode{ 0 };       // the native result of a failed create, for LM705
@@ -80,21 +82,29 @@ namespace loom
 
     // One pass's descriptor sets, one set of groups per (frame slot, ring phase) (spec R3): a pass that binds history
     // rings has Phases = the least common multiple of their copy counts, else 1. With
-    // instance = frame_slot * Phases + phase: Sets[instance * GroupCount + group], and WrittenEpochs[instance * SlotCount
-    // + slot] is the epoch of the slot's row when that set was last written; 0 means never.
+    // instance = frame_slot * Phases + phase. The arrays are the graph's, one block per pass, so that Tick reads every
+    // pass's entries from three contiguous arrays:
+    //  - GraphImpl::DescriptorSets[FirstSet + instance * GroupCount + group]
+    //  - GraphImpl::WrittenEpochs[FirstWrittenEpoch + instance * SlotCount + slot]: the epoch of the slot's row when
+    //    that set was last written; 0 means never
+    //  - GraphImpl::InstanceGenerations[FirstInstance + instance]: the SupplyGeneration of the last write, which lets
+    //    WriteDescriptors skip an instance when nothing was supplied since
     struct PassRuntime
     {
         int32_t GroupCount{ 0 };
         int32_t Phases{ 1 };
-        std::vector<VkDescriptorSet> Sets;
-        std::vector<uint32_t> WrittenEpochs;
-        std::vector<uint64_t> InstanceGeneration;   // lets us skip descriptor writes when nothing is updated
+        int32_t FirstSet{ 0 };
+        int32_t FirstWrittenEpoch{ 0 };
+        int32_t FirstInstance{ 0 };
     };
 
+    // With async compute, Pool has one command buffer per graphics segment and ComputePool one per compute segment
+    // (GraphImpl::SegmentBuffers each); without it, Pool has one and ComputePool is empty.
     struct FrameSlotRuntime
     {
         rhi::CommandPool Pool;
         uint64_t SignaledValue{ 0u };   // the timeline value of the last submit that used this slot
+        std::optional<rhi::CommandPool> ComputePool;
     };
 
     // One frame target (step 7). Target is the caller's object. Acquired is this Tick's image, or nothing. Presented:
@@ -165,8 +175,12 @@ namespace loom
         std::vector<PipelineReadiness> PipelineStates;                  // [pipeline]
         std::vector<uint8_t> PipelineReported;                          // [pipeline]
         bool AllPipelinesSettled{ false };                              // none Pending: PollPipelines has no work
+        bool AllPipelinesReady{ false };                                // every pipeline Ready (DecideHints)
         std::jthread PipelineWorker;
         std::vector<PassRuntime> Passes;
+        std::vector<VkDescriptorSet> DescriptorSets;       // PassRuntime says how each pass indexes these three
+        std::vector<uint32_t> WrittenEpochs;
+        std::vector<uint64_t> InstanceGenerations;
         std::vector<FrameSlotRuntime> FrameSlots;
         VkDescriptorPool DescriptorPool{ VK_NULL_HANDLE };
         int64_t FrameIndex{ 0 };
@@ -184,12 +198,15 @@ namespace loom
         std::vector<VkWriteDescriptorSet> WriteScratch;
         std::vector<VkDescriptorBufferInfo> BufferInfoScratch;
         std::vector<VkDescriptorImageInfo> ImageInfoScratch;
-        std::vector<rhi::ImageBarrier> ImageBarrierScratch;
+        std::vector<VkImageMemoryBarrier2> ImageBarrierScratch;
+        std::vector<VkImageAspectFlags> CopyAspects;            // [copy]: PrepareBarrierAspects
 
         std::optional<rhi::GpuTimers> Timers;
+        std::vector<uint64_t> PassTimerHashes;          // [pass]: rhi::HashGpuTimerName of the pass name, at Realize
         uint32_t CreatedRowCount{ 0u };
         uint32_t SupplierWaitRows{ 0u };   // the rows whose SupplierWait has a value
         bool AllRowsSettled{ false };
+        bool AllRowsRecordable{ false };   // every row Created or Complete (DecideHints); frame-target rows always are
         uint64_t SupplyGeneration{ 1u };
 
         // Step 7: frame targets, the OfTarget images that a settled resize is making, the objects that wait to be
@@ -218,10 +235,34 @@ namespace loom
         // LoomDebugModes (the README, "Debug modes"). DebugBarrierPass[pass] is 1 for each pass that gets the extra
         // barrier. PoisonCopies and PoisonImages are Tick's scratch: the copies to fill or clear in this frame.
         LoomDebugModes Debug{};
+        rhi::ShaderBinaryCache* ShaderCache{ nullptr };     // RealizeInputs::ShaderCache: only the pipeline thread uses it
         std::vector<uint8_t> DebugBarrierPass;
         std::vector<uint8_t> PoisonEveryFrame;          // [row]: a buffer that may alias (AliasCandidates)
         std::vector<int32_t> PoisonCopies;
         std::vector<rhi::ImageBarrier> PoisonImages;
+
+        // Async compute (PlanQueues.hpp; the README, "Async compute"). ComputeQueue is valid only when a pass has
+        // QueueAffinity::AsyncCompute and RealizeInputs gave a queue; otherwise every pass runs on Queue and the rest
+        // of this block is empty. Each lane's segments signal its own segment timeline. The frame's last batch, on the
+        // graphics queue, waits for the compute lane's last segment and signals Timeline, so Timeline (the frame
+        // slots, LastSubmit, teardown) still means "the whole frame is done".
+        rhi::QueueHandle ComputeQueue;
+        uint32_t ComputeFamily{ 0u };
+        std::optional<rhi::TimelineSemaphore> GraphicsSegments;
+        std::optional<rhi::TimelineSemaphore> ComputeSegments;
+        uint32_t SegmentBuffers{ 0u };                  // command buffers per pool: the most segments a lane can have
+        QueueSyncState QueueSync;
+        std::vector<QueueLane> PassLanes;               // [pass]
+        std::vector<uint8_t> ReadsFrameConstants;       // [pass]
+        std::optional<rhi::GpuTimers> ComputeTimers;
+        std::optional<rhi::GpuTimingBlock> MergedTimings;   // the latest frame's scopes of both lanes
+        std::vector<rhi::GpuTimingBlock> TakenTimings;      // CollectTimings' scratch; its blocks keep their capacity
+        // the submit's scratch: every wait and signal, then the batches that point into them
+        std::vector<rhi::SemaphoreSubmitInfo> ComputeWaitScratch;
+        std::vector<rhi::SemaphoreSubmitInfo> SegmentSemaphores;
+        std::vector<rhi::CommandBufferHandle> SegmentCommandBuffers;
+        std::vector<rhi::SubmitInfo> GraphicsBatches;
+        std::vector<rhi::SubmitInfo> ComputeBatches;
     };
 
     // GraphImpl.cpp: blocks until the graph's timeline reaches `value`, or the timeout passes. False on a timeout.

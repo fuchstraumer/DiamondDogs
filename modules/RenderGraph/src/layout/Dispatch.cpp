@@ -109,7 +109,7 @@ namespace
     LaidOutDispatch LayOutDispatch(LayoutContext& context, const FrozenPass& pass, const ResolvedPass& resolved)
     {
         LaidOutDispatch result;
-        const std::vector<lodestone::manifest::EntryPointInstanceView> instances = bind::PassInstances(resolved);
+        const bind::PassInstanceList instances = bind::PassInstances(resolved);
         result.Workgroup = instances.front().Workgroup();
 
         if (pass.Dispatch.Form == DispatchForm::Indirect)

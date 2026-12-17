@@ -54,7 +54,7 @@ namespace
         }
 
         // the fragment instance is the second: a mesh draw's task instance comes after it (bind::PassInstances)
-        const std::vector<lsm::EntryPointInstanceView> instances = bind::PassInstances(resolved);
+        const bind::PassInstanceList instances = bind::PassInstances(resolved);
         const uint32_t raster = instances[1].Raster();
 
         return FragmentOutputs
@@ -249,7 +249,7 @@ namespace
 
     void CheckVertexInputs(LayoutContext& context, const FrozenPass& pass, const ResolvedPass& resolved)
     {
-        const std::vector<lsm::EntryPointInstanceView> instances = bind::PassInstances(resolved);
+        const bind::PassInstanceList instances = bind::PassInstances(resolved);
         const lsm::EnvironmentView& environment = *resolved.Environment;
         const std::span<const lsm::VertexInput> inputs = environment.VertexInputs(instances.front().Raster());
 

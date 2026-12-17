@@ -47,6 +47,8 @@ add_subdirectory(ContentCompiler)
 add_subdirectory(PlatformSystem)
 # color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double
 add_subdirectory(ColorPipe)
+# HEALPix and body surface shapes in double, no GPU; PlanetView uses it
+add_subdirectory(PlanetGeo)
 
 if(EMSCRIPTEN)
     # the device stages on WebGPU
@@ -58,10 +60,18 @@ else()
     add_subdirectory(FrameCapture)
     # fills mip chains with compute shaders (NvproPyramid)
     add_subdirectory(GpuPyramid)
+    # Hillaire (2020) planetary atmosphere Loom subgraph
+    add_subdirectory(Atmosphere)
+    # deferred G-buffer post-passes (SpecularAA, Hi-Z, deferred lighting)
+    add_subdirectory(SceneDeferred)
     # HEVC encode on the Vulkan video encode queue, and the RGB to NV12 conversion as a Loom pass
     add_subdirectory(VideoEncode)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
     add_subdirectory(NoiseGraph)
+    # arcball camera and controller
+    add_subdirectory(Camera)
+    # core ocean FFT simulation, SeaState, FoamMaterial, and Loom subgraphs
+    add_subdirectory(Ocean)
     # This module provides imgui as a basic debugging UI
     # that sits just BARELY over the resource and rendering contexts
     add_subdirectory(ImGuiModule)

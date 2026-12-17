@@ -79,6 +79,29 @@ foreach(lodestoneTarget IN ITEMS lodestone lodestone_client_library lodestone_cl
     endif()
 endforeach()
 
+# slang-compiler.dll loads spirv-opt from slang-glslang.dll at cook time, but the isolated Slang tree builds only the
+# slang target. A fresh tree then fails every cook with E00100. We build the DLL in that tree and copy it beside the
+# cooker. Request D3 in Lodestone's docs/diamonddogs-requests.md
+if (TARGET lodestone_slang_build AND TARGET lodestone_cooker_console)
+    set(diamondDogsSlangBinaryDir "${CMAKE_BINARY_DIR}/_isolated/slang-build")
+    set(diamondDogsSlangGlslang "${diamondDogsSlangBinaryDir}/Release/bin/slang-glslang.dll")
+
+    # a POST_BUILD step must live in the cooker's own directory, so this target copies the DLL instead. It runs before
+    # the cooker builds, and the Slang tree's ninja makes the build a no-op when nothing changed
+    add_custom_target(diamond_dogs_slang_glslang
+        COMMAND "${CMAKE_COMMAND}" --build "${diamondDogsSlangBinaryDir}" --target slang-glslang
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:lodestone_cooker_console>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${diamondDogsSlangGlslang}"
+            "$<TARGET_FILE_DIR:lodestone_cooker_console>"
+        BYPRODUCTS "${diamondDogsSlangGlslang}"
+        COMMENT "Building slang-glslang in the isolated Slang tree, and copying it beside the cooker"
+        USES_TERMINAL
+        VERBATIM)
+    set_target_properties(diamond_dogs_slang_glslang PROPERTIES FOLDER "third_party/lodestone")
+    add_dependencies(diamond_dogs_slang_glslang lodestone_slang_build)
+    add_dependencies(lodestone_cooker_console diamond_dogs_slang_glslang)
+endif()
+
 # Lodestone adds its clang Debug flags when the compiler ID is not MSVC, and clang-cl reports Clang. clang-cl
 # ignores -fno-omit-frame-pointer with a warning on every file. /Od keeps frame pointers anyway, so we drop it.
 # Request E4 in Lodestone's docs/diamonddogs-requests.md

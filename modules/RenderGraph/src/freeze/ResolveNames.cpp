@@ -76,8 +76,36 @@ namespace loom::freeze
             return false;
         }
 
+        // BindArray: the filler and each element are whole images (LM118 for a view)
+        FrozenBind FreezeArrayBind(FreezeContext& context, const BindRecord& bind)
+        {
+            FrozenBind frozen
+            {
+                .BindingName = bind.BindingName,
+                .Resource = ResolveWholeImage(context, bind.Resource, bind.Where),
+                .Kind = bind.Kind,
+                .Narrowing = bind.Narrowing,
+                .Array = true,
+                .Where = bind.Where
+            };
+
+            frozen.Elements.reserve(bind.Elements.size());
+
+            for (const KeyRef& element : bind.Elements)
+            {
+                frozen.Elements.push_back(ResolveWholeImage(context, element, bind.Where));
+            }
+
+            return frozen;
+        }
+
         FrozenBind FreezeExplicitBind(FreezeContext& context, const BindRecord& bind)
         {
+            if (bind.Array)
+            {
+                return FreezeArrayBind(context, bind);
+            }
+
             return FrozenBind
             {
                 .BindingName = bind.BindingName,
@@ -325,6 +353,48 @@ namespace loom::freeze
         };
     }
 
+namespace
+{
+
+    // A use that only a graphics queue can do: a render target, a frame target, or vertex input
+    bool IsGraphicsUse(const UseRecord& use)
+    {
+        const bool target = use.AsImage == ImageUse::ColorTarget || use.AsImage == ImageUse::DepthTarget;
+        const bool vertexInput = use.AsBuffer == BufferUse::Vertex || use.AsBuffer == BufferUse::Index;
+        return target || vertexInput || use.Target == TargetKind::FrameTarget;
+    }
+
+    void CheckQueueAffinity(FreezeContext& context, const PassRecord& pass)
+    {
+        if (pass.Affinity != QueueAffinity::AsyncCompute)
+        {
+            return;
+        }
+
+        if (pass.Kind == PassKind::Draw)
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM124, pass.Where);
+            diag.Pass = pass.Key;
+            context.Sink.Report(diag);
+            return;
+        }
+
+        for (const UseRecord& use : pass.Uses)
+        {
+            if (IsGraphicsUse(use))
+            {
+                Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM124, use.Where);
+                diag.Pass = pass.Key;
+                diag.OtherWhere = pass.Where;
+                context.Sink.Report(diag);
+                return;
+            }
+
+        }
+    }
+
+}
+
     FrozenPass ResolvePass(FreezeContext& context, const PassSource& source)
     {
         // Build the frozen pass starting now: 
@@ -371,6 +441,7 @@ namespace loom::freeze
         }
 
         frozenPass.Predicate = ResolvePredicate(context, *source.Pass);
+        CheckQueueAffinity(context, *source.Pass);
         return frozenPass;
     }
 

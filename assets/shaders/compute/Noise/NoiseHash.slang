@@ -47,6 +47,14 @@ public uint4 HashCell(int3 cell, uint seed)
     return Pcg4d(uint4(asuint(cell), seed));
 }
 
+/// Returns four independent 32-bit hashes of one 4D lattice cell. Pcg4d has four lanes and the cell uses all of them, so
+/// the seed enters in a second pass, which still lets every bit of the seed reach every output bit.
+public uint4 HashCell(int4 cell, uint seed)
+{
+    const uint4 cellHashes = Pcg4d(asuint(cell));
+    return Pcg4d(cellHashes + seed);
+}
+
 /// Returns a value in [0, count) from the high 16 bits of a hash. The bias is at most count / 65536.
 public uint HashToRange(uint hash, uint count)
 {

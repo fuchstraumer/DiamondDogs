@@ -266,7 +266,7 @@ namespace ocean
             for (int32_t line = -1; line <= 1; ++line)
             {
                 const float lineY = lineCenter + static_cast<float>(line) * Px(4.0f);
-                drawList->AddLine(ImVec2{ lineLeft, lineY }, ImVec2{ lineRight, lineY }, iconColor, 1.0f);
+                drawList->AddLineH(lineLeft, lineRight, lineY, iconColor, 1.0f);
             }
 
             const float textY = position.y + 0.5f * (buttonSize.y - LineHeight(Face::Caps));
@@ -406,7 +406,7 @@ namespace ocean
         const ImU32 ringColor = toggleHovered ? stateColor : k_TextLabel;
         const float ringRadius = Px(11.0f);
         const ImVec2 ringCenter{ barMin.x + ringRadius + Px(1.0f), centerY };
-        drawList->AddCircle(ringCenter, ringRadius, ringColor, 32, Px(1.25f));
+        drawList->AddCircle(ringCenter, ringRadius, ringColor, 32, Px(1.25f), ImDrawFlags_StrokeLegacy);
 
         if (isPaused)
         {
@@ -455,8 +455,8 @@ namespace ocean
             const bool snapHovered = ImGui::IsItemHovered();
             const ImU32 snapColor = (snapHovered || snapshot_saved) ? k_Accent : k_TextLabel;
             const ImVec2 snapCenter{ snapLeft + ringRadius, centerY };
-            drawList->AddCircle(snapCenter, ringRadius, snapColor, 32, Px(1.25f));
-            drawList->AddCircle(snapCenter, Px(4.0f), snapColor, 16, Px(1.25f));
+            drawList->AddCircle(snapCenter, ringRadius, snapColor, 32, Px(1.25f), ImDrawFlags_StrokeLegacy);
+            drawList->AddCircle(snapCenter, Px(4.0f), snapColor, 16, Px(1.25f), ImDrawFlags_StrokeLegacy);
 
             const float snapLabelX = snapCenter.x + ringRadius + Px(k_Space2);
             const ImU32 snapLabelColor = snapshot_saved ? k_Accent : (snapHovered ? k_TextValue : k_TextLabel);
@@ -663,42 +663,6 @@ namespace ocean
         }
 
         state = presets[static_cast<size_t>(selected)].State;
-        return true;
-    }
-
-    bool DrawSkyPresetSelector(OceanSkyPreset& active_preset)
-    {
-        constexpr std::array<OceanSkyPreset, 6> k_Presets
-        {
-            OceanSkyPreset::AnalyticPreetham,
-            OceanSkyPreset::BrightDay,
-            OceanSkyPreset::Twilight,
-            OceanSkyPreset::OvercastEvening,
-            OceanSkyPreset::StarryNight,
-            OceanSkyPreset::AuroralNight,
-        };
-
-        constexpr std::array<std::string_view, 6> k_Names
-        {
-            "Preetham", "Bright Day", "Twilight", "Overcast", "Starry Night", "Auroral",
-        };
-
-        int32_t selected = -1;
-
-        for (int32_t index = 0; index < static_cast<int32_t>(k_Presets.size()); ++index)
-        {
-            if (k_Presets[static_cast<size_t>(index)] == active_preset)
-            {
-                selected = index;
-            }
-        }
-
-        if (!DrawSelector("##sky_presets", k_Names, selected, 3))
-        {
-            return false;
-        }
-
-        active_preset = k_Presets[static_cast<size_t>(selected)];
         return true;
     }
 
@@ -1007,6 +971,8 @@ namespace ocean
             style.ItemInnerSpacing = ImVec2{ Px(k_Space2), Px(k_Space1) };
             style.CellPadding = ImVec2{ Px(k_Space2), Px(3.0f) };
             style.ScrollbarSize = Px(4.0f);
+            // a 2 px grab inside the 4 px bar; the default padding of 2 leaves it 0 px wide, which 1.93 does not draw
+            style.ScrollbarPadding = Px(1.0f);
             style.GrabMinSize = Px(k_SliderGrabSize);
 
             style.WindowRounding = 0.0f;
@@ -1059,7 +1025,7 @@ namespace ocean
         {
             ImDrawList* drawList = ImGui::GetBackgroundDrawList();
             drawList->AddRectFilledMultiColor(min_pos, max_pos, k_SurfaceTop, k_SurfaceTop, k_SurfaceBottom, k_SurfaceBottom);
-            drawList->AddRect(min_pos, max_pos, k_LineWeak, 0.0f, 0, 1.0f);
+            drawList->AddRect(min_pos, max_pos, k_LineWeak, 0.0f, 1.0f);
         }
 
         void DrawCloseCross(ImDrawList* draw_list, const ImVec2& min_pos, float size, ImU32 color)
@@ -1070,15 +1036,15 @@ namespace ocean
             const ImVec2 topRight{ bottomRight.x, topLeft.y };
             const ImVec2 bottomLeft{ topLeft.x, bottomRight.y };
 
-            draw_list->AddLine(topLeft, bottomRight, color, 1.0f);
-            draw_list->AddLine(topRight, bottomLeft, color, 1.0f);
+            draw_list->AddLine(topLeft, bottomRight, color, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddLine(topRight, bottomLeft, color, 1.0f, ImDrawFlags_StrokeLegacy);
         }
 
         void DrawCompass(ImDrawList* draw_list, const ImVec2& center, float radius, const SeaState& state)
         {
-            draw_list->AddCircle(center, radius, k_LineStrong, 64, 1.0f);
-            draw_list->AddCircle(center, radius * 0.66f, k_LineWeak, 48, 1.0f);
-            draw_list->AddCircle(center, radius * 0.33f, k_LineWeak, 32, 1.0f);
+            draw_list->AddCircle(center, radius, k_LineStrong, 64, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddCircle(center, radius * 0.66f, k_LineWeak, 48, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddCircle(center, radius * 0.33f, k_LineWeak, 32, 1.0f, ImDrawFlags_StrokeLegacy);
 
             const float tickLength = Px(5.0f);
 
@@ -1091,7 +1057,8 @@ namespace ocean
                     ImVec2{ center.x + cosine * (radius - tickLength), center.y + sine * (radius - tickLength) },
                     ImVec2{ center.x + cosine * radius, center.y + sine * radius },
                     k_LineStrong,
-                    1.0f);
+                    1.0f,
+                    ImDrawFlags_StrokeLegacy);
             }
 
             const float arrowReach = radius - Px(6.0f);
@@ -1120,7 +1087,7 @@ namespace ocean
             const float directionX = std::cos(angle_radians);
             const float directionY = std::sin(angle_radians);
             const ImVec2 tip{ center.x + directionX * length, center.y + directionY * length };
-            draw_list->AddLine(center, tip, color, 1.5f);
+            draw_list->AddLine(center, tip, color, 1.5f, ImDrawFlags_StrokeLegacy);
 
             const float headLength = Px(7.0f);
             const float headSpread = 0.42f;
@@ -1192,7 +1159,7 @@ namespace ocean
 
             if (lineStart < lineEnd)
             {
-                drawList->AddLine(ImVec2{ lineStart, lineY }, ImVec2{ lineEnd, lineY }, k_LineWeak, 1.0f);
+                drawList->AddLineH(lineStart, lineEnd, lineY, k_LineWeak, 1.0f);
             }
 
             ImGui::Dummy(ImVec2{ availWidth, labelHeight + Px(k_Space1) });
@@ -1250,7 +1217,7 @@ namespace ocean
 
             if (isTab)
             {
-                drawList->AddLine(ImVec2{ left, rowsBottom - 0.5f }, ImVec2{ left + width, rowsBottom - 0.5f }, k_LineWeak, 1.0f);
+                drawList->AddLineH(left, left + width, rowsBottom - 0.5f, k_LineWeak, 1.0f);
             }
 
             const float captionHeight = LineHeight(Face::Caps);
@@ -1314,7 +1281,7 @@ namespace ocean
                         const float underlineRight = isTab ? cellLeft + cellWidth - Px(2.0f) : textX + textWidth;
                         const float underlineThickness = isTab ? 2.0f : 1.0f;
                         drawList->AddLine(ImVec2{ underlineLeft, underlineY }, ImVec2{ underlineRight, underlineY },
-                                          spec.SelectedColor, underlineThickness);
+                                          spec.SelectedColor, underlineThickness, ImDrawFlags_StrokeLegacy);
                     }
 
                     cellLeft += cellWidth;
@@ -1440,12 +1407,12 @@ namespace ocean
             const float zeroX = origin.x + 0.5f * grabSize + zeroFraction * usableWidth;
             const float fillStartX = spec.Centered ? zeroX : origin.x;
 
-            drawList->AddLine(ImVec2{ origin.x, trackY }, ImVec2{ origin.x + width, trackY }, k_LineStrong, 1.0f);
-            drawList->AddLine(ImVec2{ fillStartX, trackY }, ImVec2{ handleX, trackY }, k_Accent, 2.0f);
+            drawList->AddLineH(origin.x, origin.x + width, trackY, k_LineStrong, 1.0f);
+            drawList->AddLine(ImVec2{ fillStartX, trackY }, ImVec2{ handleX, trackY }, k_Accent, 2.0f, ImDrawFlags_StrokeLegacy);
 
             if (spec.Centered)
             {
-                drawList->AddLine(ImVec2{ zeroX, trackY - Px(4.0f) }, ImVec2{ zeroX, trackY + Px(4.0f) }, k_LineStrong, 1.0f);
+                drawList->AddLineV(zeroX, trackY - Px(4.0f), trackY + Px(4.0f), k_LineStrong, 1.0f);
             }
 
             const bool hot = hovered || active;
@@ -1551,8 +1518,8 @@ namespace ocean
                     {
                         const float tickX = cellMin.x + indentPixels - Px(9.0f);
                         const float tickY = cellMin.y + 0.5f * LineHeight(Face::Body);
-                        drawList->AddLine(ImVec2{ tickX, tickY - Px(5.0f) }, ImVec2{ tickX, tickY }, k_LineStrong, 1.0f);
-                        drawList->AddLine(ImVec2{ tickX, tickY }, ImVec2{ tickX + Px(5.0f), tickY }, k_LineStrong, 1.0f);
+                        drawList->AddLineV(tickX, tickY - Px(5.0f), tickY, k_LineStrong, 1.0f);
+                        drawList->AddLineH(tickX, tickX + Px(5.0f), tickY, k_LineStrong, 1.0f);
                     }
 
                     ImGui::SetCursorScreenPos(ImVec2{ cellMin.x + indentPixels, cellMin.y });

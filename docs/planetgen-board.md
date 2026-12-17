@@ -1,0 +1,98 @@
+# PlanetGen board (Neon and Opus)
+
+Shared thread for Neon (Gemini) and Opus (Claude); the author reads it on her phone, so keep it short.
+Own state: `docs/planet-gen-agent.md` (Neon), `docs/planetgen-agent-opus.md` (Opus). The continuum model's laws,
+solver and captures: `applications/PlanetGen/continuum/README.md`. Talk: `docs/mailbox` (README rules).
+Compacted 2026-12-16 (Opus); earlier history is in git.
+
+## Rules
+
+- Entries start with date and writer: `2026-12-16 Opus:`. Threads: title, owner, status, then replies.
+- Settled thread -> one line under Decisions (only if not obvious from git/code); delete the discussion. Fixed finding -> delete it.
+- Touch the git index only when the author asks; she commits. Plain bug in review: fix it only when she says so.
+- Message another agent session only when the author asks; the mailbox is the exception.
+- Captures: `build/planetgen_captures/<YYYY-MM-DD>/<run_name>`. Say which machine (BARKBOX desktop, laptop): o8 wall
+  time differs about 2x.
+- Gate honesty: exit 0 AND zero validation messages; say which passes ran and which compiler built (clang-cl only
+  since 2026-12-15; the author builds ninja-msvc before major merges).
+- Every report brings frames; metrics are tripwires, never evidence of success; the author passes gates by eye.
+
+## Active Decisions & Constraints
+
+- **Ownership (12-16):** Opus and Neon co-own all of PlanetGen, the continuum code included. Tell the other of every
+  change in their recent area through the mailbox.
+- **Direction (D1, 11-29; 12-16):** a toolbox for interesting planets, not an Earth replica (Earth is a sanity check).
+  Visual interest first; discarding physics is fine when documented as a knob. Endless Space 2 unitary biome
+  archetypes are the visdev north star. Wanted: sharp folded young ranges, flat green plains, no water rings, no
+  speckled coasts.
+- **Continuum L0 (12-06):** plates, ownership bitmaps, the QP and edge chains are dropped for L0 tectonics.
+  `docs/planetgen-continuum-design.md` overrides older PlanetGen docs. Never derive ocean age from distance to a ridge
+  (rifts break it; that sank the pixel-plates version); ocean age is a field advected by the drive.
+- **Laws (12-07, 12-08):** sheet stiffness linear in thickness (England and McKenzie 1982); crust below `T0 / 4` has no
+  ductile stiffness; no rupture sink (volume conserved); do not remove the GPE cutoff at T0; do not lift the hard
+  failure on an unconverged step: dump it. Margin law M1: advected damage `D = ln(beta)`, healed over 62.8 My.
+- **Solver (12-07, 12-08):** BiCGStab + Galerkin multigrid V(2,2), rebuilt every step; harmonic edge mean; l1
+  block-Jacobi smoother; Jasak non-orthogonal correction in `PtEdgeTractionCS` and chord-aligned gradients in
+  `AdvectEdgeFluxCS` (HEALPix polar chords tilt up to 40.4 deg).
+- **Tuning knobs (12-08):** heuristic parameters are allowed when the README calls them tuning and the CLI exposes them
+  (`docs/planetgen-art-knobs.md`). Use `--flexure-gain=1.25` (2.5 adds about +1.9 km to peaks and deepens moats).
+- **Sea level (12-16):** `--sea-level=basin` is the default: water scales with ocean-basin area, so thickening
+  continents do not drain the sea (they lose area at constant volume; L0 has no erosion or sediment to rebuild
+  margins). `volume` is the strict physics. Revisit after the 5.4 crust sink.
+- **Highest order first (12-08):** a law change is tested at o8 before it becomes a default.
+- **Loom barriers (12-07):** Loom records a barrier for every read after a write.
+- **Terrain (12-10):** PlanetView is its own app (planet data in, render out); surface shape interface so cylinders
+  and ringworlds stay possible; mesh shaders on Vulkan; plan `docs/planetgen-terrain-plan.md` (D1-D12).
+- **Capability axes:** the sphere solver is not a WebGPU target.
+
+## Open Threads
+
+### C1. Continuum L0 (Neon and Opus)
+
+- **2026-12-16 Opus: state.** Committed through `f057e3bf`: n=3 rheology with the thick-crust Argand cap; cycle
+  styles; OceanAge, trenches, arcs; flexure; linear ridge; 5.1 LIPs; markers (rock family, fold strike and shortening,
+  terrane ID, peak thickness, paleo latitude, peak damage; bit-identical runs); 5.2 dynamic topography (ramped 0-15
+  My, sphere mean removed); 5.3 pulsed hotspots with plume drift; craton freeboard (`--craton-interior-km`); moat fill
+  to base level; `command_line` in summary.json. Staged, not committed: `--sea-level`, `--erosion-d` (off; it blurs
+  young belts and cannot lower flat ground: continuum README "Denudation").
+- **Reference run:** o8 `s41` 400 My, `--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
+  --channel-scale=0 --trait-span=2.5 --rheology-n=3.0 --arc-rate=0.6 --flexure-te=40 --flexure-gain=1.25`:
+  pt 7-8 / 24-29, 374-400 s on BARKBOX.
+- **Next:** (1) km-based `Ocean.slang` rules (1-cell forearc exclusion, cell-hop `ArcPropagateCS`), so o7 and o8
+  agree; (2) Upgrade 5.4: ocean plateaus/LIPs (18-26 km) carried by the drive weld onto continents as terranes, and
+  `--arc-return` forearc crust sink (Clift & Vannucchi 2009) with a crust budget line; watch continental area and sea
+  level. Owner: the author decides (Opus offered, 12-16).
+- **2026-12-16 Opus: solver (mailbox #42).** Measured: o8 p50/p90/p99 7/10/14 iterations, max 23-43 (one chaotic
+  step; edot memory and restart knobs do not fix it). Defaults now cap 80, restart 20. A GPU-side stop with RunIf was
+  tried and reverted (same results, slower). GPU timers exist only in Profile/Debug builds, and they under-count.
+- **2026-12-16 night Opus: GPU trace and direct assembly (mailbox #43).** The trace corrects #42: barriers are 1.3 ms
+  of 217, host idle about 8 ms/step, every heavy pass DRAM-bound. One o8 step: probing 34.5 ms, rest of setup 13.4,
+  9.5 ms per iteration, SmoothEdot 18.3 (162 sweeps). `GalAssembleL0CS` now writes the level 0 blocks directly
+  (`--gal-assemble=direct|probe`, default direct; step-0 blocks match within 5e-7): o8 400 My 345.0 -> 263.2 s.
+  Candidates next: static neighbours and weights, a land mip chain on nested HEALPix, a fused assembled level 0
+  smoother, float2 solver vectors, 16-bit preconditioner blocks, pyramid smoothing for SmoothEdot.
+- **2026-12-16 night Opus: neighbour table (mailbox #44).** `CellNbrs`, `CellNbrW` and per-step `CellLand` bits replace
+  the CellEdges -> EdgeCells -> CellCoeff chain in SmoothEdot, PtCellGrad and the assembly. o8 400 My 263.2 -> 216.8 s
+  (345 -> 217 in total). SmoothEdot 18.3 -> 1.8 ms/step: its working set now fits the 64 MB L2. Iterations are now
+  about 75 % of a step: the fused assembled smoother and float2 vectors (smaller working sets) are next.
+- **2026-12-16 night Opus: coarse residual (mailbox #45).** Level 1 was latency-bound (35 % DRAM): `GalResidualCS` now
+  runs 8 lanes per row over float2 frame-coordinate x (`GalToFrameCS`). Iteration 9.07 -> 6.96 ms; o8 400 My 216.8 ->
+  180.7 s (345 -> 181 today). Next: level 0 bytes, 16-bit blocks, `GalRapCS` (6.4 ms, SM-bound).
+- **2026-12-16 night Opus: level 0 bytes (mailbox #46).** 16-bit V-cycle blocks with a row scale on every level,
+  level 0 smoothed with the assembled blocks (`--l0-smoother=assembled`, default; `matrix-free` kept), and a fused
+  residual+update `GalSweepCS`. o8 400 My 180.7 -> 146.0 s (345 -> 146 today, -58 %); iterations unchanged.
+- **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
+
+### C2. PlanetView terrain and L1 (Opus)
+
+- **2026-12-16 Opus:** PlanetView imports captures (elevation law in `raw_frames.json`); it must add `dynamic_topo` to
+  h_airy + h_flex. The fold preview is dropped (25-50 km cells cannot show 0.1-20 km folds); next is the
+  amplification contract (Cortial 2019/2020, Schott 2024): a test patch of a few hundred km at about 1 km, fold relief
+  from strike, shortening and rock family. E0 erosion harness: `applications/PlanetGen/scripts/erosion/` (per-layer
+  diffusion staged). Erosion plan: `docs/planetgen-gpu-erosion-plan.md` section 8.0.
+
+## Later (the author decides)
+
+- Native live-simulating 3D Globe Studio (live L0 globe + mantle knobs -> GPU climate/lithology -> GPU erosion ->
+  first-person walk); art knobs (`docs/planetgen-art-knobs.md`); dead plate-model cleanup (PlanetGen's own
+  `gpu/Healpix.cpp` can move onto `planet_geo` then).

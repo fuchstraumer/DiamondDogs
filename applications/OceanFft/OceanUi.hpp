@@ -3,7 +3,6 @@
 #define DIAMOND_DOGS_OCEAN_UI_HPP
 #include "DisplayTarget.hpp"
 #include "ImGuiModule.hpp"
-#include "OceanEnvironment.hpp"
 #include "OceanSimulation.hpp"
 #include "SeaState.hpp"
 #include <array>
@@ -92,9 +91,6 @@ namespace ocean
 
     /** @brief Draws the six sea state presets as a selector. The preset that equals the state is selected. */
     [[nodiscard]] bool DrawPresetSelector(SeaState& state);
-
-    /** @brief Draws the sky presets as a selector. */
-    [[nodiscard]] bool DrawSkyPresetSelector(OceanSkyPreset& active_preset);
 
     /** @brief Draws the tonemappers as a selector. */
     [[nodiscard]] bool DrawTonemapperSelector(color::TonemapperKind& active_tonemapper);

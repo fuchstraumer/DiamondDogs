@@ -11,6 +11,7 @@ set(RENDERING_CONTEXT_TEST_SOURCES
     TestMain.cpp
     TestRhiSystem.cpp
     TestRhiSystemStart.cpp
+    TestShaderBinaryCache.cpp
     TestShaderBundle.cpp
     TestShaderProgram.cpp
     ../fixtures/StartTestRhi.hpp

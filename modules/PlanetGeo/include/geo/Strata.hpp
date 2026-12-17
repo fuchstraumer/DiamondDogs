@@ -1,0 +1,139 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
+#define DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
+#include <array>
+#include <cstdint>
+
+// The stratigraphy function s(p) (README.md, "Stratigraphy"): which rock layer is at a 3D point. The double reference
+// for ddStrata.slang; the two must give the same result. No state: the same inputs give the same layer anywhere.
+namespace geo
+{
+    constexpr uint32_t k_StrataMaxLayers = 8u;
+
+    enum class RockFamily : uint32_t
+    {
+        MaficVolcanic = 0,
+        FelsicVolcanic = 1,
+        Granitic = 2,
+        Sandstone = 3,
+        ShaleSlate = 4,
+        Limestone = 5,
+        Metamorphic = 6,
+    };
+
+    struct StrataLayer
+    {
+        double Thickness_m;
+        // the stream-power K multiplier of the rock: below 1 is harder than the reference rock
+        double Erodibility;
+        double TalusAngle_deg;
+        RockFamily Family;
+        // linear RGB, for previews
+        std::array<float, 3> Color;
+    };
+
+    // The geometry of the folded datum, in a local frame that the caller chooses: u is the horizontal position (m),
+    // z the elevation (m). Every length is in metres.
+    struct StrataParams
+    {
+        // the fold axis: unit, horizontal. The folds repeat across it. LD1's fold_strike
+        std::array<double, 2> FoldAxis;
+        // the regional tilt of the whole stack: the datum rises by Dip . u
+        std::array<double, 2> Dip;
+        // the datum elevation at u = 0, before folds and faults
+        double Datum_m;
+        // lambda_min of the deformation gradient, (0, 1]. The limb dip is acos(Shortening); 1 gives no folds
+        double Shortening;
+        double Wavelength_m;
+        // 0 gives sine folds, 1 chevron folds (straight limbs, sharp hinges)
+        double Sharpness;
+        double Phase_rad;
+        // a noise warp of u, so that fold axes and faults meander; 0 turns it off
+        double WarpAmplitude_m;
+        double WarpWavelength_m;
+        // the fold amplitude varies along the axis by up to this fraction (0 to 1): plunging folds
+        double PlungeVariation;
+        double PlungeWavelength_m;
+        // vertical faults, parallel to each other: unit normal, spacing (0 turns them off), largest throw
+        std::array<double, 2> FaultNormal;
+        double FaultSpacing_m;
+        double FaultThrow_m;
+        uint32_t Seed;
+    };
+
+    // Layers 0 to LayerCount - 1 repeat downward from the datum (and upward above it). Below BasementDepth_m, when
+    // HasBasement is set, every point is the Basement layer. LayerCount is 1 to k_StrataMaxLayers.
+    struct StrataStack
+    {
+        std::array<StrataLayer, k_StrataMaxLayers> Layers;
+        uint32_t LayerCount;
+        bool HasBasement;
+        double BasementDepth_m;
+        StrataLayer Basement;
+    };
+
+    struct StrataSample
+    {
+        // the folded, tilted and faulted datum elevation at u
+        double DatumElevation_m;
+        // DatumElevation_m - z: the depth of the point below the datum (negative above it)
+        double Depth_m;
+        // 0 to LayerCount - 1, or LayerCount for the basement
+        uint32_t Layer;
+        // the distance in depth to the nearest layer contact (m)
+        double ContactDistance_m;
+        // the distance across the faults to the nearest fault plane (m); infinity with no faults
+        double FaultDistance_m;
+        // the unit normal of the bedding plane at the point, pointing up: x and y along u, z up. Exact (from the
+        // derivatives of the warp, the folds, the plunge and the dip); faults move blocks and do not tilt them
+        std::array<double, 3> BeddingNormal;
+    };
+
+    // The 32-bit integer hash that ddStrata uses (lowbias32, Chris Wellons).
+    [[nodiscard]] uint32_t StrataHash(uint32_t value) noexcept;
+
+    // Gradient noise in 2D, in [-1, 1], with the lattice at integer points. The same noise as ddStrata.
+    [[nodiscard]] double StrataNoise(double x, double y, uint32_t seed) noexcept;
+
+    // The noise and its derivatives by x and by y: { value, d/dx, d/dy }.
+    [[nodiscard]] std::array<double, 3> StrataNoiseGradient(double x, double y, uint32_t seed) noexcept;
+
+    [[nodiscard]] StrataSample EvaluateStrata(const StrataParams& params, const StrataStack& stack, std::array<double, 2> u, double z) noexcept;
+
+    [[nodiscard]] const StrataLayer& StrataLayerAt(const StrataStack& stack, uint32_t layer) noexcept;
+
+    // The record that ddStrata reads (StrataModel in ddStrata.slang), as floats and uints, in its order.
+    struct StrataGpuLayer
+    {
+        // thickness_m, erodibility, talus_deg, 0
+        std::array<float, 4> Rock;
+        // linear RGB, 0
+        std::array<float, 4> Color;
+        // family, 0, 0, 0
+        std::array<uint32_t, 4> Info;
+    };
+
+    struct StrataGpuModel
+    {
+        // fold axis xy, dip xy
+        std::array<float, 4> AxisDip;
+        // datum_m, shortening, wavelength_m, sharpness
+        std::array<float, 4> Fold;
+        // phase_rad, warp amplitude_m, warp wavelength_m, plunge variation
+        std::array<float, 4> Warp;
+        // fault normal xy, fault spacing_m, fault throw_m
+        std::array<float, 4> Faults;
+        // plunge wavelength_m, basement depth_m, 0, 0
+        std::array<float, 4> Plunge;
+        // seed, layer count, has basement, 0
+        std::array<uint32_t, 4> Counts;
+        // the repeating layers, then the basement at index LayerCount
+        std::array<StrataGpuLayer, k_StrataMaxLayers + 1u> Layers;
+    };
+
+    static_assert(sizeof(StrataGpuModel) == (6u * 16u) + ((k_StrataMaxLayers + 1u) * 48u));
+
+    [[nodiscard]] StrataGpuModel PackStrataGpu(const StrataParams& params, const StrataStack& stack) noexcept;
+}
+
+#endif // !DIAMOND_DOGS_PLANET_GEO_STRATA_HPP

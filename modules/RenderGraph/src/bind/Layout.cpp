@@ -43,10 +43,10 @@ namespace
 
 }
 
-    std::vector<lodestone::manifest::EntryPointInstanceView> PassInstances(const ResolvedPass& resolved)
+    PassInstanceList PassInstances(const ResolvedPass& resolved)
     {
         namespace lsm = lodestone::manifest;
-        std::vector<lsm::EntryPointInstanceView> instances;
+        PassInstanceList instances;
 
         // Resolve selected this key in this environment, so the variant exists
         const lsm::VariantView variant = *resolved.Environment->VariantByKey(resolved.Variant);
@@ -72,7 +72,7 @@ namespace
                                               const ResolvedPass& resolved)
     {
         namespace lsm = lodestone::manifest;
-        const std::vector<lsm::EntryPointInstanceView> instances = PassInstances(resolved);
+        const bind::PassInstanceList instances = PassInstances(resolved);
         const lsm::ManifestResult<lsm::MergedLayoutView> merged = lsm::MergedLayoutView::Merge(instances);
         if (!merged.has_value())
         {

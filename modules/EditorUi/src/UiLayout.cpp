@@ -305,11 +305,7 @@ namespace dd::ui
         {
             const uint32_t color =
                 style.BorderColor != 0u ? style.BorderColor : ImGui::GetColorU32(ImGuiCol_Separator);
-            ImGui::GetWindowDrawList()->AddLine(
-                ImVec2{ inner.MinX, lineY },
-                ImVec2{ inner.MaxX, lineY },
-                color,
-                1.0f);
+            ImGui::GetWindowDrawList()->AddLineH(inner.MinX, inner.MaxX, lineY, color, 1.0f);
         }
 
         cursorY += dividerHeight;
@@ -803,7 +799,7 @@ namespace
 
         if (style.BorderColor != 0u)
         {
-            drawList->AddRect(minPos, maxPos, style.BorderColor, style.Rounding, 0, 1.0f);
+            drawList->AddRect(minPos, maxPos, style.BorderColor, style.Rounding, 1.0f);
         }
     }
 
@@ -858,7 +854,7 @@ namespace
 
         if (border_color != 0u)
         {
-            draw_list->AddRect(minPos, maxPos, border_color, rounding, 0, 1.0f);
+            draw_list->AddRect(minPos, maxPos, border_color, rounding, 1.0f);
         }
 
         splitter->Merge(draw_list);

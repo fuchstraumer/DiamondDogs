@@ -62,6 +62,8 @@ add_subdirectory(loom)
 add_subdirectory(input_system)
 add_subdirectory(content_compiler)
 add_subdirectory(color_pipe)
+add_subdirectory(planet_geo)
+add_subdirectory(planet_view)
 
 if(NOT EMSCRIPTEN)
     add_subdirectory(rhi_system)

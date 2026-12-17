@@ -3,3 +3,5 @@ ADD_SUBDIRECTORY(OceanFft)
 ADD_SUBDIRECTORY(ContentCooker)
 # the C++ and Lodestone port of the PlanetLab plate model
 ADD_SUBDIRECTORY(PlanetGen)
+# the planet viewer: planet data in, render output out (infrastructure only for now)
+ADD_SUBDIRECTORY(PlanetView)

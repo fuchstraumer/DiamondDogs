@@ -81,6 +81,30 @@ null to the unused classic stages, and to the task and mesh stages when the devi
 must not appear in the bind. Before this, a classic draw on a device with mesh shaders failed validation (08689,
 08690); LoomMeshTest's mixed scenario covers it.
 
+A mesh program with no task stage creates its mesh shader with `VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT`. The task
+stage is then bound to null, and a draw with a null task stage is valid only when the mesh shader has that flag
+(08694). LoomMeshTest always has a task stage, so PlanetView's T0 terrain draw (mesh stage only) found this.
+
+### Shader binary cache
+
+`ShaderBinaryCache` (`shaders/ShaderBinaryCache.hpp`) keeps shader object binaries (`vkGetShaderBinaryDataEXT`) on
+disk. `ShaderProgram::CreateFromBinary` takes it as an explicit argument; `nullptr` means no cache.
+
+- **Key:** one entry per program, because linked stages are made together. XXH3-128 of each stage's create info: the
+  SPIR-V, the entry point, the stage, `nextStage`, the flags, the push constant ranges, the specialization info, the
+  required subgroup size, and `ShaderBinaryOptions::LayoutBindings`. A layout handle cannot give back its bindings, so
+  a caller with a cache must fill `LayoutBindings`.
+- **File:** `<folder>/<key hex>`. A header (magic, format version, `shaderBinaryUUID`, `shaderBinaryVersion`, the
+  driver version, vendor and device IDs, the key, the size, an XXH3-128 checksum), then each stage's blob. A store
+  writes a temporary file and renames it over the entry.
+- **Miss rule:** a missing file, any header mismatch, a wrong size, a bad checksum, or any result but `VK_SUCCESS`
+  from the binary create (`VK_INCOMPATIBLE_SHADER_BINARY_EXT` included) is a miss. A miss makes the program from SPIR-V
+  and writes a new entry. `Counts()` gives hits, misses, rejected entries and writes.
+- **Threads:** one thread at a time uses a cache object. It has no lock. Two objects may share a folder.
+- No eviction and no size cap.
+- **Worth:** on the RTX 4080 the NVIDIA driver's own disk cache already makes a warm create fast, so the cache helps
+  only when the driver cache is cold. A driver update changes `shaderBinaryUUID`, and then both caches miss.
+
 ### The supports function
 
 `SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from
@@ -116,6 +140,20 @@ member offset (`offsetof`). It also writes the struct aliases (the `...KHR` name
 members. Only the structs that `vulkan_core.h` defines go in, without the `VK_ENABLE_BETA_EXTENSIONS` blocks, so the
 table always compiles against the SDK headers. Lodestone's capability table can be newer than our headers; a name it
 uses that our headers lack counts as unsupported.
+
+## The debug callback
+
+`DebugUtilsMessengerCallback` (`src/core/RhiSystem.cpp`) prints every message from the debug messenger. Errors and
+warnings go to stderr, info to stdout. A validation message has a `VUID:<number>:VUID_NAME:<name>` line, the message,
+any queue and command buffer labels, and the objects involved.
+
+Loader messages are different. The Vulkan loader sends them as GENERAL messages named "Loader Message": for example
+"Failed to open JSON file ... EOSOverlayVkLayer" (a stale Epic overlay layer) and "Layer VK_LAYER_OBS_HOOK forced
+disabled ..." (the `VK_LOADER_LAYERS_DISABLE` filter at work). They are not validation. The callback prints each as
+one line, `[vulkan loader] <message>`, on stdout, with no VUID line and no object block. Before 2026-12-14 they had
+the full validation layout, and agents took them for validation errors.
+
+A check for validation messages searches for `Validation Error` and `VUID_NAME`; `[vulkan loader]` lines never match.
 
 ## Shader executable statistics
 
@@ -159,3 +197,15 @@ The statistic names are specific to each vendor. Do not match names on other ven
 ### Requirement
 
 The device must enable `VK_KHR_pipeline_executable_properties`. If it does not, the function returns `ExtensionNotEnabled`.
+
+## GPU timers
+
+`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). Two calls are
+for frame loops, so that a steady loop allocates nothing:
+
+- `ScopedGpuTimer(block, hash, name)`: `hash` must equal `HashGpuTimerName(name)`. Hash each name once, not each frame.
+  Loom hashes its pass names at Realize.
+- `TakeCompleted(out)`: fills a vector that the caller keeps. It swaps storage with `out`'s blocks, so their `Timings`
+  vectors keep their capacity. `TakeCompleted()` by value allocates each call.
+
+`Latest()` returns a copy, so it allocates. `Find` does not.

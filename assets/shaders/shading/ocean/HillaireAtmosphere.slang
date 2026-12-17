@@ -299,12 +299,13 @@ public float4 SampleHillaireAerialPerspective(
     float distanceMeters)
 {
     const float maxDistanceKm = max(1.0f, params.PlanetAndRange.z);
-    const float sliceCoord = saturate((distanceMeters * 0.001f) / maxDistanceKm);
+    // Non-linear t^2 slice distribution: fine resolution near the camera, smooth reach to maxDistanceKm
+    const float sliceCoord = sqrt(saturate((distanceMeters * 0.001f) / maxDistanceKm));
     const float w = clamp(sliceCoord, 0.5f / float(k_AerialPerspectiveSize), 1.0f - 0.5f / float(k_AerialPerspectiveSize));
     float4 ap = aerialPerspectiveLut.SampleLevel(linearClampSampler, float3(screenUv, w), 0.0f);
 
-    // Fade in smoothly from zero at distance 0 to the first slice center
-    const float firstSliceMeters = (maxDistanceKm * 1000.0f) / float(k_AerialPerspectiveSize);
+    // Fade in smoothly from zero at distance 0 to the first slice boundary
+    const float firstSliceMeters = (maxDistanceKm * 1000.0f) / float(k_AerialPerspectiveSize * k_AerialPerspectiveSize);
     const float nearFade = saturate(distanceMeters / max(1.0f, firstSliceMeters));
     ap.rgb *= nearFade;
     ap.a = lerp(1.0f, ap.a, nearFade);
@@ -610,9 +611,7 @@ void HillaireAerialPerspectiveCS(uint3 id : SV_DispatchThreadID, uniform Hillair
     const float phaseR = RayleighPhase(cosTheta);
     const float phaseM = CornetteShanksMiePhase(cosTheta, params.MieParameters.w);
 
-    const float sliceDepthKm = maxDistanceKm / float(k_AerialPerspectiveSize);
     const uint k_SubSteps = 2u;
-    const float dt = sliceDepthKm / float(k_SubSteps);
 
     float3 throughput = float3(1.0f);
     float3 inscatter = float3(0.0f);
@@ -620,6 +619,11 @@ void HillaireAerialPerspectiveCS(uint3 id : SV_DispatchThreadID, uniform Hillair
 
     for (uint slice = 0u; slice < k_AerialPerspectiveSize; ++slice)
     {
+        // Non-linear t^2 slice boundaries match SampleHillaireAerialPerspective's sqrt(d / maxDist) lookup
+        const float uEnd = float(slice + 1u) / float(k_AerialPerspectiveSize);
+        const float tEnd = maxDistanceKm * uEnd * uEnd;
+        const float dt = (tEnd - t) / float(k_SubSteps);
+
         for (uint sub = 0u; sub < k_SubSteps; ++sub)
         {
             const float tMid = t + 0.5f * dt;

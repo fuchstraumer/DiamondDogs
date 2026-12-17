@@ -56,6 +56,7 @@ namespace loom
         LM121 = 121, // A ring member has history, or a pass reads one with BindPrevious
         LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
         LM123 = 123, // A draw's form does not fit its shaders (mesh and vertex), or a mesh draw has vertex or index buffers
+        LM124 = 124, // An AsyncCompute pass does graphics work (a Draw pass, or a Record pass with a graphics use)
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -78,6 +79,7 @@ namespace loom
         LM309 = 309, // A path writes a key from outside the list that the list does not produce
         LM310 = 310, // A binding's tag string has a tag name Loom does not know (a warning)
         LM311 = 311, // A binding's tag string repeats a tag, or gives a bad value
+        LM312 = 312, // BindArray and the binding's array count differ, or a Bind names an array binding
 
         // Size
         LM401 = 401, // A binding needs a byte size that the resource does not have

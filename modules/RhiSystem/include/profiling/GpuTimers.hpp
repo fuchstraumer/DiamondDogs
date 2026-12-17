@@ -114,6 +114,9 @@ namespace rhi
         [[nodiscard]] std::optional<GpuTimingBlock> Latest() const;
         /** @brief Every block collected since the last call, oldest first (at most the last 1024) */
         [[nodiscard]] std::vector<GpuTimingBlock> TakeCompleted();
+        /** @brief The same blocks, into `out` (resized to their count). It swaps storage with `out`'s elements, so a
+         *  caller that keeps `out` from frame to frame allocates nothing once the capacities have grown */
+        void TakeCompleted(std::vector<GpuTimingBlock>& out);
         /** @brief The sum of TopLevelNanoseconds over the blocks collected since the last call: queue busy time, in
          *  whole nanoseconds. Any thread, so the transfer thread can collect while the frame reads */
         [[nodiscard]] double TakeBusyNanoseconds() noexcept;
@@ -164,11 +167,15 @@ namespace rhi
     {
     public:
         ScopedGpuTimer(GpuTimerBlock& block, std::string_view name);
+        /** @brief `hash` must equal HashGpuTimerName(name): a caller that opens the same scope each frame hashes once */
+        ScopedGpuTimer(GpuTimerBlock& block, uint64_t hash, std::string_view name);
         ~ScopedGpuTimer();
         ScopedGpuTimer(const ScopedGpuTimer&) = delete;
         ScopedGpuTimer& operator=(const ScopedGpuTimer&) = delete;
 
     private:
+        void begin(uint64_t hash, std::string_view name);
+
         GpuTimerBlock* block{ nullptr };
         uint32_t scope{ ~0u };
     };
@@ -186,6 +193,7 @@ namespace rhi
         void Collect([[maybe_unused]] uint64_t completed_before) noexcept {}
         [[nodiscard]] std::optional<GpuTimingBlock> Latest() const noexcept { return std::nullopt; }
         [[nodiscard]] std::vector<GpuTimingBlock> TakeCompleted() noexcept { return {}; }
+        void TakeCompleted(std::vector<GpuTimingBlock>& out) noexcept { out.clear(); }
         [[nodiscard]] double TakeBusyNanoseconds() noexcept { return 0.0; }
         [[nodiscard]] std::optional<double> Find([[maybe_unused]] uint64_t hash) const noexcept { return std::nullopt; }
         [[nodiscard]] std::optional<double> Find([[maybe_unused]] std::string_view name) const noexcept { return std::nullopt; }
@@ -208,6 +216,7 @@ namespace rhi
     {
     public:
         ScopedGpuTimer([[maybe_unused]] GpuTimerBlock& block, [[maybe_unused]] std::string_view name) noexcept {}
+        ScopedGpuTimer([[maybe_unused]] GpuTimerBlock& block, [[maybe_unused]] uint64_t hash, [[maybe_unused]] std::string_view name) noexcept {}
         ScopedGpuTimer(const ScopedGpuTimer&) = delete;
         ScopedGpuTimer& operator=(const ScopedGpuTimer&) = delete;
     };

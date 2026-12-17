@@ -161,6 +161,41 @@ is the sum of the mesh edges between a land cell and a water cell. Mean shelf wi
 The console line prints the final shelf fraction and width. `scripts/continuum/plot_shelf.py <png> <label>=<dir> ...`
 plots the entries over time.
 
+## Denudation (sphere, experiment, 2026-12-16; off by default)
+
+`--erosion-d=D` (km²/My, default 0) adds hillslope transport to the channel-flow edge flux in `ChannelFluxCS`: rock
+volume `D w dh / dist * edgeLen * dt` moves downhill between neighbours, where `dh` is the Airy freeboard difference
+(capped at the freeboard of the higher cell) and `w = freeboard / 1 km`, clamped to [0, 4]. Freeboard is measured from
+the initial sea level (-0.5 km). It is conservative (it moves T and its tracers like channel flow) and shares the
+channel substeps; its cost is one edge pass inside the existing substeps.
+
+Result on o8 `s41` 400 My, flexure gain 1.25 (author's ROIs at 60, 168, 248 and 396 My): it does not bring the plains
+back. Land below 0.5 km stays at 2-5 %, and the sea still falls to -1.44 km. It lowers peaks (frame 15 max 7.34 ->
+6.38 km at D = 300, 5.34 at 1000) but halves to thirds the local relief everywhere, the young belts included (edge
+roughness p90 1.07 -> 0.52 -> 0.32 km). Diffusion cannot lower flat high ground, which has no slope; it only smooths.
+The ledger error also rose from 5e-9 to about 2e-6, and pt_max from 24 to 29-39.
+
+The cause of the lost plains is the sea level (next section).
+
+## Sea level (sphere, 2026-12-16)
+
+The capture-time sea level comes from `--sea-level`:
+
+- `basin` (default): water volume = the t = 0 volume x (basin cells now / basin cells at t = 0). A basin cell has
+  T <= 20 km. Dynamic topography still floods and drains land locally, but the sea does not drift.
+- `volume`: the t = 0 water volume, held constant (physical, and the 5.2 behaviour).
+- `fixed`: -0.5 km (G2Earth: the 30 % land level).
+
+The solve uses Airy elevation for crust and a flat -4 km floor for open ocean; it does not read `ocean_elev`.
+
+Why `basin`: in `volume` mode on o8 `s41` 400 My the sea falls from -0.5 to -1.44 km. Continents thicken (mean
+T 35.5 -> 44 km) at near-constant crust volume, so their area falls from 61 % to 49 % of the sphere, the basins grow,
+and the same water spreads over more of them. On Earth, erosion and sediment rebuild margins and keep continental area
+near steady; L0 has neither yet. With the sea 0.9 km lower, land below 0.5 km fell from 16-30 % to 3-5 % in the
+author's ROIs. `basin` gives up exact water conservation to keep that signal out until the crust budget (5.4) and a
+sediment sink exist. Same run with `basin`: the sea stays between -0.43 and -0.67 km, land below 0.5 km is back to
+9-18 %, and local relief is unchanged (roughness p90 within 3 % of `volume`).
+
 ## Slice: erosion on one region (offline experiment, 2026-12-08)
 
 `scripts/continuum/continuum_slice.py` amplifies one region of a sphere run with an erosion layer (fastscapelib,
@@ -169,7 +204,8 @@ GPL-3.0, offline only; the erosion parts come from `scripts/planet_slice.py`).
 1. Run the sphere with raw frames around the time you want. Keep the same `--span-my` as the run you picked the
    region from: `noise_earth` builds its supercontinent cycle from the span. Example:
    `--order=8 --span-my=500 --capture-every-my=1 --dump-raw-window=76,86` (o8 raw frames are 19 MB each; the window
-   keeps the dump small). The run writes `raw_frames.json` (time and sea level per raw frame).
+   keeps the dump small). The run writes `raw_frames.json`: time and sea level per raw frame, and the elevation
+   law, so that readers such as PlanetView keep no copy of its constants.
 2. Save the inspector's ROI text (Shift+Drag, copy) to a file.
 3. `python continuum_slice.py --run <capture dir> --roi <roi file> --params slice_params.json --size 1024 --out <dir>`
 
@@ -195,6 +231,115 @@ the edge tractions). Ocean cells take the drive.
 comparison. Both stop the run when a step ends above the tolerance (`--pt-tol`, 1e-3 relative): a velocity that did not
 converge is wrong, and its frames look valid.
 
+**Solver log (2026-12-16).** Each run writes `solver_steps.csv` (step, time, iterations, relative residual before the
+first iteration and at exit), and `summary.json` gets `pt_iters_p50_p90_p99`, `pt_iters_cap` (`--mg-max-iters`,
+default 40), `pt_steps_at_cap` and `pt_iters_histogram`. Reference run (`s41` dispersed, n = 3, gain 1.25):
+
+| Order | Steps | p50 / p90 / p99 | Max | At cap |
+|---|---|---|---|---|
+| 7, 240 My | 674 | 6 / 8 / 12 | 22 | 0 |
+| 8, 400 My | 2581 | 7 / 10 / 14 | 33 (at 1.7 My) | 0 |
+
+The tail is the first 7 My (the start state settles) and a few single steps later (33.6, 51 and 252 My at o8). The
+residual before the first iteration is 0.5-1 of `|f|` even though the previous velocity is the start: in a
+high-contrast operator a small change in the stiff regions gives a large `A x` change, so it measures little.
+n = 1 at o7 gives max 12 (against 22 for n = 3): the lagged nonlinear viscosity makes about half of the tail.
+The histogram dips at 11 and rises at 12-13: the restart every 10 iterations (`k_BicgRestartIters`) costs about two.
+
+**Tail trials (2026-12-16, o8 `s41` 400 My, Profile build, cap 80):**
+
+| Trial | Mean | p99 | Max | GPU ms/step (solve) | Wall |
+|---|---|---|---|---|---|
+| base (edot tau 0.65 My, restart 10) | 7.33 | 14 | 33 | 83.3 (62.9) | 338 s |
+| `--edot-tau-my=1.3` | 7.43 | 14 | 23 | 84.1 (63.6) | 340 s |
+| `--edot-tau-my=2.6` | 7.60 | 15 | 43 | 85.5 (65.0) | 344 s |
+| `--bicg-restart=20` | 7.29 | 13 | 28 | 83.0 (62.5) | 337 s |
+| `--bicg-restart=1000` (none) | 7.31 | 14 | 29 | 83.1 (62.6) | 337 s |
+
+The final atlases look the same. The maximum is a single step that moves between 23 and 43 with small changes, so no
+knob removes it; a longer edot memory (`--edot-tau-my`, which under-relaxes the n = 3 viscosity) is not monotonic and
+stays at 0.65 My. Defaults now: `--mg-max-iters=80` (insurance: no cost on normal steps; tau 2.6 would have failed at
+40) and restart every 20 (`--bicg-restart`; float32 drift did not stall a run with no restart at all).
+
+**Where the time goes (o8, Nsight GPU Trace, 2026-12-16).** One traced step (s41 at about 16 My, Profile, GPU clocks
+locked to base, 9 BiCGStab iterations) is about 157 ms of GPU time. The GPU is busy for 95 % of the traced span: the
+barriers between dispatches total 1.3 ms in 217 ms, and the idle time between submits (host round trips) is about 8 ms
+per step. Every heavy pass is DRAM-bound (long-scoreboard stalls 85-97 %, DRAM 80-90 % of peak).
+
+| Part of one step | Dispatches | GPU ms (base clocks) |
+|---|---|---|
+| `MgSetupProbe` (26 colours x 2 axes x 5 passes; now `--gal-assemble=probe` only, "Direct assembly") | 260 | 34.5 |
+| `MgSetupRapL1`-`L7` and the rest of the setup | 36 | 13.4 |
+| BiCGStab iterations (two V-cycles each) | 208 per iteration | 9.3-9.9 per iteration |
+| `SmoothEdot_*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
+| Rest of the velocity group, transport, markers, prep | about 50 | 4.3 |
+
+`SmoothSweeps` grows as `(Lw/dx)^2`, so it is 4 times larger at each order; the probing count does not depend on the
+order. Inside an iteration, the level 0 smoother sweeps take about 38 % and level 1 about 27 %.
+
+**After direct assembly and the neighbour table (second trace, same step).** Setup 15.9 ms (`MgSetupAssembleL0`
+2.6, `MgSetupRapL1` 6.4), BiCGStab 9.1 ms per iteration, `SmoothEdot` 1.8 ms for all sweeps (10 us each, was 113),
+everything else about 5 ms. The iterations are now about three quarters of a step. o8 s41 400 My Release: 345.0 s
+(probes) -> 263.2 s (direct assembly) -> 216.8 s (neighbour table), 84 ms per step.
+
+**The neighbour table (`CellNbrs`, `CellNbrW`, `CellLand`, 2026-12-16).** Cell kernels found a neighbour through
+`CellEdges` -> `EdgeCells` -> `OtherCell`, and loaded a 16-byte `CellCoeff` only to test it for land. The mesh now
+stores each cell's 4 neighbours (`CellNbrs`, in `CellEdges` slot order) and its Laplacian weights
+`invArea * L_k / max(d_k, eps)` (`CellNbrW`, static); `CellLandCS` writes one word per cell after `PrepCellsCS` (bit 0
+the cell, bit 1 + k neighbour k; level 0 only). `SmoothEdotCS` reads only these and `SmoothIn`; `PtCellGradCS` and
+the assembly use them for neighbours and land tests. The step-0 solve is bit-identical to before (42 dumped buffers
+through 3 iterations); `SmoothEdot` changes by rounding (1.7 % of atlas pixels at 400 My). Most of the `SmoothEdot`
+gain is cache, not bytes: its working set is now about 37 MB, inside the 4080's 64 MB L2, where the old one (about
+110 MB of edge and cell data) went to DRAM on every sweep. Working sets that fit in L2 are the next lever for the
+solver.
+
+**Coarse residual: frame coordinates and 8 lanes per row (2026-12-16).** The level 1 residual ran at 35 % of DRAM
+bandwidth, 3 % SM: one thread per row walked about 26 blocks, and the lanes of a wave read slots about 400 bytes
+apart, so each step of the loop touched 32 cache lines. Two changes:
+- `GalToFrameCS` writes each coarse level's `MgX` as `float2` frame coordinates (`GalXF`) before every residual, so a
+  column gather is 8 bytes with no `CellPos` load and no basis. Alone this gave level 1 only 8-12 % (level 2+ 36 %):
+  the gather was not the limit.
+- `GalResidualCS` runs `k_GalRowLanes` = 8 lanes per row (CSR "vector" kernel): lane j takes slots j, j + 8, ..., so
+  a wave reads consecutive blocks, and `WaveReadLaneAt` with `lane ^ offset` (a subgroup shuffle) adds the 8 partial
+  sums. Level 1 residual 226-289 -> 117-130 us, at 92 % of DRAM bandwidth.
+Per BiCGStab iteration (o8, base clocks): 9.07 -> 6.96 ms; level 1 2.93 -> 1.42, level 2+ 1.05 -> 0.61, level 0
+unchanged at 3.98. Results change by summation order only (step-0 dumps within 7e-5 of each buffer's scale after 3
+iterations). o8 s41 400 My Release: 216.8 -> 180.7 s (70 ms per step; 345.0 s at the start of 2026-12-16), iterations
+7.31 mean, p50/p90/p99 7/10/13, max 29; o6 `--validation=full` clean.
+
+**Assembled level 0 smoother, 16-bit blocks, fused sweep (2026-12-16).** `--l0-smoother=assembled|matrix-free`
+(default assembled). Level 0 is DRAM-bound (87-91 %), so only fewer bytes help:
+- `GalPackHalfCS` (setup, every level that smooths) writes `GalBlocksH`: each block divided by its row's largest
+  magnitude (`GalRowScale`) and packed as 4 halves in 2 words (`f32tof16` / `f16tof32`, so no 16-bit device feature).
+  Only the V-cycle reads this copy; R A P and the smoother blocks read the float blocks, and BiCGStab applies the
+  exact matrix-free operator, so the 16-bit error (about 5e-4 of a row's largest entry) only changes the
+  preconditioner. Iterations did not change.
+- In `assembled` mode level 0 smooths and takes its residual like the coarse levels (`GalToFrameCS`, then the 8-lane
+  `GalResidualCS` or `GalSweepCS`) instead of `PtCellGradCS` + `PtEdgeTractionCS` + `GalJacobiFineCS`. With float
+  blocks it moved the same bytes as matrix-free (163 MB of blocks per pass) and was no faster; with 16-bit blocks the
+  level 0 residual is 212 us against about 320.
+- `GalSweepCS` fuses the residual and the update: the first lane of a row applies `x += omega B S^-1 r` itself. This is
+  safe because every lane gathers the old x from `GalXF`, not from `MgX`. A sweep is 2 passes (`GalToFrameCS`,
+  `GalSweepCS`); `GalUpdateCS` is gone. With `--dump-groups`, the `DbgAfterPreR` copy no longer shows a sweep residual
+  (sweeps do not write `MgR`).
+Per BiCGStab iteration (o8, base clocks): 6.96 ms -> 6.18 (16-bit coarse levels, matrix-free level 0) -> 5.35
+(assembled level 0, before the fused sweep). o8 s41 400 My Release: 180.7 s -> 167.0 (matrix-free level 0) -> 154.4
+(assembled, unfused) -> 146.0 (fused sweep; 56.6 ms per step, 345.0 s at the start of 2026-12-16; iterations 7.31
+mean, max 28, none at the cap). At o7 the assembled level 0 is slower (4.35 s against 3.97 s for 100 My): there the matrix-free
+working set is small enough to stay in L2. o6 `--validation=full` clean in both modes.
+
+The Profile timers (`gpu_ms_*`) under-count this: `MgSetupGroup` is credited to the "solve" slot, and about 13 % of
+the timer blocks are never collected (`gpu_blocks_seen` / `gpu_submits`). GPU timers exist only in the Profile and Debug
+configurations (`RHI_GPU_TIMERS_ENABLED` is 0 in Release, so Release prints `gpu_timers: compiled out`). `TickGroup`
+credits each collected timer block by its pass names (`GpuTimeBook`), because `LatestTimings()` is the previous group's
+frame. Use the trace for the split: `capture_runner --mode gputrace --trace-start-submits 1500 --trace-submit-count 30`.
+
+**A RunIf trial (2026-12-16, reverted).** A trial stopped the solve on the GPU (a convergence kernel wrote a run word;
+N iterations per submit, each under Loom's RunIf). Results matched the host loop step for step, but it was slower: o8
+136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Each predicated pass that ran cost more (+14 % on the
+solve at o7, +72 % at o8). The trace later showed that the host round trips are only about 8 ms per step, so the trial
+had little to gain. The trial code was removed; these numbers are its record.
+
 Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
 
@@ -207,7 +352,27 @@ scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
   each cell's tangent frame, `BuildTangentBasis`) for a cell and its neighbours and theirs. The CPU colours the cells
   so that no matrix row holds two cells of one colour (about 26 colours). Applying the operator to "frame axis k on
   every cell of colour c" then gives column k of every block of colour c, without overlap: 2 x colours applications
-  give the whole matrix.
+  give the whole matrix. `--gal-assemble=probe` keeps this path, as the reference for direct assembly.
+- **Direct assembly** (`GalAssembleL0CS`, every step, the default since 2026-12-16). The same blocks, written down
+  instead of probed: one thread per row, no atomics. The operator is linear, so the kernel differentiates
+  `PtCellGradCS`, `PtEdgeTractionCS` and `ApplyOpCS` by hand:
+  - row `i` gets `a_i I` on its diagonal, then `-invArea_i * sgn_e * traction_e` for each of its 4 edges;
+  - an edge traction (land on both sides) is `M_u (x_B - x_A) / dist + M_q dV/dt`, with
+    `M_u = L C ((4 / cN) n n^T + (1 / cN) t t^T)` and `M_q = L C (-(4 cT / cN) n n^T + 2 n t^T - (cT / cN) t t^T + t n^T)`
+    (`L` the edge length, `C` the harmonic edge coefficient, `cN` and `cT` the chord terms of the FVM correction);
+  - `dV/dt = 0.5 (grad_A t + grad_B t)`, and a land cell's gradient along `t` is `P_c sum_k h_k (x_nb - x_c)`
+    over its land neighbours, `h_k = 0.5 invArea_c len_k (n_out_k . P_c t)`;
+  - each term goes into block `(i, j)` as `B_i^T M (P B_j)`; ocean columns and ocean rows stay zero, as with probes.
+  Check: `--dump-groups-step=0` with each `--gal-assemble` mode, then compare the `GalBlocks` dumps. The two agree
+  within 5e-7 of each row's largest entry on every level 0 entry at o6 and o8 (10.2 M entries at o8, 61 k neighbour
+  pairs with C contrast above 100x), and within 2e-5 on the coarse levels. A planted error (one traction term dropped)
+  showed 190 k entries off by up to 8 %. A comparison at a later step does not work: the two runs drift apart within
+  the solver tolerance (964 land flips by step 200 at o8). o8 s41 400 My, Release, BARKBOX: 263.2 s against 345.0 s
+  with probes (-24 %, 102 against 134 ms per step); iterations 7.34 against 7.29 mean, p50/p90/p99 7/10/14 against
+  7/10/13, max 44 against 28 (the tail is chaotic: one-step changes moved it between 23 and 43 before). The atlases show
+  the same world; 2 % of pixels differ at 400 My. o6 `--validation=full`: exit 0, no messages, in both modes. The probe
+  buffers (`GalColour`, `GalProbeX`, `GalProbeY`) exist only in probe mode: a declared buffer that no pass uses gets
+  usage 0 (VUID-VkBufferCreateInfo-None-09500), and `--dump-groups` hides that by adding readback usage.
 - **Coarse operators** (`GalFrameWeightsCS`, then `GalRapCS`, every step). `A_{k+1} = R A_k P` with `R = P^T`, on block
   patterns that the CPU builds once (`BuildGalerkinPatterns`, the union over all land masks). Each block includes the
   change between the fine and coarse cells' tangent frames.

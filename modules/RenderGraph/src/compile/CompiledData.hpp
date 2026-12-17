@@ -65,6 +65,8 @@ namespace loom
         bool Initializes{ false };
         bool Previous{ false };     // BindPrevious: reads last frame's copy, never this frame's
         bool FrameStart{ false };   // BindFrameStart: every read of this use runs before this frame's writers
+        // BindArray elements only: a row that is not recordable does not stop the pass, and gets no barrier
+        bool Optional{ false };
     };
 
     // A Params statement's key, with the size and alignment of its type (LM704), and the bytes the shader takes.
@@ -151,6 +153,7 @@ namespace loom
         // shader declares, before narrowing: a storage texel buffer narrowed to ReadOnly is still a storage texel
         // buffer, and a WebGPU layout must match the WGSL declaration (read_write stays ReadWrite after a WriteOnly bind).
         std::vector<BindingSlot> Slots;
+        std::vector<ResourceIndex> ArrayElements;   // BindArray elements, BindingSlot::FirstElement
         std::vector<ResourceAccess> SlotReflectedAccess;
         std::vector<BoundPass> BoundPasses;
 

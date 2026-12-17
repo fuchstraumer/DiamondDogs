@@ -22,10 +22,8 @@ namespace
             io.DisplaySize = ImVec2{ 1280.0f, 720.0f };
             io.DeltaTime = 1.0f / 60.0f;
             io.IniFilename = nullptr;
-            unsigned char* pixels = nullptr;
-            int width = 0;
-            int height = 0;
-            io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+            // headless: no renderer uploads the atlas, so declare one that takes textures (1.92 protocol)
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
             ImGui::NewFrame();
         }
 

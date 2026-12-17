@@ -33,6 +33,39 @@ namespace continuum::sphere
         Steppes = 1,
     };
 
+    enum class CycleStyleKind : uint8_t
+    {
+        Invalid = 0,
+        Legacy = 1,
+        Dispersed = 2,
+        Ribbon = 3,
+    };
+
+    // How the capture-time sea level is found (continuum README, "Sea level").
+    enum class SeaLevelKind : uint8_t
+    {
+        Invalid = 0,
+        Basin = 1,
+        Volume = 2,
+        Fixed = 3,
+    };
+
+    // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
+    enum class GalAssembleKind : uint8_t
+    {
+        Invalid = 0,
+        Direct = 1,
+        Probe = 2,
+    };
+
+    // How the V-cycle smooths and takes the residual on level 0 (continuum README, "Assembled level 0 smoother").
+    enum class FineSmootherKind : uint8_t
+    {
+        Invalid = 0,
+        Assembled = 1,
+        MatrixFree = 2,
+    };
+
     struct Vec3d
     {
         double X;
@@ -51,6 +84,12 @@ namespace continuum::sphere
         double SwirlKmPerMy;       // peak speed around the source, counter-clockwise seen from above
         double DepositKm3PerYr;    // crust volume added per year (0: none)
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
+        double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
+        double SwellKm;            // signed dynamic topography amplitude in km (> 0 plume swell, < 0 downwelling trough)
+        Vec3d DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
+        double DriftRadPerMy;      // angular drift rate in rad/My (0: stationary)
+        double PulsePeriodMy;      // > 0: LFO pulse period in My (0: steady emission)
+        double PulsePhaseMy;       // LFO phase offset in My
         double StartMy;
         double RampInMy;
         double EndMy;
@@ -72,6 +111,7 @@ namespace continuum::sphere
         rhi::ValidationLayers Validation;
         bool TraitsEnabled;
         bool ThincEnabled;
+        bool MarkersEnabled;
         bool DumpRawFrames;
         double DumpRawFromMy;
         double DumpRawToMy;
@@ -80,11 +120,31 @@ namespace continuum::sphere
         double CaptureEveryMy;
         double BasalDragPaSPerM;
         double Argand;
+        double ExWKm;
+        double ChannelScale;
+        double TraitLog2Span;
+        double RheologyN;
+        double CollisionStallKm;
+        double ArcDepositRate;
+        double FlexureTeKm;
+        double FlexureGain;
+        double LipScale;
+        double DynamicTopoScale;
+        double HotspotScale;
+        double ErosionDKm2PerMy;
+        double EdotTauMy;
+        int32_t BicgRestartIters;
+        double CratonInteriorKm;
+        CycleStyleKind CycleStyle;
+        SeaLevelKind SeaLevel;
+        GalAssembleKind GalAssemble;
+        FineSmootherKind FineSmoother;
         double RiftOnsetStrain;
         uint32_t SheetScale;
         AtlasPaletteKind Palette;
         uint32_t Seed;
         double LandFraction;
+        std::string CommandLine;
         bool LoomFullBarriers;
         bool LoomHostFence;
         bool LoomPoison;
@@ -113,6 +173,8 @@ namespace continuum::sphere
         std::vector<uint32_t> EdgeCells;  // 2 uint32s/edge
         std::vector<float> EdgeNormalLen; // 4 floats/edge
         std::vector<float> EdgeMidDist;   // 4 floats/edge
+        std::vector<uint32_t> CellNbrs;   // 4 uint32s/cell: the cell across edge slot k of CellEdges
+        std::vector<float> CellNbrW;      // 4 floats/cell: invArea * L_k / d_k, the Laplacian weight of slot k
     };
 
     struct SphereSceneData
@@ -154,7 +216,11 @@ namespace continuum::sphere
         int32_t EdgeCount;
         int32_t SmoothSweeps;
         int32_t ChannelSubsteps;
+        int32_t FlexureSweeps;
         int32_t PartialCount;
+        int32_t MarkerTileCount;
+        int32_t MarkerPoolTiles;
+        int32_t MarkerMigrateCap;
         uint32_t SheetWidth;
         uint32_t SheetHeight;
         int64_t MantleSourceBytes;
@@ -163,6 +229,8 @@ namespace continuum::sphere
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         uint32_t ProbeColours;
+        GalAssembleKind GalAssemble;
+        FineSmootherKind FineSmoother;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
@@ -185,6 +253,9 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
+        loom::ResourceKey<loom::Buffer> GalXF;
+        loom::ResourceKey<loom::Buffer> GalBlocksH;
+        loom::ResourceKey<loom::Buffer> GalRowScale;
         loom::ResourceKey<loom::Buffer> GalRowStart;
         loom::ResourceKey<loom::Buffer> GalCols;
         loom::ResourceKey<loom::Buffer> GalBlocks;
@@ -207,11 +278,19 @@ namespace continuum::sphere
         GraphicsResource EdgeCells;
         GraphicsResource EdgeNormalLen;
         GraphicsResource EdgeMidDist;
+        GraphicsResource CellNbrs;
+        GraphicsResource CellNbrW;
         GraphicsResource Thickness;
         GraphicsResource Volc;
         GraphicsResource Trait;
         GraphicsResource Damage;
+        GraphicsResource Lip;
+        GraphicsResource LipDeposit;
         GraphicsResource Edot;
+        GraphicsResource OceanState;
+        GraphicsResource OceanElev;
+        GraphicsResource FlexureOffset;
+        GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
@@ -221,6 +300,14 @@ namespace continuum::sphere
         GraphicsResource NormResult;
         GraphicsResource NormReadback;
         GraphicsResource CellReadback;
+        GraphicsResource MarkerAllocator;
+        GraphicsResource RockFamily;
+        GraphicsResource ResurfaceAge;
+        GraphicsResource FoldField;
+        GraphicsResource MarkerHistory;
+        GraphicsResource MarkerAllocReadback;
+        GraphicsResource RockFamilyReadback;
+        GraphicsResource FoldFieldReadback;
     };
 
     // Shelf measure of one capture: crust below sea level and above the ocean floor
@@ -233,6 +320,9 @@ namespace continuum::sphere
         double ShelfOfCrustFrac;
         double CoastKm;
         double MeanShelfWidthKm;
+        double MeanLandThickKm;
+        double FilmFrac;
+        double MaxCfl;
     };
 
     struct StepTimings
@@ -241,6 +331,7 @@ namespace continuum::sphere
         double PtMs;
         double VelMs;
         double TransportMs;
+        double MarkerMs;
         double RenderMs;
     };
 
@@ -271,10 +362,18 @@ namespace continuum::sphere
         double FinalTMinKm;
         double FinalLandFrac;
         double MaxEdot;
+        double MaxCfl;
         double MaxRelResid;
         double WallSeconds;
         StepTimings Timings;
+        // Timer blocks credited and group submits: the share of frames the GPU times cover
+        int64_t GpuBlocksSeen;
+        int64_t GpuSubmits;
         std::vector<int32_t> PtItersPerStep;
+        // Per step: model time, relative residual before the first iteration and at exit (solver_steps.csv)
+        std::vector<float> StepTimeMy;
+        std::vector<float> PtInitResidPerStep;
+        std::vector<float> PtFinalResidPerStep;
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;
@@ -282,9 +381,24 @@ namespace continuum::sphere
         std::vector<float> CapturedVolc;
         std::vector<float> CapturedTrait;
         std::vector<float> CapturedDamage;
+        std::vector<float> CapturedLip;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;
+        std::vector<float> CapturedOceanElev;
+        std::vector<float> CapturedFlexureOffset;
+        std::vector<float> CapturedDynamicTopo;
+        std::vector<float> CapturedRockFamily;
+        std::vector<float> CapturedResurfaceAge;
+        std::vector<float> CapturedFoldStrike;
+        std::vector<float> CapturedFoldShortening;
+        std::vector<float> CapturedTerraneId;
+        std::vector<float> CapturedPeakBurial;
+        std::vector<float> CapturedPaleoLat;
+        std::vector<float> CapturedPeakDamage;
+        int32_t MarkerActiveTilesFinal;
+        int32_t MarkerOverflowCount;
+        int32_t MarkerLostCount;
         uint32_t PngWritten;
         uint32_t PngFailed;
     };

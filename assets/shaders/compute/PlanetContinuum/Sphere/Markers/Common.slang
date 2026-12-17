@@ -1,0 +1,288 @@
+implementing ContinuumSphere;
+__include Sphere.Bindings;
+__include Sphere.Common;
+
+// =============================================================================
+// Sparse 8x8 Tiled Marker-in-Cell: Constants, Packing, and Tangent-Frame Math
+// =============================================================================
+
+static const uint k_MarkerTileShift = 6u;
+static const uint k_MarkerTileCells = 64u;
+static const uint k_MarkerTileCapacity = 512u;
+static const uint k_MarkerNoTile = 0xFFFFFFFFu;
+static const uint k_MarkerAliveBit = 0x10u;
+static const uint k_MarkerFamilyMask = 0x0Fu;
+static const uint k_MarkerFamilyCount = 10u;
+static const uint k_MarkerMinPerCell = 3u;
+static const uint k_MarkerSeedPerCell = 4u;
+static const uint k_MarkerMaxPerCell = 8u;
+
+// Meta word bit layout (32 bits total):
+//   bits  0..3  (4b): rockFamily   (0..9)
+//   bit   4     (1b): alive
+//   bits  5..15 (11b): terraneId   (0..2047, 0 = none/ocean)
+//   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
+//   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
+//   bits 29..31 (3b): peakDamage   (D in [0, 1.5] -> 0..7, ~0.21 steps)
+static const uint k_MetaTerraneShift = 5u;
+static const uint k_MetaTerraneMask = 0x7FFu;
+static const uint k_MetaPeakThickShift = 16u;
+static const uint k_MetaPeakThickMask = 0x7Fu;
+static const uint k_MetaPaleoLatShift = 23u;
+static const uint k_MetaPaleoLatMask = 0x3Fu;
+static const uint k_MetaPeakDamageShift = 29u;
+static const uint k_MetaPeakDamageMask = 0x07u;
+static const float k_MetaPeakDamageMax = 1.5f;
+
+static const int k_AllocSlotFreeTop = 0;
+static const int k_AllocSlotOverflow = 1;
+static const int k_AllocSlotMigrateCount = 2;
+static const int k_AllocSlotLostCount = 3;
+static const uint k_AllocFreeBase = 4u;
+
+static const float k_MarkerSeedThickKm = 0.5f;
+static const float k_MarkerAliveThickKm = 0.25f;
+
+// Stiffness trait per rock_family (contract v2 order 0..6 + planetary surface families 7..9).
+// Single source of truth for Trait (LD3).
+static const float k_FamilyStiffness[10] =
+{
+    0.85f,  // 0: mafic_volcanic (flood basalt / LIP / ocean shields)
+    0.25f,  // 1: felsic_volcanic (arc volcanics / continental calderas)
+    0.85f,  // 2: granitic (craton shields / granitoid batholiths)
+    -0.60f, // 3: sandstone
+    -0.70f, // 4: shale_slate (weak mobile margin / mudstone)
+    -0.30f, // 5: limestone
+    0.10f,  // 6: metamorphic (deformed basement)
+    -0.40f, // 7: impact_breccia (fractured impact melt/breccia sheet)
+    -0.75f, // 8: regolith (unconsolidated weathered plains cover)
+    -0.85f, // 9: ice_rich (cryospheric / permafrost-rich crust)
+};
+
+groupshared uint gs_MarkerKeyHi[k_MarkerTileCapacity];
+groupshared uint gs_MarkerKeyLo[k_MarkerTileCapacity];
+groupshared uint gs_CellStart[k_MarkerTileCells];
+groupshared uint gs_CellEnd[k_MarkerTileCells];
+groupshared uint gs_CellProtoSlot[k_MarkerTileCells];
+groupshared uint gs_TilePrefix[k_MarkerTileCells];
+groupshared uint gs_TileScratch[4];
+
+internal float2 OctEncode(float3 p)
+{
+    const float invL1 = 1.0f / max(abs(p.x) + abs(p.y) + abs(p.z), k_SmallEps);
+    float2 o = p.xy * invL1;
+
+    if (p.z < 0.0f)
+    {
+        const float2 signs = float2((o.x >= 0.0f) ? 1.0f : -1.0f, (o.y >= 0.0f) ? 1.0f : -1.0f);
+        o = (1.0f - abs(o.yx)) * signs;
+    }
+
+    return o;
+}
+
+internal float3 OctDecode(float2 o)
+{
+    const float z = 1.0f - abs(o.x) - abs(o.y);
+    float2 xy = o;
+
+    if (z < 0.0f)
+    {
+        const float2 signs = float2((o.x >= 0.0f) ? 1.0f : -1.0f, (o.y >= 0.0f) ? 1.0f : -1.0f);
+        xy = (1.0f - abs(o.yx)) * signs;
+    }
+
+    return normalize(float3(xy.x, xy.y, z));
+}
+
+// Deterministic 6-face cube tangent basis (singularity-free everywhere on the unit sphere).
+internal void CubeTangentBasis(float3 p, out float3 t1, out float3 t2)
+{
+    const float3 ap = abs(p);
+    const bool yDominant = (ap.y >= ap.x) && (ap.y >= ap.z);
+    const float3 refUp = yDominant ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
+    t1 = normalize(cross(refUp, p));
+    t2 = cross(p, t1);
+}
+
+// Exact minimal-rotation parallel transport of a tangent vector from unit p0 to unit p1.
+internal float3 ParallelTransport(float3 v, float3 p0, float3 p1)
+{
+    const float denom = max(1.0f + dot(p0, p1), 1e-4f);
+    float3 vNew = v - (dot(v, p1) / denom) * (p0 + p1);
+    return ProjectTangent(vNew, p1);
+}
+
+internal uint PackMarkerHalfs(float resurfaceTimeMy, float lipKm)
+{
+    const uint lo = f32tof16(max(resurfaceTimeMy, 0.0f));
+    const uint hi = f32tof16(max(lipKm, 0.0f));
+    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+}
+
+internal float UnpackResurfaceTimeMy(uint packedHalfs)
+{
+    return f16tof32(packedHalfs & 0xFFFFu);
+}
+
+internal float UnpackLipKm(uint packedHalfs)
+{
+    return f16tof32((packedHalfs >> 16u) & 0xFFFFu);
+}
+
+internal uint EncodePeakThick(float thickKm)
+{
+    return min(uint(max(thickKm, 0.0f) + 0.5f), k_MetaPeakThickMask);
+}
+
+internal float DecodePeakThick(uint meta)
+{
+    return float((meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask);
+}
+
+internal uint EncodePaleoSinLat(float sinLat)
+{
+    return uint(clamp(sinLat * 0.5f + 0.5f, 0.0f, 1.0f) * float(k_MetaPaleoLatMask) + 0.5f);
+}
+
+internal float DecodePaleoSinLat(uint meta)
+{
+    return (float((meta >> k_MetaPaleoLatShift) & k_MetaPaleoLatMask) / float(k_MetaPaleoLatMask)) * 2.0f - 1.0f;
+}
+
+internal uint EncodePeakDamage(float dmg)
+{
+    return uint(clamp(dmg / k_MetaPeakDamageMax, 0.0f, 1.0f) * float(k_MetaPeakDamageMask) + 0.5f);
+}
+
+internal float DecodePeakDamage(uint meta)
+{
+    return (float((meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask) / float(k_MetaPeakDamageMask)) * k_MetaPeakDamageMax;
+}
+
+internal uint UnpackTerraneId(uint meta)
+{
+    return (meta >> k_MetaTerraneShift) & k_MetaTerraneMask;
+}
+
+internal uint PackMarkerMetaFull(uint rockFamily,
+                                 bool alive,
+                                 uint terraneId,
+                                 float peakThickKm,
+                                 float paleoSinLat,
+                                 float peakDamage)
+{
+    return (rockFamily & k_MarkerFamilyMask)
+        | (alive ? k_MarkerAliveBit : 0u)
+        | ((terraneId & k_MetaTerraneMask) << k_MetaTerraneShift)
+        | (EncodePeakThick(peakThickKm) << k_MetaPeakThickShift)
+        | (EncodePaleoSinLat(paleoSinLat) << k_MetaPaleoLatShift)
+        | (EncodePeakDamage(peakDamage) << k_MetaPeakDamageShift);
+}
+
+internal uint UpdateMarkerMetaPeaks(uint meta, float thickKm, float damage)
+{
+    const uint oldThick = (meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask;
+    const uint newThick = max(oldThick, EncodePeakThick(thickKm));
+    const uint oldDmg = (meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask;
+    const uint newDmg = max(oldDmg, EncodePeakDamage(damage));
+    const uint clearMask = ~((k_MetaPeakThickMask << k_MetaPeakThickShift) | (k_MetaPeakDamageMask << k_MetaPeakDamageShift));
+    return (meta & clearMask) | (newThick << k_MetaPeakThickShift) | (newDmg << k_MetaPeakDamageShift);
+}
+
+internal uint CoarseProvinceOfCell(uint cellIdx)
+{
+    const uint shift = (Uniforms.Order > 2u) ? (2u * (Uniforms.Order - 2u)) : 0u;
+    return cellIdx >> shift;
+}
+
+internal uint HashUint(uint x)
+{
+    x ^= x >> 16u;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15u;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+internal void HashOctPos(float2 octPos, out uint h1, out uint h2)
+{
+    const uint x = asuint(octPos.x);
+    const uint y = asuint(octPos.y);
+    h1 = HashUint(x ^ HashUint(y + 0x9E3779B9u));
+    h2 = HashUint(y ^ HashUint(x + 0x85EBCA6Bu));
+}
+
+// Clamps the singular values of a 2x2 deformation gradient F = [[x, y], [z, w]] to [minSv, maxSv]
+// via exact 2x2 SVD only when a bound is exceeded, preserving principal stretch directions and orientation.
+internal float4 ClampDeformationGradient(float4 F, float minSv, float maxSv)
+{
+    const float c00 = F.x * F.x + F.z * F.z;
+    const float c01 = F.x * F.y + F.z * F.w;
+    const float c11 = F.y * F.y + F.w * F.w;
+    const float tr = c00 + c11;
+    const float diff = c00 - c11;
+    const float rad = sqrt(max(0.25f * diff * diff + c01 * c01, 0.0f));
+    const float lam1 = max(0.5f * tr + rad, 0.0f);
+    const float lam2 = max(0.5f * tr - rad, 0.0f);
+    const float s1 = sqrt(lam1);
+    const float s2 = sqrt(lam2);
+
+    if (s1 <= maxSv && s2 >= minSv)
+    {
+        return F;
+    }
+
+    float2 v1 = float2(1.0f, 0.0f);
+
+    if (rad > 1e-6f)
+    {
+        v1 = (abs(c01) > 1e-7f)
+            ? normalize(float2(lam1 - c11, c01))
+            : ((c00 >= c11) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f));
+    }
+
+    const float2 v2 = float2(-v1.y, v1.x);
+    const float2 fv1 = float2(F.x * v1.x + F.y * v1.y, F.z * v1.x + F.w * v1.y);
+    const float fv1Len = length(fv1);
+    const float2 u1 = (fv1Len > k_SmallEps) ? (fv1 / fv1Len) : float2(1.0f, 0.0f);
+    const float detSign = ((F.x * F.w - F.y * F.z) >= 0.0f) ? 1.0f : -1.0f;
+    const float2 u2 = float2(-u1.y, u1.x) * detSign;
+
+    const float s1c = clamp(s1, minSv, maxSv);
+    const float s2c = clamp(s2, minSv, maxSv);
+
+    return float4(
+        s1c * u1.x * v1.x + s2c * u2.x * v2.x,
+        s1c * u1.x * v1.y + s2c * u2.x * v2.y,
+        s1c * u1.y * v1.x + s2c * u2.y * v2.x,
+        s1c * u1.y * v1.y + s2c * u2.y * v2.y);
+}
+
+internal float3 JitterCellPosition(uint cellIdx, uint slotSeed, float3 cellCenter)
+{
+    float3 b1, b2;
+    BuildTangentBasis(cellCenter, b1, b2);
+    const uint h1 = HashUint(cellIdx * 747796405u + slotSeed * 2891336453u + 1u);
+    const uint h2 = HashUint(h1 ^ 0x9E3779B9u);
+    const float u = (float(h1 & 0xFFFFu) / 65535.0f - 0.5f) * 0.55f;
+    const float v = (float(h2 & 0xFFFFu) / 65535.0f - 0.5f) * 0.55f;
+    const float dAng = Uniforms.DxKm / max(Uniforms.PlanetRadiusKm, 1.0f);
+    return normalize(cellCenter + (b1 * u + b2 * v) * dAng);
+}
+
+internal uint InitialFamilyFromTrait(float traitNorm)
+{
+    if (traitNorm > 0.30f)
+    {
+        return 2u; // granitic craton
+    }
+
+    if (traitNorm > -0.20f)
+    {
+        return 6u; // metamorphic basement
+    }
+
+    return 4u; // shale_slate weak margin
+}

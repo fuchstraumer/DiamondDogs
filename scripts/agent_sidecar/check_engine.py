@@ -5,7 +5,7 @@
 
 checks compares independent results: two captures of a paused sea with TAA off, a region against a crop of the full
 capture, the downsample against a linear box average, pixels against the PNG, one held time reached by a jump and by
-steps, raw targets against each other (Hi-Z against the depth it reduces), the auto exposure against numpy and
+steps, raw targets against each other (the opaque depth copy against the scene depth), the auto exposure against numpy and
 against the same exposure set by hand, and the GPU timings against numpy and against their own nesting. It needs the MCP SDK, numpy and Pillow, so run it with the Python that has them.
 demo captures the default sea, a shallow gale and a glassy swell from one fixed camera, and stacks them.
 """
@@ -114,7 +114,7 @@ def run_target_checks(client, screen):
     at the metered exposure with the image at the same exposure set by hand."""
     width, height = screen
     expected_sizes = {"scene": (width, height, 4, 2), "normal_sigma": (width, height, 4, 2),
-                      "ocean_depth": (width, height, 1, 4), "hiz": ((width + 1) // 2, (height + 1) // 2, 1, 4),
+                      "ocean_depth": (width, height, 1, 4), "opaque_depth": (width, height, 1, 4),
                       "exposure_state": (1, 1, 4, 4), "exposure_ev": (1, 1, 1, 4)}
 
     for name, (target_width, target_height, channels, bytes_per_channel) in expected_sizes.items():
@@ -129,13 +129,12 @@ def run_target_checks(client, screen):
     _, second = target(client, "scene")
     check(first.tobytes() == second.tobytes(), "two raw captures of the held scene are identical")
 
-    # Hi-Z keeps the nearest depth of each 2x2 block, and reverse Z makes that the largest. An odd size clamps the block
+    # The opaque depth is SceneDeferred's copy from before the water draw. OceanFft has no opaque producer, so it is
+    # the cleared far plane everywhere, and the water is in the scene depth only
     _, depth = target(client, "ocean_depth")
-    _, hiz = target(client, "hiz")
-    padded = numpy.pad(depth[..., 0], ((0, height % 2), (0, width % 2)), mode="edge")
-    blocks = padded.reshape(padded.shape[0] // 2, 2, padded.shape[1] // 2, 2).max(axis=(1, 3))
-    check(numpy.array_equal(blocks, hiz[..., 0]) and depth.max() > 0.0,
-          f"hiz equals the 2x2 maximum of ocean_depth in every texel (depth max {float(depth.max()):.6f})")
+    _, opaque = target(client, "opaque_depth")
+    check(not opaque.any() and depth.max() > 0.0,
+          f"opaque_depth is the far plane everywhere, and ocean_depth has water (depth max {float(depth.max()):.6f})")
 
     luminance = first[..., :3].astype(numpy.float64) @ AP1_Y
     mean_log = numpy.clip(numpy.log2(numpy.maximum(1e-4, luminance)), -8.0, 4.0).mean()
@@ -218,7 +217,7 @@ def run_timing_checks(client, timers_expected):
     check((not reply["Optimized"]) == ("Debug build" in " ".join(report["warnings"])),
           f"the warnings match the build: {report['warnings']}")
 
-    expected = ("Ocean scene pass", "Deferred Lighting", "Hi-Z Downsample", "TAA Resolve", "Auto Exposure")
+    expected = ("Ocean.Surface.GBuffer", "Ocean.Water.Lighting", "Ocean.Temporal.TaaResolve", "Ocean.Temporal.AutoExposure")
     missing = [name for name in expected if by_name.get(name, {}).get("Time", {}).get("Frames") != TIMING_FRAMES]
     check(not missing, f"every frame has the expected scopes (missing: {missing})")
 
@@ -253,19 +252,19 @@ def run_timing_checks(client, timers_expected):
           f"the mean busy time {reply['Busy']['MeanUs']:.2f} us is the sum of the top scopes, {top:.2f} us")
 
     # nanoseconds read as microseconds, or the reverse, fails one of these by a factor of 1000
-    lighting = by_name["Deferred Lighting"]["Time"]["MedianUs"]
+    lighting = by_name["Ocean.Water.Lighting"]["Time"]["MedianUs"]
     check(5.0 < lighting and reply["Busy"]["MeanUs"] <= 1.05 * reply["FrameIntervalUs"],
-          f"Deferred Lighting takes {lighting:.1f} us, and the GPU is busy {reply['Busy']['MeanUs']:.0f} us of each "
+          f"Ocean.Water.Lighting takes {lighting:.1f} us, and the GPU is busy {reply['Busy']['MeanUs']:.0f} us of each "
           f"{reply['FrameIntervalUs']:.0f} us frame")
 
     # this set is answered in an earlier frame than the timings request
     client.json_tool("set", {"path": "ocean.exposure.Auto", "value": False})
     _, off, off_names = timings(client, 10)
-    check(off["Frames"] == 10 and "Auto Exposure" not in off_names,
+    check(off["Frames"] == 10 and "Ocean.Temporal.AutoExposure" not in off_names,
           "with auto exposure off, no measured frame has its scope")
     client.json_tool("set", {"path": "ocean.exposure.Auto", "value": True})
     _, on, on_names = timings(client, 10)
-    frames_with = on_names.get("Auto Exposure", {}).get("Time", {}).get("Frames")
+    frames_with = on_names.get("Ocean.Temporal.AutoExposure", {}).get("Time", {}).get("Frames")
     check(frames_with == 10, f"with auto exposure on again, every measured frame has its scope: {frames_with} of 10")
 
     is_error, text, _ = client.tool("call", {"name": "frame.timings", "arguments": {"Frames": 0}})

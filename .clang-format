@@ -1,14 +1,20 @@
 ---
+# Run this only on changed lines (`git clang-format`), never on a whole file. Most files predate these settings.
+# It cannot place a braced initializer's opening brace on its own line, or keep sibling calls wrapped alike.
+# .github/copilot-instructions.md lists those cases, and it wins where this file disagrees.
 Language: Cpp
 BasedOnStyle: LLVM
 
 IndentWidth: 4
 UseTab: Never # use spaces because it's ontologically correct
-NamespaceIndentation: Inner # only indent for things like detail::
-IndentAccessModifiers: false
-AccessModifierOffset: -4
 ColumnLimit: 110
 PenaltyReturnTypeOnItsOwnLine: 1000000
+
+# Google-style top level: the outermost namespace body is not indented; detail:: and other child namespaces are
+NamespaceIndentation: Inner
+FixNamespaceComments: false
+IndentAccessModifiers: false
+AccessModifierOffset: -4
 
 AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: None
@@ -20,12 +26,16 @@ InsertBraces: true
 BreakBeforeBraces: Allman
 Cpp11BracedListStyle: false
 
+# One argument or parameter per line, aligned after the open paren, when a call doesn't fit on one line.
+# Align (not BlockIndent) also keeps the closing paren and noexcept/const on the last line (it drives me insane).
 BinPackArguments: false
 BinPackParameters: false
-# use this to make sure closing paren and noexcept/const aren't broken to newline
-# (it drives me insane)
 AlignAfterOpenBracket: Align
+# without this, clang-format moves every argument to one line under the call instead
+AllowAllArgumentsOnNextLine: false
 
+# colon stays on the declaration line, one initializer per line
+BreakConstructorInitializers: AfterColon
 PackConstructorInitializers: Never
 ConstructorInitializerIndentWidth: 4
 AlignConsecutiveDeclarations: None

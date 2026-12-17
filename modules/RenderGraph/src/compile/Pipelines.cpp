@@ -93,7 +93,7 @@ namespace
             }
 
             const FrozenPass& pass = data.Frozen.Passes[pipeline.LayoutPass];
-            const std::vector<lodestone::manifest::EntryPointInstanceView> instances =
+            const bind::PassInstanceList instances =
                 bind::PassInstances(resolved.Passes[pipeline.LayoutPass]);
 
             for (size_t instanceIndex = 0u; instanceIndex < instances.size(); ++instanceIndex)

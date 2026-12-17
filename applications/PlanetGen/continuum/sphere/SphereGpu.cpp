@@ -1,6 +1,7 @@
 #include "SphereGpu.hpp"
 #include "CommandBuffer.hpp"
 #include "CommandPool.hpp"
+#include "CompiledGraph.hpp"
 #include "Device.hpp"
 #include "Fence.hpp"
 #include "FrameCapture.hpp"
@@ -76,6 +77,49 @@ namespace continuum::sphere
         return true;
     }
 
+    bool CreateAndSupplyHostWriteBufferBytes(ResourceContext& resources,
+                                             loom::Graph& graph,
+                                             loom::ResourceKey<loom::Buffer> key,
+                                             std::span<const std::byte> initial_bytes,
+                                             std::string_view name,
+                                             GraphicsResource& out_handle)
+    {
+        const RhiBufferResourceData init{ initial_bytes, 0u };
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::CPUToGPU;
+        info.Usage = BufferUsageBits::ComputeShaderUAV;
+        info.Size = initial_bytes.size();
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool UploadHostFloats(ResourceContext& resources,
+                          GraphicsResource dst,
+                          std::span<const float> src)
+    {
+        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
+
+        if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << "PlanetContinuumSphere: host buffer map failed\n";
+            return false;
+        }
+
+        std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
+        rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
+        return resources.Wait(unmapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+    }
+
     bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
                                       loom::Graph& graph,
                                       loom::ResourceKey<loom::Buffer> key,
@@ -124,13 +168,42 @@ namespace continuum::sphere
         return true;
     }
 
+    bool BuildGpuTimeBook(const loom::Graph& graph, std::span<const GpuTimeGroup> groups, GpuTimeBook& out_book)
+    {
+        out_book.SlotOfHash.clear();
+        out_book.Ms.fill(0.0);
+        out_book.LastSubmission = 0u;
+        out_book.BlocksSeen = 0;
+        out_book.Submits = 0;
+
+        const loom::CompiledGraph& compiled = graph.Compiled();
+        const std::vector<loom::KeyRef> passKeys = compiled.PassKeys();
+
+        for (const GpuTimeGroup& entry : groups)
+        {
+            const std::optional<std::span<const int32_t>> passes = compiled.TriggerSetOf(entry.Group.ToRef());
+
+            if (!passes.has_value())
+            {
+                std::cerr << std::format("PlanetContinuumSphere: no trigger set for '{}'\n", entry.Group.Name);
+                return false;
+            }
+
+            for (const int32_t pass : *passes)
+            {
+                const uint64_t hash = rhi::HashGpuTimerName(passKeys[static_cast<size_t>(pass)].Name);
+                out_book.SlotOfHash.insert_or_assign(hash, entry.Slot);
+            }
+        }
+
+        return true;
+    }
+
     bool TickGroup(loom::Graph& graph,
                    ResourceContext& resources,
                    loom::PassGroupKey group,
-                   double& out_gpu_ms)
+                   GpuTimeBook& book)
     {
-        out_gpu_ms = 0.0;
-
         const std::optional<std::span<const int32_t>> triggerSet = graph.Compiled().TriggerSetOf(group.ToRef());
         const int32_t expectedRan = triggerSet.has_value() ? static_cast<int32_t>(triggerSet->size()) : 0;
 
@@ -160,13 +233,23 @@ namespace continuum::sphere
                     return false;
                 }
 
+                ++book.Submits;
                 const std::optional<rhi::GpuTimingBlock> timings = graph.LatestTimings();
 
-                if (timings.has_value())
+                // Count each collected block once; credit each scope to the slot of the pass that opened it
+                if (timings.has_value() && timings->Submission > book.LastSubmission)
                 {
+                    book.LastSubmission = timings->Submission;
+                    ++book.BlocksSeen;
+
                     for (const rhi::GpuTiming& timing : timings->Timings)
                     {
-                        out_gpu_ms += static_cast<double>(timing.Nanoseconds) * 1e-6;
+                        const auto found = book.SlotOfHash.find(timing.Hash);
+
+                        if (timing.Depth == 0u && found != book.SlotOfHash.end())
+                        {
+                            book.Ms[static_cast<size_t>(found->second)] += timing.Nanoseconds * 1e-6;
+                        }
                     }
                 }
 

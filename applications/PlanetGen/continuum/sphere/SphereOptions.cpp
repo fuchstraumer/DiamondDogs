@@ -29,11 +29,12 @@ namespace continuum::sphere
             .PtCfl = 0.35f,
             .PtMaxIters = 2048,
             .Solver = SolverKind::Multigrid,
-            .MgMaxIters = 40,
+            .MgMaxIters = 80,
             .MgSetupEvery = k_MgSetupEverySteps,
             .Validation = rhi::ValidationLayers::Full,
             .TraitsEnabled = true,
             .ThincEnabled = true,
+            .MarkersEnabled = true,
             .DumpRawFrames = false,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
@@ -42,11 +43,31 @@ namespace continuum::sphere
             .CaptureEveryMy = 0.0,
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
             .Argand = k_Argand,
+            .ExWKm = k_ExWKm,
+            .ChannelScale = 1.0,
+            .TraitLog2Span = 2.0,
+            .RheologyN = 1.0,
+            .CollisionStallKm = 0.0,
+            .ArcDepositRate = 0.0,
+            .FlexureTeKm = 0.0,
+            .FlexureGain = 1.0,
+            .LipScale = 1.0,
+            .DynamicTopoScale = 1.0,
+            .HotspotScale = 1.0,
+            .ErosionDKm2PerMy = 0.0,
+            .EdotTauMy = k_TauEMy,
+            .BicgRestartIters = k_BicgRestartIters,
+            .CratonInteriorKm = 36.0,
+            .CycleStyle = CycleStyleKind::Legacy,
+            .SeaLevel = SeaLevelKind::Basin,
+            .GalAssemble = GalAssembleKind::Direct,
+            .FineSmoother = FineSmootherKind::Assembled,
             .RiftOnsetStrain = k_DamageSoftScale,
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
             .LandFraction = k_NoiseLandFraction,
+            .CommandLine = {},
             .LoomFullBarriers = false,
             .LoomHostFence = false,
             .LoomPoison = false,
@@ -64,6 +85,29 @@ namespace continuum::sphere
 
     bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
     {
+        out_options.CommandLine.clear();
+
+        for (size_t idx = 0u; idx < arguments.size(); ++idx)
+        {
+            if (idx > 0u)
+            {
+                out_options.CommandLine.push_back(' ');
+            }
+
+            const std::string_view token{ arguments[idx] };
+
+            if (token.find(' ') != std::string_view::npos)
+            {
+                out_options.CommandLine.push_back('"');
+                out_options.CommandLine.append(token);
+                out_options.CommandLine.push_back('"');
+            }
+            else
+            {
+                out_options.CommandLine.append(token);
+            }
+        }
+
         for (size_t idx = 1u; idx < arguments.size(); ++idx)
         {
             const std::string_view arg{ arguments[idx] };
@@ -156,6 +200,150 @@ namespace continuum::sphere
             {
                 out_options.Argand = std::clamp(std::stod(std::string(arg.substr(9u))), 0.2, 20.0);
             }
+            else if (arg.starts_with("--ex-w="))
+            {
+                out_options.ExWKm = std::max(std::stod(std::string(arg.substr(7u))), 0.0);
+            }
+            else if (arg.starts_with("--channel-scale="))
+            {
+                out_options.ChannelScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 10.0);
+            }
+            else if (arg.starts_with("--trait-span="))
+            {
+                out_options.TraitLog2Span = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 4.0);
+            }
+            else if (arg.starts_with("--rheology-n="))
+            {
+                out_options.RheologyN = std::clamp(std::stod(std::string(arg.substr(13u))), 1.0, 10.0);
+            }
+            else if (arg.starts_with("--collision-stall-km="))
+            {
+                out_options.CollisionStallKm = std::max(std::stod(std::string(arg.substr(21u))), 0.0);
+            }
+            else if (arg.starts_with("--arc-rate="))
+            {
+                out_options.ArcDepositRate = std::clamp(std::stod(std::string(arg.substr(11u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--flexure-te="))
+            {
+                out_options.FlexureTeKm = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 120.0);
+            }
+            else if (arg.starts_with("--flexure-gain="))
+            {
+                out_options.FlexureGain = std::clamp(std::stod(std::string(arg.substr(15u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--lip-scale="))
+            {
+                out_options.LipScale = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--dynamic-topo-scale="))
+            {
+                out_options.DynamicTopoScale = std::clamp(std::stod(std::string(arg.substr(21u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--hotspot-scale="))
+            {
+                out_options.HotspotScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--edot-tau-my="))
+            {
+                out_options.EdotTauMy = std::clamp(std::stod(std::string(arg.substr(14u))), 0.05, 50.0);
+            }
+            else if (arg.starts_with("--bicg-restart="))
+            {
+                out_options.BicgRestartIters = std::clamp(std::stoi(std::string(arg.substr(15u))), 1, 1000);
+            }
+            else if (arg.starts_with("--erosion-d="))
+            {
+                out_options.ErosionDKm2PerMy = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5000.0);
+            }
+            else if (arg.starts_with("--craton-interior-km="))
+            {
+                out_options.CratonInteriorKm = std::clamp(std::stod(std::string(arg.substr(21u))), 20.0, 50.0);
+            }
+            else if (arg == "--tectonic-v2")
+            {
+                out_options.CycleStyle = CycleStyleKind::Dispersed;
+            }
+            else if (arg.starts_with("--cycle-style="))
+            {
+                const std::string_view val = arg.substr(14u);
+
+                if (val == "legacy")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Legacy;
+                }
+                else if (val == "dispersed")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Dispersed;
+                }
+                else if (val == "ribbon")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Ribbon;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, or ribbon)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--sea-level="))
+            {
+                const std::string_view val = arg.substr(12u);
+
+                if (val == "basin")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Basin;
+                }
+                else if (val == "volume")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Volume;
+                }
+                else if (val == "fixed")
+                {
+                    out_options.SeaLevel = SeaLevelKind::Fixed;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --sea-level={} (expected basin, volume, or fixed)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--l0-smoother="))
+            {
+                const std::string_view val = arg.substr(14u);
+
+                if (val == "assembled")
+                {
+                    out_options.FineSmoother = FineSmootherKind::Assembled;
+                }
+                else if (val == "matrix-free")
+                {
+                    out_options.FineSmoother = FineSmootherKind::MatrixFree;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --l0-smoother={} (expected assembled or matrix-free)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--gal-assemble="))
+            {
+                const std::string_view val = arg.substr(15u);
+
+                if (val == "direct")
+                {
+                    out_options.GalAssemble = GalAssembleKind::Direct;
+                }
+                else if (val == "probe")
+                {
+                    out_options.GalAssemble = GalAssembleKind::Probe;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --gal-assemble={} (expected direct or probe)\n", val);
+                    return false;
+                }
+            }
             else if (arg.starts_with("--rift-onset="))
             {
                 out_options.RiftOnsetStrain = std::stod(std::string(arg.substr(13u)));
@@ -224,6 +412,14 @@ namespace continuum::sphere
             else if (arg == "--dump-raw")
             {
                 out_options.DumpRawFrames = true;
+            }
+            else if (arg == "--no-markers")
+            {
+                out_options.MarkersEnabled = false;
+            }
+            else if (arg == "--markers")
+            {
+                out_options.MarkersEnabled = true;
             }
             else if (arg == "--loom-full-barriers")
             {

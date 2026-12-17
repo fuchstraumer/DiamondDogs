@@ -158,6 +158,9 @@ namespace loom
         bool Deferred{ false };
         std::string DeferredKey;            // prefix + binding name, for the LM103 text
         BindSource Source{ BindSource::Bind };
+        // BindArray: Resource is the filler, Elements the row of each array element (invalid when its key is not)
+        bool Array{ false };
+        std::vector<ResourceIndex> Elements;
         std::source_location Where;
     };
 

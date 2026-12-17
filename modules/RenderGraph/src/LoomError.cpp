@@ -69,6 +69,8 @@ namespace loom
                               "A Record pass has a RunIf predicate. Loom cannot put a callback's commands under a predicate: add the pass outside the predicated group scope." },
             CatalogEntry{ LM123, "LM123", k_Error,
                               "A draw's form does not fit its shaders: MeshShaders takes a DrawMeshTasks form and no vertex or index buffer, and Shaders takes the other forms." },
+            CatalogEntry{ LM124, "LM124", k_Error,
+                              "An AsyncCompute pass does graphics work: it is a Draw pass, or a Record pass with a target, a vertex or index buffer use, or a frame target. Give it QueueAffinity::Graphics." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },
@@ -107,6 +109,8 @@ namespace loom
                                "A binding's tag string has a tag that Loom does not know. Loom reads SameAs:<root> and Access:ReadOnly|WriteOnly." },
             CatalogEntry{ LM311, "LM311", k_Error,
                                "A binding's tag string repeats a tag, or gives a bad value (Access takes ReadOnly or WriteOnly)." },
+            CatalogEntry{ LM312, "LM312", k_Error,
+                               "BindArray names a binding that is not a texture array of the same element count, or Bind names an array binding (use BindArray)." },
 
             CatalogEntry{ LM401, "LM401", k_Error,
                                "A binding needs a byte size, an extent or a layer count that the resource does not have." },

@@ -56,6 +56,37 @@ namespace
         return persistent;
     }
 
+    // [row]: the queue whose passes use the row, or Invalid when passes of both queues use it
+    std::vector<QueueAffinity> QueueOfRows(const CompiledData& data)
+    {
+        std::vector<QueueAffinity> queues(static_cast<size_t>(data.RowCount), QueueAffinity::Graphics);
+        std::vector<uint8_t> seen(static_cast<size_t>(data.RowCount), 0u);
+
+        for (size_t passIndex = 0u; passIndex < data.Passes.size(); ++passIndex)
+        {
+            const CompiledPass& pass = data.Passes[passIndex];
+            const QueueAffinity queue = data.Frozen.Passes[passIndex].Affinity;
+
+            for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
+            {
+                const int32_t row = data.Uses[useIndex].Resource;
+
+                if (seen[row] == 0u)
+                {
+                    seen[row] = 1u;
+                    queues[row] = queue;
+                }
+                else if (queues[row] != queue)
+                {
+                    queues[row] = QueueAffinity::Invalid;
+                }
+
+            }
+        }
+
+        return queues;
+    }
+
 }
 
     std::vector<AliasCandidate> FindAliasCandidates(const CompiledData& data)
@@ -63,13 +94,15 @@ namespace
         std::vector<AliasCandidate> candidates;
         const int32_t resourceCount = static_cast<int32_t>(data.Frozen.Resources.size());
         const std::vector<uint8_t> persistent = PersistentlyWritten(data);
+        const std::vector<QueueAffinity> queues = QueueOfRows(data);
 
         for (int32_t row = 0; row < resourceCount; ++row)
         {
             const FrozenResource& resource = data.Frozen.Resources[row];
             const ResourceSpan& span = data.Spans[row];
+            const bool bothQueues = queues[row] == QueueAffinity::Invalid;
 
-            if (resource.Origin != ResourceOrigin::Declared || span.FirstLevel < 0 || persistent[row] != 0u)
+            if (resource.Origin != ResourceOrigin::Declared || span.FirstLevel < 0 || persistent[row] != 0u || bothQueues)
             {
                 continue;
             }
@@ -108,7 +141,8 @@ namespace
                 .Row = row,
                 .FirstLevel = span.FirstLevel,
                 .LastLevel = span.LastLevel,
-                .Class = aliasClass
+                .Class = aliasClass,
+                .Queue = queues[row]
             });
         }
 

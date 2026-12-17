@@ -47,7 +47,36 @@ struct SphereUniforms
     float DamageGainMy;
     float DamageW;
     float DamageMaxFactor;
-    float DamagePad;
+    float RheologyN;
+
+    float RheologyThickFloor;
+    float CollisionStallKm;
+    float ArcDepositRate;
+    float FlexureLambdaKm2;
+
+    float FlexureGain;
+    float LipScale;
+    uint MarkerPoolTiles;
+    uint MarkerMigrateCap;
+
+    float DynamicTopoScale;
+    float HotspotScale;
+    // Subaerial denudation (Surface.slang, ChannelFluxCS): dt_sub * D (km^2), the freeboard where the weight is 1 (km),
+    // the weight cap, and the reference sea level for freeboard (km).
+    float ErosionKSub;
+    float ErosionHRefKm;
+
+    float ErosionWMax;
+    float ErosionSeaKm;
+};
+
+// Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
+struct MarkerRecord
+{
+    float4 F;
+    float2 OctPos;
+    uint PackedHalfs;
+    uint Meta;
 };
 
 // Precomputed spherical mesh geometry (constant for the whole run). The SameAs roots let BindByName find each
@@ -62,22 +91,105 @@ StructuredBuffer<uint2> EdgeCellsIn;       // x = cellA, y = cellB
 StructuredBuffer<float4> EdgeNormalLenIn;  // xyz = unit outward normal from A to B, w = edge length L_e (km)
 [ls_resource_tags("SameAs:EdgeMidDist")]
 StructuredBuffer<float4> EdgeMidDistIn;    // xyz = unit edge midpoint m_e, w = geodesic distance d_AB (km)
+// Level 0 only: the cell across edge slot k of CellEdges, and the Laplacian weight invArea * L_k / d_k of that slot
+[ls_resource_tags("SameAs:CellNbrs")]
+StructuredBuffer<uint4> CellNbrsIn;
+[ls_resource_tags("SameAs:CellNbrW")]
+StructuredBuffer<float4> CellNbrWIn;
+// Level 0 only, written each step after PrepCells: bit 0 = the cell is land, bit 1 + k = neighbour k is land
+[ls_resource_tags("Access:WriteOnly SameAs:CellLand")]
+RWStructuredBuffer<uint> CellLandOut;
+[ls_resource_tags("SameAs:CellLand")]
+StructuredBuffer<uint> CellLandIn;
+// Coarse levels: MgX in each cell's tangent frame (GalToFrameCS), gathered by GalResidualCS
+[ls_resource_tags("Access:WriteOnly SameAs:GalXF")]
+RWStructuredBuffer<float2> GalXFOut;
+[ls_resource_tags("SameAs:GalXF")]
+StructuredBuffer<float2> GalXFIn;
+// Levels that smooth with the assembled blocks: GalBlocks / GalRowScale as 4 halves per block (GalPackHalfCS), streamed
+// by GalResidualCS. GalRowScale is the row's largest magnitude, so every half is in [-1, 1].
+[ls_resource_tags("Access:WriteOnly SameAs:GalBlocksH")]
+RWStructuredBuffer<uint2> GalBlocksHOut;
+[ls_resource_tags("SameAs:GalBlocksH")]
+StructuredBuffer<uint2> GalBlocksHIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GalRowScale")]
+RWStructuredBuffer<float> GalRowScaleOut;
+[ls_resource_tags("SameAs:GalRowScale")]
+StructuredBuffer<float> GalRowScaleIn;
 
 // Persistent state & drive buffers
+[ls_resource_tags("SameAs:Thickness")]
 RWStructuredBuffer<float> ThicknessRW;
+[ls_resource_tags("SameAs:Thickness")]
 StructuredBuffer<float> ThicknessIn;
 
+[ls_resource_tags("SameAs:Volc")]
 RWStructuredBuffer<float> VolcRW;
+[ls_resource_tags("SameAs:Volc")]
 StructuredBuffer<float> VolcIn;
 
+[ls_resource_tags("SameAs:Trait")]
 RWStructuredBuffer<float> TraitRW;
+[ls_resource_tags("SameAs:Trait")]
 StructuredBuffer<float> TraitIn;
 
+[ls_resource_tags("SameAs:Damage")]
 RWStructuredBuffer<float> DamageRW;
+[ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageIn;
 
+[ls_resource_tags("SameAs:Lip")]
+RWStructuredBuffer<float> LipRW;
+[ls_resource_tags("SameAs:Lip")]
+StructuredBuffer<float> LipIn;
+[ls_resource_tags("SameAs:LipDeposit")]
+StructuredBuffer<float> LipDepositIn;
+
+[ls_resource_tags("SameAs:Edot")]
 RWStructuredBuffer<float> EdotRW;
+[ls_resource_tags("SameAs:Edot")]
 StructuredBuffer<float> EdotIn;
+
+// Oceanic age (x, My) and subduction trench depth (y, km), plus bathymetric ocean elevation (km)
+[ls_resource_tags("SameAs:OceanState")]
+RWStructuredBuffer<float2> OceanStateRW;
+[ls_resource_tags("SameAs:OceanState")]
+StructuredBuffer<float2> OceanStateIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> OceanStateOut;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> OceanElevOut;
+StructuredBuffer<float> OceanElevIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> ArcOut;
+StructuredBuffer<float> ArcIn;
+
+// Elastic lithospheric flexure scratch & output elevation offset (km)
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> FlexStateOut;
+StructuredBuffer<float2> FlexStateIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> FlexBaseOut;
+StructuredBuffer<float> FlexBaseIn;
+
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> FlexureOffsetOut;
+StructuredBuffer<float> FlexureOffsetIn;
+
+// Dynamic topography vertical deflection from mantle plumes (+) and downwellings (-) in km
+[ls_resource_tags("Access:WriteOnly SameAs:DynamicTopo")]
+RWStructuredBuffer<float> DynamicTopoOut;
+[ls_resource_tags("SameAs:DynamicTopo")]
+StructuredBuffer<float> DynamicTopoIn;
+
+// Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
+[ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
+RWStructuredBuffer<float2> HotspotDepositOut;
+[ls_resource_tags("SameAs:HotspotDeposit")]
+StructuredBuffer<float2> HotspotDepositIn;
 
 StructuredBuffer<float4> DriveAIn;         // xyz = tangent drive velocity (km/My) at keyframe A
 StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/My) at keyframe B
@@ -131,8 +243,8 @@ RWStructuredBuffer<float> NormResultOut;
 
 // Strain smoothing, advection, and channel-flow scratch buffers
 [ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float> SmoothOut;
-StructuredBuffer<float> SmoothIn;
+RWStructuredBuffer<float2> SmoothOut;
+StructuredBuffer<float2> SmoothIn;
 
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> AdvectGradOut;  // xyz = limited 3D tangent grad(T), w = minNb
@@ -162,11 +274,15 @@ RWStructuredBuffer<float> TraitOut;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> DamageOut;
 
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> LipOut;
+
 // Stage-0 backup for SSP-RK2 Heun blend
 StructuredBuffer<float> ThicknessBaseIn;
 StructuredBuffer<float> VolcBaseIn;
 StructuredBuffer<float> TraitBaseIn;
 StructuredBuffer<float> DamageBaseIn;
+StructuredBuffer<float> LipBaseIn;
 
 // GPU map sheet output (RGBA8_UNORM) for FrameCapture
 [ls_resource_tags("Access:WriteOnly")]
@@ -289,6 +405,48 @@ StructuredBuffer<float4> DotBIn;
 StructuredBuffer<float4> OpXIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> OpOut;
+
+// Sparse 8x8 tiled Marker-in-Cell buffers (LD1/LD2/LD3/LD6)
+[ls_resource_tags("SameAs:MarkerPool")]
+RWStructuredBuffer<MarkerRecord> MarkerPoolRW;
+[ls_resource_tags("SameAs:MarkerPageTable")]
+RWStructuredBuffer<uint> MarkerPageTableRW;
+[ls_resource_tags("SameAs:MarkerPageTable")]
+StructuredBuffer<uint> MarkerPageTableIn;
+[ls_resource_tags("SameAs:MarkerTileCount")]
+RWStructuredBuffer<uint> MarkerTileCountRW;
+[ls_resource_tags("SameAs:MarkerTileCount")]
+StructuredBuffer<uint> MarkerTileCountIn;
+[ls_resource_tags("SameAs:MarkerAllocator")]
+RWStructuredBuffer<int> MarkerAllocatorRW;
+[ls_resource_tags("SameAs:MarkerAllocator")]
+StructuredBuffer<int> MarkerAllocatorIn;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerMigrateBuf")]
+RWStructuredBuffer<MarkerRecord> MarkerMigrateBufRW;
+[ls_resource_tags("SameAs:MarkerMigrateBuf")]
+StructuredBuffer<MarkerRecord> MarkerMigrateBufIn;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerMigrateCell")]
+RWStructuredBuffer<uint> MarkerMigrateCellRW;
+[ls_resource_tags("SameAs:MarkerMigrateCell")]
+StructuredBuffer<uint> MarkerMigrateCellIn;
+[ls_resource_tags("SameAs:MarkerTileNeed")]
+RWStructuredBuffer<uint> MarkerTileNeedRW;
+[ls_resource_tags("SameAs:MarkerTileNeed")]
+StructuredBuffer<uint> MarkerTileNeedIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerTraitRaw")]
+RWStructuredBuffer<float> MarkerTraitRawOut;
+[ls_resource_tags("SameAs:MarkerTraitRaw")]
+StructuredBuffer<float> MarkerTraitRawIn;
+
+[ls_resource_tags("Access:WriteOnly SameAs:RockFamily")]
+RWStructuredBuffer<float> RockFamilyOut;
+[ls_resource_tags("Access:WriteOnly SameAs:ResurfaceAge")]
+RWStructuredBuffer<float> ResurfaceAgeOut;
+[ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
+RWStructuredBuffer<float4> FoldFieldOut;
+[ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]
+RWStructuredBuffer<float4> MarkerHistoryOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

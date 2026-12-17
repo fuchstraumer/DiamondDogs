@@ -17,9 +17,10 @@ namespace continuum::sphere
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
     using MantleDrivePushParams = shaders::ContinuumSphere::MantleDriveCS::Params<shaders::CookProfile::Spirv>;
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
+    using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
     using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
-    using GalUpdateParams = shaders::ContinuumSphere::GalUpdateCS::Params<shaders::CookProfile::Spirv>;
+    using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
     using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
@@ -30,6 +31,16 @@ namespace continuum::sphere
     constexpr int32_t k_PtBatchSize = 32;
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
+    // The shader's k_SmallEps: the floor on an edge's centre distance in the Laplacian weights (CellNbrW)
+    constexpr float k_MeshSmallEps = 1e-9f;
+
+    // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers/Common.slang)
+    constexpr int32_t k_MarkerTileShift = 6;
+    constexpr int32_t k_MarkerTileCells = 64;
+    constexpr int32_t k_MarkerTileCapacity = 512;
+    constexpr int32_t k_MarkerRecordBytes = 32;
+    constexpr int32_t k_MarkerFamilyCount = 10;
+    constexpr int32_t k_MarkerAllocHeaderInts = 4;
 
     constexpr uint32_t k_SheetWidth = 2304u;
     constexpr uint32_t k_SheetHeight = 768u;
@@ -85,14 +96,23 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
+    // Subaerial denudation (continuum README, "Denudation"): weight 1 at 1 km freeboard, capped at 4 (4 km and up),
+    // freeboard measured from the initial sea level.
+    constexpr double k_ErosionHRefKm = 1.0;
+    constexpr double k_ErosionWMax = 4.0;
+    constexpr double k_ErosionSeaKm = -0.5;
+    // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
+    constexpr double k_SeaBasinThickKm = 20.0;
     constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
+    constexpr double k_FlexureYoungsModulusPa = 7.0e10;
+    constexpr double k_FlexurePoisson = 0.25;
     constexpr double k_DriveSpeedKmPerMy = 50.0;
     constexpr double k_CourantNumber = 0.35;
 
     // Mantle sources (continuum/README.md, "Mantle sources"). The GPU record is k_MantleSourceStride float4s. Arcs are
     // sampled at most k_MantleArcSpacingPerRadius source radii apart, so that the line reads as continuous.
-    constexpr uint32_t k_MantleSourceStride = 5u;
+    constexpr uint32_t k_MantleSourceStride = 6u;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
@@ -120,10 +140,21 @@ namespace continuum::sphere
     constexpr double k_CycleLipRadiusKm = 600.0;
     constexpr double k_CycleLipKm3PerYr = 1.5;
     constexpr double k_CycleLipDurationMy = 2.0;
-    // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); a typical hotspot less
+    // Upgrade 5.1 tectonicV2 flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
+    constexpr double k_CycleLipV2BreakupRadiusKm = 520.0;
+    constexpr double k_CycleLipV2BreakupThickKm = 7.5;
+    constexpr double k_CycleLipV2TrapRadiusKm = 430.0;
+    constexpr double k_CycleLipV2TrapThickKm = 6.2;
+    constexpr double k_CycleLipV2DurationMy = 1.5;
+    constexpr double k_CycleLipV2RampMy = 0.5;
+    constexpr double k_CycleLipV2Trait = 0.85;
+    // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); global intraplate flux ~1.1 km^3/yr (Clift & Vannucchi 2009)
     constexpr int32_t k_CycleHotspotCount = 3;
     constexpr double k_CycleHotspotRadiusKm = 150.0;
     constexpr double k_CycleHotspotKm3PerYr = 0.1;
+    constexpr int32_t k_CycleHotspotV2Count = 7;
+    constexpr double k_CycleHotspotV2RadiusKm = 95.0;
+    constexpr double k_CycleHotspotV2Km3PerYr = 0.07;
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
     // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
@@ -137,7 +168,9 @@ namespace continuum::sphere
     constexpr float k_GalJacobiOmega = 1.0f;
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
-    constexpr int32_t k_BicgRestartIters = 10;
+    // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
+    constexpr int32_t k_GalRowLanes = 8;
+    constexpr int32_t k_BicgRestartIters = 20;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
     // The multigrid setup (probes, R A P, coarsest inverse) runs every this many steps (--mg-setup-every). It must be 1:
@@ -161,12 +194,22 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> EdgeCellsKey{ "Sphere.EdgeCells" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeNormalLenKey{ "Sphere.EdgeNormalLen" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeMidDistKey{ "Sphere.EdgeMidDist" };
+    constexpr loom::ResourceKey<loom::Buffer> CellNbrsKey{ "Sphere.CellNbrs" };
+    constexpr loom::ResourceKey<loom::Buffer> CellNbrWKey{ "Sphere.CellNbrW" };
+    constexpr loom::ResourceKey<loom::Buffer> CellLandKey{ "Sphere.CellLand" };
 
     constexpr loom::ResourceKey<loom::Buffer> ThicknessKey{ "Sphere.Thickness" };
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
+    constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
+    constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
+    constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
+    constexpr loom::ResourceKey<loom::Buffer> HotspotDepositKey{ "Sphere.HotspotDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
@@ -193,10 +236,31 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
+    constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateAKey{ "Sphere.FlexStateA" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
+    constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };
+
+    constexpr loom::ResourceKey<loom::Buffer> MarkerPoolKey{ "Sphere.MarkerPool" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerPageTableKey{ "Sphere.MarkerPageTable" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTileCountKey{ "Sphere.MarkerTileCount" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerAllocatorKey{ "Sphere.MarkerAllocator" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerMigrateBufKey{ "Sphere.MarkerMigrateBuf" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerMigrateCellKey{ "Sphere.MarkerMigrateCell" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTileNeedKey{ "Sphere.MarkerTileNeed" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerTraitRawKey{ "Sphere.MarkerTraitRaw" };
+    constexpr loom::ResourceKey<loom::Buffer> RockFamilyKey{ "Sphere.RockFamily" };
+    constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
+    constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
+    constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
@@ -215,6 +279,9 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey PtBatchGroup{ "Sphere.Group.PtBatch" };
     constexpr loom::PassGroupKey VelAndEdotGroup{ "Sphere.Group.VelAndEdot" };
     constexpr loom::PassGroupKey TransportGroup{ "Sphere.Group.Transport" };
+    constexpr loom::PassGroupKey MarkerInitGroup{ "Sphere.Group.MarkerInit" };
+    constexpr loom::PassGroupKey MarkerStepGroup{ "Sphere.Group.MarkerStep" };
+    constexpr loom::PassGroupKey FlexureGroup{ "Sphere.Group.Flexure" };
     constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
     constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
     constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };
@@ -223,6 +290,7 @@ namespace continuum::sphere
 
     constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
     constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };
+    constexpr loom::ParamsKey<MarkerTileSortPushParams> MarkerTileSortPushKey{ "Sphere.MarkerTileSortPush" };
     constexpr loom::ParamsKey<RenderSheetPushParams> RenderSheetPushKey{ "Sphere.RenderSheetPush" };
 }
 

@@ -1,7 +1,6 @@
 #include "GpuTimers.hpp"
 #if RHI_GPU_TIMERS_ENABLED
 #include "CommandBuffer.hpp"
-#include "containers/SmallVector.hpp"
 #include "DebugUtilFns.hpp"
 #include "Device.hpp"
 #include "QueryPool.hpp"
@@ -12,12 +11,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <format>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -84,10 +82,17 @@ namespace rhi
         // whole nanoseconds, so the transfer thread's Collect and the frame's reader need no lock
         std::atomic<uint64_t> BusyNanoseconds{ 0u };
 
-        // the coalesce step's alone
+        // the coalesce step's alone. Every container is sized at creation or keeps its capacity, so a steady frame
+        // loop allocates nothing here
         std::optional<GpuTimingBlock> Latest;
         uint64_t LatestSequence{ 0u };
-        std::deque<GpuTimingBlock> Completed;
+        std::vector<uint64_t> Ticks;
+        std::vector<uint32_t> Finished;
+        // a ring of up to k_MaxCompletedBlocks, oldest at CompletedHead. TakeCompleted empties it and starts it again
+        // at slot 0, so a caller that takes each frame reuses the same few slots and their Timings capacity
+        std::vector<GpuTimingBlock> Completed;
+        size_t CompletedHead{ 0u };
+        size_t CompletedCount{ 0u };
         std::unordered_map<uint64_t, std::string> Names;
         std::unordered_set<uint64_t> ReportedCollisions;
 
@@ -107,26 +112,56 @@ namespace rhi
             }
         }
 
-        [[nodiscard]] std::optional<GpuTimingBlock> ReadBlock(const Block& block, uint32_t index) const
+        // the slot after the newest. When the ring is full, that is the oldest, which the next block replaces
+        [[nodiscard]] GpuTimingBlock& NextCompletedSlot()
         {
-            GpuTimingBlock result{};
+            if (CompletedCount == k_MaxCompletedBlocks)
+            {
+                return Completed[CompletedHead];
+            }
+
+            // the ring fills from slot 0 and only wraps once full, so the next slot is at most one past the end
+            const size_t slot = (CompletedHead + CompletedCount) % k_MaxCompletedBlocks;
+
+            if (slot == Completed.size())
+            {
+                Completed.emplace_back();
+            }
+
+            return Completed[slot];
+        }
+
+        void CommitCompletedSlot() noexcept
+        {
+            if (CompletedCount == k_MaxCompletedBlocks)
+            {
+                CompletedHead = (CompletedHead + 1u) % k_MaxCompletedBlocks;
+                return;
+            }
+
+            ++CompletedCount;
+        }
+
+        // false when not every query was written. `result` keeps its Timings capacity
+        [[nodiscard]] bool ReadBlock(const Block& block, uint32_t index, GpuTimingBlock& result)
+        {
             result.Submission = block.Submission;
             result.DroppedScopes = block.Dropped;
+            result.TopLevelNanoseconds = 0.0;
+            result.Timings.clear();
             const uint32_t used = static_cast<uint32_t>(block.Scopes.size());
 
             if (used == 0u)
             {
-                return result;
+                return true;
             }
 
-            foundation::SmallVector<uint64_t, 64> ticks(size_t{ used } * 2u);
+            const std::span<uint64_t> ticks{ Ticks.data(), size_t{ used } * 2u };
 
             if (!Pool->TryGetResults(FirstQuery(index, 0u), used * 2u, ticks))
             {
-                return std::nullopt;
+                return false;
             }
-
-            result.Timings.reserve(used);
 
             for (uint32_t scope = 0; scope < used; ++scope)
             {
@@ -141,7 +176,7 @@ namespace rhi
                 }
             }
 
-            return result;
+            return true;
         }
     };
 
@@ -203,6 +238,10 @@ namespace rhi
             impl->Blocks[index].Names.resize(size_t{ create_info.MaxScopesPerBlock } * k_NameStride);
         }
 
+        impl->Ticks.resize(size_t{ create_info.MaxScopesPerBlock } * 2u);
+        impl->Finished.reserve(create_info.BlockCount);
+        impl->Completed.reserve(k_MaxCompletedBlocks);
+
         impl->Pool.emplace(device.Handle(), QueryType::Timestamp, create_info.BlockCount * create_info.MaxScopesPerBlock * 2u);
 
         const VkDebugUtilsFunctions& debugUtils = device.GetDebugUtilFns();
@@ -230,7 +269,8 @@ namespace rhi
         }
 
         // handed-back blocks whose submissions finished, in the order they were taken, so Completed stays oldest first
-        foundation::SmallVector<uint32_t, 16> finished;
+        std::vector<uint32_t>& finished = impl->Finished;
+        finished.clear();
 
         for (uint32_t index = 0; index < impl->BlockCount; ++index)
         {
@@ -252,7 +292,9 @@ namespace rhi
         for (const uint32_t index : finished)
         {
             GpuTimersImpl::Block& block = impl->Blocks[index];
-            std::optional<GpuTimingBlock> result = impl->ReadBlock(block, index);
+            // read straight into the ring; the slot counts only once the read succeeded
+            GpuTimingBlock& result = impl->NextCompletedSlot();
+            const bool read = impl->ReadBlock(block, index, result);
             // the submission finished, so its queries are no longer in use and a host reset is allowed
             const uint32_t used = static_cast<uint32_t>(block.Scopes.size());
 
@@ -261,7 +303,7 @@ namespace rhi
                 impl->Pool->Reset(impl->FirstQuery(index, 0u), used * 2u);
             }
 
-            if (!result.has_value())
+            if (!read)
             {
                 // finished, but not every query was written: the command buffer was never submitted
                 impl->LostBlocks.fetch_add(1u, std::memory_order_relaxed);
@@ -277,20 +319,21 @@ namespace rhi
                 impl->InternName(block.Scopes[scope].Hash, std::string_view{ name, block.Scopes[scope].NameLength });
             }
 
-            impl->BusyNanoseconds.fetch_add(static_cast<uint64_t>(std::llround(result->TopLevelNanoseconds)), std::memory_order_relaxed);
+            impl->BusyNanoseconds.fetch_add(static_cast<uint64_t>(std::llround(result.TopLevelNanoseconds)), std::memory_order_relaxed);
 
             if (!impl->Latest.has_value() || block.Sequence >= impl->LatestSequence)
             {
-                impl->Latest = *result;
+                // copy assignment into the kept block reuses its Timings capacity
+                if (!impl->Latest.has_value())
+                {
+                    impl->Latest.emplace();
+                }
+
+                *impl->Latest = result;
                 impl->LatestSequence = block.Sequence;
             }
 
-            impl->Completed.push_back(std::move(*result));
-
-            if (impl->Completed.size() > k_MaxCompletedBlocks)
-            {
-                impl->Completed.pop_front();
-            }
+            impl->CommitCompletedSlot();
 
             block.Scopes.clear();
             block.Dropped = 0u;
@@ -305,13 +348,24 @@ namespace rhi
 
     std::vector<GpuTimingBlock> GpuTimers::TakeCompleted()
     {
-        std::vector<GpuTimingBlock> completed
-        {
-            std::make_move_iterator(impl->Completed.begin()),
-            std::make_move_iterator(impl->Completed.end())
-        };
-        impl->Completed.clear();
+        std::vector<GpuTimingBlock> completed;
+        TakeCompleted(completed);
         return completed;
+    }
+
+    void GpuTimers::TakeCompleted(std::vector<GpuTimingBlock>& out)
+    {
+        out.resize(impl->CompletedCount);
+
+        // swap, not move: the ring slot gets out's old storage, so neither side allocates next frame
+        for (size_t taken = 0; taken < impl->CompletedCount; ++taken)
+        {
+            const size_t slot = (impl->CompletedHead + taken) % k_MaxCompletedBlocks;
+            std::swap(out[taken], impl->Completed[slot]);
+        }
+
+        impl->CompletedHead = 0u;
+        impl->CompletedCount = 0u;
     }
 
     double GpuTimers::TakeBusyNanoseconds() noexcept
@@ -418,6 +472,21 @@ namespace rhi
             return;
         }
 
+        begin(HashGpuTimerName(name), name);
+    }
+
+    ScopedGpuTimer::ScopedGpuTimer(GpuTimerBlock& _block, uint64_t hash, std::string_view name) : block{ &_block }
+    {
+        if (!block->Active())
+        {
+            return;
+        }
+
+        begin(hash, name);
+    }
+
+    void ScopedGpuTimer::begin(uint64_t hash, std::string_view name)
+    {
         // the block belongs to this thread while it records, so nothing here is shared
         GpuTimersImpl& impl = *block->timers->impl;
         GpuTimersImpl::Block& record = impl.Blocks[block->index];
@@ -432,7 +501,7 @@ namespace rhi
         const size_t length = std::min(name.size(), k_NameStride - 1u);
         record.Scopes.push_back(GpuTimersImpl::ScopeRecord
             {
-                .Hash=HashGpuTimerName(name),
+                .Hash=hash,
                 .Depth=block->depth,
                 .NameLength=static_cast<uint16_t>(length)
             });

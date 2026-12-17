@@ -9,6 +9,10 @@ namespace loom
 {
     struct GraphImpl;
 
+    // Realize: fills graph.CopyAspects, the aspects each copy's image barriers name, so that RecordBatch does not look
+    // up the format again
+    void PrepareBarrierAspects(GraphImpl& graph);
+
     // Step 7: issues the destroys of retired objects that exist, and drops the destroys that finished.
     void RetireObjects(GraphImpl& graph);
 
@@ -49,6 +53,16 @@ namespace loom
     // with the waits (CC-R2, and each acquired target) and the signals (`signal_value` on the timeline, and each
     // acquired swapchain image's render-done semaphore). False when the recording or the submit failed.
     [[nodiscard]] bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value);
+
+    // Async compute: as SubmitFrame, for a plan that PlanQueues cut into segments. Records one command buffer per
+    // segment, and submits each lane's segments as the batches of one vkQueueSubmit2 per queue. A batch with no command
+    // buffer ends the graphics submit: it waits for the compute lane's last segment and signals `signal_value` on the
+    // graph's timeline.
+    [[nodiscard]] bool SubmitSegments(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value);
+
+    // Collects the timer blocks of the frames before `completed` + 1. With async compute, also merges the scopes of
+    // the latest frame's segments (both lanes) into MergedTimings.
+    void CollectTimings(GraphImpl& graph, uint64_t completed);
 
 }
 

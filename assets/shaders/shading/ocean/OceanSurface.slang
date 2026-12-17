@@ -26,6 +26,7 @@ public struct OceanSurfaceVaryings
     // the undisplaced grid position: the textures are indexed by it, not by the displaced one
     public float2 SurfaceXZ : SURFACE_XZ;
     public float3 Displacement : DISPLACEMENT;
+    public float QuadSize : QUAD_SIZE;
 };
 
 float PlanetCurvatureDrop(float2 surfaceXZ)
@@ -130,7 +131,7 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
     const float3 undisplacedWorldPos = float3(surfaceXZ.x, -curvatureDrop, surfaceXZ.y);
     const float viewDistance = length(undisplacedWorldPos - View.CameraPositionTime.xyz);
 
-    const float seaStateEnergy = SeaStateEnergy(surfaceXZ);
+    const SeaStateSample seaStateEnergy = SeaStateEnergy(surfaceXZ);
     const float firstAmplitude = sqrt(CascadeSeaStateEnergy(0u, seaStateEnergy, viewDistance));
     const float4 first = SampleCascade(0u, surfaceXZ, quadSize, viewDistance) * firstAmplitude;
     float3 displacement = first.xyz;
@@ -146,7 +147,9 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
             continue;
         }
 
-        const float amplitude = sqrt(CascadeSeaStateEnergy(cascade, seaStateEnergy, viewDistance));
+        const float cascadeEnergy = CascadeSeaStateEnergy(cascade, seaStateEnergy, viewDistance);
+        // the same energy as the shading, so the geometry and its normals agree
+        const float amplitude = sqrt(max(cascadeEnergy, 0.0f));
         const float4 sampled = SampleCascade(cascade, surfaceXZ, quadSize, viewDistance) * amplitude;
 
         if (cascade + 2u >= OCEAN_CASCADE_COUNT)
@@ -165,6 +168,7 @@ OceanSurfaceVaryings EvaluateOceanSurfaceVertex(in float2 surfaceXZ, in float qu
     result.Position = WorldToClip(worldPosition);
     result.SurfaceXZ = surfaceXZ;
     result.Displacement = displacement;
+    result.QuadSize = quadSize;
     return result;
 }
 
