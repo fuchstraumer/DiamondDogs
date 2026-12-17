@@ -213,8 +213,6 @@ Blunt and specific beats reassuring. If a plan is wrong, say which part and why.
 She reserves the design work she enjoys. The transfer system rework, streaming, buffer device address, and bindless
 are hers: plan and explain, and do not write that code unless she asks. Conversion and port work is fine to do.
 
-She dislikes default arguments. Propose an explicit argument, an overload, or a named constant instead.
-
 Commit only when she asks.
 
 What eight sessions of working with her showed (2026-10-21):
@@ -236,25 +234,9 @@ What eight sessions of working with her showed (2026-10-21):
   every answer, finding and decision in the message text itself. Never write "below" about content that is only in
   the box.
 
-### Code spacing
+### Code style
 
-She reads and audits every line, so code must not look dense. Whitespace is free. In C++:
-
-- **Before a block:** put a blank line before each control block or brace block (`if`/`else`, `for`, `while`,
-  `switch`, a scoped `{}`, a multi-line lambda). Variables that exist only to feed that block's test sit directly
-  above it, with no blank line, as part of its chunk.
-- **After a block:** put a blank line after each closing `}`, before the next statement. That includes `continue`,
-  `break` and the final `return`.
-- **Between chunks:** separate chunks of straight-line code where the work changes step, for example a result
-  variable declared at the top, then the setup below it.
-- **No padding inside braces:** no blank line right after `{` or right before `}`. `else` stays attached to its `if`.
-  Inside a `switch`, no blank lines between cases. Never put a case on one line, not even one that only returns a
-  value: the label, each statement, and the `break` or `return` go on separate lines (the style file shows it).
-- **Private member functions are camelCase**, like private member variables (`applyButtonDown`). The style file has
-  the rule.
-- **Comments:** a comment line can take the place of a blank line.
-- **Scope:** apply this to new code and to code being edited. Don't reformat files that aren't otherwise being
-  touched.
+The code spacing rules, default arguments and every other style rule are in `.github/copilot-instructions.md`.
 
 ## Documents
 
