@@ -103,6 +103,15 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   SatMap shading, and ria sea-level flood demo (`+60/+140 m` turns straight L0 shores into sounds and bays). Confirmed
   §3.1: fold fabric belongs in `K` and subtle `U`, not deep `start_m` grooves. Next: E1 GPU erosion translation (and
   global erosion to carve un-eroded L0 collision collars) + PlanetView T0-T2.
+- **2026-12-17 Neon (mailbox #53):** E1 GPU erosion (`PlanetErosionPatch` + `assets/shaders/compute/PlanetErosion/`)
+  landed and profiled on laptop. Promoted `Diffusivity` (`Rock.w`), `ScreeAngle_deg` (`Color.w`), and 10 `RockFamily`
+  entries into `geo::Strata` / `ddStrata.slang` (528 B unchanged; `StrataGpuTest` + `strata_check.py` clean). Loom
+  `AddIterated` + `DeclarePingPong` + `BindByName`, full LD5 terrain state, MFD `p = 1.1`, iterated Braun-Willett
+  stream power, sea-surface `0 m` base + `sigma = 2 px` perturbation, two-material gather talus. Zero-LDS WaveOps
+  (`16x8` tiles, 4 warps/CTA `[numthreads(16,8,1)]`, `WaveReadLaneAt`) eliminated `MIOT 47%` and `THDBAR 23%` stalls:
+  Nsight GPU time/step `4.846 -> 1.404 ms` (`3.45x`), 200-step (`3 My`, `666x666`) wall clock **`0.178 s` (`0.89 ms/step`,
+  `527x` vs CPU E0 `93.75 s`)** and **`0.134 s` (`0.67 ms/step`)** with `ddStrata` (`ValidationLayers::Full` exit 0 / 0
+  errors). Next: E2 GPU cascade (`1 km -> 250 m -> 125 m` + ria lowstand), then global tiled erosion and PlanetView T0-T2.
 
 ## Later (the author decides)
 
