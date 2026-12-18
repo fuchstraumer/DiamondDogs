@@ -23,18 +23,18 @@ internal void AccumStreamNbr(float h_self, float h_nbr, uint w_byte, float rate_
 }
 
 [shader("compute")]
-[numthreads(16, 2, 1)]
+[numthreads(16, 8, 1)]
 void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
 {
     const uint lx = local_tid.x;
-    const uint halfY = local_tid.y;
+    const uint halfY = local_tid.y & 1u;
     const uint lane = (halfY * 16u) + lx;
     const uint leftLane = (lx > 0u) ? (lane - 1u) : lane;
     const uint rightLane = (lx < 15u) ? (lane + 1u) : lane;
     const uint otherHalf = lane ^ 16u;
 
     const int gx = int(group_id.x) * 16 + int(lx);
-    const int yBase = int(group_id.y) * 8 + int(halfY) * 4;
+    const int yBase = (int(group_id.y) * 8 + int(local_tid.y)) * 4;
     const int w = int(Uniforms.Width);
     const int h = int(Uniforms.Height);
     const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
