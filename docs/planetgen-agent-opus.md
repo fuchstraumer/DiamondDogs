@@ -30,7 +30,9 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
        `depressions`. Lakes are NOT drawn in L0 (tried: floods every bowl); L1/E2 decides water.
      - Partial basin infill: `--denude-basin` (share, default 0), `--basin-fill` (0.5); `Sphere.BasinTarget` per cell;
        sink partials float4, `ArcBudget` 3 x float4; basin cells never denuded (ledger). Record: `BasinFill` field
-       advected like Volc (`basin_fill_frames.f32`), markers stamp sandstone (>= 0.5 km) / shale_slate (>= 3 km).
+       advected like Volc (`basin_fill_frames.f32`). The marker stamp (sandstone/shale) was REMOVED 2026-12-18: the family
+       sets column stiffness and it softened 20 % of continents. Exhumation no longer relabels granitic markers.
+       Reference run now `nometa_o8_swiss_f4_b20_f50`. Board BACKLOG: split surface label from stiffness.
      - Her current settings: Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5. Runs in
        `build/planetgen_captures/2026-12-18/` (`fill_o8_swiss_f4_b20_f50` is the latest).
      - Unverified: the fill run's placed volume differs slightly from the run without the record (2.889 vs 2.848e8

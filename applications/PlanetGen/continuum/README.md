@@ -266,12 +266,13 @@ height is right.
 **Infill record.** `BasinFill` (km per cell) holds the infill thickness and moves with the crust like `Volc` (upwind
 tracer in the advection and channel passes, `BasinFillStage1`/`Scratch`, copy-back). The deposit pass adds to it; the
 sink strips it first when it denudes a cell (infill is on top). Raw frames: `basin_fill_frames.f32`
-(`basin_fill_file`). Markers (`TileSortP2G.slang`) stamp a clastic family where it is thick: `sandstone` from 0.5 km,
-`shale_slate` from 3 km, and set the surface clock when the family changes; the family stays after the cover is
-stripped (old basins over a craton keep a sedimentary record). Same Swiss f4 run, 390 My (`fill_o8_swiss_f4_b20_f50`):
-7.7e7 km3 still in the record of 2.9e8 km3 placed (the rest was stripped later), 7.0 % of cells hold > 0.5 km, 1.2 %
-> 3 km, max 21 km (crust-density thickness; read about 2.5x less as sediment). Dominant family of continental cells:
-sandstone 25 %, shale_slate 19 %, granitic 39 % (without the record: granitic 59 %, shale_slate 21 %).
+(`basin_fill_file`). The record does not set the marker family: the family sets the stiffness (Trait) of the whole
+crustal column, and a stamp of sandstone/shale on 0.5 km of cover made 20 % of continental area soft (stiff fraction 60 %
+-> 39 % at 390 My, pixel noise in orogens). Read the cover from `BasinFill` over the basement family.
+
+**Metamorphic exhumation** (`TileSortP2G.slang`) relabels a marker metamorphic when it is unroofed by 15 km, except
+granitic markers: exhumed shield gneiss is not weak, and the family sets stiffness. Stiff continental fraction at
+280 My: 0.594 -> 0.628 (`nometa_o8_swiss_f4_b20_f50`). The board has the split of surface label from stiffness.
 
 o8 `s41` Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5, 390 My (`basin_o8_swiss_f4_b20_f50`)
 against the same run without basins (`floor_o8_swiss_f4_t300`, margin 0.7):

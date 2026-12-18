@@ -138,6 +138,13 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   the infill thickness per cell goes to strata (the old "moat fill as foreland sediment" item). Keep ocean crust
   simple for the backfill at amplification time. L1/E2: drainage + precipitation + real outlets decide lake, playa
   or plain (ties to deserts).
+- **BACKLOG (author, 2026-12-18): split surface rock type from column stiffness.** A marker has one family, and the
+  family sets the stiffness (Trait) of the whole column. Two surface rules broke this: the basin-fill stamp (removed:
+  sandstone/shale on 0.5 km of cover softened 20% of continental area) and metamorphic exhumation (now guarded: granitic
+  markers stay granitic, so exhumed shields under-report gneiss in `rock_family`). Fix when E2 reads surface rock: a
+  meta flag bit for "exhumed metamorphic surface" that changes only the exported label, never the stiffness.
+  Later, maybe: layered columns (cover / upper crust / lower crust per marker). More marker data and a depth-resolved
+  rheology; likely dismissible, since E2's ddStrata already gives the near-surface layering.
 - **FIX SOON, after the trait/sink thread (author, 2026-12-18): the mantle drive, plumes and LIPs.** From the globe view:
   1. The drive tears continents apart along straight bars (the red/blue source arcs in the sheet's drive panel), and
      opens clean elliptical oceans (s41 at 170 My: the long oval sea). Too uniform and too geometric. Make the drive

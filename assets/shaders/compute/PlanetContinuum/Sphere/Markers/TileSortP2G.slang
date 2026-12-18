@@ -379,7 +379,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const uint famK = metaK & k_MarkerFamilyMask;
                 const float peakK = DecodePeakThick(metaK);
 
-                if (famK != 6u && (peakK - tSelf) >= 15.0f)
+                // Granitic craton stays granitic: the family sets column stiffness, and exhumed shield gneiss is not weak.
+                if (famK != 6u && famK != 2u && (peakK - tSelf) >= 15.0f)
                 {
                     kept[k].Meta = (metaK & ~k_MarkerFamilyMask) | 6u;
                     const float curLip = UnpackLipKm(kept[k].PackedHalfs);
@@ -436,25 +437,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             }
         }
 
-        // Basin infill (the denudation sink's record): clastic cover once it is thick enough. Sandstone from 0.5 km,
-        // shale from 3 km (the deep, fine-grained basin centre); the surface clock is set once, when the family changes.
-        const float basinFillKm = BasinFillIn[cell];
-
-        if (basinFillKm >= 0.5f)
-        {
-            const uint fillFamily = (basinFillKm >= 3.0f) ? 4u : 3u;
-
-            for (uint k = 0u; k < keptCount; ++k)
-            {
-                const uint metaK = kept[k].Meta;
-
-                if ((metaK & k_MarkerFamilyMask) != fillFamily)
-                {
-                    kept[k].Meta = (metaK & ~k_MarkerFamilyMask) | fillFamily;
-                    kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, UnpackLipKm(kept[k].PackedHalfs));
-                }
-            }
-        }
+        // Basin infill is a thin cover: it stays in the BasinFill field and never sets the marker family, because the
+        // family sets the stiffness (Trait) of the whole crustal column.
 
         // Arcs update the surface clock across the arc belt and replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
