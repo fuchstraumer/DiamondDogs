@@ -450,7 +450,9 @@ namespace continuum::sphere
                          std::span<const float> dynamic_topo_km,
                          double sea_level_km,
                          double min_depth_km,
-                         std::vector<float>& out_depth_km)
+                         double fill_fraction,
+                         std::vector<float>& out_depth_km,
+                         std::vector<float>& out_basin_target)
     {
         const size_t nCells = thickness.size();
         std::vector<double> elev(nCells, 0.0);
@@ -507,6 +509,7 @@ namespace continuum::sphere
         }
 
         out_depth_km.assign(nCells, 0.0f);
+        out_basin_target.assign(nCells, k_NoBasinTargetKm);
         DepressionStats stats{ .Count = 0, .CellFrac = 0.0, .MaxDepthKm = 0.0,
                          .HighestSurfaceKm = -std::numeric_limits<double>::infinity(),
                          .LowestSurfaceKm = std::numeric_limits<double>::infinity() };
@@ -532,6 +535,7 @@ namespace continuum::sphere
         // Count depressions: connected groups of cells
         std::vector<uint8_t> seen(nCells, 0u);
         std::vector<uint32_t> stack;
+        std::vector<uint32_t> members;
 
         for (size_t i = 0u; i < nCells; ++i)
         {
@@ -543,11 +547,15 @@ namespace continuum::sphere
             ++stats.Count;
             seen[i] = 1u;
             stack.push_back(static_cast<uint32_t>(i));
+            members.clear();
+            float basinMaxDepth = 0.0f;
 
             while (!stack.empty())
             {
                 const uint32_t cell = stack.back();
                 stack.pop_back();
+                members.push_back(cell);
+                basinMaxDepth = std::max(basinMaxDepth, out_depth_km[cell]);
 
                 for (uint32_t k = 0u; k < 4u; ++k)
                 {
@@ -562,6 +570,17 @@ namespace continuum::sphere
                         stack.push_back(nb);
                     }
                 }
+            }
+
+            // Fill target: a flat floor fill_fraction of the basin's depth up from its deepest point, so the basin
+            // keeps (1 - fill_fraction) of its depth. In the sink's height measure (Ocean.slang, DenudeHeight:
+            // Airy base + dynamic topography with its sphere mean removed - sea), so the GPU compares like with like.
+            for (const uint32_t cell : members)
+            {
+                const double fillLevel = level[cell] - (1.0 - fill_fraction) * static_cast<double>(basinMaxDepth);
+                const double sinkHeight = (static_cast<double>(thickness[cell]) - k_T0Km) * k_ElevPerT
+                    + static_cast<double>(dynamic_topo_km[cell]) - sea_level_km;
+                out_basin_target[cell] = static_cast<float>(sinkHeight + (fillLevel - elev[cell]));
             }
         }
 
@@ -711,6 +730,7 @@ namespace continuum::sphere
         u.DenudeMarginShare = static_cast<float>(options.DenudeMarginShare);
         u.DenudeShelfKm = static_cast<float>(options.DenudeShelfKm);
         u.DenudeFloorKm = static_cast<float>(options.DenudeFloorKm);
+        u.DenudeBasinShare = static_cast<float>(options.DenudeBasinShare);
 
         return u;
     }

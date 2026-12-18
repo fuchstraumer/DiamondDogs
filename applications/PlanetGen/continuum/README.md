@@ -251,6 +251,41 @@ fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the resul
 and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
 their depth to L1.
 
+**Partial basin infill (2026-12-18, `--denude-basin`, `--basin-fill`).** A share of the denuded volume
+(`--denude-basin`, default 0: off) goes into closed inland basins. At each capture the depression solve writes a fill
+target per basin cell to `Sphere.BasinTarget`: a flat floor `--basin-fill` (default 0.5) of the basin's depth up from
+its deepest point, so the basin keeps the rest of its depth and stays a basin (Baikal: about 7 km of sediment under
+1.6 km of water). The sink fills basin cells by room up to that target, and never denudes a basin cell (so the room it
+counts is the room the deposit pass sees; the ledger closes). Sink partials are now float4 (removed, margin room,
+basin room); `ArcBudget[2]` holds the basin placement and the cumulative infill (`basin_infill_vol_km3`).
+
+The infill is crust (2800 kg/m3) in the Airy measure: raising a floor by dh takes 6.6 dh of thickness. Sediment
+(about 2400) replacing water would take about 2.6 dh, so L0 overstates the infill thickness about 2.5x; the floor
+height is right.
+
+**Infill record.** `BasinFill` (km per cell) holds the infill thickness and moves with the crust like `Volc` (upwind
+tracer in the advection and channel passes, `BasinFillStage1`/`Scratch`, copy-back). The deposit pass adds to it; the
+sink strips it first when it denudes a cell (infill is on top). Raw frames: `basin_fill_frames.f32`
+(`basin_fill_file`). Markers (`TileSortP2G.slang`) stamp a clastic family where it is thick: `sandstone` from 0.5 km,
+`shale_slate` from 3 km, and set the surface clock when the family changes; the family stays after the cover is
+stripped (old basins over a craton keep a sedimentary record). Same Swiss f4 run, 390 My (`fill_o8_swiss_f4_b20_f50`):
+7.7e7 km3 still in the record of 2.9e8 km3 placed (the rest was stripped later), 7.0 % of cells hold > 0.5 km, 1.2 %
+> 3 km, max 21 km (crust-density thickness; read about 2.5x less as sediment). Dominant family of continental cells:
+sandstone 25 %, shale_slate 19 %, granitic 39 % (without the record: granitic 59 %, shale_slate 21 %).
+
+o8 `s41` Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5, 390 My (`basin_o8_swiss_f4_b20_f50`)
+against the same run without basins (`floor_o8_swiss_f4_t300`, margin 0.7):
+
+| Basins with max depth | No infill | Infill |
+|---|---|---|
+| > 0.25 km | 124 (20.7 Mkm2) | 71 (6.7 Mkm2) |
+| > 0.5 km | 59 (13.5 Mkm2) | 24 (1.9 Mkm2) |
+| > 1.0 km | 16 (7.4 Mkm2) | 3 (0.4 Mkm2) |
+| deepest | 2.70 km | 1.66 km |
+
+Infill 2.8e8 km3 over 400 My, ledger 1.4e-9, land 43.7 %, median 1.31 km. More small shallow basins (1124 against
+567): partial fills split some large basins.
+
 ## Trait field (sphere, 2026-12-18)
 
 `--trait-field=fbm` (default) is the original seed: a warped three-octave fBm, rank-equalized over the land cells and

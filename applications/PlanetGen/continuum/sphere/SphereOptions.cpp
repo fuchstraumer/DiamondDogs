@@ -62,6 +62,8 @@ namespace continuum::sphere
             .DenudeTrenchShare = 0.2,
             .DenudeShelfKm = 0.15,
             .DenudeFloorKm = 0.2,
+            .DenudeBasinShare = 0.0,
+            .BasinFillFraction = 0.5,
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
@@ -314,6 +316,14 @@ namespace continuum::sphere
             else if (arg.starts_with("--belt-freq="))
             {
                 out_options.TraitField.BeltFreq = std::clamp(std::stod(std::string(arg.substr(12u))), 0.5, 32.0);
+            }
+            else if (arg.starts_with("--denude-basin="))
+            {
+                out_options.DenudeBasinShare = std::clamp(std::stod(std::string(arg.substr(15u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--basin-fill="))
+            {
+                out_options.BasinFillFraction = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 1.0);
             }
             else if (arg.starts_with("--denude-floor-km="))
             {

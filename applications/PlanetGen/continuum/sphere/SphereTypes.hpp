@@ -168,6 +168,8 @@ namespace continuum::sphere
         double DenudeTrenchShare;
         double DenudeShelfKm;
         double DenudeFloorKm;
+        double DenudeBasinShare;
+        double BasinFillFraction;
         double EdotTauMy;
         int32_t BicgRestartIters;
         double CratonInteriorKm;
@@ -335,7 +337,9 @@ namespace continuum::sphere
         GraphicsResource Damage;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
+        GraphicsResource BasinFill;
         GraphicsResource SeaState;
+        GraphicsResource BasinTarget;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
@@ -412,6 +416,7 @@ namespace continuum::sphere
         double FinalPlumeVolKm3;
         double FinalSubductedVolKm3;
         double FinalDenudedVolKm3;
+        double FinalBasinInfillVolKm3;
         double FinalDeepFillVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
@@ -438,6 +443,7 @@ namespace continuum::sphere
         std::vector<float> CapturedDamage;
         std::vector<float> CapturedLip;
         std::vector<float> CapturedDepressionDepth;
+        std::vector<float> CapturedBasinFill;
         DepressionStats FinalDepressions;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;

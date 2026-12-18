@@ -108,6 +108,8 @@ namespace continuum::sphere
     constexpr double k_SeaBasinThickKm = 20.0;
     // Depressions shallower than this are not recorded (km); it hides flat-cell noise in the capture-time solve
     constexpr double k_DepressionMinDepthKm = 0.02;
+    // Basin fill target of a cell outside every depression (km): far below any surface, so it gives no room
+    constexpr float k_NoBasinTargetKm = -1.0e9f;
     // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
     constexpr double k_ForearcWidthKm = 60.0;
     constexpr double k_ArcReachKm = 160.0;
@@ -211,8 +213,10 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillKey{ "Sphere.BasinFill" };
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
@@ -246,11 +250,13 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
     constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillStage1Key{ "Sphere.BasinFillStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchBKey{ "Sphere.OceanStateScratchB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };

@@ -14,7 +14,7 @@ __include Sphere.Common;
 static const float k_OceanMarginKm = 20.0f;
 static const float k_SubductionMinSpeedKmPerMy = 12.0f;
 
-groupshared float2 gs_ArcReduce[64];
+groupshared float4 gs_ArcReduce[64];
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -276,7 +276,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = wSum;
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -288,10 +288,10 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
         for (uint w = 0u; w < waveCount; ++w)
         {
-            total += gs_ArcReduce[w];
+            total += gs_ArcReduce[w].xy;
         }
 
-        ArcPartialOut[groupId.x] = total;
+        ArcPartialOut[groupId.x] = float4(total, 0.0f, 0.0f);
     }
 }
 
@@ -303,7 +303,7 @@ void ArcBudgetFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCoun
 
     for (uint i = laneId.x; i < partialCount; i += 256u)
     {
-        acc += ArcPartialIn[i];
+        acc += ArcPartialIn[i].xy;
     }
 
     const float2 wSum = WaveActiveSum(acc);
@@ -312,7 +312,7 @@ void ArcBudgetFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCoun
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = wSum;
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -324,7 +324,7 @@ void ArcBudgetFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCoun
 
         for (uint w = 0u; w < waveCount; ++w)
         {
-            total += gs_ArcReduce[w];
+            total += gs_ArcReduce[w].xy;
         }
 
         const float4 prev = ArcBudgetRW[0];
@@ -373,7 +373,7 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = float2(wSum, 0.0f);
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -388,7 +388,7 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
             total += gs_ArcReduce[w].x;
         }
 
-        ArcPartialOut[groupId.x] = float2(total, 0.0f);
+        ArcPartialOut[groupId.x] = float4(total, 0.0f, 0.0f, 0.0f);
     }
 }
 
@@ -409,7 +409,7 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = float2(wSum, 0.0f);
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -436,13 +436,15 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
 // Land denudation sink (--denude-tau-my). Removes crust in proportion to the land's height above the sea of the last
 // capture plus DenudeFloorKm (Airy base height plus dynamic topography), so that height relaxes as exp(-t / tau): high
 // ground and flat plateaus wear down, low plains barely, and plains settle DenudeFloorKm above the sea.
-// It also sums the room of submerged margin crust: crust thicker than k_OceanMarginKm, with an edge neighbour of oceanic
-// crust (so inland basins, rifts and foredeeps keep their depth; they are lakes, not shelves). Room is the crust a cell
-// can take before its top reaches DenudeShelfKm below the sea. Filling by room, never past the target, keeps the margins
-// from piling up on one flat level. Partials: x = removed thickness, y = room.
+// It sums two rooms for the removed volume. Margin room: crust thicker than k_OceanMarginKm, next to oceanic crust,
+// whose top is below DenudeShelfKm under the sea. Basin room: cells of a closed inland depression (the capture-time
+// solve writes a fill target per cell to BasinTargetIn, in the same height measure as DenudeHeight), up to that target,
+// so a basin fills partway from its floor and stays a basin. Basin cells aggrade and are not denuded. Filling by room,
+// never past the target, keeps both from piling up on one flat level. Partials: x = removed, y = margin room,
+// z = basin room (all thickness, km).
 internal float DenudeHeight(uint idx, float t_km)
 {
-    return (t_km - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f) + DynamicTopoIn[idx] - SeaStateIn[0].x;
+    return (t_km - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f) + DynamicTopoIn[idx] - SeaStateIn[0].y - SeaStateIn[0].x;
 }
 
 internal bool HasOceanNeighbour(uint idx)
@@ -473,25 +475,45 @@ internal float DenudeMarginRoom(uint idx, float t_km)
     return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
+static const float k_NoBasinTarget = -1.0e8f;
+
+internal float DenudeBasinRoom(uint idx, float t_km)
+{
+    if (Uniforms.DenudeBasinShare <= 0.0f || t_km <= k_OceanMarginKm)
+    {
+        return 0.0f;
+    }
+
+    return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
 {
     const uint idx = tid.x;
-    float2 local = float2(0.0f, 0.0f);
+    float4 local = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     if (idx < Uniforms.CellCount)
     {
         const float tSelf = ThicknessRW[idx];
         const float freeboard = DenudeHeight(idx, tSelf) - Uniforms.DenudeFloorKm;
+        // Every cell of a basin keeps its crust (only its room counts), so the deposit pass sees the same room.
+        const bool inBasin = Uniforms.DenudeBasinShare > 0.0f && BasinTargetIn[idx] > k_NoBasinTarget;
 
-        if (freeboard > 0.0f)
+        if (inBasin)
+        {
+            local.z = DenudeBasinRoom(idx, tSelf);
+        }
+        else if (freeboard > 0.0f)
         {
             const float removeT = min(Uniforms.DenudeFrac * freeboard, 0.5f * tSelf);
             const float tNew = tSelf - removeT;
             local.x = removeT;
             ThicknessRW[idx] = tNew;
             TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+            // Infill sits on top, so denudation strips it first
+            BasinFillRW[idx] = max(BasinFillRW[idx] - removeT, 0.0f);
         }
         else
         {
@@ -499,7 +521,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         }
     }
 
-    const float2 wSum = WaveActiveSum(local);
+    const float4 wSum = WaveActiveSum(local);
     const uint waveSize = WaveGetLaneCount();
     const uint waveIdx = laneId.x / waveSize;
 
@@ -513,7 +535,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     if (laneId.x == 0u)
     {
         const uint waveCount = (256u + waveSize - 1u) / waveSize;
-        float2 total = float2(0.0f, 0.0f);
+        float4 total = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
         for (uint w = 0u; w < waveCount; ++w)
         {
@@ -525,19 +547,20 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 }
 
 // ArcBudget[1] = (step placed on margins, step margin room, Kahan hi/lo of the cumulative volume that leaves the
-// crust). Placed = min(DenudeMarginShare * removed, room); the rest leaves, so the ledger closes.
+// crust). ArcBudget[2] = (step placed in basins, step basin room, Kahan hi/lo of the cumulative basin infill).
+// Placed = min(share * removed, room) for each; the rest leaves, so the ledger closes.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
 {
-    float2 acc = float2(0.0f, 0.0f);
+    float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     for (uint i = laneId.x; i < partialCount; i += 256u)
     {
         acc += ArcPartialIn[i];
     }
 
-    const float2 wSum = WaveActiveSum(acc);
+    const float4 wSum = WaveActiveSum(acc);
     const uint waveSize = WaveGetLaneCount();
     const uint waveIdx = laneId.x / waveSize;
 
@@ -551,7 +574,7 @@ void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCou
     if (laneId.x == 0u)
     {
         const uint waveCount = (256u + waveSize - 1u) / waveSize;
-        float2 step = float2(0.0f, 0.0f);
+        float4 step = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
         for (uint w = 0u; w < waveCount; ++w)
         {
@@ -559,18 +582,24 @@ void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCou
         }
 
         const bool hasMargin = step.y > 1e-6f;
+        const bool hasBasin = step.z > 1e-6f;
         const float placed = hasMargin ? min(Uniforms.DenudeMarginShare * step.x, step.y) : 0.0f;
-        const float stepLost = step.x - placed;
+        const float placedBasin = hasBasin ? min(Uniforms.DenudeBasinShare * step.x, step.z) : 0.0f;
+        const float stepLost = step.x - placed - placedBasin;
+
         const float4 prev = ArcBudgetRW[1];
-        const float hi = prev.z;
-        const float lo = prev.w;
-        const float y = stepLost - lo;
-        const float t = hi + y;
-        ArcBudgetRW[1] = float4(placed, hasMargin ? step.y : 0.0f, t, (t - hi) - y);
+        const float y = stepLost - prev.w;
+        const float t = prev.z + y;
+        ArcBudgetRW[1] = float4(placed, hasMargin ? step.y : 0.0f, t, (t - prev.z) - y);
+
+        const float4 prevBasin = ArcBudgetRW[2];
+        const float yb = placedBasin - prevBasin.w;
+        const float tb = prevBasin.z + yb;
+        ArcBudgetRW[2] = float4(placedBasin, hasBasin ? step.z : 0.0f, tb, (tb - prevBasin.z) - yb);
     }
 }
 
-// Puts this step's placed volume back on submerged margin crust in proportion to each cell's room (never past it).
+// Puts this step's placed volumes back in proportion to each cell's room (never past it): margins, then basins.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
@@ -583,20 +612,31 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float4 budget = ArcBudgetIn[1];
+    const float4 basinBudget = ArcBudgetIn[2];
+    const float tSelf = ThicknessRW[idx];
+    float addT = 0.0f;
+    bool basinCell = false;
+    const float basinRoom = DenudeBasinRoom(idx, tSelf);
 
-    if (budget.y <= 0.0f)
+    if (Uniforms.DenudeBasinShare > 0.0f && BasinTargetIn[idx] > k_NoBasinTarget)
     {
-        return;
+        addT = (basinBudget.y > 0.0f) ? basinRoom * (basinBudget.x / basinBudget.y) : 0.0f;
+        basinCell = true;
+    }
+    else if (budget.y > 0.0f && DenudeHeight(idx, tSelf) - Uniforms.DenudeFloorKm <= 0.0f)
+    {
+        addT = DenudeMarginRoom(idx, tSelf) * (budget.x / budget.y);
     }
 
-    const float tSelf = ThicknessRW[idx];
-    const float room = DenudeMarginRoom(idx, tSelf);
-
-    if (room > 0.0f)
+    if (addT > 0.0f)
     {
-        const float addT = room * (budget.x / budget.y);
         const float tNew = tSelf + addT;
         ThicknessRW[idx] = tNew;
         TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+
+        if (basinCell)
+        {
+            BasinFillRW[idx] = BasinFillRW[idx] + addT;
+        }
     }
 }

@@ -83,6 +83,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     float dTrait = 0.0f;
     float dDamage = 0.0f;
     float dLip = 0.0f;
+    float dBasinFill = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -108,6 +109,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
         dTrait += signedDelta * (TraitIn[up] * invTUp);
         dDamage += signedDelta * (DamageIn[up] * invTUp);
         dLip += signedDelta * (LipIn[up] * invTUp);
+        dBasinFill += signedDelta * (BasinFillIn[up] * invTUp);
     }
 
     ThicknessOut[idx] = max(ThicknessIn[idx] + dT * invArea, 0.0f);
@@ -115,6 +117,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     TraitOut[idx] = TraitIn[idx] + dTrait * invArea;
     DamageOut[idx] = max(DamageIn[idx] + dDamage * invArea, 0.0f);
     LipOut[idx] = max(LipIn[idx] + dLip * invArea, 0.0f);
+    BasinFillOut[idx] = max(BasinFillIn[idx] + dBasinFill * invArea, 0.0f);
 }
 
 // =============================================================================
@@ -137,5 +140,6 @@ void CopyStateCS(uint3 tid : SV_DispatchThreadID)
     TraitRW[idx] = TraitIn[idx];
     DamageRW[idx] = DamageIn[idx];
     LipRW[idx] = LipIn[idx];
+    BasinFillRW[idx] = BasinFillIn[idx];
 }
 

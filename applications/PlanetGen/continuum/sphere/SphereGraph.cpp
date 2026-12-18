@@ -174,12 +174,14 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DamageKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = LipKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = BasinFillKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = LipDepositKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = BasinTargetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 8 });
+        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 12 });
         graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
@@ -396,11 +398,13 @@ namespace continuum::sphere
         declareFrame(TraitStage1Key, cellF1Bytes);
         declareFrame(DamageStage1Key, cellF1Bytes);
         declareFrame(LipStage1Key, cellF1Bytes);
+        declareFrame(BasinFillStage1Key, cellF1Bytes);
         declareFrame(ThicknessScratchKey, cellF1Bytes);
         declareFrame(VolcScratchKey, cellF1Bytes);
         declareFrame(TraitScratchKey, cellF1Bytes);
         declareFrame(DamageScratchKey, cellF1Bytes);
         declareFrame(LipScratchKey, cellF1Bytes);
+        declareFrame(BasinFillScratchKey, cellF1Bytes);
         declareFrame(OceanStateScratchKey, cellF2Bytes);
 
         if (cfg.ForearcDilatePasses > 0)
@@ -410,7 +414,7 @@ namespace continuum::sphere
 
         declareFrame(ArcAKey, cellF1Bytes);
         declarePersistent(ArcBKey, cellF1Bytes);
-        declareFrame(ArcPartialKey, partialBytes * 2);
+        declareFrame(ArcPartialKey, partialBytes * 4);
         declarePersistent(HotspotDepositKey, cellF2Bytes);
         declareFrame(FlexStateAKey, cellF2Bytes);
 
@@ -1224,7 +1228,7 @@ namespace continuum::sphere
                                               std::string_view slot,
                                               loom::ResourceKey<loom::Buffer> buf)
                 {
-                    if (buf == ThicknessKey || buf == VolcKey || buf == TraitKey || buf == LipKey)
+                    if (buf == ThicknessKey || buf == VolcKey || buf == TraitKey || buf == LipKey || buf == BasinFillKey)
                     {
                         pass.BindFrameStart(slot, buf);
                     }
@@ -1240,11 +1244,13 @@ namespace continuum::sphere
                                                 loom::ResourceKey<loom::Buffer> trIn,
                                                 loom::ResourceKey<loom::Buffer> dmgIn,
                                                 loom::ResourceKey<loom::Buffer> lipIn,
+                                                loom::ResourceKey<loom::Buffer> fillIn,
                                                 loom::ResourceKey<loom::Buffer> tOut,
                                                 loom::ResourceKey<loom::Buffer> vOut,
                                                 loom::ResourceKey<loom::Buffer> trOut,
                                                 loom::ResourceKey<loom::Buffer> dmgOut,
                                                 loom::ResourceKey<loom::Buffer> lipOut,
+                                                loom::ResourceKey<loom::Buffer> fillOut,
                                                 uint32_t isStage2)
                 {
                     const auto gradPass = [&](loom::DispatchBuilder& pass)
@@ -1281,15 +1287,18 @@ namespace continuum::sphere
                         bindBaseOrBuf(pass, "TraitIn", trIn);
                         pass.Bind("DamageIn", dmgIn);
                         bindBaseOrBuf(pass, "LipIn", lipIn);
+                        bindBaseOrBuf(pass, "BasinFillIn", fillIn);
                         pass.BindFrameStart("ThicknessBaseIn", ThicknessKey);
                         pass.BindFrameStart("VolcBaseIn", VolcKey);
                         pass.BindFrameStart("TraitBaseIn", TraitKey);
                         pass.BindFrameStart("LipBaseIn", LipKey);
+                        pass.BindFrameStart("BasinFillBaseIn", BasinFillKey);
                         pass.Bind("ThicknessOut", tOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", vOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", trOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("DamageOut", dmgOut, loom::AccessModifier::WriteOnly);
                         pass.Bind("LipOut", lipOut, loom::AccessModifier::WriteOnly);
+                        pass.Bind("BasinFillOut", fillOut, loom::AccessModifier::WriteOnly);
                         pass.StaticParams(AdvectApplyPushParams{ .isStage2 = isStage2 });
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
@@ -1302,14 +1311,17 @@ namespace continuum::sphere
 
                 // SSP-RK2 Stage 1: Base -> Stage1
                 addAdvectStage("S1",
-                               ThicknessKey, VolcKey, TraitKey, DamageKey, LipKey,
+                               ThicknessKey, VolcKey, TraitKey, DamageKey, LipKey, BasinFillKey,
                                ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key,
+                               BasinFillStage1Key,
                                0u);
 
                 // SSP-RK2 Stage 2: Stage1 + Base -> Scratch
                 addAdvectStage("S2",
                                ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key,
+                               BasinFillStage1Key,
                                ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey, LipScratchKey,
+                               BasinFillScratchKey,
                                1u);
 
                 // Explicit Clark & Royden channel flow substeps ping-ponging Scratch <-> Stage1
@@ -1318,11 +1330,13 @@ namespace continuum::sphere
                 loom::ResourceKey<loom::Buffer> chSrcTr = TraitScratchKey;
                 loom::ResourceKey<loom::Buffer> chSrcDmg = DamageScratchKey;
                 loom::ResourceKey<loom::Buffer> chSrcLip = LipScratchKey;
+                loom::ResourceKey<loom::Buffer> chSrcFill = BasinFillScratchKey;
                 loom::ResourceKey<loom::Buffer> chDstT = ThicknessStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstV = VolcStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstTr = TraitStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstDmg = DamageStage1Key;
                 loom::ResourceKey<loom::Buffer> chDstLip = LipStage1Key;
+                loom::ResourceKey<loom::Buffer> chDstFill = BasinFillStage1Key;
 
                 for (int32_t sub = 0; sub < cfg.ChannelSubsteps; ++sub)
                 {
@@ -1343,11 +1357,13 @@ namespace continuum::sphere
                         pass.Bind("TraitIn", chSrcTr);
                         pass.Bind("DamageIn", chSrcDmg);
                         pass.Bind("LipIn", chSrcLip);
+                        pass.Bind("BasinFillIn", chSrcFill);
                         pass.Bind("ThicknessOut", chDstT, loom::AccessModifier::WriteOnly);
                         pass.Bind("VolcOut", chDstV, loom::AccessModifier::WriteOnly);
                         pass.Bind("TraitOut", chDstTr, loom::AccessModifier::WriteOnly);
                         pass.Bind("DamageOut", chDstDmg, loom::AccessModifier::WriteOnly);
                         pass.Bind("LipOut", chDstLip, loom::AccessModifier::WriteOnly);
+                        pass.Bind("BasinFillOut", chDstFill, loom::AccessModifier::WriteOnly);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
 
@@ -1359,9 +1375,10 @@ namespace continuum::sphere
                     std::swap(chSrcTr, chDstTr);
                     std::swap(chSrcDmg, chDstDmg);
                     std::swap(chSrcLip, chDstLip);
+                    std::swap(chSrcFill, chDstFill);
                 }
 
-                // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip
+                // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip/BasinFill
                 const auto copyBack = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "CopyStateCS");
@@ -1371,6 +1388,7 @@ namespace continuum::sphere
                     pass.Bind("TraitIn", chSrcTr);
                     pass.Bind("DamageIn", chSrcDmg);
                     pass.Bind("LipIn", chSrcLip);
+                    pass.Bind("BasinFillIn", chSrcFill);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);

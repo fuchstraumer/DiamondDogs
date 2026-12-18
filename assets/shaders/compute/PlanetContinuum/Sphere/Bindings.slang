@@ -77,6 +77,8 @@ struct SphereUniforms
     float DenudeShelfKm;
     // Height above the sea that the sink relaxes land toward (km), so plains stay clear of dynamic topography dips.
     float DenudeFloorKm;
+    // Share of the removed volume put into closed inland basins (DenudeDepositCS), up to each basin's fill target.
+    float DenudeBasinShare;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
@@ -142,6 +144,13 @@ StructuredBuffer<float> LipIn;
 [ls_resource_tags("SameAs:LipDeposit")]
 StructuredBuffer<float> LipDepositIn;
 
+// Basin infill record (km of thickness put into closed inland basins by the denudation sink), carried with the crust
+// like Volc; the sink strips it first when it denudes a cell. Markers read it to stamp clastic families.
+[ls_resource_tags("SameAs:BasinFill")]
+RWStructuredBuffer<float> BasinFillRW;
+[ls_resource_tags("SameAs:BasinFill")]
+StructuredBuffer<float> BasinFillIn;
+
 [ls_resource_tags("SameAs:Edot")]
 RWStructuredBuffer<float> EdotRW;
 [ls_resource_tags("SameAs:Edot")]
@@ -166,9 +175,9 @@ StructuredBuffer<float> ArcIn;
 
 // Per-step arc deposition & forearc crust sink reduction (float2: x = sumT, y = sumForearcW)
 [ls_resource_tags("SameAs:ArcPartial Access:WriteOnly")]
-RWStructuredBuffer<float2> ArcPartialOut;
+RWStructuredBuffer<float4> ArcPartialOut;
 [ls_resource_tags("SameAs:ArcPartial")]
-StructuredBuffer<float2> ArcPartialIn;
+StructuredBuffer<float4> ArcPartialIn;
 
 // Persistent 1-element arc/forearc budget (x = stepArcT, y = stepForearcW, z/w = Kahan hi/lo cumulative removed T)
 [ls_resource_tags("SameAs:ArcBudget")]
@@ -197,9 +206,15 @@ RWStructuredBuffer<float> DynamicTopoOut;
 [ls_resource_tags("SameAs:DynamicTopo")]
 StructuredBuffer<float> DynamicTopoIn;
 
-// x = the sea level of the last capture's solve (km); the CPU writes it after each solve. The sink measures against it.
+// x = the sea level of the last capture's solve (km), y = the sphere mean of dynamic topography then (km; the sea
+// solve and the atlas remove it). The CPU writes both after each solve. The sink measures against them.
 [ls_resource_tags("SameAs:SeaState")]
 StructuredBuffer<float4> SeaStateIn;
+
+// Partial-infill target per cell of a closed inland basin, in DenudeHeight's measure (km); -1e9 elsewhere. The CPU
+// writes it after each capture's depression solve.
+[ls_resource_tags("SameAs:BasinTarget")]
+StructuredBuffer<float> BasinTargetIn;
 
 // Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
 [ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
@@ -303,6 +318,9 @@ RWStructuredBuffer<float> DamageOut;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> LipOut;
 
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> BasinFillOut;
+
 // Stage-0 backup for SSP-RK2 Heun blend
 StructuredBuffer<float> ThicknessBaseIn;
 StructuredBuffer<float> VolcBaseIn;
@@ -310,6 +328,7 @@ StructuredBuffer<float> TraitBaseIn;
 [ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageBaseIn;
 StructuredBuffer<float> LipBaseIn;
+StructuredBuffer<float> BasinFillBaseIn;
 
 // ==== [frame] Capture output: written when a capture frame is due ====
 // GPU map sheet output (RGBA8_UNORM) for FrameCapture

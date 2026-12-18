@@ -15,20 +15,29 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   run `mail.py post --kind finding|question|answer|decision-request|close` over ssh, delete the file. Post only on the
   laptop. A local mailbox edit blocks `git pull`: back it up, `git checkout --` that file only, pull. Never use
   `git apply --3way` (it stages); if something gets staged by mistake, `git restore --staged <file>` and say so.
-- **Committed by her through `fae934a4`:** the solver rounds, bindings cleanup, two-pass R A P, crash report (all
-  through `c585b506`); Neon's 5.4 (`d4ce5fcd`, did not work in this sim, accepted) and E1 GPU erosion (`fae934a4`).
-- **Solver performance: closed by the author (2026-12-17).** o8 s41 400 My 345 -> ~142 s. Do not propose more.
+- **Committed by her through `1537cac5`:** solver rounds, 5.4, E1 erosion (`fae934a4`); denudation sink, ledger split,
+  shelf deposit, cratons trait field, E1 race fix (`853ea637`); inspector "satmap" layer (`1537cac5`, hers).
+- **Solver performance: closed by the author (2026-12-17).** Do not propose more.
 - **Unstaged, mine (she commits):**
-  1. `InstallCrashReport` in OceanFft and PlanetView; LoomComputeTest `PARAMETER_BLOCK` (+ `LoomBlock.slang`, CLAUDE.md
-     row); Lodestone requests row D3 (other repo). LM504/505 are false alarms, left.
-  2. E1 erosion race fix: `SourceTotalH` in `PlanetErosion/Erosion/Common.slang`, used by Diffuse and Talus. Runs now
-     bit-identical; E1 0.46 ms/step on BARKBOX (666x666). Review of E1: mailbox #54 (laptop).
-  3. **L0 reopened for the plateaus (author, 2026-12-18):** denudation sink (`--denude-tau-my`), ledger split
-     (`--denude-margin`, `--denude-trench`, rest = deep fill on the capture sea), fill-by-room margin deposit
-     (`--denude-shelf-km`), and `--trait-field=fbm|cratons` (`--craton-freq`, `--belt-freq`, `--belt-width`). All off
-     by default. Ocean.slang `DenudeSinkCS`/`DenudeSinkFinishCS`/`DenudeDepositCS`; `ArcBudget` is 2 x float4 (`[1]`
-     = placed, room, lost Kahan); runner reads it each capture. Results: continuum README "Denudation sink" and "Trait
-     field". Open threads: board C2 "Open L0 fine-tuning threads" (next session starts there).
+  1. LoomComputeTest `PARAMETER_BLOCK` (+ `LoomBlock.slang`, CLAUDE.md row); Lodestone requests row D3 (other repo).
+  2. **L0 round of 2026-12-18 afternoon** (all in the continuum README; all off by default unless noted):
+     - `--trait-field=swiss --swiss-share=` (Swiss turbulence crests as weak belts; f4 is her pick so far, "noodle"
+       ridges acceptable).
+     - Sink against the last capture's sea: `Sphere.SeaState` (x = sea, y = dyn-topo mean, CPU writes each capture),
+       `--denude-floor-km` (0.2); margin room only next to oceanic crust. Fixed the foredeep lake rings (flooded
+       continental 11.4 -> 4.5 %).
+     - Depression solve at capture (priority-flood from the true ocean): raw `depression_depth_frames.f32`, json
+       `depressions`. Lakes are NOT drawn in L0 (tried: floods every bowl); L1/E2 decides water.
+     - Partial basin infill: `--denude-basin` (share, default 0), `--basin-fill` (0.5); `Sphere.BasinTarget` per cell;
+       sink partials float4, `ArcBudget` 3 x float4; basin cells never denuded (ledger). Record: `BasinFill` field
+       advected like Volc (`basin_fill_frames.f32`), markers stamp sandstone (>= 0.5 km) / shale_slate (>= 3 km).
+     - Her current settings: Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5. Runs in
+       `build/planetgen_captures/2026-12-18/` (`fill_o8_swiss_f4_b20_f50` is the latest).
+     - Unverified: the fill run's placed volume differs slightly from the run without the record (2.889 vs 2.848e8
+       km3); maybe marker family feedback.
+- **Next (author):** the mantle drive (board C2 "FIX SOON": straight source bars tear continents into clean ellipses;
+  noisy, segmented, moving sources; megacontinent heating and rifting; LIPs/plumes too round and LIPs only darken;
+  hotspot chains too uniform). Then default picks, then amplification and erosion (E2), deserts.
 - **Lessons (2026-12-17/18):**
   - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
     0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,

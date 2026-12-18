@@ -132,7 +132,8 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   bowl (5.2 % of cells, 562 "lakes" at 400 My; a 0.3 km breach fudge still 1.3 %). Tried and dropped from the atlas.
   Done: the margin deposit reaches only cells next to oceanic crust, so rift floors and foredeeps keep their depth;
   the solve stays as a raw hint layer, `depression_depth_frames.f32` (depth below spill height), for L1.
-  Next (L0): partial basin infill with a record. Some denuded volume goes to the inland basins the land drains to,
+  Partial infill DONE 2026-12-18 (`--denude-basin`, `--basin-fill`, README "Partial basin infill"); per-cell infill
+  record DONE (`BasinFill`, `basin_fill_frames.f32`, sandstone/shale marker stamps); open: default shares. Was: partial basin infill with a record. Some denuded volume goes to the inland basins the land drains to,
   capped at a fraction of each basin's depth (Baikal: ~7 km sediment under 1.6 km water; the hole stays a hole), and
   the infill thickness per cell goes to strata (the old "moat fill as foreland sediment" item). Keep ocean crust
   simple for the backfill at amplification time. L1/E2: drainage + precipitation + real outlets decide lake, playa

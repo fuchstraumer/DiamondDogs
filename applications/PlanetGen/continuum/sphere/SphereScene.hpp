@@ -41,6 +41,8 @@ namespace continuum::sphere
     // spill height). A cell whose spill height is above the sea, by more than min_depth_km above its surface, is in a
     // closed depression; below-sea basins with no path to the ocean count too. L0 does not decide what holds water
     // (no rivers, no climate); L1 erosion does. out_depth_km: depth below the spill height, 0 elsewhere.
+    // out_basin_target: per depression cell, the partial-infill target (a flat floor fill_fraction of the basin's
+    // depth up from its deepest point) in the sink's height measure; k_NoBasinTargetKm elsewhere.
     [[nodiscard]] DepressionStats SolveDepressions(const SphereMeshData& mesh,
                                        std::span<const float> thickness,
                                        std::span<const float> ocean_elev_km,
@@ -48,7 +50,9 @@ namespace continuum::sphere
                                        std::span<const float> dynamic_topo_km,
                                        double sea_level_km,
                                        double min_depth_km,
-                                       std::vector<float>& out_depth_km);
+                                       double fill_fraction,
+                                       std::vector<float>& out_depth_km,
+                                       std::vector<float>& out_basin_target);
     [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,
                                                              double target_land_frac) noexcept;
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
