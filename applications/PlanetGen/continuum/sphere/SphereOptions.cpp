@@ -67,8 +67,9 @@ namespace continuum::sphere
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 220.0 },
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 500.0 },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 0.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
+            .HeatRift = HeatRiftSpec{ .Enabled = false, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
@@ -361,6 +362,48 @@ namespace continuum::sphere
             else if (arg.starts_with("--voronoi-belt-km="))
             {
                 out_options.TraitField.VoronoiBeltKm = std::clamp(std::stod(std::string(arg.substr(18u))), 25.0, 1000.0);
+            }
+            else if (arg.starts_with("--rift-mode="))
+            {
+                const std::string_view val = arg.substr(12u);
+
+                if (val == "scheduled")
+                {
+                    out_options.HeatRift.Enabled = false;
+                }
+                else if (val == "heat")
+                {
+                    out_options.HeatRift.Enabled = true;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --rift-mode={} (expected scheduled or heat)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--heat-tau-my="))
+            {
+                out_options.HeatRift.TauMy = std::clamp(std::stod(std::string(arg.substr(14u))), 5.0, 1000.0);
+            }
+            else if (arg.starts_with("--heat-threshold="))
+            {
+                out_options.HeatRift.Threshold = std::clamp(std::stod(std::string(arg.substr(17u))), 0.1, 1.0);
+            }
+            else if (arg.starts_with("--rift-speed="))
+            {
+                out_options.HeatRift.SpeedKmPerMy = std::clamp(std::stod(std::string(arg.substr(13u))), 1.0, 80.0);
+            }
+            else if (arg.starts_with("--rift-radius-km="))
+            {
+                out_options.HeatRift.RadiusKm = std::clamp(std::stod(std::string(arg.substr(17u))), 80.0, 800.0);
+            }
+            else if (arg.starts_with("--rift-cooldown-my="))
+            {
+                out_options.HeatRift.CooldownMy = std::clamp(std::stod(std::string(arg.substr(19u))), 0.0, 1000.0);
+            }
+            else if (arg.starts_with("--rift-ramp-my="))
+            {
+                out_options.HeatRift.RampMy = std::clamp(std::stod(std::string(arg.substr(15u))), 1.0, 200.0);
             }
             else if (arg.starts_with("--swiss-share="))
             {

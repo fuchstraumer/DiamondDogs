@@ -118,6 +118,33 @@ namespace continuum::sphere
         double TimeJitter;
     };
 
+    // Heat-driven rifting. Continents insulate the mantle: a heat field relaxes toward the smoothed continental
+    // fraction with time constant TauMy. Where it passes Threshold, a rift source is placed along the weakest line
+    // through the hot continent, and it starts slowly (RampMy). Off: the scheduled breakup rift of the cycle.
+    struct HeatRiftSpec
+    {
+        bool Enabled;
+        double TauMy;
+        double Threshold;
+        double SpeedKmPerMy;
+        double RadiusKm;
+        double RampMy;
+        double LifeMy;
+        double CooldownMy;
+        int32_t Reserve;
+    };
+
+    // A heat-driven rift placed during the run (SphereRifts).
+    struct RiftEvent
+    {
+        double TimeMy;
+        Vec3d Center;
+        double HeatPeak;
+        double LengthKm;
+        int32_t Segments;
+        double MeanStiffness;
+    };
+
     struct MantleSourceSpec
     {
         Vec3d Start;
@@ -189,6 +216,7 @@ namespace continuum::sphere
         double CratonInteriorKm;
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
+        HeatRiftSpec HeatRift;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
@@ -247,6 +275,7 @@ namespace continuum::sphere
         std::vector<float> DriveB; // 4 floats/cell
         std::vector<MantleSourceSpec> MantleSources;
         std::vector<float> MantleSourceRecords; // k_MantleSourceStride float4s per source (Mantle.slang layout)
+        int32_t MantleSourceReserve;            // empty slots after the sources, for rifts placed during the run
         double PeakDriveKmPerMy;
     };
 
@@ -460,6 +489,7 @@ namespace continuum::sphere
         std::vector<float> CapturedDepressionDepth;
         std::vector<float> CapturedBasinFill;
         DepressionStats FinalDepressions;
+        std::vector<RiftEvent> HeatRiftEvents;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;

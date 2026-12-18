@@ -65,7 +65,8 @@ int main(int argc, char** argv)
                                                    options.CratonInteriorKm,
                                                    options.TerraneCount,
                                                    options.TraitField,
-                                                   options.DriveShape);
+                                                   options.DriveShape,
+                                                   options.HeatRift);
 
     if (mesh.Order < k_MgCoarsestOrder)
     {

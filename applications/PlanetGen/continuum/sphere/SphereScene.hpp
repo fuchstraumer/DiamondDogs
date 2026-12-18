@@ -20,7 +20,12 @@ namespace continuum::sphere
                                                    double craton_interior_km,
                                                    int32_t terrane_count,
                                                    const TraitFieldSpec& trait_field,
-                                                   const DriveShapeSpec& drive_shape);
+                                                   const DriveShapeSpec& drive_shape,
+                                                   const HeatRiftSpec& heat_rift);
+    // Peak speed of the summed kernel of a straight source line (per unit scale), for scaling a chain of segments.
+    [[nodiscard]] double MantleLinePeakKernel(double radius_km, double length_km);
+    // Packs sources into Mantle.slang records, then reserve empty (inert) slots.
+    void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources, int32_t reserve, std::vector<float>& out_records);
     [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                           std::span<const float> dynamic_topo_km,

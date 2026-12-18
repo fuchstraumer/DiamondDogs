@@ -24,6 +24,7 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereRunner.cpp"
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"
+    "continuum/sphere/SphereRifts.cpp"
     "continuum/sphere/SphereScene.hpp"
     "continuum/sphere/SphereTypes.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"

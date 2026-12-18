@@ -154,6 +154,28 @@ o8 `s41` Swiss f4 settings, 400 My, segments 15 deg (`seg15_o8_swiss_f4_b20_f50`
 opens at the breakup rift is still an oval: one smooth upwelling opens a smooth hole whatever the source line looks
 like. The rift must follow weak crust (heating-driven rifting, the next step) to break the oval.
 
+**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; default `scheduled`).** `SphereRifts.cpp`. Continents insulate
+the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental
+fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.72) on continent, and
+`--rift-cooldown-my` (80) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
+headings, then a walk in 100 km steps both ways that turns up to 30 degrees toward the weakest crust 400 km ahead,
+until ocean or 2000 km. The line becomes source segments of 500 km (`--rift-radius-km` 260), scaled so the chain peaks
+at `--rift-speed` (35 km/My), switched on over `--rift-ramp-my` (40) and off after 160 My; a breakup flood basalt
+erupts over the hot spot 5 My later. The heat within 3000 km resets. The scheduled breakup rift and its basalt are off
+in this mode; sources go into 96 reserved slots of `Sphere.MantleSources` (now host-written). `summary.json` lists
+`heat_rifts`.
+
+o7 `s41`, Voronoi 500 km, segments 15 deg, 500 My (`vor500_heat2_o7` against `vor500_sched_o7`): rifts at 120, 210,
+290, 370 and 460 My, each 4000 km (the walk reached its limit both ways every time). The rifts start where the
+continents are big and the timing comes out of the run. But the openings are still ovals: the upwelling kernel pushes
+crust away from the line in all directions whatever the line's path, so the shape of the opening is the kernel's.
+CFL 0.54 (scheduled 0.35): dt comes from the scene's peak drive, which does not include rifts placed later.
+
+Swell is shared, not stacked: the dynamic-topography kernel is at least 1800 km wide, wider than a segment, so every
+segment carrying the full swell summed it to the 2.5 km clamp over the whole rift (+2.2 km at 490 My), and the rift
+floor stood above the sea inside a flooded ring. Each segment now has swell / count (rift segments and the segmented
+drive arcs alike). `vor500_heat3_o7`: rift swell 1.1 to 1.2 km at most, the raised floors are gone, ledger 1.1e-9.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
@@ -320,8 +342,8 @@ with a soft edge of 5 % in rank.
 
 `--trait-field=voronoi` (2026-12-18) makes convex cratons: the cells of a spherical Voronoi diagram on noise-warped
 positions (`--voronoi-cratons`, default 28 seeds on the whole sphere). Weak belts run along the cell edges, with a
-half-width of `--voronoi-belt-km` (default 220 km) times a noise factor of 0.7 to 1.3 (`--belt-freq`), so no belt is
-thinner than about 150 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
+half-width of `--voronoi-belt-km` (default 500 km) times a noise factor of 0.7 to 1.3 (`--belt-freq`), so no belt is
+thinner than about 350 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
 +0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Swiss crests made long, thin, folded ribbons, the same failure
 as the folded ocean plates.
 

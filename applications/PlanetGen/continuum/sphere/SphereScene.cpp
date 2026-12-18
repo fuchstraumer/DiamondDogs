@@ -47,7 +47,8 @@ namespace continuum::sphere
         Vec3d SeedDirection(uint64_t& state) noexcept;
         std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed,
                                                                double span_my,
-                                                               CycleStyleKind cycle_style);
+                                                               CycleStyleKind cycle_style,
+                                                           bool scheduled_rift);
         std::vector<MantleSourceSpec> SegmentDriveArcs(const std::vector<MantleSourceSpec>& sources, uint32_t seed,
                                                        const DriveShapeSpec& shape);
         std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
@@ -71,7 +72,8 @@ namespace continuum::sphere
                                      double craton_interior_km,
                                      int32_t terrane_count,
                                      const TraitFieldSpec& trait_field,
-                                     const DriveShapeSpec& drive_shape)
+                                     const DriveShapeSpec& drive_shape,
+                                     const HeatRiftSpec& heat_rift)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -283,7 +285,8 @@ namespace continuum::sphere
         {
             const bool tectonicV2 = cycle_style != CycleStyleKind::Legacy;
             SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, terrane_count, trait_field, scene);
-            scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style);
+            scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style, !heat_rift.Enabled);
+            scene.MantleSourceReserve = heat_rift.Enabled ? heat_rift.Reserve : 0;
 
             if (drive_shape.SegmentDeg > 0.0)
             {
@@ -687,7 +690,7 @@ namespace continuum::sphere
         u.TraitLog2Span = options.TraitsEnabled ? static_cast<float>(options.TraitLog2Span) : 0.0f;
 
         u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
-        u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSources.size());
+        u.MantleSourceCount = static_cast<uint32_t>(scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u));
         u.Flags = static_cast<uint32_t>(options.Palette);
         u.DamageHealDecayW = static_cast<float>(damageHealDecayW);
         u.DamageGainMy = static_cast<float>(damageGainMy);
@@ -1307,7 +1310,8 @@ namespace continuum::sphere
 
     std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed,
                                                            double span_my,
-                                                           CycleStyleKind cycle_style)
+                                                           CycleStyleKind cycle_style,
+                                                           bool scheduled_rift)
     {
         uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x6d616e746c65ull);
         Vec3d gather = SeedDirection(state);
@@ -1438,7 +1442,10 @@ namespace continuum::sphere
             const double halfRiftRad = 0.5 * k_CycleRiftArcDeg * std::numbers::pi / 180.0;
             const Vec3d riftStart = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, -std::sin(halfRiftRad)));
             const Vec3d riftEnd = Add3(Scale3(gather, std::cos(halfRiftRad)), Scale3(riftDir, std::sin(halfRiftRad)));
-            addSource(riftStart, riftEnd, breakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, 1.35, breakupStart, breakupEnd);
+            if (scheduled_rift)
+            {
+                addSource(riftStart, riftEnd, breakupRadiusKm, k_CycleBreakupKmPerMy, 0.0, 1.35, breakupStart, breakupEnd);
+            }
 
             if (tectonicV2)
             {
@@ -1487,7 +1494,10 @@ namespace continuum::sphere
             // Breakup flood basalt over the gathering point (tectonicV2 uses flat-top layered basalt trap)
             if (tectonicV2)
             {
-                addLipTrap(gather, k_CycleLipV2BreakupRadiusKm, k_CycleLipV2BreakupThickKm, breakupStart);
+                if (scheduled_rift)
+                {
+                    addLipTrap(gather, k_CycleLipV2BreakupRadiusKm, k_CycleLipV2BreakupThickKm, breakupStart);
+                }
 
                 // Mid-dispersal rift-flank flood basalt (Columbia River / Parana-Etendeka style)
                 const Vec3d trapDispDir = Norm3(Add3(Scale3(gather, std::cos(0.38)), Scale3(riftDir, std::sin(0.38))));
@@ -1613,7 +1623,8 @@ namespace continuum::sphere
                 seg.SwirlKmPerMy = (src.SwirlKmPerMy != 0.0)
                     ? src.SwirlKmPerMy * strength * MaxProfileSpeed(part, true) / wholeAround
                     : 0.0;
-                seg.SwellKm = src.SwellKm * strength;
+                // The swell kernel is wider than a segment, so the segments share the arc's swell instead of stacking it
+                seg.SwellKm = src.SwellKm * strength / static_cast<double>(count);
 
                 // Sources that are on from t = 0 keep their start; the others switch on and off at their own times
                 if (src.StartMy > 0.0)
@@ -1727,11 +1738,28 @@ namespace continuum::sphere
 
     void PackMantleSources(SphereSceneData& scene)
     {
-        scene.MantleSourceRecords.assign(std::max<size_t>(scene.MantleSources.size(), 1u) * k_MantleSourceStride * 4u, 0.0f);
+        PackMantleSourceRecords(scene.MantleSources, scene.MantleSourceReserve, scene.MantleSourceRecords);
+    }
+    }
 
-        for (size_t s = 0; s < scene.MantleSources.size(); ++s)
+    double MantleLinePeakKernel(double radius_km, double length_km)
+    {
+        const double angle = length_km / k_PlanetRadiusKm;
+        MantleSourceSpec line{};
+        line.Start = Vec3d{ 1.0, 0.0, 0.0 };
+        line.End = Vec3d{ std::cos(angle), std::sin(angle), 0.0 };
+        line.RadiusKm = radius_km;
+        return MaxProfileSpeed(MakeMantleArc(line), false);
+    }
+
+    void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources, int32_t reserve, std::vector<float>& out_records)
+    {
+        const size_t slots = std::max<size_t>(sources.size() + static_cast<size_t>(std::max(reserve, 0)), 1u);
+        out_records.assign(slots * k_MantleSourceStride * 4u, 0.0f);
+
+        for (size_t s = 0; s < sources.size(); ++s)
         {
-            const MantleSourceSpec& spec = scene.MantleSources[s];
+            const MantleSourceSpec& spec = sources[s];
             const MantleArc arc = MakeMantleArc(spec);
             const double upScale = (spec.UpwellingKmPerMy != 0.0) ? spec.UpwellingKmPerMy / MaxProfileSpeed(arc, false) : 0.0;
             const double swirlScale = (spec.SwirlKmPerMy != 0.0) ? spec.SwirlKmPerMy / MaxProfileSpeed(arc, true) : 0.0;
@@ -1762,10 +1790,13 @@ namespace continuum::sphere
 
             for (size_t f = 0; f < record.size(); ++f)
             {
-                scene.MantleSourceRecords[base + f] = static_cast<float>(record[f]);
+                out_records[base + f] = static_cast<float>(record[f]);
             }
         }
     }
+
+    namespace
+    {
 
     double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my)
     {

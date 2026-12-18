@@ -145,6 +145,11 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   meta flag bit for "exhumed metamorphic surface" that changes only the exported label, never the stiffness.
   Later, maybe: layered columns (cover / upper crust / lower crust per marker). More marker data and a depth-resolved
   rheology; likely dismissible, since E2's ddStrata already gives the near-surface layering.
+- **BACKLOG (author, 2026-12-18): rift basins fill with sea water only once they connect to the ocean.** Today the
+  atlas floods every cell below sea level. A young rift below sea level but closed off from the ocean should stay
+  dry (a below-sea-level basin like the Afar / Danakil or the Dead Sea) or hold a lake from drainage, until it breaches.
+  Needs a connectivity flood from the open ocean (the depression solve has the priority-flood) and an "isolated
+  basin" layer for L1/E2 water. Gives evaporite basins and inland seas.
 - **FIX SOON, after the trait/sink thread (author, 2026-12-18): the mantle drive, plumes and LIPs.** From the globe view:
   1. The drive tears continents apart along straight bars (the red/blue source arcs in the sheet's drive panel), and
      opens clean elliptical oceans (s41 at 170 My: the long oval sea). Too uniform and too geometric. Make the drive

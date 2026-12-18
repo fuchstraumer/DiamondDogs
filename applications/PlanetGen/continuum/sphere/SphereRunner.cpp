@@ -8,6 +8,7 @@
 #include "SphereGpu.hpp"
 #include "SphereMesh.hpp"
 #include "SphereScene.hpp"
+#include "SphereRifts.hpp"
 #include "Device.hpp"
 #include "FrameCapture.hpp"
 #include "LoomGraph.hpp"
@@ -27,6 +28,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <queue>
 #include <span>
 #include <string>
@@ -107,7 +109,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
-            CreateAndSupplyBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
+            CreateAndSupplyHostWriteBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
             CreateAndSupplyBufferBytes(resources, graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
             CreateAndSupplyBufferBytes(resources, graph, PtDvKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.PtDv", bufs.PtDv) &&
             CreateAndSupplyBufferBytes(resources, graph, NormResultKey, std::as_bytes(std::span{ zeroNorm }), "Sphere.NormResult", bufs.NormResult) &&
@@ -376,6 +378,12 @@ namespace continuum::sphere
     const double initialBasinCells = std::max(1.0, static_cast<double>(CountBasinCells(scene.T0)));
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchTrait(static_cast<size_t>(mesh.CellCount), 0.0f);
+    // Live mantle sources: heat-driven rifts are added at captures into the reserved slots
+    std::vector<MantleSourceSpec> liveSources = scene.MantleSources;
+    std::vector<float> liveRecords = scene.MantleSourceRecords;
+    const size_t sourceSlots = scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u);
+    HeatRiftState heatRifts = MakeHeatRiftState(0.0);
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -762,6 +770,38 @@ namespace continuum::sphere
                 return false;
             }
 
+            if (options.HeatRift.Enabled && !isFinal)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchTrait))
+                {
+                    return false;
+                }
+
+                std::vector<MantleSourceSpec> riftSources;
+                const int32_t added = UpdateHeatRifts(mesh, scratchCell, scratchTrait, options.HeatRift, tMy, heatRifts, riftSources);
+
+                if (added > 0 && liveSources.size() + riftSources.size() <= sourceSlots)
+                {
+                    liveSources.insert(liveSources.end(), riftSources.begin(), riftSources.end());
+                    PackMantleSourceRecords(liveSources, static_cast<int32_t>(sourceSlots - liveSources.size()), liveRecords);
+
+                    if (!UploadHostFloats(resources, bufs.MantleSources, liveRecords))
+                    {
+                        return false;
+                    }
+
+                    const RiftEvent& ev = heatRifts.Events.back();
+                    std::cout << std::format("[heat rift] t={:.1f} My heat={:.2f} lat={:.1f} lon={:.1f} length={:.0f} km segments={} stiffness={:.2f}\n",
+                        ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.Z) * 180.0 / std::numbers::pi,
+                        std::atan2(ev.Center.Y, ev.Center.X) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+                }
+                else if (added > 0)
+                {
+                    heatRifts.Events.pop_back();
+                    std::cout << std::format("[heat rift] t={:.1f} My: no free source slots, rift dropped\n", tMy);
+                }
+            }
+
             if (isFinal)
             {
                 finalDepressions = depressions;
@@ -1030,9 +1070,9 @@ namespace continuum::sphere
 
         if (options.LipScale > 0.0)
         {
-            for (int32_t s = 0; s < static_cast<int32_t>(scene.MantleSources.size()); ++s)
+            for (int32_t s = 0; s < static_cast<int32_t>(liveSources.size()); ++s)
             {
-                const MantleSourceSpec& spec = scene.MantleSources[static_cast<size_t>(s)];
+                const MantleSourceSpec& spec = liveSources[static_cast<size_t>(s)];
 
                 if (spec.LipFactor <= 0.0 || spec.DepositKm3PerYr <= 0.0)
                 {
@@ -1175,6 +1215,7 @@ namespace continuum::sphere
         out_result.CapturedDepressionDepth = std::move(capturedDepressionDepth);
         out_result.CapturedBasinFill = std::move(capturedBasinFill);
         out_result.FinalDepressions = finalDepressions;
+        out_result.HeatRiftEvents = heatRifts.Events;
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
@@ -1398,6 +1439,18 @@ namespace continuum::sphere
             json += std::format("  \"denude_trench\": {:.3f},\n", options.DenudeTrenchShare);
             json += std::format("  \"denude_shelf_km\": {:.3f},\n", options.DenudeShelfKm);
             json += std::format("  \"denude_floor_km\": {:.3f},\n", options.DenudeFloorKm);
+            json += std::format("  \"rift_mode\": \"{}\",\n", options.HeatRift.Enabled ? "heat" : "scheduled");
+            json += "  \"heat_rifts\": [";
+
+            for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)
+            {
+                const RiftEvent& ev = result.HeatRiftEvents[e];
+                json += std::format("{}{{\"t_my\": {:.2f}, \"heat\": {:.3f}, \"lat\": {:.2f}, \"lon\": {:.2f}, \"length_km\": {:.0f}, \"segments\": {}, \"stiffness\": {:.3f}}}",
+                    (e == 0u) ? "" : ", ", ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.Z) * 180.0 / std::numbers::pi,
+                    std::atan2(ev.Center.Y, ev.Center.X) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+            }
+
+            json += "],\n";
             json += std::format("  \"depressions\": {{ \"count\": {}, \"cell_frac\": {:.5f}, \"max_depth_km\": {:.3f}, \"highest_surface_km\": {:.3f}, \"lowest_surface_km\": {:.3f} }},\n",
                                 result.FinalDepressions.Count, result.FinalDepressions.CellFrac, result.FinalDepressions.MaxDepthKm,
                                 result.FinalDepressions.HighestSurfaceKm, result.FinalDepressions.LowestSurfaceKm);
