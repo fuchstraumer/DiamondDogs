@@ -8,9 +8,9 @@ module ddStrata;
 // The layout of geo::StrataGpuModel.
 public struct StrataLayerRecord
 {
-    // thickness_m, erodibility, talus_deg, unused
+    // thickness_m, erodibility, talus_deg, diffusivity
     public float4 Rock;
-    // linear RGB, unused
+    // linear RGB, scree_deg
     public float4 Color;
     // family, unused x3
     public uint4 Info;

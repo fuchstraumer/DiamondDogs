@@ -1,0 +1,55 @@
+implementing ErosionPatch;
+
+static const float k_LandSentinel = -1.0e20;
+static const float k_Sqrt2 = 1.41421356237310;
+static const float k_InvSqrt2 = 0.70710678118655;
+static const float k_DegToRad = 0.017453292519943;
+
+// D8 neighbor offsets: E, NE, N, NW, W, SW, S, SE
+static const int2 k_D8Offset[8] =
+{
+    int2( 1,  0),
+    int2( 1, -1),
+    int2( 0, -1),
+    int2(-1, -1),
+    int2(-1,  0),
+    int2(-1,  1),
+    int2( 0,  1),
+    int2( 1,  1),
+};
+
+static const float k_D8DistScale[8] =
+{
+    1.0, k_Sqrt2, 1.0, k_Sqrt2, 1.0, k_Sqrt2, 1.0, k_Sqrt2,
+};
+
+static const float k_D8InvDistScale[8] =
+{
+    1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2,
+};
+
+internal bool IsOceanCell(float ocean_base)
+{
+    return ocean_base > k_LandSentinel;
+}
+
+internal bool IsBorderCell(uint x, uint y, uint width, uint height)
+{
+    return (x == 0u) || (y == 0u) || (x + 1u >= width) || (y + 1u >= height);
+}
+
+internal uint CellIndex(uint x, uint y, uint width)
+{
+    return (y * width) + x;
+}
+
+internal uint HashCell2D(uint x, uint y)
+{
+    uint h = x * 0x9E3779B1u ^ y * 0x85EBCA77u;
+    h ^= h >> 16u;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15u;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16u;
+    return h;
+}

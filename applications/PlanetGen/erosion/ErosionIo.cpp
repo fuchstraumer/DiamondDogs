@@ -1,0 +1,792 @@
+#include "ErosionIo.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    struct NpyArray
+    {
+        int32_t Height;
+        int32_t Width;
+        std::vector<float> Values;
+    };
+
+    [[nodiscard]] bool ReadFileBytes(const std::filesystem::path& path, std::vector<char>& out_bytes);
+    [[nodiscard]] bool ReadNpyAsFloat(const std::filesystem::path& path, NpyArray& out_array);
+    [[nodiscard]] bool ParseNumberField(std::string_view json, std::string_view key, double& out_val);
+    [[nodiscard]] bool ParseUintField(std::string_view json, std::string_view key, uint32_t& out_val);
+    [[nodiscard]] bool ParseBoolField(std::string_view json, std::string_view key, bool& out_val);
+    [[nodiscard]] bool ParseVec2Field(std::string_view json, std::string_view key, std::array<double, 2>& out_val);
+    [[nodiscard]] bool ParseStringField(std::string_view json, std::string_view key, std::string& out_val);
+    [[nodiscard]] geo::RockFamily ParseRockFamily(std::string_view name) noexcept;
+    [[nodiscard]] bool LoadStrataJson(const std::filesystem::path& path, geo::StrataGpuModel& out_model);
+    [[nodiscard]] bool WriteNpyRaw(const std::filesystem::path& file_path,
+                                   std::string_view descr,
+                                   int32_t height,
+                                   int32_t width,
+                                   std::span<const std::byte> payload);
+}
+
+namespace planet::erosion
+{
+    bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
+                            const std::optional<std::filesystem::path>& strata_path,
+                            PatchData& out_patch)
+    {
+        out_patch = PatchData{};
+        out_patch.DxM = 1000.0;
+        out_patch.OriginXM = 0.0;
+        out_patch.OriginYM = 0.0;
+
+        NpyArray startArr{};
+
+        if (!ReadNpyAsFloat(patch_dir / "start_m.npy", startArr))
+        {
+            std::cerr << std::format("PlanetErosionPatch: failed to read {}\n", (patch_dir / "start_m.npy").string());
+            return false;
+        }
+
+        out_patch.Width = startArr.Width;
+        out_patch.Height = startArr.Height;
+        out_patch.StartH = std::move(startArr.Values);
+        const size_t cellCount = static_cast<size_t>(out_patch.Width) * static_cast<size_t>(out_patch.Height);
+
+        // Optional metadata json (dx_m, origin_x_m, origin_y_m)
+        const std::filesystem::path metaPath = patch_dir / "patch_meta.json";
+
+        if (std::filesystem::exists(metaPath))
+        {
+            std::vector<char> metaBytes;
+
+            if (ReadFileBytes(metaPath, metaBytes))
+            {
+                const std::string_view metaView{ metaBytes.data(), metaBytes.size() };
+                double parsed = 0.0;
+
+                if (ParseNumberField(metaView, "dx_m", parsed) && parsed > 0.0)
+                {
+                    out_patch.DxM = parsed;
+                }
+
+                if (ParseNumberField(metaView, "origin_x_m", parsed))
+                {
+                    out_patch.OriginXM = parsed;
+                }
+
+                if (ParseNumberField(metaView, "origin_y_m", parsed))
+                {
+                    out_patch.OriginYM = parsed;
+                }
+            }
+        }
+        else if (std::filesystem::exists(patch_dir / "dx_m.npy"))
+        {
+            NpyArray dxArr{};
+
+            if (ReadNpyAsFloat(patch_dir / "dx_m.npy", dxArr) && !dxArr.Values.empty())
+            {
+                out_patch.DxM = static_cast<double>(dxArr.Values[0]);
+            }
+        }
+
+        auto loadOptionalField = [&](const char* filename, float default_val, std::vector<float>& out_vec) -> bool
+        {
+            const std::filesystem::path p = patch_dir / filename;
+
+            if (!std::filesystem::exists(p))
+            {
+                out_vec.assign(cellCount, default_val);
+                return true;
+            }
+
+            NpyArray arr{};
+
+            if (!ReadNpyAsFloat(p, arr) || arr.Values.size() != cellCount)
+            {
+                std::cerr << std::format("PlanetErosionPatch: bad shape in {}\n", p.string());
+                return false;
+            }
+
+            out_vec = std::move(arr.Values);
+            return true;
+        };
+
+        std::vector<float> oceanFlag;
+
+        if (!loadOptionalField("U_m_per_yr.npy", 0.0f, out_patch.UpliftRate) ||
+            !loadOptionalField("K_mult.npy", 1.0f, out_patch.KMult) ||
+            !loadOptionalField("precip.npy", 1.0f, out_patch.Precip) ||
+            !loadOptionalField("edge_inflow_m2.npy", 0.0f, out_patch.EdgeInflow) ||
+            !loadOptionalField("ocean.npy", 0.0f, oceanFlag))
+        {
+            return false;
+        }
+
+        out_patch.OceanBase.resize(cellCount);
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            if (oceanFlag[i] > 0.5f)
+            {
+                out_patch.OceanBase[i] = out_patch.StartH[i];
+            }
+            else
+            {
+                out_patch.OceanBase[i] = k_LandSentinel;
+            }
+        }
+
+        if (strata_path.has_value())
+        {
+            if (!LoadStrataJson(*strata_path, out_patch.StrataGpu))
+            {
+                std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strata_path->string());
+                return false;
+            }
+
+            out_patch.HasStrata = true;
+        }
+        else
+        {
+            out_patch.HasStrata = false;
+            out_patch.StrataGpu = geo::StrataGpuModel{};
+        }
+
+        return true;
+    }
+
+    bool WriteNpyFloat2D(const std::filesystem::path& file_path,
+                         int32_t height,
+                         int32_t width,
+                         std::span<const float> data)
+    {
+        return WriteNpyRaw(file_path, "<f4", height, width, std::as_bytes(data));
+    }
+
+    bool WriteNpyUint2D(const std::filesystem::path& file_path,
+                        int32_t height,
+                        int32_t width,
+                        std::span<const uint32_t> data)
+    {
+        return WriteNpyRaw(file_path, "<u4", height, width, std::as_bytes(data));
+    }
+
+    bool WriteRunJson(const std::filesystem::path& file_path,
+                      const RunOptions& options,
+                      const PatchData& patch,
+                      double wall_seconds)
+    {
+        const std::string_view areaModeName = (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi";
+        const std::string content = std::format(
+            "{{\n"
+            "  \"backend\": \"PlanetErosionPatch\",\n"
+            "  \"width\": {},\n"
+            "  \"height\": {},\n"
+            "  \"dx_m\": {:.6f},\n"
+            "  \"steps\": {},\n"
+            "  \"dt_yr\": {:.6f},\n"
+            "  \"total_my\": {:.6f},\n"
+            "  \"area_mode\": \"{}\",\n"
+            "  \"fill_passes\": {},\n"
+            "  \"area_passes\": {},\n"
+            "  \"base_k\": {:.6e},\n"
+            "  \"stream_m\": {:.4f},\n"
+            "  \"stream_n\": {:.4f},\n"
+            "  \"diffusivity\": {:.6e},\n"
+            "  \"deposition_g\": {:.4f},\n"
+            "  \"sea_level_offset_m\": {:.4f},\n"
+            "  \"has_strata\": {},\n"
+            "  \"wall_s\": {:.6f},\n"
+            "  \"ms_per_step\": {:.4f}\n"
+            "}}\n",
+            patch.Width,
+            patch.Height,
+            patch.DxM,
+            options.Steps,
+            options.DtYr,
+            (static_cast<double>(options.Steps) * options.DtYr) * 1.0e-6,
+            areaModeName,
+            options.FillPasses,
+            options.AreaPasses,
+            options.BaseK,
+            options.StreamM,
+            options.StreamN,
+            options.BaseDiffusivity,
+            options.DepositionG,
+            options.SeaLevelOffsetM,
+            patch.HasStrata ? "true" : "false",
+            wall_seconds,
+            (wall_seconds * 1000.0) / static_cast<double>(std::max(options.Steps, 1)));
+
+        std::ofstream out{ file_path, std::ios::binary | std::ios::trunc };
+
+        if (!out.is_open())
+        {
+            return false;
+        }
+
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        return out.good();
+    }
+}
+
+namespace
+{
+    bool ReadFileBytes(const std::filesystem::path& path, std::vector<char>& out_bytes)
+    {
+        std::ifstream in{ path, std::ios::binary | std::ios::ate };
+
+        if (!in.is_open())
+        {
+            return false;
+        }
+
+        const std::streamsize size = in.tellg();
+
+        if (size < 0)
+        {
+            return false;
+        }
+
+        out_bytes.resize(static_cast<size_t>(size));
+        in.seekg(0, std::ios::beg);
+        in.read(out_bytes.data(), size);
+        return in.good();
+    }
+
+    bool ReadNpyAsFloat(const std::filesystem::path& path, NpyArray& out_array)
+    {
+        std::vector<char> bytes;
+
+        if (!ReadFileBytes(path, bytes) || bytes.size() < 16u)
+        {
+            return false;
+        }
+
+        if (std::memcmp(bytes.data(), "\x93NUMPY", 6u) != 0)
+        {
+            return false;
+        }
+
+        const uint8_t major = static_cast<uint8_t>(bytes[6]);
+        size_t headerOffset = 0u;
+        size_t headerLen = 0u;
+
+        if (major == 1u)
+        {
+            uint16_t len16 = 0u;
+            std::memcpy(&len16, bytes.data() + 8u, sizeof(uint16_t));
+            headerLen = static_cast<size_t>(len16);
+            headerOffset = 10u;
+        }
+        else if (major == 2u)
+        {
+            uint32_t len32 = 0u;
+            std::memcpy(&len32, bytes.data() + 8u, sizeof(uint32_t));
+            headerLen = static_cast<size_t>(len32);
+            headerOffset = 12u;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (headerOffset + headerLen > bytes.size())
+        {
+            return false;
+        }
+
+        const std::string_view header{ bytes.data() + headerOffset, headerLen };
+        const size_t dataOffset = headerOffset + headerLen;
+        const char* const payload = bytes.data() + dataOffset;
+        const size_t payloadBytes = bytes.size() - dataOffset;
+
+        // Parse shape: (H, W) or (N,) or ()
+        const size_t shapePos = header.find("'shape'");
+
+        if (shapePos == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const size_t openParen = header.find('(', shapePos);
+        const size_t closeParen = header.find(')', openParen);
+
+        if (openParen == std::string_view::npos || closeParen == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const std::string_view shapeStr = header.substr(openParen + 1u, closeParen - openParen - 1u);
+        std::vector<int32_t> dims;
+        size_t cursor = 0u;
+
+        while (cursor < shapeStr.size())
+        {
+            while (cursor < shapeStr.size() && (shapeStr[cursor] == ' ' || shapeStr[cursor] == ','))
+            {
+                ++cursor;
+            }
+
+            if (cursor >= shapeStr.size())
+            {
+                break;
+            }
+
+            int32_t dimVal = 0;
+            const std::from_chars_result r = std::from_chars(shapeStr.data() + cursor, shapeStr.data() + shapeStr.size(), dimVal);
+
+            if (r.ec != std::errc{})
+            {
+                break;
+            }
+
+            dims.push_back(dimVal);
+            cursor = static_cast<size_t>(r.ptr - shapeStr.data());
+        }
+
+        if (dims.empty())
+        {
+            out_array.Height = 1;
+            out_array.Width = 1;
+        }
+        else if (dims.size() == 1u)
+        {
+            out_array.Height = 1;
+            out_array.Width = dims[0];
+        }
+        else
+        {
+            out_array.Height = dims[0];
+            out_array.Width = dims[1];
+        }
+
+        const size_t count = static_cast<size_t>(out_array.Height) * static_cast<size_t>(out_array.Width);
+        out_array.Values.resize(count);
+
+        if (header.find("<f4") != std::string_view::npos)
+        {
+            if (payloadBytes < count * sizeof(float))
+            {
+                return false;
+            }
+
+            std::memcpy(out_array.Values.data(), payload, count * sizeof(float));
+        }
+        else if (header.find("<f8") != std::string_view::npos)
+        {
+            if (payloadBytes < count * sizeof(double))
+            {
+                return false;
+            }
+
+            for (size_t i = 0u; i < count; ++i)
+            {
+                double v = 0.0;
+                std::memcpy(&v, payload + (i * sizeof(double)), sizeof(double));
+                out_array.Values[i] = static_cast<float>(v);
+            }
+        }
+        else if (header.find("|b1") != std::string_view::npos || header.find("|u1") != std::string_view::npos)
+        {
+            if (payloadBytes < count)
+            {
+                return false;
+            }
+
+            for (size_t i = 0u; i < count; ++i)
+            {
+                out_array.Values[i] = (static_cast<uint8_t>(payload[i]) != 0u) ? 1.0f : 0.0f;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    bool ParseNumberField(std::string_view json, std::string_view key, double& out_val)
+    {
+        const std::string needle = std::format("\"{}\"", key);
+        const size_t pos = json.find(needle);
+
+        if (pos == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const size_t colon = json.find(':', pos + needle.size());
+
+        if (colon == std::string_view::npos)
+        {
+            return false;
+        }
+
+        size_t start = colon + 1u;
+
+        while (start < json.size() && (json[start] == ' ' || json[start] == '\t' || json[start] == '\r' || json[start] == '\n'))
+        {
+            ++start;
+        }
+
+        const std::from_chars_result r = std::from_chars(json.data() + start, json.data() + json.size(), out_val);
+        return r.ec == std::errc{};
+    }
+
+    bool ParseUintField(std::string_view json, std::string_view key, uint32_t& out_val)
+    {
+        double v = 0.0;
+
+        if (!ParseNumberField(json, key, v) || v < 0.0)
+        {
+            return false;
+        }
+
+        out_val = static_cast<uint32_t>(v);
+        return true;
+    }
+
+    bool ParseBoolField(std::string_view json, std::string_view key, bool& out_val)
+    {
+        const std::string needle = std::format("\"{}\"", key);
+        const size_t pos = json.find(needle);
+
+        if (pos == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const size_t colon = json.find(':', pos + needle.size());
+
+        if (colon == std::string_view::npos)
+        {
+            return false;
+        }
+
+        size_t start = colon + 1u;
+
+        while (start < json.size() && (json[start] == ' ' || json[start] == '\t' || json[start] == '\r' || json[start] == '\n'))
+        {
+            ++start;
+        }
+
+        if (json.substr(start).starts_with("true"))
+        {
+            out_val = true;
+            return true;
+        }
+
+        if (json.substr(start).starts_with("false"))
+        {
+            out_val = false;
+            return true;
+        }
+
+        return false;
+    }
+
+    bool ParseVec2Field(std::string_view json, std::string_view key, std::array<double, 2>& out_val)
+    {
+        const std::string needle = std::format("\"{}\"", key);
+        const size_t pos = json.find(needle);
+
+        if (pos == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const size_t openBr = json.find('[', pos + needle.size());
+        const size_t closeBr = json.find(']', openBr);
+
+        if (openBr == std::string_view::npos || closeBr == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const std::string_view inside = json.substr(openBr + 1u, closeBr - openBr - 1u);
+        size_t cur = 0u;
+
+        for (size_t idx = 0u; idx < 2u; ++idx)
+        {
+            while (cur < inside.size() && (inside[cur] == ' ' || inside[cur] == ',' || inside[cur] == '\r' || inside[cur] == '\n'))
+            {
+                ++cur;
+            }
+
+            const std::from_chars_result r = std::from_chars(inside.data() + cur, inside.data() + inside.size(), out_val[idx]);
+
+            if (r.ec != std::errc{})
+            {
+                return false;
+            }
+
+            cur = static_cast<size_t>(r.ptr - inside.data());
+        }
+
+        return true;
+    }
+
+    bool ParseStringField(std::string_view json, std::string_view key, std::string& out_val)
+    {
+        const std::string needle = std::format("\"{}\"", key);
+        const size_t pos = json.find(needle);
+
+        if (pos == std::string_view::npos)
+        {
+            return false;
+        }
+
+        const size_t colon = json.find(':', pos + needle.size());
+        const size_t q1 = json.find('"', colon + 1u);
+        const size_t q2 = json.find('"', q1 + 1u);
+
+        if (colon == std::string_view::npos || q1 == std::string_view::npos || q2 == std::string_view::npos)
+        {
+            return false;
+        }
+
+        out_val = std::string{ json.substr(q1 + 1u, q2 - q1 - 1u) };
+        return true;
+    }
+
+    geo::RockFamily ParseRockFamily(std::string_view name) noexcept
+    {
+        if (name == "mafic_volcanic")
+        {
+            return geo::RockFamily::MaficVolcanic;
+        }
+
+        if (name == "felsic_volcanic")
+        {
+            return geo::RockFamily::FelsicVolcanic;
+        }
+
+        if (name == "granitic")
+        {
+            return geo::RockFamily::Granitic;
+        }
+
+        if (name == "sandstone")
+        {
+            return geo::RockFamily::Sandstone;
+        }
+
+        if (name == "shale_slate")
+        {
+            return geo::RockFamily::ShaleSlate;
+        }
+
+        if (name == "limestone")
+        {
+            return geo::RockFamily::Limestone;
+        }
+
+        if (name == "metamorphic")
+        {
+            return geo::RockFamily::Metamorphic;
+        }
+
+        if (name == "impact_breccia")
+        {
+            return geo::RockFamily::ImpactBreccia;
+        }
+
+        if (name == "regolith")
+        {
+            return geo::RockFamily::Regolith;
+        }
+
+        if (name == "ice_rich")
+        {
+            return geo::RockFamily::IceRich;
+        }
+
+        return geo::RockFamily::Sandstone;
+    }
+
+    bool LoadStrataJson(const std::filesystem::path& path, geo::StrataGpuModel& out_model)
+    {
+        std::vector<char> bytes;
+
+        if (!ReadFileBytes(path, bytes))
+        {
+            return false;
+        }
+
+        const std::string_view json{ bytes.data(), bytes.size() };
+        geo::StrataParams params
+        {
+            .FoldAxis = { 1.0, 0.0 },
+            .Dip = { 0.0, 0.0 },
+            .Datum_m = 0.0,
+            .Shortening = 1.0,
+            .Wavelength_m = 10000.0,
+            .Sharpness = 0.0,
+            .Phase_rad = 0.0,
+            .WarpAmplitude_m = 0.0,
+            .WarpWavelength_m = 10000.0,
+            .PlungeVariation = 0.0,
+            .PlungeWavelength_m = 20000.0,
+            .FaultNormal = { 1.0, 0.0 },
+            .FaultSpacing_m = 0.0,
+            .FaultThrow_m = 0.0,
+            .Seed = 41u,
+        };
+
+        (void)ParseVec2Field(json, "fold_axis", params.FoldAxis);
+        (void)ParseVec2Field(json, "dip", params.Dip);
+        (void)ParseNumberField(json, "datum_m", params.Datum_m);
+        (void)ParseNumberField(json, "shortening", params.Shortening);
+        (void)ParseNumberField(json, "wavelength_m", params.Wavelength_m);
+        (void)ParseNumberField(json, "sharpness", params.Sharpness);
+        (void)ParseNumberField(json, "phase_rad", params.Phase_rad);
+        (void)ParseNumberField(json, "warp_amplitude_m", params.WarpAmplitude_m);
+        (void)ParseNumberField(json, "warp_wavelength_m", params.WarpWavelength_m);
+        (void)ParseNumberField(json, "plunge_variation", params.PlungeVariation);
+        (void)ParseNumberField(json, "plunge_wavelength_m", params.PlungeWavelength_m);
+        (void)ParseVec2Field(json, "fault_normal", params.FaultNormal);
+        (void)ParseNumberField(json, "fault_spacing_m", params.FaultSpacing_m);
+        (void)ParseNumberField(json, "fault_throw_m", params.FaultThrow_m);
+        (void)ParseUintField(json, "seed", params.Seed);
+
+        geo::StrataStack stack{};
+        stack.LayerCount = 0u;
+        stack.HasBasement = false;
+        stack.BasementDepth_m = 3000.0;
+        (void)ParseBoolField(json, "has_basement", stack.HasBasement);
+        (void)ParseNumberField(json, "basement_depth_m", stack.BasementDepth_m);
+
+        auto parseLayerObject = [](std::string_view obj) -> geo::StrataLayer
+        {
+            geo::StrataLayer layer
+            {
+                .Thickness_m = 50.0,
+                .Erodibility = 1.0,
+                .TalusAngle_deg = 38.0,
+                .Family = geo::RockFamily::Sandstone,
+                .Color = { 0.5f, 0.5f, 0.5f },
+                .Diffusivity = 1.0,
+                .ScreeAngle_deg = 35.0,
+            };
+            (void)ParseNumberField(obj, "thickness_m", layer.Thickness_m);
+            (void)ParseNumberField(obj, "erodibility", layer.Erodibility);
+            (void)ParseNumberField(obj, "talus_deg", layer.TalusAngle_deg);
+            (void)ParseNumberField(obj, "diffusivity", layer.Diffusivity);
+            (void)ParseNumberField(obj, "scree_deg", layer.ScreeAngle_deg);
+            std::string fam;
+
+            if (ParseStringField(obj, "family", fam))
+            {
+                layer.Family = ParseRockFamily(fam);
+            }
+
+            return layer;
+        };
+
+        const size_t layersKey = json.find("\"layers\"");
+
+        if (layersKey != std::string_view::npos)
+        {
+            const size_t arrStart = json.find('[', layersKey);
+            size_t cur = (arrStart != std::string_view::npos) ? (arrStart + 1u) : json.size();
+
+            while (cur < json.size() && stack.LayerCount < geo::k_StrataMaxLayers)
+            {
+                const size_t objStart = json.find('{', cur);
+                const size_t arrEnd = json.find(']', cur);
+
+                if (objStart == std::string_view::npos || (arrEnd != std::string_view::npos && arrEnd < objStart))
+                {
+                    break;
+                }
+
+                const size_t objEnd = json.find('}', objStart);
+
+                if (objEnd == std::string_view::npos)
+                {
+                    break;
+                }
+
+                stack.Layers[stack.LayerCount++] = parseLayerObject(json.substr(objStart, objEnd - objStart + 1u));
+                cur = objEnd + 1u;
+            }
+        }
+
+        const size_t baseKey = json.find("\"basement\"");
+
+        if (baseKey != std::string_view::npos)
+        {
+            const size_t objStart = json.find('{', baseKey);
+            const size_t objEnd = (objStart != std::string_view::npos) ? json.find('}', objStart) : std::string_view::npos;
+
+            if (objStart != std::string_view::npos && objEnd != std::string_view::npos)
+            {
+                stack.Basement = parseLayerObject(json.substr(objStart, objEnd - objStart + 1u));
+            }
+        }
+
+        if (stack.LayerCount == 0u)
+        {
+            return false;
+        }
+
+        out_model = geo::PackStrataGpu(params, stack);
+        return true;
+    }
+
+    bool WriteNpyRaw(const std::filesystem::path& file_path,
+                     std::string_view descr,
+                     int32_t height,
+                     int32_t width,
+                     std::span<const std::byte> payload)
+    {
+        std::string dict = std::format(
+            "{{'descr': '{}', 'fortran_order': False, 'shape': ({}, {}), }}",
+            descr,
+            height,
+            width);
+
+        // Pad header so (10 + headerLen) is a multiple of 64 bytes (NumPy alignment convention).
+        while (((10u + dict.size() + 1u) % 64u) != 0u)
+        {
+            dict.push_back(' ');
+        }
+
+        dict.push_back('\n');
+
+        const uint16_t headerLen = static_cast<uint16_t>(dict.size());
+        std::vector<std::byte> outBytes;
+        outBytes.reserve(10u + dict.size() + payload.size());
+
+        const char prefix[8] = { '\x93', 'N', 'U', 'M', 'P', 'Y', 1, 0 };
+        const auto appendRaw = [&](const void* ptr, size_t n)
+        {
+            const auto* const b = reinterpret_cast<const std::byte*>(ptr);
+            outBytes.insert(outBytes.end(), b, b + n);
+        };
+
+        appendRaw(prefix, 8u);
+        appendRaw(&headerLen, sizeof(uint16_t));
+        appendRaw(dict.data(), dict.size());
+        outBytes.insert(outBytes.end(), payload.begin(), payload.end());
+
+        std::ofstream out{ file_path, std::ios::binary | std::ios::trunc };
+
+        if (!out.is_open())
+        {
+            return false;
+        }
+
+        out.write(reinterpret_cast<const char*>(outBytes.data()), static_cast<std::streamsize>(outBytes.size()));
+        return out.good();
+    }
+}

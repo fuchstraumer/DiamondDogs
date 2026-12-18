@@ -272,8 +272,8 @@ namespace
     {
         return geo::StrataGpuLayer
         {
-            .Rock = ToFloat4(layer.Thickness_m, layer.Erodibility, layer.TalusAngle_deg, 0.0),
-            .Color = { layer.Color[0], layer.Color[1], layer.Color[2], 0.0f },
+            .Rock = ToFloat4(layer.Thickness_m, layer.Erodibility, layer.TalusAngle_deg, layer.Diffusivity),
+            .Color = { layer.Color[0], layer.Color[1], layer.Color[2], static_cast<float>(layer.ScreeAngle_deg) },
             .Info = { static_cast<uint32_t>(layer.Family), 0u, 0u, 0u },
         };
     }

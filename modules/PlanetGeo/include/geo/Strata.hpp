@@ -19,6 +19,9 @@ namespace geo
         ShaleSlate = 4,
         Limestone = 5,
         Metamorphic = 6,
+        ImpactBreccia = 7,
+        Regolith = 8,
+        IceRich = 9,
     };
 
     struct StrataLayer
@@ -30,6 +33,10 @@ namespace geo
         RockFamily Family;
         // linear RGB, for previews
         std::array<float, 3> Color;
+        // hillslope diffusivity multiplier relative to the reference rock
+        double Diffusivity = 1.0;
+        // repose angle of loose scree detached from this rock (degrees)
+        double ScreeAngle_deg = 35.0;
     };
 
     // The geometry of the folded datum, in a local frame that the caller chooses: u is the horizontal position (m),
@@ -105,9 +112,9 @@ namespace geo
     // The record that ddStrata reads (StrataModel in ddStrata.slang), as floats and uints, in its order.
     struct StrataGpuLayer
     {
-        // thickness_m, erodibility, talus_deg, 0
+        // thickness_m, erodibility, talus_deg, diffusivity
         std::array<float, 4> Rock;
-        // linear RGB, 0
+        // linear RGB, scree_deg
         std::array<float, 4> Color;
         // family, 0, 0, 0
         std::array<uint32_t, 4> Info;

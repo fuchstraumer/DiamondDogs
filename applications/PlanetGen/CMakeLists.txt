@@ -39,3 +39,38 @@ target_compile_definitions(PlanetContinuumSphere PRIVATE
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
 set_target_properties(PlanetContinuumSphere PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetContinuumSphere LIBRARY)
+
+# L1 GPU erosion on a gnomonic patch (PlanetErosionPatch).
+set(PLANET_EROSION_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetErosion")
+
+lodestone_add_shader_cook(planet_erosion_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    TARGETS spirv
+    INCLUDE_DIRS "${PLANET_GEO_SHADER_DIR}"
+    OPTIONS --O3 --g3
+    MODULES "${PLANET_EROSION_SHADER_DIR}/ErosionPatch.slang")
+set_target_properties(planet_erosion_shaders PROPERTIES FOLDER "Applications/PlanetGen")
+
+add_executable(PlanetErosionPatch
+    "erosion/erosion_main.cpp"
+    "erosion/ErosionGraph.cpp"
+    "erosion/ErosionGraph.hpp"
+    "erosion/ErosionIo.cpp"
+    "erosion/ErosionIo.hpp"
+    "erosion/ErosionOptions.cpp"
+    "erosion/ErosionOptions.hpp"
+    "erosion/ErosionTypes.hpp"
+    "${PLANET_EROSION_SHADER_DIR}/ErosionPatch.slang"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
+add_dependencies(PlanetErosionPatch planet_erosion_shaders)
+target_include_directories(PlanetErosionPatch PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+target_link_libraries(PlanetErosionPatch PRIVATE bootstrap_vulkan loom_vulkan planet_geo)
+target_compile_definitions(PlanetErosionPatch PRIVATE
+    "NOMINMAX"
+    "PLANET_EROSION_MANIFEST=\"$<TARGET_PROPERTY:planet_erosion_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(PlanetErosionPatch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
