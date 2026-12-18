@@ -1,11 +1,134 @@
 implementing ErosionPatch;
 
-// Unconditionally stable local-implicit stream power incision (Braun & Willett 2013 form for n=1,
-// lagged S^(n-1) for general n) with optional Yuan 2019 deposition factor DepositionG.
-// Strips SedimentH first, then erodes BedrockH and accumulates WearH.
+// 16x16 LDS tile Jacobi-implicit Braun & Willett (2013) stream power solver over MFD/D8 weights.
+// Solves h_i = (h0_i + sum_k c_ik * h_k) / (1 + sum_k c_ik) where h0_i is the pre-incision TotalHIn.
+// Running StreamLdsIters inner iterations per dispatch lets knickpoints retreat across the tile in one pass.
+groupshared float s_SpA[324];
+groupshared float s_SpB[324];
+groupshared float s_SpH0[324];
+groupshared float s_SpRate[324];
+groupshared uint2 s_SpMfd[324];
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void ErosionStreamPowerCS(uint3 tid : SV_DispatchThreadID)
+void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID, uint linear_id : SV_GroupIndex)
+{
+    const int baseX = int(group_id.x) * 16 - 1;
+    const int baseY = int(group_id.y) * 16 - 1;
+    const int w = int(Uniforms.Width);
+    const int h = int(Uniforms.Height);
+    const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
+
+    for (uint slot = linear_id; slot < 324u; slot += 256u)
+    {
+        const int lx = int(slot % 18u);
+        const int ly = int(slot / 18u);
+        const int gx = baseX + lx;
+        const int gy = baseY + ly;
+
+        if (gx < 0 || gy < 0 || gx >= w || gy >= h)
+        {
+            s_SpA[slot] = 0.0;
+            s_SpB[slot] = 0.0;
+            s_SpH0[slot] = 0.0;
+            s_SpRate[slot] = 0.0;
+            s_SpMfd[slot] = uint2(0u, 0u);
+        }
+        else
+        {
+            const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
+            const float h0 = TotalHIn[idx];
+            const float hCur = ScalarSrcIn[idx];
+            const bool fixedCell = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
+            float rate = 0.0;
+
+            if (!fixedCell)
+            {
+                const float area = max(DrainAreaIn[idx], Uniforms.CellAreaM2);
+                const float kEff = RockPropsIn[idx].x;
+                const float kUse = (SedimentSrcIn[idx] > 0.01) ? (kEff * 2.0) : kEff;
+                rate = kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale;
+            }
+
+            s_SpA[slot] = hCur;
+            s_SpB[slot] = hCur;
+            s_SpH0[slot] = h0;
+            s_SpRate[slot] = rate;
+            s_SpMfd[slot] = fixedCell ? uint2(0u, 0u) : MfdWeightsIn[idx];
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint lx = local_tid.x + 1u;
+    const uint ly = local_tid.y + 1u;
+    const uint selfSlot = (ly * 18u) + lx;
+    const uint gx = group_id.x * 16u + local_tid.x;
+    const uint gy = group_id.y * 16u + local_tid.y;
+    const bool inBounds = (gx < Uniforms.Width && gy < Uniforms.Height);
+    const uint iters = max(Uniforms.StreamLdsIters, 1u);
+    const float h0Self = s_SpH0[selfSlot];
+    const float rateSelf = s_SpRate[selfSlot];
+    const uint2 mfdSelf = s_SpMfd[selfSlot];
+
+    for (uint iter = 0u; iter < iters; ++iter)
+    {
+        const bool readA = (iter & 1u) == 0u;
+        float hNext = h0Self;
+
+        if (inBounds && rateSelf > 0.0)
+        {
+            const float hSelfCur = readA ? s_SpA[selfSlot] : s_SpB[selfSlot];
+            float num = h0Self;
+            float den = 1.0;
+
+            [unroll]
+            for (int k = 0; k < 8; ++k)
+            {
+                const uint wByte = UnpackMfdByte(mfdSelf, uint(k));
+
+                if (wByte != 0u)
+                {
+                    const uint nSlot = uint((int(ly) + k_D8Offset[k].y) * 18 + (int(lx) + k_D8Offset[k].x));
+                    const float hNbr = readA ? s_SpA[nSlot] : s_SpB[nSlot];
+
+                    if (hNbr < hSelfCur)
+                    {
+                        const float c = rateSelf * (float(wByte) * (1.0 / 255.0)) * k_D8InvDistScale[k];
+                        num += c * hNbr;
+                        den += c;
+                    }
+                }
+            }
+
+            hNext = min(h0Self, num / den);
+        }
+
+        if (readA)
+        {
+            s_SpB[selfSlot] = hNext;
+        }
+        else
+        {
+            s_SpA[selfSlot] = hNext;
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (inBounds)
+    {
+        const uint idx = CellIndex(gx, gy, Uniforms.Width);
+        const bool finalInB = (iters & 1u) == 1u;
+        ScalarDstRW[idx] = finalInB ? s_SpB[selfSlot] : s_SpA[selfSlot];
+    }
+}
+
+// Applies the solved implicit stream-power incision dh = max(0, TotalHIn - ScalarSrcIn):
+// strips Sediment first, then erodes Bedrock and accumulates WearH.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint x = tid.x;
     const uint y = tid.y;
@@ -20,41 +143,17 @@ void ErosionStreamPowerCS(uint3 tid : SV_DispatchThreadID)
     float sed = SedimentSrcIn[idx];
     float wear = WearHRW[idx];
     const float ice = IceHIn[idx];
-    const int recv = ReceiverIn[idx];
 
-    if (recv >= 0 && !IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
+    if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const uint rx = uint(recv) % Uniforms.Width;
-        const uint ry = uint(recv) / Uniforms.Width;
-        const int dxCell = abs(int(rx) - int(x));
-        const int dyCell = abs(int(ry) - int(y));
-        const float distM = ((dxCell + dyCell) == 2) ? (Uniforms.DxM * k_Sqrt2) : Uniforms.DxM;
-
-        const float hSelf = bed + sed + ice;
-        const float hRecv = BedrockSrcIn[uint(recv)] + SedimentSrcIn[uint(recv)] + IceHIn[uint(recv)];
-        const float drop = hSelf - hRecv;
-
-        if (drop > 0.0)
-        {
-            const float area = max(DrainAreaIn[idx], Uniforms.CellAreaM2);
-            const float kEff = RockPropsIn[idx].x;
-            // Sediment erodes 2x faster than exposed bedrock when present
-            const float kUse = (sed > 0.01) ? (kEff * 2.0) : kEff;
-            const float slope = drop / distM;
-            const float slopePow = (abs(Uniforms.StreamN - 1.0) < 1.0e-4) ? 1.0 : pow(max(slope, 1.0e-6), Uniforms.StreamN - 1.0);
-            const float alpha = kUse * pow(area, Uniforms.StreamM) * slopePow / distM;
-
-            // Optional Yuan 2019 deposition damping (1 / (1 + G))
-            const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
-            const float stepFactor = (alpha * Uniforms.DtYr * depScale) / (1.0 + (alpha * Uniforms.DtYr * depScale));
-            const float dh = drop * stepFactor;
-
-            const float sedCut = min(sed, dh);
-            sed -= sedCut;
-            const float bedCut = dh - sedCut;
-            bed -= bedCut;
-            wear += bedCut;
-        }
+        const float landFloor = 0.5 + Uniforms.SeaLevelOffsetM;
+        const float targetH = max(landFloor, ScalarSrcIn[idx]);
+        const float dh = max(0.0, TotalHIn[idx] - targetH);
+        const float sedCut = min(sed, dh);
+        sed -= sedCut;
+        const float bedCut = dh - sedCut;
+        bed -= bedCut;
+        wear += bedCut;
     }
 
     BedrockDstRW[idx] = bed;

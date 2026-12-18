@@ -55,9 +55,14 @@ namespace planet::erosion
         float OriginYM;
         uint32_t FillLdsIters;
         uint32_t AreaLdsIters;
+
+        float MfdExponent;
+        uint32_t StreamLdsIters;
+        uint32_t Pad0;
+        uint32_t Pad1;
     };
 
-    static_assert(sizeof(UniformsHost) == 96u);
+    static_assert(sizeof(UniformsHost) == 112u);
 
     struct RunOptions
     {
@@ -71,6 +76,10 @@ namespace planet::erosion
         int32_t FillLdsIters;
         int32_t AreaPasses;
         int32_t AreaLdsIters;
+        int32_t StreamPasses;
+        int32_t StreamLdsIters;
+        double MfdExponent;
+        double PerturbM;
         double BaseK;
         double StreamM;
         double StreamN;
@@ -94,6 +103,7 @@ namespace planet::erosion
         double OriginXM;
         double OriginYM;
         std::vector<float> StartH;
+        std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
         std::vector<float> KMult;
         std::vector<float> Precip;
@@ -111,6 +121,7 @@ namespace planet::erosion
         AreaMode AreaSolver;
         int32_t FillPasses;
         int32_t AreaPasses;
+        int32_t StreamPasses;
     };
 
     namespace Keys
@@ -140,6 +151,8 @@ namespace planet::erosion
 
         constexpr loom::ResourceKey<loom::Buffer> TotalH{ "Erosion.TotalH" };
         constexpr loom::ResourceKey<loom::Buffer> Receiver{ "Erosion.Receiver" };
+        constexpr loom::ResourceKey<loom::Buffer> MfdWeights{ "Erosion.MfdWeights" };
+        constexpr loom::ResourceKey<loom::Buffer> StreamH{ "Erosion.StreamH" };
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
 

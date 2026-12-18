@@ -36,6 +36,11 @@ struct ErosionUniforms
     float OriginYM;
     uint FillLdsIters;
     uint AreaLdsIters;
+
+    float MfdExponent;
+    uint StreamLdsIters;
+    uint Pad0;
+    uint Pad1;
 };
 
 // ==== [static] Uniforms and read-only patch inputs ====
@@ -122,6 +127,12 @@ StructuredBuffer<float> DrainAreaIn;
 StructuredBuffer<int> ReceiverIn;
 [ls_resource_tags("SameAs:Receiver Access:WriteOnly")]
 RWStructuredBuffer<int> ReceiverRW;
+
+// Packed 8x uint8 MFD flow weights (sum = 255 on land with downhill neighbors, 0 on ocean/border)
+[ls_resource_tags("SameAs:MfdWeights")]
+StructuredBuffer<uint2> MfdWeightsIn;
+[ls_resource_tags("SameAs:MfdWeights Access:WriteOnly")]
+RWStructuredBuffer<uint2> MfdWeightsRW;
 
 // xyz = (K_eff, D_eff, tan_talus_eff), w = tan_scree_eff
 [ls_resource_tags("SameAs:RockProps")]

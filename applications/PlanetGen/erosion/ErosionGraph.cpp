@@ -18,6 +18,7 @@ namespace planet::erosion
         const int64_t cellF1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(float));
         const int64_t cellF4Bytes = cellF1Bytes * 4;
         const int64_t cellU1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(uint32_t));
+        const int64_t cellU2Bytes = cellU1Bytes * 2;
         const int64_t cellU4Bytes = cellU1Bytes * 4;
 
         // Imported persistent uniforms, static inputs, and LD5 terrain state
@@ -58,7 +59,18 @@ namespace planet::erosion
         declareFrame(Keys::DrainAreaB, cellF1Bytes);
         declareFrame(Keys::TotalH, cellF1Bytes);
         declareFrame(Keys::Receiver, cellU1Bytes);
+        declareFrame(Keys::MfdWeights, cellU2Bytes);
         declareFrame(Keys::RockProps, cellF4Bytes);
+
+        loom::PingPong<loom::Buffer> streamRing = graph.DeclarePingPong(loom::BufferDeclaration
+        {
+            .Key = Keys::StreamH,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(cellF1Bytes),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
 
         std::optional<loom::PingPong<loom::Buffer>> readyRing;
 
@@ -192,18 +204,30 @@ namespace planet::erosion
                 seq.AddIterated(makeKey("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue, areaJacobiPass);
             }
 
-            // 6. Stream power: BedrockB/SedimentB (B) -> BedrockH/SedimentH (A), in-place WearH, writes TotalH
-            const auto streamPowerPass = [&](loom::DispatchBuilder& pass)
+            // 6. Implicit Braun-Willett stream power: AddIterated LDS tile solve + apply
+            const auto streamSolvePass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
             {
-                pass.Shader("ErosionPatch", "ErosionStreamPowerCS");
-                pass.BindByName(ep::ErosionStreamPowerCS::Bindings);
+                pass.Shader("ErosionPatch", "ErosionStreamPowerTileCS");
+                pass.BindByName(ep::ErosionStreamPowerTileCS::Bindings);
+                pass.Bind("SedimentSrcIn", Keys::SedimentB);
+                pass.Bind("ScalarSrcIn", (it.Index == 0u) ? Keys::TotalH : streamRing.Read(it));
+                pass.Bind("ScalarDstRW", streamRing.Write(it), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+            };
+            seq.AddIterated(makeKey("Erosion.Pass.StreamSolve"), static_cast<uint32_t>(cfg.StreamPasses), k_Trigger, k_Queue, streamSolvePass);
+
+            const auto streamApplyPass = [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionStreamPowerApplyCS");
+                pass.BindByName(ep::ErosionStreamPowerApplyCS::Bindings);
                 pass.Bind("BedrockSrcIn", Keys::BedrockB);
                 pass.Bind("SedimentSrcIn", Keys::SedimentB);
+                pass.Bind("ScalarSrcIn", streamRing.Last());
                 pass.Bind("BedrockDstRW", Keys::BedrockH, loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", Keys::SedimentH, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
-            seq.AddDispatch(makeKey("Erosion.Pass.StreamPower"), k_Trigger, k_Queue, streamPowerPass);
+            seq.AddDispatch(makeKey("Erosion.Pass.StreamApply"), k_Trigger, k_Queue, streamApplyPass);
 
             // 7. Hillslope diffusion: BedrockH/SedimentH (A) -> BedrockB/SedimentB (B), in-place WearH, writes TotalH
             const auto diffusePass = [&](loom::DispatchBuilder& pass)

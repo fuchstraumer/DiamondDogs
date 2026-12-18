@@ -99,8 +99,8 @@ void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupTh
     }
 }
 
-// D8 steepest descent on the depression-filled surface WaterHIn.
-// Deterministic hash tie-breaker guarantees a strict DAG on flat shelves.
+// Computes D8 steepest descent (ReceiverRW) and MFD flow weights (MfdWeightsRW, packed 8x uint8)
+// on the depression-filled surface WaterHIn. When MfdExponent <= 0, writes 255 to the D8 receiver.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
@@ -118,17 +118,23 @@ void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
     if (IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
         ReceiverRW[idx] = -1;
+        MfdWeightsRW[idx] = uint2(0u, 0u);
         return;
     }
 
     const float hSelf = WaterHIn[idx];
     float bestSlope = 0.0;
     int bestNbr = -1;
+    int bestDir = -1;
     uint bestTie = 0u;
+    float rawW[8];
+    float sumW = 0.0;
+    const bool useMfd = Uniforms.MfdExponent > 0.0;
 
     [unroll]
     for (int k = 0; k < 8; ++k)
     {
+        rawW[k] = 0.0;
         const int nx = int(x) + k_D8Offset[k].x;
         const int ny = int(y) + k_D8Offset[k].y;
 
@@ -149,19 +155,66 @@ void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
             {
                 bestSlope = slope;
                 bestNbr = int(nIdx);
+                bestDir = k;
                 bestTie = tie;
+            }
+
+            if (useMfd)
+            {
+                const float wk = pow(slope, Uniforms.MfdExponent);
+                rawW[k] = wk;
+                sumW += wk;
             }
         }
     }
 
     ReceiverRW[idx] = bestNbr;
+
+    uint q[8];
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        q[k] = 0u;
+    }
+
+    if (bestDir >= 0)
+    {
+        if (useMfd && sumW > 0.0)
+        {
+            uint qSum = 0u;
+
+            [unroll]
+            for (int k = 0; k < 8; ++k)
+            {
+                const uint v = uint(round(255.0 * (rawW[k] / sumW)));
+                q[k] = v;
+                qSum += v;
+            }
+
+            // Ensure exact conservation (sum of packed bytes == 255) by adjusting the steepest direction.
+            if (qSum != 255u)
+            {
+                const int delta = 255 - int(qSum);
+                q[bestDir] = uint(clamp(int(q[bestDir]) + delta, 0, 255));
+            }
+        }
+        else
+        {
+            q[bestDir] = 255u;
+        }
+    }
+
+    const uint lo = q[0] | (q[1] << 8u) | (q[2] << 16u) | (q[3] << 24u);
+    const uint hi = q[4] | (q[5] << 8u) | (q[6] << 16u) | (q[7] << 24u);
+    MfdWeightsRW[idx] = uint2(lo, hi);
 }
 
-// 16x16 LDS tile Block-Jacobi gather drainage area (zero atomics, warm-started across steps).
+// 16x16 LDS tile Block-Jacobi gather drainage area over MFD/D8 weights (zero atomics, warm-started).
 groupshared float s_AreaA[324];
 groupshared float s_AreaB[324];
 groupshared float s_LocalA[324];
-groupshared int   s_Recv[324];
+groupshared uint2 s_Mfd[324];
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -184,7 +237,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
             s_AreaA[slot] = 0.0;
             s_AreaB[slot] = 0.0;
             s_LocalA[slot] = 0.0;
-            s_Recv[slot] = -1;
+            s_Mfd[slot] = uint2(0u, 0u);
         }
         else
         {
@@ -195,7 +248,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
             s_AreaA[slot] = a;
             s_AreaB[slot] = a;
             s_LocalA[slot] = localA;
-            s_Recv[slot] = ReceiverIn[idx];
+            s_Mfd[slot] = MfdWeightsIn[idx];
         }
     }
 
@@ -206,7 +259,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
     const uint selfSlot = (ly * 18u) + lx;
     const uint gx = group_id.x * 16u + local_tid.x;
     const uint gy = group_id.y * 16u + local_tid.y;
-    const int selfIdx = (gx < Uniforms.Width && gy < Uniforms.Height) ? int(CellIndex(gx, gy, Uniforms.Width)) : -2;
+    const bool inBounds = (gx < Uniforms.Width && gy < Uniforms.Height);
     const uint iters = max(Uniforms.AreaLdsIters, 1u);
 
     for (uint iter = 0u; iter < iters; ++iter)
@@ -214,16 +267,19 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
         const bool readA = (iter & 1u) == 0u;
         float sum = s_LocalA[selfSlot];
 
-        if (selfIdx >= 0 && sum > 0.0)
+        if (inBounds && sum > 0.0)
         {
             [unroll]
             for (int k = 0; k < 8; ++k)
             {
                 const uint nSlot = uint((int(ly) + k_D8Offset[k].y) * 18 + (int(lx) + k_D8Offset[k].x));
+                const uint oppDir = uint((k + 4) & 7);
+                const uint wByte = UnpackMfdByte(s_Mfd[nSlot], oppDir);
 
-                if (s_Recv[nSlot] == selfIdx)
+                if (wByte != 0u)
                 {
-                    sum += readA ? s_AreaA[nSlot] : s_AreaB[nSlot];
+                    const float wFrac = float(wByte) * (1.0 / 255.0);
+                    sum += wFrac * (readA ? s_AreaA[nSlot] : s_AreaB[nSlot]);
                 }
             }
         }
@@ -240,7 +296,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
         GroupMemoryBarrierWithGroupSync();
     }
 
-    if (gx < Uniforms.Width && gy < Uniforms.Height)
+    if (inBounds)
     {
         const uint idx = CellIndex(gx, gy, Uniforms.Width);
         const bool finalInB = (iters & 1u) == 1u;
@@ -248,7 +304,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
     }
 }
 
-// Exact D8 topological accumulation init: ocean/border cells start ready (0 area),
+// Exact topological accumulation init: ocean cells start ready (0 area),
 // land cells start unready with their local cell area + edge inflow.
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -275,9 +331,9 @@ void ErosionAreaExactInitCS(uint3 tid : SV_DispatchThreadID)
     ReadyDstRW[idx] = 0u;
 }
 
-// 16x16 LDS tile monotone topological gather for exact D8 drainage area (zero atomics).
-// A cell becomes Ready=1 as soon as all its D8 donors have Ready=1, propagating up to
-// AreaLdsIters hops per dispatch across the tile.
+// 16x16 LDS tile monotone topological gather for exact MFD/D8 drainage area (zero atomics).
+// Because every positive-weight MFD edge strictly descends WaterH, the flow graph is a DAG:
+// a cell becomes Ready=1 as soon as all its positive-weight donors have Ready=1.
 groupshared uint s_ReadyA[324];
 groupshared uint s_ReadyB[324];
 
@@ -302,7 +358,7 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
             s_AreaA[slot] = 0.0;
             s_AreaB[slot] = 0.0;
             s_LocalA[slot] = 0.0;
-            s_Recv[slot] = -1;
+            s_Mfd[slot] = uint2(0u, 0u);
             s_ReadyA[slot] = 1u;
             s_ReadyB[slot] = 1u;
         }
@@ -316,7 +372,7 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
             s_AreaA[slot] = a;
             s_AreaB[slot] = a;
             s_LocalA[slot] = localA;
-            s_Recv[slot] = ReceiverIn[idx];
+            s_Mfd[slot] = MfdWeightsIn[idx];
             s_ReadyA[slot] = rdy;
             s_ReadyB[slot] = rdy;
         }
@@ -329,7 +385,7 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
     const uint selfSlot = (ly * 18u) + lx;
     const uint gx = group_id.x * 16u + local_tid.x;
     const uint gy = group_id.y * 16u + local_tid.y;
-    const int selfIdx = (gx < Uniforms.Width && gy < Uniforms.Height) ? int(CellIndex(gx, gy, Uniforms.Width)) : -2;
+    const bool inBounds = (gx < Uniforms.Width && gy < Uniforms.Height);
     const uint iters = max(Uniforms.AreaLdsIters, 1u);
 
     for (uint iter = 0u; iter < iters; ++iter)
@@ -338,7 +394,7 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
         uint curReady = readA ? s_ReadyA[selfSlot] : s_ReadyB[selfSlot];
         float curArea = readA ? s_AreaA[selfSlot] : s_AreaB[selfSlot];
 
-        if (curReady == 0u && selfIdx >= 0)
+        if (curReady == 0u && inBounds)
         {
             bool allDonorsReady = true;
             float sum = s_LocalA[selfSlot];
@@ -347,8 +403,10 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
             for (int k = 0; k < 8; ++k)
             {
                 const uint nSlot = uint((int(ly) + k_D8Offset[k].y) * 18 + (int(lx) + k_D8Offset[k].x));
+                const uint oppDir = uint((k + 4) & 7);
+                const uint wByte = UnpackMfdByte(s_Mfd[nSlot], oppDir);
 
-                if (s_Recv[nSlot] == selfIdx)
+                if (wByte != 0u)
                 {
                     const uint nReady = readA ? s_ReadyA[nSlot] : s_ReadyB[nSlot];
 
@@ -358,7 +416,8 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
                     }
                     else
                     {
-                        sum += readA ? s_AreaA[nSlot] : s_AreaB[nSlot];
+                        const float wFrac = float(wByte) * (1.0 / 255.0);
+                        sum += wFrac * (readA ? s_AreaA[nSlot] : s_AreaB[nSlot]);
                     }
                 }
             }
@@ -384,7 +443,7 @@ void ErosionAreaExactTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_Gr
         GroupMemoryBarrierWithGroupSync();
     }
 
-    if (gx < Uniforms.Width && gy < Uniforms.Height)
+    if (inBounds)
     {
         const uint idx = CellIndex(gx, gy, Uniforms.Width);
         const bool finalInB = (iters & 1u) == 1u;

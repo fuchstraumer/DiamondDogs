@@ -130,16 +130,20 @@ namespace planet::erosion
         }
 
         out_patch.OceanBase.resize(cellCount);
+        out_patch.SeafloorH.resize(cellCount, 0.0f);
 
         for (size_t i = 0u; i < cellCount; ++i)
         {
             if (oceanFlag[i] > 0.5f)
             {
-                out_patch.OceanBase[i] = out_patch.StartH[i];
+                out_patch.SeafloorH[i] = out_patch.StartH[i];
+                out_patch.OceanBase[i] = 0.0f;
+                out_patch.StartH[i] = 0.0f;
             }
             else
             {
                 out_patch.OceanBase[i] = k_LandSentinel;
+                out_patch.StartH[i] = std::max(out_patch.StartH[i], 0.5f);
             }
         }
 

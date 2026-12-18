@@ -22,11 +22,15 @@ namespace planet::erosion
             .StrataModelPath = std::nullopt,
             .Steps = 200,
             .DtYr = 15000.0,
-            .AreaSolver = AreaMode::Exact,
+            .AreaSolver = AreaMode::Jacobi,
             .FillPasses = 16,
             .FillLdsIters = 16,
-            .AreaPasses = 32,
+            .AreaPasses = 8,
             .AreaLdsIters = 16,
+            .StreamPasses = 6,
+            .StreamLdsIters = 16,
+            .MfdExponent = 1.1,
+            .PerturbM = 5.0,
             .BaseK = 1.0e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
@@ -146,6 +150,30 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--stream-passes")
+            {
+                if (!ParseInt32(val, out_options.StreamPasses) || out_options.StreamPasses < 2)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --stream-passes '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--mfd-p")
+            {
+                if (!ParseDouble(val, out_options.MfdExponent) || out_options.MfdExponent < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --mfd-p '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--perturb-m")
+            {
+                if (!ParseDouble(val, out_options.PerturbM) || out_options.PerturbM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --perturb-m '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--base-k")
             {
                 if (!ParseDouble(val, out_options.BaseK) || out_options.BaseK <= 0.0)
@@ -261,6 +289,11 @@ namespace planet::erosion
         if ((out_options.AreaPasses & 1) != 0)
         {
             ++out_options.AreaPasses;
+        }
+
+        if ((out_options.StreamPasses & 1) != 0)
+        {
+            ++out_options.StreamPasses;
         }
 
         return true;

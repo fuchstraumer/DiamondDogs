@@ -136,6 +136,7 @@ int main(int argc, char** argv)
         .AreaSolver = options.AreaSolver,
         .FillPasses = options.FillPasses,
         .AreaPasses = options.AreaPasses,
+        .StreamPasses = options.StreamPasses,
     };
 
     loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
@@ -226,7 +227,106 @@ int main(int argc, char** argv)
         .OriginYM = static_cast<float>(patch.OriginYM),
         .FillLdsIters = static_cast<uint32_t>(options.FillLdsIters),
         .AreaLdsIters = static_cast<uint32_t>(options.AreaLdsIters),
+        .MfdExponent = static_cast<float>(options.MfdExponent),
+        .StreamLdsIters = static_cast<uint32_t>(options.StreamLdsIters),
+        .Pad0 = 0u,
+        .Pad1 = 0u,
     };
+
+    // Smooth sigma=2 px deterministic micro-perturbation on land (matches e0_reference.py).
+    if (options.PerturbM > 0.0)
+    {
+        constexpr int32_t k_Radius = 6;
+        constexpr double k_Sigma = 2.0;
+        std::array<double, (k_Radius * 2) + 1> kernel{};
+        double kSum = 0.0;
+
+        for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+        {
+            const double w = std::exp(-0.5 * (static_cast<double>(k * k) / (k_Sigma * k_Sigma)));
+            kernel[static_cast<size_t>(k + k_Radius)] = w;
+            kSum += w;
+        }
+
+        for (double& w : kernel)
+        {
+            w /= kSum;
+        }
+
+        std::vector<double> rawNoise(static_cast<size_t>(cellCount), 0.0);
+
+        for (int32_t y = 0; y < patch.Height; ++y)
+        {
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                uint32_t h = (static_cast<uint32_t>(x) * 0x9E3779B1u) ^ (static_cast<uint32_t>(y) * 0x85EBCA77u) ^ 7u;
+                h ^= h >> 16u;
+                h *= 0x7FEB352Du;
+                h ^= h >> 15u;
+                h *= 0x846CA68Bu;
+                h ^= h >> 16u;
+                rawNoise[idx] = (static_cast<double>(h >> 8u) * (2.0 / 16777216.0)) - 1.0;
+            }
+        }
+
+        std::vector<double> tmpNoise(static_cast<size_t>(cellCount), 0.0);
+        std::vector<double> smoothNoise(static_cast<size_t>(cellCount), 0.0);
+
+        for (int32_t y = 0; y < patch.Height; ++y)
+        {
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                double acc = 0.0;
+
+                for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+                {
+                    const int32_t sx = std::clamp(x + k, 0, patch.Width - 1);
+                    acc += kernel[static_cast<size_t>(k + k_Radius)]
+                        * rawNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(sx)];
+                }
+
+                tmpNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
+            }
+        }
+
+        double maxAbs = 1.0e-12;
+
+        for (int32_t y = 0; y < patch.Height; ++y)
+        {
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                double acc = 0.0;
+
+                for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+                {
+                    const int32_t sy = std::clamp(y + k, 0, patch.Height - 1);
+                    acc += kernel[static_cast<size_t>(k + k_Radius)]
+                        * tmpNoise[(static_cast<size_t>(sy) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)];
+                }
+
+                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                smoothNoise[idx] = acc;
+                maxAbs = std::max(maxAbs, std::abs(acc));
+            }
+        }
+
+        const float minLand = static_cast<float>(0.5 + options.SeaLevelOffsetM);
+
+        for (int32_t y = 1; y + 1 < patch.Height; ++y)
+        {
+            for (int32_t x = 1; x + 1 < patch.Width; ++x)
+            {
+                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+
+                if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f)
+                {
+                    const float delta = static_cast<float>((smoothNoise[idx] / maxAbs) * options.PerturbM);
+                    patch.StartH[idx] = std::max(minLand, patch.StartH[idx] + delta);
+                }
+            }
+        }
+    }
 
     const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
     const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
@@ -365,10 +465,11 @@ int main(int argc, char** argv)
 
     for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
     {
-        const float h = bedrockOut[i] + sedimentOut[i];
+        const bool isLand = patch.OceanBase[i] <= k_LandSentinel * 0.5f;
+        const float h = isLand ? (bedrockOut[i] + sedimentOut[i]) : patch.SeafloorH[i];
         heightOut[i] = h;
 
-        if (patch.OceanBase[i] <= k_LandSentinel * 0.5f)
+        if (isLand)
         {
             landSum += static_cast<double>(h);
             landMax = std::max(landMax, static_cast<double>(h));

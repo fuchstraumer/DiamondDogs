@@ -53,3 +53,15 @@ internal uint HashCell2D(uint x, uint y)
     h ^= h >> 16u;
     return h;
 }
+
+internal uint UnpackMfdByte(uint2 packed, uint dir)
+{
+    const uint word = (dir < 4u) ? packed.x : packed.y;
+    const uint shift = (dir & 3u) * 8u;
+    return (word >> shift) & 0xFFu;
+}
+
+internal float UnpackMfdWeight(uint2 packed, uint dir)
+{
+    return float(UnpackMfdByte(packed, dir)) * (1.0 / 255.0);
+}
