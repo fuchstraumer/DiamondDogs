@@ -159,6 +159,8 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   3. Plumes and LIPs are too round. LIPs only darken the surface slightly, which looks wrong: they should be thick
      flood-basalt provinces (lobate, irregular, own rock family and relief).
   4. Hotspot chains: stamp with noise or irregular spacing and size, not a uniform bead line.
+  Progress (2026-12-18 evening, unstaged): 1 done as `--drive-segment-deg`; 2 done as `--rift-mode=heat`; openings
+  are still ovals (next: check drive coupling, force or velocity). 3 and 4 open. Also `--trait-field=voronoi`.
 
 - **PRIORITY (author, 2026-12-17): deserts as soon as possible.** `ErosionAreaJacobiTileCS` gathers inflow only when
   `localA > 0`, so a land cell with zero precipitation and no edge inflow drops all inflow and rivers stop at it. Fix:

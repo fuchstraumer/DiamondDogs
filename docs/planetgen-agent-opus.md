@@ -34,12 +34,27 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
        sets column stiffness and it softened 20 % of continents. Exhumation no longer relabels granitic markers.
        Reference run now `nometa_o8_swiss_f4_b20_f50`. Board BACKLOG: split surface label from stiffness.
      - Her current settings: Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5. Runs in
-       `build/planetgen_captures/2026-12-18/` (`fill_o8_swiss_f4_b20_f50` is the latest).
-     - Unverified: the fill run's placed volume differs slightly from the run without the record (2.889 vs 2.848e8
-       km3); maybe marker family feedback.
-- **Next (author):** the mantle drive (board C2 "FIX SOON": straight source bars tear continents into clean ellipses;
-  noisy, segmented, moving sources; megacontinent heating and rifting; LIPs/plumes too round and LIPs only darken;
-  hotspot chains too uniform). Then default picks, then amplification and erosion (E2), deserts.
+       `build/planetgen_captures/2026-12-18/`.
+  3. **Round of 2026-12-18 evening** (README "Mantle sources", "Trait field", "Infill record"):
+     - Marker rock family sets column stiffness: the BasinFill stamp is removed and the exhumation relabel is OFF for
+       every family (it softened cratons and stiffened collapsing orogens). Stiff/soft "churn" between frames is plate
+       motion of sharp terrane edges (all flips within 12 cells of softer crust), not a bug.
+     - `--trait-field=voronoi` (`--voronoi-cratons` 28, `--voronoi-belt-km` 500 by her pick): convex cratons, suture
+       belts. Swiss ribbons were too thin, like the folded ocean plates.
+     - Step 1: `--drive-segment-deg` (15 tested; `--drive-bend`, `--drive-strength-jitter`, `--drive-time-jitter`):
+       bent, broken drive arcs (`SegmentDriveArcs`). Default 0.
+     - Step 2: `--rift-mode=heat` (`SphereRifts.cpp`): heat field under continents, rift along the weakest line,
+       slow ramp, breakup LIP; 96 reserved slots in host-written `Sphere.MantleSources`; `heat_rifts` in json.
+       Default `scheduled`. Swell is shared across segments (stacked swell gave +2.2 km raised rift floors).
+     - Latest: `vor500_heat3_o7` (o7, 500 My, Voronoi, seg 15, heat; ledger 1.1e-9; o6 validation clean). She: the
+       globe now reads like supercontinent formation and breakup.
+     - Open: openings are still ovals (kernel shape). Every rift walk hits the 2000 km limit and does not keep to weak
+       crust. CFL 0.48-0.54 with heat rifts (dt ignores later rifts). Swell /count under-swells long rift ends.
+     - Neon notes #55 (catch-up), #56 (stamp correction).
+- **Next (author):** FIRST check how the mantle drive couples into the solver: force (body force in the momentum
+  balance, so strength decides where crust yields) or velocity (crust follows the drive whatever its strength). If it
+  acts as a velocity, no source shape will localize rifts; fix the coupling. Then LIPs/plumes/hotspot chains (board
+  C2 FIX SOON 3-4), default picks, then amplification and erosion (E2), deserts.
 - **Lessons (2026-12-17/18):**
   - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
     0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,
