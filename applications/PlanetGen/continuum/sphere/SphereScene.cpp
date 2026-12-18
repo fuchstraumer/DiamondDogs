@@ -38,6 +38,7 @@ namespace continuum::sphere
                                  bool traits_enabled,
                                  bool tectonic_v2,
                                  double craton_interior_km,
+                                 int32_t terrane_count,
                                  SphereSceneData& scene);
         std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
         double SeedUniform(uint64_t& state) noexcept;
@@ -63,12 +64,14 @@ namespace continuum::sphere
                                      uint32_t seed,
                                      double land_fraction,
                                      CycleStyleKind cycle_style,
-                                     double craton_interior_km)
+                                     double craton_interior_km,
+                                     int32_t terrane_count)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
         scene.T0.assign(nCells, 0.0f);
         scene.Trait0.assign(nCells, 0.0f);
+        scene.Lip0.assign(nCells, 0.0f);
         scene.DriveA.assign(nCells * 4u, 0.0f);
         scene.DriveB.assign(nCells * 4u, 0.0f);
 
@@ -273,7 +276,7 @@ namespace continuum::sphere
         if (noiseContinents)
         {
             const bool tectonicV2 = cycle_style != CycleStyleKind::Legacy;
-            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, scene);
+            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, terrane_count, scene);
             scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style);
         }
         else
@@ -562,6 +565,7 @@ namespace continuum::sphere
         u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);
         u.ErosionWMax = static_cast<float>(k_ErosionWMax);
         u.ErosionSeaKm = static_cast<float>(k_ErosionSeaKm);
+        u.ArcReturnRatio = static_cast<float>(options.ArcReturnRatio);
 
         return u;
     }
@@ -637,6 +641,7 @@ namespace continuum::sphere
                              bool traits_enabled,
                              bool tectonic_v2,
                              double craton_interior_km,
+                             int32_t terrane_count,
                              SphereSceneData& scene)
     {
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -729,25 +734,166 @@ namespace continuum::sphere
             }
         }
 
-        if (!traits_enabled || landCells.size() < 2u)
+        if (traits_enabled && landCells.size() >= 2u)
+        {
+            const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
+            {
+                return province[lhs] < province[rhs];
+            };
+            std::sort(landCells.begin(), landCells.end(), byProvince);
+            const double rankScale = 2.0 / static_cast<double>(landCells.size() - 1u);
+
+            for (size_t rank = 0u; rank < landCells.size(); ++rank)
+            {
+                const uint32_t i = landCells[rank];
+                const double linearTrait = static_cast<double>(rank) * rankScale - 1.0;
+                // In tectonic_v2, sharpen into rigid craton cores (+0.9..+1) separated by narrow weak mobile belts (-0.8..-1).
+                const double trait = tectonic_v2 ? std::tanh(2.8 * (linearTrait + 0.08)) : linearTrait;
+                scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+            }
+        }
+
+        if (terrane_count <= 0)
         {
             return;
         }
 
-        const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
-        {
-            return province[lhs] < province[rhs];
-        };
-        std::sort(landCells.begin(), landCells.end(), byProvince);
-        const double rankScale = 2.0 / static_cast<double>(landCells.size() - 1u);
+        // Seed Siletzia-style buoyant oceanic plateaus (18-26 km thick, 180-280 km radius) in deep ocean basins.
+        std::vector<double> oceanDistKm(nCells, std::numeric_limits<double>::infinity());
+        std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> oceanFrontier;
 
-        for (size_t rank = 0u; rank < landCells.size(); ++rank)
+        for (size_t i = 0u; i < nCells; ++i)
         {
-            const uint32_t i = landCells[rank];
-            const double linearTrait = static_cast<double>(rank) * rankScale - 1.0;
-            // In tectonic_v2, sharpen into rigid craton cores (+0.9..+1) separated by narrow weak mobile belts (-0.8..-1).
-            const double trait = tectonic_v2 ? std::tanh(2.8 * (linearTrait + 0.08)) : linearTrait;
-            scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+            if (scene.T0[i] > 0.0f)
+            {
+                oceanDistKm[i] = 0.0;
+                oceanFrontier.emplace(0.0, static_cast<uint32_t>(i));
+            }
+        }
+
+        while (!oceanFrontier.empty())
+        {
+            const auto [dist, cell] = oceanFrontier.top();
+            oceanFrontier.pop();
+
+            if (dist > oceanDistKm[cell] || dist > 1400.0)
+            {
+                continue;
+            }
+
+            for (uint32_t k = 0u; k < 4u; ++k)
+            {
+                const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+                const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 0u];
+                const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+                const uint32_t nb = (a == cell) ? b : a;
+                const double next = dist + static_cast<double>(mesh.EdgeMidDist[static_cast<size_t>(edge) * 4u + 3u]);
+
+                if (next < oceanDistKm[nb])
+                {
+                    oceanDistKm[nb] = next;
+                    oceanFrontier.emplace(next, nb);
+                }
+            }
+        }
+
+        std::vector<uint32_t> deepOcean;
+        deepOcean.reserve(nCells / 4u);
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            if (scene.T0[i] == 0.0f && oceanDistKm[i] >= 300.0)
+            {
+                deepOcean.push_back(static_cast<uint32_t>(i));
+            }
+        }
+
+        if (deepOcean.empty())
+        {
+            for (size_t i = 0u; i < nCells; ++i)
+            {
+                if (scene.T0[i] == 0.0f && oceanDistKm[i] >= 180.0)
+                {
+                    deepOcean.push_back(static_cast<uint32_t>(i));
+                }
+            }
+        }
+
+        if (deepOcean.empty())
+        {
+            return;
+        }
+
+        uint64_t rng = MixSeed64(static_cast<uint64_t>(seed) ^ 0x511E721A9B3C4D5Eull);
+        std::vector<Vec3d> centers;
+        centers.reserve(static_cast<size_t>(terrane_count));
+
+        for (int32_t attempt = 0; attempt < terrane_count * 64 && static_cast<int32_t>(centers.size()) < terrane_count; ++attempt)
+        {
+            const size_t pickIdx = static_cast<size_t>(MixSeed64(rng) % static_cast<uint64_t>(deepOcean.size()));
+            rng = MixSeed64(rng);
+            const Vec3d cand = mesh.CellDirs[deepOcean[pickIdx]];
+            const double minSepKm = (attempt < terrane_count * 32) ? 950.0 : 600.0;
+            bool tooClose = false;
+
+            for (const Vec3d& prev : centers)
+            {
+                if (GeodesicKm(cand, prev) < minSepKm)
+                {
+                    tooClose = true;
+                    break;
+                }
+            }
+
+            if (!tooClose)
+            {
+                centers.push_back(cand);
+            }
+        }
+
+        for (size_t k = 0u; k < centers.size(); ++k)
+        {
+            const Vec3d center = centers[k];
+            const double tPeak = 27.0 + 7.0 * SeedUniform(rng);
+            const double rKm = 320.0 + 180.0 * SeedUniform(rng);
+            const double maxKm = rKm * 1.35;
+            const uint32_t shapeSeed = noiseSeed + 1500u + static_cast<uint32_t>(k) * 37u;
+
+            for (size_t i = 0u; i < nCells; ++i)
+            {
+                if (scene.T0[i] > 0.0f)
+                {
+                    continue;
+                }
+
+                const Vec3d r = mesh.CellDirs[i];
+                const double d = GeodesicKm(r, center);
+
+                if (d >= maxKm)
+                {
+                    continue;
+                }
+
+                const double warp = 0.82 + 0.36 * Fbm3D(Scale3(r, 12.0), shapeSeed, 2);
+                const double u = (d * warp) / rKm;
+
+                if (u >= 1.05)
+                {
+                    continue;
+                }
+
+                const double w = (u <= 0.55)
+                    ? 1.0
+                    : 0.5 * (1.0 + std::cos(std::numbers::pi * (u - 0.55) / 0.50));
+                const double tVal = tPeak * w;
+
+                if (tVal > 0.5)
+                {
+                    scene.T0[i] = static_cast<float>(tVal);
+                    scene.Trait0[i] = traits_enabled ? static_cast<float>(tVal * 0.55) : 0.0f;
+                    scene.Lip0[i] = static_cast<float>(tVal * 0.85);
+                }
+            }
         }
     }
 

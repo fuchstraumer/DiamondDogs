@@ -110,12 +110,18 @@ namespace continuum::sphere
             : std::max(64, (markerTileCount * 4) / 5);
         const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
 
+        const int32_t forearcCells = std::max(1, static_cast<int32_t>(std::round(k_ForearcWidthKm / mesh.DxKm)));
+        const int32_t forearcDilatePasses = forearcCells - 1;
+        const int32_t arcPropPasses = std::clamp(static_cast<int32_t>(std::round(k_ArcReachKm / mesh.DxKm)), 1, 8);
+
         out_config = GraphConfig
         {
             .CellCount = mesh.CellCount,
             .EdgeCount = mesh.EdgeCount,
             .SmoothSweeps = smoothSweeps,
             .ChannelSubsteps = channelSubsteps,
+            .ForearcDilatePasses = forearcDilatePasses,
+            .ArcPropPasses = arcPropPasses,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,
@@ -171,6 +177,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
         graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
@@ -393,8 +400,15 @@ namespace continuum::sphere
         declareFrame(DamageScratchKey, cellF1Bytes);
         declareFrame(LipScratchKey, cellF1Bytes);
         declareFrame(OceanStateScratchKey, cellF2Bytes);
+
+        if (cfg.ForearcDilatePasses > 0)
+        {
+            declareFrame(OceanStateScratchBKey, cellF2Bytes);
+        }
+
         declareFrame(ArcAKey, cellF1Bytes);
         declarePersistent(ArcBKey, cellF1Bytes);
+        declareFrame(ArcPartialKey, partialBytes * 2);
         declarePersistent(HotspotDepositKey, cellF2Bytes);
         declareFrame(FlexStateAKey, cellF2Bytes);
 
@@ -1369,23 +1383,43 @@ namespace continuum::sphere
                 };
                 seq.AddDispatch(makeKey("Sphere.MantleDeposit"), k_Trigger, k_Queue, depositPass);
 
-                // Oceanic age advection, ridge birth, subduction trenches, and coastal arc seeding
+                // Oceanic age advection, ridge birth, subduction trenches, and coastal arc seeding.
+                // Pick the starting arc buffer so the final propagated buffer is always persistent ArcBKey.
+                const loom::ResourceKey<loom::Buffer> initialArcKey = ((cfg.ArcPropPasses % 2) == 1) ? ArcAKey : ArcBKey;
                 const auto oceanStep = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "OceanStepCS");
                     pass.BindByName(sc::OceanStepCS::Bindings);
                     pass.Bind("VelIn", VelKey);
                     pass.BindFrameStart("OceanStateIn", OceanStateKey);
-                    pass.Bind("ArcOut", ArcAKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("ArcOut", initialArcKey, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.OceanStep"), k_Trigger, k_Queue, oceanStep);
 
-                // Propagate coastal subduction arc signal 3 passes inland (~100-150 km belt width)
-                loom::ResourceKey<loom::Buffer> arcSrc = ArcAKey;
-                loom::ResourceKey<loom::Buffer> arcDst = ArcBKey;
+                // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree
+                loom::ResourceKey<loom::Buffer> oceanSrc = OceanStateScratchKey;
+                loom::ResourceKey<loom::Buffer> oceanDst = OceanStateScratchBKey;
 
-                for (int32_t sw = 0; sw < 3; ++sw)
+                for (int32_t sw = 0; sw < cfg.ForearcDilatePasses; ++sw)
+                {
+                    const auto forearcDilate = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "ForearcDilateCS");
+                        pass.BindByName(sc::ForearcDilateCS::Bindings);
+                        pass.Bind("OceanStateIn", oceanSrc);
+                        pass.Bind("OceanStateOut", oceanDst, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey(std::format("Sphere.ForearcDilate_{}", sw)), k_Trigger, k_Queue, forearcDilate);
+                    std::swap(oceanSrc, oceanDst);
+                }
+
+                // Propagate coastal subduction arc signal ~160 km inland (min 1 cell)
+                loom::ResourceKey<loom::Buffer> arcSrc = initialArcKey;
+                loom::ResourceKey<loom::Buffer> arcDst = (initialArcKey == ArcAKey) ? ArcBKey : ArcAKey;
+
+                for (int32_t sw = 0; sw < cfg.ArcPropPasses; ++sw)
                 {
                     const auto arcProp = [&](loom::DispatchBuilder& pass)
                     {
@@ -1399,16 +1433,44 @@ namespace continuum::sphere
                     std::swap(arcSrc, arcDst);
                 }
 
-                // Commit OceanState/OceanElev and deposit bounded volcanic arcs on active margins
+                // Commit OceanState/OceanElev, deposit bounded volcanic arcs, and reduce (arcAdded, forearcWeight)
                 const auto arcDeposit = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "ArcDepositCS");
                     pass.BindByName(sc::ArcDepositCS::Bindings);
-                    pass.Bind("OceanStateIn", OceanStateScratchKey);
+                    pass.Bind("OceanStateIn", oceanSrc);
                     pass.Bind("ArcIn", arcSrc);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.ArcDeposit"), k_Trigger, k_Queue, arcDeposit);
+
+                const auto arcBudgetFinish = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "ArcBudgetFinishCS");
+                    pass.BindByName(sc::ArcBudgetFinishCS::Bindings);
+                    pass.StaticParams(ArcBudgetFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
+                    pass.DispatchThreads(k_ReduceThreads, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.ArcBudgetFinish"), k_Trigger, k_Queue, arcBudgetFinish);
+
+                // Forearc subduction crust sink weighted by (v_sub - 12 km/My), balancing r * V_arc per step
+                const auto forearcSink = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "ForearcSinkCS");
+                    pass.BindByName(sc::ForearcSinkCS::Bindings);
+                    pass.Bind("OceanStateIn", oceanSrc);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.ForearcSink"), k_Trigger, k_Queue, forearcSink);
+
+                const auto forearcSinkFinish = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ContinuumSphere", "ForearcSinkFinishCS");
+                    pass.BindByName(sc::ForearcSinkFinishCS::Bindings);
+                    pass.StaticParams(ForearcSinkFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
+                    pass.DispatchThreads(k_ReduceThreads, 1, 1);
+                };
+                seq.AddDispatch(makeKey("Sphere.ForearcSinkFinish"), k_Trigger, k_Queue, forearcSinkFinish);
             }
 
             // -----------------------------------------------------------------

@@ -12,6 +12,9 @@ __include Sphere.Common;
 // (v_sub > 0) carve offshore trenches and seed inland volcanic arcs (Andes / Cascades).
 
 static const float k_OceanMarginKm = 20.0f;
+static const float k_SubductionMinSpeedKmPerMy = 12.0f;
+
+groupshared float2 gs_ArcReduce[64];
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -57,10 +60,11 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             }
         }
 
-        // Only genuine active subduction (v_sub > 12 km/My) seeds an arc; tag the 1-cell shoreline as
-        // forearc (OceanStateOut.y = 1) so volcanic deposition occurs inland rather than as a beach dike.
-        const float arcSeed = saturate((maxVSub - 12.0f) / 30.0f);
-        OceanStateOut[idx] = float2(0.0f, hasOceanNb ? 1.0f : 0.0f);
+        // Only genuine active subduction (v_sub > 12 km/My) seeds an arc; tag the shoreline as
+        // forearc (OceanStateOut.y = 1, .x = maxVSub) so volcanic deposition occurs inland and
+        // the forearc crust sink can erode active margins in proportion to (v_sub - 12).
+        const float arcSeed = saturate((maxVSub - k_SubductionMinSpeedKmPerMy) / 30.0f);
+        OceanStateOut[idx] = float2(maxVSub, hasOceanNb ? 1.0f : 0.0f);
         ArcOut[idx] = arcSeed;
         return;
     }
@@ -133,6 +137,49 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
+void ForearcDilateCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float2 selfState = OceanStateIn[idx];
+
+    if (ThicknessIn[idx] <= k_OceanMarginKm || selfState.y > 0.5f)
+    {
+        OceanStateOut[idx] = selfState;
+        return;
+    }
+
+    const uint4 nbrs = CellNbrsIn[idx];
+    float maxVSub = selfState.x;
+    float isForearc = 0.0f;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint nb = nbrs[k];
+
+        if (ThicknessIn[nb] > k_OceanMarginKm)
+        {
+            const float2 nbState = OceanStateIn[nb];
+
+            if (nbState.y > 0.5f)
+            {
+                isForearc = 1.0f;
+                maxVSub = max(maxVSub, nbState.x);
+            }
+        }
+    }
+
+    OceanStateOut[idx] = float2(maxVSub, isForearc);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
 void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
@@ -142,23 +189,22 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (ThicknessIn[idx] <= 20.0f)
+    if (ThicknessIn[idx] <= k_OceanMarginKm)
     {
         ArcOut[idx] = 0.0f;
         return;
     }
 
-    const uint4 packedEdges = CellEdgesIn[idx];
+    const uint4 nbrs = CellNbrsIn[idx];
     float sum = ArcIn[idx];
     float wSum = 1.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
-        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        const uint nb = nbrs[k];
 
-        if (ThicknessIn[nb] > 20.0f)
+        if (ThicknessIn[nb] > k_OceanMarginKm)
         {
             sum += 0.85f * ArcIn[nb];
             wSum += 0.85f;
@@ -170,53 +216,219 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void ArcDepositCS(uint3 tid : SV_DispatchThreadID)
+void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
 {
     const uint idx = tid.x;
+    float localArcAdd = 0.0f;
+    float localForearcW = 0.0f;
 
-    if (idx >= Uniforms.CellCount)
+    if (idx < Uniforms.CellCount)
     {
-        return;
-    }
+        const float tSelf = ThicknessRW[idx];
+        const float2 oState = OceanStateIn[idx];
+        OceanStateRW[idx] = oState;
 
-    const float tSelf = ThicknessRW[idx];
-    const float2 oState = OceanStateIn[idx];
-    OceanStateRW[idx] = oState;
-
-    if (tSelf <= k_OceanMarginKm)
-    {
-        // Parsons & Sclater (1977) thermal subsidence: -2.5 km at ridges to -5.6 km at 90+ My, minus trench.
-        // Kept defined under thin transitional/seamount crust (T <= 20 km) so elevation blends smoothly with no step cliff.
-        const float effAge = min(oState.x, 90.0f);
-        const float oceanElev = -2.5f - 0.35f * sqrt(max(effAge, 0.0f)) - oState.y;
-        OceanElevOut[idx] = oceanElev;
-        return;
-    }
-
-    OceanElevOut[idx] = 0.0f;
-
-    // Exclude the 1-cell forearc/shoreline (oState.y > 0.5) so volcanic arcs erupt 100-200 km inland
-    // above the dehydrating slab rather than forming a raised perimeter dike along the beach.
-    if (Uniforms.ArcDepositRate > 0.0f && oState.y < 0.5f)
-    {
-        const float arcStrength = ArcIn[idx];
-
-        if (arcStrength > 0.01f)
+        if (tSelf <= k_OceanMarginKm)
         {
-            // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
-            // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
-            const float capFactor = saturate((78.0f - tSelf) / 42.0f);
-            const float rawAdd = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
-            const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
-            ThicknessRW[idx] = tSelf + addT;
-            VolcRW[idx] = VolcRW[idx] + addT;
-
-            // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
-            const float arcTrait = 0.45f;
-            const float traitPrev = (tSelf > k_TracerFloor) ? clamp(TraitRW[idx] / tSelf, -1.0f, 1.0f) : arcTrait;
-            const float batholithBlend = saturate(addT / 12.0f);
-            const float batholithDelta = (arcTrait > traitPrev) ? (tSelf * batholithBlend * (arcTrait - traitPrev)) : 0.0f;
-            TraitRW[idx] = TraitRW[idx] + addT * arcTrait + batholithDelta;
+            // Parsons & Sclater (1977) thermal subsidence: -2.5 km at ridges to -5.6 km at 90+ My, minus trench.
+            // Kept defined under thin transitional/seamount crust (T <= 20 km) so elevation blends smoothly with no step cliff.
+            const float effAge = min(oState.x, 90.0f);
+            const float oceanElev = -2.5f - 0.35f * sqrt(max(effAge, 0.0f)) - oState.y;
+            OceanElevOut[idx] = oceanElev;
         }
+        else
+        {
+            OceanElevOut[idx] = 0.0f;
+
+            if (oState.y > 0.5f)
+            {
+                localForearcW = max(oState.x - k_SubductionMinSpeedKmPerMy, 0.0f);
+            }
+            else if (Uniforms.ArcDepositRate > 0.0f)
+            {
+                const float arcStrength = ArcIn[idx];
+
+                if (arcStrength > 0.01f)
+                {
+                    // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
+                    // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
+                    const float capFactor = saturate((78.0f - tSelf) / 42.0f);
+                    const float rawAdd = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
+                    const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
+                    localArcAdd = addT;
+                    ThicknessRW[idx] = tSelf + addT;
+                    VolcRW[idx] = VolcRW[idx] + addT;
+
+                    // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
+                    const float arcTrait = 0.45f;
+                    const float traitPrev = (tSelf > k_TracerFloor) ? clamp(TraitRW[idx] / tSelf, -1.0f, 1.0f) : arcTrait;
+                    const float batholithBlend = saturate(addT / 12.0f);
+                    const float batholithDelta = (arcTrait > traitPrev) ? (tSelf * batholithBlend * (arcTrait - traitPrev)) : 0.0f;
+                    TraitRW[idx] = TraitRW[idx] + addT * arcTrait + batholithDelta;
+                }
+            }
+        }
+    }
+
+    const float2 wSum = WaveActiveSum(float2(localArcAdd, localForearcW));
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = wSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float2 total = float2(0.0f, 0.0f);
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            total += gs_ArcReduce[w];
+        }
+
+        ArcPartialOut[groupId.x] = total;
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ArcBudgetFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
+{
+    float2 acc = float2(0.0f, 0.0f);
+
+    for (uint i = laneId.x; i < partialCount; i += 256u)
+    {
+        acc += ArcPartialIn[i];
+    }
+
+    const float2 wSum = WaveActiveSum(acc);
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = wSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float2 total = float2(0.0f, 0.0f);
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            total += gs_ArcReduce[w];
+        }
+
+        const float4 prev = ArcBudgetRW[0];
+        ArcBudgetRW[0] = float4(total.x, total.y, prev.z, prev.w);
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
+{
+    const uint idx = tid.x;
+    float localRemoved = 0.0f;
+
+    if (idx < Uniforms.CellCount && Uniforms.ArcReturnRatio > 0.0f)
+    {
+        const float tSelf = ThicknessRW[idx];
+        const float2 oState = OceanStateIn[idx];
+
+        if (tSelf > k_OceanMarginKm && oState.y > 0.5f && oState.x > k_SubductionMinSpeedKmPerMy)
+        {
+            const float w = oState.x - k_SubductionMinSpeedKmPerMy;
+            const float4 budget = ArcBudgetIn[0];
+            const float totalArcT = budget.x;
+            const float totalForearcW = budget.y;
+
+            // Arc-balanced return plus Clift & Vannucchi (2009) basal subduction erosion along active trenches
+            float rawRemove = Uniforms.ArcReturnRatio * Uniforms.DtMy * 0.18f * saturate(w / 25.0f);
+
+            if (totalArcT > 0.0f && totalForearcW > 1e-6f)
+            {
+                rawRemove += (Uniforms.ArcReturnRatio * totalArcT) * (w / totalForearcW);
+            }
+
+            const float removeT = min(rawRemove, 0.5f * tSelf);
+            const float tNew = tSelf - removeT;
+            localRemoved = removeT;
+            ThicknessRW[idx] = tNew;
+            TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+        }
+    }
+
+    const float wSum = WaveActiveSum(localRemoved);
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = float2(wSum, 0.0f);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float total = 0.0f;
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            total += gs_ArcReduce[w].x;
+        }
+
+        ArcPartialOut[groupId.x] = float2(total, 0.0f);
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
+{
+    float acc = 0.0f;
+
+    for (uint i = laneId.x; i < partialCount; i += 256u)
+    {
+        acc += ArcPartialIn[i].x;
+    }
+
+    const float wSum = WaveActiveSum(acc);
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = float2(wSum, 0.0f);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float stepRemoved = 0.0f;
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            stepRemoved += gs_ArcReduce[w].x;
+        }
+
+        const float4 prev = ArcBudgetRW[0];
+        const float hi = prev.z;
+        const float lo = prev.w;
+        const float y = stepRemoved - lo;
+        const float t = hi + y;
+        ArcBudgetRW[0] = float4(prev.x, prev.y, t, (t - hi) - y);
     }
 }

@@ -126,6 +126,8 @@ namespace continuum::sphere
         double RheologyN;
         double CollisionStallKm;
         double ArcDepositRate;
+        double ArcReturnRatio;
+        int32_t TerraneCount;
         double FlexureTeKm;
         double FlexureGain;
         double LipScale;
@@ -188,6 +190,7 @@ namespace continuum::sphere
         std::vector<int32_t> CaptureSteps;
         std::vector<float> T0;
         std::vector<float> Trait0;
+        std::vector<float> Lip0;
         std::vector<float> DriveA; // 4 floats/cell
         std::vector<float> DriveB; // 4 floats/cell
         std::vector<MantleSourceSpec> MantleSources;
@@ -219,6 +222,8 @@ namespace continuum::sphere
         int32_t EdgeCount;
         int32_t SmoothSweeps;
         int32_t ChannelSubsteps;
+        int32_t ForearcDilatePasses;
+        int32_t ArcPropPasses;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -297,6 +302,8 @@ namespace continuum::sphere
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
+        GraphicsResource ArcBudget;
+        GraphicsResource ArcBudgetReadback;
         GraphicsResource FlexureOffset;
         GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
@@ -366,6 +373,7 @@ namespace continuum::sphere
         double V0Km3;
         double FinalVolKm3;
         double FinalPlumeVolKm3;
+        double FinalSubductedVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
         double FinalLandFrac;

@@ -60,6 +60,7 @@ namespace continuum::sphere
         const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
         const std::vector<float> zeroNorm(1u, 0.0f);
+        const std::vector<float> zeroArcBudget(4u, 0.0f);
         std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
         std::vector<float> initOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
 
@@ -89,11 +90,13 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
             CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
-            CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Lip", bufs.Lip) &&
+            CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ scene.Lip0 }), "Sphere.Lip", bufs.Lip) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
+            CreateAndSupplyBufferBytes(resources, graph, ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), "Sphere.ArcBudget", bufs.ArcBudget) &&
+            CreateReadbackBuffer(resources, sizeof(float) * 4u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
             CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
@@ -454,6 +457,7 @@ namespace continuum::sphere
     float finalTMin = 0.0f;
     double finalVol = v0;
     double finalPlumeVol = 0.0;
+    double finalSubductedVol = 0.0;
     double finalLandFrac = 0.0;
     size_t nextCaptureIdx = 0u;
 
@@ -751,6 +755,16 @@ namespace continuum::sphere
                 }
 
                 finalPlumeVol *= mesh.CellAreaKm2;
+
+                std::array<float, 4> arcBudgetVals{};
+
+                if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
+                {
+                    return false;
+                }
+
+                finalSubductedVol = (static_cast<double>(arcBudgetVals[2]) + static_cast<double>(arcBudgetVals[3]))
+                    * mesh.CellAreaKm2;
             }
 
             if (rawFrame)
@@ -1053,6 +1067,7 @@ namespace continuum::sphere
         out_result.V0Km3 = v0;
         out_result.FinalVolKm3 = finalVol;
         out_result.FinalPlumeVolKm3 = finalPlumeVol;
+        out_result.FinalSubductedVolKm3 = finalSubductedVol;
         out_result.FinalTMaxKm = finalTMax;
         out_result.FinalTMinKm = finalTMin;
         out_result.FinalLandFrac = finalLandFrac;
@@ -1109,7 +1124,7 @@ namespace continuum::sphere
                               const RunOptions& options,
                               const RunResult& result)
     {
-        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3)
+        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3 + result.FinalSubductedVolKm3)
             / std::max(result.V0Km3, 1e-12);
         int64_t totalPtIters = 0;
         int32_t maxPtIters = 0;
@@ -1294,6 +1309,9 @@ namespace continuum::sphere
             json += std::format("  \"final_tmax\": {:.4f},\n", result.FinalTMaxKm);
             json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
             json += std::format("  \"final_land_frac\": {:.4f},\n", result.FinalLandFrac);
+            json += std::format("  \"arc_return\": {:.3f},\n", options.ArcReturnRatio);
+            json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
+            json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
             json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
             json += std::format("  \"png_written\": {},\n", result.PngWritten);
             json += std::format("  \"png_failed\": {},\n", result.PngFailed);
@@ -1400,6 +1418,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.DynamicTopo);
         WaitAndDestroy(resources, bufs.FlexureOffset);
+        WaitAndDestroy(resources, bufs.ArcBudgetReadback);
+        WaitAndDestroy(resources, bufs.ArcBudget);
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);

@@ -25,6 +25,8 @@ namespace continuum::sphere
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
     using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
     using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
+    using ArcBudgetFinishParams = shaders::ContinuumSphere::ArcBudgetFinishCS::Params<shaders::CookProfile::Spirv>;
+    using ForearcSinkFinishParams = shaders::ContinuumSphere::ForearcSinkFinishCS::Params<shaders::CookProfile::Spirv>;
 
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 2;
@@ -103,6 +105,9 @@ namespace continuum::sphere
     constexpr double k_ErosionSeaKm = -0.5;
     // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
     constexpr double k_SeaBasinThickKm = 20.0;
+    // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
+    constexpr double k_ForearcWidthKm = 60.0;
+    constexpr double k_ArcReachKm = 160.0;
     constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
     constexpr double k_FlexureYoungsModulusPa = 7.0e10;
@@ -243,8 +248,11 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchBKey{ "Sphere.OceanStateScratchB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };
+    constexpr loom::ResourceKey<loom::Buffer> ArcPartialKey{ "Sphere.ArcPartial" };
+    constexpr loom::ResourceKey<loom::Buffer> ArcBudgetKey{ "Sphere.ArcBudget" };
     constexpr loom::ResourceKey<loom::Buffer> FlexStateAKey{ "Sphere.FlexStateA" };
     constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
     constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };

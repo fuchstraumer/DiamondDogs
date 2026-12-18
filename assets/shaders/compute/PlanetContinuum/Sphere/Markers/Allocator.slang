@@ -128,12 +128,23 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
     {
         const float3 r = CellPosIn[cell].xyz;
         const float traitNorm = clamp(TraitIn[cell] / max(tSelf, k_TracerFloor), -1.0f, 1.0f);
-        const uint family = InitialFamilyFromTrait(traitNorm);
         const float lipVal = LipIn[cell];
+        const bool isOceanicPlateau = (lipVal >= 0.5f * tSelf);
+        const uint family = isOceanicPlateau ? 0u : InitialFamilyFromTrait(traitNorm);
         const uint province = CoarseProvinceOfCell(cell);
-        const float initResurfaceTimeMy = InitialResurfaceTimeMy(province, family);
+        float initResurfaceTimeMy = InitialResurfaceTimeMy(province, family);
+
+        if (isOceanicPlateau)
+        {
+            const uint h = HashUint((province << 4u) ^ 0x511E721Au);
+            const float u = float(h & 0xFFFFu) / 65535.0f;
+            initResurfaceTimeMy = -(20.0f + 70.0f * u);
+        }
+
         const uint packedHalfs = PackMarkerHalfs(initResurfaceTimeMy, lipVal);
-        const uint terraneId = 1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask);
+        const uint terraneId = isOceanicPlateau
+            ? (1u + (HashUint((province << 4u) ^ 0x511E721Au) % k_MetaTerraneMask))
+            : (1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask));
         const uint meta = PackMarkerMetaFull(family, true, terraneId, tSelf, r.z, 0.0f);
 
         [unroll]

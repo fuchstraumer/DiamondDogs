@@ -68,6 +68,7 @@ struct SphereUniforms
 
     float ErosionWMax;
     float ErosionSeaKm;
+    float ArcReturnRatio;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
@@ -154,6 +155,18 @@ StructuredBuffer<float> OceanElevIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> ArcOut;
 StructuredBuffer<float> ArcIn;
+
+// Per-step arc deposition & forearc crust sink reduction (float2: x = sumT, y = sumForearcW)
+[ls_resource_tags("SameAs:ArcPartial Access:WriteOnly")]
+RWStructuredBuffer<float2> ArcPartialOut;
+[ls_resource_tags("SameAs:ArcPartial")]
+StructuredBuffer<float2> ArcPartialIn;
+
+// Persistent 1-element arc/forearc budget (x = stepArcT, y = stepForearcW, z/w = Kahan hi/lo cumulative removed T)
+[ls_resource_tags("SameAs:ArcBudget")]
+RWStructuredBuffer<float4> ArcBudgetRW;
+[ls_resource_tags("SameAs:ArcBudget")]
+StructuredBuffer<float4> ArcBudgetIn;
 
 // Elastic lithospheric flexure scratch & output elevation offset (km)
 [ls_resource_tags("Access:WriteOnly")]

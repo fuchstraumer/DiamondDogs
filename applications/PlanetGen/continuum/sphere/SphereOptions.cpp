@@ -49,6 +49,8 @@ namespace continuum::sphere
             .RheologyN = 1.0,
             .CollisionStallKm = 0.0,
             .ArcDepositRate = 0.0,
+            .ArcReturnRatio = 1.0,
+            .TerraneCount = 6,
             .FlexureTeKm = 0.0,
             .FlexureGain = 1.0,
             .LipScale = 1.0,
@@ -224,6 +226,14 @@ namespace continuum::sphere
             else if (arg.starts_with("--arc-rate="))
             {
                 out_options.ArcDepositRate = std::clamp(std::stod(std::string(arg.substr(11u))), 0.0, 5.0);
+            }
+            else if (arg.starts_with("--arc-return="))
+            {
+                out_options.ArcReturnRatio = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 3.0);
+            }
+            else if (arg.starts_with("--terrane-count="))
+            {
+                out_options.TerraneCount = std::clamp(std::stoi(std::string(arg.substr(16u))), 0, 16);
             }
             else if (arg.starts_with("--flexure-te="))
             {
