@@ -130,8 +130,9 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const float traitNorm = clamp(TraitIn[cell] / max(tSelf, k_TracerFloor), -1.0f, 1.0f);
         const uint family = InitialFamilyFromTrait(traitNorm);
         const float lipVal = LipIn[cell];
-        const uint packedHalfs = PackMarkerHalfs(0.0f, lipVal);
         const uint province = CoarseProvinceOfCell(cell);
+        const float initResurfaceTimeMy = InitialResurfaceTimeMy(province, family);
+        const uint packedHalfs = PackMarkerHalfs(initResurfaceTimeMy, lipVal);
         const uint terraneId = 1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask);
         const uint meta = PackMarkerMetaFull(family, true, terraneId, tSelf, r.z, 0.0f);
 
@@ -151,7 +152,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             RockFamilyOut[cell * k_MarkerFamilyCount + f] = (f == family) ? 1.0f : 0.0f;
         }
 
-        ResurfaceAgeOut[cell] = 0.0f;
+        ResurfaceAgeOut[cell] = max(-initResurfaceTimeMy, 0.0f);
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(float(terraneId), DecodePeakThick(meta), DecodePaleoSinLat(meta), 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];

@@ -115,7 +115,7 @@ internal float3 ParallelTransport(float3 v, float3 p0, float3 p1)
 
 internal uint PackMarkerHalfs(float resurfaceTimeMy, float lipKm)
 {
-    const uint lo = f32tof16(max(resurfaceTimeMy, 0.0f));
+    const uint lo = f32tof16(clamp(resurfaceTimeMy, -2000.0f, 60000.0f));
     const uint hi = f32tof16(max(lipKm, 0.0f));
     return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
 }
@@ -285,4 +285,24 @@ internal uint InitialFamilyFromTrait(float traitNorm)
     }
 
     return 4u; // shale_slate weak margin
+}
+
+// Negative pre-simulation formation timestamp (My) per coarse province and rock family so
+// t = 0 starts with distinct craton, basement, and mobile-margin age provinces.
+internal float InitialResurfaceTimeMy(uint province, uint family)
+{
+    const uint h = HashUint((province << 4u) ^ (family * 2654435761u) ^ 0x4F1BBCDCu);
+    const float u = float(h & 0xFFFFu) / 65535.0f;
+
+    if (family == 2u)
+    {
+        return -(250.0f + 400.0f * u);
+    }
+
+    if (family == 6u)
+    {
+        return -(100.0f + 200.0f * u);
+    }
+
+    return -(15.0f + 65.0f * u);
 }

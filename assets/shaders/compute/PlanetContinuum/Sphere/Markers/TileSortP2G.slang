@@ -369,6 +369,25 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             kept[k].Meta = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
         }
 
+        // Metamorphic exhumation: crust deeply buried in an orogen and unroofed by >= 15 km
+        // exposes regional metamorphic basement and stamps its exhumation cooling clock once.
+        if (tSelf >= 28.0f)
+        {
+            for (uint k = 0u; k < keptCount; ++k)
+            {
+                const uint metaK = kept[k].Meta;
+                const uint famK = metaK & k_MarkerFamilyMask;
+                const float peakK = DecodePeakThick(metaK);
+
+                if (famK != 6u && (peakK - tSelf) >= 15.0f)
+                {
+                    kept[k].Meta = (metaK & ~k_MarkerFamilyMask) | 6u;
+                    const float curLip = UnpackLipKm(kept[k].PackedHalfs);
+                    kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
+                }
+            }
+        }
+
         // LIPs always write lipKm cover and update the surface clock; basement q_k, terraneId, paleoLat, peaks,
         // and F reset only when basalt dominates the crustal column (thick rift trap / oceanic plateau).
         const float lipAdded = (lipStepFrac > 0.0f) ? (LipDepositIn[cell] * lipStepFrac) : 0.0f;
