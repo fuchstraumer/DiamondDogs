@@ -270,8 +270,8 @@ struct CreateImageViewMessage
 struct SetBufferDataMessage
 {
     SetBufferDataMessage() noexcept = default;
-    SetBufferDataMessage(GraphicsResource _destBuffer, std::span<const RhiBufferResourceData> data) noexcept;
-    SetBufferDataMessage(GraphicsResource _destBuffer,
+    SetBufferDataMessage(GraphicsResource dest_buffer, std::span<const RhiBufferResourceData> data) noexcept;
+    SetBufferDataMessage(GraphicsResource dest_buffer,
                          InternalResourceDataContainer&& _data,
                          int32_t future_slot) noexcept;
     SetBufferDataMessage(const SetBufferDataMessage&) = delete;
@@ -288,9 +288,9 @@ struct SetBufferDataMessage
 struct SetImageDataMessage
 {
     SetImageDataMessage() noexcept = default;
-    SetImageDataMessage(GraphicsResource _destImage, std::span<const RhiImageResourceData> data) noexcept;
+    SetImageDataMessage(GraphicsResource dest_image, std::span<const RhiImageResourceData> data) noexcept;
     // for use when transferring rest of work to the transfer system
-    SetImageDataMessage(GraphicsResource _destImage,
+    SetImageDataMessage(GraphicsResource dest_image,
                         InternalResourceDataContainer&& _data,
                         int32_t future_slot) noexcept;
     SetImageDataMessage(const SetImageDataMessage&) = delete;

@@ -148,6 +148,7 @@ easy to do.
 | Local variables | camelCase | `skyParams` |
 | Parameters | snake_case | `create_info`, `module_path` |
 | Single-word parameters of constructors and member functions | `_` + lowercase | `_device`, `_settings` |
+| Multi-word parameters, everywhere | snake_case, no `_` prefix | `create_info`, not `_createInfo` |
 | Constant values | `k_` + PascalCase | `k_IfftSize`, `k_TimeoutNs` |
 | Keys and names that identify something | PascalCase, no prefix | `TransmittanceLut`, `PassKey` |
 

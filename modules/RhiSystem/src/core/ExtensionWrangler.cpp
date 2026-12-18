@@ -111,19 +111,19 @@ static_assert(std::ranges::is_sorted(k_BuiltInVkVersions));
 
 struct DependencyCache
 {
-    DependencyCache(VkPhysicalDevice _physicalDevice)
+    DependencyCache(VkPhysicalDevice physical_device)
     {
         uint32_t numInstanceExtensions = 0;
         vkEnumerateInstanceExtensionProperties(nullptr, &numInstanceExtensions, nullptr);
         InstanceExtensionDependencies.resize(numInstanceExtensions);
         vkEnumerateInstanceExtensionProperties(nullptr, &numInstanceExtensions, InstanceExtensionDependencies.data());
 
-        if (_physicalDevice != VK_NULL_HANDLE)
+        if (physical_device != VK_NULL_HANDLE)
         {
             uint32_t numDeviceExtensions = 0;
-            vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &numDeviceExtensions, nullptr);
+            vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &numDeviceExtensions, nullptr);
             DeviceExtensionDependencies.resize(numDeviceExtensions);
-            vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &numDeviceExtensions, DeviceExtensionDependencies.data());
+            vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &numDeviceExtensions, DeviceExtensionDependencies.data());
         }
     }
     std::vector<VkExtensionProperties> DeviceExtensionDependencies;
@@ -153,7 +153,7 @@ ExtensionWrangler::ExtensionWrangler(
     }
     else
     {
-        // Move back one position to get the last version <= _apiVersion
+        // Move back one position to get the last version <= apiVersion
         --upperBoundIt;
         apiVersion = *upperBoundIt;
     }
