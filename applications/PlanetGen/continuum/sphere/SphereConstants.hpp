@@ -106,6 +106,8 @@ namespace continuum::sphere
     constexpr double k_ErosionSeaKm = -0.5;
     // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
     constexpr double k_SeaBasinThickKm = 20.0;
+    // Depressions shallower than this are not recorded (km); it hides flat-cell noise in the capture-time solve
+    constexpr double k_DepressionMinDepthKm = 0.02;
     // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
     constexpr double k_ForearcWidthKm = 60.0;
     constexpr double k_ArcReachKm = 160.0;
@@ -210,6 +212,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
+    constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };

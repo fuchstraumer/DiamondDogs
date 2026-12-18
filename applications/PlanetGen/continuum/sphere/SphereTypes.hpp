@@ -33,13 +33,24 @@ namespace continuum::sphere
         Steppes = 1,
     };
 
+    struct DepressionStats
+    {
+        int32_t Count;
+        double CellFrac;
+        double MaxDepthKm;
+        double HighestSurfaceKm;
+        double LowestSurfaceKm;
+    };
+
     // Initial trait (stiffness) field of noise_earth. Fbm: rank-equalized warped fBm (the original). Cratons: round
-    // one-octave blobs crossed by long sinuous weak belts (ridged noise).
+    // one-octave blobs crossed by long sinuous weak belts (ridged noise). Swiss: the same cratons, crossed by a
+    // branching network of weak belts (the crests of Swiss turbulence; SwissShare of the land is weak).
     enum class TraitFieldKind : uint8_t
     {
         Invalid = 0,
         Fbm = 1,
         Cratons = 2,
+        Swiss = 3,
     };
 
     struct TraitFieldSpec
@@ -48,6 +59,7 @@ namespace continuum::sphere
         double CratonFreq;
         double BeltFreq;
         double BeltWidth;
+        double SwissShare;
     };
 
     enum class CycleStyleKind : uint8_t
@@ -155,6 +167,7 @@ namespace continuum::sphere
         double DenudeMarginShare;
         double DenudeTrenchShare;
         double DenudeShelfKm;
+        double DenudeFloorKm;
         double EdotTauMy;
         int32_t BicgRestartIters;
         double CratonInteriorKm;
@@ -322,6 +335,7 @@ namespace continuum::sphere
         GraphicsResource Damage;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
+        GraphicsResource SeaState;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
@@ -423,6 +437,8 @@ namespace continuum::sphere
         std::vector<float> CapturedTrait;
         std::vector<float> CapturedDamage;
         std::vector<float> CapturedLip;
+        std::vector<float> CapturedDepressionDepth;
+        DepressionStats FinalDepressions;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
         std::vector<float> CapturedEdot;

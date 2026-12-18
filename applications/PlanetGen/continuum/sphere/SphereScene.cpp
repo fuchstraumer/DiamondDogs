@@ -32,6 +32,7 @@ namespace continuum::sphere
         uint64_t MixSeed64(uint64_t state) noexcept;
         double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept;
         double Fbm3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept;
+        double SwissTurbulence3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept;
         void SeedNoiseContinents(const SphereMeshData& mesh,
                                  uint32_t seed,
                                  double land_fraction,
@@ -442,6 +443,139 @@ namespace continuum::sphere
         return 0.5 * (lo + hi);
     }
 
+    DepressionStats SolveDepressions(const SphereMeshData& mesh,
+                         std::span<const float> thickness,
+                         std::span<const float> ocean_elev_km,
+                         std::span<const float> flexure_offset_km,
+                         std::span<const float> dynamic_topo_km,
+                         double sea_level_km,
+                         double min_depth_km,
+                         std::vector<float>& out_depth_km)
+    {
+        const size_t nCells = thickness.size();
+        std::vector<double> elev(nCells, 0.0);
+
+        // The atlas surface (Visual.slang, AtlasColor): seafloor relief blended into Airy isostasy over 0..20 km
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const double tVal = static_cast<double>(thickness[i]);
+            const double airy = (tVal - k_T0Km) * k_ElevPerT;
+            const double seamount = static_cast<double>(ocean_elev_km[i]) + tVal * k_ElevPerT;
+            const double x = std::clamp(tVal / 20.0, 0.0, 1.0);
+            const double blend = x * x * (3.0 - 2.0 * x);
+            elev[i] = seamount + (airy - seamount) * blend
+                + static_cast<double>(flexure_offset_km[i]) + static_cast<double>(dynamic_topo_km[i]);
+        }
+
+        using QueueEntry = std::pair<double, uint32_t>;
+        std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> frontier;
+        std::vector<double> level(nCells, std::numeric_limits<double>::infinity());
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            if (static_cast<double>(thickness[i]) <= k_SeaBasinThickKm && elev[i] < sea_level_km)
+            {
+                level[i] = sea_level_km;
+                frontier.emplace(sea_level_km, static_cast<uint32_t>(i));
+            }
+        }
+
+        while (!frontier.empty())
+        {
+            const auto [lvl, cell] = frontier.top();
+            frontier.pop();
+
+            if (lvl > level[cell])
+            {
+                continue;
+            }
+
+            for (uint32_t k = 0u; k < 4u; ++k)
+            {
+                const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+                const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 0u];
+                const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+                const uint32_t nb = (a == cell) ? b : a;
+                const double next = std::max(elev[nb], lvl);
+
+                if (next < level[nb])
+                {
+                    level[nb] = next;
+                    frontier.emplace(next, nb);
+                }
+            }
+        }
+
+        out_depth_km.assign(nCells, 0.0f);
+        DepressionStats stats{ .Count = 0, .CellFrac = 0.0, .MaxDepthKm = 0.0,
+                         .HighestSurfaceKm = -std::numeric_limits<double>::infinity(),
+                         .LowestSurfaceKm = std::numeric_limits<double>::infinity() };
+        int64_t depressionCells = 0;
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            // A level at the sea is the ocean itself (or land); with no seed at all the level stays infinite.
+            const bool reachedAtSea = level[i] <= sea_level_km + 1e-9;
+            const double surface = level[i];
+            const double depth = surface - elev[i];
+
+            if (!reachedAtSea && std::isfinite(level[i]) && depth > min_depth_km)
+            {
+                out_depth_km[i] = static_cast<float>(depth);
+                ++depressionCells;
+                stats.MaxDepthKm = std::max(stats.MaxDepthKm, depth);
+                stats.HighestSurfaceKm = std::max(stats.HighestSurfaceKm, surface - sea_level_km);
+                stats.LowestSurfaceKm = std::min(stats.LowestSurfaceKm, surface - sea_level_km);
+            }
+        }
+
+        // Count depressions: connected groups of cells
+        std::vector<uint8_t> seen(nCells, 0u);
+        std::vector<uint32_t> stack;
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            if (out_depth_km[i] <= 0.0f || seen[i] != 0u)
+            {
+                continue;
+            }
+
+            ++stats.Count;
+            seen[i] = 1u;
+            stack.push_back(static_cast<uint32_t>(i));
+
+            while (!stack.empty())
+            {
+                const uint32_t cell = stack.back();
+                stack.pop_back();
+
+                for (uint32_t k = 0u; k < 4u; ++k)
+                {
+                    const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
+                    const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 0u];
+                    const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
+                    const uint32_t nb = (a == cell) ? b : a;
+
+                    if (out_depth_km[nb] > 0.0f && seen[nb] == 0u)
+                    {
+                        seen[nb] = 1u;
+                        stack.push_back(nb);
+                    }
+                }
+            }
+        }
+
+        stats.CellFrac = static_cast<double>(depressionCells) / static_cast<double>(std::max<size_t>(nCells, 1u));
+
+        if (depressionCells == 0)
+        {
+            stats.HighestSurfaceKm = 0.0;
+            stats.LowestSurfaceKm = 0.0;
+        }
+
+        return stats;
+    }
+
     double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness, double target_land_frac) noexcept
     {
         std::vector<double> elevs;
@@ -576,6 +710,7 @@ namespace continuum::sphere
             : 0.0f;
         u.DenudeMarginShare = static_cast<float>(options.DenudeMarginShare);
         u.DenudeShelfKm = static_cast<float>(options.DenudeShelfKm);
+        u.DenudeFloorKm = static_cast<float>(options.DenudeFloorKm);
 
         return u;
     }
@@ -643,6 +778,52 @@ namespace continuum::sphere
         }
 
         return (norm > 0.0) ? (sum / norm) : 0.0;
+    }
+
+    // Swiss turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012), the rule in the noise library's
+    // NoiseRules.slang (Swiss, original warp, no falloff, hard clamp), on value noise with a central-difference
+    // gradient. Ridged octaves; each octave samples at a position moved along the accumulated gradient, and the running
+    // sum scales the amplitude, so crests branch and valleys stay smooth. Returns [-1, 1], crests high.
+    double SwissTurbulence3D(Vec3d p, uint32_t seed, int32_t octaves) noexcept
+    {
+        constexpr double gain = 0.5;
+        constexpr double warpStrength = 0.15;
+        constexpr double lacunarity = 2.0;
+        constexpr double h = 1e-3;
+
+        double sum = 0.0;
+        double range = 0.0;
+        double amplitude = 1.0;
+        double envelope = 1.0;
+        Vec3d warpSum{ 0.0, 0.0, 0.0 };
+        Vec3d offset{ 0.0, 0.0, 0.0 };
+
+        for (int32_t o = 0; o < octaves; ++o)
+        {
+            const double freq = std::pow(lacunarity, static_cast<double>(o));
+            const Vec3d q = Add3(Scale3(p, freq), offset);
+            const uint32_t s = seed + static_cast<uint32_t>(o) * 97u;
+            const auto noiseAt = [s](double x, double y, double z) noexcept
+            {
+                return 2.0 * ValueNoise3D(x, y, z, s) - 1.0;
+            };
+            const double n = noiseAt(q.X, q.Y, q.Z);
+            const Vec3d grad
+            {
+                (noiseAt(q.X + h, q.Y, q.Z) - noiseAt(q.X - h, q.Y, q.Z)) / (2.0 * h),
+                (noiseAt(q.X, q.Y + h, q.Z) - noiseAt(q.X, q.Y - h, q.Z)) / (2.0 * h),
+                (noiseAt(q.X, q.Y, q.Z + h) - noiseAt(q.X, q.Y, q.Z - h)) / (2.0 * h),
+            };
+
+            sum += amplitude * (1.0 - std::abs(n));
+            range += envelope;
+            warpSum = Add3(warpSum, Scale3(grad, amplitude * -n));
+            offset = Scale3(warpSum, warpStrength * freq * lacunarity);
+            amplitude *= gain * std::clamp(sum, 0.0, 1.0);
+            envelope *= gain;
+        }
+
+        return (range > 0.0) ? (2.0 * sum / range - 1.0) : 0.0;
     }
 
     void SeedNoiseContinents(const SphereMeshData& mesh,
@@ -768,6 +949,49 @@ namespace continuum::sphere
                 const double cratonTrait = std::tanh(8.0 * (craton - 0.5));
                 const double beltNoise = Fbm3D(Scale3(w, beltFreq), noiseSeed + 2222u, 2) - 0.5;
                 const double belt = std::clamp(1.0 - std::abs(beltNoise) / beltWidth, 0.0, 1.0);
+                const double trait = cratonTrait + (-0.95 - cratonTrait) * belt;
+                scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+            }
+        }
+        else if (traits_enabled && trait_field.Kind == TraitFieldKind::Swiss && landCells.size() >= 2u)
+        {
+            // Round cratons as above. Weak belts: the highest SwissShare of the land by Swiss crest value, with a
+            // soft edge in rank, so the share is exact whatever the noise distribution.
+            std::vector<double> crest(nCells, 0.0);
+
+            for (const uint32_t i : landCells)
+            {
+                const Vec3d r = mesh.CellDirs[i];
+                const Vec3d pw = Scale3(r, k_NoiseWarpFreq);
+                const Vec3d warp
+                {
+                    Fbm3D(Add3(pw, Vec3d{ 3.1, -1.7, 0.5 }), noiseSeed + 101u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ -4.3, 2.9, -1.2 }), noiseSeed + 202u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ 1.4, 3.7, 2.3 }), noiseSeed + 303u, k_NoiseWarpOctaves) - 0.5,
+                };
+                const Vec3d w = Norm3(Add3(r, Scale3(warp, k_NoiseWarpAmp)));
+                crest[i] = SwissTurbulence3D(Scale3(w, trait_field.BeltFreq), noiseSeed + 2222u, 4);
+            }
+
+            std::vector<uint32_t> byCrest = landCells;
+            const auto crestLess = [&crest](uint32_t lhs, uint32_t rhs) noexcept
+            {
+                return crest[lhs] < crest[rhs];
+            };
+            std::sort(byCrest.begin(), byCrest.end(), crestLess);
+
+            const double share = trait_field.SwissShare;
+            const double softRank = 0.05;
+            const double rankScale = 1.0 / static_cast<double>(byCrest.size() - 1u);
+
+            for (size_t rank = 0u; rank < byCrest.size(); ++rank)
+            {
+                const uint32_t i = byCrest[rank];
+                const double q = static_cast<double>(rank) * rankScale;
+                const double x = std::clamp((q - (1.0 - share - softRank)) / (2.0 * softRank), 0.0, 1.0);
+                const double belt = x * x * (3.0 - 2.0 * x);
+                const double craton = Fbm3D(Scale3(mesh.CellDirs[i], trait_field.CratonFreq), noiseSeed + 1111u, 1);
+                const double cratonTrait = std::tanh(8.0 * (craton - 0.5));
                 const double trait = cratonTrait + (-0.95 - cratonTrait) * belt;
                 scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
             }

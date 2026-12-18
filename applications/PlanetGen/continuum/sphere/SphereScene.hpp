@@ -36,6 +36,19 @@ namespace continuum::sphere
                                                      std::span<const float> dynamic_topo_km,
                                                      double cell_area_km2,
                                                      double target_water_vol) noexcept;
+    // Closed depressions at capture time (continuum README, "Depressions"). A priority-flood from the true ocean
+    // (oceanic crust below the sea): every cell gets the lowest level at which water from it can reach the ocean (its
+    // spill height). A cell whose spill height is above the sea, by more than min_depth_km above its surface, is in a
+    // closed depression; below-sea basins with no path to the ocean count too. L0 does not decide what holds water
+    // (no rivers, no climate); L1 erosion does. out_depth_km: depth below the spill height, 0 elsewhere.
+    [[nodiscard]] DepressionStats SolveDepressions(const SphereMeshData& mesh,
+                                       std::span<const float> thickness,
+                                       std::span<const float> ocean_elev_km,
+                                       std::span<const float> flexure_offset_km,
+                                       std::span<const float> dynamic_topo_km,
+                                       double sea_level_km,
+                                       double min_depth_km,
+                                       std::vector<float>& out_depth_km);
     [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,
                                                              double target_land_frac) noexcept;
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,

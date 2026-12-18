@@ -61,6 +61,7 @@ namespace continuum::sphere
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
         const std::vector<float> zeroNorm(1u, 0.0f);
         const std::vector<float> zeroArcBudget(8u, 0.0f);
+        const std::array<float, 4> initialSeaState{ static_cast<float>(k_ErosionSeaKm), 0.0f, 0.0f, 0.0f };
         std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
         std::vector<float> initOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
 
@@ -92,6 +93,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
             CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ scene.Lip0 }), "Sphere.Lip", bufs.Lip) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
+            CreateAndSupplyHostWriteBufferBytes(resources, graph, SeaStateKey, std::as_bytes(std::span{ initialSeaState }), "Sphere.SeaState", bufs.SeaState) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
@@ -372,6 +374,9 @@ namespace continuum::sphere
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDepressionDepth(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -382,6 +387,8 @@ namespace continuum::sphere
     std::vector<float> capturedTrait;
     std::vector<float> capturedDamage;
     std::vector<float> capturedLip;
+    std::vector<float> capturedDepressionDepth;
+    DepressionStats finalDepressions{};
     std::vector<float> capturedEdot;
     std::vector<float> capturedOceanElev;
     std::vector<float> capturedFlexureOffset;
@@ -724,6 +731,34 @@ namespace continuum::sphere
                 ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, waterVolumeNow)
                 : initialSeaLevel;
             capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
+
+            // The sink measures land height against this sea until the next capture.
+            const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), 0.0f, 0.0f, 0.0f };
+
+            if (!UploadHostFloats(resources, bufs.SeaState, seaState))
+            {
+                return false;
+            }
+
+            // Closed depressions of the atlas surface (depth below their spill height), a raw layer for L1
+            if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchOceanElev) ||
+                !ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchFlexure))
+            {
+                return false;
+            }
+
+            const DepressionStats depressions = SolveDepressions(mesh, scratchCell, scratchOceanElev, scratchFlexure, scratchDynTopo,
+                                                           seaLevelKm, k_DepressionMinDepthKm, scratchDepressionDepth);
+
+            if (isFinal)
+            {
+                finalDepressions = depressions;
+            }
+
+            if (rawFrame)
+            {
+                capturedDepressionDepth.insert(capturedDepressionDepth.end(), scratchDepressionDepth.begin(), scratchDepressionDepth.end());
+            }
 
             if (isFinal)
             {
@@ -1115,6 +1150,8 @@ namespace continuum::sphere
         out_result.CapturedTrait = std::move(capturedTrait);
         out_result.CapturedDamage = std::move(capturedDamage);
         out_result.CapturedLip = std::move(capturedLip);
+        out_result.CapturedDepressionDepth = std::move(capturedDepressionDepth);
+        out_result.FinalDepressions = finalDepressions;
         out_result.CapturedEdot = std::move(capturedEdot);
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
@@ -1191,6 +1228,7 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
                     WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
                     WriteBinaryFloats(options.OutDir / "lip_frames.f32", result.CapturedLip) &&
+                    WriteBinaryFloats(options.OutDir / "depression_depth_frames.f32", result.CapturedDepressionDepth) &&
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
                     WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
@@ -1235,6 +1273,7 @@ namespace continuum::sphere
                 rawIndex << std::format("  \"sea_level_mode\": {},\n", static_cast<int32_t>(options.SeaLevel));
                 rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
                 rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
+                rawIndex << "  \"depression_depth_file\": \"depression_depth_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
                 if (!result.CapturedRockFamily.empty())
@@ -1333,6 +1372,10 @@ namespace continuum::sphere
             json += std::format("  \"denude_margin\": {:.3f},\n", options.DenudeMarginShare);
             json += std::format("  \"denude_trench\": {:.3f},\n", options.DenudeTrenchShare);
             json += std::format("  \"denude_shelf_km\": {:.3f},\n", options.DenudeShelfKm);
+            json += std::format("  \"denude_floor_km\": {:.3f},\n", options.DenudeFloorKm);
+            json += std::format("  \"depressions\": {{ \"count\": {}, \"cell_frac\": {:.5f}, \"max_depth_km\": {:.3f}, \"highest_surface_km\": {:.3f}, \"lowest_surface_km\": {:.3f} }},\n",
+                                result.FinalDepressions.Count, result.FinalDepressions.CellFrac, result.FinalDepressions.MaxDepthKm,
+                                result.FinalDepressions.HighestSurfaceKm, result.FinalDepressions.LowestSurfaceKm);
             json += std::format("  \"denuded_lost_vol_km3\": {:.3e},\n", result.FinalDenudedVolKm3);
             json += std::format("  \"deep_fill_vol_km3\": {:.3e},\n", result.FinalDeepFillVolKm3);
             json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
@@ -1447,6 +1490,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
         WaitAndDestroy(resources, bufs.LipDeposit);
+        WaitAndDestroy(resources, bufs.SeaState);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);

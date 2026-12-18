@@ -61,10 +61,11 @@ namespace continuum::sphere
             .DenudeMarginShare = 0.7,
             .DenudeTrenchShare = 0.2,
             .DenudeShelfKm = 0.15,
+            .DenudeFloorKm = 0.2,
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10 },
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25 },
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
@@ -296,9 +297,13 @@ namespace continuum::sphere
                 {
                     out_options.TraitField.Kind = TraitFieldKind::Cratons;
                 }
+                else if (val == "swiss")
+                {
+                    out_options.TraitField.Kind = TraitFieldKind::Swiss;
+                }
                 else
                 {
-                    std::cerr << std::format("Unknown --trait-field={} (expected fbm or cratons)\n", val);
+                    std::cerr << std::format("Unknown --trait-field={} (expected fbm, cratons or swiss)\n", val);
                     return false;
                 }
             }
@@ -310,9 +315,17 @@ namespace continuum::sphere
             {
                 out_options.TraitField.BeltFreq = std::clamp(std::stod(std::string(arg.substr(12u))), 0.5, 32.0);
             }
+            else if (arg.starts_with("--denude-floor-km="))
+            {
+                out_options.DenudeFloorKm = std::clamp(std::stod(std::string(arg.substr(18u))), 0.0, 2.0);
+            }
             else if (arg.starts_with("--denude-shelf-km="))
             {
                 out_options.DenudeShelfKm = std::clamp(std::stod(std::string(arg.substr(18u))), 0.0, 3.0);
+            }
+            else if (arg.starts_with("--swiss-share="))
+            {
+                out_options.TraitField.SwissShare = std::clamp(std::stod(std::string(arg.substr(14u))), 0.02, 0.8);
             }
             else if (arg.starts_with("--belt-width="))
             {

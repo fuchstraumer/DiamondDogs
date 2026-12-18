@@ -73,8 +73,10 @@ struct SphereUniforms
     float DenudeFrac;
     // Share of the removed volume put back on submerged margin crust (DenudeDepositCS); the rest leaves the crust.
     float DenudeMarginShare;
-    // Depth below the reference sea that margin deposits fill up to (km).
+    // Depth below the sea that margin deposits fill up to (km).
     float DenudeShelfKm;
+    // Height above the sea that the sink relaxes land toward (km), so plains stay clear of dynamic topography dips.
+    float DenudeFloorKm;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
@@ -194,6 +196,10 @@ StructuredBuffer<float> FlexureOffsetIn;
 RWStructuredBuffer<float> DynamicTopoOut;
 [ls_resource_tags("SameAs:DynamicTopo")]
 StructuredBuffer<float> DynamicTopoIn;
+
+// x = the sea level of the last capture's solve (km); the CPU writes it after each solve. The sink measures against it.
+[ls_resource_tags("SameAs:SeaState")]
+StructuredBuffer<float4> SeaStateIn;
 
 // Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
 [ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]

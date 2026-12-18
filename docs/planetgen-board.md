@@ -104,10 +104,12 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   Everything unstaged, off by default. Runs: `build/planetgen_captures/2026-12-18/{den3,crat,shelf}_o8_*`.
 - **Open L0 fine-tuning threads (author, 2026-12-18; next session starts here):**
   1. Pick defaults for the sink (her eye: tau 300 / margin 0.7, trench 0.3, no deep fill) and the trait field.
-  2. Shelf target sits ~20 m from the capture sea: try `--denude-shelf-km=0.3`; real fix: sink against the actual sea
-     level per step (today the sea is solved only at capture time on the CPU).
+  2. DONE 2026-12-18: sink against the last capture's sea (`Sphere.SeaState`) + dynamic topography, floor
+     `--denude-floor-km` 0.2, margin room only next to oceanic crust. Flooded continental 11.4 % -> 4.5 %.
   3. Belts still too thin (her eye, `crat_o8_*`); judge `shelf_o8_wide_*` (belt-freq 2, width 0.18).
   4. Swiss noise for the soft terranes / belts: branching, dendritic suture networks as a third `--trait-field` mode.
+     Started 2026-12-18: `--trait-field=swiss --swiss-share=` (first run `swiss_o8_f2_s25_t300`). Her eye on
+     `shelf_o8_wide_*`: wide belts are a little too wide.
   5. Deep fill over-raises the sea (2.1e8 km^3 over the ocean = +0.65 km). Keep as a "flooded world" knob, but size it
      (compaction, subducted share) before it is a default.
   6. `--water-scale` on the capture sea level solve: mostly-land worlds (the Endless Space 2 steppes concept).
@@ -125,6 +127,25 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   3. After erosion (PlanetView / L1 output): local, Gaea-style bias, h' = lo + (hi - lo) ((h - lo)/(hi - lo))^gamma
      with lo/hi from a blurred window, sea level pinned. gamma > 1 sharpens, < 1 bulges. Look only; never in L0.
   A global height curve cannot break a flat plateau (it only re-maps heights), which is why stage 1 comes first.
+- **Lakes and basins (author, 2026-12-18): lakes come from L1/E2, L0 keeps the depressions.** L0 has no rivers, no
+  climate and 25 km cells, so it cannot decide what holds water: a capture-time priority-flood filled every smooth
+  bowl (5.2 % of cells, 562 "lakes" at 400 My; a 0.3 km breach fudge still 1.3 %). Tried and dropped from the atlas.
+  Done: the margin deposit reaches only cells next to oceanic crust, so rift floors and foredeeps keep their depth;
+  the solve stays as a raw hint layer, `depression_depth_frames.f32` (depth below spill height), for L1.
+  Next (L0): partial basin infill with a record. Some denuded volume goes to the inland basins the land drains to,
+  capped at a fraction of each basin's depth (Baikal: ~7 km sediment under 1.6 km water; the hole stays a hole), and
+  the infill thickness per cell goes to strata (the old "moat fill as foreland sediment" item). Keep ocean crust
+  simple for the backfill at amplification time. L1/E2: drainage + precipitation + real outlets decide lake, playa
+  or plain (ties to deserts).
+- **FIX SOON, after the trait/sink thread (author, 2026-12-18): the mantle drive, plumes and LIPs.** From the globe view:
+  1. The drive tears continents apart along straight bars (the red/blue source arcs in the sheet's drive panel), and
+     opens clean elliptical oceans (s41 at 170 My: the long oval sea). Too uniform and too geometric. Make the drive
+     less regular (noisy, segmented, curved source lines; sources that move and die), so rifts follow weakness.
+  2. Continental heating and megacontinent rifting: insulation under a large continent warms the mantle, which then
+     rifts it (a feedback, not a fixed source). Also attacks plateau blobs from a second direction (besides the sink).
+  3. Plumes and LIPs are too round. LIPs only darken the surface slightly, which looks wrong: they should be thick
+     flood-basalt provinces (lobate, irregular, own rock family and relief).
+  4. Hotspot chains: stamp with noise or irregular spacing and size, not a uniform bead line.
 
 - **PRIORITY (author, 2026-12-17): deserts as soon as possible.** `ErosionAreaJacobiTileCS` gathers inflow only when
   `localA > 0`, so a land cell with zero precipitation and no edge inflow drops all inflow and rivers stop at it. Fix:

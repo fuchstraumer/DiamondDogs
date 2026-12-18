@@ -221,6 +221,36 @@ speckle can remain; try `--denude-shelf-km=0.3`. The real fix is to measure agai
 o8 `s41` 400 My, standard flags, tau 300 / margin 0.7 / trench 0.3 with the fix: fbm land 45.4 %, median 1.00 km,
 > 3 km 13.1 %; cratons with wide belts (`--belt-freq=2 --belt-width=0.18`) 45.9 %, 0.98 km, 12.3 %. Wall 145-148 s.
 
+**Inland lakes from the deposit, fixed (2026-12-18).** The deposit treated every submerged cell with T > 20 km as
+margin, inland foreland basins and rifts included, and filled them to the shelf target, a few metres from the capture
+sea; a -50 m dynamic topography dip then flooded them as flat lakes (flooded continental cells, T > 30 km: 3.8 % with
+the sink off, 11.4 % with it on). Now:
+
+- Margin room needs an edge neighbour of oceanic crust (T <= 20 km). Inland basins keep their depth: they are lakes,
+  for the planned lake solve (spill height), not shelves.
+- The sink and the room measure land height against the sea of the last capture's solve (`Sphere.SeaState`, written
+  by the CPU after each solve), plus dynamic topography, not against the fixed -0.5 km.
+- The sink relaxes land toward `--denude-floor-km` (default 0.2) above that sea, not to the sea itself, so plains stay
+  clear of dynamic topography dips.
+
+Swiss f4, tau 300 / margin 0.7 / trench 0.3, 390 My: flooded continental 11.4 % -> 4.5 % (off: 3.8 %); the rest sit
+in dynamic topography lows (median -0.17 km). Sea -0.81 km (was -0.66: less crust fills the basins), land 43.3 %,
+median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t300`.
+
+## Depressions (sphere, 2026-12-18)
+
+At each capture the CPU runs a priority-flood (Barnes, Lehman and Mulla 2014) on the atlas surface, seeded from the
+true ocean (crust <= 20 km below the sea): each cell gets its spill height, the lowest level at which its water reaches
+the ocean. Cells more than 20 m below a spill height above the sea, and below-sea basins with no path to the ocean, are
+closed depressions; `depression_depth_frames.f32` (raw frames, `depression_depth_file` in `raw_frames.json`) holds the
+depth below the spill height, and `summary.json` has `depressions` (count, cell share, max depth, spill range).
+
+L0 does not draw these as lakes. Filling every closed depression floods the smooth L0 surface (o8 `s41` Swiss f4,
+400 My: 562 basins, 5.2 % of all cells), and a breach depth for the river cuts L0 cannot resolve (Lindsay 2016) is a
+fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the result of river incision, sediment infill
+and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
+their depth to L1.
+
 ## Trait field (sphere, 2026-12-18)
 
 `--trait-field=fbm` (default) is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
@@ -228,6 +258,13 @@ sharpened with tanh, so half the land is stiff and half weak, with narrow interl
 uses round cratons (one unwarped octave, `--craton-freq`, default 2) crossed by long sinuous weak belts (the zero
 line of a warped two-octave field, `--belt-width`, default 0.10). At t = 0 on `s41` (land fraction 0.65): fbm 49 %
 stiff / 42 % weak; cratons 62 / 25 % at belt width 0.06, 38 / 43 % at 0.15.
+
+`--trait-field=swiss` uses the same cratons, crossed by a branching network of weak belts: the crests of Swiss
+turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012; the `Swiss` rule in the noise library's
+`NoiseRules.slang`, on value noise with a central-difference gradient, four octaves, `--belt-freq` base frequency).
+Each octave samples at a position moved along the accumulated gradient, so crests branch and the gaps between them stay
+smooth. The weak share is set by rank, not by a noise threshold: `--swiss-share` (default 0.25) of the land is weak,
+with a soft edge of 5 % in rank.
 
 o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off: median land 1.75 km fbm, 1.70 km
 cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the

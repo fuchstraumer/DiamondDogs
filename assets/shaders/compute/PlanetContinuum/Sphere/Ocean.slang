@@ -433,19 +433,44 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
     }
 }
 
-// Land denudation sink (--denude-tau-my). Removes crust in proportion to the Airy freeboard above the reference sea
-// level, so the freeboard of land relaxes as exp(-t / tau): high ground and flat plateaus wear down, low plains barely.
-// It also sums the room of submerged margin crust (T > k_OceanMarginKm): the crust a cell can take before its top
-// reaches DenudeShelfKm below the reference sea. Filling by room, never past the target, keeps the margins from
-// piling up on one flat level. Partials: x = removed thickness, y = room.
-internal float DenudeMarginRoom(float t_km, float freeboard)
+// Land denudation sink (--denude-tau-my). Removes crust in proportion to the land's height above the sea of the last
+// capture plus DenudeFloorKm (Airy base height plus dynamic topography), so that height relaxes as exp(-t / tau): high
+// ground and flat plateaus wear down, low plains barely, and plains settle DenudeFloorKm above the sea.
+// It also sums the room of submerged margin crust: crust thicker than k_OceanMarginKm, with an edge neighbour of oceanic
+// crust (so inland basins, rifts and foredeeps keep their depth; they are lakes, not shelves). Room is the crust a cell
+// can take before its top reaches DenudeShelfKm below the sea. Filling by room, never past the target, keeps the margins
+// from piling up on one flat level. Partials: x = removed thickness, y = room.
+internal float DenudeHeight(uint idx, float t_km)
+{
+    return (t_km - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f) + DynamicTopoIn[idx] - SeaStateIn[0].x;
+}
+
+internal bool HasOceanNeighbour(uint idx)
+{
+    const uint4 packedEdges = CellEdgesIn[idx];
+
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint nb = OtherCell(EdgeCellsIn[packedEdges[k] & ~k_EdgeSignMask], idx);
+
+        if (ThicknessRW[nb] <= k_OceanMarginKm)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+internal float DenudeMarginRoom(uint idx, float t_km)
 {
     if (t_km <= k_OceanMarginKm)
     {
         return 0.0f;
     }
 
-    return max(-Uniforms.DenudeShelfKm - freeboard, 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
 [shader("compute")]
@@ -458,7 +483,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     if (idx < Uniforms.CellCount)
     {
         const float tSelf = ThicknessRW[idx];
-        const float freeboard = DenudationFreeboard(tSelf);
+        const float freeboard = DenudeHeight(idx, tSelf) - Uniforms.DenudeFloorKm;
 
         if (freeboard > 0.0f)
         {
@@ -470,7 +495,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         }
         else
         {
-            local.y = DenudeMarginRoom(tSelf, freeboard);
+            local.y = DenudeMarginRoom(idx, tSelf);
         }
     }
 
@@ -565,7 +590,7 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float tSelf = ThicknessRW[idx];
-    const float room = DenudeMarginRoom(tSelf, DenudationFreeboard(tSelf));
+    const float room = DenudeMarginRoom(idx, tSelf);
 
     if (room > 0.0f)
     {
