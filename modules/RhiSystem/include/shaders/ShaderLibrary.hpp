@@ -127,6 +127,6 @@ namespace rhi
         std::unique_ptr<ShaderLibraryImpl> impl;
     };
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_SHADER_LIBRARY_HPP

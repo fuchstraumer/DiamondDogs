@@ -98,4 +98,4 @@ void FrameLimiter::WaitNextFrame() noexcept
     nextDeadline += targetInterval;
 }
 
-} // namespace foundation
+}

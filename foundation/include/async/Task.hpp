@@ -228,6 +228,6 @@ typename Task<T>::Awaiter Task<T>::operator co_await() && noexcept
     return Awaiter{ handle };
 }
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_ASYNC_TASK_HPP

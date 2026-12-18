@@ -57,6 +57,6 @@ namespace rhi
         std::vector<std::string> enabledLayers;
     };
 
-} // namespace rhi
+}
 
 #endif // RHI_SYSTEM_INSTANCE_HPP

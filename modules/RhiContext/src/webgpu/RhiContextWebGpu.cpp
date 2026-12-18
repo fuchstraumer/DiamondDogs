@@ -27,7 +27,7 @@ uint32_t ConvertLimit(uint32_t limit_value) noexcept;
 lodestone::manifest::DeviceLimits ReadDeviceLimits(const wgpu::Device& device);
 std::span<const FeatureEntry> FeatureTable() noexcept;
 
-} // namespace
+}
 
 struct RhiContextImpl
 {
@@ -207,6 +207,6 @@ std::span<const FeatureEntry> FeatureTable() noexcept
     return k_FeatureTable;
 }
 
-} // namespace
+}
 
-} // namespace rhi
+}

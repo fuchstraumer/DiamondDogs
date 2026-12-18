@@ -44,6 +44,6 @@ private:
 
 };
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_TIMING_MONOTONIC_CLOCK_HPP

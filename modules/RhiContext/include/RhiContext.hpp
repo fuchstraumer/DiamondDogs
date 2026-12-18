@@ -43,6 +43,6 @@ private:
     std::unique_ptr<RhiContextImpl> impl;
 };
 
-} // namespace rhi
+}
 
 #endif // !DIAMOND_DOGS_RHI_CONTEXT_HPP

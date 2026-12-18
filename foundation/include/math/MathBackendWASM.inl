@@ -46,7 +46,7 @@ namespace detail
                m[0][3] *
                    Det3x3(m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], m[3][0], m[3][1], m[3][2]);
     }
-} // namespace detail
+}
 
 // ================================
 // VectorMask Implementation (WASM SIMD128)
@@ -109,7 +109,7 @@ namespace detail
         static_assert(N >= 2 && N <= 4, "Mask width must be 2, 3, or 4");
         return (1u << N) - 1u;
     }
-} // namespace detail
+}
 
 template<int N>
 DD_MATH_FORCEINLINE bool VectorMask::AllTrue() const noexcept
@@ -332,7 +332,7 @@ namespace detail
         vec = wasm_f32x4_add(vec, wasm_i32x4_shuffle(vec, vec, 2, 3, 0, 1));
         return wasm_f32x4_add(vec, wasm_i32x4_shuffle(vec, vec, 1, 0, 3, 2));
     }
-} // namespace detail
+}
 
 template<>
 DD_MATH_FORCEINLINE Vector Vector::DotVec<2>(Vector other) const noexcept
@@ -461,7 +461,7 @@ namespace detail
         return wasm_f32x4_pmax(a, b);
 #endif
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Vector Vector::Clamp(Vector min, Vector max) const noexcept
 {
@@ -727,7 +727,7 @@ namespace detail
         wasm_v128_store(&result, vec.Data());
         return result;
     }
-} // namespace detail
+}
 
 // ================================
 // SIMD Matrix Implementation (WASM SIMD128)
@@ -813,7 +813,7 @@ namespace detail
             return wasm_f32x4_replace_lane(vec, 3, value);
         }
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Vector Matrix::GetColumn(size_t index) const noexcept
 {
@@ -878,7 +878,7 @@ namespace detail
         return r;
 #endif
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Matrix Matrix::operator*(const Matrix& rhs) const noexcept
 {
@@ -1237,7 +1237,7 @@ namespace detail
                        wasm_f32x4_make(0.0f, 0.0f, range, 1.0f),
                        wasm_f32x4_make(0.0f, 0.0f, -range * near_plane, 0.0f) };
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Matrix Matrix::Perspective(float fov_y_radians,
                                                float aspect_ratio,
@@ -1419,7 +1419,7 @@ namespace detail
         wasm_v128_store64_lane(dest, row, 0);
         wasm_v128_store32_lane(dest + 2, row, 2);
     }
-} // namespace detail
+}
 
 template<>
 DD_MATH_FORCEINLINE Float3x3 FromMatrix(const Matrix& mat) noexcept
@@ -1456,7 +1456,7 @@ DD_MATH_FORCEINLINE Float4x4 FromMatrix(const Matrix& mat) noexcept
     return result;
 }
 
-} // namespace velox::math
+}
 
 // Quaternion implementations live in their own file to keep this one navigable
 #include "math/QuaternionBackendWASM.inl"
