@@ -54,10 +54,13 @@ where each field comes from, at which scale, and when it is available. The archi
   depth below the datum, the depth distance to the nearest contact (for blends), the distance to the nearest fault
   plane, and the **bedding normal** `normalize(grad s)` (Megascans request, 2026-12-14): banded assets align to it,
   so bands follow folds and do not cut flat across anticlines.
-- **The layer table** (`strata_sequence`): per layer, `thickness_m`, `rock_family`, erodibility, `talus_deg` and a
-  colour. Open (2026-12-14): E0 uses `talus_deg` as the stable slope of the rock in place (hard basalt near 60
-  degrees); the scree that falls from it rests near 30 to 38 degrees. If the selector needs the scree angle, the
-  table gets a second field, `scree_deg`. The colour is the per-bed palette swap for `tint_ok` rocks. The
+- **The layer table** (`strata_sequence`): per layer, `thickness_m`, `rock_family`, erodibility, diffusivity,
+  `talus_deg`, `scree_deg` and a colour. `talus_deg` is the stable slope of the rock in place (hard basalt near 58
+  degrees, weak clastics near 28 degrees), capped at the bedding dip where beds dip toward the open face.
+  `scree_deg` (default 35 degrees, range 30 to 38 degrees) is the angle of repose of loose debris from that rock.
+  Key `scree_deg` to the source rock (`sediment_family`), not to the layer underneath where the debris lands; E0
+  cannot apply it until E1 deposits talus into a separate sediment layer, while the selector and L2 talus use it
+  now. The colour is the per-bed palette swap for `tint_ok` rocks. The
   selector picks `bedded_thin` against `bedded_thick` from `thickness_m`. The global oxidation stays `fe_oxide`. A band on a face is wider than the bed:
   `thickness_m / sqrt(1 - dot(bedding_normal, face_normal)^2)` (a face parallel to the beds shows one bed). Use
   the true thickness for the asset choice, the apparent width for texture scale.

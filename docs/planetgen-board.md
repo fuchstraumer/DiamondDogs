@@ -89,13 +89,20 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   by binding frequency. Output bit-identical. New shader slots: tag them, and add no `pass.Bind` that repeats a tag.
 - **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
-### C2. PlanetView terrain and L1 (Opus)
+### C2. PlanetView terrain and L1 (Opus and Neon)
 
 - **2026-12-16 Opus:** PlanetView imports captures (elevation law in `raw_frames.json`); it must add `dynamic_topo` to
   h_airy + h_flex. The fold preview is dropped (25-50 km cells cannot show 0.1-20 km folds); next is the
   amplification contract (Cortial 2019/2020, Schott 2024): a test patch of a few hundred km at about 1 km, fold relief
   from strike, shortening and rock family. E0 erosion harness: `applications/PlanetGen/scripts/erosion/` (per-layer
   diffusion staged). Erosion plan: `docs/planetgen-gpu-erosion-plan.md` section 8.0.
+- **2026-12-17 Neon (mailbox #52):** L1 amplification and 4-level cascade proven on `u54_o8_s41_400my` (`t = 240 My`,
+  `lat = -53.86, lon = 32.56`): `25 km -> 1 km -> 250 m -> 125 m` with L0-driven `s(p)` strata, rock-layer defaults
+  applied (`PlanetGenRockLayerErosionParameters.md`, `scree_deg` in material contract, `StrataGpuTest` basalt `58 deg`
+  pass), `e0_patch.py` updated (`dynamic_topo`, nematic `fold_strike`, `rock_family`), `e0_refine.py` smooth SDF coast,
+  SatMap shading, and ria sea-level flood demo (`+60/+140 m` turns straight L0 shores into sounds and bays). Confirmed
+  §3.1: fold fabric belongs in `K` and subtle `U`, not deep `start_m` grooves. Next: E1 GPU erosion translation (and
+  global erosion to carve un-eroded L0 collision collars) + PlanetView T0-T2.
 
 ## Later (the author decides)
 

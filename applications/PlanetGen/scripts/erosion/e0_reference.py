@@ -69,13 +69,121 @@ def hillshade(h, dx):
     return np.clip(normal @ (light / np.linalg.norm(light)), 0.0, 1.0)
 
 
-def save_view(path, h, ocean, dx):
-    shade = hillshade(h, dx)
-    land = np.clip(h / max(h.max(), 1.0), 0.0, 1.0)
-    colour = np.stack([0.45 + 0.4 * land, 0.50 + 0.25 * land, 0.35 + 0.3 * land], axis=-1) * (0.3 + 0.7 * shade[..., None])
-    sea = np.array([0.10, 0.20, 0.35])
+# Fixed absolute-elevation SatMap ramp (metres above sea level, Earth-scale stops 0..5000 m).
+# Combined with slope-driven rock exposure, curvature AO, and warm/cool dual-light shading so
+# elevation bands break up naturally like Gaea SatMaps rather than flat contour stripes.
+SATMAP_STOPS_M = np.array([0.0, 150.0, 450.0, 900.0, 1450.0, 2000.0, 2700.0, 3400.0, 4100.0, 4800.0])
+SATMAP_VEG_COLORS = np.array([
+    [0.10, 0.27, 0.14],  # 0 m: deep coastal forest green
+    [0.16, 0.35, 0.16],  # 150 m: rich lowland verdant green
+    [0.29, 0.43, 0.21],  # 450 m: sunlit meadow / olive green
+    [0.48, 0.50, 0.26],  # 900 m: warm dry grass / foothills
+    [0.62, 0.54, 0.34],  # 1450 m: arid steppe / ochre upland
+    [0.54, 0.49, 0.39],  # 2000 m: subalpine sage / buff scree
+    [0.46, 0.45, 0.44],  # 2700 m: cool alpine lichen / grey scree
+    [0.36, 0.37, 0.40],  # 3400 m: high alpine slate
+    [0.74, 0.77, 0.81],  # 4100 m: snowline transition
+    [0.95, 0.96, 0.98],  # 4800 m+: permanent snow
+])
+SATMAP_ROCK_STOPS_M = np.array([0.0, 800.0, 1800.0, 3000.0, 4500.0])
+SATMAP_ROCK_COLORS = np.array([
+    [0.46, 0.41, 0.35],  # warm lowland sandstone/cliff
+    [0.44, 0.42, 0.40],  # mid-elevation grey-brown rock
+    [0.35, 0.36, 0.39],  # cool slate grey
+    [0.24, 0.25, 0.28],  # dark basalt / granite peaks
+    [0.28, 0.29, 0.33],  # exposed dark alpine cliff above snowline
+])
+
+
+def _smoothstep(edge0, edge1, x):
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-12), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def hypsometric_color(h):
+    h_clamped = np.clip(h, SATMAP_STOPS_M[0], SATMAP_STOPS_M[-1])
+    channels = [np.interp(h_clamped, SATMAP_STOPS_M, SATMAP_VEG_COLORS[:, c]) for c in range(3)]
+    return np.stack(channels, axis=-1)
+
+
+def satmap_render(h, ocean, dx, area=None):
+    """Gaea SatMap-inspired shading: elevation + slope-driven rock exposure + flow moisture + warm/cool relief."""
+    gy, gx = np.gradient(h, dx)
+    slope_mag = np.hypot(gx, gy)
+    slope_deg = np.degrees(np.arctan(slope_mag))
+
+    # Base vegetation/biome color by absolute elevation
+    veg = hypsometric_color(h)
+
+    # Moisture / alluvial darkening in concave valleys and along drainage paths
+    if area is not None:
+        wet = _smoothstep(0.5, 3.0, np.log10(np.maximum(area / 1e6, 0.1)))
+        lush = np.array([0.11, 0.30, 0.14])
+        # Valley greening fades above alpine treeline (~2600 m)
+        treeline = 1.0 - _smoothstep(2200.0, 3100.0, h)
+        veg = veg * (1.0 - 0.55 * wet[..., None] * treeline[..., None]) + lush * (0.55 * wet[..., None] * treeline[..., None])
+
+    # Bare rock exposure on steep slopes (and exposed dark cliffs shedding snow above snowline)
+    hc_r = np.clip(h, SATMAP_ROCK_STOPS_M[0], SATMAP_ROCK_STOPS_M[-1])
+    rock = np.stack([np.interp(hc_r, SATMAP_ROCK_STOPS_M, SATMAP_ROCK_COLORS[:, c]) for c in range(3)], axis=-1)
+    # Steep slopes shed soil/veg; above 3600 m, steep cliffs also shed snow
+    rock_blend = _smoothstep(8.0, 24.0, slope_deg)
+    snow_shed = _smoothstep(3400.0, 4200.0, h) * _smoothstep(28.0, 45.0, slope_deg)
+    albedo = veg * (1.0 - rock_blend[..., None]) + rock * rock_blend[..., None]
+    albedo = albedo * (1.0 - snow_shed[..., None]) + rock * snow_shed[..., None]
+
+    # Multi-scale curvature / cavity AO (brightens ridges, subtly darkens incised valleys)
+    smooth_h = ndimage.gaussian_filter(np.where(ocean, 0.0, h), sigma=2.5, mode="nearest")
+    curv = np.clip((h - smooth_h) / max(0.08 * dx, 25.0), -1.0, 1.0)
+    ao = 1.0 + 0.14 * curv
+
+    # Dual-light hillshade: warm NW key sun + cool SE sky fill
+    normal = np.stack([-gx, -gy, np.ones_like(h)], axis=-1)
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    sun_dir = np.array([-0.55, 0.55, 0.62])
+    sun_dir /= np.linalg.norm(sun_dir)
+    fill_dir = np.array([0.50, -0.45, 0.74])
+    fill_dir /= np.linalg.norm(fill_dir)
+
+    ndotl = np.clip(normal @ sun_dir, 0.0, 1.0)
+    fill = np.clip(normal @ fill_dir, 0.0, 1.0)
+    lighting = (ndotl[..., None] * np.array([1.05, 1.00, 0.92]) * 0.78
+                + fill[..., None] * np.array([0.75, 0.85, 1.02]) * 0.28
+                + 0.10) * ao[..., None]
+
+    colour = albedo * lighting
+    # Slight depth-graded sea
+    sea = np.array([0.07, 0.17, 0.33])
     colour = np.where(ocean[..., None], sea, colour)
-    Image.fromarray((np.clip(colour, 0.0, 1.0) * 255.0).astype(np.uint8)).save(path)
+    return np.clip(colour, 0.0, 1.0)
+
+
+def save_view(path, h, ocean, dx, area=None):
+    colour = satmap_render(h, ocean, dx, area=area)
+    Image.fromarray((colour * 255.0).astype(np.uint8)).save(path)
+
+
+def dip_slope_critical_tan(base_tan, h, bedding_normal, dx):
+    """Caps the stable slope at the bedding dip where beds dip toward the open slope face.
+
+    In u-coordinates (x east along columns, y north up rows), the downhill direction of the terrain is
+    (-dh/dx, -dh/dy) = (-dh/dc, +dh/dr). The bedding plane dips along the horizontal projection of its upward
+    normal (nx, ny): since normal = (-s_x, -s_y, 1) / L, (nx, ny) points directly down-dip. When down-dip aligns
+    with downhill (dot > 0), blocks can slide out along the bedding plane, so the critical slope is capped at
+    the bedding dip tan(dip) = hypot(nx, ny) / nz."""
+    dh_dr, dh_dc = np.gradient(h, dx)
+    down_x = -dh_dc
+    down_y = dh_dr
+    down_len = np.hypot(down_x, down_y)
+    nx = bedding_normal[..., 0]
+    ny = bedding_normal[..., 1]
+    nz = np.maximum(bedding_normal[..., 2], 1e-4)
+    dip_len = np.hypot(nx, ny)
+    dip_tan = dip_len / nz
+    # cosine between terrain downhill and bedding down-dip; only cap where beds dip toward the face
+    cos_align = (down_x * nx + down_y * ny) / np.maximum(down_len * dip_len, 1e-12)
+    dip_toward = (down_len > 1e-6) & (dip_len > 1e-4) & (cos_align > 0.25)
+    return np.where(dip_toward, np.minimum(base_tan, dip_tan), base_tan)
 
 
 def talus_relax(h, critical_tan, land, dx, iterations):
@@ -160,8 +268,11 @@ def main() -> int:
     u_y = (0.5 * (h.shape[0] - 1) - rows) * dx + u_origin[1]
     uplifted = patch["uplifted_m"].astype(np.float64) if "uplifted_m" in patch else np.zeros_like(h)
 
+    def eval_strata(height):
+        return strata.evaluate(model, u_x, u_y, height - uplifted)
+
     def layer_now(height):
-        return strata.evaluate(model, u_x, u_y, height - uplifted)["layer"]
+        return eval_strata(height)["layer"]
 
     if model is not None:
         erodibility = strata.layer_table(model, "erodibility")
@@ -193,7 +304,12 @@ def main() -> int:
         h = h - diffusion.erode(h, args.dt_yr)
 
         if args.talus_passes > 0:
-            critical = talus_tan[layer_now(h)] if model is not None else np.full_like(h, math.tan(math.radians(UNIFORM_TALUS_DEG)))
+            if model is not None:
+                sample_t = eval_strata(h)
+                critical = dip_slope_critical_tan(talus_tan[sample_t["layer"]], h, sample_t["normal"], dx)
+            else:
+                critical = np.full_like(h, math.tan(math.radians(UNIFORM_TALUS_DEG)))
+
             h = talus_relax(h, critical, ~ocean, dx, args.talus_passes)
 
         h = np.where(ocean, sea, np.maximum(h, LAND_FLOOR_M))
@@ -209,7 +325,7 @@ def main() -> int:
     np.save(os.path.join(args.out, "area_full_m2.npy"), area.astype(np.float32))
     np.save(os.path.join(args.out, "height_m.npy"), crop(h).astype(np.float32))
     np.save(os.path.join(args.out, "area_m2.npy"), crop(area).astype(np.float32))
-    save_view(os.path.join(args.out, "1_eroded.png"), crop(h), crop(ocean), dx)
+    save_view(os.path.join(args.out, "1_eroded.png"), crop(h), crop(ocean), dx, area=crop(area))
 
     if model is not None:
         layer = layer_now(h)

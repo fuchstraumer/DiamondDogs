@@ -47,6 +47,20 @@ DAMAGE_WEAKEST = 2.0
 DAMAGE_FULL = 0.5
 BASALT_HARDEST = 0.3
 BASALT_FULL_KM = 1.0
+# Published relative stream-power K defaults by rock_family (docs/PlanetGenRockLayerErosionParameters.md).
+# shale_slate sits at the geometric middle of weak shale (3.5) and slate (0.55) -> ~1.4.
+FAMILY_K_DEFAULT = {
+    "mafic_volcanic": 0.30,
+    "felsic_volcanic": 0.40,
+    "granitic": 0.25,
+    "sandstone": 1.00,
+    "shale_slate": 1.40,
+    "limestone": 0.55,
+    "metamorphic": 0.55,
+    "impact_breccia": 2.50,
+    "regolith": 3.50,
+    "ice_rich": 3.00,
+}
 
 
 def parse_roi(text):
@@ -65,8 +79,12 @@ def parse_roi(text):
     return lat_c, 0.5 * (lon_a + lon_b), max(height_km, width_km), float(t.group(1))
 
 
-def read_frame(run_dir, index, name, frame):
-    data = np.fromfile(os.path.join(run_dir, name), dtype=np.float32).reshape(-1, index["cells"])
+def read_frame(run_dir, index, name, frame, stride=1):
+    if stride == 1:
+        data = np.fromfile(os.path.join(run_dir, name), dtype=np.float32).reshape(-1, index["cells"])
+    else:
+        data = np.fromfile(os.path.join(run_dir, name), dtype=np.float32).reshape(-1, index["cells"], stride)
+
     return data[frame].astype(np.float64)
 
 
@@ -87,16 +105,24 @@ def elevation_km(run_dir, index, frame):
     if "flexure_offset_file" in index:
         isostatic = isostatic + read_frame(run_dir, index, index["flexure_offset_file"], frame)
 
+    if "dynamic_topo_file" in index:
+        isostatic = isostatic + read_frame(run_dir, index, index["dynamic_topo_file"], frame)
+
     return isostatic - index["frames"][frame]["sea_level_km"]
 
 
-def gnomonic_patch(lat_c, lon_c, size_km, px):
-    dx_km = size_km / px
+def patch_basis(lat_c, lon_c):
     la, lo = math.radians(lat_c), math.radians(lon_c)
     center = np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
     east = np.cross([0.0, 0.0, 1.0], center)
     east /= np.linalg.norm(east)
     north = np.cross(center, east)
+    return center, east, north
+
+
+def gnomonic_patch(lat_c, lon_c, size_km, px):
+    dx_km = size_km / px
+    center, east, north = patch_basis(lat_c, lon_c)
     offsets = (np.arange(px) - 0.5 * (px - 1)) * dx_km / EARTH_RADIUS_KM
     gx, gy = np.meshgrid(offsets, -offsets)
     d = center + gx[..., None] * east + gy[..., None] * north
@@ -211,11 +237,21 @@ def main() -> int:
     damage = read_frame(args.run, index, "damage_frames.f32", frame)
     t = read_frame(args.run, index, "T_frames.f32", frame)
     damage_frac = np.clip(np.where(t > 1e-6, damage / np.maximum(t, 1e-6), 0.0) / DAMAGE_FULL, 0.0, 1.0)
-    k_cells = 1.0 + (DAMAGE_WEAKEST - 1.0) * damage_frac
+    damage_mult = 1.0 + (DAMAGE_WEAKEST - 1.0) * damage_frac
 
-    if "lip_file" in index:
-        lip = read_frame(args.run, index, index["lip_file"], frame)
-        k_cells = k_cells * (1.0 + (BASALT_HARDEST - 1.0) * np.clip(lip / BASALT_FULL_KM, 0.0, 1.0))
+    if "rock_family_file" in index and "rock_families" in index:
+        fams = index["rock_families"]
+        rf_cells = read_frame(args.run, index, index["rock_family_file"], frame, stride=len(fams))
+        fam_k = np.array([FAMILY_K_DEFAULT.get(f, 1.0) for f in fams], dtype=np.float64)
+        w_sum = np.maximum(rf_cells.sum(axis=-1), 1e-6)
+        k_cells = (rf_cells @ fam_k) / w_sum * damage_mult
+    else:
+        fams = None
+        rf_cells = None
+        k_cells = damage_mult
+        if "lip_file" in index:
+            lip = read_frame(args.run, index, index["lip_file"], frame)
+            k_cells = k_cells * (1.0 + (BASALT_HARDEST - 1.0) * np.clip(lip / BASALT_FULL_KM, 0.0, 1.0))
 
     start_m = sample(now_km) * 1000.0
     full_km = args.size_km * full_px / args.px
@@ -236,6 +272,42 @@ def main() -> int:
                                         "size_km": args.size_km, "px": args.px,
                                         "margin": args.margin, "inflow_context": args.inflow_context})),
     }
+
+    if "fold_shortening_file" in index:
+        short_cells = read_frame(args.run, index, index["fold_shortening_file"], frame)
+        patch["fold_shortening"] = np.clip(sample(short_cells), 0.05, 1.0).astype(np.float32)
+
+        if "fold_strike_file" in index:
+            _, east, north = patch_basis(lat_c, lon_c)
+            strike3 = read_frame(args.run, index, index["fold_strike_file"], frame, stride=3)
+            sx = strike3 @ east
+            sy = strike3 @ north
+            s2 = sx * sx + sy * sy
+            valid = s2 > 1e-8
+            # Nematic (double-angle) averaging weighted by fold strength avoids 180-degree sign-flip cancellation.
+            weight = np.where(valid, np.clip(1.0 - short_cells, 0.0, 1.0), 0.0)
+            q_cos = np.where(valid, weight * (sx * sx - sy * sy) / np.maximum(s2, 1e-8), 0.0)
+            q_sin = np.where(valid, weight * (2.0 * sx * sy) / np.maximum(s2, 1e-8), 0.0)
+            q_cos_p = sample(q_cos)
+            q_sin_p = sample(q_sin)
+            theta = 0.5 * np.arctan2(q_sin_p, q_cos_p)
+            patch["fold_strike_east"] = np.cos(theta).astype(np.float32)
+            patch["fold_strike_north"] = np.sin(theta).astype(np.float32)
+            patch["fold_coherence"] = np.hypot(q_cos_p, q_sin_p).astype(np.float32)
+
+    if rf_cells is not None:
+        rf_patch = np.stack([sample(rf_cells[:, i]) for i in range(len(fams))], axis=-1)
+        rf_sum = np.maximum(rf_patch.sum(axis=-1, keepdims=True), 1e-6)
+        patch["rock_family"] = (np.clip(rf_patch, 0.0, 1.0) / rf_sum).astype(np.float32)
+        patch["rock_families"] = np.array(json.dumps(fams))
+
+    for key, out_key in (
+        ("resurface_age_file", "resurface_age_my"),
+        ("peak_burial_file", "peak_burial_km"),
+        ("peak_damage_file", "peak_damage"),
+    ):
+        if key in index:
+            patch[out_key] = sample(read_frame(args.run, index, index[key], frame)).astype(np.float32)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     np.savez_compressed(args.out, **patch)
     up = patch["uplift_mm_yr"]

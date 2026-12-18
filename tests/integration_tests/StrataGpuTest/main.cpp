@@ -183,7 +183,7 @@ namespace
     {
         // a layered flood-basalt stack: thick flows, thin soft interbeds, then sandstone and limestone
         geo::StrataStack stack{};
-        stack.Layers[0] = { .Thickness_m = 40.0, .Erodibility = 0.4, .TalusAngle_deg = 40.0, .Family = geo::RockFamily::MaficVolcanic, .Color = { 0.18f, 0.16f, 0.15f } };
+        stack.Layers[0] = { .Thickness_m = 40.0, .Erodibility = 0.4, .TalusAngle_deg = 58.0, .Family = geo::RockFamily::MaficVolcanic, .Color = { 0.18f, 0.16f, 0.15f } };
         stack.Layers[1] = { .Thickness_m = 8.0, .Erodibility = 2.5, .TalusAngle_deg = 30.0, .Family = geo::RockFamily::ShaleSlate, .Color = { 0.45f, 0.25f, 0.18f } };
         stack.Layers[2] = { .Thickness_m = 25.0, .Erodibility = 0.9, .TalusAngle_deg = 36.0, .Family = geo::RockFamily::Sandstone, .Color = { 0.70f, 0.52f, 0.36f } };
         stack.Layers[3] = { .Thickness_m = 15.0, .Erodibility = 0.7, .TalusAngle_deg = 38.0, .Family = geo::RockFamily::Limestone, .Color = { 0.80f, 0.78f, 0.70f } };
