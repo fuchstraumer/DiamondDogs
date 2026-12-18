@@ -205,6 +205,8 @@ namespace continuum::sphere
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
+        double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
+        double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double ErosionDKm2PerMy;
         double DenudeTauMy;
         double DenudeMarginShare;

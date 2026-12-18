@@ -44,6 +44,45 @@ internal float HotspotLfo(float periodMy, float phaseMy, float timeMy)
     return smoothstep(0.62f, 0.98f, wave) * 4.0f;
 }
 
+internal uint MantleHash(uint v)
+{
+    // PCG hash (Jarzynski and Olano 2020)
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+internal float MantleHashUnit(uint v)
+{
+    return float(MantleHash(v)) * (1.0f / 4294967296.0f);
+}
+
+// Squared normalized distance of d (from the eruption point p) inside one island: each pulse gets its own long axis,
+// stretch, bend (crescent) and lobes, so a chain is a row of oblong and crescent islands, not round cones.
+internal float IslandShapeU(float3 d, float3 p, float invTwoSigmaSq, uint seed)
+{
+    const float3 reference = (abs(p.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+    const float3 b1 = normalize(cross(reference, p));
+    const float3 b2 = cross(p, b1);
+    const float angle = k_TwoPi * MantleHashUnit(seed);
+    float sinA;
+    float cosA;
+    sincos(angle, sinA, cosA);
+    const float scale = sqrt(invTwoSigmaSq);
+    const float x0 = dot(d, b1) * scale;
+    const float y0 = dot(d, b2) * scale;
+    const float x = cosA * x0 + sinA * y0;
+    const float y = -sinA * x0 + cosA * y0;
+    const float stretch = 1.2f + 1.3f * MantleHashUnit(seed + 1u);
+    const float bend = (MantleHashUnit(seed + 2u) - 0.5f) * 1.2f;
+    const float yb = y - bend * x * x;
+    const float theta = atan2(yb, x);
+    const float lobes = 1.0f
+        + 0.22f * sin(3.0f * theta + k_TwoPi * MantleHashUnit(seed + 3u))
+        + 0.12f * sin(5.0f * theta + k_TwoPi * MantleHashUnit(seed + 4u));
+    return ((x * x) / stretch + (yb * yb) * stretch) / (lobes * lobes);
+}
+
 internal float3 MantleSample(float3 first, float3 axis, float angle)
 {
     float sinA;
@@ -197,11 +236,14 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float4 axis = MantleSourcesIn[base + 1u];
         const uint sampleCount = uint(first.w);
         float footprint = 0.0f;
+        const float pulseIndex = (extra.z > 0.0f) ? floor((timeMidMy - extra.w) / extra.z + 0.5f) : 0.0f;
+        const uint pulseSeed = MantleHash(s * 7919u + uint(int(pulseIndex) + 65536));
 
         for (uint k = 0u; k < sampleCount; ++k)
         {
-            const float3 d = r - MantlePointPos(first, axis, k, sampleCount, timeMidMy);
-            const float u = dot(d, d) * deposit.z;
+            const float3 p = MantlePointPos(first, axis, k, sampleCount, timeMidMy);
+            const float3 d = r - p;
+            const float u = IslandShapeU(d, p, deposit.z, pulseSeed + k * 16u);
 
             // Truncate Gaussian tail at u = 2.5 (~2.24 sigma) so thin ocean aprons do not bridge discrete islands.
             if (u < 2.5f)
@@ -211,7 +253,19 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             }
         }
 
-        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint;
+        // On a continent the melt rises through weak crust (old sutures, rifts) more than through cratons
+        const float traitSelf = (tPrev > k_TracerFloor) ? clamp(TraitRW[idx] / tPrev, -1.0f, 1.0f) : 0.0f;
+        const float crustGate = (tPrev > 24.0f) ? clamp(1.0f - 0.7f * traitSelf, 0.3f, 1.7f) : 1.0f;
+        // Each pulse erupts its own volume: a large pulse is 2.5 to 5 times the base rate. On crust <= 34 km (ocean,
+        // growing islands; Airy puts 34 km at -0.3 km, above the sea) EruptionOceanShare of the pulses are large, so
+        // islands break the surface. On continent 30 % are, scaled by EruptionLandScale: hero stratovolcanoes.
+        const float eruptionRoll = MantleHashUnit(pulseSeed + 977u);
+        const float eruptionBig = 2.5f + 2.5f * MantleHashUnit(pulseSeed + 978u);
+        const bool thinCrust = tPrev <= 34.0f;
+        const float bigShare = thinCrust ? Uniforms.EruptionOceanShare : 0.3f;
+        const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
+        const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
+        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption;
 
         if (added > 0.0f)
         {

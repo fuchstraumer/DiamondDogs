@@ -51,10 +51,18 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
      - Open: openings are still ovals (kernel shape). Every rift walk hits the 2000 km limit and does not keep to weak
        crust. CFL 0.48-0.54 with heat rifts (dt ignores later rifts). Swell /count under-swells long rift ends.
      - Neon notes #55 (catch-up), #56 (stamp correction).
-- **Next (author):** FIRST check how the mantle drive couples into the solver: force (body force in the momentum
-  balance, so strength decides where crust yields) or velocity (crust follows the drive whatever its strength). If it
-  acts as a velocity, no source shape will localize rifts; fix the coupling. Then LIPs/plumes/hotspot chains (board
-  C2 FIX SOON 3-4), default picks, then amplification and erosion (E2), deserts.
+  4. **Lock-in round of 2026-12-18 night** (README "Drive coupling: basal drag", "Trait field", "Mantle sources"):
+     - Drive is basal drag `a (v - U)`, smoothing length `L = sqrt(C/a)` independent of thickness; rift openings take
+       the drive's shape. Diagnostic: scratchpad `rift_diag.py <run>` (open rate by distance x trait tercile).
+     - Flank pull tried and removed (crust gathered into blobs). Lower drag = lower Argand; `--argand` is clamped at
+       0.2 (parser and LC formula), so the "0.12" runs were 0.2.
+     - Per-edge Voronoi belts (`--voronoi-belt-share`, `--voronoi-belt-spread`). Lobed LIPs (host flood lobe factor),
+       shaped hotspot islands per pulse (stretch, crescent bend, lobes), hotspot rate `1 - 0.7 trait` on continent.
+     - **New defaults (her pick, `edge_s70_l55_o7`):** voronoi, belt 700 km, share 0.7, spread 1.0, land 0.55,
+       Argand 0.2, `--rift-mode=heat`, `--drive-segment-deg=15`. The standard flags must now DROP `--argand=1.2` and
+       `--land-fraction=0.65`. Islands: per-pulse eruption 2.5-5x where T <= 34 km, 15 % of pulses on land (`islands_o7`: island cells above sea 62 -> 1782). o8 `lockin_o8_500my` stopped at 440 My by her (looked good). Neon note #58.
+- **Next (author):** L0 is locked ("good enough, tune later"). Go to amplification and erosion (E2) with Neon, deserts.
+  L0 leftovers on the board: rift core still opens regardless of strength; rift walks hit 2000 km; dt ignores rifts.
 - **Lessons (2026-12-17/18):**
   - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
     0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,

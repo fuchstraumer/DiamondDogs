@@ -726,6 +726,10 @@ namespace continuum::sphere
         u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
         u.DynamicTopoScale = static_cast<float>(options.DynamicTopoScale);
         u.HotspotScale = static_cast<float>(options.HotspotScale);
+        u.EruptionOceanShare = static_cast<float>(options.EruptionOceanShare);
+        u.EruptionLandScale = static_cast<float>(options.EruptionLandScale);
+        u.EruptionPad0 = 0.0f;
+        u.EruptionPad1 = 0.0f;
 
         u.ErosionKSub = static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
         u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);

@@ -1629,6 +1629,33 @@ namespace continuum::sphere
             const uint64_t ventCell = geo::HealpixNestedIndex(math::Double3{ ventDir.X, ventDir.Y, ventDir.Z }, mesh.Order);
             const double maxReachKm = 1.85 * spec.RadiusKm;
             constexpr double k_LavaSlopeMPerKm = 1.5;
+            // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
+            // flat crust run out as tongues instead of a disc
+            const Vec3d lobeRef = (std::abs(ventDir.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
+            const Vec3d lobeE1 = Norm3(Cross3(lobeRef, ventDir));
+            const Vec3d lobeE2 = Cross3(ventDir, lobeE1);
+            std::array<double, 3> lobePhase{};
+            uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
+
+            for (double& phase : lobePhase)
+            {
+                // splitmix64 step
+                lobeState += 0x9e3779b97f4a7c15ull;
+                uint64_t z = lobeState;
+                z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
+                z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
+                z ^= z >> 31u;
+                phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
+            }
+
+            const auto lobeFactor = [&](Vec3d dir) -> double
+            {
+                const double theta = std::atan2(Dot3(dir, lobeE2), Dot3(dir, lobeE1));
+                const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
+                    + 0.30 * std::sin(3.0 * theta + lobePhase[1])
+                    + 0.20 * std::sin(5.0 * theta + lobePhase[2]);
+                return std::exp(lobes);
+            };
 
             // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
             struct QueueNode
@@ -1664,7 +1691,7 @@ namespace continuum::sphere
                 pq.pop();
 
                 const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir);
-                const double slopeM = k_LavaSlopeMPerKm * distKm;
+                const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
                 // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
                 const double cellElevM = static_cast<double>(elevM[cur.Cell]);
                 const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
@@ -1688,7 +1715,7 @@ namespace continuum::sphere
                         continue;
                     }
 
-                    if (GeodesicKm(mesh.CellDirs[nb], ventDir) > maxReachKm)
+                    if (GeodesicKm(mesh.CellDirs[nb], ventDir) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
                     {
                         continue;
                     }

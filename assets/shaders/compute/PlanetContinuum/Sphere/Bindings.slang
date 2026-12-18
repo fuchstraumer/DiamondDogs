@@ -79,6 +79,13 @@ struct SphereUniforms
     float DenudeFloorKm;
     // Share of the removed volume put into closed inland basins (DenudeDepositCS), up to each basin's fill target.
     float DenudeBasinShare;
+
+    // Hotspot pulses (MantleDepositCS): share of large pulses on thin crust (ocean, islands), and the size of large
+    // pulses on continent relative to the ocean ones.
+    float EruptionOceanShare;
+    float EruptionLandScale;
+    float EruptionPad0;
+    float EruptionPad1;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)

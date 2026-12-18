@@ -42,7 +42,7 @@ namespace continuum::sphere
             .SpanMyOverride = 0.0,
             .CaptureEveryMy = 0.0,
             .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
-            .Argand = k_Argand,
+            .Argand = 0.2,
             .ExWKm = k_ExWKm,
             .ChannelScale = 1.0,
             .TraitLog2Span = 2.0,
@@ -56,6 +56,8 @@ namespace continuum::sphere
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .EruptionOceanShare = 0.6,
+            .EruptionLandScale = 1.0,
             .ErosionDKm2PerMy = 0.0,
             .DenudeTauMy = 0.0,
             .DenudeMarginShare = 0.7,
@@ -67,9 +69,9 @@ namespace continuum::sphere
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 500.0, .VoronoiBeltShare = 1.0, .VoronoiBeltSpread = 0.0 },
-            .DriveShape = DriveShapeSpec{ .SegmentDeg = 0.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
-            .HeatRift = HeatRiftSpec{ .Enabled = false, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Voronoi, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
+            .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
+            .HeatRift = HeatRiftSpec{ .Enabled = true, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
@@ -78,7 +80,7 @@ namespace continuum::sphere
             .SheetScale = 1u,
             .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
-            .LandFraction = k_NoiseLandFraction,
+            .LandFraction = 0.55,
             .CommandLine = {},
             .LoomFullBarriers = false,
             .LoomHostFence = false,
@@ -370,6 +372,14 @@ namespace continuum::sphere
             else if (arg.starts_with("--voronoi-belt-km="))
             {
                 out_options.TraitField.VoronoiBeltKm = std::clamp(std::stod(std::string(arg.substr(18u))), 25.0, 1000.0);
+            }
+            else if (arg.starts_with("--eruption-ocean-share="))
+            {
+                out_options.EruptionOceanShare = std::clamp(std::stod(std::string(arg.substr(23u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--eruption-land-scale="))
+            {
+                out_options.EruptionLandScale = std::clamp(std::stod(std::string(arg.substr(22u))), 0.0, 2.0);
             }
             else if (arg.starts_with("--rift-mode="))
             {

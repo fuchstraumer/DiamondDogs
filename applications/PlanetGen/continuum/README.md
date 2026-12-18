@@ -140,7 +140,7 @@ al. (2007, EPSL 261), where mantle convection alternates between degree 1 and de
 A point upwelling under the supercontinent was tried first: it stretched the supercontinent radially into a ring of
 thin crust. A rift arc splits it into two blocks that drift apart.
 
-**Segmented drive (2026-12-18).** `--drive-segment-deg=D` (0 = off, the straight arcs) cuts each drive arc of the
+**Segmented drive (2026-12-18).** `--drive-segment-deg=D` (default 15 since 2026-12-18 evening; 0 = the straight arcs) cuts each drive arc of the
 supercontinent cycle into segments about D degrees long (`SegmentDriveArcs`, host only; the shader is unchanged).
 The segments follow a bent path (`--drive-bend`, offset as a fraction of the arc length, default 0.15; two sine waves
 with seeded phases), leave small gaps (up to 8 % of a segment at each end), and each has its own strength
@@ -154,7 +154,17 @@ o8 `s41` Swiss f4 settings, 400 My, segments 15 deg (`seg15_o8_swiss_f4_b20_f50`
 opens at the breakup rift is still an oval: one smooth upwelling opens a smooth hole whatever the source line looks
 like. The rift must follow weak crust (heating-driven rifting, the next step) to break the oval.
 
-**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; default `scheduled`).** `SphereRifts.cpp`. Continents insulate
+**Irregular LIPs and island shapes (2026-12-18).** Flood basalts already pond on the terrain (priority flood from the
+vent in `BuildLobateLipFootprint`), but the lava's slope cost was the same in every direction, so on flat interiors
+they were discs. The cost and the reach limit now carry a seeded lobe factor, `exp(0.45 sin 2t + 0.30 sin 3t + 0.20
+sin 5t)` around the vent, so flows run out as tongues. Hotspot deposits (`MantleDepositCS`) give each LFO pulse its own
+island shape: a seeded long axis, a stretch of 1.2 to 2.5 (area kept), a bend that makes crescents, and 3- and 5-fold
+lobes on the outline. On continent, the deposit rate is `1 - 0.7 trait` (0.3 to 1.7): melt rises through weak crust. Each pulse erupts 2.5 to 5 times
+the base rate where the crust is at most 34 km thick (ocean and growing islands: Airy puts 34 km at -0.3 km, above the
+sea), and on thicker crust only 15 % of pulses do, so few land eruptions build large volcanoes. o7 at 430 My: volcanic
+island cells above the sea 62 -> 1782 (`shapes_o7` -> `islands_o7`); the largest pile is 72 km thick.
+
+**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for the old rift).** `SphereRifts.cpp`. Continents insulate
 the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental
 fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.72) on continent, and
 `--rift-cooldown-my` (80) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
@@ -325,9 +335,29 @@ against the same run without basins (`floor_o8_swiss_f4_t300`, margin 0.7):
 Infill 2.8e8 km3 over 400 My, ledger 1.4e-9, land 43.7 %, median 1.31 km. More small shallow basins (1124 against
 567): partial fills split some large basins.
 
+## Drive coupling: basal drag (sphere, 2026-12-18)
+
+The drive is a basal drag, not a force on a stiff plate and not a set velocity. Per land cell the solve balances
+`a (v - U) = div(tau) - grad(GPE)`: `U` is the mantle velocity (`DriveIn`), `a = th + AFloor` the drag, and the
+sheet stiffness `C ~ LC^2 th 2^(span trait)` smooths the drive over `L = sqrt(C / a)`. Both scale with `th`, so `L`
+does not depend on thickness: at Argand 1.2, about 1440 km for a craton, 660 km for normal crust and 290 km for a belt.
+A rift upwelling pulls each cell over it outward, so an opening takes the shape of the drive (ovals), whatever the
+strength. Run `vor500_heat3_o7`: within 500 km of a rift, crust of all strengths opened; at 460 My the opened crust
+was stiffer than its surroundings (trait +0.40 against +0.14).
+
+Lower drag is the same as a lower Argand number: dividing the balance by `f` turns drag x 1/f into `C` x f and GPE x f,
+and `--argand` scales only `C`, so it lowers drag without faster orogen collapse. The default is now 0.2 (the lowest
+the parser and the `LC` formula allow): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
+stiff crust 500 to 1000 km from the rift stays closed. Cost: about 2x solver iterations. The 500 km core of a rift
+still opens whatever the crust.
+
+Rejected: flank pull (downwellings on both sides of the rift, no upwelling under it). Under drag, each downwelling pulls
+all crust within reach toward it, so continents gathered into one blob (land 13 to 31 %, CFL up to 87) and no rift
+opened. The code was removed.
+
 ## Trait field (sphere, 2026-12-18)
 
-`--trait-field=fbm` (default) is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
+`--trait-field=voronoi` is the default since 2026-12-18 (below). `--trait-field=fbm` is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
 sharpened with tanh, so half the land is stiff and half weak, with narrow interleaved bands. `--trait-field=cratons`
 uses round cratons (one unwarped octave, `--craton-freq`, default 2) crossed by long sinuous weak belts (the zero
 line of a warped two-octave field, `--belt-width`, default 0.10). At t = 0 on `s41` (land fraction 0.65): fbm 49 %
@@ -346,6 +376,13 @@ half-width of `--voronoi-belt-km` (default 500 km) times a noise factor of 0.7 t
 thinner than about 350 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
 +0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Swiss crests made long, thin, folded ribbons, the same failure
 as the folded ocean plates.
+
+Per-edge belts (2026-12-18): each cell edge (seed pair) decides for itself. `--voronoi-belt-share` (default 0.7) of the
+edges have a belt; on the others craton meets craton, which gives craton-craton collisions and narrow, high ranges.
+Each belt's width is `--voronoi-belt-km` (default 700) times `2^(spread * u)`, u uniform in -1..1,
+`--voronoi-belt-spread` default 1.0 (350 to 1400 km). With a belt on every edge, all convergence went into the belts
+and the continents moved as cubes in a bowl; the author judged `edge_s70_l55_o7` (share 0.7, land 0.55, Argand 0.2)
+more varied: less uniform interior plateaus, and more relief between ranges and plains.
 
 o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off: median land 1.75 km fbm, 1.70 km
 cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the

@@ -161,6 +161,11 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   4. Hotspot chains: stamp with noise or irregular spacing and size, not a uniform bead line.
   Progress (2026-12-18 evening, unstaged): 1 done as `--drive-segment-deg`; 2 done as `--rift-mode=heat`; openings
   are still ovals (next: check drive coupling, force or velocity). 3 and 4 open. Also `--trait-field=voronoi`.
+  DONE / LOCKED (2026-12-18 night, unstaged): drive coupling diagnosed (basal drag; README "Drive coupling"), default
+  Argand 0.2; 3 done as lobed LIPs (own rock family and relief already existed); 4 done as shaped per-pulse islands.
+  New defaults: voronoi per-edge belts, land 0.55, heat rifts, segmented drive. L0 locked; tune later.
+  LATER (L0 leftovers): the 500 km rift core opens regardless of strength; rift walks hit 2000 km; dt ignores rifts
+  placed later; swell /count under-swells long rift ends; `--argand` floor 0.2 if lower drag is wanted.
 
 - **PRIORITY (author, 2026-12-17): deserts as soon as possible.** `ErosionAreaJacobiTileCS` gathers inflow only when
   `localA > 0`, so a land cell with zero precipitation and no edge inflow drops all inflow and rivers stop at it. Fix:
