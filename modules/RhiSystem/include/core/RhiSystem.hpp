@@ -109,6 +109,6 @@ private:
 
 };
 
-} // namespace rhi
+}
 
 #endif //!DIAMOND_DOGS_RHI_SYSTEM_HPP

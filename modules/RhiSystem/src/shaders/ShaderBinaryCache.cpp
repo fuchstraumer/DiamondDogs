@@ -256,4 +256,4 @@ namespace rhi
         return binaryUuid;
     }
 
-} // namespace rhi
+}

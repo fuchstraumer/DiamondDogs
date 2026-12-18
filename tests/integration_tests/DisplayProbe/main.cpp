@@ -35,25 +35,25 @@ namespace
 {
     std::string_view VkFormatName(VkFormat _format);
     std::string DescribeVkFormat(VkFormat _format);
-    std::string_view VkColorSpaceName(VkColorSpaceKHR _colorSpace);
-    std::string DescribeVkColorSpace(VkColorSpaceKHR _colorSpace);
-    std::string_view DxgiColorSpaceName(DXGI_COLOR_SPACE_TYPE _colorSpace);
+    std::string_view VkColorSpaceName(VkColorSpaceKHR color_space);
+    std::string DescribeVkColorSpace(VkColorSpaceKHR color_space);
+    std::string_view DxgiColorSpaceName(DXGI_COLOR_SPACE_TYPE color_space);
     std::string_view AdvancedColorModeName(DISPLAYCONFIG_ADVANCED_COLOR_MODE _mode);
     std::string_view ColorEncodingName(DISPLAYCONFIG_COLOR_ENCODING _encoding);
     std::string NarrowWide(const wchar_t* _wide);
     bool VkCallSucceeded(const char* _call, VkResult _result);
     std::vector<VkExtensionProperties> EnumerateInstanceExtensions();
-    std::vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice _physicalDevice);
+    std::vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice physical_device);
     bool HasExtension(std::span<const VkExtensionProperties> _extensions, std::string_view _name);
     void ProbeVulkanSurface();
     void ProbeVulkanSurfaceOnWindow(GLFWwindow* _window);
-    void ProbePhysicalDevices(VkInstance _instance, VkSurfaceKHR _surface, bool _surfaceMaintenance1);
-    void PrintPhysicalDevice(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface, bool _surfaceMaintenance1);
-    void PrintSurfaceFormats(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface);
+    void ProbePhysicalDevices(VkInstance _instance, VkSurfaceKHR _surface, bool surface_maintenance1);
+    void PrintPhysicalDevice(VkPhysicalDevice physical_device, VkSurfaceKHR _surface, bool surface_maintenance1);
+    void PrintSurfaceFormats(VkPhysicalDevice physical_device, VkSurfaceKHR _surface);
     std::string_view PresentModeName(VkPresentModeKHR _mode);
-    void PrintPresentationFeatures(VkPhysicalDevice _physicalDevice);
-    void PrintPresentModes(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface, bool _surfaceMaintenance1);
-    void PrintSurfacePresentSupport(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface);
+    void PrintPresentationFeatures(VkPhysicalDevice physical_device);
+    void PrintPresentModes(VkPhysicalDevice physical_device, VkSurfaceKHR _surface, bool surface_maintenance1);
+    void PrintSurfacePresentSupport(VkPhysicalDevice physical_device, VkSurfaceKHR _surface);
     void ProbeDxgiOutputs();
     void PrintDxgiAdapterOutputs(IDXGIAdapter1* _adapter, uint32_t adapter_index);
     void PrintDxgiOutput(IDXGIOutput* _output, uint32_t adapter_index, uint32_t output_index);
@@ -122,9 +122,9 @@ namespace
         return std::string{ name };
     }
 
-    std::string_view VkColorSpaceName(VkColorSpaceKHR _colorSpace)
+    std::string_view VkColorSpaceName(VkColorSpaceKHR color_space)
     {
-        switch (_colorSpace)
+        switch (color_space)
         {
             case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return "VK_COLOR_SPACE_SRGB_NONLINEAR_KHR";
             case VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT: return "VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT";
@@ -145,20 +145,20 @@ namespace
         }
     }
 
-    std::string DescribeVkColorSpace(VkColorSpaceKHR _colorSpace)
+    std::string DescribeVkColorSpace(VkColorSpaceKHR color_space)
     {
-        const std::string_view name = VkColorSpaceName(_colorSpace);
+        const std::string_view name = VkColorSpaceName(color_space);
         if (name.empty())
         {
-            return std::format("VkColorSpaceKHR({})", static_cast<int32_t>(_colorSpace));
+            return std::format("VkColorSpaceKHR({})", static_cast<int32_t>(color_space));
         }
 
         return std::string{ name };
     }
 
-    std::string_view DxgiColorSpaceName(DXGI_COLOR_SPACE_TYPE _colorSpace)
+    std::string_view DxgiColorSpaceName(DXGI_COLOR_SPACE_TYPE color_space)
     {
-        switch (_colorSpace)
+        switch (color_space)
         {
             case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709: return "RGB_FULL_G22_NONE_P709";
             case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709: return "RGB_FULL_G10_NONE_P709";
@@ -243,10 +243,10 @@ namespace
         return extensions;
     }
 
-    std::vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice _physicalDevice)
+    std::vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice physical_device)
     {
         uint32_t extensionCount = 0;
-        const VkResult countResult = vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extensionCount, nullptr);
+        const VkResult countResult = vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extensionCount, nullptr);
         if (!VkCallSucceeded("vkEnumerateDeviceExtensionProperties", countResult))
         {
             return {};
@@ -254,7 +254,7 @@ namespace
 
         std::vector<VkExtensionProperties> extensions(extensionCount);
         const VkResult listResult
-            = vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extensionCount, extensions.data());
+            = vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &extensionCount, extensions.data());
         if (!VkCallSucceeded("vkEnumerateDeviceExtensionProperties", listResult))
         {
             return {};
@@ -362,7 +362,7 @@ namespace
         vkDestroyInstance(instance, nullptr);
     }
 
-    void ProbePhysicalDevices(VkInstance _instance, VkSurfaceKHR _surface, bool _surfaceMaintenance1)
+    void ProbePhysicalDevices(VkInstance _instance, VkSurfaceKHR _surface, bool surface_maintenance1)
     {
         uint32_t deviceCount = 0;
         const VkResult countResult = vkEnumeratePhysicalDevices(_instance, &deviceCount, nullptr);
@@ -380,24 +380,24 @@ namespace
 
         for (VkPhysicalDevice physicalDevice : physicalDevices)
         {
-            PrintPhysicalDevice(physicalDevice, _surface, _surfaceMaintenance1);
+            PrintPhysicalDevice(physicalDevice, _surface, surface_maintenance1);
         }
     }
 
-    void PrintPhysicalDevice(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface, bool _surfaceMaintenance1)
+    void PrintPhysicalDevice(VkPhysicalDevice physical_device, VkSurfaceKHR _surface, bool surface_maintenance1)
     {
         VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(_physicalDevice, &properties);
+        vkGetPhysicalDeviceProperties(physical_device, &properties);
         std::println("[Vulkan] physical device: {}", std::string_view{ properties.deviceName });
 
-        const std::vector<VkExtensionProperties> deviceExtensions = EnumerateDeviceExtensions(_physicalDevice);
+        const std::vector<VkExtensionProperties> deviceExtensions = EnumerateDeviceExtensions(physical_device);
         const bool hasHdrMetadata = HasExtension(deviceExtensions, VK_EXT_HDR_METADATA_EXTENSION_NAME);
         std::println("[Vulkan]   VK_EXT_hdr_metadata available: {}", hasHdrMetadata);
 
-        PrintSurfaceFormats(_physicalDevice, _surface);
-        PrintPresentationFeatures(_physicalDevice);
-        PrintPresentModes(_physicalDevice, _surface, _surfaceMaintenance1);
-        PrintSurfacePresentSupport(_physicalDevice, _surface);
+        PrintSurfaceFormats(physical_device, _surface);
+        PrintPresentationFeatures(physical_device);
+        PrintPresentModes(physical_device, _surface, surface_maintenance1);
+        PrintSurfacePresentSupport(physical_device, _surface);
     }
 
     std::string_view PresentModeName(VkPresentModeKHR _mode)
@@ -424,9 +424,9 @@ namespace
     }
 
     // The presentation plan's P0: the device extensions and features that each tier of the plan uses
-    void PrintPresentationFeatures(VkPhysicalDevice _physicalDevice)
+    void PrintPresentationFeatures(VkPhysicalDevice physical_device)
     {
-        const std::vector<VkExtensionProperties> extensions = EnumerateDeviceExtensions(_physicalDevice);
+        const std::vector<VkExtensionProperties> extensions = EnumerateDeviceExtensions(physical_device);
 
         constexpr std::string_view k_Extensions[]
         {
@@ -484,7 +484,7 @@ namespace
         append(HasExtension(extensions, "VK_EXT_present_timing"), presentTiming);
         append(hasLatestReady, latestReady);
         append(HasExtension(extensions, "VK_AMD_anti_lag"), antiLag);
-        vkGetPhysicalDeviceFeatures2(_physicalDevice, &features);
+        vkGetPhysicalDeviceFeatures2(physical_device, &features);
 
         std::println("[Present]   feature swapchainMaintenance1: {}", maintenance1.swapchainMaintenance1 == VK_TRUE);
         std::println("[Present]   feature presentId: {}, presentId2: {}", presentId.presentId == VK_TRUE,
@@ -500,12 +500,12 @@ namespace
 
     // Each present mode the surface offers; with surface maintenance1, its min image count, the modes a swapchain can
     // switch to without a recreate, and the present scaling it supports
-    void PrintPresentModes(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface, bool _surfaceMaintenance1)
+    void PrintPresentModes(VkPhysicalDevice physical_device, VkSurfaceKHR _surface, bool surface_maintenance1)
     {
         uint32_t modeCount = 0u;
 
         if (!VkCallSucceeded("vkGetPhysicalDeviceSurfacePresentModesKHR",
-                             vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, _surface, &modeCount, nullptr)))
+                             vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, _surface, &modeCount, nullptr)))
         {
             return;
         }
@@ -513,14 +513,14 @@ namespace
         std::vector<VkPresentModeKHR> modes(modeCount);
 
         if (!VkCallSucceeded("vkGetPhysicalDeviceSurfacePresentModesKHR",
-                             vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, _surface, &modeCount, modes.data())))
+                             vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, _surface, &modeCount, modes.data())))
         {
             return;
         }
 
         for (const VkPresentModeKHR mode : modes)
         {
-            if (!_surfaceMaintenance1)
+            if (!surface_maintenance1)
             {
                 std::println("[Present]   present mode {}", PresentModeName(mode));
                 continue;
@@ -533,11 +533,11 @@ namespace
             VkSurfacePresentModeCompatibilityKHR compatibility{ VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_KHR };
             VkSurfacePresentScalingCapabilitiesKHR scaling{ VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR, &compatibility };
             VkSurfaceCapabilities2KHR capabilities{ VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &scaling };
-            vkGetPhysicalDeviceSurfaceCapabilities2KHR(_physicalDevice, &surfaceInfo, &capabilities);
+            vkGetPhysicalDeviceSurfaceCapabilities2KHR(physical_device, &surfaceInfo, &capabilities);
 
             std::vector<VkPresentModeKHR> compatible(compatibility.presentModeCount);
             compatibility.pPresentModes = compatible.data();
-            vkGetPhysicalDeviceSurfaceCapabilities2KHR(_physicalDevice, &surfaceInfo, &capabilities);
+            vkGetPhysicalDeviceSurfaceCapabilities2KHR(physical_device, &surfaceInfo, &capabilities);
 
             std::string compatibleNames;
 
@@ -558,9 +558,9 @@ namespace
     }
 
     // Present id2, present wait2 and present timing are per surface, not only per device
-    void PrintSurfacePresentSupport(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface)
+    void PrintSurfacePresentSupport(VkPhysicalDevice physical_device, VkSurfaceKHR _surface)
     {
-        const std::vector<VkExtensionProperties> extensions = EnumerateDeviceExtensions(_physicalDevice);
+        const std::vector<VkExtensionProperties> extensions = EnumerateDeviceExtensions(physical_device);
         VkSurfaceCapabilitiesPresentId2KHR presentId2{ VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR };
         VkSurfaceCapabilitiesPresentWait2KHR presentWait2{ VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR };
         VkPresentTimingSurfaceCapabilitiesEXT presentTiming{ VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT };
@@ -583,7 +583,7 @@ namespace
         append(HasExtension(extensions, "VK_EXT_present_timing"), presentTiming);
 
         const VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, nullptr, _surface };
-        vkGetPhysicalDeviceSurfaceCapabilities2KHR(_physicalDevice, &surfaceInfo, &capabilities);
+        vkGetPhysicalDeviceSurfaceCapabilities2KHR(physical_device, &surfaceInfo, &capabilities);
 
         std::println("[Present]   surface presentId2Supported: {}, presentWait2Supported: {}",
                      presentId2.presentId2Supported == VK_TRUE, presentWait2.presentWait2Supported == VK_TRUE);
@@ -593,11 +593,11 @@ namespace
                      presentTiming.presentAtRelativeTimeSupported == VK_TRUE, presentTiming.presentStageQueries);
     }
 
-    void PrintSurfaceFormats(VkPhysicalDevice _physicalDevice, VkSurfaceKHR _surface)
+    void PrintSurfaceFormats(VkPhysicalDevice physical_device, VkSurfaceKHR _surface)
     {
         uint32_t formatCount = 0;
         const VkResult countResult
-            = vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, _surface, &formatCount, nullptr);
+            = vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, _surface, &formatCount, nullptr);
         if (!VkCallSucceeded("vkGetPhysicalDeviceSurfaceFormatsKHR", countResult))
         {
             return;
@@ -605,7 +605,7 @@ namespace
 
         std::vector<VkSurfaceFormatKHR> surfaceFormats(formatCount);
         const VkResult listResult
-            = vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, _surface, &formatCount, surfaceFormats.data());
+            = vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, _surface, &formatCount, surfaceFormats.data());
         if (!VkCallSucceeded("vkGetPhysicalDeviceSurfaceFormatsKHR", listResult))
         {
             return;

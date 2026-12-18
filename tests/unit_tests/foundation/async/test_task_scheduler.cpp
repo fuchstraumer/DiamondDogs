@@ -29,7 +29,7 @@ namespace
     // increments a counter while it is alive, so a test can count the live frames that hold one
     struct LiveFrameGuard
     {
-        explicit LiveFrameGuard(int32_t& _liveCount) noexcept;
+        explicit LiveFrameGuard(int32_t& live_count) noexcept;
         ~LiveFrameGuard();
         LiveFrameGuard(const LiveFrameGuard&) = delete;
         LiveFrameGuard& operator=(const LiveFrameGuard&) = delete;
@@ -509,7 +509,7 @@ TEST(TaskSchedulerTest, DumpStateNamesTheFunctionOfEveryFrame)
 
 namespace
 {
-    LiveFrameGuard::LiveFrameGuard(int32_t& _liveCount) noexcept : liveCount{ _liveCount }
+    LiveFrameGuard::LiveFrameGuard(int32_t& live_count) noexcept : liveCount{ live_count }
     {
         ++liveCount;
     }

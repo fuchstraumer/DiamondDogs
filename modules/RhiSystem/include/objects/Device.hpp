@@ -92,6 +92,6 @@ namespace rhi
         DeviceHandle handle;
     };
 
-} // namespace rhi
+}
 
 #endif // RHI_SYSTEM_DEVICE_HPP

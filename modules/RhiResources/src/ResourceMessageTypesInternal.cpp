@@ -239,14 +239,14 @@ InternalResourceDataContainer::InternalResourceDataContainer(std::span<const Rhi
     DataVector = std::move(bufferData);
 }
 
-SetBufferDataMessage::SetBufferDataMessage(GraphicsResource _destBuffer, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
-    DestBuffer{ _destBuffer },
+SetBufferDataMessage::SetBufferDataMessage(GraphicsResource dest_buffer, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
+    DestBuffer{ dest_buffer },
     Data{ std::move(_data) },
     Future{ future_slot }
 {}
 
-SetBufferDataMessage::SetBufferDataMessage(GraphicsResource _destBuffer, std::span<const RhiBufferResourceData> data) noexcept :
-    DestBuffer{ _destBuffer },
+SetBufferDataMessage::SetBufferDataMessage(GraphicsResource dest_buffer, std::span<const RhiBufferResourceData> data) noexcept :
+    DestBuffer{ dest_buffer },
     Data{ InternalResourceDataContainer(data) }
 {}
 
@@ -279,13 +279,13 @@ SetImageDataMessage::SetImageDataMessage(SetImageDataMessage&& other) noexcept :
     Future{ other.Future }
 {}
 
-SetImageDataMessage::SetImageDataMessage(GraphicsResource _destImage, std::span<const RhiImageResourceData> data) noexcept :
-    DestImage{ _destImage },
+SetImageDataMessage::SetImageDataMessage(GraphicsResource dest_image, std::span<const RhiImageResourceData> data) noexcept :
+    DestImage{ dest_image },
     Data{ InternalResourceDataContainer(data) }
 {}
 
-SetImageDataMessage::SetImageDataMessage(GraphicsResource _destImage, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
-    DestImage{ _destImage },
+SetImageDataMessage::SetImageDataMessage(GraphicsResource dest_image, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
+    DestImage{ dest_image },
     Data{ std::move(_data) },
     Future{ future_slot }
 {}

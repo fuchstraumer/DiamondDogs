@@ -335,7 +335,7 @@ namespace rhi
         return std::make_unique<ManifestProgram>(std::move(programImpl));
     }
 
-} // namespace rhi
+}
 
 namespace
 {

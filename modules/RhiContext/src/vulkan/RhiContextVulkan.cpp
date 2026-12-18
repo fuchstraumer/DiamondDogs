@@ -14,7 +14,7 @@ namespace
 
 const lodestone::manifest::DeviceLimits& EmptyLimits() noexcept;
 
-} // namespace
+}
 
 struct RhiContextImpl
 {
@@ -126,6 +126,6 @@ const lodestone::manifest::DeviceLimits& EmptyLimits() noexcept
     return emptyLimits;
 }
 
-} // namespace
+}
 
-} // namespace rhi
+}

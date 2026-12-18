@@ -148,6 +148,7 @@ easy to do.
 | Local variables | camelCase | `skyParams` |
 | Parameters | snake_case | `create_info`, `module_path` |
 | Single-word parameters of constructors and member functions | `_` + lowercase | `_device`, `_settings` |
+| Multi-word parameters, everywhere | snake_case, no `_` prefix | `create_info`, not `_createInfo` |
 | Constant values | `k_` + PascalCase | `k_IfftSize`, `k_TimeoutNs` |
 | Keys and names that identify something | PascalCase, no prefix | `TransmittanceLut`, `PassKey` |
 
@@ -334,7 +335,9 @@ per-frame or per-instruction loops.
 
 - Row-major matrices, right-handed coordinates. Use the "RH" matrix functions.
 - Slang: `transformed = mul(vec, mat)`, with the vector as a row vector.
-- Depth range: [-1,1] (author, 2026-10-20). On Vulkan this needs `VK_EXT_depth_clip_control` (`negativeOneToOne`).
+- Depth is reverse-Z in the standard [0,1] range: the near plane is 1 and the far plane is 0. Clear depth to 0 and
+  test with `Greater` or `GreaterOrEqual`. Perspective projections use an infinite far plane where they can. Do not
+  use a [-1,1] depth range or `VK_EXT_depth_clip_control`.
 
 ### Slang shaders
 

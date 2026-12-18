@@ -665,7 +665,7 @@ void WriteRows(Rows& rows, const DoubleMatrix& matrix) noexcept;
 template <typename Rows>
 void WriteRows(Rows& rows, const Double4x4& matrix) noexcept;
 
-} // namespace math
+}
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     #include "math/MathDoubleBackendAVX.inl"

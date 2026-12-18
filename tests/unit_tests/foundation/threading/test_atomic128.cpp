@@ -233,4 +233,4 @@ TEST_F(Atomic128Test, PerformanceBenchmark)
 
 #endif // _MSC_VER
 
-} // namespace foundation::tests::threading
+}

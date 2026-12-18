@@ -779,4 +779,4 @@ namespace rhi
 
 #endif // RHI_SYSTEM_USE_VULKAN
 
-} // namespace rhi
+}

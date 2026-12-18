@@ -326,7 +326,7 @@ namespace rhi
         }
     }
 
-} // namespace rhi
+}
 
 namespace
 {

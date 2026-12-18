@@ -140,7 +140,7 @@ namespace rhi
         return executables;
     }
 
-} // namespace rhi
+}
 
 namespace
 {

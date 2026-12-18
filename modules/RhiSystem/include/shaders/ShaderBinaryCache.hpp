@@ -69,6 +69,6 @@ namespace rhi
         ShaderBinaryCacheCounts counts{};
     };
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_SHADER_BINARY_CACHE_HPP

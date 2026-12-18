@@ -238,4 +238,4 @@ inline Quaternion Quaternion::FromMatrix(const Matrix& mat) noexcept
                        fourWSquared * inverse4w };
 }
 
-} // namespace velox::math
+}

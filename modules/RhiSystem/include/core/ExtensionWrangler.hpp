@@ -41,7 +41,7 @@ public:
     using Result = std::expected<T, DependencyError>;
 
     /**
-     * @brief Constructs an ExtensionWrangler instance. Can be used before the Vulkan instance or a physical device is created by passing VK_NULL_HANDLE for the _physicalDevice parameter.
+     * @brief Constructs an ExtensionWrangler instance. Can be used before the Vulkan instance or a physical device is created by passing VK_NULL_HANDLE for the physical_device parameter.
      * @param api_version The Vulkan API version to use.
      * @param physical_device The physical device to use for device extensions. If VK_NULL_HANDLE, only instance extensions will be considered.
      * @note Expect to construct two instances of this, one for pre-instance extension wrangling and one for post-instance pre-logical device extension wrangling.

@@ -863,7 +863,7 @@ namespace
         command_buffer.Barrier(rhi::DependencyInfo{ std::span<const rhi::GlobalBarrier>{ &afterFills, 1u }, {}, {} });
     }
 
-} // namespace
+}
 
 bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 {
@@ -2285,7 +2285,7 @@ namespace
         }
     }
 
-} // namespace
+}
 
     RecordContext::RecordContext(GraphImpl& _graph, rhi::CommandBuffer& command_buffer, int32_t _pass,
                                  Extent2D render_extent) noexcept :
@@ -2378,4 +2378,4 @@ namespace
         return false;
     }
 
-} // namespace loom
+}

@@ -28,6 +28,6 @@ private:
     uint8_t dirtyFlag{ 0u };
 };
 
-} // namespace bootstrap
+}
 
 #endif // !DIAMOND_DOGS_BOOTSTRAP_WEBGPU_DISPLAY_HPP
