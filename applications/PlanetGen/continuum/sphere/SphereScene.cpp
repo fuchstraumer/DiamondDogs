@@ -1059,6 +1059,7 @@ namespace continuum::sphere
                 double best = 4.0;
                 double second = 4.0;
                 size_t bestSeed = 0u;
+                size_t secondSeed = 0u;
 
                 for (size_t s = 0u; s < seedCount; ++s)
                 {
@@ -1067,20 +1068,29 @@ namespace continuum::sphere
                     if (angle < best)
                     {
                         second = best;
+                        secondSeed = bestSeed;
                         best = angle;
                         bestSeed = s;
                     }
                     else if (angle < second)
                     {
                         second = angle;
+                        secondSeed = s;
                     }
                 }
+
+                // Each edge (seed pair) has its own belt: present or not, and its own width
+                const uint64_t pairLo = static_cast<uint64_t>(std::min(bestSeed, secondSeed));
+                const uint64_t pairHi = static_cast<uint64_t>(std::max(bestSeed, secondSeed));
+                uint64_t edgeState = MixSeed64(vstate ^ (pairLo * 0x9e3779b97f4a7c15ull) ^ (pairHi << 32u));
+                const bool hasBelt = SeedUniform(edgeState) < trait_field.VoronoiBeltShare;
+                const double edgeWidth = std::exp2(trait_field.VoronoiBeltSpread * (2.0 * SeedUniform(edgeState) - 1.0));
 
                 // Distance to the bisector between the two nearest seeds, about half the angle difference
                 const double edgeKm = 0.5 * (second - best) * k_PlanetRadiusKm;
                 const double widthJitter = 0.7 + 0.6 * Fbm3D(Scale3(w, trait_field.BeltFreq), noiseSeed + 2222u, 2);
-                const double x = std::clamp(1.0 - edgeKm / (trait_field.VoronoiBeltKm * widthJitter), 0.0, 1.0);
-                const double belt = x * x * (3.0 - 2.0 * x);
+                const double x = std::clamp(1.0 - edgeKm / (trait_field.VoronoiBeltKm * edgeWidth * widthJitter), 0.0, 1.0);
+                const double belt = hasBelt ? x * x * (3.0 - 2.0 * x) : 0.0;
                 const double cratonTrait = seedTrait[bestSeed];
                 const double trait = cratonTrait + (-0.95 - cratonTrait) * belt;
                 scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);

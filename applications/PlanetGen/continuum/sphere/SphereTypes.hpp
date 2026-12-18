@@ -63,6 +63,8 @@ namespace continuum::sphere
         double SwissShare;
         int32_t VoronoiCount;      // Voronoi: craton seeds on the whole sphere
         double VoronoiBeltKm;      // Voronoi: half-width of the weak belt along each cell edge
+        double VoronoiBeltShare;   // Voronoi: share of cell edges that have a belt (the rest: craton meets craton)
+        double VoronoiBeltSpread;  // Voronoi: per-edge width factor 2^(spread * u), u uniform in -1..1
     };
 
     enum class CycleStyleKind : uint8_t

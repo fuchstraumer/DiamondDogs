@@ -67,7 +67,7 @@ namespace continuum::sphere
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 500.0 },
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 500.0, .VoronoiBeltShare = 1.0, .VoronoiBeltSpread = 0.0 },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 0.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
             .HeatRift = HeatRiftSpec{ .Enabled = false, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
             .CycleStyle = CycleStyleKind::Legacy,
@@ -358,6 +358,14 @@ namespace continuum::sphere
             else if (arg.starts_with("--voronoi-cratons="))
             {
                 out_options.TraitField.VoronoiCount = std::clamp(std::stoi(std::string(arg.substr(18u))), 4, 400);
+            }
+            else if (arg.starts_with("--voronoi-belt-share="))
+            {
+                out_options.TraitField.VoronoiBeltShare = std::clamp(std::stod(std::string(arg.substr(21u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--voronoi-belt-spread="))
+            {
+                out_options.TraitField.VoronoiBeltSpread = std::clamp(std::stod(std::string(arg.substr(22u))), 0.0, 3.0);
             }
             else if (arg.starts_with("--voronoi-belt-km="))
             {
