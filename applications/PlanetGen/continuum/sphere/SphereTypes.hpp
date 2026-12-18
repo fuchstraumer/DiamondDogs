@@ -51,6 +51,7 @@ namespace continuum::sphere
         Fbm = 1,
         Cratons = 2,
         Swiss = 3,
+        Voronoi = 4,
     };
 
     struct TraitFieldSpec
@@ -60,6 +61,8 @@ namespace continuum::sphere
         double BeltFreq;
         double BeltWidth;
         double SwissShare;
+        int32_t VoronoiCount;      // Voronoi: craton seeds on the whole sphere
+        double VoronoiBeltKm;      // Voronoi: half-width of the weak belt along each cell edge
     };
 
     enum class CycleStyleKind : uint8_t
@@ -104,6 +107,17 @@ namespace continuum::sphere
 
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
     // ("Mantle sources") has the law.
+    // Shape of the supercontinent-cycle drive arcs. SegmentDeg > 0 cuts each drive arc into segments about that long,
+    // bent off the great circle by Bend (a fraction of the arc length), each with its own strength and on/off times.
+    // SegmentDeg = 0 keeps the straight arcs.
+    struct DriveShapeSpec
+    {
+        double SegmentDeg;
+        double Bend;
+        double StrengthJitter;
+        double TimeJitter;
+    };
+
     struct MantleSourceSpec
     {
         Vec3d Start;
@@ -174,6 +188,7 @@ namespace continuum::sphere
         int32_t BicgRestartIters;
         double CratonInteriorKm;
         TraitFieldSpec TraitField;
+        DriveShapeSpec DriveShape;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;

@@ -48,6 +48,8 @@ namespace continuum::sphere
         std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed,
                                                                double span_my,
                                                                CycleStyleKind cycle_style);
+        std::vector<MantleSourceSpec> SegmentDriveArcs(const std::vector<MantleSourceSpec>& sources, uint32_t seed,
+                                                       const DriveShapeSpec& shape);
         std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
                                                        double period_my, double on_my, double span_my);
         MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept;
@@ -68,7 +70,8 @@ namespace continuum::sphere
                                      CycleStyleKind cycle_style,
                                      double craton_interior_km,
                                      int32_t terrane_count,
-                                     const TraitFieldSpec& trait_field)
+                                     const TraitFieldSpec& trait_field,
+                                     const DriveShapeSpec& drive_shape)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -281,6 +284,11 @@ namespace continuum::sphere
             const bool tectonicV2 = cycle_style != CycleStyleKind::Legacy;
             SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, terrane_count, trait_field, scene);
             scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style);
+
+            if (drive_shape.SegmentDeg > 0.0)
+            {
+                scene.MantleSources = SegmentDriveArcs(scene.MantleSources, seed, drive_shape);
+            }
         }
         else
         {
@@ -1016,6 +1024,65 @@ namespace continuum::sphere
                 scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
             }
         }
+        else if (traits_enabled && trait_field.Kind == TraitFieldKind::Voronoi)
+        {
+            // Convex cratons: the cells of a spherical Voronoi diagram on noise-warped positions. Weak belts run along
+            // the cell edges with a set half-width, so no belt is thinner than that and the belts form a connected
+            // network (sutures between cratons). Each craton has its own stiffness; a few are weak mobile blocks.
+            uint64_t vstate = MixSeed64(static_cast<uint64_t>(noiseSeed) ^ 0x766f726f6e6f69ull);
+            const size_t seedCount = static_cast<size_t>(trait_field.VoronoiCount);
+            std::vector<Vec3d> seeds(seedCount);
+            std::vector<double> seedTrait(seedCount);
+            constexpr double k_VoronoiMobileShare = 0.15;
+
+            for (size_t s = 0u; s < seedCount; ++s)
+            {
+                seeds[s] = SeedDirection(vstate);
+                const bool mobile = SeedUniform(vstate) < k_VoronoiMobileShare;
+                seedTrait[s] = mobile ? (-0.35 + 0.2 * SeedUniform(vstate)) : (0.55 + 0.4 * SeedUniform(vstate));
+            }
+
+            for (const uint32_t i : landCells)
+            {
+                const Vec3d r = mesh.CellDirs[i];
+                const Vec3d pw = Scale3(r, k_NoiseWarpFreq);
+                const Vec3d warp
+                {
+                    Fbm3D(Add3(pw, Vec3d{ 3.1, -1.7, 0.5 }), noiseSeed + 101u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ -4.3, 2.9, -1.2 }), noiseSeed + 202u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ 1.4, 3.7, 2.3 }), noiseSeed + 303u, k_NoiseWarpOctaves) - 0.5,
+                };
+                const Vec3d w = Norm3(Add3(r, Scale3(warp, k_NoiseWarpAmp)));
+                double best = 4.0;
+                double second = 4.0;
+                size_t bestSeed = 0u;
+
+                for (size_t s = 0u; s < seedCount; ++s)
+                {
+                    const double angle = std::acos(std::clamp(Dot3(w, seeds[s]), -1.0, 1.0));
+
+                    if (angle < best)
+                    {
+                        second = best;
+                        best = angle;
+                        bestSeed = s;
+                    }
+                    else if (angle < second)
+                    {
+                        second = angle;
+                    }
+                }
+
+                // Distance to the bisector between the two nearest seeds, about half the angle difference
+                const double edgeKm = 0.5 * (second - best) * k_PlanetRadiusKm;
+                const double widthJitter = 0.7 + 0.6 * Fbm3D(Scale3(w, trait_field.BeltFreq), noiseSeed + 2222u, 2);
+                const double x = std::clamp(1.0 - edgeKm / (trait_field.VoronoiBeltKm * widthJitter), 0.0, 1.0);
+                const double belt = x * x * (3.0 - 2.0 * x);
+                const double cratonTrait = seedTrait[bestSeed];
+                const double trait = cratonTrait + (-0.95 - cratonTrait) * belt;
+                scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+            }
+        }
         else if (traits_enabled && landCells.size() >= 2u)
         {
             const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
@@ -1488,6 +1555,78 @@ namespace continuum::sphere
         }
 
         return sources;
+    }
+
+    std::vector<MantleSourceSpec> SegmentDriveArcs(const std::vector<MantleSourceSpec>& sources, uint32_t seed,
+                                                   const DriveShapeSpec& shape)
+    {
+        uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x7365676d656e74ull);
+        const double segmentRad = shape.SegmentDeg * std::numbers::pi / 180.0;
+        constexpr double k_MaxGapFrac = 0.08;
+        std::vector<MantleSourceSpec> out;
+        out.reserve(sources.size() * 4u);
+
+        for (const MantleSourceSpec& src : sources)
+        {
+            const Vec3d a = Norm3(src.Start);
+            const Vec3d b = Norm3(src.End);
+            const double arcRad = std::acos(std::clamp(Dot3(a, b), -1.0, 1.0));
+            const bool driveArc = (src.UpwellingKmPerMy != 0.0) && (src.DepositKm3PerYr == 0.0)
+                && (arcRad > 0.75 * segmentRad);
+
+            if (!driveArc)
+            {
+                out.push_back(src);
+                continue;
+            }
+
+            // The arc's scale (speed per unit of the summed kernel) stays the same for each segment, so the segments
+            // together give about the arc's field, times their own strength factor.
+            const MantleArc whole = MakeMantleArc(src);
+            const double wholeToward = MaxProfileSpeed(whole, false);
+            const double wholeAround = MaxProfileSpeed(whole, true);
+            const Vec3d axis = Norm3(Cross3(a, b));
+            const double phase1 = 2.0 * std::numbers::pi * SeedUniform(state);
+            const double phase2 = 2.0 * std::numbers::pi * SeedUniform(state);
+            const int32_t count = std::max(2, static_cast<int32_t>(std::lround(arcRad / segmentRad)));
+
+            const auto pointAt = [&](double t) noexcept -> Vec3d
+            {
+                const double angle = arcRad * t;
+                const Vec3d onArc = Add3(Scale3(a, std::cos(angle)), Scale3(Cross3(axis, a), std::sin(angle)));
+                const double wave = 0.6 * std::sin(std::numbers::pi * t + phase1)
+                    + 0.4 * std::sin(2.0 * std::numbers::pi * 1.3 * t + phase2);
+                return Norm3(Add3(onArc, Scale3(axis, shape.Bend * arcRad * wave)));
+            };
+
+            for (int32_t j = 0; j < count; ++j)
+            {
+                const double t0 = (static_cast<double>(j) + k_MaxGapFrac * SeedUniform(state)) / static_cast<double>(count);
+                const double t1 = (static_cast<double>(j + 1) - k_MaxGapFrac * SeedUniform(state)) / static_cast<double>(count);
+                const double strength = 1.0 + shape.StrengthJitter * (2.0 * SeedUniform(state) - 1.0);
+                MantleSourceSpec seg = src;
+                seg.Start = pointAt(t0);
+                seg.End = pointAt(t1);
+
+                const MantleArc part = MakeMantleArc(seg);
+                seg.UpwellingKmPerMy = src.UpwellingKmPerMy * strength * MaxProfileSpeed(part, false) / wholeToward;
+                seg.SwirlKmPerMy = (src.SwirlKmPerMy != 0.0)
+                    ? src.SwirlKmPerMy * strength * MaxProfileSpeed(part, true) / wholeAround
+                    : 0.0;
+                seg.SwellKm = src.SwellKm * strength;
+
+                // Sources that are on from t = 0 keep their start; the others switch on and off at their own times
+                if (src.StartMy > 0.0)
+                {
+                    seg.StartMy = src.StartMy + shape.TimeJitter * src.RampInMy * (2.0 * SeedUniform(state) - 1.0);
+                }
+
+                seg.EndMy = src.EndMy + shape.TimeJitter * src.RampOutMy * (2.0 * SeedUniform(state) - 1.0);
+                out.push_back(seg);
+            }
+        }
+
+        return out;
     }
 
     std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,

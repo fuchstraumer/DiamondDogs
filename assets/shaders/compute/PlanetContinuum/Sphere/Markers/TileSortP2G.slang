@@ -369,25 +369,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             kept[k].Meta = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
         }
 
-        // Metamorphic exhumation: crust deeply buried in an orogen and unroofed by >= 15 km
-        // exposes regional metamorphic basement and stamps its exhumation cooling clock once.
-        if (tSelf >= 28.0f)
-        {
-            for (uint k = 0u; k < keptCount; ++k)
-            {
-                const uint metaK = kept[k].Meta;
-                const uint famK = metaK & k_MarkerFamilyMask;
-                const float peakK = DecodePeakThick(metaK);
-
-                // Granitic craton stays granitic: the family sets column stiffness, and exhumed shield gneiss is not weak.
-                if (famK != 6u && famK != 2u && (peakK - tSelf) >= 15.0f)
-                {
-                    kept[k].Meta = (metaK & ~k_MarkerFamilyMask) | 6u;
-                    const float curLip = UnpackLipKm(kept[k].PackedHalfs);
-                    kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
-                }
-            }
-        }
+        // No metamorphic relabel on exhumation: the family sets the stiffness of the whole column, and a relabel made
+        // granitic cratons weak and weak orogen belts stiff. The exhumed-surface label waits for a surface-only bit.
 
         // LIPs always write lipKm cover and update the surface clock; basement q_k, terraneId, paleoLat, peaks,
         // and F reset only when basalt dominates the crustal column (thick rift trap / oceanic plateau).

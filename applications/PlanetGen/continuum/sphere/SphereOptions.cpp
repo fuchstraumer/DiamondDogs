@@ -67,7 +67,8 @@ namespace continuum::sphere
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25 },
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 220.0 },
+            .DriveShape = DriveShapeSpec{ .SegmentDeg = 0.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
@@ -303,9 +304,13 @@ namespace continuum::sphere
                 {
                     out_options.TraitField.Kind = TraitFieldKind::Swiss;
                 }
+                else if (val == "voronoi")
+                {
+                    out_options.TraitField.Kind = TraitFieldKind::Voronoi;
+                }
                 else
                 {
-                    std::cerr << std::format("Unknown --trait-field={} (expected fbm, cratons or swiss)\n", val);
+                    std::cerr << std::format("Unknown --trait-field={} (expected fbm, cratons, swiss or voronoi)\n", val);
                     return false;
                 }
             }
@@ -332,6 +337,30 @@ namespace continuum::sphere
             else if (arg.starts_with("--denude-shelf-km="))
             {
                 out_options.DenudeShelfKm = std::clamp(std::stod(std::string(arg.substr(18u))), 0.0, 3.0);
+            }
+            else if (arg.starts_with("--drive-segment-deg="))
+            {
+                out_options.DriveShape.SegmentDeg = std::clamp(std::stod(std::string(arg.substr(20u))), 0.0, 90.0);
+            }
+            else if (arg.starts_with("--drive-bend="))
+            {
+                out_options.DriveShape.Bend = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 0.5);
+            }
+            else if (arg.starts_with("--drive-strength-jitter="))
+            {
+                out_options.DriveShape.StrengthJitter = std::clamp(std::stod(std::string(arg.substr(24u))), 0.0, 0.9);
+            }
+            else if (arg.starts_with("--drive-time-jitter="))
+            {
+                out_options.DriveShape.TimeJitter = std::clamp(std::stod(std::string(arg.substr(20u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--voronoi-cratons="))
+            {
+                out_options.TraitField.VoronoiCount = std::clamp(std::stoi(std::string(arg.substr(18u))), 4, 400);
+            }
+            else if (arg.starts_with("--voronoi-belt-km="))
+            {
+                out_options.TraitField.VoronoiBeltKm = std::clamp(std::stod(std::string(arg.substr(18u))), 25.0, 1000.0);
             }
             else if (arg.starts_with("--swiss-share="))
             {

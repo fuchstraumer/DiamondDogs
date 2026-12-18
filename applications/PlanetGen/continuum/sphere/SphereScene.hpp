@@ -19,7 +19,8 @@ namespace continuum::sphere
                                                    CycleStyleKind cycle_style,
                                                    double craton_interior_km,
                                                    int32_t terrane_count,
-                                                   const TraitFieldSpec& trait_field);
+                                                   const TraitFieldSpec& trait_field,
+                                                   const DriveShapeSpec& drive_shape);
     [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                           std::span<const float> dynamic_topo_km,

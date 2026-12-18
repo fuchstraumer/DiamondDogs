@@ -140,6 +140,20 @@ al. (2007, EPSL 261), where mantle convection alternates between degree 1 and de
 A point upwelling under the supercontinent was tried first: it stretched the supercontinent radially into a ring of
 thin crust. A rift arc splits it into two blocks that drift apart.
 
+**Segmented drive (2026-12-18).** `--drive-segment-deg=D` (0 = off, the straight arcs) cuts each drive arc of the
+supercontinent cycle into segments about D degrees long (`SegmentDriveArcs`, host only; the shader is unchanged).
+The segments follow a bent path (`--drive-bend`, offset as a fraction of the arc length, default 0.15; two sine waves
+with seeded phases), leave small gaps (up to 8 % of a segment at each end), and each has its own strength
+(`--drive-strength-jitter`, default +-45 %) and on/off times (`--drive-time-jitter`, default +-35 % of the fade).
+Each segment keeps the whole arc's kernel scale, so the segments together give about the arc's field. Deposit
+sources (LIPs, hotspots) are not cut.
+
+o8 `s41` Swiss f4 settings, 400 My, segments 15 deg (`seg15_o8_swiss_f4_b20_f50`) against straight arcs
+(`nometa_o8_swiss_f4_b20_f50`): 77 sources (27); peak drive 68.5 km/My (57.5, from the strength jitter); land 40.5 %
+(43.5 %); Tmax 84.8 km (75.1); ledger 6.9e-8. The arcs bend and break, the belts and coasts change, but the ocean that
+opens at the breakup rift is still an oval: one smooth upwelling opens a smooth hole whatever the source line looks
+like. The rift must follow weak crust (heating-driven rifting, the next step) to break the oval.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
@@ -270,9 +284,11 @@ sink strips it first when it denudes a cell (infill is on top). Raw frames: `bas
 crustal column, and a stamp of sandstone/shale on 0.5 km of cover made 20 % of continental area soft (stiff fraction 60 %
 -> 39 % at 390 My, pixel noise in orogens). Read the cover from `BasinFill` over the basement family.
 
-**Metamorphic exhumation** (`TileSortP2G.slang`) relabels a marker metamorphic when it is unroofed by 15 km, except
-granitic markers: exhumed shield gneiss is not weak, and the family sets stiffness. Stiff continental fraction at
-280 My: 0.594 -> 0.628 (`nometa_o8_swiss_f4_b20_f50`). The board has the split of surface label from stiffness.
+**No metamorphic relabel.** Markers once became metamorphic (stiffness 0.10) when unroofed by 15 km. Because the family
+sets the stiffness of the whole column, that made exhumed granitic cratons weak (stiff continental fraction at 280 My
+0.594 without the guard, 0.628 with granitic spared) and made collapsing orogen belts stiff (shale -0.70 -> +0.10,
+about 4000 cells at 120 My), against the Wilson cycle (old sutures stay weak and rift again). The relabel is off; the
+board has the surface-only label.
 
 o8 `s41` Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5, 390 My (`basin_o8_swiss_f4_b20_f50`)
 against the same run without basins (`floor_o8_swiss_f4_t300`, margin 0.7):
@@ -301,6 +317,13 @@ turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012; the `
 Each octave samples at a position moved along the accumulated gradient, so crests branch and the gaps between them stay
 smooth. The weak share is set by rank, not by a noise threshold: `--swiss-share` (default 0.25) of the land is weak,
 with a soft edge of 5 % in rank.
+
+`--trait-field=voronoi` (2026-12-18) makes convex cratons: the cells of a spherical Voronoi diagram on noise-warped
+positions (`--voronoi-cratons`, default 28 seeds on the whole sphere). Weak belts run along the cell edges, with a
+half-width of `--voronoi-belt-km` (default 220 km) times a noise factor of 0.7 to 1.3 (`--belt-freq`), so no belt is
+thinner than about 150 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
++0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Swiss crests made long, thin, folded ribbons, the same failure
+as the folded ocean plates.
 
 o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off: median land 1.75 km fbm, 1.70 km
 cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the
