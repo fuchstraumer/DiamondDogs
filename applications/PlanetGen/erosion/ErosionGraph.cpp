@@ -142,7 +142,7 @@ namespace planet::erosion
                 }
 
                 pass.Bind("ScalarDstRW", even ? Keys::WaterB : Keys::WaterH, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
             };
             seq.AddIterated(makeKey("Erosion.Pass.Fill"), static_cast<uint32_t>(cfg.FillPasses), k_Trigger, k_Queue, fillPass);
 
@@ -199,7 +199,7 @@ namespace planet::erosion
                     }
 
                     pass.Bind("ScalarDstRW", even ? Keys::DrainAreaB : Keys::DrainArea, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                    pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
                 };
                 seq.AddIterated(makeKey("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue, areaJacobiPass);
             }
@@ -212,7 +212,7 @@ namespace planet::erosion
                 pass.Bind("SedimentSrcIn", Keys::SedimentB);
                 pass.Bind("ScalarSrcIn", (it.Index == 0u) ? Keys::TotalH : streamRing.Read(it));
                 pass.Bind("ScalarDstRW", streamRing.Write(it), loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
             };
             seq.AddIterated(makeKey("Erosion.Pass.StreamSolve"), static_cast<uint32_t>(cfg.StreamPasses), k_Trigger, k_Queue, streamSolvePass);
 

@@ -1,126 +1,165 @@
 implementing ErosionPatch;
 
-// 16x16 LDS tile Jacobi-implicit Braun & Willett (2013) stream power solver over MFD/D8 weights.
-// Solves h_i = (h0_i + sum_k c_ik * h_k) / (1 + sum_k c_ik) where h0_i is the pre-incision TotalHIn.
-// Running StreamLdsIters inner iterations per dispatch lets knickpoints retreat across the tile in one pass.
-groupshared float s_SpA[324];
-groupshared float s_SpB[324];
-groupshared float s_SpH0[324];
-groupshared float s_SpRate[324];
-groupshared uint2 s_SpMfd[324];
+// 1-wave (16x2 = 32 lanes) register-blocked 16x8 tile Jacobi-implicit Braun & Willett (2013) stream power.
+// Zero LDS, zero bank conflicts, zero workgroup barriers; exchanges neighbor heights via WaveReadLaneAt.
+internal float LoadStreamHeight(int gx, int gy, int w, int h)
+{
+    if (gx < 0 || gy < 0 || gx >= w || gy >= h)
+    {
+        return 0.0;
+    }
+
+    return ScalarSrcIn[CellIndex(uint(gx), uint(gy), Uniforms.Width)];
+}
+
+internal void AccumStreamNbr(float h_self, float h_nbr, uint w_byte, float rate_scaled, inout float num, inout float den)
+{
+    if (w_byte != 0u && h_nbr < h_self)
+    {
+        const float c = rate_scaled * float(w_byte);
+        num += c * h_nbr;
+        den += c;
+    }
+}
 
 [shader("compute")]
-[numthreads(16, 16, 1)]
-void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID, uint linear_id : SV_GroupIndex)
+[numthreads(16, 2, 1)]
+void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
 {
-    const int baseX = int(group_id.x) * 16 - 1;
-    const int baseY = int(group_id.y) * 16 - 1;
+    const uint lx = local_tid.x;
+    const uint halfY = local_tid.y;
+    const uint lane = (halfY * 16u) + lx;
+    const uint leftLane = (lx > 0u) ? (lane - 1u) : lane;
+    const uint rightLane = (lx < 15u) ? (lane + 1u) : lane;
+    const uint otherHalf = lane ^ 16u;
+
+    const int gx = int(group_id.x) * 16 + int(lx);
+    const int yBase = int(group_id.y) * 8 + int(halfY) * 4;
     const int w = int(Uniforms.Width);
     const int h = int(Uniforms.Height);
     const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
+    const float inv255 = 1.0 / 255.0;
 
-    for (uint slot = linear_id; slot < 324u; slot += 256u)
+    float hCur[4];
+    float h0[4];
+    float rate[4];
+    uint2 mfd[4];
+
+    [unroll]
+    for (int r = 0; r < 4; ++r)
     {
-        const int lx = int(slot % 18u);
-        const int ly = int(slot / 18u);
-        const int gx = baseX + lx;
-        const int gy = baseY + ly;
+        const int gy = yBase + r;
 
         if (gx < 0 || gy < 0 || gx >= w || gy >= h)
         {
-            s_SpA[slot] = 0.0;
-            s_SpB[slot] = 0.0;
-            s_SpH0[slot] = 0.0;
-            s_SpRate[slot] = 0.0;
-            s_SpMfd[slot] = uint2(0u, 0u);
+            hCur[r] = 0.0;
+            h0[r] = 0.0;
+            rate[r] = 0.0;
+            mfd[r] = uint2(0u, 0u);
         }
         else
         {
             const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
-            const float h0 = TotalHIn[idx];
-            const float hCur = ScalarSrcIn[idx];
             const bool fixedCell = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
-            float rate = 0.0;
+            h0[r] = TotalHIn[idx];
+            hCur[r] = ScalarSrcIn[idx];
 
-            if (!fixedCell)
+            if (fixedCell)
+            {
+                rate[r] = 0.0;
+                mfd[r] = uint2(0u, 0u);
+            }
+            else
             {
                 const float area = max(DrainAreaIn[idx], Uniforms.CellAreaM2);
                 const float kEff = RockPropsIn[idx].x;
                 const float kUse = (SedimentSrcIn[idx] > 0.01) ? (kEff * 2.0) : kEff;
-                rate = kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale;
+                rate[r] = kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255;
+                mfd[r] = MfdWeightsIn[idx];
             }
-
-            s_SpA[slot] = hCur;
-            s_SpB[slot] = hCur;
-            s_SpH0[slot] = h0;
-            s_SpRate[slot] = rate;
-            s_SpMfd[slot] = fixedCell ? uint2(0u, 0u) : MfdWeightsIn[idx];
         }
     }
 
-    GroupMemoryBarrierWithGroupSync();
+    const float haloTop = (halfY == 0u) ? LoadStreamHeight(gx, yBase - 1, w, h) : 0.0;
+    const float haloBot = (halfY == 1u) ? LoadStreamHeight(gx, yBase + 4, w, h) : 0.0;
+    float haloL[6];
+    float haloR[6];
 
-    const uint lx = local_tid.x + 1u;
-    const uint ly = local_tid.y + 1u;
-    const uint selfSlot = (ly * 18u) + lx;
-    const uint gx = group_id.x * 16u + local_tid.x;
-    const uint gy = group_id.y * 16u + local_tid.y;
-    const bool inBounds = (gx < Uniforms.Width && gy < Uniforms.Height);
+    [unroll]
+    for (int k = 0; k < 6; ++k)
+    {
+        haloL[k] = (lx == 0u) ? LoadStreamHeight(gx - 1, yBase + k - 1, w, h) : 0.0;
+        haloR[k] = (lx == 15u) ? LoadStreamHeight(gx + 1, yBase + k - 1, w, h) : 0.0;
+    }
+
     const uint iters = max(Uniforms.StreamLdsIters, 1u);
-    const float h0Self = s_SpH0[selfSlot];
-    const float rateSelf = s_SpRate[selfSlot];
-    const uint2 mfdSelf = s_SpMfd[selfSlot];
 
     for (uint iter = 0u; iter < iters; ++iter)
     {
-        const bool readA = (iter & 1u) == 0u;
-        float hNext = h0Self;
+        const float seamOut = (halfY == 0u) ? hCur[3] : hCur[0];
+        const float seamIn = WaveReadLaneAt(seamOut, otherHalf);
 
-        if (inBounds && rateSelf > 0.0)
+        float c[6];
+        c[0] = (halfY == 0u) ? haloTop : seamIn;
+        c[1] = hCur[0];
+        c[2] = hCur[1];
+        c[3] = hCur[2];
+        c[4] = hCur[3];
+        c[5] = (halfY == 0u) ? seamIn : haloBot;
+
+        float l[6];
+        float rg[6];
+
+        [unroll]
+        for (int k = 0; k < 6; ++k)
         {
-            const float hSelfCur = readA ? s_SpA[selfSlot] : s_SpB[selfSlot];
-            float num = h0Self;
-            float den = 1.0;
+            const float shL = WaveReadLaneAt(c[k], leftLane);
+            const float shR = WaveReadLaneAt(c[k], rightLane);
+            l[k] = (lx > 0u) ? shL : haloL[k];
+            rg[k] = (lx < 15u) ? shR : haloR[k];
+        }
 
-            [unroll]
-            for (int k = 0; k < 8; ++k)
+        [unroll]
+        for (int r = 0; r < 4; ++r)
+        {
+            const float rt = rate[r];
+
+            if (rt > 0.0)
             {
-                const uint wByte = UnpackMfdByte(mfdSelf, uint(k));
+                const int k = r + 1;
+                const float hSelf = hCur[r];
+                const float rtDiag = rt * k_InvSqrt2;
+                const uint lo = mfd[r].x;
+                const uint hi = mfd[r].y;
+                float num = h0[r];
+                float den = 1.0;
 
-                if (wByte != 0u)
-                {
-                    const uint nSlot = uint((int(ly) + k_D8Offset[k].y) * 18 + (int(lx) + k_D8Offset[k].x));
-                    const float hNbr = readA ? s_SpA[nSlot] : s_SpB[nSlot];
+                AccumStreamNbr(hSelf, rg[k],     (lo >>  0u) & 0xFFu, rt,     num, den);
+                AccumStreamNbr(hSelf, rg[k - 1], (lo >>  8u) & 0xFFu, rtDiag, num, den);
+                AccumStreamNbr(hSelf, c[k - 1],  (lo >> 16u) & 0xFFu, rt,     num, den);
+                AccumStreamNbr(hSelf, l[k - 1],  (lo >> 24u) & 0xFFu, rtDiag, num, den);
+                AccumStreamNbr(hSelf, l[k],      (hi >>  0u) & 0xFFu, rt,     num, den);
+                AccumStreamNbr(hSelf, l[k + 1],  (hi >>  8u) & 0xFFu, rtDiag, num, den);
+                AccumStreamNbr(hSelf, c[k + 1],  (hi >> 16u) & 0xFFu, rt,     num, den);
+                AccumStreamNbr(hSelf, rg[k + 1], (hi >> 24u) & 0xFFu, rtDiag, num, den);
 
-                    if (hNbr < hSelfCur)
-                    {
-                        const float c = rateSelf * (float(wByte) * (1.0 / 255.0)) * k_D8InvDistScale[k];
-                        num += c * hNbr;
-                        den += c;
-                    }
-                }
+                hCur[r] = min(h0[r], num / den);
             }
-
-            hNext = min(h0Self, num / den);
         }
-
-        if (readA)
-        {
-            s_SpB[selfSlot] = hNext;
-        }
-        else
-        {
-            s_SpA[selfSlot] = hNext;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
     }
 
-    if (inBounds)
+    if (gx < w)
     {
-        const uint idx = CellIndex(gx, gy, Uniforms.Width);
-        const bool finalInB = (iters & 1u) == 1u;
-        ScalarDstRW[idx] = finalInB ? s_SpB[selfSlot] : s_SpA[selfSlot];
+        [unroll]
+        for (int r = 0; r < 4; ++r)
+        {
+            const int gy = yBase + r;
+
+            if (gy < h)
+            {
+                ScalarDstRW[CellIndex(uint(gx), uint(gy), Uniforms.Width)] = hCur[r];
+            }
+        }
     }
 }
 
