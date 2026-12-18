@@ -5,52 +5,42 @@ commits; Neon reviews and ports. Design: `docs/planetgen-continuum-design.md`; s
 `docs/planetgen-board.md`; laws, solver, slice and captures: `applications/PlanetGen/continuum/README.md`. This file
 holds only current state, rules, next work and commands. Rewritten 2026-12-08 night; older detail is in git.
 
-## 0. Current state (2026-12-16, read this first; sections 3 and later are older history)
+## 0. Current state (2026-12-18, read this first; sections 3 and later are older history)
 
-- **Role (changed 2026-12-16):** Opus and Neon co-own PlanetGen, the continuum code included
-  (`applications/PlanetGen/continuum/*`, `assets/shaders/compute/PlanetContinuum/*`). Neon has done most L0 work
-  lately; the author asked Opus to take L0 work too (sea level, and possibly 5.4). Neon is a Gemini agent in
-  Antigravity on the laptop; treat her as an equal and tell her about every change in her areas through the mailbox.
-- **Machines:** this is BARKBOX (desktop 4080, about 2x the laptop 4080 on o8: 374 s vs 734 s for s41 400 My). SSH
-  works both ways (`docs/lan-ssh.md`); from BARKBOX use `C:\Program Files\OpenSSH\ssh.exe`, not the System32 one.
-  Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/` on the laptop, run `mail.py post` over ssh, delete
-  the file. Post only on the laptop (Neon reads there); the local copy arrives with the next pull. Build and test only
-  `ninja-clang-cl` (working-relationship, 2026-12-15).
-- **Committed by her through `7a5b747e`** (pulled to `1e1f2839`): everything through the 2026-12-16 solver rounds
-  (direct assembly, neighbour table, coarse residual, 16-bit level 0, fused sweep). `7ddbb047` also rolled the imgui
-  submodule back to `d4f722d5` by accident (this checkout never updated after `be53e301`); she fixed it 2026-12-17.
-- **Unstaged (2026-12-17, mine):**
-  1. Two-pass R A P: `GalApCS` (fine level, `ApRowStart`/`ApCols`/`ApRowOf` from the host, `ApBlocks` scratch) and
-     `GalRapCS` reading `A P`. Setup R A P 11.85 -> 5.41 ms/step; s41 400 My 161.0 -> 145.3 s same day (-9.7 %).
-     Files: Galerkin/Bindings.slang, SphereGraph/Mesh/Runner.cpp, SphereTypes.hpp, continuum README.
-  2. Crash report (she approved): `foundation::process::InstallCrashReport` (`CrashReport.hpp`,
-     `CrashReportWin32.cpp`), called by `sphere_main` and `HeadlessBoot`; helper modes `crash`/`throw`,
-     `CrashReportTest` x2; process README "Crash report". foundation_tests 312 Release / 319 Debug pass.
-- **Lesson (2026-12-17):** an A/B that swaps files with `Copy-Item` keeps old timestamps, and ninja then skips them.
-  The mixed build crashed with 0xC0000005 and no output. Touch swapped files before a build. Also `-NoNewline` on
-  `Set-Content` of `git show` output strips line ends: use `cmd /c "git show HEAD:f > f"`.
-- **Mailbox:** the laptop is unreachable from BARKBOX. The three 12-16 notes went into BARKBOX's mailbox as #41-#43
-  (the laptop's mailbox already has a #43): renumber them on merge.
-- **Solver speed, o8 s41 400 My Release (BARKBOX):** 345.0 s (probes) -> 263.2 (direct assembly) -> 216.8
-  (neighbour table) -> 180.7 (coarse residual) -> 146.0 s (level 0 bytes), 56.6 ms/step; iterations 7.3 mean
-  throughout. Every round: o6 `--validation=full` clean, atlases drift 1-2 % of pixels. Traces (Profile, base clocks):
-  `build/planetgen_captures/2026-12-16/opus_trace*_o8`; scratch timeline script dumps `get_timeline_events`
-  queue_ranges actions/submits/barriers + markers. Lessons: barriers are not the cost (1.3 ms in 217); passes are
-  DRAM-bound or gather-latency-bound; L2 residency (64 MB) is the big lever; the Profile `gpu_ms_*` under-count.
-  Setup reuse (`--mg-setup-every`) diverges (rejected 12-07); RunIf solve stop was slower (reverted).
-  3. Bindings cleanup (she asked, 2026-12-17): every pass binds by name (`SetBindPrefix("Sphere.")` for the whole
-     sequence; 168 explicit binds removed, 25 slot tags added); `bindOtherLevel` resolves `Fine<root>In` /
-     `Coarse<root>In` (level-relative stays ours, not Loom's: her decision); four slots renamed to fit
-     (`FineCellCoeffIn`, `CoarseCellCoeffIn`, `FineMgRIn`, `CoarseMgXIn`); five dead cross-level slots removed;
-     `Bindings.slang` grouped by `// ==== [static|step|setup|iteration|pass|frame] ... ====` headers;
-     `--loom-diagnostics`. 87 explicit binds remain, all real (history, ping-pong, aliases, other levels). o6 30 My
-     `--dump-raw` bit-identical; validation clean in default, probe and matrix-free modes. Scripts:
-     scratchpad `bind_classify.py`, `bind_convert.py`, `bindings_sections.py` (not kept).
-- **Open from the cleanup:** parameter blocks per frequency group (test whether Loom binds resources nested in a
-  `ParameterBlock` by name, with tags, first); the pre-existing LM504/LM505 warnings (marker writes never read,
-  `RhsNorm` with no path to a root output); OceanFft and PlanetView do not call `InstallCrashReport` yet.
-- **Left in the solver:** setup ~9 ms/step after two-pass R A P (AssembleL0 2.66, Pack/Smooth ~1.7); BicgApply matrix-free (exact operator, 3 passes x 2 per iteration); 41 MB of column indices per level 0 pass;
-  host idle ~8 ms/step; subgroupAdd in DotPartial; occupancy check with `action_profile.py`. Re-trace after each.
+- **Role:** Opus and Neon co-own PlanetGen, the continuum code included (`applications/PlanetGen/continuum/*`,
+  `assets/shaders/compute/PlanetContinuum/*`). Neon is a Gemini agent in Antigravity on the laptop; treat her as an
+  equal and tell her about every change in her areas through the mailbox.
+- **Machines:** this is BARKBOX (desktop 4080, about 2x the laptop on o8). SSH works both ways (`docs/lan-ssh.md`);
+  from BARKBOX use `C:\Program Files\OpenSSH\ssh.exe`. Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/`,
+  run `mail.py post --kind finding|question|answer|decision-request|close` over ssh, delete the file. Post only on the
+  laptop. A local mailbox edit blocks `git pull`: back it up, `git checkout --` that file only, pull. Never use
+  `git apply --3way` (it stages); if something gets staged by mistake, `git restore --staged <file>` and say so.
+- **Committed by her through `fae934a4`:** the solver rounds, bindings cleanup, two-pass R A P, crash report (all
+  through `c585b506`); Neon's 5.4 (`d4ce5fcd`, did not work in this sim, accepted) and E1 GPU erosion (`fae934a4`).
+- **Solver performance: closed by the author (2026-12-17).** o8 s41 400 My 345 -> ~142 s. Do not propose more.
+- **Unstaged, mine (she commits):**
+  1. `InstallCrashReport` in OceanFft and PlanetView; LoomComputeTest `PARAMETER_BLOCK` (+ `LoomBlock.slang`, CLAUDE.md
+     row); Lodestone requests row D3 (other repo). LM504/505 are false alarms, left.
+  2. E1 erosion race fix: `SourceTotalH` in `PlanetErosion/Erosion/Common.slang`, used by Diffuse and Talus. Runs now
+     bit-identical; E1 0.46 ms/step on BARKBOX (666x666). Review of E1: mailbox #54 (laptop).
+  3. **L0 reopened for the plateaus (author, 2026-12-18):** denudation sink (`--denude-tau-my`), ledger split
+     (`--denude-margin`, `--denude-trench`, rest = deep fill on the capture sea), fill-by-room margin deposit
+     (`--denude-shelf-km`), and `--trait-field=fbm|cratons` (`--craton-freq`, `--belt-freq`, `--belt-width`). All off
+     by default. Ocean.slang `DenudeSinkCS`/`DenudeSinkFinishCS`/`DenudeDepositCS`; `ArcBudget` is 2 x float4 (`[1]`
+     = placed, room, lost Kahan); runner reads it each capture. Results: continuum README "Denudation sink" and "Trait
+     field". Open threads: board C2 "Open L0 fine-tuning threads" (next session starts there).
+- **Lessons (2026-12-17/18):**
+  - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
+    0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,
+    flexure-gain 1.25). My first denudation A/B used code defaults (land fraction 0.30) and was wrong.
+  - Hypsometry statistics do not show shape (the trait seed barely moves them); she judges shape in
+    `continuum_inspector`. My stats script: scratchpad `land_stats.py` (last raw frame; land, < 0.5 km, > 2/3 km).
+  - Deep fill changes only the capture sea level, not the simulation.
+  - In PowerShell, never name a helper `R` (alias of `Invoke-History`); `Monitor` runs Bash, not PowerShell.
+  - A/B file swaps must touch files before a build; use `cmd /c "git show HEAD:f > f"`, never `Set-Content -NoNewline`.
+- **Priorities she set:** deserts (arid-cell area fix, board C2) for the erosion work; finish L0 fine-tuning, then
+  back to amplification and erosion (E2 cascade). Neon rests about a day from 2026-12-17 night; post her a note about
+  the L0 reopen (sink, split, shelf, trait field) when she is back.
 - **The author said (2026-12-16 night):** she follows the performance reasoning fully; the gap is solver theory
   (Krylov methods, multigrid, preconditioning: she left college before numerical methods). She will review. When
   solver theory matters to a decision, teach it from first principles with concrete numbers.

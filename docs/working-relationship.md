@@ -201,6 +201,9 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   counts as the verification, a one-off that does not repeat is closed, and small leftovers go to the handbook, not to
   another round. She values the side work ("I appreciate you taking this digression"), and she also wants the main
   line (Loom) to move. Offer to close, with what is left, rather than proposing more checks.
+  Again on 2026-12-17: after the solver went 345 -> 137 s and the last lever measured at a few percent, she closed
+  performance ("we got huge returns already"). When the remaining wins are small and need riskier changes, say so and
+  offer to stop.
 
 - **She wants her hands back on the shaders** (2026-11-26). After a week where agents wrote the Loom port, the atoll
   work, the live map, the tooling, rifting and the erosion budget, she said she is "losing touch with these shaders".

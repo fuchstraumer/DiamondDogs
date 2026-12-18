@@ -57,9 +57,14 @@ namespace continuum::sphere
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
             .ErosionDKm2PerMy = 0.0,
+            .DenudeTauMy = 0.0,
+            .DenudeMarginShare = 0.7,
+            .DenudeTrenchShare = 0.2,
+            .DenudeShelfKm = 0.15,
             .EdotTauMy = k_TauEMy,
             .BicgRestartIters = k_BicgRestartIters,
             .CratonInteriorKm = 36.0,
+            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Fbm, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10 },
             .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
@@ -266,6 +271,52 @@ namespace continuum::sphere
             else if (arg.starts_with("--erosion-d="))
             {
                 out_options.ErosionDKm2PerMy = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5000.0);
+            }
+            else if (arg.starts_with("--denude-tau-my="))
+            {
+                out_options.DenudeTauMy = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 100000.0);
+            }
+            else if (arg.starts_with("--denude-margin="))
+            {
+                out_options.DenudeMarginShare = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--denude-trench="))
+            {
+                out_options.DenudeTrenchShare = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 1.0);
+            }
+            else if (arg.starts_with("--trait-field="))
+            {
+                const std::string_view val = arg.substr(14u);
+
+                if (val == "fbm")
+                {
+                    out_options.TraitField.Kind = TraitFieldKind::Fbm;
+                }
+                else if (val == "cratons")
+                {
+                    out_options.TraitField.Kind = TraitFieldKind::Cratons;
+                }
+                else
+                {
+                    std::cerr << std::format("Unknown --trait-field={} (expected fbm or cratons)\n", val);
+                    return false;
+                }
+            }
+            else if (arg.starts_with("--craton-freq="))
+            {
+                out_options.TraitField.CratonFreq = std::clamp(std::stod(std::string(arg.substr(14u))), 0.5, 16.0);
+            }
+            else if (arg.starts_with("--belt-freq="))
+            {
+                out_options.TraitField.BeltFreq = std::clamp(std::stod(std::string(arg.substr(12u))), 0.5, 32.0);
+            }
+            else if (arg.starts_with("--denude-shelf-km="))
+            {
+                out_options.DenudeShelfKm = std::clamp(std::stod(std::string(arg.substr(18u))), 0.0, 3.0);
+            }
+            else if (arg.starts_with("--belt-width="))
+            {
+                out_options.TraitField.BeltWidth = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 0.5);
             }
             else if (arg.starts_with("--craton-interior-km="))
             {

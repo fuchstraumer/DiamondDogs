@@ -69,6 +69,12 @@ struct SphereUniforms
     float ErosionWMax;
     float ErosionSeaKm;
     float ArcReturnRatio;
+    // Land denudation sink (Ocean.slang, DenudeSinkCS): crust removed per step per km of freeboard (km/km).
+    float DenudeFrac;
+    // Share of the removed volume put back on submerged margin crust (DenudeDepositCS); the rest leaves the crust.
+    float DenudeMarginShare;
+    // Depth below the reference sea that margin deposits fill up to (km).
+    float DenudeShelfKm;
 };
 
 // Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)

@@ -38,6 +38,7 @@
 #include "PassStatements.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
+#include "process/CrashReport.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiFlags.hpp"
@@ -1153,6 +1154,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    foundation::process::InstallCrashReport();
     const AppCommandLine cli = ParseCommandLine(argc, argv);
 
     const PlatformWindowCreateInfo windowInfo

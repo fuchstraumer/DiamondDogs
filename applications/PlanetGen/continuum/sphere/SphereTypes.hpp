@@ -33,6 +33,23 @@ namespace continuum::sphere
         Steppes = 1,
     };
 
+    // Initial trait (stiffness) field of noise_earth. Fbm: rank-equalized warped fBm (the original). Cratons: round
+    // one-octave blobs crossed by long sinuous weak belts (ridged noise).
+    enum class TraitFieldKind : uint8_t
+    {
+        Invalid = 0,
+        Fbm = 1,
+        Cratons = 2,
+    };
+
+    struct TraitFieldSpec
+    {
+        TraitFieldKind Kind;
+        double CratonFreq;
+        double BeltFreq;
+        double BeltWidth;
+    };
+
     enum class CycleStyleKind : uint8_t
     {
         Invalid = 0,
@@ -134,9 +151,14 @@ namespace continuum::sphere
         double DynamicTopoScale;
         double HotspotScale;
         double ErosionDKm2PerMy;
+        double DenudeTauMy;
+        double DenudeMarginShare;
+        double DenudeTrenchShare;
+        double DenudeShelfKm;
         double EdotTauMy;
         int32_t BicgRestartIters;
         double CratonInteriorKm;
+        TraitFieldSpec TraitField;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
@@ -224,6 +246,7 @@ namespace continuum::sphere
         int32_t ChannelSubsteps;
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
+        bool Denude;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -374,6 +397,8 @@ namespace continuum::sphere
         double FinalVolKm3;
         double FinalPlumeVolKm3;
         double FinalSubductedVolKm3;
+        double FinalDenudedVolKm3;
+        double FinalDeepFillVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
         double FinalLandFrac;

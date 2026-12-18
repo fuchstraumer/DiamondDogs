@@ -63,7 +63,8 @@ int main(int argc, char** argv)
                                                    options.LandFraction,
                                                    options.CycleStyle,
                                                    options.CratonInteriorKm,
-                                                   options.TerraneCount);
+                                                   options.TerraneCount,
+                                                   options.TraitField);
 
     if (mesh.Order < k_MgCoarsestOrder)
     {

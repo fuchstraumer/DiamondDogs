@@ -21,6 +21,7 @@
 #include "PlanetGraph.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
+#include "process/CrashReport.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiSystem.hpp"
@@ -847,6 +848,7 @@ namespace
 
 int main(int argc, char** argv)
 {
+    foundation::process::InstallCrashReport();
     const std::vector<std::string_view> arguments(argv + 1, argv + argc);
     const std::expected<planet_view::ViewOptions, std::string> options = planet_view::ParseViewOptions(arguments);
 

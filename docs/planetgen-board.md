@@ -87,9 +87,54 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
 - **2026-12-17 Opus: bindings cleanup (mailbox #45 on BARKBOX).** Every sphere pass binds by name; explicit binds only
   for history, ping-pong, aliases, and `Fine<root>In`/`Coarse<root>In` (`bindOtherLevel`). `Bindings.slang` grouped
   by binding frequency. Output bit-identical. New shader slots: tag them, and add no `pass.Bind` that repeats a tag.
+- **2026-12-17 Opus: solver performance closed (the author: good enough).** The last ~7 ms/step of GPU idle is
+  per-submit latency (0.27 ms Tick + ~0.67 ms driver) in the BiCGStab host loop; details in the continuum README.
+- **2026-12-17 Opus: parameter blocks proven, parked.** LoomComputeTest `PARAMETER_BLOCK` binds a `ParameterBlock`'s
+  data and nested buffers with `BindByName` (tags kept on the fields). The sphere waits for Lodestone row D3 (tags on
+  the block variable, unique nested names). When D3 is done: group `Bindings.slang` into one block per frequency header.
 - **Open:** the moat fill could be exported as foreland sediment for strata. Mirror `c_n`/`c_t` in `mg_sphere_proto.py` / `mg_galerkin_proto.py` before replaying new solve dumps.
 
 ### C2. PlanetView terrain and L1 (Opus and Neon)
+
+- **2026-12-18 Opus: L0 denudation sink + ledger split (unstaged; L0 reopened for this, author's call).**
+  `--denude-tau-my`, `--denude-margin`, `--denude-trench`, off by default; continuum README "Denudation sink". o8 s41
+  400 My, standard flags, tau 300 / margin 0.7 / trench 0.3: median land height 1.75 -> 0.88 km, land above 3 km
+  25 -> 12 %, land 43 -> 50 %. The author liked tau 300 / margin 0.7 best by eye. Margin pile-up (speckle) fixed with
+  `--denude-shelf-km` (fill by room). `--trait-field=cratons` (`--craton-freq`, `--belt-freq`, `--belt-width`) added.
+  Everything unstaged, off by default. Runs: `build/planetgen_captures/2026-12-18/{den3,crat,shelf}_o8_*`.
+- **Open L0 fine-tuning threads (author, 2026-12-18; next session starts here):**
+  1. Pick defaults for the sink (her eye: tau 300 / margin 0.7, trench 0.3, no deep fill) and the trait field.
+  2. Shelf target sits ~20 m from the capture sea: try `--denude-shelf-km=0.3`; real fix: sink against the actual sea
+     level per step (today the sea is solved only at capture time on the CPU).
+  3. Belts still too thin (her eye, `crat_o8_*`); judge `shelf_o8_wide_*` (belt-freq 2, width 0.18).
+  4. Swiss noise for the soft terranes / belts: branching, dendritic suture networks as a third `--trait-field` mode.
+  5. Deep fill over-raises the sea (2.1e8 km^3 over the ocean = +0.65 km). Keep as a "flooded world" knob, but size it
+     (compaction, subducted share) before it is a default.
+  6. `--water-scale` on the capture sea level solve: mostly-land worlds (the Endless Space 2 steppes concept).
+  7. Parameterization over standardization: Earth-like is one preset; collect the knobs into presets later.
+- **Later: NoiseGraph as the L0 input stage (author, 2026-12-18).** `SeedNoiseContinents` is a hand-written CPU noise
+  graph (warp, fBm, percentile land threshold, coast distance, rank + tanh trait). Port it to NoiseGraph nodes on a
+  HEALPix sphere grid, writing `T0`/`Trait0`/drive straight into Loom imports, keyed by the content compiler. New node
+  kinds: percentile selection (GPU sort or histogram) and a distance transform (JFA). Gives o6 runs near live (o6
+  400 My is ~5 s). Her design area (content graph): plan with her, do not start.
+- **Later (author, 2026-12-18): anti-plateau "bias" in three stages**, after the L0 denudation ledger split lands:
+  1. L0: weight denudation by activity, rate ~ freeboard x (1 - activity from `Edot`): old quiet high crust comes
+     down (gravitational collapse), young belts are spared. Goes into `DenudeSinkCS`.
+  2. L1: unsharp mask or bias curve on the uplift guide U before erosion (erosion plan s3.1: shape U and K, never
+     stamp height). Concentrates uplift into belts that erosion turns into ridges.
+  3. After erosion (PlanetView / L1 output): local, Gaea-style bias, h' = lo + (hi - lo) ((h - lo)/(hi - lo))^gamma
+     with lo/hi from a blurred window, sea level pinned. gamma > 1 sharpens, < 1 bulges. Look only; never in L0.
+  A global height curve cannot break a flat plateau (it only re-maps heights), which is why stage 1 comes first.
+
+- **PRIORITY (author, 2026-12-17): deserts as soon as possible.** `ErosionAreaJacobiTileCS` gathers inflow only when
+  `localA > 0`, so a land cell with zero precipitation and no edge inflow drops all inflow and rivers stop at it. Fix:
+  an explicit ocean bit per row (as `pinnedMask` in the fill pass), gather for every land cell. Check the exact mode
+  too (`ErosionAreaExactInitCS` is fine: it keys on the ocean test). Then a zero-precipitation test patch: a river from
+  a wet upland must cross the dry cells and reach the sea (mailbox #54 item 6).
+
+- **2026-12-17 Opus: handed to Neon and the author on the laptop (mailbox #50).** 5.4 (accreted terranes) did not
+  work in this sim; the author accepts that, and Neon owes a short 5.4 note. Next: amplification, the rock-layer
+  parameters (`docs/PlanetGenRockLayerErosionParameters.md`), then terrain plan T0 to T2.
 
 - **2026-12-16 Opus:** PlanetView imports captures (elevation law in `raw_frames.json`); it must add `dynamic_topo` to
   h_airy + h_flex. The fold preview is dropped (25-50 km cells cannot show 0.1-20 km folds); next is the

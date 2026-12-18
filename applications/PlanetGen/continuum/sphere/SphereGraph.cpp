@@ -122,6 +122,7 @@ namespace continuum::sphere
             .ChannelSubsteps = channelSubsteps,
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
+            .Denude = options.DenudeTauMy > 0.0,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,
@@ -177,7 +178,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
+        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 8 });
         graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
@@ -1471,6 +1472,35 @@ namespace continuum::sphere
                     pass.DispatchThreads(k_ReduceThreads, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.ForearcSinkFinish"), k_Trigger, k_Queue, forearcSinkFinish);
+
+                // Land denudation sink (--denude-tau-my): freeboard relaxes toward the reference sea level
+                if (cfg.Denude)
+                {
+                    const auto denudeSink = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "DenudeSinkCS");
+                        pass.BindByName(sc::DenudeSinkCS::Bindings);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey("Sphere.DenudeSink"), k_Trigger, k_Queue, denudeSink);
+
+                    const auto denudeSinkFinish = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "DenudeSinkFinishCS");
+                        pass.BindByName(sc::DenudeSinkFinishCS::Bindings);
+                        pass.StaticParams(DenudeSinkFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
+                        pass.DispatchThreads(k_ReduceThreads, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey("Sphere.DenudeSinkFinish"), k_Trigger, k_Queue, denudeSinkFinish);
+
+                    const auto denudeDeposit = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ContinuumSphere", "DenudeDepositCS");
+                        pass.BindByName(sc::DenudeDepositCS::Bindings);
+                        pass.DispatchThreads(cfg.CellCount, 1, 1);
+                    };
+                    seq.AddDispatch(makeKey("Sphere.DenudeDeposit"), k_Trigger, k_Queue, denudeDeposit);
+                }
             }
 
             // -----------------------------------------------------------------

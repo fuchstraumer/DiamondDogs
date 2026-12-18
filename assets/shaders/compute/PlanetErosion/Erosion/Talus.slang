@@ -60,7 +60,7 @@ void ErosionTalusCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float hSelf = TotalHIn[idx];
+    const float hSelf = bed + sed + ice;
     const float4 propsSelf = RockPropsIn[idx];
     float bedOut = 0.0;
     float sedOut = 0.0;
@@ -78,7 +78,7 @@ void ErosionTalusCS(uint3 tid : SV_DispatchThreadID)
         }
 
         const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
-        const float hNbr = TotalHIn[nIdx];
+        const float hNbr = SourceTotalH(nIdx);
         const float distM = Uniforms.DxM * k_D8DistScale[k];
 
         if (hSelf > hNbr)

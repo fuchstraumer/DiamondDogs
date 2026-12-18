@@ -39,6 +39,7 @@ namespace continuum::sphere
                                  bool tectonic_v2,
                                  double craton_interior_km,
                                  int32_t terrane_count,
+                                 const TraitFieldSpec& trait_field,
                                  SphereSceneData& scene);
         std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
         double SeedUniform(uint64_t& state) noexcept;
@@ -65,7 +66,8 @@ namespace continuum::sphere
                                      double land_fraction,
                                      CycleStyleKind cycle_style,
                                      double craton_interior_km,
-                                     int32_t terrane_count)
+                                     int32_t terrane_count,
+                                     const TraitFieldSpec& trait_field)
     {
         SphereSceneData scene{};
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -276,7 +278,7 @@ namespace continuum::sphere
         if (noiseContinents)
         {
             const bool tectonicV2 = cycle_style != CycleStyleKind::Legacy;
-            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, terrane_count, scene);
+            SeedNoiseContinents(mesh, seed, land_fraction, traits_enabled, tectonicV2, craton_interior_km, terrane_count, trait_field, scene);
             scene.MantleSources = BuildSupercontinentCycle(seed, spanMy, cycle_style);
         }
         else
@@ -567,6 +569,14 @@ namespace continuum::sphere
         u.ErosionSeaKm = static_cast<float>(k_ErosionSeaKm);
         u.ArcReturnRatio = static_cast<float>(options.ArcReturnRatio);
 
+        // Freeboard relaxes as exp(-t / tau). Removing dT of crust lowers the surface by dT (rho_m - rho_c) / rho_m,
+        // so one step removes (1 - exp(-dt / tau)) * rho_m / (rho_m - rho_c) km of crust per km of freeboard.
+        u.DenudeFrac = (options.DenudeTauMy > 0.0)
+            ? static_cast<float>(-std::expm1(-scene.DtMy / options.DenudeTauMy) * (3300.0 / (3300.0 - 2800.0)))
+            : 0.0f;
+        u.DenudeMarginShare = static_cast<float>(options.DenudeMarginShare);
+        u.DenudeShelfKm = static_cast<float>(options.DenudeShelfKm);
+
         return u;
     }
 
@@ -642,6 +652,7 @@ namespace continuum::sphere
                              bool tectonic_v2,
                              double craton_interior_km,
                              int32_t terrane_count,
+                             const TraitFieldSpec& trait_field,
                              SphereSceneData& scene)
     {
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -734,7 +745,34 @@ namespace continuum::sphere
             }
         }
 
-        if (traits_enabled && landCells.size() >= 2u)
+        if (traits_enabled && trait_field.Kind == TraitFieldKind::Cratons)
+        {
+            // Round cratons: one unwarped octave, stiff where it is above its middle, with soft edges. Belts: the zero
+            // line of a warped two-octave field (ridged), weak, so long sinuous belts wrap around the cratons.
+            const double beltFreq = trait_field.BeltFreq;
+            const double beltWidth = std::max(trait_field.BeltWidth, 1e-4);
+
+            for (const uint32_t i : landCells)
+            {
+                const Vec3d r = mesh.CellDirs[i];
+                const Vec3d pw = Scale3(r, k_NoiseWarpFreq);
+                const Vec3d warp
+                {
+                    Fbm3D(Add3(pw, Vec3d{ 3.1, -1.7, 0.5 }), noiseSeed + 101u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ -4.3, 2.9, -1.2 }), noiseSeed + 202u, k_NoiseWarpOctaves) - 0.5,
+                    Fbm3D(Add3(pw, Vec3d{ 1.4, 3.7, 2.3 }), noiseSeed + 303u, k_NoiseWarpOctaves) - 0.5,
+                };
+                const Vec3d w = Norm3(Add3(r, Scale3(warp, k_NoiseWarpAmp)));
+
+                const double craton = Fbm3D(Scale3(r, trait_field.CratonFreq), noiseSeed + 1111u, 1);
+                const double cratonTrait = std::tanh(8.0 * (craton - 0.5));
+                const double beltNoise = Fbm3D(Scale3(w, beltFreq), noiseSeed + 2222u, 2) - 0.5;
+                const double belt = std::clamp(1.0 - std::abs(beltNoise) / beltWidth, 0.0, 1.0);
+                const double trait = cratonTrait + (-0.95 - cratonTrait) * belt;
+                scene.Trait0[i] = static_cast<float>(static_cast<double>(scene.T0[i]) * trait);
+            }
+        }
+        else if (traits_enabled && landCells.size() >= 2u)
         {
             const auto byProvince = [&province](uint32_t lhs, uint32_t rhs) noexcept
             {

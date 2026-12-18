@@ -54,6 +54,12 @@ internal uint HashCell2D(uint x, uint y)
     return h;
 }
 
+// Height from the pass's source buffers. Diffuse and Talus write TotalH, so they must not read neighbours from it.
+internal float SourceTotalH(uint idx)
+{
+    return BedrockSrcIn[idx] + SedimentSrcIn[idx] + IceHIn[idx];
+}
+
 internal uint UnpackMfdByte(uint2 packed, uint dir)
 {
     const uint word = (dir < 4u) ? packed.x : packed.y;

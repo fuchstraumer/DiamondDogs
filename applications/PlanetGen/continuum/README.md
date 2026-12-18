@@ -177,6 +177,62 @@ The ledger error also rose from 5e-9 to about 2e-6, and pt_max from 24 to 29-39.
 
 The cause of the lost plains is the sea level (next section).
 
+## Denudation sink (sphere, prototype, 2026-12-18; off by default)
+
+`--denude-tau-my=tau` removes crust from every land cell in proportion to its Airy freeboard above the reference sea
+level (`DenudeSinkCS`, after the forearc sink), so freeboard relaxes as exp(-t / tau). One km of freeboard needs
+3300 / 500 = 6.6 km of crust removed, because the column rises back as it thins. Diffusion (`--erosion-d`) cannot
+lower flat high ground; this can.
+
+**Ledger split.** Each step's removed volume splits three ways, an art knob that keeps the ledger exact at any
+setting: `--denude-margin` (default 0.7) goes back as crust on submerged margin crust (T > 20 km, freeboard <= 0,
+weighted toward the shallowest cells; `DenudeDepositCS`), `--denude-trench` (default 0.2) leaves the model, and the
+rest is "deep fill": it leaves the crust and adds to the water volume in the capture-time sea level solve. A step with
+no margin cell sends all its volume out. `ArcBudget[1].zw` holds the volume that left; `summary.json` has
+`denuded_lost_vol_km3` and `deep_fill_vol_km3`. Deep fill changes only the capture sea level, never the simulation.
+
+Results: o8 `s41` 400 My with the standard flags (`--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
+--channel-scale=0 --trait-span=2.5 --rheology-n=3.0 --arc-rate=0.6 --flexure-te=40 --flexure-gain=1.25`, as Neon's
+`u54_o8_s41_400my`), land at the last raw frame (390 My, `--dump-raw-window=380,400`), BARKBOX:
+
+| Run (tau My / margin / trench) | Land | < 0.5 km | > 2 km | > 3 km | Mean / p50 / p90 / max (km) | Sea (km) |
+|---|---|---|---|---|---|---|
+| off | 43.3 % | 8.3 % | 43.4 % | 25.0 % | 2.14 / 1.75 / 4.39 / 8.63 | -0.66 |
+| 300 / 0.7 / 0.2 | 29.7 % | 34.5 % | 24.6 % | 11.7 % | 1.31 / 0.84 / 3.19 / 6.81 | -0.01 |
+| 300 / 0.7 / 0.3 (no deep fill) | 49.5 % | 32.0 % | 22.6 % | 11.9 % | 1.32 / 0.88 / 3.24 / 7.47 | -0.68 |
+| 100 / 0.9 / 0.05 | 20.1 % | 45.2 % | 16.9 % | 6.2 % | 1.00 / 0.62 / 2.59 / 5.38 | -0.03 |
+| 100 / 0.9 / 0.1 (no deep fill) | 55.0 % | 53.9 % | 10.3 % | 4.7 % | 0.80 / 0.44 / 2.04 / 6.05 | -0.69 |
+
+The sink brings the plateau down (median land 1.75 -> 0.84 km at tau 300, land above 3 km 25 -> 12 %) and the margin
+deposit grows crust area (66 % -> 67-70 %). Deep fill as written over-sizes the sea level effect: 2.1e8 km^3 over
+about 1.7e8 km^2 of ocean raises the sea about 0.65 km and drowns a third of the land. Real deep-sea sediment compacts
+and much of it subducts. Until that is modelled, use no deep fill (margin + trench = 1). Cost: wall 142 s off, 146-154 s
+with the sink. Ledger 4e-9 to 1e-7. An earlier A/B on the code defaults (land fraction 0.30) is superseded by this one.
+
+**Margin pile-up, fixed (2026-12-18).** The first deposit favoured the shallowest margin cells, and the sink shaved
+anything above the reference sea, so 10-12 % of all crust locked onto one flat level (freeboard 0, elevation
+-0.5 km). Flexure and dynamic topography then flipped that plain between land and sea pixel by pixel in the atlas.
+Now each margin cell has room, the crust it can take before its top reaches `--denude-shelf-km` (default 0.15)
+below the reference sea; a step places min(margin share x removed, total room) in proportion to room (deeper cells
+take more), and the rest leaves with the trench share. Crust within 20 m of the reference: 12.3 % -> 1.3 %; 2.5 %
+now sits at the shelf target. That target (-0.65 km) is about 20 m from the capture sea in these runs, so some
+speckle can remain; try `--denude-shelf-km=0.3`. The real fix is to measure against the actual sea level per step.
+
+o8 `s41` 400 My, standard flags, tau 300 / margin 0.7 / trench 0.3 with the fix: fbm land 45.4 %, median 1.00 km,
+> 3 km 13.1 %; cratons with wide belts (`--belt-freq=2 --belt-width=0.18`) 45.9 %, 0.98 km, 12.3 %. Wall 145-148 s.
+
+## Trait field (sphere, 2026-12-18)
+
+`--trait-field=fbm` (default) is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
+sharpened with tanh, so half the land is stiff and half weak, with narrow interleaved bands. `--trait-field=cratons`
+uses round cratons (one unwarped octave, `--craton-freq`, default 2) crossed by long sinuous weak belts (the zero
+line of a warped two-octave field, `--belt-width`, default 0.10). At t = 0 on `s41` (land fraction 0.65): fbm 49 %
+stiff / 42 % weak; cratons 62 / 25 % at belt width 0.06, 38 / 43 % at 0.15.
+
+o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off: median land 1.75 km fbm, 1.70 km
+cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the
+height distribution; judge it by eye (`crat_o8_*` against `den3_o8_*` in `build/planetgen_captures/2026-12-18`).
+
 ## Sea level (sphere, 2026-12-16)
 
 The capture-time sea level comes from `--sea-level`:
@@ -340,6 +396,12 @@ N iterations per submit, each under Loom's RunIf). Results matched the host loop
 136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Each predicated pass that ran cost more (+14 % on the
 solve at o7, +72 % at o8). The trace later showed that the host round trips are only about 8 ms per step, so the trial
 had little to gain. The trial code was removed; these numbers are its record.
+
+**The round trip, measured (2026-12-17, closed).** Each BiCGStab iteration is one submit (about 5 ms at o8) and a gap
+of about 0.94 ms before the next. The host spends 0.27 ms of it in Tick (record and submit); the rest, about 0.67 ms,
+is driver and OS latency from `vkQueueSubmit` to the GPU start. A readback from mapped host memory (no transfer copy)
+changed nothing: o8 400 My 140.4 / 136.2 s against 137.4 / 136.5 s. Only fewer round trips would help (speculative
+submits, or a GPU stop); the author closed the item at about 7 ms per step, as good enough.
 
 Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.

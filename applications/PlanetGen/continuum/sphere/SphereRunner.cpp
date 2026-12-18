@@ -60,7 +60,7 @@ namespace continuum::sphere
         const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
         const std::vector<float> zeroNorm(1u, 0.0f);
-        const std::vector<float> zeroArcBudget(4u, 0.0f);
+        const std::vector<float> zeroArcBudget(8u, 0.0f);
         std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
         std::vector<float> initOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
 
@@ -96,7 +96,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
             CreateAndSupplyBufferBytes(resources, graph, ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), "Sphere.ArcBudget", bufs.ArcBudget) &&
-            CreateReadbackBuffer(resources, sizeof(float) * 4u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
+            CreateReadbackBuffer(resources, sizeof(float) * 8u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
             CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
@@ -458,6 +458,8 @@ namespace continuum::sphere
     double finalVol = v0;
     double finalPlumeVol = 0.0;
     double finalSubductedVol = 0.0;
+    double finalDenudedVol = 0.0;
+    double finalDeepFillVol = 0.0;
     double finalLandFrac = 0.0;
     size_t nextCaptureIdx = 0u;
 
@@ -697,10 +699,27 @@ namespace continuum::sphere
             const bool useWaterVolumeSeaLevel = ((options.Scene == SphereSceneKind::G2Earth)
                 || (options.Scene == SphereSceneKind::NoiseEarth))
                 && (options.SeaLevel != SeaLevelKind::Fixed);
+            std::array<float, 8> arcBudgetVals{};
+
+            if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
+            {
+                return false;
+            }
+
+            // Denuded crust that leaves the crust splits into trench loss and deep-floor fill; the fill takes up
+            // basin space, so it adds to the water volume in the sea level solve.
+            const double denudedLostVol = (static_cast<double>(arcBudgetVals[6]) + static_cast<double>(arcBudgetVals[7]))
+                * mesh.CellAreaKm2;
+            const double lossShare = 1.0 - options.DenudeMarginShare;
+            const double deepOfLost = (lossShare > 0.0)
+                ? std::max(0.0, lossShare - options.DenudeTrenchShare) / lossShare
+                : 0.0;
+            const double deepFillVol = denudedLostVol * deepOfLost;
+
             // Basin mode scales the water with the basin area, so thickening continents do not drain the sea.
-            const double waterVolumeNow = (options.SeaLevel == SeaLevelKind::Basin)
+            const double waterVolumeNow = ((options.SeaLevel == SeaLevelKind::Basin)
                 ? targetWaterVolume * (static_cast<double>(CountBasinCells(scratchCell)) / initialBasinCells)
-                : targetWaterVolume;
+                : targetWaterVolume) + deepFillVol;
             const double seaLevelKm = useWaterVolumeSeaLevel
                 ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, waterVolumeNow)
                 : initialSeaLevel;
@@ -756,14 +775,10 @@ namespace continuum::sphere
 
                 finalPlumeVol *= mesh.CellAreaKm2;
 
-                std::array<float, 4> arcBudgetVals{};
-
-                if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
-                {
-                    return false;
-                }
-
+                finalDeepFillVol = deepFillVol;
                 finalSubductedVol = (static_cast<double>(arcBudgetVals[2]) + static_cast<double>(arcBudgetVals[3]))
+                    * mesh.CellAreaKm2;
+                finalDenudedVol = (static_cast<double>(arcBudgetVals[6]) + static_cast<double>(arcBudgetVals[7]))
                     * mesh.CellAreaKm2;
             }
 
@@ -1068,6 +1083,8 @@ namespace continuum::sphere
         out_result.FinalVolKm3 = finalVol;
         out_result.FinalPlumeVolKm3 = finalPlumeVol;
         out_result.FinalSubductedVolKm3 = finalSubductedVol;
+        out_result.FinalDenudedVolKm3 = finalDenudedVol;
+        out_result.FinalDeepFillVolKm3 = finalDeepFillVol;
         out_result.FinalTMaxKm = finalTMax;
         out_result.FinalTMinKm = finalTMin;
         out_result.FinalLandFrac = finalLandFrac;
@@ -1124,7 +1141,7 @@ namespace continuum::sphere
                               const RunOptions& options,
                               const RunResult& result)
     {
-        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3 + result.FinalSubductedVolKm3)
+        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3 + result.FinalSubductedVolKm3 + result.FinalDenudedVolKm3)
             / std::max(result.V0Km3, 1e-12);
         int64_t totalPtIters = 0;
         int32_t maxPtIters = 0;
@@ -1312,6 +1329,12 @@ namespace continuum::sphere
             json += std::format("  \"arc_return\": {:.3f},\n", options.ArcReturnRatio);
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
             json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
+            json += std::format("  \"denude_tau_my\": {:.1f},\n", options.DenudeTauMy);
+            json += std::format("  \"denude_margin\": {:.3f},\n", options.DenudeMarginShare);
+            json += std::format("  \"denude_trench\": {:.3f},\n", options.DenudeTrenchShare);
+            json += std::format("  \"denude_shelf_km\": {:.3f},\n", options.DenudeShelfKm);
+            json += std::format("  \"denuded_lost_vol_km3\": {:.3e},\n", result.FinalDenudedVolKm3);
+            json += std::format("  \"deep_fill_vol_km3\": {:.3e},\n", result.FinalDeepFillVolKm3);
             json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
             json += std::format("  \"png_written\": {},\n", result.PngWritten);
             json += std::format("  \"png_failed\": {},\n", result.PngFailed);

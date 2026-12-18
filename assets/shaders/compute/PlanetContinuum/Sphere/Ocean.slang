@@ -432,3 +432,146 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
         ArcBudgetRW[0] = float4(prev.x, prev.y, t, (t - hi) - y);
     }
 }
+
+// Land denudation sink (--denude-tau-my). Removes crust in proportion to the Airy freeboard above the reference sea
+// level, so the freeboard of land relaxes as exp(-t / tau): high ground and flat plateaus wear down, low plains barely.
+// It also sums the room of submerged margin crust (T > k_OceanMarginKm): the crust a cell can take before its top
+// reaches DenudeShelfKm below the reference sea. Filling by room, never past the target, keeps the margins from
+// piling up on one flat level. Partials: x = removed thickness, y = room.
+internal float DenudeMarginRoom(float t_km, float freeboard)
+{
+    if (t_km <= k_OceanMarginKm)
+    {
+        return 0.0f;
+    }
+
+    return max(-Uniforms.DenudeShelfKm - freeboard, 0.0f) / (1.0f - 2800.0f / 3300.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
+{
+    const uint idx = tid.x;
+    float2 local = float2(0.0f, 0.0f);
+
+    if (idx < Uniforms.CellCount)
+    {
+        const float tSelf = ThicknessRW[idx];
+        const float freeboard = DenudationFreeboard(tSelf);
+
+        if (freeboard > 0.0f)
+        {
+            const float removeT = min(Uniforms.DenudeFrac * freeboard, 0.5f * tSelf);
+            const float tNew = tSelf - removeT;
+            local.x = removeT;
+            ThicknessRW[idx] = tNew;
+            TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+        }
+        else
+        {
+            local.y = DenudeMarginRoom(tSelf, freeboard);
+        }
+    }
+
+    const float2 wSum = WaveActiveSum(local);
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = wSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float2 total = float2(0.0f, 0.0f);
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            total += gs_ArcReduce[w];
+        }
+
+        ArcPartialOut[groupId.x] = total;
+    }
+}
+
+// ArcBudget[1] = (step placed on margins, step margin room, Kahan hi/lo of the cumulative volume that leaves the
+// crust). Placed = min(DenudeMarginShare * removed, room); the rest leaves, so the ledger closes.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
+{
+    float2 acc = float2(0.0f, 0.0f);
+
+    for (uint i = laneId.x; i < partialCount; i += 256u)
+    {
+        acc += ArcPartialIn[i];
+    }
+
+    const float2 wSum = WaveActiveSum(acc);
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = laneId.x / waveSize;
+
+    if (WaveIsFirstLane())
+    {
+        gs_ArcReduce[waveIdx] = wSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (laneId.x == 0u)
+    {
+        const uint waveCount = (256u + waveSize - 1u) / waveSize;
+        float2 step = float2(0.0f, 0.0f);
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            step += gs_ArcReduce[w];
+        }
+
+        const bool hasMargin = step.y > 1e-6f;
+        const float placed = hasMargin ? min(Uniforms.DenudeMarginShare * step.x, step.y) : 0.0f;
+        const float stepLost = step.x - placed;
+        const float4 prev = ArcBudgetRW[1];
+        const float hi = prev.z;
+        const float lo = prev.w;
+        const float y = stepLost - lo;
+        const float t = hi + y;
+        ArcBudgetRW[1] = float4(placed, hasMargin ? step.y : 0.0f, t, (t - hi) - y);
+    }
+}
+
+// Puts this step's placed volume back on submerged margin crust in proportion to each cell's room (never past it).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 budget = ArcBudgetIn[1];
+
+    if (budget.y <= 0.0f)
+    {
+        return;
+    }
+
+    const float tSelf = ThicknessRW[idx];
+    const float room = DenudeMarginRoom(tSelf, DenudationFreeboard(tSelf));
+
+    if (room > 0.0f)
+    {
+        const float addT = room * (budget.x / budget.y);
+        const float tNew = tSelf + addT;
+        ThicknessRW[idx] = tNew;
+        TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+    }
+}

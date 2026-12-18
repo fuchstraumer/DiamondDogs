@@ -223,11 +223,11 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const float hC = TotalHIn[idx];
-        const float hL = TotalHIn[CellIndex(x - 1u, y, Uniforms.Width)];
-        const float hR = TotalHIn[CellIndex(x + 1u, y, Uniforms.Width)];
-        const float hD = TotalHIn[CellIndex(x, y - 1u, Uniforms.Width)];
-        const float hU = TotalHIn[CellIndex(x, y + 1u, Uniforms.Width)];
+        const float hC = bed + sed + ice;
+        const float hL = SourceTotalH(CellIndex(x - 1u, y, Uniforms.Width));
+        const float hR = SourceTotalH(CellIndex(x + 1u, y, Uniforms.Width));
+        const float hD = SourceTotalH(CellIndex(x, y - 1u, Uniforms.Width));
+        const float hU = SourceTotalH(CellIndex(x, y + 1u, Uniforms.Width));
 
         const float dEff = RockPropsIn[idx].y;
         const float cfl = min(dEff * Uniforms.DtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);
