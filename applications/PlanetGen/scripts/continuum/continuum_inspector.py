@@ -159,6 +159,195 @@ ROCK_FAMILY_RGB = np.array(
     dtype=np.uint8,
 )
 
+# Gaea SatMap-inspired absolute-elevation palette (metres above sea level, 0..6000 m).
+# Separates lowland shifts (0..1450 m) and high alpine peaks (2700..6000+ m) cleanly.
+SATMAP_LAND_STOPS_M = np.array(
+    [0.0, 150.0, 450.0, 900.0, 1450.0, 2000.0, 2700.0, 3400.0, 4100.0, 4800.0, 6000.0],
+    dtype=np.float32,
+)
+SATMAP_LAND_RGB = np.array(
+    [
+        [0.10, 0.27, 0.14],  # 0 m: deep coastal emerald
+        [0.16, 0.35, 0.16],  # 150 m: rich lowland verdant green
+        [0.29, 0.43, 0.21],  # 450 m: sunlit meadow / olive green
+        [0.48, 0.50, 0.26],  # 900 m: warm dry grass / foothills
+        [0.62, 0.54, 0.34],  # 1450 m: arid steppe / ochre upland
+        [0.54, 0.49, 0.39],  # 2000 m: subalpine sage / buff scree
+        [0.46, 0.45, 0.44],  # 2700 m: cool alpine lichen / grey scree
+        [0.36, 0.37, 0.40],  # 3400 m: high alpine slate
+        [0.74, 0.77, 0.81],  # 4100 m: snowline transition
+        [0.95, 0.96, 0.98],  # 4800 m: permanent snow
+        [0.82, 0.90, 0.99],  # 6000 m+: glacial high peak blue-white
+    ],
+    dtype=np.float32,
+)
+SATMAP_ROCK_STOPS_M = np.array([0.0, 800.0, 1800.0, 3000.0, 4500.0], dtype=np.float32)
+SATMAP_ROCK_RGB = np.array(
+    [
+        [0.46, 0.41, 0.35],  # warm lowland sandstone/cliff
+        [0.44, 0.42, 0.40],  # mid-elevation grey-brown rock
+        [0.35, 0.36, 0.39],  # cool slate grey
+        [0.24, 0.25, 0.28],  # dark basalt / granite peaks
+        [0.28, 0.29, 0.33],  # exposed alpine cliff above snowline
+    ],
+    dtype=np.float32,
+)
+SATMAP_SEA_STOPS_M = np.array([-6500.0, -4000.0, -2200.0, -800.0, -200.0, 0.0], dtype=np.float32)
+SATMAP_SEA_RGB = np.array(
+    [
+        [0.03, 0.08, 0.18],  # -6500 m: abyssal trench
+        [0.05, 0.14, 0.28],  # -4000 m: abyssal plain
+        [0.08, 0.22, 0.40],  # -2200 m: mid-ocean ridge / rise
+        [0.13, 0.34, 0.52],  # -800 m: continental slope
+        [0.22, 0.52, 0.64],  # -200 m: continental shelf
+        [0.32, 0.64, 0.72],  # 0 m: coastal shallows
+    ],
+    dtype=np.float32,
+)
+
+
+def _smoothstep_np(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-12), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _box_blur_equirect(arr: np.ndarray, radius: int = 2) -> np.ndarray:
+    """Fast separable box blur with periodic longitude wrap and clamped poles."""
+    k = 2 * radius + 1
+    out_x = np.zeros_like(arr, dtype=np.float32)
+    for d in range(-radius, radius + 1):
+        out_x += np.roll(arr, d, axis=1)
+    out_x /= float(k)
+    padded = np.pad(out_x, ((radius, radius), (0, 0)), mode="edge")
+    out_y = np.zeros_like(arr, dtype=np.float32)
+    h = arr.shape[0]
+    for d in range(k):
+        out_y += padded[d : d + h, :]
+    return out_y / float(k)
+
+
+def _compute_elevation_m(
+    raw_fields: dict[str, np.ndarray],
+    raw_meta: dict[str, Any] | None,
+    frame_idx: int,
+    pix: np.ndarray | int,
+) -> np.ndarray | float:
+    """Exact elevation in metres above per-frame sea level (matches Visual.slang & raw_frames.json)."""
+    elev_cfg = (raw_meta or {}).get("elevation") or {}
+    t0_km = float(elev_cfg.get("t0_km", 36.0))
+    elev_per_t = float(elev_cfg.get("elev_per_t", 1.0 - 2800.0 / 3300.0))
+    ocean_floor_km = float(elev_cfg.get("ocean_floor_km", -4.0))
+    ocean_blend_km = float((raw_meta or {}).get("ocean_blend_km", 20.0))
+
+    sea_level_km = -0.5
+    frames_meta = (raw_meta or {}).get("frames")
+    if isinstance(frames_meta, list) and frames_meta:
+        fm_idx = max(0, min(frame_idx, len(frames_meta) - 1))
+        sea_level_km = float(frames_meta[fm_idx].get("sea_level_km", -0.5))
+
+    t_arr = raw_fields["thickness_km"]
+    fi_t = max(0, min(frame_idx, t_arr.shape[0] - 1))
+    t_val = t_arr[fi_t][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(t_arr[fi_t, pix])
+
+    if "ocean_elev_km" in raw_fields:
+        oe_arr = raw_fields["ocean_elev_km"]
+        fi_oe = max(0, min(frame_idx, oe_arr.shape[0] - 1))
+        ocean_elev = oe_arr[fi_oe][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(oe_arr[fi_oe, pix])
+    else:
+        ocean_elev = ocean_floor_km
+
+    airy_elev = (t_val - t0_km) * elev_per_t
+    seamount_elev = ocean_elev + t_val * elev_per_t
+    if isinstance(pix, np.ndarray):
+        blend = _smoothstep_np(0.0, ocean_blend_km, t_val)
+    else:
+        u = max(0.0, min(1.0, t_val / max(ocean_blend_km, 1e-6)))
+        blend = u * u * (3.0 - 2.0 * u)
+    elev_km = seamount_elev * (1.0 - blend) + airy_elev * blend
+
+    if "flexure_offset_km" in raw_fields:
+        fl_arr = raw_fields["flexure_offset_km"]
+        fi_fl = max(0, min(frame_idx, fl_arr.shape[0] - 1))
+        elev_km = elev_km + (fl_arr[fi_fl][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(fl_arr[fi_fl, pix]))
+    if "dynamic_topo_km" in raw_fields:
+        dt_arr = raw_fields["dynamic_topo_km"]
+        fi_dt = max(0, min(frame_idx, dt_arr.shape[0] - 1))
+        elev_km = elev_km + (dt_arr[fi_dt][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(dt_arr[fi_dt, pix]))
+
+    return (elev_km - sea_level_km) * 1000.0
+
+
+def _render_satmap_rgb(h_m: np.ndarray) -> np.ndarray:
+    """Gaea SatMap-inspired planetary relief renderer: multi-stop hypsometry + slope rock + curvature AO + dual light."""
+    h, w = h_m.shape
+    ocean = h_m < 0.0
+
+    # Spherical pixel spacing (Earth-scale equirectangular) for consistent hillshade across latitudes
+    earth_r_m = 6371000.0
+    dy_m = (math.pi * earth_r_m) / float(h)
+    v_lat = (np.arange(h, dtype=np.float32) + 0.5) / float(h)
+    cos_lat = np.maximum(np.cos((0.5 - v_lat) * math.pi), 0.25)[:, None]
+    dx_m = ((TWO_PI * earth_r_m) / float(w)) * cos_lat
+
+    # Central differences with periodic longitude wrap
+    dh_dx = (np.roll(h_m, -1, axis=1) - np.roll(h_m, 1, axis=1)) / (2.0 * dx_m)
+    dh_dy = np.zeros_like(h_m, dtype=np.float32)
+    dh_dy[1:-1, :] = (h_m[2:, :] - h_m[:-2, :]) / (2.0 * dy_m)
+    dh_dy[0, :] = (h_m[1, :] - h_m[0, :]) / dy_m
+    dh_dy[-1, :] = (h_m[-1, :] - h_m[-2, :]) / dy_m
+
+    # Vertical exaggeration for planetary-scale (~25-50 km/cell) relief readability
+    z_exag = 12.0
+    gx = dh_dx * z_exag
+    gy = dh_dy * z_exag
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+
+    # Land vegetation/elevation ramp (0..6000 m)
+    hl = np.clip(h_m, SATMAP_LAND_STOPS_M[0], SATMAP_LAND_STOPS_M[-1])
+    veg = np.stack([np.interp(hl, SATMAP_LAND_STOPS_M, SATMAP_LAND_RGB[:, c]) for c in range(3)], axis=-1).astype(np.float32)
+
+    # Steep slopes expose bare rock; above snowline very steep cliffs shed snow
+    hr = np.clip(h_m, SATMAP_ROCK_STOPS_M[0], SATMAP_ROCK_STOPS_M[-1])
+    rock = np.stack([np.interp(hr, SATMAP_ROCK_STOPS_M, SATMAP_ROCK_RGB[:, c]) for c in range(3)], axis=-1).astype(np.float32)
+    rock_blend = _smoothstep_np(10.0, 28.0, slope_deg)
+    snow_shed = _smoothstep_np(3600.0, 4400.0, h_m) * _smoothstep_np(24.0, 42.0, slope_deg)
+    land_albedo = veg * (1.0 - rock_blend[..., None]) + rock * rock_blend[..., None]
+    land_albedo = land_albedo * (1.0 - snow_shed[..., None]) + rock * snow_shed[..., None]
+
+    # Ocean bathymetry ramp (-6500..0 m)
+    hs = np.clip(h_m, SATMAP_SEA_STOPS_M[0], SATMAP_SEA_STOPS_M[-1])
+    sea_albedo = np.stack([np.interp(hs, SATMAP_SEA_STOPS_M, SATMAP_SEA_RGB[:, c]) for c in range(3)], axis=-1).astype(np.float32)
+
+    # Local curvature AO (brightens ridges, subtly darkens troughs & foreland moats)
+    smooth_land = _box_blur_equirect(np.where(ocean, 0.0, h_m), radius=2)
+    curv = np.clip((h_m - smooth_land) / 450.0, -1.0, 1.0)
+    ao = np.where(ocean, 1.0, 1.0 + 0.15 * curv)
+
+    # Dual-light hillshade: warm NW key sun + cool SE sky fill
+    inv_len = 1.0 / np.sqrt(gx * gx + gy * gy + 1.0)
+    nx = -gx * inv_len
+    ny = -gy * inv_len
+    nz = inv_len
+
+    sun = np.array([-0.55, 0.55, 0.62], dtype=np.float32)
+    sun /= np.linalg.norm(sun)
+    fill = np.array([0.50, -0.45, 0.74], dtype=np.float32)
+    fill /= np.linalg.norm(fill)
+
+    ndotl = np.clip(nx * sun[0] + ny * sun[1] + nz * sun[2], 0.0, 1.0)
+    fdotl = np.clip(nx * fill[0] + ny * fill[1] + nz * fill[2], 0.0, 1.0)
+
+    land_light = (
+        ndotl[..., None] * np.array([1.05, 1.00, 0.92], dtype=np.float32) * 0.78
+        + fdotl[..., None] * np.array([0.75, 0.85, 1.02], dtype=np.float32) * 0.28
+        + 0.10
+    ) * ao[..., None]
+
+    # Gentler bathymetric shading so trenches and mid-ocean ridges read cleanly
+    sea_light = 0.72 + 0.35 * ndotl[..., None]
+    col = np.where(ocean[..., None], sea_albedo * sea_light, land_albedo * land_light)
+    return (np.clip(col, 0.0, 1.0) * 255.0).astype(np.uint8)
+
 
 def _spread_bits_16_vec(v: np.ndarray) -> np.ndarray:
     v = v.astype(np.int32) & 0xFFFF
@@ -240,6 +429,7 @@ def render_raw_layer_png(
     layer_id: str,
     w: int = 768,
     h: int = 384,
+    raw_meta: dict[str, Any] | None = None,
 ) -> bytes | None:
     if "thickness_km" not in raw_fields:
         return None
@@ -252,7 +442,13 @@ def render_raw_layer_png(
     ocean_rgb = np.array([14, 22, 38], dtype=np.uint8)
     rgb = np.zeros((h, w, 3), dtype=np.uint8)
 
-    if layer_id == "rock_family" and "rock_family" in raw_fields:
+    if layer_id == "satmap":
+        h_m = _compute_elevation_m(raw_fields, raw_meta, frame_idx, pix)
+        rgb = _render_satmap_rgb(h_m)
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+    elif layer_id == "rock_family" and "rock_family" in raw_fields:
         arr = raw_fields["rock_family"]
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
         dom = np.argmax(arr[fi], axis=-1)[pix]
@@ -421,7 +617,27 @@ class RawFieldCache:
     def __init__(self, max_items: int = 8) -> None:
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, dict[str, np.ndarray]] = OrderedDict()
+        self._meta_cache: dict[str, dict[str, Any]] = {}
         self._max_items = max_items
+
+    def get_meta(self, run_dir: str) -> dict[str, Any]:
+        with self._lock:
+            cached = self._meta_cache.get(run_dir)
+            if cached is not None:
+                return cached
+        raw_dir = os.path.join(run_dir, "raw")
+        search_dir = raw_dir if os.path.isdir(raw_dir) else run_dir
+        meta: dict[str, Any] = {}
+        meta_path = os.path.join(search_dir, "raw_frames.json")
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    meta = json.load(mf)
+            except (OSError, json.JSONDecodeError):
+                meta = {}
+        with self._lock:
+            self._meta_cache[run_dir] = meta
+        return meta
 
     def get(self, run_dir: str, cell_count: int) -> dict[str, np.ndarray] | None:
         with self._lock:
@@ -435,6 +651,8 @@ class RawFieldCache:
 
         scalar_specs = (
             ("thickness_km", ("T_frames.f32", "thickness.f32")),
+            ("ocean_elev_km", ("ocean_elev_frames.f32",)),
+            ("flexure_offset_km", ("flexure_offset_frames.f32",)),
             ("volc_km", ("volc_frames.f32", "volc.f32")),
             ("trait", ("trait_frames.f32", "trait.f32")),
             ("damage", ("damage_frames.f32",)),
@@ -592,6 +810,7 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
         )
         marker_layers: list[str] = []
         if os.path.isfile(os.path.join(dirpath, "T_frames.f32")):
+            marker_layers.append("satmap")
             if os.path.isfile(os.path.join(dirpath, "rock_family_frames.f32")):
                 marker_layers.append("rock_family")
             if os.path.isfile(os.path.join(dirpath, "resurface_age_frames.f32")):
@@ -797,9 +1016,10 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
             if not raw_fields:
                 self.send_error(404, "No raw frames")
                 return
+            raw_meta = self.state.raw_cache.get_meta(run_dir)
             w = int(run.get("panel_w", 768))
             h = int(run.get("panel_h", 384))
-            png_bytes = render_raw_layer_png(raw_fields, order, frame_idx, layer_id, w=w, h=h)
+            png_bytes = render_raw_layer_png(raw_fields, order, frame_idx, layer_id, w=w, h=h, raw_meta=raw_meta)
             if png_bytes is None:
                 self.send_error(404, "Layer unavailable")
                 return
@@ -849,7 +1069,10 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
                 run_dir = os.path.abspath(os.path.join(self.state.captures_root, run_id))
                 raw_fields = self.state.raw_cache.get(run_dir, cell_count)
                 if raw_fields:
+                    raw_meta = self.state.raw_cache.get_meta(run_dir)
                     sampled: dict[str, Any] = {}
+                    if "thickness_km" in raw_fields:
+                        sampled["elev_m"] = round(float(_compute_elevation_m(raw_fields, raw_meta, frame_idx, pix)), 1)
                     for fname, arr in raw_fields.items():
                         fi = max(0, min(frame_idx, arr.shape[0] - 1))
                         if arr.ndim == 2:

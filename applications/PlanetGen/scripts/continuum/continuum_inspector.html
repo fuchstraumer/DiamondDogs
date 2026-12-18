@@ -166,7 +166,7 @@
     <canvas id="globe-canvas"></canvas>
     <div id="hud-tl">Loading runs...</div>
     <div id="wipe-badge"></div>
-    <div id="hud-bl">Wheel: zoom &middot; Drag: pan/rotate &middot; G: 3D Globe &middot; L: globe lighting &middot; Shift+Drag: ROI &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; 1-8: layer &middot; C: copy</div>
+    <div id="hud-bl">Wheel: zoom &middot; Drag: pan/rotate &middot; G: 3D Globe &middot; L: globe lighting &middot; Shift+Drag: ROI &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; 1-9: layer &middot; C: copy</div>
   </div>
 
   <!-- RIGHT SIDEBAR -->
@@ -334,6 +334,12 @@
   ];
 
   const MARKER_LAYERS = [
+    {
+      id: "satmap", label: "SatMap", key: "9", col: -3, row: -3, raw: true,
+      desc: "Gaea SatMap-style absolute elevation (0..6000 m) with slope rock exposure, curvature AO, and warm/cool dual-light relief. Clearly separates lowland shifts (0-1.4 km), mid-uplands (1.4-3.4 km), and high peaks (4.1-6+ km).",
+      grad: "linear-gradient(90deg, #0c2347 0%, #3885a3 14%, #1a4524 18%, #4a6e36 30%, #9e8a57 46%, #757370 64%, #5c5e66 76%, #f2f5fa 90%, #d1e6fc 100%)",
+      ticks: ["Sea", "0 m", "450 m", "1.5 km", "2.7 km", "4.8 km", "6 km"]
+    },
     {
       id: "rock_family", label: "Rock Family", key: "", col: -3, row: -3, raw: true,
       desc: "Dominant basement rock_family from markers (LD3). Rose = granitic craton, olive = shale/slate, violet = metamorphic, coral = felsic arc, charcoal = mafic basalt.",
