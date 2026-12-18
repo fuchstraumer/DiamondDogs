@@ -76,7 +76,7 @@ internal float IslandShapeU(float3 d, float3 p, float invTwoSigmaSq, uint seed)
     const float stretch = 1.2f + 1.3f * MantleHashUnit(seed + 1u);
     const float bend = (MantleHashUnit(seed + 2u) - 0.5f) * 1.2f;
     const float yb = y - bend * x * x;
-    const float theta = atan2(yb, x);
+    const float theta = ((x * x + yb * yb) > 1e-12f) ? atan2(yb, x) : 0.0f;
     const float lobes = 1.0f
         + 0.22f * sin(3.0f * theta + k_TwoPi * MantleHashUnit(seed + 3u))
         + 0.12f * sin(5.0f * theta + k_TwoPi * MantleHashUnit(seed + 4u));
@@ -265,7 +265,11 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float bigShare = thinCrust ? Uniforms.EruptionOceanShare : 0.3f;
         const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
         const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
-        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption;
+        // Magma-head height limit: taper volcanic stacking above 4-6 km freeboard so piles spread rather than spire to 15+ km.
+        const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+            - SeaStateIn[0].x;
+        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm);
+        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
 
         if (added > 0.0f)
         {

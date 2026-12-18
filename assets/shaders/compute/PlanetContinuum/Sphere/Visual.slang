@@ -88,13 +88,9 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
-internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float flexOffsetKm, float dynTopoKm, float seaLevelKm)
+internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm, float seaLevelKm)
 {
-    // Smooth blend from Parsons-Sclater seafloor + buoyant seamount relief (T = 0) to continental Airy isostasy (T >= 20 km)
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
-    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
-    const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + flexOffsetKm + dynTopoKm;
+    const float elev = UnifiedElevationKm(tVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm);
     const float h = elev - seaLevelKm;
     const uint palette = Uniforms.Flags & 0xFFu;
 
@@ -305,12 +301,9 @@ internal PanelPoint PanelPointAt(float2 local, float2 panelSize, bool polarMode,
     return here;
 }
 
-internal bool IsAboveSea(float tVal, float oceanElevKm, float dynTopoKm, float seaLevelKm)
+internal bool IsAboveSea(uint pix, float dynTopoMean, float seaLevelKm)
 {
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
-    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
-    const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + dynTopoKm;
+    const float elev = UnifiedElevationKm(ThicknessIn[pix], OceanElevIn[pix], OceanStateIn[pix].y, FlexureOffsetIn[pix], DynamicTopoIn[pix] - dynTopoMean);
     return elev >= seaLevelKm;
 }
 
@@ -363,8 +356,8 @@ internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi
     const PanelPoint below = PanelPointAt(local + float2(0.0f, 1.0f), panelSize, polarMode, hemi);
     const uint rightPix = right.Valid ? HealpixVecToPix(right.Dir, Uniforms.Order) : 0u;
     const uint belowPix = below.Valid ? HealpixVecToPix(below.Dir, Uniforms.Order) : 0u;
-    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], OceanElevIn[rightPix], DynamicTopoIn[rightPix] - dynTopoMean, seaLevelKm);
-    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], OceanElevIn[belowPix], DynamicTopoIn[belowPix] - dynTopoMean, seaLevelKm);
+    const bool rightLand = right.Valid && IsAboveSea(rightPix, dynTopoMean, seaLevelKm);
+    const bool belowLand = below.Valid && IsAboveSea(belowPix, dynTopoMean, seaLevelKm);
     return (right.Valid && rightLand != land) || (below.Valid && belowLand != land);
 }
 
@@ -431,16 +424,17 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
     const float volcVal = VolcIn[pix];
     const float lipVal = LipIn[pix];
     const float oceanElevKm = OceanElevIn[pix];
+    const float oceanStateY = OceanStateIn[pix].y;
     const float flexOffsetKm = FlexureOffsetIn[pix];
     const float dynTopoKm = DynamicTopoIn[pix] - dynTopoMean;
-    const bool land = IsAboveSea(tVal, oceanElevKm, dynTopoKm, seaLevelKm);
+    const bool land = UnifiedElevationKm(tVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm) >= seaLevelKm;
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
 
     switch (panel)
     {
     case k_PanelAtlas:
-        rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, dynTopoKm, seaLevelKm);
+        rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm, seaLevelKm);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
@@ -455,7 +449,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
         rgb = EdotColor(tVal, EdotIn[pix]);
         break;
     default:
-        rgb = 0.6f * AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, dynTopoKm, seaLevelKm);
+        rgb = 0.6f * AtlasColor(tVal, volcVal, lipVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm, seaLevelKm);
         break;
     }
 

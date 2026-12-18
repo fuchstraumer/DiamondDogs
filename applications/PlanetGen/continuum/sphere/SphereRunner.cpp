@@ -62,7 +62,7 @@ namespace continuum::sphere
         const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
         const std::vector<float> zeroNorm(1u, 0.0f);
-        const std::vector<float> zeroArcBudget(12u, 0.0f);
+        const std::vector<float> zeroArcBudget(16u, 0.0f);
         const std::vector<float> noBasinTargets(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
         const std::array<float, 4> initialSeaState{ static_cast<float>(k_ErosionSeaKm), 0.0f, 0.0f, 0.0f };
         std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
@@ -103,7 +103,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
             CreateAndSupplyBufferBytes(resources, graph, ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), "Sphere.ArcBudget", bufs.ArcBudget) &&
-            CreateReadbackBuffer(resources, sizeof(float) * 12u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
+            CreateReadbackBuffer(resources, sizeof(float) * 16u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
             CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
@@ -374,7 +374,10 @@ namespace continuum::sphere
     const double initialSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
         ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
         : -0.5;
-    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, std::span<const float>{}, mesh.CellAreaKm2, initialSeaLevel);
+    std::vector<float> initialElev;
+    ComputeElevationField(scene.T0, std::span<const float>{}, std::span<const float>{},
+                          std::span<const float>{}, std::span<const float>{}, initialElev);
+    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(initialElev, mesh.CellAreaKm2, initialSeaLevel);
     const double initialBasinCells = std::max(1.0, static_cast<double>(CountBasinCells(scene.T0)));
 
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -386,7 +389,9 @@ namespace continuum::sphere
     HeatRiftState heatRifts = MakeHeatRiftState(0.0);
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchDepressionDepth(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchBasinTarget(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
@@ -406,6 +411,7 @@ namespace continuum::sphere
     std::vector<float> capturedOceanElev;
     std::vector<float> capturedFlexureOffset;
     std::vector<float> capturedDynamicTopo;
+    std::vector<float> capturedElevation;
     std::vector<float> capturedRockFamily;
     std::vector<float> capturedResurfaceAge;
     std::vector<float> capturedFoldStrike;
@@ -445,6 +451,7 @@ namespace continuum::sphere
         capturedDamage.reserve(totalFloats);
         capturedEdot.reserve(totalFloats);
         capturedOceanElev.reserve(totalFloats);
+        capturedElevation.reserve(totalFloats);
     }
 
     const std::array<GpuTimeGroup, 12> timeGroups
@@ -720,7 +727,7 @@ namespace continuum::sphere
             const bool useWaterVolumeSeaLevel = ((options.Scene == SphereSceneKind::G2Earth)
                 || (options.Scene == SphereSceneKind::NoiseEarth))
                 && (options.SeaLevel != SeaLevelKind::Fixed);
-            std::array<float, 12> arcBudgetVals{};
+            std::array<float, 16> arcBudgetVals{};
 
             if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
             {
@@ -737,14 +744,26 @@ namespace continuum::sphere
                 : 0.0;
             const double deepFillVol = denudedLostVol * deepOfLost;
 
+            // Read back ocean bathymetry, trench state, and flexure before solving sea level so every consumer
+            // (sea level, shelf, depressions, Atlas, and raw elevation_frames.f32) uses the exact same surface.
+            if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchOceanElev) ||
+                !ReadbackFloats(resources, *graph, bufs.OceanState, bufs.FoldFieldReadback, scratchOceanState) ||
+                !ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchFlexure))
+            {
+                return false;
+            }
+
+            ComputeElevationField(scratchCell, scratchOceanElev, scratchOceanState, scratchFlexure, scratchDynTopo,
+                                  scratchElevation);
+
             // Basin mode scales the water with the basin area, so thickening continents do not drain the sea.
             const double waterVolumeNow = ((options.SeaLevel == SeaLevelKind::Basin)
                 ? targetWaterVolume * (static_cast<double>(CountBasinCells(scratchCell)) / initialBasinCells)
                 : targetWaterVolume) + deepFillVol;
             const double seaLevelKm = useWaterVolumeSeaLevel
-                ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, waterVolumeNow)
+                ? SolveSeaLevelForWaterVolume(scratchElevation, mesh.CellAreaKm2, waterVolumeNow)
                 : initialSeaLevel;
-            capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
+            capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, mesh, seaLevelKm, tMy, captureCfl));
 
             // The sink measures land height against this sea until the next capture.
             const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
@@ -754,14 +773,8 @@ namespace continuum::sphere
                 return false;
             }
 
-            // Closed depressions of the atlas surface (depth below their spill height), a raw layer for L1
-            if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchOceanElev) ||
-                !ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchFlexure))
-            {
-                return false;
-            }
-
-            const DepressionStats depressions = SolveDepressions(mesh, scratchCell, scratchOceanElev, scratchFlexure, scratchDynTopo,
+            // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
+            const DepressionStats depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
                                                            seaLevelKm, k_DepressionMinDepthKm,
                                                            options.BasinFillFraction, scratchDepressionDepth, scratchBasinTarget);
 
@@ -844,6 +857,7 @@ namespace continuum::sphere
             {
                 capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
                 capturedDynamicTopo.insert(capturedDynamicTopo.end(), scratchDynTopo.begin(), scratchDynTopo.end());
+                capturedElevation.insert(capturedElevation.end(), scratchElevation.begin(), scratchElevation.end());
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
@@ -860,7 +874,9 @@ namespace continuum::sphere
                     finalPlumeVol += static_cast<double>(vVal);
                 }
 
-                finalPlumeVol *= mesh.CellAreaKm2;
+                finalPlumeVol = (finalPlumeVol
+                    + static_cast<double>(arcBudgetVals[14]) + static_cast<double>(arcBudgetVals[15]))
+                    * mesh.CellAreaKm2;
 
                 finalDeepFillVol = deepFillVol;
                 finalSubductedVol = (static_cast<double>(arcBudgetVals[2]) + static_cast<double>(arcBudgetVals[3]))
@@ -1220,6 +1236,7 @@ namespace continuum::sphere
         out_result.CapturedOceanElev = std::move(capturedOceanElev);
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
         out_result.CapturedDynamicTopo = std::move(capturedDynamicTopo);
+        out_result.CapturedElevation = std::move(capturedElevation);
         out_result.CapturedRockFamily = std::move(capturedRockFamily);
         out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
         out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
@@ -1297,7 +1314,8 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
                     WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
-                    WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo);
+                    WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo) &&
+                    WriteBinaryFloats(options.OutDir / "elevation_frames.f32", result.CapturedElevation);
 
                 if (!result.CapturedRockFamily.empty())
                 {
@@ -1322,11 +1340,12 @@ namespace continuum::sphere
                 std::ofstream rawIndex(options.OutDir / "raw_frames.json");
                 rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n";
 
-                // The elevation law, so that readers (PlanetView, the slice) need no copy of these constants: land
-                // (T > land_eps_km) stands at (T - t0_km) * elev_per_t, the rest at ocean_floor_km, minus the sea level
+                // Unified elevation law (blend of Parsons-Sclater seafloor and Airy isostasy over 0..ocean_blend_km,
+                // minus post-blend trench depth, plus flexure and zero-mean dynamic topography); baked into elevation_file.
                 rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
                                         k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
+                rawIndex << "  \"elevation_file\": \"elevation_frames.f32\",\n";
                 rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
                 rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";

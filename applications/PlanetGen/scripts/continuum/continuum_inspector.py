@@ -245,6 +245,12 @@ def _compute_elevation_m(
         fm_idx = max(0, min(frame_idx, len(frames_meta) - 1))
         sea_level_km = float(frames_meta[fm_idx].get("sea_level_km", -0.5))
 
+    if "elevation_km" in raw_fields:
+        el_arr = raw_fields["elevation_km"]
+        fi_el = max(0, min(frame_idx, el_arr.shape[0] - 1))
+        elev_km = el_arr[fi_el][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(el_arr[fi_el, pix])
+        return (elev_km - sea_level_km) * 1000.0
+
     t_arr = raw_fields["thickness_km"]
     fi_t = max(0, min(frame_idx, t_arr.shape[0] - 1))
     t_val = t_arr[fi_t][pix].astype(np.float32) if isinstance(pix, np.ndarray) else float(t_arr[fi_t, pix])
@@ -568,6 +574,30 @@ def render_raw_layer_png(
             ],
             axis=-1,
         ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "basin_fill" and "basin_fill_km" in raw_fields:
+        arr = raw_fields["basin_fill_km"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        u = np.clip(arr[fi][pix] / 6.0, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                32 + 218 * np.clip(u * 1.5, 0.0, 1.0),
+                36 + 185 * np.clip(u * 1.35, 0.0, 1.0),
+                44 + 85 * np.clip(u * 1.2, 0.0, 1.0) - 20 * np.clip(u * 2.0 - 1.0, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+    elif layer_id == "depression_depth" and "depression_depth_km" in raw_fields:
+        arr = raw_fields["depression_depth_km"]
+        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+        u = np.clip(arr[fi][pix] / 2.5, 0.0, 1.0)
+        rgb = np.stack(
+            [
+                24 + 52 * np.clip(u * 1.6, 0.0, 1.0),
+                32 + 195 * np.clip(u * 1.3, 0.0, 1.0),
+                46 + 205 * np.clip(u * 1.6, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
     elif layer_id == "lip" and "lip_km" in raw_fields:
         arr = raw_fields["lip_km"]
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
@@ -651,12 +681,15 @@ class RawFieldCache:
 
         scalar_specs = (
             ("thickness_km", ("T_frames.f32", "thickness.f32")),
+            ("elevation_km", ("elevation_frames.f32",)),
             ("ocean_elev_km", ("ocean_elev_frames.f32",)),
             ("flexure_offset_km", ("flexure_offset_frames.f32",)),
             ("volc_km", ("volc_frames.f32", "volc.f32")),
             ("trait", ("trait_frames.f32", "trait.f32")),
             ("damage", ("damage_frames.f32",)),
             ("lip_km", ("lip_frames.f32",)),
+            ("basin_fill_km", ("basin_fill_frames.f32",)),
+            ("depression_depth_km", ("depression_depth_frames.f32",)),
             ("dynamic_topo_km", ("dynamic_topo_frames.f32",)),
             ("edot", ("edot_frames.f32", "edot.f32")),
             ("resurface_age", ("resurface_age_frames.f32",)),
@@ -830,6 +863,10 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
                 marker_layers.append("peak_damage")
             if os.path.isfile(os.path.join(dirpath, "lip_frames.f32")):
                 marker_layers.append("lip")
+            if os.path.isfile(os.path.join(dirpath, "basin_fill_frames.f32")):
+                marker_layers.append("basin_fill")
+            if os.path.isfile(os.path.join(dirpath, "depression_depth_frames.f32")):
+                marker_layers.append("depression_depth")
             if os.path.isfile(os.path.join(dirpath, "dynamic_topo_frames.f32")):
                 marker_layers.append("dynamic_topo")
 

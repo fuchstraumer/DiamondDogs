@@ -48,7 +48,8 @@ namespace continuum::sphere
         std::vector<MantleSourceSpec> BuildSupercontinentCycle(uint32_t seed,
                                                                double span_my,
                                                                CycleStyleKind cycle_style,
-                                                           bool scheduled_rift);
+                                                               bool scheduled_rift);
+        std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my);
         std::vector<MantleSourceSpec> SegmentDriveArcs(const std::vector<MantleSourceSpec>& sources, uint32_t seed,
                                                        const DriveShapeSpec& shape);
         std::vector<MantleSourceSpec> BuildPulsedPlume(Vec3d dir, double sigma_km, double peak_rate_km_per_my,
@@ -314,8 +315,45 @@ namespace continuum::sphere
             : k_OceanFloorKm;
     }
 
+    double UnifiedElevationKm(float thickness_km,
+                              float ocean_elev_km,
+                              float ocean_state_y,
+                              float flexure_km,
+                              float dynamic_topo_km) noexcept
+    {
+        constexpr double k_OceanBlendKm = 20.0;
+        const double tVal = static_cast<double>(thickness_km);
+        const double u = std::clamp(tVal / k_OceanBlendKm, 0.0, 1.0);
+        const double blend = u * u * (3.0 - 2.0 * u);
+        const double airy = (tVal - k_T0Km) * k_ElevPerT;
+        const double seamount = static_cast<double>(ocean_elev_km) + tVal * k_ElevPerT;
+        const double trenchKm = (tVal <= k_OceanBlendKm) ? static_cast<double>(ocean_state_y) : 0.0;
+        return seamount + (airy - seamount) * blend - trenchKm
+            + static_cast<double>(flexure_km) + static_cast<double>(dynamic_topo_km);
+    }
+
+    void ComputeElevationField(std::span<const float> thickness,
+                               std::span<const float> ocean_elev_km,
+                               std::span<const float> ocean_state,
+                               std::span<const float> flexure_km,
+                               std::span<const float> dynamic_topo_km,
+                               std::vector<float>& out_elev_km)
+    {
+        const size_t nCells = thickness.size();
+        out_elev_km.resize(nCells);
+
+        for (size_t i = 0u; i < nCells; ++i)
+        {
+            const float oe = (i < ocean_elev_km.size()) ? ocean_elev_km[i] : static_cast<float>(k_OceanFloorKm);
+            const float osY = ((i * 2u + 1u) < ocean_state.size()) ? ocean_state[i * 2u + 1u] : 0.0f;
+            const float fl = (i < flexure_km.size()) ? flexure_km[i] : 0.0f;
+            const float dt = (i < dynamic_topo_km.size()) ? dynamic_topo_km[i] : 0.0f;
+            out_elev_km[i] = static_cast<float>(UnifiedElevationKm(thickness[i], oe, osY, fl, dt));
+        }
+    }
+
     ShelfStats MeasureShelf(std::span<const float> thickness,
-                            std::span<const float> dynamic_topo_km,
+                            std::span<const float> elev_km,
                             const SphereMeshData& mesh,
                             double sea_level_km,
                             double time_my,
@@ -332,8 +370,7 @@ namespace continuum::sphere
         for (size_t i = 0; i < thickness.size(); ++i)
         {
             const float tVal = thickness[i];
-            const double dynKm = (i < dynamic_topo_km.size()) ? static_cast<double>(dynamic_topo_km[i]) : 0.0;
-            const double elev = CellElevationKm(tVal) + dynKm;
+            const double elev = static_cast<double>(elev_km[i]);
             const bool crust = tVal > static_cast<float>(k_EpsKm);
 
             if (elev >= sea_level_km)
@@ -389,20 +426,15 @@ namespace continuum::sphere
         return stats;
     }
 
-    double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
-                                         std::span<const float> dynamic_topo_km,
+    double ComputeWaterVolumeForSeaLevel(std::span<const float> elev_km,
                                          double cell_area_km2,
                                          double sea_level_km) noexcept
     {
         double vol = 0.0;
 
-        for (size_t i = 0u; i < thickness.size(); ++i)
+        for (const float elevVal : elev_km)
         {
-            const float tVal = thickness[i];
-            const double dynKm = (i < dynamic_topo_km.size()) ? static_cast<double>(dynamic_topo_km[i]) : 0.0;
-            const double elev = ((tVal > static_cast<float>(k_EpsKm))
-                ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
-                : k_OceanFloorKm) + dynKm;
+            const double elev = static_cast<double>(elevVal);
 
             if (sea_level_km > elev)
             {
@@ -428,18 +460,17 @@ namespace continuum::sphere
         return count;
     }
 
-    double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
-                                       std::span<const float> dynamic_topo_km,
+    double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
                                        double cell_area_km2,
                                        double target_water_vol) noexcept
     {
-        double lo = -6.0;
+        double lo = -10.0;
         double hi = 10.0;
 
         for (int32_t it = 0; it < 40; ++it)
         {
             const double mid = 0.5 * (lo + hi);
-            const double vol = ComputeWaterVolumeForSeaLevel(thickness, dynamic_topo_km, cell_area_km2, mid);
+            const double vol = ComputeWaterVolumeForSeaLevel(elev_km, cell_area_km2, mid);
 
             if (vol < target_water_vol)
             {
@@ -456,9 +487,7 @@ namespace continuum::sphere
 
     DepressionStats SolveDepressions(const SphereMeshData& mesh,
                          std::span<const float> thickness,
-                         std::span<const float> ocean_elev_km,
-                         std::span<const float> flexure_offset_km,
-                         std::span<const float> dynamic_topo_km,
+                         std::span<const float> elev_km,
                          double sea_level_km,
                          double min_depth_km,
                          double fill_fraction,
@@ -468,16 +497,9 @@ namespace continuum::sphere
         const size_t nCells = thickness.size();
         std::vector<double> elev(nCells, 0.0);
 
-        // The atlas surface (Visual.slang, AtlasColor): seafloor relief blended into Airy isostasy over 0..20 km
         for (size_t i = 0u; i < nCells; ++i)
         {
-            const double tVal = static_cast<double>(thickness[i]);
-            const double airy = (tVal - k_T0Km) * k_ElevPerT;
-            const double seamount = static_cast<double>(ocean_elev_km[i]) + tVal * k_ElevPerT;
-            const double x = std::clamp(tVal / 20.0, 0.0, 1.0);
-            const double blend = x * x * (3.0 - 2.0 * x);
-            elev[i] = seamount + (airy - seamount) * blend
-                + static_cast<double>(flexure_offset_km[i]) + static_cast<double>(dynamic_topo_km[i]);
+            elev[i] = static_cast<double>(elev_km[i]);
         }
 
         using QueueEntry = std::pair<double, uint32_t>;
@@ -584,14 +606,11 @@ namespace continuum::sphere
             }
 
             // Fill target: a flat floor fill_fraction of the basin's depth up from its deepest point, so the basin
-            // keeps (1 - fill_fraction) of its depth. In the sink's height measure (Ocean.slang, DenudeHeight:
-            // Airy base + dynamic topography with its sphere mean removed - sea), so the GPU compares like with like.
+            // keeps (1 - fill_fraction) of its depth. In the unified height measure above sea (Ocean.slang, DenudeHeight).
             for (const uint32_t cell : members)
             {
                 const double fillLevel = level[cell] - (1.0 - fill_fraction) * static_cast<double>(basinMaxDepth);
-                const double sinkHeight = (static_cast<double>(thickness[cell]) - k_T0Km) * k_ElevPerT
-                    + static_cast<double>(dynamic_topo_km[cell]) - sea_level_km;
-                out_basin_target[cell] = static_cast<float>(sinkHeight + (fillLevel - elev[cell]));
+                out_basin_target[cell] = static_cast<float>(fillLevel - sea_level_km);
             }
         }
 
@@ -613,10 +632,7 @@ namespace continuum::sphere
 
         for (const float tVal : thickness)
         {
-            const double elev = (tVal > static_cast<float>(k_EpsKm))
-                ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
-                : k_OceanFloorKm;
-            elevs.push_back(elev);
+            elevs.push_back(UnifiedElevationKm(tVal, static_cast<float>(k_OceanFloorKm), 0.0f, 0.0f, 0.0f));
         }
 
         std::ranges::sort(elevs);
@@ -1327,6 +1343,11 @@ namespace continuum::sphere
                                                            CycleStyleKind cycle_style,
                                                            bool scheduled_rift)
     {
+        if (cycle_style == CycleStyleKind::Cells)
+        {
+            return BuildConvectionCells(seed, span_my);
+        }
+
         uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x6d616e746c65ull);
         Vec3d gather = SeedDirection(state);
         Vec3d along = Norm3(Cross3(gather, SeedDirection(state)));
@@ -1561,6 +1582,279 @@ namespace continuum::sphere
                 .Start = dir,
                 .End = dir,
                 .RadiusKm = radiusKm,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = fluxKm3PerYr,
+                .DepositTrait = 0.0,
+                .LipFactor = 0.0,
+                .SwellKm = 0.95,
+                .DriftAxis = driftAxis,
+                .DriftRadPerMy = driftSpeedKmPerMy / k_PlanetRadiusKm,
+                .PulsePeriodMy = pulsePeriodMy,
+                .PulsePhaseMy = pulsePhaseMy,
+                .StartMy = -k_CycleSwitchRampMy,
+                .RampInMy = k_CycleSwitchRampMy,
+                .EndMy = afterEnd,
+                .RampOutMy = k_CycleSwitchRampMy,
+            });
+        }
+
+        return sources;
+    }
+
+    std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my)
+    {
+        uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x63656c6c7331ull);
+        constexpr int32_t k_CellCount = 6;
+        constexpr int32_t k_BisectorSamples = 128;
+        constexpr int32_t k_MaxActiveEdgesPerWave = 7;
+        constexpr double k_WaveMy = 210.0;
+        constexpr double k_FadeMy = 45.0;
+        constexpr double k_HalfFade = 0.5 * k_FadeMy;
+        constexpr double k_JitterRad = 15.0 * std::numbers::pi / 180.0;
+        constexpr double k_MinEdgeRad = 26.0 * std::numbers::pi / 180.0;
+        constexpr double k_MaxPolarZ = 0.82; // ~55 deg latitude cap to avoid polar continent crowding
+        constexpr double k_GoldenAngle = 2.39996322972865332;
+        const double afterEnd = span_my + k_CycleSwitchRampMy;
+        std::vector<MantleSourceSpec> sources;
+
+        const auto addSource = [&](Vec3d start_dir, Vec3d end_dir, double radius_km, double speed_km_per_my,
+                                   double swirl_km_per_my, double swell_km, double on_my, double off_my)
+        {
+            const bool fromStart = on_my <= 0.0;
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = start_dir,
+                .End = end_dir,
+                .RadiusKm = radius_km,
+                .UpwellingKmPerMy = speed_km_per_my,
+                .SwirlKmPerMy = swirl_km_per_my,
+                .DepositKm3PerYr = 0.0,
+                .DepositTrait = 0.0,
+                .LipFactor = 0.0,
+                .SwellKm = swell_km,
+                .StartMy = fromStart ? -k_CycleSwitchRampMy : on_my - k_HalfFade,
+                .RampInMy = fromStart ? k_CycleSwitchRampMy : k_FadeMy,
+                .EndMy = std::min(off_my + k_HalfFade, afterEnd),
+                .RampOutMy = (off_my + k_HalfFade < afterEnd) ? k_FadeMy : k_CycleSwitchRampMy,
+            });
+        };
+
+        const auto addLipTrap = [&](Vec3d center_dir, double radius_km, double thick_km, double start_my)
+        {
+            const double areaKm2 = std::numbers::pi * std::sqrt(std::numbers::pi) * radius_km * radius_km;
+            const double volKm3PerYr = (thick_km / k_CycleLipV2DurationMy) * areaKm2 / k_YearsPerMy;
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = center_dir,
+                .End = center_dir,
+                .RadiusKm = radius_km,
+                .UpwellingKmPerMy = 0.0,
+                .SwirlKmPerMy = 0.0,
+                .DepositKm3PerYr = volKm3PerYr,
+                .DepositTrait = k_CycleLipV2Trait,
+                .LipFactor = 1.0,
+                .SwellKm = 1.30,
+                .StartMy = start_my,
+                .RampInMy = k_CycleLipV2RampMy,
+                .EndMy = start_my + k_CycleLipV2DurationMy + k_CycleLipV2RampMy,
+                .RampOutMy = k_CycleLipV2RampMy,
+            });
+        };
+
+        struct VoronoiEdge
+        {
+            Vec3d Start;
+            Vec3d End;
+            double Key;
+        };
+
+        for (double waveStart = 0.0; waveStart < span_my; waveStart += k_WaveMy)
+        {
+            const double waveEnd = waveStart + k_WaveMy;
+            const bool firstWave = waveStart <= 0.0;
+
+            // Random 3D rotation for a jittered Fibonacci lattice of K upwelling cell centers
+            const Vec3d rotZ = SeedDirection(state);
+            const Vec3d rotX = Norm3(Cross3(rotZ, SeedDirection(state)));
+            const Vec3d rotY = Cross3(rotZ, rotX);
+            std::array<Vec3d, k_CellCount> centers{};
+
+            for (int32_t i = 0; i < k_CellCount; ++i)
+            {
+                const double zLocal = 1.0 - 2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(k_CellCount);
+                const double rLocal = std::sqrt(std::max(0.0, 1.0 - zLocal * zLocal));
+                const double phiLocal = k_GoldenAngle * static_cast<double>(i);
+                const Vec3d base = Norm3(Add3(Add3(Scale3(rotX, rLocal * std::cos(phiLocal)),
+                                                   Scale3(rotY, rLocal * std::sin(phiLocal))),
+                                              Scale3(rotZ, zLocal)));
+                const Vec3d jitterDir = Norm3(Cross3(base, SeedDirection(state)));
+                const double jitterAng = k_JitterRad * SeedUniform(state);
+                centers[static_cast<size_t>(i)] = Norm3(Add3(Scale3(base, std::cos(jitterAng)),
+                                                             Scale3(jitterDir, std::sin(jitterAng))));
+            }
+
+            // Upwelling spreading ridges across cell interiors (balanced speed against downwelling belts)
+            for (int32_t i = 0; i < k_CellCount; ++i)
+            {
+                const Vec3d c = centers[static_cast<size_t>(i)];
+                const Vec3d tanDir = Norm3(Cross3(c, SeedDirection(state)));
+                const double halfArc = (22.0 + 8.0 * SeedUniform(state)) * std::numbers::pi / 180.0;
+                const Vec3d rStart = Add3(Scale3(c, std::cos(halfArc)), Scale3(tanDir, -std::sin(halfArc)));
+                const Vec3d rEnd = Add3(Scale3(c, std::cos(halfArc)), Scale3(tanDir, std::sin(halfArc)));
+                const double speed = 22.0 + 6.0 * SeedUniform(state);
+                const double onMy = firstWave ? 0.0 : std::max(0.0, waveStart + (2.0 * SeedUniform(state) - 1.0) * 35.0);
+                const double offMy = waveEnd + (2.0 * SeedUniform(state) - 1.0) * 35.0;
+                addSource(rStart, rEnd, 550.0, speed, 0.0, 0.75, onMy, offMy);
+            }
+
+            // Exact spherical Voronoi edges between neighboring cells -> downwelling convergence belts
+            std::vector<VoronoiEdge> candidateEdges;
+            candidateEdges.reserve(15u);
+
+            for (int32_t i = 0; i < k_CellCount; ++i)
+            {
+                for (int32_t j = i + 1; j < k_CellCount; ++j)
+                {
+                    const Vec3d ci = centers[static_cast<size_t>(i)];
+                    const Vec3d cj = centers[static_cast<size_t>(j)];
+                    const Vec3d diff = Vec3d{ cj.X - ci.X, cj.Y - ci.Y, cj.Z - ci.Z };
+                    const double diffLen = std::sqrt(Dot3(diff, diff));
+
+                    if (diffLen < 1e-6)
+                    {
+                        continue;
+                    }
+
+                    const Vec3d normal = Scale3(diff, 1.0 / diffLen);
+                    const Vec3d ref = (std::abs(normal.Z) < 0.8) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
+                    const Vec3d u = Norm3(Cross3(normal, ref));
+                    const Vec3d v = Cross3(normal, u);
+                    std::array<bool, k_BisectorSamples> active{};
+                    int32_t activeCount = 0;
+
+                    for (int32_t s = 0; s < k_BisectorSamples; ++s)
+                    {
+                        const double theta = 2.0 * std::numbers::pi * static_cast<double>(s) / static_cast<double>(k_BisectorSamples);
+                        const Vec3d p = Add3(Scale3(u, std::cos(theta)), Scale3(v, std::sin(theta)));
+                        const double dotPair = Dot3(p, ci);
+                        bool closest = true;
+
+                        for (int32_t k = 0; k < k_CellCount; ++k)
+                        {
+                            if (k == i || k == j)
+                            {
+                                continue;
+                            }
+
+                            if (Dot3(p, centers[static_cast<size_t>(k)]) > dotPair + 1e-9)
+                            {
+                                closest = false;
+                                break;
+                            }
+                        }
+
+                        active[static_cast<size_t>(s)] = closest;
+
+                        if (closest)
+                        {
+                            ++activeCount;
+                        }
+                    }
+
+                    if (activeCount <= 0 || activeCount >= k_BisectorSamples)
+                    {
+                        continue;
+                    }
+
+                    int32_t startIdx = -1;
+
+                    for (int32_t s = 0; s < k_BisectorSamples; ++s)
+                    {
+                        const int32_t prev = (s + k_BisectorSamples - 1) % k_BisectorSamples;
+
+                        if (active[static_cast<size_t>(s)] && !active[static_cast<size_t>(prev)])
+                        {
+                            startIdx = s;
+                            break;
+                        }
+                    }
+
+                    if (startIdx < 0)
+                    {
+                        continue;
+                    }
+
+                    const double fullArcRad = 2.0 * std::numbers::pi * static_cast<double>(activeCount) / static_cast<double>(k_BisectorSamples);
+
+                    if (fullArcRad < k_MinEdgeRad)
+                    {
+                        continue;
+                    }
+
+                    const double stepRad = 2.0 * std::numbers::pi / static_cast<double>(k_BisectorSamples);
+                    const double trim = 0.10 * static_cast<double>(activeCount);
+                    const double a0 = stepRad * (static_cast<double>(startIdx) + trim);
+                    const double a1 = stepRad * (static_cast<double>(startIdx) + static_cast<double>(activeCount) - trim);
+                    const double aMid = 0.5 * (a0 + a1);
+                    const Vec3d mid = Add3(Scale3(u, std::cos(aMid)), Scale3(v, std::sin(aMid)));
+
+                    if (std::abs(mid.Z) > k_MaxPolarZ)
+                    {
+                        continue;
+                    }
+
+                    candidateEdges.push_back(VoronoiEdge
+                    {
+                        .Start = Add3(Scale3(u, std::cos(a0)), Scale3(v, std::sin(a0))),
+                        .End = Add3(Scale3(u, std::cos(a1)), Scale3(v, std::sin(a1))),
+                        .Key = SeedUniform(state),
+                    });
+                }
+            }
+
+            std::ranges::sort(candidateEdges, {}, &VoronoiEdge::Key);
+
+            const int32_t activeEdgeCount = std::min(k_MaxActiveEdgesPerWave, static_cast<int32_t>(candidateEdges.size()));
+
+            for (int32_t e = 0; e < activeEdgeCount; ++e)
+            {
+                const VoronoiEdge& edge = candidateEdges[static_cast<size_t>(e)];
+                const double speed = 22.0 + 6.0 * SeedUniform(state);
+                const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
+                const double swirl = swirlSign * (5.0 + 5.0 * SeedUniform(state));
+                const double onMy = firstWave ? 0.0 : std::max(0.0, waveStart + (2.0 * SeedUniform(state) - 1.0) * 35.0);
+                const double offMy = waveEnd + (2.0 * SeedUniform(state) - 1.0) * 35.0;
+                addSource(edge.Start, edge.End, 420.0, -speed, swirl, -0.85, onMy, offMy);
+            }
+
+            // Two staggered flood-basalt traps per wave
+            for (int32_t t = 0; t < 2; ++t)
+            {
+                const int32_t cellIdx = static_cast<int32_t>(SeedUniform(state) * static_cast<double>(k_CellCount)) % k_CellCount;
+                const double trapTime = waveStart + (0.25 + 0.55 * static_cast<double>(t)) * k_WaveMy;
+
+                if (trapTime < span_my)
+                {
+                    addLipTrap(centers[static_cast<size_t>(cellIdx)], k_CycleLipV2TrapRadiusKm, k_CycleLipV2TrapThickKm, trapTime);
+                }
+            }
+        }
+
+        for (int32_t h = 0; h < k_CycleHotspotV2Count; ++h)
+        {
+            const Vec3d dir = SeedDirection(state);
+            const Vec3d driftAxis = Norm3(Cross3(dir, SeedDirection(state)));
+            const double driftSpeedKmPerMy = 5.0 + 5.0 * SeedUniform(state);
+            const double pulsePeriodMy = 22.0 + 10.0 * SeedUniform(state);
+            const double pulsePhaseMy = pulsePeriodMy * SeedUniform(state);
+            const double fluxKm3PerYr = k_CycleHotspotV2Km3PerYr * (0.75 + 0.50 * SeedUniform(state));
+
+            sources.push_back(MantleSourceSpec
+            {
+                .Start = dir,
+                .End = dir,
+                .RadiusKm = k_CycleHotspotV2RadiusKm,
                 .UpwellingKmPerMy = 0.0,
                 .SwirlKmPerMy = 0.0,
                 .DepositKm3PerYr = fluxKm3PerYr,

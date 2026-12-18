@@ -161,7 +161,9 @@ sin 5t)` around the vent, so flows run out as tongues. Hotspot deposits (`Mantle
 island shape: a seeded long axis, a stretch of 1.2 to 2.5 (area kept), a bend that makes crescents, and 3- and 5-fold
 lobes on the outline. On continent, the deposit rate is `1 - 0.7 trait` (0.3 to 1.7): melt rises through weak crust. Each pulse erupts 2.5 to 5 times
 the base rate where the crust is at most 34 km thick (ocean and growing islands: Airy puts 34 km at -0.3 km, above the
-sea), and on thicker crust only 15 % of pulses do, so few land eruptions build large volcanoes. o7 at 430 My: volcanic
+sea), and on thicker crust 30 % of pulses do (`--eruption-land-scale`), so few land eruptions build large volcanoes,
+tapered by a magma-head height limit (`1 - smoothstep(4, 6, freeboard_km)`) so volcanic piles spread rather than spire
+above 6 km. o7 at 430 My: volcanic
 island cells above the sea 62 -> 1782 (`shapes_o7` -> `islands_o7`); the largest pile is 72 km thick.
 
 **Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for the old rift).** `SphereRifts.cpp`. Continents insulate

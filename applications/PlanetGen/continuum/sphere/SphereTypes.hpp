@@ -73,6 +73,7 @@ namespace continuum::sphere
         Legacy = 1,
         Dispersed = 2,
         Ribbon = 3,
+        Cells = 4,
     };
 
     // How the capture-time sea level is found (continuum README, "Sea level").
@@ -500,6 +501,7 @@ namespace continuum::sphere
         std::vector<float> CapturedOceanElev;
         std::vector<float> CapturedFlexureOffset;
         std::vector<float> CapturedDynamicTopo;
+        std::vector<float> CapturedElevation;
         std::vector<float> CapturedRockFamily;
         std::vector<float> CapturedResurfaceAge;
         std::vector<float> CapturedFoldStrike;

@@ -181,7 +181,7 @@ namespace continuum::sphere
         graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 12 });
+        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
         graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
@@ -1398,6 +1398,9 @@ namespace continuum::sphere
                 {
                     pass.Shader("ContinuumSphere", "MantleDepositCS");
                     pass.BindByName(sc::MantleDepositCS::Bindings);
+                    pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                    pass.BindFrameStart("OceanElevIn", OceanElevKey);
+                    pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
                     pass.Params(MantleDepositPushKey);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
@@ -1499,6 +1502,8 @@ namespace continuum::sphere
                     {
                         pass.Shader("ContinuumSphere", "DenudeSinkCS");
                         pass.BindByName(sc::DenudeSinkCS::Bindings);
+                        pass.Bind("OceanStateIn", OceanStateScratchKey);
+                        pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
                     seq.AddDispatch(makeKey("Sphere.DenudeSink"), k_Trigger, k_Queue, denudeSink);
@@ -1516,6 +1521,8 @@ namespace continuum::sphere
                     {
                         pass.Shader("ContinuumSphere", "DenudeDepositCS");
                         pass.BindByName(sc::DenudeDepositCS::Bindings);
+                        pass.Bind("OceanStateIn", OceanStateScratchKey);
+                        pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
                         pass.DispatchThreads(cfg.CellCount, 1, 1);
                     };
                     seq.AddDispatch(makeKey("Sphere.DenudeDeposit"), k_Trigger, k_Queue, denudeDeposit);

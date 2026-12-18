@@ -131,4 +131,17 @@ internal float HarmonicEdgeCoeff(float cA, float cB)
     return (sum > k_TinyEps) ? (2.0f * cA * cB / sum) : 0.0f;
 }
 
+static const float k_OceanBlendKm = 20.0f;
+
+// Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.
+// Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.
+internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm)
+{
+    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
+    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
+    const float seamountElev = oceanElevKm + tVal * elevPerT;
+    const float trenchKm = (tVal <= k_OceanBlendKm) ? oceanStateY : 0.0f;
+    return lerp(seamountElev, airyElev, smoothstep(0.0f, k_OceanBlendKm, tVal)) - trenchKm + flexOffsetKm + dynTopoKm;
+}
+
 

@@ -455,9 +455,13 @@ namespace continuum::sphere
                 {
                     out_options.CycleStyle = CycleStyleKind::Ribbon;
                 }
+                else if (val == "cells")
+                {
+                    out_options.CycleStyle = CycleStyleKind::Cells;
+                }
                 else
                 {
-                    std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, or ribbon)\n", val);
+                    std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, ribbon, or cells)\n", val);
                     return false;
                 }
             }

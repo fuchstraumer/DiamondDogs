@@ -230,10 +230,10 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
         if (tSelf <= k_OceanMarginKm)
         {
-            // Parsons & Sclater (1977) thermal subsidence: -2.5 km at ridges to -5.6 km at 90+ My, minus trench.
-            // Kept defined under thin transitional/seamount crust (T <= 20 km) so elevation blends smoothly with no step cliff.
+            // Parsons & Sclater (1977) thermal subsidence: -2.5 km at ridges to -5.6 km at 90+ My.
+            // Trench depth (oState.y) stays in OceanState and is subtracted after the 20 km Airy blend in UnifiedElevationKm.
             const float effAge = min(oState.x, 90.0f);
-            const float oceanElev = -2.5f - 0.35f * sqrt(max(effAge, 0.0f)) - oState.y;
+            const float oceanElev = -2.5f - 0.35f * sqrt(max(effAge, 0.0f));
             OceanElevOut[idx] = oceanElev;
         }
         else
@@ -444,24 +444,14 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
 // z = basin room (all thickness, km).
 internal float DenudeHeight(uint idx, float t_km)
 {
-    return (t_km - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f) + DynamicTopoIn[idx] - SeaStateIn[0].y - SeaStateIn[0].x;
+    return UnifiedElevationKm(t_km, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+        - SeaStateIn[0].x;
 }
 
 internal bool HasOceanNeighbour(uint idx)
 {
-    const uint4 packedEdges = CellEdgesIn[idx];
-
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        const uint nb = OtherCell(EdgeCellsIn[packedEdges[k] & ~k_EdgeSignMask], idx);
-
-        if (ThicknessRW[nb] <= k_OceanMarginKm)
-        {
-            return true;
-        }
-    }
-
-    return false;
+    // Precomputed on read-only ThicknessIn by OceanStepCS (OceanStateScratch.y == 1 on continental margin cells).
+    return OceanStateIn[idx].y > 0.5f;
 }
 
 internal float DenudeMarginRoom(uint idx, float t_km)
@@ -512,8 +502,26 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             local.x = removeT;
             ThicknessRW[idx] = tNew;
             TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
-            // Infill sits on top, so denudation strips it first
-            BasinFillRW[idx] = max(BasinFillRW[idx] - removeT, 0.0f);
+            // Infill sits on top, so denudation strips it first; any remainder strips LIP cover, then volcanic crust.
+            const float fillPrev = BasinFillRW[idx];
+            const float fillStripped = min(fillPrev, removeT);
+            BasinFillRW[idx] = fillPrev - fillStripped;
+            const float remAfterFill = removeT - fillStripped;
+
+            if (remAfterFill > 0.0f)
+            {
+                const float lipPrev = LipRW[idx];
+                const float lipStripped = min(lipPrev, remAfterFill);
+                LipRW[idx] = lipPrev - lipStripped;
+                const float volcOrig = VolcRW[idx];
+                const float volcAfterLip = max(volcOrig - lipStripped, 0.0f);
+                const float remAfterLip = remAfterFill - lipStripped;
+                const float baseT = max(tSelf - fillPrev - lipPrev, 1e-4f);
+                const float volcFrac = saturate(volcAfterLip / baseT);
+                const float volcNew = max(volcAfterLip - remAfterLip * volcFrac, 0.0f);
+                VolcRW[idx] = volcNew;
+                local.w = volcOrig - volcNew;
+            }
         }
         else
         {
@@ -596,6 +604,11 @@ void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCou
         const float yb = placedBasin - prevBasin.w;
         const float tb = prevBasin.z + yb;
         ArcBudgetRW[2] = float4(placedBasin, hasBasin ? step.z : 0.0f, tb, (tb - prevBasin.z) - yb);
+
+        const float4 prevVolc = ArcBudgetRW[3];
+        const float yv = step.w - prevVolc.w;
+        const float tv = prevVolc.z + yv;
+        ArcBudgetRW[3] = float4(step.w, 0.0f, tv, (tv - prevVolc.z) - yv);
     }
 }
 

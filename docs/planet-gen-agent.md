@@ -37,10 +37,10 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-17, L0 Locked; E1 GPU Erosion Landed & WaveOps-Optimized at 0.89 ms/step; Next: E2 GPU Cascade)
+## 3. Current State (2026-12-18, L0 Locked & Audited; E1 GPU Erosion Landed at 0.89 ms/step; Next: Final o8 Bake + Phase 0 Desert/CFL Fixes + E2 GPU Cascade)
 
-### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked Baseline)
-- **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (69 entry points, ~9.7 s full cook) `__include`s 13 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 8 modules under `continuum/sphere/`; links `planet_geo`.
+### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked & Audited Baseline)
+- **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (72 entry points, ~9.8 s full cook) `__include`s 13 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 9 modules under `continuum/sphere/`; links `planet_geo`.
 - **Solver & Bindings (Opus `#41–#49`, committed through `c585b506`):**
   - `--sea-level=basin` default (`volume|fixed` kept for A/B); `--erosion-d` off by default.
   - `-58%` o8 speedup (`345 s -> ~137 s` on BARKBOX; `734 s -> 263 s` on laptop): direct L0 assembly (`GalAssembleL0CS`, `--gal-assemble=direct|probe`), static `CellNbrs`/`CellNbrW` + per-step `CellLand`, 8-lane wave-shuffled `GalResidualCS`, 16-bit V-cycle blocks (`GalPackHalfCS`), fused `GalSweepCS` (`--l0-smoother=assembled|matrix-free`), two-pass `GalApCS` + `GalRapCS`, `--mg-max-iters=80`, `--bicg-restart=20`, `solver_steps.csv`, `InstallCrashReport`.
@@ -69,12 +69,23 @@ Keep this file pruned: add what is true now, delete superseded history.
     - **Host app (`applications/PlanetGen/erosion/`, target `PlanetErosionPatch`):** Loom `AddIterated` + `DeclarePingPong` + `BindByName` (`Erosion.` prefix), zero-dependency `.npy` + strata `.json` I/O, `patch_npz_to_dir.py`.
     - **WaveOps optimization (Nsight GPU Trace `build/profiler_captures/erosion_e1.db`, Runs 1–3 on `666×666`):** Replaced `16×16` LDS tiles (`MIOT 47%`, `THDBAR 23%`) with 4-warp/CTA (`[numthreads(16, 8, 1)]`) register-blocked `16×8` WaveOps tiles (`WaveReadLaneAt`, 0 LDS, 0 barriers) in `ErosionFillTileCS`, `ErosionAreaJacobiTileCS`, and `ErosionStreamPowerTileCS`. Locked-clock GPU time/step dropped `4.846 -> 1.507 -> 1.404 ms` (`3.45×`, shader samples `296,644 -> 73,229` = `4.05×`, `SM 59–62%`, `0% MIOT`, `0% THDBAR`).
     - **Verified (`ninja-clang-cl` Release, 0 PlanetGen warnings, `ValidationLayers::Full` exit 0 / 0 errors on both `jacobi` and `exact`):** 200-step (`3.0 My`) wall clock on `patch_l1_v2` (`666×666`): **`0.178 s` (`0.89 ms/step`, `527×` vs CPU E0 `93.75 s`)** (`mean 377 m` vs E0 `395 m`, `relief 2353 m` vs `2190 m`, `tau 0.519` vs `0.509`), and **`0.134 s` (`0.67 ms/step`, `700×` vs CPU E0)** with `ddStrata` (`trap_basalt.json`). Sheet: `build/planetgen_captures/2026-12-17/e1_gpu_vs_e0_mfd_v2_sheet.png`.
-  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#53` (`#53` reports E1 GPU erosion + WaveOps profiling to Opus).
+  - **Opus L0 lock (`853ea637..36c7caa8`, `#55–#58`) + Neon bugfix & third-party audit lock (2026-12-18, unstaged):**
+    - Opus landed denudation sink (`--denude-tau-my`, `--denude-margin`, `--denude-basin`, `--denude-trench`, `--basin-fill`, `BasinFill`, `depression_depth_frames.f32`), `--trait-field=voronoi` (per-edge belts), `--argand=0.2`, `--land-fraction=0.55`, `--drive-segment-deg=15`, heat-driven rifting (`SphereRifts.cpp`, `--rift-mode=heat`), lobed LIPs, and crescent/lobed hotspot islands (`IslandShapeU`), and reverted `BasinFill` / metamorphic marker relabels so surface cover never softens a crustal column.
+    - Neon fixed three L0 bugs and all three third-party audit items (2026-12-18, unstaged):
+      1. Race-free `HasOceanNeighbour` in `Ocean.slang` (`OceanStateScratch.y > 0.5` instead of reading `ThicknessRW[nb]` mid-dispatch).
+      2. `DenudeSinkCS` strips `BasinFillRW`, then `LipRW`, then `VolcRW` proportionally (`max(Lip - T) = 0`), with cumulative stripped `VolcRW` Kahan-accumulated in `ArcBudget[3]` (16 floats) and added back to `finalPlumeVol` so `ledger` stays `~1e-9..4e-8`.
+      3. `atan2(0, 0)` guard in `Mantle.slang::IslandShapeU`.
+      4. Magma-head volcanic height limit in `MantleDepositCS` (`1 - smoothstep(4, 6, freeboardKm)`): o7 peaks dropped `22.2 -> 9.7 km` (`450 My`) and `15.1 -> 9.3 km` (`490 My`), `>8 km` cells `72 -> 7`.
+      5. One unified `UnifiedElevationKm(T, oceanElev, oceanStateY, flex, dynTopo)` in `Common.slang` and `SphereScene.cpp` used by `Visual.slang` (Atlas + coastline mask), `Ocean.slang` (`DenudeHeight`), `Mantle.slang`, `SolveSeaLevelForWaterVolume`, `MeasureShelf`, `SolveDepressions`, and exported as `elevation_frames.f32` (`"elevation_file"` in `raw_frames.json`). Updated `CaptureImport.{hpp,cpp}` (also adds `dynamic_topo_file` fallback), `continuum_inspector.py` (`SatMap` hotkey `9`, `Basin Fill`, `Depressions`, `elev_m` probe), and `e0_patch.py`.
+      6. Trenches kept out of the `20 km` ocean blend (`OceanElevOut` stores pure Parsons-Sclater seafloor; `trenchKm = (T <= 20 km) ? OceanState.y : 0` subtracted after the blend in `UnifiedElevationKm`).
+    - **Verified:** `ninja-clang-cl` Release (`0` PlanetGen warnings), `planet_view_tests` `19/19`, o6 `ValidationLayers::Full` (`l0_lock_val_o6`, `EXIT=0`, `0` errors, `ledger=6.96e-10`), o7 `500 My` (`l0_lock_o7_s41_500my`, `ledger=2.28e-08`, `Tmax=75.4 km`, `ovf=0`, `lost=0`), plus 8-seed `600 My` o6 sweep (`sweep600_o6_s*`, `--land-fraction=0.45 --argand=0.32 --heat-threshold=0.62 --rift-cooldown-my=55 --arc-rate=0.85 --denude-tau-my=420`) and 3 selected seeds running at o7 `600 My` `1 My` cadence (`sweep600_1my_o7_s{804129517,917364283,1347926581}`).
+  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#59` (`#59` reports the L0 bugfixes, 3 audit fixes, `elevation_frames.f32`, and `SatMap` inspector to Opus).
 
-### Next Steps — E2 GPU Cascade, Global Tiled Erosion & PlanetView T0–T2
-1. **E2 GPU cascade (`PlanetErosionPatch` multi-level):** Coarse-to-fine `1 km -> 250 m -> 125 m` GPU cascade with C1 upsampling, smooth SDF coastline, Schott-style bounded fine erosion, L0-driven `s(p)` strata, Yuan `G` valley-fill deposition, and sea-level lowstand ria coastlines.
-2. **Global tiled GPU erosion & drainage (`E0.5` + global L0 relief carving):** Apply GPU erosion globally / in tiled cascade over L0 frames (`geo::ClassifyDrainage` sink policy + carve-to-route) to carve down un-eroded L0 collision collars (`1,262 -> ~400–800 m` mean land) and produce global ria coastlines.
-3. **Boots on the ground (`PlanetView` T0–T2):** Add `dynamic_topo` to `CaptureImport.cpp`, then T0 (orbit camera, order-4 HEALPix mesh-shader patches), T1 (quadtree LOD, crack masks), T2 (fly camera, collision).
+### Next Steps — Final o8 Bake, Phase 0 Fixes & E2 GPU Cascade
+1. **Final o8 reference bake:** Run author's chosen seed/settings from `sweep600_1my_o7_s*` at o8 (`--dump-raw`) for L1/E2 amplification patches.
+2. **Phase 0 Pre-E2 fixes (`#54` items 4–7 & Author Priority Deserts):** Explicit ocean bitmask in `ErosionAreaJacobiTileCS` (so arid `precip == 0` cells pass river inflow) + zero-precip desert river test; diffusion `AddIterated` substepping (`ceil(cfl / 0.20)`) + `dx^2` scaling; smooth `1× -> 4×` sediment `K` ramp (`0..1 m`); accurate `--help` + full `run.json`.
+3. **E2 GPU cascade (`PlanetErosionPatch` multi-level, Option A C++ host cascade driver):** `1 km -> 250 m -> 125 m` with C2 cubic B-spline upsampling, smooth SDF coastline, coarse-to-fine edge inflow + `UpliftedH`/origin propagation, Schott bounded fine erosion (`--max-dev-m`), L0-driven `s(p)` strata, Yuan `G` valley fill, and ria sea-level lowstands.
+4. **Deferred until after E2:** Global tiled GPU erosion (`E0.5` + L0 relief carving) and `PlanetView` T0–T2.
 
 ---
 

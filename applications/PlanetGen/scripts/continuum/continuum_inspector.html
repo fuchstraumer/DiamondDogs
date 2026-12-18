@@ -401,6 +401,18 @@
       ticks: ["0 km", "2 km", "5 km", "8+ km"]
     },
     {
+      id: "basin_fill", label: "Basin Fill", key: "", col: -3, row: -3, raw: true,
+      desc: "Denuded sediment thickness deposited into closed inland depressions (km). Feeds L1/E2 basin cover strata.",
+      grad: "linear-gradient(90deg, #20242c 0%, #997d4c 45%, #e0b868 78%, #fae082 100%)",
+      ticks: ["0 km", "2 km", "4 km", "6+ km"]
+    },
+    {
+      id: "depression_depth", label: "Depressions", key: "", col: -3, row: -3, raw: true,
+      desc: "Closed inland basin depth below spill elevation (km) from capture-time priority-flood. L1/E2 decides lakes vs playas.",
+      grad: "linear-gradient(90deg, #18202e 0%, #246b8f 45%, #3ab5d9 78%, #54e8ff 100%)",
+      ticks: ["0 km", "0.8 km", "1.6 km", "2.5+ km"]
+    },
+    {
       id: "dynamic_topo", label: "Dyn Topo", key: "", col: -3, row: -3, raw: true,
       desc: "Dynamic topography vertical deflection (km) from mantle plumes (+0.5 to +1.5 km swells) and downwellings (-0.5 to -0.8 km epeiric troughs).",
       grad: "linear-gradient(90deg, #1432f6 0%, #3a404a 50%, #fcbf1c 100%)",

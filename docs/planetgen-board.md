@@ -198,6 +198,15 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   Nsight GPU time/step `4.846 -> 1.404 ms` (`3.45x`), 200-step (`3 My`, `666x666`) wall clock **`0.178 s` (`0.89 ms/step`,
   `527x` vs CPU E0 `93.75 s`)** and **`0.134 s` (`0.67 ms/step`)** with `ddStrata` (`ValidationLayers::Full` exit 0 / 0
   errors). Next: E2 GPU cascade (`1 km -> 250 m -> 125 m` + ria lowstand), then global tiled erosion and PlanetView T0-T2.
+- **2026-12-18 Neon (mailbox #59, unstaged):** L0 pre-lock bugfixes + all 3 third-party audit fixes landed and verified:
+  (1) race-free `HasOceanNeighbour` (`OceanStateScratch.y`) + `LipRW`/`VolcRW` denudation stripping with `ArcBudget[3]`
+  ledger tracking + `atan2(0,0)` guard in `IslandShapeU`; (2) magma-head volcanic limit (`1 - smoothstep(4,6,freeboard)`,
+  o7 peaks `22.2 -> 9.7 km`); (3) unified `UnifiedElevationKm` across `Common.slang`, `Visual`, `Ocean`, `Mantle`,
+  `SphereScene`, `SphereRunner` (`elevation_frames.f32`), `CaptureImport.cpp` (+ `dynamic_topo` fallback), `e0_patch.py`,
+  and `continuum_inspector` (added `SatMap` hotkey `9`, `Basin Fill`, `Depressions`, `elev_m` probe); (4) trenches
+  subtracted after the 20 km ocean blend. Verified: `planet_view_tests` 19/19, o6 `ValidationLayers::Full` exit 0 / 0
+  errors (`ledger=6.96e-10`), o7 500 My `l0_lock_o7_s41_500my` (`ledger=2.28e-08`, `Tmax=75.4 km`, `ovf=0`, `lost=0`).
+  Next: author picks a seed from `sweep600_1my_o7_s*` for a final o8 bake, then Phase 0 (deserts + `#54` fixes) & E2.
 
 ## Later (the author decides)
 
