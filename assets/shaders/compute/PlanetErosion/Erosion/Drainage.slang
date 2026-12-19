@@ -3,7 +3,16 @@ implementing ErosionPatch;
 // 1-wave (16x2 = 32 lanes) register-blocked 16x8 tile Planchon-Darboux depression fill.
 // Each lane holds 4 vertical cells in registers and exchanges neighbors via WaveReadLaneAt:
 // zero LDS, zero bank conflicts, zero workgroup barriers.
-internal float LoadFillWater(int gx, int gy, int w, int h)
+// Planchon-Darboux only lowers water, so the start water must be at or above the true fill. Each step starts from the
+// last step's water; the first pass of a step (lift_scale 1) raises it by the uplift of this step, so a rising sill
+// keeps its lake full. The host seeds the first step with an exact Priority-Flood fill.
+internal float FillStartWater(uint idx, float g, float lift_scale)
+{
+    const float lift = lift_scale * max(UpliftRateIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr, 0.0);
+    return max(g, ScalarSrcIn[idx] + lift);
+}
+
+internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
 {
     if (gx < 0 || gy < 0 || gx >= w || gy >= h)
     {
@@ -13,12 +22,10 @@ internal float LoadFillWater(int gx, int gy, int w, int h)
     const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
     const float g = TotalHIn[idx];
     const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
-    return pinned ? g : max(g, ScalarSrcIn[idx]);
+    return pinned ? g : FillStartWater(idx, g, lift_scale);
 }
 
-[shader("compute")]
-[numthreads(16, 8, 1)]
-void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+internal void FillTile(uint3 group_id, uint3 local_tid, float lift_scale)
 {
     const uint lx = local_tid.x;
     const uint halfY = local_tid.y & 1u;
@@ -53,7 +60,7 @@ void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupTh
             const float g = TotalHIn[idx];
             const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
             ground[r] = g;
-            water[r] = pinned ? g : max(g, ScalarSrcIn[idx]);
+            water[r] = pinned ? g : FillStartWater(idx, g, lift_scale);
 
             if (pinned)
             {
@@ -62,16 +69,16 @@ void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupTh
         }
     }
 
-    const float haloTop = (halfY == 0u) ? LoadFillWater(gx, yBase - 1, w, h) : 1.0e30;
-    const float haloBot = (halfY == 1u) ? LoadFillWater(gx, yBase + 4, w, h) : 1.0e30;
+    const float haloTop = (halfY == 0u) ? LoadFillWater(gx, yBase - 1, w, h, lift_scale) : 1.0e30;
+    const float haloBot = (halfY == 1u) ? LoadFillWater(gx, yBase + 4, w, h, lift_scale) : 1.0e30;
     float haloL[6];
     float haloR[6];
 
     [unroll]
     for (int k = 0; k < 6; ++k)
     {
-        haloL[k] = (lx == 0u) ? LoadFillWater(gx - 1, yBase + k - 1, w, h) : 1.0e30;
-        haloR[k] = (lx == 15u) ? LoadFillWater(gx + 1, yBase + k - 1, w, h) : 1.0e30;
+        haloL[k] = (lx == 0u) ? LoadFillWater(gx - 1, yBase + k - 1, w, h, lift_scale) : 1.0e30;
+        haloR[k] = (lx == 15u) ? LoadFillWater(gx + 1, yBase + k - 1, w, h, lift_scale) : 1.0e30;
     }
 
     const float eps = Uniforms.FillEpsM;
@@ -129,6 +136,42 @@ void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupTh
                 ScalarDstRW[CellIndex(uint(gx), uint(gy), Uniforms.Width)] = water[r];
             }
         }
+    }
+}
+
+// The first pass of each step: starts from the last step's water raised by this step's uplift.
+[shader("compute")]
+[numthreads(16, 8, 1)]
+void ErosionFillTileWarmCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+{
+    FillTile(group_id, local_tid, 1.0);
+}
+
+[shader("compute")]
+[numthreads(16, 8, 1)]
+void ErosionFillTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+{
+    FillTile(group_id, local_tid, 0.0);
+}
+
+// Floods land that drains to the ocean below sea level (a subsided coast, a drowned valley). The fill pins ocean cells
+// at their seafloor, so such a cell gets water below the sea. OceanBase only goes down: it keeps the lowest level at
+// which the cell joined the ocean, so the cell is land again when the sea falls below that level.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
+    const float water = WaterHIn[idx];
+
+    if (water < CurrentSeaLevelM())
+    {
+        OceanBaseRW[idx] = min(OceanBaseRW[idx], water);
     }
 }
 

@@ -159,12 +159,13 @@ vent in `BuildLobateLipFootprint`), but the lava's slope cost was the same in ev
 they were discs. The cost and the reach limit now carry a seeded lobe factor, `exp(0.45 sin 2t + 0.30 sin 3t + 0.20
 sin 5t)` around the vent, so flows run out as tongues. Hotspot deposits (`MantleDepositCS`) give each LFO pulse its own
 island shape: a seeded long axis, a stretch of 1.2 to 2.5 (area kept), a bend that makes crescents, and 3- and 5-fold
-lobes on the outline. On continent, the deposit rate is `1 - 0.7 trait` (0.3 to 1.7): melt rises through weak crust. Each pulse erupts 2.5 to 5 times
-the base rate where the crust is at most 34 km thick (ocean and growing islands: Airy puts 34 km at -0.3 km, above the
-sea), and on thicker crust 30 % of pulses do (`--eruption-land-scale`), so few land eruptions build large volcanoes,
-tapered by a magma-head height limit (`1 - smoothstep(4, 6, freeboard_km)`) so volcanic piles spread rather than spire
-above 6 km. o7 at 430 My: volcanic
-island cells above the sea 62 -> 1782 (`shapes_o7` -> `islands_o7`); the largest pile is 72 km thick.
+lobes on the outline. On continent, the deposit rate is `1 - 0.7 trait` (0.3 to 1.7): melt rises through weak crust. Large pulses erupt 2.5 to 5 times the
+base rate. Where the crust is at most 34 km thick (ocean and growing islands: Airy puts 34 km at -0.3 km, above the
+sea), `--eruption-ocean-share` of the pulses are large (default 0.6). On thicker crust 30 % are, with their excess size
+scaled by `--eruption-land-scale` (default 1.0): hero stratovolcanoes on land. A magma-head height limit
+(`1 - smoothstep(4, 6, freeboard_km)`) tapers the deposit, so volcanic piles spread rather than spire above 6 km. o7
+at 430 My, volcanic island cells above the sea: 62 before large pulses, 1782 with every ocean pulse large and 15 % on
+land, 1370 at the defaults (`islands2_o7`).
 
 **Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for the old rift).** `SphereRifts.cpp`. Continents insulate
 the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental

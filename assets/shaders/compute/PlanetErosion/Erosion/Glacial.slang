@@ -49,6 +49,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         float sR = hSurf;
         float sD = hSurf;
         float sU = hSurf;
+        float minNbrBed = hBed;
 
         [unroll]
         for (int k = 0; k < 4; ++k)
@@ -59,7 +60,9 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
             const bool nOcean = IsOceanCell(OceanBaseIn[nIdx]);
             const float nIce = nOcean ? 0.0 : IceSrcIn[nIdx];
-            const float nSurf = nOcean ? sea : (BedrockSrcIn[nIdx] + SedimentSrcIn[nIdx] + nIce);
+            const float nBed = nOcean ? min(hBed, sea) : (BedrockSrcIn[nIdx] + SedimentSrcIn[nIdx]);
+            const float nSurf = nOcean ? sea : (nBed + nIce);
+            minNbrBed = min(minNbrBed, nBed);
 
             if (k == 0)
             {
@@ -101,8 +104,11 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         {
             const float uSlide = nextIce * gradS;
             const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.30, 3.0);
+            // Over-deepening cap: the bed may sink below its lowest neighbour by a 3 % reverse slope only. Without it
+            // the cut dug closed basins up to 1 km deep, which became lakes after the ice melted.
+            const float floorH = max(sea + 0.5, minNbrBed - (0.03 * Uniforms.DxM));
             const float cut = min(
-                hBed - (sea + 0.5),
+                max(hBed - floorH, 0.0),
                 Uniforms.GlacialStrength * 1.2e-6 * uSlide * rockRel * halfDt);
             dhBed -= cut;
         }
@@ -112,7 +118,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         {
             const float till = min(
                 0.5,
-                Uniforms.GlacialStrength * 0.0005 * min(ice, 80.0) * smoothstep(-1.5, 2.5, tempC));
+                Uniforms.GlacialStrength * 0.0005 * min(ice, 80.0) * smoothstep(-1.5, 2.5, tempC)) * (halfDt * 2.0 / k_RefDtYr);
             dhBed += till;
         }
 

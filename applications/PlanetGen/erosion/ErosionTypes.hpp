@@ -74,7 +74,7 @@ namespace planet::erosion
         float GlacialStrength;
         float SeaLevelTempC;
         float LateralStrength;
-        float GlacialPad1;
+        float LakeFill;
     };
 
     static_assert(sizeof(UniformsHost) == 160u);
@@ -168,6 +168,8 @@ namespace planet::erosion
         double SeaLevelTempC;
         bool HasTempOverride;
         double LateralStrength;
+        double LakeFill;
+        double ShelfWidthKm;
         double UpliftScale;
         double PrecipScale;
         double MaxDevM;
@@ -208,6 +210,8 @@ namespace planet::erosion
         std::vector<float> KMult;
         std::vector<float> Precip;
         std::vector<float> OceanBase;
+        // Lowest sea level that floods each cell from the open ocean (PrepareOceanFloor). The GPU reads it as OceanBase.
+        std::vector<float> MarineSpillH;
         std::vector<float> EdgeInflow;
         std::vector<float> FoldStrikeEast;
         std::vector<float> FoldStrikeNorth;

@@ -288,6 +288,13 @@ namespace planet::erosion
             "  \"uplift_scale\": {:.4f},\n"
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
+            "  \"glacial_strength\": {:.4f},\n"
+            "  \"sea_level_temp_c\": {:.4f},\n"
+            "  \"lateral_strength\": {:.4f},\n"
+            "  \"lake_fill\": {:.4f},\n"
+            "  \"shelf_width_km\": {:.2f},\n"
+            "  \"cascade_levels\": {},\n"
+            "  \"gpu_amplify\": {},\n"
             "  \"has_strata\": {},\n"
             "  \"strata_model\": \"{}\",\n"
             "  \"wall_s\": {:.6f},\n"
@@ -330,6 +337,13 @@ namespace planet::erosion
             options.UpliftScale,
             options.PrecipScale,
             options.MaxDevM,
+            options.GlacialStrength,
+            options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,
+            options.LateralStrength,
+            options.LakeFill,
+            options.ShelfWidthKm,
+            options.CascadeLevels,
+            options.GpuAmplify ? "true" : "false",
             patch.HasStrata ? "true" : "false",
             strataName,
             wall_seconds,

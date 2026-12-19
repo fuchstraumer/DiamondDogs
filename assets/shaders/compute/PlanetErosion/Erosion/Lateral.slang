@@ -1,7 +1,7 @@
 implementing ErosionPatch;
 
-// Lateral channel erosion (wide flat floodplains and paired river terraces on low-slope major rivers)
-// and arid playa / evaporite basin flattening inside closed depressions.
+// Lateral channel erosion: wide flat floodplains and paired river terraces on low-slope major rivers.
+// Closed basins fill in ErosionStreamPowerApplyCS (lake fill), from sediment that the inflow carries.
 // Runs in pairs (2x AddIterated) so BedrockH and SedimentH ping-pong A -> B -> A.
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -25,7 +25,9 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
     {
         const float sea = CurrentSeaLevelM();
         const float hSelf = bed + sed;
-        const float areaThresh = 12.0 * Uniforms.CellAreaM2;
+        // Major rivers only: 50 km2 of drainage area (at least 12 cells).
+        const float areaThresh = max(12.0 * Uniforms.CellAreaM2, 5.0e7);
+        const float dtScale = Uniforms.DtYr / k_RefDtYr;
 
         // 1. Lateral bank undercutting by adjacent low-slope major rivers: widens V-cuts into flat floodplains.
         float bestCut = 0.0;
@@ -64,7 +66,7 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
                     const float qScale = sqrt(nArea / Uniforms.CellAreaM2) * 0.004;
                     const float bankH = hSelf - hN;
                     const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.35, 3.0);
-                    const float cut = min(bankH * 0.12, Uniforms.LateralStrength * qScale * gentle * rockRel * bankH * 0.08);
+                    const float cut = min(bankH * 0.5, dtScale * min(bankH * 0.12, Uniforms.LateralStrength * qScale * gentle * rockRel * bankH * 0.08));
 
                     if (cut > bestCut)
                     {
@@ -85,18 +87,6 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
             wear += bedLoss;
             // Convert 35% of undercut bank material into flat alluvial floodplain sediment.
             sed += 0.35 * loss;
-        }
-
-        // 2. Arid closed-basin playa / evaporite flattening: where Planchon-Darboux WaterH sits above
-        // the basin floor and precipitation is low, aggrade flat evaporite sediment.
-        const float lakeDepth = WaterHIn[idx] - (bed + sed);
-        const float effPrecip = PrecipIn[idx] * Uniforms.PrecipScale;
-
-        if (lakeDepth > 0.5 && effPrecip < 0.45)
-        {
-            const float arid = 1.0 - saturate(effPrecip / 0.45);
-            const float fill = min(lakeDepth * 0.15, Uniforms.LateralStrength * 0.35 * arid);
-            sed += fill;
         }
     }
 

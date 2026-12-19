@@ -55,8 +55,11 @@ struct ErosionUniforms
     float GlacialStrength;
     float SeaLevelTempC;
     float LateralStrength;
-    float GlacialPad1;
+    float LakeFill;
 };
+
+// Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
+static const float k_RefDtYr = 15000.0;
 
 // ==== [static] Uniforms and read-only patch inputs ====
 ConstantBuffer<ErosionUniforms> Uniforms;
@@ -104,6 +107,9 @@ RWStructuredBuffer<float> IceHRW;
 StructuredBuffer<float> WearHIn;
 [ls_resource_tags("SameAs:WearH")]
 RWStructuredBuffer<float> WearHRW;
+
+[ls_resource_tags("SameAs:OceanBase")]
+RWStructuredBuffer<float> OceanBaseRW;
 
 // Packed 8-channel fp16 sediment provenance weights (LD5) and mean transport distance (km)
 [ls_resource_tags("SameAs:SedProvenance")]

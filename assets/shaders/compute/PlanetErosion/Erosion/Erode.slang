@@ -212,7 +212,8 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
         // Alluvial basin & shoreline-attached delta fill: rivers entering an enclosed inland
         // basin (waterH > sea + 0.5) or a shallow coastal cell directly adjacent to land deposit
         // sediment up to the water surface (deltas prograde outward from shore, never as offshore reefs).
-        if (Uniforms.DepositionG > 0.0 && waterH > (hTot + 0.1))
+        // Uses LakeFill, not DepositionG, so lakes fill without the 1 / (1 + G) slowdown of incision.
+        if (Uniforms.LakeFill > 0.0 && waterH > (hTot + 0.1))
         {
             const float sea = CurrentSeaLevelM();
             bool canFill = (waterH > (sea + 0.5));
@@ -230,7 +231,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 
             if (canFill && area > (2.0 * Uniforms.CellAreaM2))
             {
-                const float fillRate = Uniforms.DepositionG * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
+                const float fillRate = Uniforms.LakeFill * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
                 const float room = max(0.0, (waterH + 0.4) - (bed + sed + ice));
                 float addSed = min(room, fillRate);
 

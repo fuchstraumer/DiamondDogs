@@ -60,9 +60,21 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
        shaped hotspot islands per pulse (stretch, crescent bend, lobes), hotspot rate `1 - 0.7 trait` on continent.
      - **New defaults (her pick, `edge_s70_l55_o7`):** voronoi, belt 700 km, share 0.7, spread 1.0, land 0.55,
        Argand 0.2, `--rift-mode=heat`, `--drive-segment-deg=15`. The standard flags must now DROP `--argand=1.2` and
-       `--land-fraction=0.65`. Islands: per-pulse eruption 2.5-5x where T <= 34 km, 15 % of pulses on land (`islands_o7`: island cells above sea 62 -> 1782). o8 `lockin_o8_500my` stopped at 440 My by her (looked good). Neon note #58.
-- **Next (author):** L0 is locked ("good enough, tune later"). Go to amplification and erosion (E2) with Neon, deserts.
-  L0 leftovers on the board: rift core still opens regardless of strength; rift walks hit 2000 km; dt ignores rifts.
+       `--land-fraction=0.65`. Islands: large pulses 2.5-5x; `--eruption-ocean-share` 0.6 on T <= 34 km, 30 % on land scaled by `--eruption-land-scale` 1.0 (`islands2_o7`: island cells above sea 1370). o8 `lockin_o8_500my` stopped at 440 My by her (looked good). Neon note #58.
+  5. **Erosion review round of 2026-12-19** (new `applications/PlanetGen/erosion/README.md`; mailbox #63-#65; unstaged):
+     Neon (with cloud Duet/Opus) moved amplification to the GPU and added glacial, frost, lateral, coastal, lakes
+     (commits through 298669b8). The author: amplification is non-physical on purpose (Gaea-style detail from the
+     data layers) - review it as code, not science. Fixed: GPU depression fill never filled (start water = ground);
+     dynamic ocean (`PrepareOceanFloor` shaped seafloor, marine spill height as `OceanBase`, `ErosionOceanUpdateCS`);
+     `--lake-fill`; glacial over-deepening cap; lateral 50 km2 + dt scaling, playa removed; volcano moat clamp;
+     run.json flags; cascade: fine levels copy `SeaLevelTempC` (were 0 C, all ice), take the coarse final coastline
+     and seafloor; fine diffusivity `D (dx/dx0)^2`; fine noise 4 octaves, `--fine-perturb-m` 40. Test patch:
+     laptop `build/planetgen_captures/2026-12-19/gpu_amp_test/patch_raw` (copy in scratchpad `lat/`). Her ROI pixel
+     labels did not map to patch_raw; the three test ROIs are roi (0.8642,0.4075), (0.4038,0.2212), (0.4075,0.8642).
+- **Next (author):** 1. Fix the strata stepping (she: "looks bad") - benches on slopes and under ice at fine levels
+  come from the strata model (vanish without `--strata-model`). 2. Then sediment transport per
+  `docs/planetgen-sediment-plan.md` (S1 flux + ledger, S2 lakes); open questions there (one or two grain sizes, G per
+  rock family). Known: jacobi run-to-run drift (0.9 m at level 0).
 - **Lessons (2026-12-17/18):**
   - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
     0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,

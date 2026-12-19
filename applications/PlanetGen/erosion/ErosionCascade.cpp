@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <queue>
 #include <span>
 #include <vector>
 
@@ -40,7 +41,18 @@ namespace planet::erosion
         const double x0 = std::clamp((roi_center_x * static_cast<double>(cw)) - (0.5 * spanX), 2.0, maxOriginX);
         const double y0 = std::clamp((roi_center_y * static_cast<double>(ch)) - (0.5 * spanY), 2.0, maxOriginY);
 
-        const std::vector<float> coarseSdf = ComputeSignedDistanceField(coarse_patch.OceanBase, cw, ch);
+        // Coastline of the coarse level's last step, so coast that flooded during the coarse run stays ocean.
+        std::vector<float> coarseMask = coarse_patch.OceanBase;
+
+        if (coarse_out.Ocean.size() == coarseMask.size())
+        {
+            for (size_t i = 0u; i < coarseMask.size(); ++i)
+            {
+                coarseMask[i] = (coarse_out.Ocean[i] > 0.5f) ? 0.0f : k_LandSentinel;
+            }
+        }
+
+        const std::vector<float> coarseSdf = ComputeSignedDistanceField(coarseMask, cw, ch);
         const size_t fineCount = static_cast<size_t>(fine_width) * static_cast<size_t>(fine_height);
 
         PatchData fine{};
@@ -51,6 +63,7 @@ namespace planet::erosion
         fine.OriginYM = coarse_patch.OriginYM + (y0 * coarse_patch.DxM);
         fine.WindX = coarse_patch.WindX;
         fine.WindY = coarse_patch.WindY;
+        fine.SeaLevelTempC = coarse_patch.SeaLevelTempC;
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
         fine.InitialWear.resize(fineCount, 0.0f);
@@ -82,7 +95,6 @@ namespace planet::erosion
                 const float bedVal = SampleCubicBSpline(coarse_out.BedrockH, cw, ch, sx, sy);
                 const float sedVal = std::max(0.0f, SampleCubicBSpline(coarse_out.SedimentH, cw, ch, sx, sy));
                 const float wearVal = std::max(0.0f, SampleCubicBSpline(coarse_out.WearH, cw, ch, sx, sy));
-                const float seaVal = SampleCubicBSpline(coarse_patch.SeafloorH, cw, ch, sx, sy);
                 const float upliftVal = SampleCubicBSpline(coarse_patch.UpliftRate, cw, ch, sx, sy);
                 const float kMultVal = std::max(0.05f, SampleCubicBSpline(coarse_patch.KMult, cw, ch, sx, sy));
                 const float precipVal = std::max(0.0f, SampleCubicBSpline(coarse_patch.Precip, cw, ch, sx, sy));
@@ -119,11 +131,12 @@ namespace planet::erosion
 
                 if (sdfVal < 0.0f)
                 {
+                    const float floorM = std::min(bedVal + sedVal, -1.0f);
                     fine.OceanBase[idx] = 0.0f;
-                    fine.StartH[idx] = 0.0f;
+                    fine.StartH[idx] = floorM;
                     fine.InitialSediment[idx] = 0.0f;
-                    fine.CoarseRefH[idx] = 0.0f;
-                    fine.SeafloorH[idx] = std::min(seaVal, -1.0f);
+                    fine.CoarseRefH[idx] = floorM;
+                    fine.SeafloorH[idx] = floorM;
                 }
                 else
                 {
@@ -159,7 +172,7 @@ namespace planet::erosion
             const size_t idxIn = (static_cast<size_t>(cyIn) * static_cast<size_t>(cw)) + static_cast<size_t>(cxIn);
             const size_t idxOut = (static_cast<size_t>(cyOut) * static_cast<size_t>(cw)) + static_cast<size_t>(cxOut);
 
-            if (coarse_patch.OceanBase[idxOut] > k_LandSentinel * 0.5f)
+            if (coarseMask[idxOut] > k_LandSentinel * 0.5f)
             {
                 return;
             }
@@ -187,6 +200,104 @@ namespace planet::erosion
         }
 
         return fine;
+    }
+
+    void PrepareOceanFloor(PatchData& patch, double shelf_width_km, bool shape_floor)
+    {
+        const int32_t width = patch.Width;
+        const int32_t height = patch.Height;
+        const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+        const float dxKm = static_cast<float>(patch.DxM * 1.0e-3);
+        const float shelfKm = static_cast<float>(shelf_width_km);
+        const std::vector<float> sdf = ComputeSignedDistanceField(patch.OceanBase, width, height);
+
+        // Shelf from -10 m to -120 m, a 50 km slope to -3500 m, then the abyss to -4500 m over 400 km.
+        const auto profileM = [shelfKm](float dist_km) -> float
+        {
+            if (dist_km <= shelfKm)
+            {
+                return -10.0f - (110.0f * (dist_km / shelfKm));
+            }
+
+            const float t = std::clamp((dist_km - shelfKm) / 50.0f, 0.0f, 1.0f);
+            const float slope = -120.0f - (3380.0f * (t * t * (3.0f - (2.0f * t))));
+            const float abyss = -1000.0f * std::clamp((dist_km - shelfKm - 50.0f) / 400.0f, 0.0f, 1.0f);
+            return slope + abyss;
+        };
+
+        for (size_t i = 0u; i < count; ++i)
+        {
+            if (shape_floor && patch.OceanBase[i] > k_LandSentinel * 0.5f)
+            {
+                const float floorM = std::min(profileM(-sdf[i] * dxKm), std::min(patch.SeafloorH[i], -1.0f));
+                patch.SeafloorH[i] = floorM;
+                patch.StartH[i] = floorM;
+                patch.InitialSediment[i] = 0.0f;
+                patch.CoarseRefH[i] = floorM;
+            }
+        }
+
+        struct FloodNode
+        {
+            float SpillH;
+            int32_t Idx;
+
+            bool operator>(const FloodNode& other) const noexcept
+            {
+                return SpillH > other.SpillH;
+            }
+        };
+
+        constexpr float k_NeverFlooded = 1.0e30f;
+        patch.MarineSpillH.assign(count, k_NeverFlooded);
+        std::priority_queue<FloodNode, std::vector<FloodNode>, std::greater<FloodNode>> queue;
+
+        for (size_t i = 0u; i < count; ++i)
+        {
+            if (patch.OceanBase[i] > k_LandSentinel * 0.5f)
+            {
+                patch.MarineSpillH[i] = patch.StartH[i];
+                queue.push(FloodNode{ .SpillH = patch.StartH[i], .Idx = static_cast<int32_t>(i) });
+            }
+        }
+
+        constexpr int32_t k_Dx[8]{ 1, 1, 0, -1, -1, -1, 0, 1 };
+        constexpr int32_t k_Dy[8]{ 0, 1, 1, 1, 0, -1, -1, -1 };
+
+        while (!queue.empty())
+        {
+            const FloodNode cur = queue.top();
+            queue.pop();
+
+            if (cur.SpillH > patch.MarineSpillH[static_cast<size_t>(cur.Idx)])
+            {
+                continue;
+            }
+
+            const int32_t cx = cur.Idx % width;
+            const int32_t cy = cur.Idx / width;
+
+            for (int32_t k = 0; k < 8; ++k)
+            {
+                const int32_t nx = cx + k_Dx[k];
+                const int32_t ny = cy + k_Dy[k];
+
+                if (nx < 0 || ny < 0 || nx >= width || ny >= height)
+                {
+                    continue;
+                }
+
+                const size_t nIdx = (static_cast<size_t>(ny) * static_cast<size_t>(width)) + static_cast<size_t>(nx);
+                const float landH = patch.StartH[nIdx] + patch.InitialSediment[nIdx];
+                const float spill = std::max(landH, cur.SpillH);
+
+                if (spill < patch.MarineSpillH[nIdx])
+                {
+                    patch.MarineSpillH[nIdx] = spill;
+                    queue.push(FloodNode{ .SpillH = spill, .Idx = static_cast<int32_t>(nIdx) });
+                }
+            }
+        }
     }
 }
 

@@ -118,6 +118,7 @@ namespace
                                       planet::erosion::PatchData& patch,
                                       const std::filesystem::path& output_dir,
                                       double sigma_perturb_px,
+                                      int32_t perturb_octaves,
                                       planet::erosion::LevelOutputs& out_state);
 }
 
@@ -140,6 +141,8 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+
+    PrepareOceanFloor(patch, options.ShelfWidthKm, true);
 
     HeadlessBoot boot{};
     bootstrap::DeviceConfig deviceConfig{};
@@ -164,7 +167,7 @@ int main(int argc, char** argv)
     if (options.CascadeLevels <= 1)
     {
         LevelOutputs outState{};
-        return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, outState) ? 0 : 1;
+        return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, 1, outState) ? 0 : 1;
     }
 
     const double baseDxM = patch.DxM;
@@ -187,8 +190,13 @@ int main(int argc, char** argv)
             const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
             currentPatch = UpsampleCascadeLevel(currentPatch, currentOut, roiX, roiY, zoom, fineSize, fineSize, lvl, options.FineUOctave);
+            PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
             levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM);
             levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
+            // Hillslope diffusivity stands in for unresolved relief, so it scales with the cell area. At the base
+            // 3 m2/yr over 1.9 My smooths across sqrt(D t) = 2.4 km and erased every feature a fine level resolves.
+            const double dxRatio = currentPatch.DxM / baseDxM;
+            levelOpts.BaseDiffusivity = options.BaseDiffusivity * dxRatio * dxRatio;
             levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
             levelOpts.GpuAmplify = false;
         }
@@ -203,7 +211,7 @@ int main(int argc, char** argv)
             levelOpts.DtYr,
             levelOpts.MaxDevM);
 
-        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, currentOut))
+        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, (lvl == 0) ? 1 : 4, currentOut))
         {
             return 1;
         }
@@ -219,6 +227,7 @@ namespace
                         planet::erosion::PatchData& patch,
                         const std::filesystem::path& output_dir,
                         double sigma_perturb_px,
+                        int32_t perturb_octaves,
                         planet::erosion::LevelOutputs& out_state)
     {
         using namespace planet::erosion;
@@ -385,86 +394,124 @@ namespace
             .GlacialStrength = static_cast<float>(options.GlacialStrength),
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
-            .GlacialPad1 = 0.0f,
+            .LakeFill = static_cast<float>(options.LakeFill),
         };
 
         if (options.PerturbM > 0.0)
         {
-            constexpr int32_t k_Radius = 6;
-            std::array<double, (k_Radius * 2) + 1> kernel{};
-            double kSum = 0.0;
+            const size_t count = static_cast<size_t>(cellCount);
 
-            for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+            // White noise blurred by a separable Gaussian of sigma_px, normalized to unit standard deviation.
+            const auto blurredNoise = [&](double sigma_px, uint32_t seed) -> std::vector<double>
             {
-                const double w = std::exp(-0.5 * (static_cast<double>(k * k) / (sigma_perturb_px * sigma_perturb_px)));
-                kernel[static_cast<size_t>(k + k_Radius)] = w;
-                kSum += w;
-            }
+                const int32_t radius = std::max(1, static_cast<int32_t>(std::ceil(3.0 * sigma_px)));
+                std::vector<double> kernel(static_cast<size_t>((radius * 2) + 1), 0.0);
+                double kSum = 0.0;
 
-            for (double& w : kernel)
-            {
-                w /= kSum;
-            }
-
-            std::vector<double> rawNoise(static_cast<size_t>(cellCount), 0.0);
-
-            for (int32_t y = 0; y < patch.Height; ++y)
-            {
-                for (int32_t x = 0; x < patch.Width; ++x)
+                for (int32_t k = -radius; k <= radius; ++k)
                 {
-                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-                    uint32_t h = (static_cast<uint32_t>(x) * 0x9E3779B1u) ^ (static_cast<uint32_t>(y) * 0x85EBCA77u) ^ 7u;
-                    h ^= h >> 16u;
-                    h *= 0x7FEB352Du;
-                    h ^= h >> 15u;
-                    h *= 0x846CA68Bu;
-                    h ^= h >> 16u;
-                    rawNoise[idx] = (static_cast<double>(h >> 8u) * (2.0 / 16777216.0)) - 1.0;
+                    const double w = std::exp(-0.5 * (static_cast<double>(k * k) / (sigma_px * sigma_px)));
+                    kernel[static_cast<size_t>(k + radius)] = w;
+                    kSum += w;
                 }
-            }
 
-            std::vector<double> tmpNoise(static_cast<size_t>(cellCount), 0.0);
-            std::vector<double> smoothNoise(static_cast<size_t>(cellCount), 0.0);
-
-            for (int32_t y = 0; y < patch.Height; ++y)
-            {
-                for (int32_t x = 0; x < patch.Width; ++x)
+                for (double& w : kernel)
                 {
-                    double acc = 0.0;
+                    w /= kSum;
+                }
 
-                    for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+                std::vector<double> raw(count, 0.0);
+
+                for (int32_t y = 0; y < patch.Height; ++y)
+                {
+                    for (int32_t x = 0; x < patch.Width; ++x)
                     {
-                        const int32_t sx = std::clamp(x + k, 0, patch.Width - 1);
-                        acc += kernel[static_cast<size_t>(k + k_Radius)]
-                            * rawNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(sx)];
+                        uint32_t h = (static_cast<uint32_t>(x) * 0x9E3779B1u) ^ (static_cast<uint32_t>(y) * 0x85EBCA77u) ^ seed;
+                        h ^= h >> 16u;
+                        h *= 0x7FEB352Du;
+                        h ^= h >> 15u;
+                        h *= 0x846CA68Bu;
+                        h ^= h >> 16u;
+                        raw[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] =
+                            (static_cast<double>(h >> 8u) * (2.0 / 16777216.0)) - 1.0;
                     }
-
-                    tmpNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
                 }
+
+                std::vector<double> tmp(count, 0.0);
+                std::vector<double> out(count, 0.0);
+
+                for (int32_t y = 0; y < patch.Height; ++y)
+                {
+                    for (int32_t x = 0; x < patch.Width; ++x)
+                    {
+                        double acc = 0.0;
+
+                        for (int32_t k = -radius; k <= radius; ++k)
+                        {
+                            const int32_t sx = std::clamp(x + k, 0, patch.Width - 1);
+                            acc += kernel[static_cast<size_t>(k + radius)] * raw[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(sx)];
+                        }
+
+                        tmp[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
+                    }
+                }
+
+                double sumSq = 0.0;
+
+                for (int32_t y = 0; y < patch.Height; ++y)
+                {
+                    for (int32_t x = 0; x < patch.Width; ++x)
+                    {
+                        double acc = 0.0;
+
+                        for (int32_t k = -radius; k <= radius; ++k)
+                        {
+                            const int32_t sy = std::clamp(y + k, 0, patch.Height - 1);
+                            acc += kernel[static_cast<size_t>(k + radius)] * tmp[(static_cast<size_t>(sy) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)];
+                        }
+
+                        out[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
+                        sumSq += acc * acc;
+                    }
+                }
+
+                const double invStd = 1.0 / std::sqrt(std::max(sumSq / static_cast<double>(count), 1.0e-24));
+
+                for (double& v : out)
+                {
+                    v *= invStd;
+                }
+
+                return out;
+            };
+
+            // Fine levels: octaves at sigma, 2 sigma, 4 sigma, 8 sigma with amplitude rising 2^0.8 per octave, so the
+            // missing sub-coarse relief has a fractal spectrum. Level 0 keeps one octave.
+            std::vector<double> noise(count, 0.0);
+
+            for (int32_t o = 0; o < perturb_octaves; ++o)
+            {
+                const double weight = std::pow(2.0, 0.8 * static_cast<double>(o));
+                const std::vector<double> octave = blurredNoise(sigma_perturb_px * std::pow(2.0, static_cast<double>(o)), 7u + (977u * static_cast<uint32_t>(o)));
+
+                for (size_t i = 0u; i < count; ++i)
+                {
+                    noise[i] += weight * octave[i];
+                }
+
             }
 
+            // Peak-normalized, as before, so level 0 (one octave) moves by at most PerturbM exactly as it did.
             double maxAbs = 1.0e-12;
 
-            for (int32_t y = 0; y < patch.Height; ++y)
+            for (const double v : noise)
             {
-                for (int32_t x = 0; x < patch.Width; ++x)
-                {
-                    double acc = 0.0;
-
-                    for (int32_t k = -k_Radius; k <= k_Radius; ++k)
-                    {
-                        const int32_t sy = std::clamp(y + k, 0, patch.Height - 1);
-                        acc += kernel[static_cast<size_t>(k + k_Radius)]
-                            * tmpNoise[(static_cast<size_t>(sy) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)];
-                    }
-
-                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-                    smoothNoise[idx] = acc;
-                    maxAbs = std::max(maxAbs, std::abs(acc));
-                }
+                maxAbs = std::max(maxAbs, std::abs(v));
             }
 
+            const double invNorm = 1.0 / maxAbs;
             const float minLand = static_cast<float>(0.5 + options.SeaLevelOffsetM);
+            const float invTwoDx = static_cast<float>(0.5 / patch.DxM);
 
             for (int32_t y = 1; y + 1 < patch.Height; ++y)
             {
@@ -474,7 +521,17 @@ namespace
 
                     if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f && patch.StartH[idx] >= minLand)
                     {
-                        const float delta = static_cast<float>((smoothNoise[idx] / maxAbs) * options.PerturbM);
+                        // Fine levels scale the noise by the coarse slope: steep ground gets more relief, flats stay calm.
+                        float relief = 1.0f;
+
+                        if (perturb_octaves > 1)
+                        {
+                            const float sx = (patch.StartH[idx + 1u] - patch.StartH[idx - 1u]) * invTwoDx;
+                            const float sy = (patch.StartH[idx + static_cast<size_t>(patch.Width)] - patch.StartH[idx - static_cast<size_t>(patch.Width)]) * invTwoDx;
+                            relief = std::clamp(0.3f + (5.0f * std::sqrt((sx * sx) + (sy * sy))), 0.3f, 2.5f);
+                        }
+
+                        const float delta = static_cast<float>(noise[idx] * invNorm * options.PerturbM) * relief;
                         patch.StartH[idx] = std::max(minLand, patch.StartH[idx] + delta);
                     }
                 }
@@ -488,12 +545,81 @@ namespace
         std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> initWater(static_cast<size_t>(cellCount), 0.0f);
 
+        // Exact Priority-Flood fill (Barnes 2014, with an epsilon gradient) from the ocean and the patch border. The GPU
+        // Planchon-Darboux passes only lower water, so they need a start at or above the true fill.
+        {
+            struct FillNode
+            {
+                float WaterH;
+                int32_t Idx;
+
+                bool operator>(const FillNode& other) const noexcept
+                {
+                    return WaterH > other.WaterH;
+                }
+            };
+
+            const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
+            const float eps = static_cast<float>(options.FillEpsM);
+            std::vector<uint8_t> done(static_cast<size_t>(cellCount), 0u);
+            std::priority_queue<FillNode, std::vector<FillNode>, std::greater<FillNode>> open;
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                    const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
+                    initWater[i] = patch.StartH[i] + patch.InitialSediment[i];
+
+                    if (border || patch.MarineSpillH[i] < seaStart)
+                    {
+                        done[i] = 1u;
+                        open.push(FillNode{ .WaterH = initWater[i], .Idx = static_cast<int32_t>(i) });
+                    }
+                }
+            }
+
+            constexpr int32_t k_FillDx[8]{ 1, 1, 0, -1, -1, -1, 0, 1 };
+            constexpr int32_t k_FillDy[8]{ 0, 1, 1, 1, 0, -1, -1, -1 };
+
+            while (!open.empty())
+            {
+                const FillNode cur = open.top();
+                open.pop();
+                const int32_t cx = cur.Idx % patch.Width;
+                const int32_t cy = cur.Idx / patch.Width;
+
+                for (int32_t k = 0; k < 8; ++k)
+                {
+                    const int32_t nx = cx + k_FillDx[k];
+                    const int32_t ny = cy + k_FillDy[k];
+
+                    if (nx < 0 || ny < 0 || nx >= patch.Width || ny >= patch.Height)
+                    {
+                        continue;
+                    }
+
+                    const size_t n = (static_cast<size_t>(ny) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(nx);
+
+                    if (done[n] != 0u)
+                    {
+                        continue;
+                    }
+
+                    done[n] = 1u;
+                    initWater[n] = std::max(initWater[n], cur.WaterH + eps);
+                    open.push(FillNode{ .WaterH = initWater[n], .Idx = static_cast<int32_t>(n) });
+                }
+            }
+        }
+
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
         {
+
             if (patch.OceanBase[i] <= k_LandSentinel * 0.5f)
             {
                 initArea[i] = (uniforms.CellAreaM2 * patch.Precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
-                initWater[i] = patch.StartH[i] + patch.InitialSediment[i];
             }
         }
 
@@ -516,7 +642,7 @@ namespace
                                        std::as_bytes(std::span{ patch.Precip }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Precip", bufs.Precip) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::OceanBase,
-                                       std::as_bytes(std::span{ patch.OceanBase }),
+                                       std::as_bytes(std::span{ patch.MarineSpillH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.OceanBase", bufs.OceanBase) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::EdgeInflow,
                                        std::as_bytes(std::span{ patch.EdgeInflow }),
@@ -659,11 +785,15 @@ namespace
         out_state.RockLayer.assign(static_cast<size_t>(cellCount), 0u);
 
         std::vector<float> iceOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> waterOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> oceanBaseOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
             ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
+            ReadbackBytes(resources, *graph, bufs.WaterH, bufs.Readback, std::as_writable_bytes(std::span{ waterOut })) &&
+            ReadbackBytes(resources, *graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBaseOut })) &&
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
             ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
             ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer }));
@@ -688,15 +818,20 @@ namespace
         double wearMax = 0.0;
         int64_t landCount = 0;
 
-        const float seaThresh = static_cast<float>(options.SeaLevelOffsetM);
+        // Sea level of the last step, as CurrentSeaLevelM computes it on the GPU.
+        const double lastStepYr = static_cast<double>(std::max(options.Steps, 1) - 1) * options.DtYr;
+        const float seaThresh = static_cast<float>(
+            options.SeaLevelOffsetM
+            + (options.SeaSwingM * std::sin(2.0 * std::numbers::pi * lastStepYr / std::max(options.SeaPeriodYr, 1.0))));
 
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
         {
-            const bool isUnpinned = patch.OceanBase[i] <= k_LandSentinel * 0.5f;
-            const float h = isUnpinned ? (out_state.BedrockH[i] + out_state.SedimentH[i]) : patch.SeafloorH[i];
-            const bool isLand = isUnpinned && (h > seaThresh);
+            const float h = out_state.BedrockH[i] + out_state.SedimentH[i];
+            const bool isLand = oceanBaseOut[i] >= seaThresh;
             heightOut[i] = h;
             oceanOut[i] = isLand ? 0.0f : 1.0f;
+            out_state.Ocean.resize(static_cast<size_t>(cellCount), 0.0f);
+            out_state.Ocean[i] = oceanOut[i];
 
             if (isLand)
             {
@@ -771,7 +906,8 @@ namespace
                     const float spill = std::max(nh, cur.SpillH);
                     const float depth = spill - nh;
 
-                    if (depth > 0.25f)
+                    // Ice fills its basin: a hollow under a glacier is not a lake.
+                    if (depth > 0.25f && iceOut[static_cast<size_t>(nIdx)] < 1.0f)
                     {
                         lakeDepthOut[static_cast<size_t>(nIdx)] = depth;
                     }
@@ -790,6 +926,7 @@ namespace
             WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, out_state.BedrockH) &&
             WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, out_state.SedimentH) &&
             WriteNpyFloat2D(output_dir / "ice_m.npy", patch.Height, patch.Width, iceOut) &&
+            WriteNpyFloat2D(output_dir / "water_surface_m.npy", patch.Height, patch.Width, waterOut) &&
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&

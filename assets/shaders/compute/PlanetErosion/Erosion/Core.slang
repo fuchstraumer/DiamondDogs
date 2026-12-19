@@ -20,12 +20,8 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     float sed = SedimentSrcIn[idx];
     const float ice = IceHIn[idx];
 
-    if (IsOceanCell(oceanBase))
-    {
-        bed = oceanBase + CurrentSeaLevelM();
-        sed = 0.0;
-    }
-    else if (!IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
+    // Ocean cells keep their seafloor (bed and sediment) and get no uplift.
+    if (!IsOceanCell(oceanBase) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
         bed += UpliftRateIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
     }

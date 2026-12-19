@@ -10,7 +10,7 @@ internal uint AmpCellIndex(int2 p)
 
 internal bool AmpIsOcean(uint idx)
 {
-    return OceanBaseIn[idx] > k_LandSentinel;
+    return IsOceanCell(OceanBaseIn[idx]);
 }
 
 internal uint AmpHash2D(int2 p, uint seed)
@@ -404,6 +404,7 @@ void ErosionAmpBlurVBedrockCS(uint3 tid : SV_DispatchThreadID)
     }
 
     float localMean = sumF / max(sumM, 1.0e-6f);
-    float zeroMean = BedrockSrcIn[idx] - localMean;
+    // Clamped at 0: a negative remainder is a closed moat around the cone, which became a ring lake.
+    float zeroMean = max(BedrockSrcIn[idx] - localMean, 0.0f);
     BedrockHRW[idx] = max(BedrockHRW[idx] + zeroMean, 0.5f);
 }

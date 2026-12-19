@@ -59,13 +59,15 @@ namespace planet::erosion
             .SeaLevelTempC = 15.0,
             .HasTempOverride = false,
             .LateralStrength = 1.0,
+            .LakeFill = 1.0,
+            .ShelfWidthKm = 80.0,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
             .CascadeLevels = 1,
             .RoiCenterX = 0.5,
             .RoiCenterY = 0.5,
-            .FinePerturbM = 2.0,
+            .FinePerturbM = 40.0,
             .FineUOctave = 0.0,
             .GpuAmplify = false,
             .AmpFoldURel = 30.0,
@@ -359,6 +361,22 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.LateralStrength) || out_options.LateralStrength < 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --lateral-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--lake-fill")
+            {
+                if (!ParseDouble(val, out_options.LakeFill) || out_options.LakeFill < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-fill '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--shelf-width-km")
+            {
+                if (!ParseDouble(val, out_options.ShelfWidthKm) || out_options.ShelfWidthKm < 1.0 || out_options.ShelfWidthKm > 400.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --shelf-width-km '{}' (1 to 400)\n", val);
                     return false;
                 }
             }

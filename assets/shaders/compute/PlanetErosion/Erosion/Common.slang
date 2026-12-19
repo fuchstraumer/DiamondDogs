@@ -35,9 +35,12 @@ internal float CurrentSeaLevelM()
     return Uniforms.SeaLevelOffsetM + Uniforms.SeaSwingM * sin(6.28318530718 * stepsDone * Uniforms.StepDtYr / max(Uniforms.SeaPeriodYr, 1.0));
 }
 
+// OceanBaseIn holds the marine spill height: the lowest sea level that floods the cell through cells connected to the
+// open ocean (host Priority-Flood at load). A cell is ocean while the current sea level is above it, so the shore moves
+// with the sea-level swing. Cells that the ocean never reaches hold a very large value.
 internal bool IsOceanCell(float ocean_base)
 {
-    return ocean_base > k_LandSentinel;
+    return ocean_base < CurrentSeaLevelM();
 }
 
 internal bool IsBorderCell(uint x, uint y, uint width, uint height)

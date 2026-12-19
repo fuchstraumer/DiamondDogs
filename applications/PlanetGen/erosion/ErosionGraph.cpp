@@ -227,6 +227,7 @@ namespace planet::erosion
             {
                 pass.Shader("ErosionPatch", "ErosionUpliftCS");
                 pass.BindByName(ep::ErosionUpliftCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
                 pass.BindFrameStart("SedimentSrcIn", Keys::SedimentH);
                 pass.BindFrameStart("IceHIn", Keys::IceH);
@@ -241,6 +242,7 @@ namespace planet::erosion
             {
                 pass.Shader("ErosionPatch", "ErosionStrataCS");
                 pass.BindByName(ep::ErosionStrataCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.Bind("BedrockHIn", Keys::BedrockB);
                 pass.BindFrameStart("IceHIn", Keys::IceH);
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
@@ -251,15 +253,18 @@ namespace planet::erosion
             const auto fillPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
             {
                 const bool even = (it.Index & 1u) == 0u;
-                pass.Shader("ErosionPatch", "ErosionFillTileCS");
-                pass.BindByName(ep::ErosionFillTileCS::Bindings);
-
                 if (it.Index == 0u)
                 {
+                    pass.Shader("ErosionPatch", "ErosionFillTileWarmCS");
+                    pass.BindByName(ep::ErosionFillTileWarmCS::Bindings);
+                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                     pass.BindFrameStart("ScalarSrcIn", Keys::WaterH);
                 }
                 else
                 {
+                    pass.Shader("ErosionPatch", "ErosionFillTileCS");
+                    pass.BindByName(ep::ErosionFillTileCS::Bindings);
+                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                     pass.Bind("ScalarSrcIn", even ? Keys::WaterH : Keys::WaterB);
                 }
 
@@ -267,6 +272,15 @@ namespace planet::erosion
                 pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
             };
             seq.AddIterated(makeKey("Erosion.Pass.Fill"), static_cast<uint32_t>(cfg.FillPasses), k_Trigger, k_Queue, fillPass);
+
+            // 3b. Land that now drains to the ocean below sea level joins the ocean.
+            const auto oceanUpdatePass = [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOceanUpdateCS");
+                pass.BindByName(ep::ErosionOceanUpdateCS::Bindings);
+                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+            };
+            seq.AddDispatch(makeKey("Erosion.Pass.OceanUpdate"), k_Trigger, k_Queue, oceanUpdatePass);
 
             // 4. D8 steepest descent on WaterH -> Receiver
             const auto receiverPass = [&](loom::DispatchBuilder& pass)

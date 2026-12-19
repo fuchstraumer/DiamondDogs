@@ -1,0 +1,75 @@
+# PlanetErosionPatch
+
+The GPU erosion patch: a Loom graph that steps uplift, depression fill, drainage, stream power, hillslope, talus,
+lateral, coastal and glacial passes on a regular grid (`erosion_main.cpp`, `ErosionGraph.cpp`, shaders in
+`assets/shaders/compute/PlanetErosion/Erosion`). This file holds the rules that the code does not show.
+
+## Ocean: a sea-level test, not a mask (2026-12-19)
+
+Before this change, ocean cells were a fixed mask with their bed held at sea level. So the sea-level swing could not
+move the shore, and sediment could not settle offshore.
+
+- **Seafloor.** `PrepareOceanFloor` (in `ErosionCascade.cpp`) gives each initial ocean cell a depth from its distance to
+  the coast: a shelf from -10 m to -120 m over `--shelf-width-km` (default 80), a 50 km slope to -3500 m, then the abyss
+  to -4500 m over 400 km. Where the input seafloor is deeper (a trench), the input wins. Ocean age is not used.
+- **Marine spill height.** A Priority-Flood from the ocean cells gives each cell the lowest sea level that floods it
+  through connected cells. The GPU reads it as `OceanBase`. `IsOceanCell` is `OceanBase < CurrentSeaLevelM()`.
+- **Flooding during the run.** `ErosionOceanUpdateCS` runs after the fill. A land cell whose water drains to the ocean
+  below sea level (a subsided coast, a drowned valley) gets `OceanBase = water`. `OceanBase` only goes down, so a cell
+  keeps the lowest level at which it joined the ocean. Limit: a sill that rises later does not cut the cell off again.
+- Ocean cells keep their bed and sediment and get no uplift. `ocean.npy` uses `OceanBase` against the last step's sea
+  level.
+- `--shelf-fill-m` is superseded: the unpinned shelf cells now become ocean by the sea-level test.
+
+## Cascade levels (2026-12-19)
+
+- A fine level takes its coastline from the coarse level's last step (`LevelOutputs::Ocean`), not from the coarse
+  start mask. Coast that flooded during the coarse run stays ocean.
+- A fine level keeps the coarse level's evolved seafloor (`PrepareOceanFloor` with `shape_floor` false). Shaping again
+  had no coast to measure from in an all-ocean window and set every cell to -4500 m.
+- A fine level copies `SeaLevelTempC` from the coarse level. Before, it was 0 C, so 81 to 99 % of each fine window was
+  under ice, lowland at 250 m included.
+- **Hillslope diffusivity scales with the cell area** on fine levels: `D x (dx / dx0)^2`, so 0.19 m2/yr at 250 m and
+  0.047 m2/yr at 125 m. The base 3 m2/yr stands in for relief that a 1 km cell cannot resolve. Kept at fine levels, it
+  smoothed across `sqrt(D t) = 2.4 km` in 1.9 My and erased every feature the fine level resolves (p95 slope 5 to 8
+  degrees at 125 m). With the scaling: 11 to 21 degrees, incised valleys and ridges.
+- **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
+  amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
+  Steep ground gets more relief and flats stay calm. Level 0 keeps its one-octave `--perturb-m` noise.
+- Stepped bands on slopes and under ice are strata benches (layer contrasts in `K`), not a glacial artifact: they
+  stay with `--glacial-strength=0` and go away without `--strata-model`.
+
+## Depression fill and lakes (2026-12-19)
+
+Planchon-Darboux only lowers water, so it needs start water at or above the true fill. Before this change, the run
+started with water at ground level, so no pit was ever filled. Rivers ended in hollows, and 85 % of the land in the
+2026-12-19 `lateral_ab` OFF run was in closed hollows.
+
+- The host seeds `WaterH` with an exact Priority-Flood (Barnes 2014, epsilon gradient) from the ocean and the border.
+- Each step starts from the last step's water. The first fill pass (`ErosionFillTileWarmCS`) raises it by this step's
+  uplift, so a rising sill keeps its lake full.
+- **Lake fill** (`--lake-fill`, default 1.0, in `ErosionStreamPowerApplyCS`) fills closed inland basins up to their water
+  surface at a rate set by the upstream area. It no longer needs `--deposition-g`, so lakes fill without the
+  `1 / (1 + G)` slowdown of incision. The sediment is a proxy for the inflow load, which the detachment-limited model
+  does not carry.
+- `lake_depth_m.npy` ignores cells under more than 1 m of ice. `water_surface_m.npy` is the GPU water surface.
+
+Result on the `lateral_ab` patch (832 x 832, 1 km, 500 steps): lakes went from 85 % of the land (OFF) and 6.9 % (ON,
+median depth 97 m, deepest 1006 m) to 0.3 % and 0.5 % (deepest 23 m OFF, 190 m ON). Subsiding basins (uplift down to
+-0.25 mm/yr in the input) now fill as sediment plains or flood from the sea.
+
+## Rates per step
+
+Some rules were tuned per step at `dt = 15000 yr`. They now scale with `DtYr / k_RefDtYr`: the lateral bank cut and
+the glacial till. The glacial cut already used `dt`.
+
+## Rules for the passes
+
+- **Glacial.** The bed may sink below its lowest neighbour by a 3 % reverse slope only (an over-deepening cap).
+  Without the cap, the cut dug closed basins up to 1 km deep. Real over-deepenings are about 100 to 400 m.
+- **Lateral.** Major rivers only (50 km2 of drainage area). The playa rule is removed: it added up to 0.35 m of
+  sediment per step from nowhere. Lake fill does that work.
+- **Amplification volcanoes.** The zero-mean step is clamped at 0 for volcano relief. A negative remainder was a
+  closed moat around each cone.
+- `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `lake_fill`, `shelf_width_km`,
+  `cascade_levels` and `gpu_amplify`.

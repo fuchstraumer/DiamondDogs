@@ -162,7 +162,7 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   Progress (2026-12-18 evening, unstaged): 1 done as `--drive-segment-deg`; 2 done as `--rift-mode=heat`; openings
   are still ovals (next: check drive coupling, force or velocity). 3 and 4 open. Also `--trait-field=voronoi`.
   DONE / LOCKED (2026-12-18 night, unstaged): drive coupling diagnosed (basal drag; README "Drive coupling"), default
-  Argand 0.2; 3 done as lobed LIPs (own rock family and relief already existed); 4 done as shaped per-pulse islands.
+  Argand 0.2; 3 done as lobed LIPs (own rock family and relief already existed); 4 done as shaped per-pulse islands (`--eruption-ocean-share`, `--eruption-land-scale`).
   New defaults: voronoi per-edge belts, land 0.55, heat rifts, segmented drive. L0 locked; tune later.
   LATER (L0 leftovers): the 500 km rift core opens regardless of strength; rift walks hit 2000 km; dt ignores rifts
   placed later; swell /count under-swells long rift ends; `--argand` floor 0.2 if lower drag is wanted.
@@ -222,6 +222,13 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
      `s804129517` `f=85` runs in **`1.18 s`**. Next: glacial (`IceH`) + aeolian operators before global tiled erosion.
 - **2026-12-19 Neon (mailbox #61, committed `1af9c8c8`):** Picked up Sonnet 5.5's amplification R2 handoff (`planetgen-amplification-handoff.md`: A1–A3, F2–F3, C1 GPU sea-swing `ErosionStepAdvanceCS`, C2 `--fine-u-octave`). Fixed default `D=3.0` (`ErosionOptions.cpp`), raised scoria floor (`p92..p98`, `12 km`: `1,149 -> 171` cones in `l1_features.py`), verified 3-level C1+C2 at `D=3` under `ValidationLayers::Full` (exit 0 / 0 errors), and landed GPU **glacial (`IceH`) erosion operator** (`Erosion/Glacial.slang`, `2x` `AddIterated` ping-pong, dynamic ELA from `climate_visdev.py` `sea_level_temp_c`, `ice_m.npy`).
 - **2026-12-19 Neon (mailbox #62, unstaged):** Ported Python amplification (`l1_amplify` A1–A3 + `l1_features` F2–F3) to one-shot GPU compute pre-passes (`Erosion/Amplify.slang`, `Keys::AmplifyGroup`, `--gpu-amplify`, **`0.21 ms`** vs 25–40 s CPU, raw L0 export in `patch_npz_to_dir.py`). Raised default `GlacialStrength` to `6.0` (Earth-like `~700 m` p95 / `~1.36 km` max alpine troughs). Added periglacial frost weathering (`Core.slang`), lateral floodplain/playa erosion (`Erosion/Lateral.slang`, `2x` `AddIterated`, `--lateral-strength`), and exact Barnes (2014) Priority-Flood `lake_depth_m.npy` export. Verified `ninja-clang-cl` Release (`21` entrypoints, `0` PlanetGen warnings), `ValidationLayers::Full` exit 0 / 0 errors, full 500-step stack **`0.59–0.64 s`**. Sheets: `build/planetgen_captures/2026-12-19/{gpu_amp_test/gpu_amp_ab_sheet,glacial_sweep/glacial_strength_zoom_sheet,lateral_ab/lateral_frost_lakes_ab_sheet}.png`.
+
+### E2 erosion review (Opus, 2026-12-19, unstaged)
+- DONE: depression fill, dynamic ocean, lake fill, glacial cap, lateral fixes, cascade temperature/coastline/diffusivity,
+  fine noise (erosion README; mailbox #63-#65).
+- NEXT: strata stepping at fine levels (author: looks bad). Then sediment transport (`docs/planetgen-sediment-plan.md`).
+- LATER: lateral deletes 65 % of bank; filled basins very smooth; a flooded coast cell stays ocean if its sill rises;
+  jacobi drift.
 
 ## Later (the author decides)
 
