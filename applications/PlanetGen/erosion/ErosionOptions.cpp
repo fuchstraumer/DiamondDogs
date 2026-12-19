@@ -50,7 +50,6 @@ namespace planet::erosion
             .SeaLevelOffsetM = 0.0,
             .SeaSwingM = 0.0,
             .SeaPeriodYr = 100000.0,
-            .ShelfFillM = 0.0,
             .CoastalStrength = 1.0,
             .WindX = 0.0,
             .WindY = 0.0,
@@ -299,14 +298,6 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.SeaPeriodYr) || out_options.SeaPeriodYr <= 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --sea-period-yr '{}'\n", val);
-                    return false;
-                }
-            }
-            else if (key == "--shelf-fill-m")
-            {
-                if (!ParseDouble(val, out_options.ShelfFillM) || out_options.ShelfFillM < 0.0)
-                {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --shelf-fill-m '{}'\n", val);
                     return false;
                 }
             }
@@ -601,7 +592,6 @@ namespace
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
             "  --sea-swing-m=F          Sine swing of the sea level around the offset, in m (default 0 = off)\n"
             "  --sea-period-yr=F        Period of the sea level swing in years (default 100000)\n"
-            "  --shelf-fill-m=F         Unpin shallow shelf > -F m for delta/alluvial fill, 0=off (default 0)\n"
             "  --coastal-strength=F     Wind-driven wave erosion & beach drift strength, 0=off (default 1)\n"
             "  --wind-x=F --wind-y=F    Override prevailing wind vector from patch_meta.json\n"
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"

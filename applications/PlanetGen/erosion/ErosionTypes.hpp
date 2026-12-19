@@ -159,7 +159,6 @@ namespace planet::erosion
         double SeaLevelOffsetM;
         double SeaSwingM;
         double SeaPeriodYr;
-        double ShelfFillM;
         double CoastalStrength;
         double WindX;
         double WindY;

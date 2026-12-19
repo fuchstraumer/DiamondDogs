@@ -1,0 +1,39 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP
+#define DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP
+#include "ErosionTypes.hpp"
+#include <cstdint>
+
+struct HeadlessBoot;
+
+namespace planet::erosion
+{
+    struct LevelOutputs;
+
+    // Adds blurred fractal relief to the land cells of patch.StartH on the GPU, before the erosion loop. Fine levels
+    // (perturb_octaves > 1) scale the noise by the coarse slope.
+    [[nodiscard]] bool RunGpuPerturbation(HeadlessBoot& boot,
+                                          const UniformsHost& uniforms,
+                                          PatchData& patch,
+                                          double perturb_m,
+                                          double sea_level_offset_m,
+                                          double sigma_perturb_px,
+                                          int32_t perturb_octaves);
+
+    // Crops a fine_size x fine_size window around (roi_x, roi_y) in [0, 1]^2 of the coarse level, at zoom times the
+    // coarse resolution. The GPU upsamples the coarse state with a cubic B-spline and takes the coastline from the
+    // signed distance field of the coarse level's last-step ocean. The host adds the fine fold octave and the coarse
+    // drainage that flows in across the window border (EdgeInflow).
+    [[nodiscard]] bool UpsampleCascadeLevel(HeadlessBoot& boot,
+                                            const PatchData& coarse_patch,
+                                            const LevelOutputs& coarse_out,
+                                            int32_t level,
+                                            int32_t zoom,
+                                            int32_t fine_size,
+                                            double roi_x,
+                                            double roi_y,
+                                            double fine_u_octave,
+                                            PatchData& out_fine);
+}
+
+#endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP

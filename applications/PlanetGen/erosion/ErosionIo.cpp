@@ -49,7 +49,6 @@ namespace planet::erosion
 {
     bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
                             const std::optional<std::filesystem::path>& strata_path,
-                            double shelf_fill_m,
                             PatchData& out_patch)
     {
         out_patch = PatchData{};
@@ -172,28 +171,14 @@ namespace planet::erosion
         out_patch.InitialWear.assign(cellCount, 0.0f);
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
 
-        const float shelfMinM = -static_cast<float>(shelf_fill_m);
-
         for (size_t i = 0u; i < cellCount; ++i)
         {
             if (oceanFlag[i] > 0.5f)
             {
-                const float seaH = out_patch.StartH[i];
-                out_patch.SeafloorH[i] = seaH;
-
-                if (shelf_fill_m > 0.0 && seaH > shelfMinM)
-                {
-                    // Unpin shallow shelf so rivers, diffusion, and talus can prograde coastal plains/deltas.
-                    out_patch.OceanBase[i] = k_LandSentinel;
-                    out_patch.StartH[i] = seaH;
-                    out_patch.CoarseRefH[i] = seaH;
-                }
-                else
-                {
-                    out_patch.OceanBase[i] = 0.0f;
-                    out_patch.StartH[i] = 0.0f;
-                    out_patch.CoarseRefH[i] = 0.0f;
-                }
+                out_patch.SeafloorH[i] = out_patch.StartH[i];
+                out_patch.OceanBase[i] = 0.0f;
+                out_patch.StartH[i] = 0.0f;
+                out_patch.CoarseRefH[i] = 0.0f;
             }
             else
             {
@@ -281,7 +266,6 @@ namespace planet::erosion
             "  \"sea_level_offset_m\": {:.4f},\n"
             "  \"sea_swing_m\": {:.4f},\n"
             "  \"sea_period_yr\": {:.1f},\n"
-            "  \"shelf_fill_m\": {:.4f},\n"
             "  \"coastal_strength\": {:.4f},\n"
             "  \"wind_x\": {:.4f},\n"
             "  \"wind_y\": {:.4f},\n"
@@ -330,7 +314,6 @@ namespace planet::erosion
             options.SeaLevelOffsetM,
             options.SeaSwingM,
             options.SeaPeriodYr,
-            options.ShelfFillM,
             options.CoastalStrength,
             options.HasWindOverride ? options.WindX : patch.WindX,
             options.HasWindOverride ? options.WindY : patch.WindY,

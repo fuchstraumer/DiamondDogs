@@ -1,8 +1,19 @@
 # PlanetErosionPatch
 
 The GPU erosion patch: a Loom graph that steps uplift, depression fill, drainage, stream power, hillslope, talus,
-lateral, coastal and glacial passes on a regular grid (`erosion_main.cpp`, `ErosionGraph.cpp`, shaders in
-`assets/shaders/compute/PlanetErosion/Erosion`). This file holds the rules that the code does not show.
+lateral, coastal and glacial passes on a regular grid (shaders in `assets/shaders/compute/PlanetErosion/Erosion`).
+This file holds the rules that the code does not show.
+
+| File | Holds |
+|---|---|
+| `erosion_main.cpp` | Boot and the cascade loop: per-level dt, diffusivity and noise. |
+| `ErosionLevel.cpp` | `RunSingleLevel`: uploads, steps, readback, lakes, the level's output files. |
+| `ErosionCascadeGpu.cpp` | The GPU start noise and the GPU upsample of a coarse level into a fine window. |
+| `ErosionCascade.cpp` | CPU helpers: `PrepareOceanFloor`, the Priority-Flood, the signed distance field. |
+| `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
+| `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
+| `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
+| `ErosionIo.cpp`, `ErosionOptions.cpp` | Patch load, `.npy` and `run.json` output; the command line. |
 
 ## Ocean: a sea-level test, not a mask (2026-12-19)
 
@@ -19,7 +30,7 @@ move the shore, and sediment could not settle offshore.
   keeps the lowest level at which it joined the ocean. Limit: a sill that rises later does not cut the cell off again.
 - Ocean cells keep their bed and sediment and get no uplift. `ocean.npy` uses `OceanBase` against the last step's sea
   level.
-- `--shelf-fill-m` is superseded: the unpinned shelf cells now become ocean by the sea-level test.
+- `--shelf-fill-m` is removed (2026-12-19): the sea-level test replaces it.
 
 ## Cascade levels (2026-12-19)
 

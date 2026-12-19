@@ -18,19 +18,6 @@ namespace planet::erosion
         std::vector<float> Ocean;
     };
 
-    // Crops a sub-window around (roi_center_x, roi_center_y) in [0, 1]^2 from coarse_patch,
-    // upsamples terrain state with a C2 cubic B-spline, resamples the coastline via an exact
-    // Euclidean signed distance field, and injects coarse boundary drainage into EdgeInflow.
-    [[nodiscard]] PatchData UpsampleCascadeLevel(const PatchData& coarse_patch,
-                                                 const LevelOutputs& coarse_out,
-                                                 double roi_center_x,
-                                                 double roi_center_y,
-                                                 int32_t zoom_factor,
-                                                 int32_t fine_width,
-                                                 int32_t fine_height,
-                                                 int32_t fine_level,
-                                                 double fine_u_octave);
-
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the
     // input seafloor), and fills MarineSpillH with a Priority-Flood from the ocean cells. The shaders treat a cell as
     // ocean while the current sea level is above its MarineSpillH, so the shore follows the sea-level swing.
@@ -50,14 +37,6 @@ namespace planet::erosion
     // Exact O(N) 2D Euclidean signed distance field (Felzenszwalb & Huttenlocher 2012).
     // Negative on ocean cells, positive on land cells.
     [[nodiscard]] std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height);
-
-    // Adds blurred Gaussian fractal relief to land cells in patch.StartH before the erosion loop.
-    // Fine levels (perturb_octaves > 1) scale the noise by the coarse slope.
-    void ApplyInitialPerturbation(PatchData& patch,
-                                  double perturb_m,
-                                  double sea_level_offset_m,
-                                  double sigma_perturb_px,
-                                  int32_t perturb_octaves);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP
