@@ -55,9 +55,10 @@ namespace planet::erosion
             .WindX = 0.0,
             .WindY = 0.0,
             .HasWindOverride = false,
-            .GlacialStrength = 1.0,
+            .GlacialStrength = 6.0,
             .SeaLevelTempC = 15.0,
             .HasTempOverride = false,
+            .LateralStrength = 1.0,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
@@ -352,6 +353,14 @@ namespace planet::erosion
                 }
 
                 out_options.HasTempOverride = true;
+            }
+            else if (key == "--lateral-strength")
+            {
+                if (!ParseDouble(val, out_options.LateralStrength) || out_options.LateralStrength < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lateral-strength '{}'\n", val);
+                    return false;
+                }
             }
             else if (key == "--uplift-scale")
             {

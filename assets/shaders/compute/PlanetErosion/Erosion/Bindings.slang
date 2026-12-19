@@ -54,7 +54,7 @@ struct ErosionUniforms
 
     float GlacialStrength;
     float SeaLevelTempC;
-    float GlacialPad0;
+    float LateralStrength;
     float GlacialPad1;
 };
 

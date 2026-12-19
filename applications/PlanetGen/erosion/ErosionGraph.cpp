@@ -236,12 +236,13 @@ namespace planet::erosion
             };
             seq.AddDispatch(makeKey("Erosion.Pass.Uplift"), k_Trigger, k_Queue, upliftPass);
 
-            // 2. Strata: evaluates ddStrata at BedrockB + dip-slope talus cap -> RockProps, RockLayer
+            // 2. Strata: evaluates ddStrata at BedrockB + dip-slope talus cap + frost weathering -> RockProps, RockLayer
             const auto strataPass = [&](loom::DispatchBuilder& pass)
             {
                 pass.Shader("ErosionPatch", "ErosionStrataCS");
                 pass.BindByName(ep::ErosionStrataCS::Bindings);
                 pass.Bind("BedrockHIn", Keys::BedrockB);
+                pass.BindFrameStart("IceHIn", Keys::IceH);
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
             seq.AddDispatch(makeKey("Erosion.Pass.Strata"), k_Trigger, k_Queue, strataPass);
@@ -383,6 +384,29 @@ namespace planet::erosion
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
             seq.AddDispatch(makeKey("Erosion.Pass.Talus"), k_Trigger, k_Queue, talusPass);
+
+            // 8b. Lateral channel erosion (wide floodplains/terraces) & arid playa flattening:
+            // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH.
+            if (cfg.LateralPasses > 0)
+            {
+                const auto lateralPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    const bool even = (it.Index & 1u) == 0u;
+                    pass.Shader("ErosionPatch", "ErosionLateralCS");
+                    pass.BindByName(ep::ErosionLateralCS::Bindings);
+                    pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
+                    pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
+                    pass.BindFrameStart("IceHIn", Keys::IceH);
+                    pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddIterated(makeKey("Erosion.Pass.Lateral"),
+                                static_cast<uint32_t>(cfg.LateralPasses),
+                                k_Trigger,
+                                k_Queue,
+                                lateralPass);
+            }
 
             // 9. Wind-driven coastal wave erosion, longshore beach drift, and alluvial fan spreading:
             // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH.

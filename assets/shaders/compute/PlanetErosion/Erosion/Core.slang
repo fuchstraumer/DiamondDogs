@@ -110,6 +110,19 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    // Periglacial frost weathering (freeze-thaw shattering) in a band around -2 C just below the ELA.
+    // Boosts K and scree detachment on ice-free alpine headwalls, sharpening cirques and aretes.
+    if (!IsOceanCell(OceanBaseIn[idx]) && Uniforms.GlacialStrength > 0.0 && IceHIn[idx] < 10.0)
+    {
+        const float relH = max(TotalHIn[idx] - CurrentSeaLevelM(), 0.0);
+        const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
+        const float dtFrost = (tempC + 2.0) / 3.5;
+        const float frost = exp(-0.5 * dtFrost * dtFrost);
+        kEff *= (1.0 + (1.25 * frost));
+        dEff *= (1.0 + (0.60 * frost));
+        tanTalus *= (1.0 - (0.15 * frost));
+    }
+
     RockPropsRW[idx] = float4(kEff, dEff, tanTalus, tanScree);
     RockLayerRW[idx] = layerIdx;
 }

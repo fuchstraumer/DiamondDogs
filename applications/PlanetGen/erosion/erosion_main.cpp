@@ -40,6 +40,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <queue>
 #include <ratio>
 #include <span>
 #include <string_view>
@@ -274,6 +275,7 @@ namespace
             .AreaPasses = options.AreaPasses,
             .StreamPasses = options.StreamPasses,
             .DiffuseSubsteps = diffuseSubsteps,
+            .LateralPasses = (options.LateralStrength > 0.0) ? 2 : 0,
             .CoastalPasses = (options.CoastalStrength > 0.0) ? 2 : 0,
             .GlacialPasses = (options.GlacialStrength > 0.0) ? 2 : 0,
             .EnableAmplify = options.GpuAmplify,
@@ -382,7 +384,7 @@ namespace
             .SwingPad = 0.0f,
             .GlacialStrength = static_cast<float>(options.GlacialStrength),
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
-            .GlacialPad0 = 0.0f,
+            .LateralStrength = static_cast<float>(options.LateralStrength),
             .GlacialPad1 = 0.0f,
         };
 
@@ -679,6 +681,7 @@ namespace
 
         std::vector<float> heightOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> oceanOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> lakeDepthOut(static_cast<size_t>(cellCount), 0.0f);
         double landSum = 0.0;
         double landMax = -1.0e30;
         double sedMax = 0.0;
@@ -705,6 +708,79 @@ namespace
             }
         }
 
+        // Exact Barnes (2014) Priority-Flood on final heightOut for spill-height lake_depth_m.npy
+        {
+            struct FloodNode
+            {
+                float SpillH;
+                int32_t Idx;
+                bool operator>(const FloodNode& other) const noexcept
+                {
+                    return SpillH > other.SpillH;
+                }
+            };
+
+            std::priority_queue<FloodNode, std::vector<FloodNode>, std::greater<FloodNode>> pq;
+            std::vector<uint8_t> visited(static_cast<size_t>(cellCount), 0u);
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    const int32_t idx = (y * patch.Width) + x;
+                    const bool isBorder = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
+                    const bool isSea = oceanOut[static_cast<size_t>(idx)] > 0.5f;
+
+                    if (isSea || isBorder)
+                    {
+                        visited[static_cast<size_t>(idx)] = 1u;
+                        pq.push(FloodNode{ .SpillH = isSea ? seaThresh : heightOut[static_cast<size_t>(idx)], .Idx = idx });
+                    }
+                }
+            }
+
+            constexpr int32_t k_Dx[8]{ 1, 1, 0, -1, -1, -1, 0, 1 };
+            constexpr int32_t k_Dy[8]{ 0, 1, 1, 1, 0, -1, -1, -1 };
+
+            while (!pq.empty())
+            {
+                const FloodNode cur = pq.top();
+                pq.pop();
+                const int32_t cx = cur.Idx % patch.Width;
+                const int32_t cy = cur.Idx / patch.Width;
+
+                for (int32_t k = 0; k < 8; ++k)
+                {
+                    const int32_t nx = cx + k_Dx[k];
+                    const int32_t ny = cy + k_Dy[k];
+
+                    if (nx < 0 || ny < 0 || nx >= patch.Width || ny >= patch.Height)
+                    {
+                        continue;
+                    }
+
+                    const int32_t nIdx = (ny * patch.Width) + nx;
+
+                    if (visited[static_cast<size_t>(nIdx)] != 0u)
+                    {
+                        continue;
+                    }
+
+                    visited[static_cast<size_t>(nIdx)] = 1u;
+                    const float nh = heightOut[static_cast<size_t>(nIdx)];
+                    const float spill = std::max(nh, cur.SpillH);
+                    const float depth = spill - nh;
+
+                    if (depth > 0.25f)
+                    {
+                        lakeDepthOut[static_cast<size_t>(nIdx)] = depth;
+                    }
+
+                    pq.push(FloodNode{ .SpillH = spill, .Idx = nIdx });
+                }
+            }
+        }
+
         std::error_code ec;
         std::filesystem::create_directories(output_dir, ec);
 
@@ -714,6 +790,7 @@ namespace
             WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, out_state.BedrockH) &&
             WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, out_state.SedimentH) &&
             WriteNpyFloat2D(output_dir / "ice_m.npy", patch.Height, patch.Width, iceOut) &&
+            WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&

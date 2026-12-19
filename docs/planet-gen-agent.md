@@ -37,7 +37,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-19, Amplification R2 Integrated, D=3 Default, Scoria Cleaned, Glacial `IceH` Operator Landed; Next: GPU Amplification Pre-Pass -> Global Tiled Erosion / `PlanetView` T0–T2)
+## 3. Current State (2026-12-19, GPU Amplification Pre-Pass + Glacial 6.0 + Frost Weathering + Lateral Floodplains/Playas + Exact Lakes Landed; Next: Global Tiled Erosion / Karst / `PlanetView` T0–T2)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked & Audited Baseline)
 - **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (72 entry points, ~9.8 s full cook) `__include`s 13 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 9 modules under `continuum/sphere/`; links `planet_geo`.

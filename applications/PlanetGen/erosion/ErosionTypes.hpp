@@ -73,7 +73,7 @@ namespace planet::erosion
 
         float GlacialStrength;
         float SeaLevelTempC;
-        float GlacialPad0;
+        float LateralStrength;
         float GlacialPad1;
     };
 
@@ -167,6 +167,7 @@ namespace planet::erosion
         double GlacialStrength;
         double SeaLevelTempC;
         bool HasTempOverride;
+        double LateralStrength;
         double UpliftScale;
         double PrecipScale;
         double MaxDevM;
@@ -232,6 +233,7 @@ namespace planet::erosion
         int32_t AreaPasses;
         int32_t StreamPasses;
         int32_t DiffuseSubsteps;
+        int32_t LateralPasses;
         int32_t CoastalPasses;
         int32_t GlacialPasses;
         bool EnableAmplify;
