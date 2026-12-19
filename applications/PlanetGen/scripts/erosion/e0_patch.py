@@ -311,6 +311,20 @@ def main() -> int:
     ):
         if key in index:
             patch[out_key] = sample(read_frame(args.run, index, index[key], frame)).astype(np.float32)
+
+    edot = read_frame(args.run, index, "edot_frames.f32", frame)
+    volc = read_frame(args.run, index, "volc_frames.f32", frame)
+    lip = read_frame(args.run, index, "lip_frames.f32", frame)
+    basin_fill = read_frame(args.run, index, index["basin_fill_file"], frame)
+    peak_burial = read_frame(args.run, index, index["peak_burial_file"], frame)
+    terrane_cells = read_frame(args.run, index, index["terrane_id_file"], frame)
+    patch["edot_per_my"] = sample(edot).astype(np.float32)
+    patch["volc_frac"] = sample(volc / np.maximum(t, 1.0)).astype(np.float32)
+    patch["lip_km"] = sample(lip).astype(np.float32)
+    patch["basin_fill_km"] = sample(basin_fill).astype(np.float32)
+    patch["exhumation_km"] = sample(np.maximum(peak_burial - t, 0.0)).astype(np.float32)
+    # Terrane is a category: take the nearest cell, so that sampling does not blend two terranes.
+    patch["terrane_id"] = terrane_cells[hp.lonlat_to_healpix(lon_q, lat_q)].astype(np.float32)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     np.savez_compressed(args.out, **patch)
     up = patch["uplift_mm_yr"]
