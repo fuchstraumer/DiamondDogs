@@ -37,7 +37,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-18, L0 Locked & Audited; E1 GPU Erosion Landed at 0.89 ms/step; Next: Final o8 Bake + Phase 0 Desert/CFL Fixes + E2 GPU Cascade)
+## 3. Current State (2026-12-18, `--cycle-style=cells` o8 Bakes Done; Phase 0 + E2 GPU Cascade + Wind-Driven `ErosionCoastalCS` Landed; Next: Glacial `IceH` Operator -> Global Tiled Erosion / `PlanetView` T0–T2)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked & Audited Baseline)
 - **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (72 entry points, ~9.8 s full cook) `__include`s 13 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 9 modules under `continuum/sphere/`; links `planet_geo`.
@@ -78,14 +78,27 @@ Keep this file pruned: add what is true now, delete superseded history.
       4. Magma-head volcanic height limit in `MantleDepositCS` (`1 - smoothstep(4, 6, freeboardKm)`): o7 peaks dropped `22.2 -> 9.7 km` (`450 My`) and `15.1 -> 9.3 km` (`490 My`), `>8 km` cells `72 -> 7`.
       5. One unified `UnifiedElevationKm(T, oceanElev, oceanStateY, flex, dynTopo)` in `Common.slang` and `SphereScene.cpp` used by `Visual.slang` (Atlas + coastline mask), `Ocean.slang` (`DenudeHeight`), `Mantle.slang`, `SolveSeaLevelForWaterVolume`, `MeasureShelf`, `SolveDepressions`, and exported as `elevation_frames.f32` (`"elevation_file"` in `raw_frames.json`). Updated `CaptureImport.{hpp,cpp}` (also adds `dynamic_topo_file` fallback), `continuum_inspector.py` (`SatMap` hotkey `9`, `Basin Fill`, `Depressions`, `elev_m` probe), and `e0_patch.py`.
       6. Trenches kept out of the `20 km` ocean blend (`OceanElevOut` stores pure Parsons-Sclater seafloor; `trenchKm = (T <= 20 km) ? OceanState.y : 0` subtracted after the blend in `UnifiedElevationKm`).
-    - **Verified:** `ninja-clang-cl` Release (`0` PlanetGen warnings), `planet_view_tests` `19/19`, o6 `ValidationLayers::Full` (`l0_lock_val_o6`, `EXIT=0`, `0` errors, `ledger=6.96e-10`), o7 `500 My` (`l0_lock_o7_s41_500my`, `ledger=2.28e-08`, `Tmax=75.4 km`, `ovf=0`, `lost=0`), plus 8-seed `600 My` o6 sweep (`sweep600_o6_s*`, `--land-fraction=0.45 --argand=0.32 --heat-threshold=0.62 --rift-cooldown-my=55 --arc-rate=0.85 --denude-tau-my=420`) and 3 selected seeds running at o7 `600 My` `1 My` cadence (`sweep600_1my_o7_s{804129517,917364283,1347926581}`).
-  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#59` (`#59` reports the L0 bugfixes, 3 audit fixes, `elevation_frames.f32`, and `SatMap` inspector to Opus).
+    - **Verified:** `ninja-clang-cl` Release (`0` PlanetGen warnings), `planet_view_tests` `19/19`, o6 `ValidationLayers::Full` (`l0_lock_val_o6`, `EXIT=0`, `0` errors, `ledger=6.96e-10`), o7 `500 My` (`l0_lock_o7_s41_500my`, `ledger=2.28e-08`, `Tmax=75.4 km`, `ovf=0`, `lost=0`).
+    - **Multi-cell convection (`--cycle-style=cells`, committed `b9391504`):** Host-only 6-cell staggered spherical Voronoi convection in `SphereScene.cpp::BuildConvectionCells` (balanced upwelling ridges + Voronoi-edge downwelling belts with `|lat| <= 55°` cap to prevent polar crowding, staggered `210 My` waves). Fixes degree-1 single-megacontinent/mega-ocean convergence. Verified: o6 `ValidationLayers::Full` (`cells_val_o6`, `EXIT=0`, `0` errors); two parallel o8 `600 My` `5 My`-cadence bakes (`cells600_5my_o8_s804129517` on laptop `1,014.9 s`, `Tmax=94.1 km`, `land=30.3%`, `ledger=2.41e-07`, `ovf=0`, `lost=0`, full raw locally; `cells600_5my_o8_s271828183` on BARKBOX via SSH `508.9 s` [`2.00×`], `Tmax=79.5 km`, `land=29.4%`, `ledger=6.11e-08`, PNGs + `summary.json` copied back to laptop, raw frames on BARKBOX).
+  - **Phase 0 + E2 GPU Cascade + Wind-Driven Coastal Erosion (`PlanetErosionPatch` + `assets/shaders/compute/PlanetErosion/`, 2026-12-18, unstaged):**
+    - **Phase 0 (`#54` items 4–7 & Author Priority Deserts):**
+      - Explicit 4-bit `landMask` in `ErosionAreaJacobiTileCS` (`Drainage.slang`) and removed `CellAreaM2` floor in `ErosionStreamPowerTileCS` (`Erode.slang`) so `precip == 0` desert cells pass exotic rivers with zero flank incision. Verified on synthetic `128×128` wet-upland -> `precip=0` desert -> ocean patch (`ValidationLayers::Full` exit 0 / 0 errors on both `jacobi` and `exact`; river carried `50.2 -> 63.2 km²` across desert, `93.6 m` canyon incision).
+      - Smooth `1× -> 4×` sediment `K` ramp over `[0, 1 m]` (`Erode.slang`).
+      - Automatic odd `AddIterated` diffusion substepping (`ceil(maxCfl / 0.20)` rounded odd, `DiffuseDtYr = dt / substeps`) across `BaseDiffusivity` and all `StrataGpu` layers (`ValidationLayers::Full` clean at `3×` on `dx = 125 m`).
+      - Synced `--help` defaults in `ErosionOptions.cpp` and serialized all `RunOptions` + `diffuse_substeps` into `run.json`.
+    - **E2 Multi-Level GPU Cascade (`ErosionCascade.{hpp,cpp}`, `erosion_main.cpp`, `--cascade-levels=1..3`):**
+      - C2 cubic B-spline upsampling (`1 km -> 250 m -> 125 m`), exact O(N) Euclidean SDF coastline resampling, coarse-to-fine border `EdgeInflow` transfer, `OriginXM`/`OriginYM` propagation for 3D `ddStrata`, and Schott deviation clamp (`CoarseRefH`, `--max-dev-m`).
+      - `patch_npz_to_dir.py`: added `--emit-strata` (L0 `fold_strike`/`fold_shortening`/`rock_family` -> `strata_model.json`), sea-connected ocean BFS (converts enclosed below-sea ponds to inland basins), `--break-domes` (`25–65 km` `K_mult` heterogeneity), and `--climate-run`/`--climate-frame` (runs `climate_visdev.py`, projects orographic `precip.npy` + prevailing `(wind_x, wind_y)` into `patch_meta.json`).
+      - Shallow-shelf & inland-basin alluvial fill (`--shelf-fill-m`, shoreline-attached delta progradation + pinned-ocean diffusion guard in `Erode.slang`).
+    - **Wind-driven coastal erosion (`Erosion/Coastal.slang`, `ErosionCoastalCS`, `2×` `AddIterated`, `--coastal-strength`, `--wind-x`/`--wind-y`):**
+      - Quadratic-exposure directional wave headland attack (`0.35 + 1.25 * saturate(dot(shoreOut, -windDir))`), upwind-biased longshore beach smoothing (`-30..+75 m`), and low-slope (`< 8°`) alluvial fan spreading.
+    - **Verified (`ninja-clang-cl` Release, 12 entrypoints cooked in `545 ms`, `0` PlanetGen warnings, `ValidationLayers::Full` `V3_VAL_EXIT=0`, `V3_VAL_ERRS=0`):** Full 3-level cascade (`500` steps/level, `1 km -> 250 m -> 125 m`) on `cells600_5my_o8_s804129517` `f=85` (`t = 425 My`, accreted volcanic archipelago coast, `wind=(-0.242, -0.970)`): **`1.18 s` total** (`L0 0.619 s`, `L1 0.282 s`, `L2 0.280 s`). Sheets: `build/planetgen_captures/2026-12-18/e2_accretion_f85/{globe_locator_f85,e2_cascade_v2_satmap_sheet,e2_coastal_ab_sheet}.png`.
+  - **Mailbox (`docs/mailbox/planetgen.jsonl`):** Messages `#1–#60` (`#60` reports `--cycle-style=cells`, parallel o8 bakes, Phase 0, E2 cascade, and wind-driven `ErosionCoastalCS`).
 
-### Next Steps — Final o8 Bake, Phase 0 Fixes & E2 GPU Cascade
-1. **Final o8 reference bake:** Run author's chosen seed/settings from `sweep600_1my_o7_s*` at o8 (`--dump-raw`) for L1/E2 amplification patches.
-2. **Phase 0 Pre-E2 fixes (`#54` items 4–7 & Author Priority Deserts):** Explicit ocean bitmask in `ErosionAreaJacobiTileCS` (so arid `precip == 0` cells pass river inflow) + zero-precip desert river test; diffusion `AddIterated` substepping (`ceil(cfl / 0.20)`) + `dx^2` scaling; smooth `1× -> 4×` sediment `K` ramp (`0..1 m`); accurate `--help` + full `run.json`.
-3. **E2 GPU cascade (`PlanetErosionPatch` multi-level, Option A C++ host cascade driver):** `1 km -> 250 m -> 125 m` with C2 cubic B-spline upsampling, smooth SDF coastline, coarse-to-fine edge inflow + `UpliftedH`/origin propagation, Schott bounded fine erosion (`--max-dev-m`), L0-driven `s(p)` strata, Yuan `G` valley fill, and ria sea-level lowstands.
-4. **Deferred until after E2:** Global tiled GPU erosion (`E0.5` + L0 relief carving) and `PlanetView` T0–T2.
+### Next Steps — Complete Patch Erosion Operator Set Before Global Tiled Erosion
+1. **Glacial erosion operator (`IceH` buffer already in LD5 state):** Use `climate_visdev.py` `temp_c` + lapse rate snowline to accumulate alpine/polar ice and carve cirques, U-shaped troughs, and arêtes above snowline (`--glacial-strength`).
+2. **Optional aeolian / pediment operator:** Soften arid `precip == 0` lowlands/pediments (verify on a rain-shadow desert patch).
+3. **After full patch operator set is verified:** Global tiled GPU erosion across the sphere + `PlanetView` T0–T2.
 
 ---
 

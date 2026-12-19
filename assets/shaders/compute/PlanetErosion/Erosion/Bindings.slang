@@ -41,6 +41,11 @@ struct ErosionUniforms
     uint StreamLdsIters;
     float DiffuseDtYr;
     float MaxDevM;
+
+    float CoastalStrength;
+    float WindX;
+    float WindY;
+    float CoastalPad;
 };
 
 // ==== [static] Uniforms and read-only patch inputs ====

@@ -8,3 +8,4 @@ __include "Erosion/Core";
 __include "Erosion/Drainage";
 __include "Erosion/Erode";
 __include "Erosion/Talus";
+__include "Erosion/Coastal";

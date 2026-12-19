@@ -209,16 +209,29 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
             wear += bedCut;
         }
 
-        // Alluvial basin & shallow-shelf delta fill: rivers entering a submerged depression or
-        // unpinned shallow shelf (WaterH > TotalH) deposit sediment up to the water surface.
+        // Alluvial basin & shoreline-attached delta fill: rivers entering an enclosed inland
+        // basin (waterH > sea + 0.5) or a shallow coastal cell directly adjacent to land deposit
+        // sediment up to the water surface (deltas prograde outward from shore, never as offshore reefs).
         if (Uniforms.DepositionG > 0.0 && waterH > (hTot + 0.1))
         {
+            const float sea = Uniforms.SeaLevelOffsetM;
+            bool canFill = (waterH > (sea + 0.5));
+
+            if (!canFill && hTot > (sea - 80.0))
+            {
+                const float hL = TotalHIn[CellIndex(x - 1u, y, Uniforms.Width)];
+                const float hR = TotalHIn[CellIndex(x + 1u, y, Uniforms.Width)];
+                const float hD = TotalHIn[CellIndex(x, y - 1u, Uniforms.Width)];
+                const float hU = TotalHIn[CellIndex(x, y + 1u, Uniforms.Width)];
+                canFill = (max(max(hL, hR), max(hD, hU)) > (sea + 0.25));
+            }
+
             const float area = max(DrainAreaIn[idx], 0.0);
 
-            if (area > Uniforms.CellAreaM2)
+            if (canFill && area > (2.0 * Uniforms.CellAreaM2))
             {
                 const float fillRate = Uniforms.DepositionG * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
-                const float room = max(0.0, (waterH + 0.6) - (bed + sed + ice));
+                const float room = max(0.0, (waterH + 0.4) - (bed + sed + ice));
                 float addSed = min(room, fillRate);
 
                 if (Uniforms.MaxDevM > 0.0)
@@ -260,10 +273,15 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
         const float hC = bed + sed + ice;
-        const float hL = SourceTotalH(CellIndex(x - 1u, y, Uniforms.Width));
-        const float hR = SourceTotalH(CellIndex(x + 1u, y, Uniforms.Width));
-        const float hD = SourceTotalH(CellIndex(x, y - 1u, Uniforms.Width));
-        const float hU = SourceTotalH(CellIndex(x, y + 1u, Uniforms.Width));
+        const float sea = Uniforms.SeaLevelOffsetM;
+        const uint idxL = CellIndex(x - 1u, y, Uniforms.Width);
+        const uint idxR = CellIndex(x + 1u, y, Uniforms.Width);
+        const uint idxD = CellIndex(x, y - 1u, Uniforms.Width);
+        const uint idxU = CellIndex(x, y + 1u, Uniforms.Width);
+        const float hL = IsOceanCell(OceanBaseIn[idxL]) ? min(hC, sea) : SourceTotalH(idxL);
+        const float hR = IsOceanCell(OceanBaseIn[idxR]) ? min(hC, sea) : SourceTotalH(idxR);
+        const float hD = IsOceanCell(OceanBaseIn[idxD]) ? min(hC, sea) : SourceTotalH(idxD);
+        const float hU = IsOceanCell(OceanBaseIn[idxU]) ? min(hC, sea) : SourceTotalH(idxU);
 
         const float dEff = RockPropsIn[idx].y;
         const float cfl = min(dEff * Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);

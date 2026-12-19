@@ -42,6 +42,10 @@ namespace planet::erosion
             .FillEpsM = 1.0e-3,
             .SeaLevelOffsetM = 0.0,
             .ShelfFillM = 0.0,
+            .CoastalStrength = 1.0,
+            .WindX = 0.0,
+            .WindY = 0.0,
+            .HasWindOverride = false,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
@@ -260,6 +264,34 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--coastal-strength")
+            {
+                if (!ParseDouble(val, out_options.CoastalStrength) || out_options.CoastalStrength < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --coastal-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--wind-x")
+            {
+                if (!ParseDouble(val, out_options.WindX))
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --wind-x '{}'\n", val);
+                    return false;
+                }
+
+                out_options.HasWindOverride = true;
+            }
+            else if (key == "--wind-y")
+            {
+                if (!ParseDouble(val, out_options.WindY))
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --wind-y '{}'\n", val);
+                    return false;
+                }
+
+                out_options.HasWindOverride = true;
+            }
             else if (key == "--uplift-scale")
             {
                 if (!ParseDouble(val, out_options.UpliftScale))
@@ -396,6 +428,8 @@ namespace
             "  --deposition-g=F         Yuan 2019 deposition factor (default 0)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
             "  --shelf-fill-m=F         Unpin shallow shelf > -F m for delta/alluvial fill, 0=off (default 0)\n"
+            "  --coastal-strength=F     Wind-driven wave erosion & beach drift strength, 0=off (default 1)\n"
+            "  --wind-x=F --wind-y=F    Override prevailing wind vector from patch_meta.json\n"
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"

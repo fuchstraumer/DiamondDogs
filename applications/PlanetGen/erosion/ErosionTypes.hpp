@@ -60,9 +60,14 @@ namespace planet::erosion
         uint32_t StreamLdsIters;
         float DiffuseDtYr;
         float MaxDevM;
+
+        float CoastalStrength;
+        float WindX;
+        float WindY;
+        float CoastalPad;
     };
 
-    static_assert(sizeof(UniformsHost) == 112u);
+    static_assert(sizeof(UniformsHost) == 128u);
 
     struct RunOptions
     {
@@ -91,6 +96,10 @@ namespace planet::erosion
         double FillEpsM;
         double SeaLevelOffsetM;
         double ShelfFillM;
+        double CoastalStrength;
+        double WindX;
+        double WindY;
+        bool HasWindOverride;
         double UpliftScale;
         double PrecipScale;
         double MaxDevM;
@@ -108,6 +117,8 @@ namespace planet::erosion
         double DxM;
         double OriginXM;
         double OriginYM;
+        double WindX;
+        double WindY;
         std::vector<float> StartH;
         std::vector<float> InitialSediment;
         std::vector<float> InitialWear;
@@ -132,6 +143,7 @@ namespace planet::erosion
         int32_t AreaPasses;
         int32_t StreamPasses;
         int32_t DiffuseSubsteps;
+        int32_t CoastalPasses;
     };
 
     namespace Keys

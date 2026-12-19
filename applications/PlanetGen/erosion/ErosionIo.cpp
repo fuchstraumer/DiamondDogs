@@ -85,6 +85,16 @@ namespace planet::erosion
                 {
                     out_patch.OriginYM = parsed;
                 }
+
+                if (ParseNumberField(metaView, "wind_x", parsed))
+                {
+                    out_patch.WindX = parsed;
+                }
+
+                if (ParseNumberField(metaView, "wind_y", parsed))
+                {
+                    out_patch.WindY = parsed;
+                }
             }
         }
         else if (std::filesystem::exists(patch_dir / "dx_m.npy"))
@@ -243,6 +253,10 @@ namespace planet::erosion
             "  \"deposition_g\": {:.4f},\n"
             "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
+            "  \"shelf_fill_m\": {:.4f},\n"
+            "  \"coastal_strength\": {:.4f},\n"
+            "  \"wind_x\": {:.4f},\n"
+            "  \"wind_y\": {:.4f},\n"
             "  \"uplift_scale\": {:.4f},\n"
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
@@ -279,6 +293,10 @@ namespace planet::erosion
             options.DepositionG,
             options.FillEpsM,
             options.SeaLevelOffsetM,
+            options.ShelfFillM,
+            options.CoastalStrength,
+            options.HasWindOverride ? options.WindX : patch.WindX,
+            options.HasWindOverride ? options.WindY : patch.WindY,
             options.UpliftScale,
             options.PrecipScale,
             options.MaxDevM,

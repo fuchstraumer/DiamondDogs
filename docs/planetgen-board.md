@@ -167,11 +167,10 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   LATER (L0 leftovers): the 500 km rift core opens regardless of strength; rift walks hit 2000 km; dt ignores rifts
   placed later; swell /count under-swells long rift ends; `--argand` floor 0.2 if lower drag is wanted.
 
-- **PRIORITY (author, 2026-12-17): deserts as soon as possible.** `ErosionAreaJacobiTileCS` gathers inflow only when
-  `localA > 0`, so a land cell with zero precipitation and no edge inflow drops all inflow and rivers stop at it. Fix:
-  an explicit ocean bit per row (as `pinnedMask` in the fill pass), gather for every land cell. Check the exact mode
-  too (`ErosionAreaExactInitCS` is fine: it keys on the ocean test). Then a zero-precipitation test patch: a river from
-  a wet upland must cross the dry cells and reach the sea (mailbox #54 item 6).
+- **DONE (2026-12-18 Neon, mailbox #60): deserts (`#54.6`).** `ErosionAreaJacobiTileCS` now uses an explicit 4-bit
+  `landMask` (`!ocean`) and `ErosionStreamPowerTileCS` removes the `CellAreaM2` floor so `precip == 0` desert cells
+  carry exotic rivers to the sea with zero flank incision. Verified on a synthetic `128x128` wet-upland -> desert ->
+  ocean patch (`ValidationLayers::Full` exit 0 / 0 errors on both `jacobi` and `exact`).
 
 - **2026-12-17 Opus: handed to Neon and the author on the laptop (mailbox #50).** 5.4 (accreted terranes) did not
   work in this sim; the author accepts that, and Neon owes a short 5.4 note. Next: amplification, the rock-layer
@@ -207,6 +206,20 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   subtracted after the 20 km ocean blend. Verified: `planet_view_tests` 19/19, o6 `ValidationLayers::Full` exit 0 / 0
   errors (`ledger=6.96e-10`), o7 500 My `l0_lock_o7_s41_500my` (`ledger=2.28e-08`, `Tmax=75.4 km`, `ovf=0`, `lost=0`).
   Next: author picks a seed from `sweep600_1my_o7_s*` for a final o8 bake, then Phase 0 (deserts + `#54` fixes) & E2.
+- **2026-12-18 Neon (mailbox #60):**
+  1. **Multi-cell convection (`--cycle-style=cells`, committed `b9391504`):** Host-only 6-cell staggered spherical
+     Voronoi drive in `SphereScene.cpp` (`|lat| <= 55 deg` downwelling cap) replaces degree-1 single-megacontinent
+     sweep; o6 `ValidationLayers::Full` clean. Ran two parallel o8 `600 My` `5 My` bakes: `cells600_5my_o8_s804129517`
+     on laptop (`1,014.9 s`, `Tmax=94.1 km`, `land=30.3%`, `ledger=2.41e-07`) and `cells600_5my_o8_s271828183` on
+     BARKBOX via SSH (`508.9 s`, `Tmax=79.5 km`, `land=29.4%`, `ledger=6.11e-08`, PNGs copied back).
+  2. **Phase 0 + E2 GPU cascade + wind-driven coastal erosion (`PlanetErosionPatch`, unstaged):** Deserts fixed &
+     verified; odd `AddIterated` diffusion substepping (`3x` at `125 m`); smooth `1x->4x` sediment `K` ramp; full
+     `run.json`; 3-level C2 cubic B-spline + exact Euclidean SDF + `EdgeInflow` + Schott `--max-dev-m` cascade;
+     sea-connected ocean BFS + `--shelf-fill-m` shoreline-attached delta fill + `--break-domes` + `--emit-strata` +
+     `--climate-run` (`climate_visdev.py` precip + prevailing wind); wind-driven `ErosionCoastalCS` (`Coastal.slang`,
+     `2x` `AddIterated` headland wave-cut + longshore beach drift + low-slope fan spreading). Verified `ninja-clang-cl`
+     Release (`0` PlanetGen warnings), `ValidationLayers::Full` exit 0 / 0 errors; full 3-level `500`-step cascade on
+     `s804129517` `f=85` runs in **`1.18 s`**. Next: glacial (`IceH`) + aeolian operators before global tiled erosion.
 
 ## Later (the author decides)
 

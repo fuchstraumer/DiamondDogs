@@ -46,6 +46,8 @@ namespace planet::erosion
         fine.DxM = coarse_patch.DxM * invZoom;
         fine.OriginXM = coarse_patch.OriginXM + (x0 * coarse_patch.DxM);
         fine.OriginYM = coarse_patch.OriginYM + (y0 * coarse_patch.DxM);
+        fine.WindX = coarse_patch.WindX;
+        fine.WindY = coarse_patch.WindY;
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
         fine.InitialWear.resize(fineCount, 0.0f);

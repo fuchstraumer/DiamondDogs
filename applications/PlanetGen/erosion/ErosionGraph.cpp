@@ -260,6 +260,28 @@ namespace planet::erosion
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
             seq.AddDispatch(makeKey("Erosion.Pass.Talus"), k_Trigger, k_Queue, talusPass);
+
+            // 9. Wind-driven coastal wave erosion, longshore beach drift, and alluvial fan spreading:
+            // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH.
+            if (cfg.CoastalPasses > 0)
+            {
+                const auto coastalPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    const bool even = (it.Index & 1u) == 0u;
+                    pass.Shader("ErosionPatch", "ErosionCoastalCS");
+                    pass.BindByName(ep::ErosionCoastalCS::Bindings);
+                    pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
+                    pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
+                    pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddIterated(makeKey("Erosion.Pass.Coastal"),
+                                static_cast<uint32_t>(cfg.CoastalPasses),
+                                k_Trigger,
+                                k_Queue,
+                                coastalPass);
+            }
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);

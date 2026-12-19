@@ -143,6 +143,81 @@ def add_multiscale_k_heterogeneity(k_mult, dx_m, seed=42):
     return np.clip(k_mult * mult, 0.08, 3.0).astype(np.float32)
 
 
+def project_climate_to_patch(run_dir, frame_idx, data, out_dir):
+    """Runs climate_visdev on (run_dir, frame_idx) and projects precip + local prevailing wind onto the patch."""
+    from pathlib import Path
+    continuum_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "continuum"))
+    if continuum_dir not in sys.path:
+        sys.path.insert(0, continuum_dir)
+    import climate_visdev as cv
+
+    entry, _idx, T, volc, trait, _damage = cv.load_raw_frame(Path(run_dir), frame_idx)
+    order = cv.healpix_order_from_count(len(T))
+    clim_order = min(order, 6)
+
+    # Prefer unified elevation_frames.f32 when present, otherwise fall back to T
+    elev_path = Path(run_dir) / entry.get("elevation_file", "elevation_frames.f32")
+    if elev_path.exists():
+        n_cells = len(T)
+        h_hi = np.fromfile(elev_path, dtype=np.float32, count=n_cells, offset=frame_idx * n_cells * 4).astype(np.float64)
+        sea_km = float(entry.get("sea_level_km", 0.0))
+        h_hi = h_hi - sea_km
+    else:
+        dirs_hi = cv.healpix_pix2vec(order)
+        nbrs_hi, _, _, _ = cv.build_tangent_neighbors(dirs_hi, order)
+        _, h_hi, _ = cv.compute_bathymetry_and_sealevel(
+            T, volc, trait, dirs_hi, nbrs_hi, float(entry.get("sea_level_km", -0.5)), None, 12.0, 4.2
+        )
+
+    dirs_c = cv.healpix_pix2vec(clim_order)
+    nbrs_c, b1_c, b2_c, dx_c = cv.build_tangent_neighbors(dirs_c, clim_order)
+    h_c = cv.coarsen_nested(h_hi, order, clim_order) if clim_order != order else h_hi
+    insol_c, t_sim_c = cv.compute_temperature(dirs_c, h_c, nbrs_c, 23.5, 13.5, 0.0)
+    wind_v_c, _wind_spd_c = cv.compute_wind_field(dirs_c, insol_c, h_c, nbrs_c, b1_c, b2_c, dx_c, 3, 0.0)
+    precip_c = cv.compute_precipitation(dirs_c, h_c, t_sim_c, wind_v_c, clim_order)
+
+    # Build gnomonic patch unit directions matching e0_patch.py (center_lat, center_lon, dx_m)
+    H, W = data["start_m"].shape
+    dx_m = float(data["dx_m"]) if "dx_m" in data else 1000.0
+    lat_c = float(data["center_lat_deg"]) if "center_lat_deg" in data else 0.0
+    lon_c = float(data["center_lon_deg"]) if "center_lon_deg" in data else 0.0
+    lat_r, lon_r = np.radians(lat_c), np.radians(lon_c)
+    center = np.array([np.cos(lat_r) * np.cos(lon_r), np.cos(lat_r) * np.sin(lon_r), np.sin(lat_r)], dtype=np.float64)
+    east = np.array([-np.sin(lon_r), np.cos(lon_r), 0.0], dtype=np.float64)
+    north = np.cross(center, east)
+    north /= np.linalg.norm(north)
+
+    # Image +x is east, +y is south (-north)
+    xs = ((np.arange(W, dtype=np.float64) - 0.5 * (W - 1)) * dx_m) / 6371000.0
+    ys = ((np.arange(H, dtype=np.float64) - 0.5 * (H - 1)) * dx_m) / 6371000.0
+    gx, gy = np.meshgrid(xs, ys)
+    pts = center[None, None, :] + gx[..., None] * east[None, None, :] - gy[..., None] * north[None, None, :]
+    pts /= np.linalg.norm(pts, axis=-1, keepdims=True)
+
+    pix = cv.healpix_vec2pix(pts.reshape(-1, 3), clim_order)
+    precip_patch = precip_c[pix].reshape(H, W).astype(np.float32)
+
+    # Smooth order-6 precip onto the 1 km patch and normalize mean land precip near 1.0
+    from scipy.ndimage import gaussian_filter
+    precip_patch = gaussian_filter(precip_patch, sigma=max(2.0, 45000.0 / dx_m))
+    ocean = np.asarray(data["ocean"]) > 0.5 if "ocean" in data else np.zeros((H, W), dtype=bool)
+    land_mean = float(np.mean(precip_patch[~ocean])) if np.any(~ocean) else float(np.mean(precip_patch))
+    if land_mean > 1e-4:
+        precip_patch = np.clip(precip_patch / land_mean, 0.0, 3.0).astype(np.float32)
+    np.save(os.path.join(out_dir, "precip.npy"), precip_patch)
+
+    # Patch-mean prevailing wind vector projected onto (+east, +south) image axes
+    w_mean = np.mean(wind_v_c[pix], axis=0)
+    wx = float(np.dot(w_mean, east))
+    wy = float(np.dot(w_mean, -north))
+    w_norm = float(np.hypot(wx, wy))
+    if w_norm > 1e-6:
+        wx /= w_norm
+        wy /= w_norm
+    print(f"Climate projected (f={frame_idx}): precip=[{precip_patch.min():.2f}, {precip_patch.max():.2f}], wind=({wx:+.3f}, {wy:+.3f}) (east, south)")
+    return wx, wy
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--npz", required=True, help="Input E0 .npz patch")
@@ -150,6 +225,8 @@ def main():
     parser.add_argument("--emit-strata", action="store_true", help="Write L0-driven strata_model.json into --out")
     parser.add_argument("--keep-enclosed-ocean", action="store_true", help="Do not convert enclosed ocean ponds to land")
     parser.add_argument("--break-domes", action="store_true", help="Add 25-65 km K_mult heterogeneity to carve discrete peaks")
+    parser.add_argument("--climate-run", default=None, help="Continuum run dir for climate_visdev precip + prevailing wind")
+    parser.add_argument("--climate-frame", type=int, default=None, help="Raw frame index for --climate-run")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -180,12 +257,18 @@ def main():
                 print(f"Applied multi-scale K_mult heterogeneity -> [{arr.min():.2f}, {arr.max():.2f}]")
             np.save(os.path.join(args.out, filename), arr)
 
+    wind_x, wind_y = 0.0, 0.0
+    if args.climate_run is not None:
+        wind_x, wind_y = project_climate_to_patch(args.climate_run, args.climate_frame, data, args.out)
+
     meta = {
-        "dx_m": float(data["dx_m"]) if "dx_m" in data else 1000.0,
+        "dx_m": dx_m,
         "margin_px": int(data["margin_px"]) if "margin_px" in data else 0,
         "source_npz": os.path.abspath(args.npz),
         "origin_x_m": 0.0,
         "origin_y_m": 0.0,
+        "wind_x": round(wind_x, 5),
+        "wind_y": round(wind_y, 5),
     }
     with open(os.path.join(args.out, "patch_meta.json"), "w", encoding="utf-8") as handle:
         json.dump(meta, handle, indent=2)

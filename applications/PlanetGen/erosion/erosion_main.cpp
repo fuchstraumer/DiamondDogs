@@ -237,6 +237,7 @@ namespace
             .AreaPasses = options.AreaPasses,
             .StreamPasses = options.StreamPasses,
             .DiffuseSubsteps = diffuseSubsteps,
+            .CoastalPasses = (options.CoastalStrength > 0.0) ? 2 : 0,
         };
 
         loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
@@ -331,6 +332,10 @@ namespace
             .StreamLdsIters = static_cast<uint32_t>(options.StreamLdsIters),
             .DiffuseDtYr = static_cast<float>(options.DtYr / static_cast<double>(diffuseSubsteps)),
             .MaxDevM = static_cast<float>(options.MaxDevM),
+            .CoastalStrength = static_cast<float>(options.CoastalStrength),
+            .WindX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX),
+            .WindY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY),
+            .CoastalPad = 0.0f,
         };
 
         if (options.PerturbM > 0.0)
