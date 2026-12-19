@@ -1,8 +1,15 @@
 #include "ErosionOptions.hpp"
+#include "ErosionTypes.hpp"
 #include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <format>
 #include <iostream>
+#include <optional>
+#include <span>
 #include <string_view>
+#include <system_error>
 
 namespace
 {
@@ -59,6 +66,16 @@ namespace planet::erosion
             .RoiCenterY = 0.5,
             .FinePerturbM = 2.0,
             .FineUOctave = 0.0,
+            .GpuAmplify = false,
+            .AmpFoldURel = 30.0,
+            .AmpSegmentKm = 70.0,
+            .AmpOldBeltKBoost = 4.0,
+            .AmpOldBeltExhumLo = 3.0,
+            .AmpOldBeltExhumHi = 9.0,
+            .AmpPlainsURel = 2.0,
+            .AmpVolcanoes = true,
+            .AmpVolcanoKMult = 0.3,
+            .AmpSeed = 41,
             .ValidationFull = false,
         };
     }
@@ -85,7 +102,11 @@ namespace planet::erosion
             {
                 val = arg.substr(eqPos + 1u);
             }
-            else if (i + 1u < arguments.size() && key != "--validation-full")
+            else if (i + 1u < arguments.size() &&
+                     key != "--validation-full" &&
+                     key != "--gpu-amplify" &&
+                     key != "--amp-volcanoes" &&
+                     key != "--no-amp-volcanoes")
             {
                 val = std::string_view{ arguments[++i] };
             }
@@ -396,6 +417,82 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--gpu-amplify")
+            {
+                out_options.GpuAmplify = true;
+            }
+            else if (key == "--amp-fold-u-rel")
+            {
+                if (!ParseDouble(val, out_options.AmpFoldURel) || out_options.AmpFoldURel < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-fold-u-rel '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-segment-km")
+            {
+                if (!ParseDouble(val, out_options.AmpSegmentKm) || out_options.AmpSegmentKm < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-segment-km '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-old-belt-k-boost")
+            {
+                if (!ParseDouble(val, out_options.AmpOldBeltKBoost) || out_options.AmpOldBeltKBoost < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-old-belt-k-boost '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-old-belt-exhum-lo")
+            {
+                if (!ParseDouble(val, out_options.AmpOldBeltExhumLo) || out_options.AmpOldBeltExhumLo < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-old-belt-exhum-lo '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-old-belt-exhum-hi")
+            {
+                if (!ParseDouble(val, out_options.AmpOldBeltExhumHi) || out_options.AmpOldBeltExhumHi <= 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-old-belt-exhum-hi '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-plains-u-rel")
+            {
+                if (!ParseDouble(val, out_options.AmpPlainsURel) || out_options.AmpPlainsURel < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-plains-u-rel '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-volcanoes")
+            {
+                out_options.AmpVolcanoes = true;
+            }
+            else if (key == "--no-amp-volcanoes")
+            {
+                out_options.AmpVolcanoes = false;
+            }
+            else if (key == "--amp-volcano-k-mult")
+            {
+                if (!ParseDouble(val, out_options.AmpVolcanoKMult) || out_options.AmpVolcanoKMult <= 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-volcano-k-mult '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--amp-seed")
+            {
+                if (!ParseInt32(val, out_options.AmpSeed))
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --amp-seed '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--validation-full")
             {
                 out_options.ValidationFull = true;
@@ -488,6 +585,12 @@ namespace
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 2)\n"
             "  --fine-u-octave=F        Strike-aligned fine uplift octave amplitude in mm/yr at cascade levels 1 and 2 (default 0 = off)\n"
+            "  --gpu-amplify            Run GPU amplification pre-pass (A1-A3, F2-F3) before step 0 on Level 0\n"
+            "  --amp-fold-u-rel=F       GPU amp fold uplift multiplier (default 30)\n"
+            "  --amp-segment-km=F       GPU amp along-strike segment length in km (default 70)\n"
+            "  --amp-old-belt-k-boost=F GPU amp old-belt K contrast boost (default 4)\n"
+            "  --amp-plains-u-rel=F     GPU amp rolling plains uplift multiplier (default 2)\n"
+            "  --no-amp-volcanoes       Disable F3 stratovolcanoes/scoria in GPU amp\n"
             "  --strata-model=<json>    Optional ddStrata JSON model\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
     }

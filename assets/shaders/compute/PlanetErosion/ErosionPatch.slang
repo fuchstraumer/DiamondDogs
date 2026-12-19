@@ -10,3 +10,4 @@ __include "Erosion/Erode";
 __include "Erosion/Talus";
 __include "Erosion/Coastal";
 __include "Erosion/Glacial";
+__include "Erosion/Amplify";

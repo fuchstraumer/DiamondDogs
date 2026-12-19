@@ -251,6 +251,11 @@ def main():
         "fold_strike_north": ("fold_strike_north.npy", 1.0),
         "band_strength": ("band_strength.npy", 1.0),
         "fold_wavelength_km": ("fold_wavelength_km.npy", 1.0),
+        "edot_per_my": ("edot_per_my.npy", 1.0),
+        "exhumation_km": ("exhumation_km.npy", 1.0),
+        "basin_fill_km": ("basin_fill_km.npy", 1.0),
+        "volc_km": ("volc_km.npy", 1.0),
+        "volc_growth_km_my": ("volc_growth_km_my.npy", 1.0),
     }
 
     for key, (filename, scale) in field_map.items():
@@ -264,6 +269,38 @@ def main():
                 arr = add_multiscale_k_heterogeneity(arr, dx_m)
                 print(f"Applied multi-scale K_mult heterogeneity -> [{arr.min():.2f}, {arr.max():.2f}]")
             np.save(os.path.join(args.out, filename), arr)
+
+    # Derive band_strength and fold_wavelength_km directly from raw e0_patch fields when l1_amplify was not run
+    if "band_strength" not in data and "fold_shortening" in data:
+        shortening = np.asarray(data["fold_shortening"], dtype=np.float64)
+        coherence = np.asarray(data["fold_coherence"], dtype=np.float64) if "fold_coherence" in data else np.ones_like(shortening)
+        dip_rad = np.arccos(np.clip(shortening, 0.05, 1.0))
+        t0 = np.clip((dip_rad - 0.15) / (1.15 - 0.15), 0.0, 1.0)
+        t1 = np.clip((coherence - 0.05) / (0.25 - 0.05), 0.0, 1.0)
+        fold_strength = (t0 * t0 * (3.0 - 2.0 * t0)) * (t1 * t1 * (3.0 - 2.0 * t1))
+        susc_map = {
+            "mafic_volcanic": 0.20, "felsic_volcanic": 0.45, "granitic": 0.30,
+            "sandstone": 1.00, "shale_slate": 1.00, "limestone": 0.90, "metamorphic": 0.85,
+            "impact_breccia": 0.15, "regolith": 0.10, "ice_rich": 0.05,
+        }
+        wl_map = {
+            "sandstone": 10.0, "shale_slate": 10.0, "limestone": 10.0,
+            "metamorphic": 20.0, "felsic_volcanic": 20.0, "granitic": 35.0, "mafic_volcanic": 35.0,
+        }
+        if "rock_family" in data and "rock_families" in data:
+            fams = json.loads(str(data["rock_families"]))
+            rf = np.asarray(data["rock_family"], dtype=np.float64)
+            rf_sum = np.maximum(rf.sum(axis=-1), 1e-12)
+            susc_vec = np.array([susc_map.get(f, 0.5) for f in fams], dtype=np.float64)
+            wl_vec = np.array([wl_map.get(f, 20.0) for f in fams], dtype=np.float64)
+            susc = np.clip((rf @ susc_vec) / rf_sum, 0.05, 1.0)
+            wl_km = (rf @ wl_vec) / rf_sum
+        else:
+            susc = np.ones_like(shortening)
+            wl_km = np.full_like(shortening, 20.0)
+        np.save(os.path.join(args.out, "band_strength.npy"), (fold_strength * susc).astype(np.float32))
+        if "fold_wavelength_km" not in data:
+            np.save(os.path.join(args.out, "fold_wavelength_km.npy"), wl_km.astype(np.float32))
 
     wind_x, wind_y, sea_level_temp_c = 0.0, 0.0, 15.0
     if args.climate_run is not None:

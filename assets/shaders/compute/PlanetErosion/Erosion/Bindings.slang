@@ -170,3 +170,82 @@ RWStructuredBuffer<float4> RockPropsRW;
 
 [ls_resource_tags("SameAs:RockLayer Access:WriteOnly")]
 RWStructuredBuffer<uint> RockLayerRW;
+
+// ==== [amplify] Optional one-shot GPU amplification pre-pass uniforms and buffers ====
+struct ErosionAmpUniforms
+{
+    uint Seed;
+    uint VolcanoCount;
+    uint BlurRadiusPx;
+    uint AmpFlags;
+
+    float Aspect;
+    float WarpKm;
+    float WarpWavelengthKm;
+    float KContrast;
+
+    float UContrast;
+    float FoldURel;
+    float FoldURefMYr;
+    float SegmentKm;
+
+    float OldBeltKBoost;
+    float OldBeltExhumLo;
+    float OldBeltExhumHi;
+    float EdotP50;
+
+    float EdotP90;
+    float PlainsURel;
+    float PlainsURefMYr;
+    float BlurSigmaPx;
+
+    float VolcanoKMult;
+    float AmpPad0;
+    float AmpPad1;
+    float AmpPad2;
+};
+
+struct VolcanoSiteGpu
+{
+    float PosXM;
+    float PosYM;
+    float HeightM;
+    float RadiusM;
+
+    float CraterRadiusM;
+    float CraterDepthM;
+    uint IsStrato;
+    uint Pad;
+};
+
+ConstantBuffer<ErosionAmpUniforms> AmpUniforms;
+
+[ls_resource_tags("SameAs:AmpStrikeE")]
+StructuredBuffer<float> AmpStrikeEIn;
+
+[ls_resource_tags("SameAs:AmpStrikeN")]
+StructuredBuffer<float> AmpStrikeNIn;
+
+[ls_resource_tags("SameAs:AmpBandStrength")]
+StructuredBuffer<float> AmpBandStrengthIn;
+
+[ls_resource_tags("SameAs:AmpWavelengthKm")]
+StructuredBuffer<float> AmpWavelengthKmIn;
+
+[ls_resource_tags("SameAs:AmpEdot")]
+StructuredBuffer<float> AmpEdotIn;
+
+[ls_resource_tags("SameAs:AmpExhumation")]
+StructuredBuffer<float> AmpExhumationIn;
+
+[ls_resource_tags("SameAs:AmpBasinFill")]
+StructuredBuffer<float> AmpBasinFillIn;
+
+[ls_resource_tags("SameAs:AmpVolcanoSites")]
+StructuredBuffer<VolcanoSiteGpu> AmpVolcanoSitesIn;
+
+[ls_resource_tags("SameAs:UpliftRate")]
+RWStructuredBuffer<float> UpliftRateRW;
+
+[ls_resource_tags("SameAs:KMult")]
+RWStructuredBuffer<float> KMultRW;

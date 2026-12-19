@@ -1,13 +1,24 @@
 #include "ErosionIo.hpp"
+#include "ErosionTypes.hpp"
+#include "geo/Strata.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -145,7 +156,12 @@ namespace planet::erosion
             !loadOptionalField("fold_strike_east.npy", 1.0f, out_patch.FoldStrikeEast) ||
             !loadOptionalField("fold_strike_north.npy", 0.0f, out_patch.FoldStrikeNorth) ||
             !loadOptionalField("band_strength.npy", 0.0f, out_patch.BandStrength) ||
-            !loadOptionalField("fold_wavelength_km.npy", 18.0f, out_patch.FoldWavelengthKm))
+            !loadOptionalField("fold_wavelength_km.npy", 18.0f, out_patch.FoldWavelengthKm) ||
+            !loadOptionalField("edot_per_my.npy", 0.0f, out_patch.EdotPerMy) ||
+            !loadOptionalField("exhumation_km.npy", 0.0f, out_patch.ExhumationKm) ||
+            !loadOptionalField("basin_fill_km.npy", 0.0f, out_patch.BasinFillKm) ||
+            !loadOptionalField("volc_km.npy", 0.0f, out_patch.VolcKm) ||
+            !loadOptionalField("volc_growth_km_my.npy", 0.0f, out_patch.VolcGrowthKmMy))
         {
             return false;
         }

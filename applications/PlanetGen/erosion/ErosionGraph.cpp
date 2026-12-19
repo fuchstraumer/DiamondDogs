@@ -1,7 +1,9 @@
 #include "ErosionGraph.hpp"
 #include "Declarations.hpp"
+#include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
 #include "Iteration.hpp"
+#include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
@@ -42,6 +44,20 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
 
+        if (cfg.EnableAmplify)
+        {
+            const int64_t siteCount = static_cast<int64_t>(cfg.VolcanoSiteCount > 0 ? cfg.VolcanoSiteCount : 1);
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpUniforms, .ByteSize = static_cast<int64_t>(sizeof(AmpUniformsHost)) });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeE, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeN, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBandStrength, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpWavelengthKm, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpEdot, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpExhumation, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBasinFill, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpVolcanoSites, .ByteSize = siteCount * static_cast<int64_t>(sizeof(VolcanoSiteHost)) });
+        }
+
         const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
         {
             graph.Declare(loom::BufferDeclaration
@@ -68,6 +84,13 @@ namespace planet::erosion
         declareFrame(Keys::Receiver, cellU1Bytes);
         declareFrame(Keys::MfdWeights, cellU2Bytes);
         declareFrame(Keys::RockProps, cellF4Bytes);
+
+        if (cfg.EnableAmplify)
+        {
+            declareFrame(Keys::AmpRaw, cellF1Bytes);
+            declareFrame(Keys::AmpBlurA, cellF1Bytes);
+            declareFrame(Keys::AmpMaskA, cellF1Bytes);
+        }
 
         loom::PingPong<loom::Buffer> streamRing = graph.DeclarePingPong(loom::BufferDeclaration
         {
@@ -106,6 +129,87 @@ namespace planet::erosion
         {
             namespace ep = planet_erosion_shaders::ErosionPatch;
             seq.SetBindPrefix("Erosion.");
+
+            if (cfg.EnableAmplify)
+            {
+                loom::PassGroupScope ampScope = seq.OpenGroup(Keys::AmplifyGroup);
+
+                const auto ampGaborPass = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAmpGaborCS");
+                    pass.BindByName(ep::ErosionAmpGaborCS::Bindings);
+                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddDispatch(makeKey("Erosion.PrePass.AmpGabor"), k_Trigger, k_Queue, ampGaborPass);
+
+                const auto ampPlainsPass = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAmpPlainsCS");
+                    pass.BindByName(ep::ErosionAmpPlainsCS::Bindings);
+                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                    pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
+                    pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddDispatch(makeKey("Erosion.PrePass.AmpPlains"), k_Trigger, k_Queue, ampPlainsPass);
+
+                const auto ampBlurHUpliftPass = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAmpBlurHCS");
+                    pass.BindByName(ep::ErosionAmpBlurHCS::Bindings);
+                    pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
+                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurHUplift"), k_Trigger, k_Queue, ampBlurHUpliftPass);
+
+                const auto ampBlurVUpliftPass = [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAmpBlurVUpliftCS");
+                    pass.BindByName(ep::ErosionAmpBlurVUpliftCS::Bindings);
+                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                    pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
+                    pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                };
+                seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurVUplift"), k_Trigger, k_Queue, ampBlurVUpliftPass);
+
+                if (cfg.VolcanoSiteCount > 0)
+                {
+                    const auto ampVolcanoPass = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionAmpVolcanoCS");
+                        pass.BindByName(ep::ErosionAmpVolcanoCS::Bindings);
+                        pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                    };
+                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpVolcano"), k_Trigger, k_Queue, ampVolcanoPass);
+
+                    const auto ampBlurHVolcanoPass = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionAmpBlurHCS");
+                        pass.BindByName(ep::ErosionAmpBlurHCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
+                        pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                        pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                    };
+                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurHVolcano"), k_Trigger, k_Queue, ampBlurHVolcanoPass);
+
+                    const auto ampBlurVBedrockPass = [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionAmpBlurVBedrockCS");
+                        pass.BindByName(ep::ErosionAmpBlurVBedrockCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                        pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
+                        pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
+                    };
+                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurVBedrock"), k_Trigger, k_Queue, ampBlurVBedrockPass);
+                }
+            }
 
             loom::PassGroupScope scope = seq.OpenGroup(Keys::StepGroup);
 

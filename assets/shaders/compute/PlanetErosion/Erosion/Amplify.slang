@@ -1,0 +1,409 @@
+implementing ErosionPatch;
+
+// One-shot GPU amplification pre-passes (A1-A3 fold fabric, F2 rolling plains, F3 volcanoes, LD9 zero-mean).
+// Runs once before step 0 on Level 0 in world coordinates so fields are seamless across global tiles.
+
+internal uint AmpCellIndex(int2 p)
+{
+    return CellIndex(uint(p.x), uint(p.y), Uniforms.Width);
+}
+
+internal bool AmpIsOcean(uint idx)
+{
+    return OceanBaseIn[idx] > k_LandSentinel;
+}
+
+internal uint AmpHash2D(int2 p, uint seed)
+{
+    uint h = uint(p.x) * 374761393u ^ uint(p.y) * 668265263u ^ seed * 2246822519u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+internal float AmpHashFloat(int2 p, uint seed)
+{
+    return float(AmpHash2D(p, seed) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+internal float2 AmpHashGrad(int2 p, uint seed)
+{
+    float ang = AmpHashFloat(p, seed) * 6.28318530718f;
+    return float2(cos(ang), sin(ang));
+}
+
+internal float AmpGradNoise2D(float2 pos, uint seed)
+{
+    int2 i = int2(floor(pos));
+    float2 f = pos - float2(i);
+    float2 u = f * f * (3.0f - 2.0f * f);
+
+    float n00 = dot(AmpHashGrad(i + int2(0, 0), seed), f - float2(0.0f, 0.0f));
+    float n10 = dot(AmpHashGrad(i + int2(1, 0), seed), f - float2(1.0f, 0.0f));
+    float n01 = dot(AmpHashGrad(i + int2(0, 1), seed), f - float2(0.0f, 1.0f));
+    float n11 = dot(AmpHashGrad(i + int2(1, 1), seed), f - float2(1.0f, 1.0f));
+
+    return lerp(lerp(n00, n10, u.x), lerp(n01, n11, u.x), u.y) * 2.0f;
+}
+
+internal float AmpGaborOctave(float2 worldPosM, float2 strikeVec, float waveM, float aspect, uint seed)
+{
+    float sigmaAcross = 0.55f * waveM;
+    float sigmaAlong = sigmaAcross * aspect;
+    float stepM = max(0.75f * waveM, 4.0f * Uniforms.DxM);
+    float invStep = 1.0f / stepM;
+    float kNum = 6.28318530718f / waveM;
+    float inv2Sa2 = 0.5f / (sigmaAlong * sigmaAlong);
+    float inv2Sc2 = 0.5f / (sigmaAcross * sigmaAcross);
+
+    // Across-strike unit vector perpendicular to strikeVec
+    float2 acrossVec = float2(-strikeVec.y, strikeVec.x);
+
+    int2 baseCell = int2(floor(worldPosM * invStep));
+    int reach = clamp(int(ceil(2.2f * sigmaAlong * invStep)), 1, 5);
+
+    float field = 0.0f;
+    float weightSum = 0.0f;
+
+    for (int dy = -reach; dy <= reach; ++dy)
+    {
+        for (int dx = -reach; dx <= reach; ++dx)
+        {
+            int2 cell = baseCell + int2(dx, dy);
+            float jx = (AmpHashFloat(cell, seed ^ 0x11u) - 0.5f) * 0.9f;
+            float jy = (AmpHashFloat(cell, seed ^ 0x22u) - 0.5f) * 0.9f;
+            float2 centerM = (float2(cell) + float2(0.5f + jx, 0.5f + jy)) * stepM;
+            float2 d = worldPosM - centerM;
+
+            float along = dot(d, strikeVec);
+            float across = dot(d, acrossVec);
+            float env = exp(-(along * along * inv2Sa2 + across * across * inv2Sc2));
+            float phase = AmpHashFloat(cell, seed ^ 0x33u) * 6.28318530718f;
+            field += env * cos(kNum * across + phase);
+            weightSum += env * env;
+        }
+    }
+
+    return field / sqrt(max(weightSum, 1.0e-8f));
+}
+
+internal float AmpGaborField(float2 worldPosM, float2 strikeVec, float wavelengthKm)
+{
+    float waveM = max(wavelengthKm * 1000.0f, 4.0f * Uniforms.DxM);
+
+    // Analytical 2-octave smooth domain warp in world metres
+    float2 warped = worldPosM;
+    if (AmpUniforms.WarpKm > 0.0f && AmpUniforms.WarpWavelengthKm > 0.0f)
+    {
+        float invWarp = 1.0f / (AmpUniforms.WarpWavelengthKm * 1000.0f);
+        float ampM = AmpUniforms.WarpKm * 1000.0f;
+        float wx = AmpGradNoise2D(worldPosM * invWarp, AmpUniforms.Seed ^ 0x51A7u)
+                 + 0.4f * AmpGradNoise2D(worldPosM * invWarp * 2.1f, AmpUniforms.Seed ^ 0x9E37u);
+        float wy = AmpGradNoise2D(worldPosM * invWarp + float2(17.3f, 9.1f), AmpUniforms.Seed ^ 0x7F4Au)
+                 + 0.4f * AmpGradNoise2D(worldPosM * invWarp * 2.1f + float2(5.2f, 13.7f), AmpUniforms.Seed ^ 0x3C6Eu);
+        warped += float2(wx, wy) * (ampM * 0.7f);
+    }
+
+    float o0 = AmpGaborOctave(warped, strikeVec, waveM, AmpUniforms.Aspect, AmpUniforms.Seed ^ 0x101u);
+    float o1 = AmpGaborOctave(warped, strikeVec, 0.55f * waveM, AmpUniforms.Aspect, AmpUniforms.Seed ^ 0x202u);
+    float o2 = AmpGaborOctave(warped, strikeVec, 0.30f * waveM, AmpUniforms.Aspect, AmpUniforms.Seed ^ 0x303u);
+
+    return (o0 + 0.45f * o1 + 0.20f * o2) * (1.0f / 1.11467f);
+}
+
+// A1 + A2 + A3: oriented Gabor fold fabric, strike-aligned segment mask, and old-belt K boost.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+
+    if (AmpIsOcean(idx))
+    {
+        ScalarDstRW[idx] = 0.0f;
+        return;
+    }
+
+    float se = AmpStrikeEIn[idx];
+    float sn = AmpStrikeNIn[idx];
+    float snorm = sqrt(se * se + sn * sn);
+    // Image coordinates: +x = east, +y = south (-north)
+    float2 strikeVec = (snorm > 1.0e-5f) ? float2(se / snorm, -sn / snorm) : float2(1.0f, 0.0f);
+
+    float2 worldPosM = float2(Uniforms.OriginXM + float(p.x) * Uniforms.DxM,
+                              Uniforms.OriginYM + float(p.y) * Uniforms.DxM);
+    float wlKm = max(AmpWavelengthKmIn[idx], 6.0f);
+    float rawWave = AmpGaborField(worldPosM, strikeVec, wlKm);
+    float waveClamped = clamp(rawWave, -2.0f, 2.0f) * 0.5f;
+
+    float bandStrength = AmpBandStrengthIn[idx];
+    float edot = AmpEdotIn[idx];
+    float activity = smoothstep(AmpUniforms.EdotP50, max(AmpUniforms.EdotP90, AmpUniforms.EdotP50 + 1.0e-6f), edot);
+    float gate = bandStrength * (0.35f + 0.65f * activity);
+
+    // A2: anisotropic along-strike segment mask in world coordinates (zero-FFT)
+    float segMask = 1.0f;
+    if (AmpUniforms.SegmentKm > 0.0f)
+    {
+        float2 acrossVec = float2(-strikeVec.y, strikeVec.x);
+        float alongM = max(AmpUniforms.SegmentKm * 1000.0f / 2.5f, 4000.0f);
+        float acrossM = max(0.5f * wlKm * 1000.0f, 3000.0f);
+        float2 anisoCoord = float2(dot(worldPosM, strikeVec) / alongM,
+                                   dot(worldPosM, acrossVec) / acrossM);
+        float n = AmpGradNoise2D(anisoCoord, AmpUniforms.Seed ^ 0xA2A2u);
+        segMask = 0.5f + 0.5f * tanh(2.0f * n);
+    }
+
+    // A1: fold uplift raw term (m/yr) written to scratch for LD9 zero-mean pass
+    float foldRaw = 0.0f;
+    if (AmpUniforms.FoldURel > 0.0f)
+    {
+        foldRaw = AmpUniforms.FoldURel * AmpUniforms.FoldURefMYr * gate * waveClamped * segMask;
+    }
+    ScalarDstRW[idx] = foldRaw;
+
+    // Baseline fractional uplift modulation
+    float uNow = UpliftRateRW[idx];
+    UpliftRateRW[idx] = uNow * (1.0f + AmpUniforms.UContrast * bandStrength * waveClamped);
+
+    // A3: old-belt K contrast boost
+    float oldBelt = 0.0f;
+    if (AmpUniforms.OldBeltKBoost > 0.0f)
+    {
+        oldBelt = smoothstep(AmpUniforms.OldBeltExhumLo,
+                             max(AmpUniforms.OldBeltExhumHi, AmpUniforms.OldBeltExhumLo + 1.0e-4f),
+                             AmpExhumationIn[idx]) * (1.0f - activity);
+    }
+    float contrast = AmpUniforms.KContrast * (1.0f + AmpUniforms.OldBeltKBoost * oldBelt);
+    KMultRW[idx] = KMultRW[idx] * exp(-contrast * bandStrength * waveClamped);
+}
+
+// F2: rolling plains uplift (25 km + 60 km world-space gradient noise), combined with fold_u_raw.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpPlainsCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+    float acc = ScalarSrcIn[idx];
+
+    if (AmpIsOcean(idx) || AmpUniforms.PlainsURel <= 0.0f)
+    {
+        ScalarDstRW[idx] = acc;
+        return;
+    }
+
+    // Local roughness over 20 km window using 7x7 strided samples of BedrockSrcIn
+    float halfWinPx = max(3.0f, 10000.0f * Uniforms.InvDxM);
+    float stridePx = halfWinPx / 3.0f;
+    float sumH = 0.0f;
+    float sumH2 = 0.0f;
+    float cnt = 0.0f;
+
+    for (int sy = -3; sy <= 3; ++sy)
+    {
+        int ny = clamp(p.y + int(round(float(sy) * stridePx)), 0, int(Uniforms.Height) - 1);
+        for (int sx = -3; sx <= 3; ++sx)
+        {
+            int nx = clamp(p.x + int(round(float(sx) * stridePx)), 0, int(Uniforms.Width) - 1);
+            float h = BedrockSrcIn[AmpCellIndex(int2(nx, ny))];
+            sumH += h;
+            sumH2 += h * h;
+            cnt += 1.0f;
+        }
+    }
+
+    float meanH = sumH / cnt;
+    float stdH = sqrt(max(sumH2 / cnt - meanH * meanH, 0.0f));
+    float bandStrength = AmpBandStrengthIn[idx];
+
+    if (stdH < 120.0f && bandStrength <= 0.15f)
+    {
+        float basinDamp = 1.0f - smoothstep(0.2f, 1.0f, AmpBasinFillIn[idx]);
+        float2 worldPosM = float2(Uniforms.OriginXM + float(p.x) * Uniforms.DxM,
+                                  Uniforms.OriginYM + float(p.y) * Uniforms.DxM);
+        float n25 = AmpGradNoise2D(worldPosM * (1.0f / 25000.0f), AmpUniforms.Seed ^ 0xF225u);
+        float n60 = AmpGradNoise2D(worldPosM * (1.0f / 60000.0f), AmpUniforms.Seed ^ 0xF260u);
+        float rolling = (0.6f * n25 + 0.4f * n60) * 1.4f;
+        acc += AmpUniforms.PlainsURel * AmpUniforms.PlainsURefMYr * rolling * basinDamp;
+    }
+
+    ScalarDstRW[idx] = acc;
+}
+
+// Separable horizontal Gaussian blur of (field * land, land) for LD9 smooth zero-mean.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpBlurHCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+    int r = int(AmpUniforms.BlurRadiusPx);
+    float inv2Sig2 = 0.5f / max(AmpUniforms.BlurSigmaPx * AmpUniforms.BlurSigmaPx, 1.0f);
+
+    float sumF = 0.0f;
+    float sumM = 0.0f;
+
+    for (int dx = -r; dx <= r; ++dx)
+    {
+        int nx = clamp(p.x + dx, 0, int(Uniforms.Width) - 1);
+        uint nIdx = AmpCellIndex(int2(nx, p.y));
+        float w = exp(-float(dx * dx) * inv2Sig2);
+        float m = AmpIsOcean(nIdx) ? 0.0f : 1.0f;
+        sumF += ScalarSrcIn[nIdx] * m * w;
+        sumM += m * w;
+    }
+
+    ScalarDstRW[idx] = sumF;
+    SedimentDstRW[idx] = sumM;
+}
+
+// Separable vertical Gaussian blur + subtract local mean -> add zero-mean uplift to UpliftRateRW.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpBlurVUpliftCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+
+    if (AmpIsOcean(idx))
+    {
+        return;
+    }
+
+    int r = int(AmpUniforms.BlurRadiusPx);
+    float inv2Sig2 = 0.5f / max(AmpUniforms.BlurSigmaPx * AmpUniforms.BlurSigmaPx, 1.0f);
+
+    float sumF = 0.0f;
+    float sumM = 0.0f;
+
+    for (int dy = -r; dy <= r; ++dy)
+    {
+        int ny = clamp(p.y + dy, 0, int(Uniforms.Height) - 1);
+        uint nIdx = AmpCellIndex(int2(p.x, ny));
+        float w = exp(-float(dy * dy) * inv2Sig2);
+        sumF += ScalarSrcIn[nIdx] * w;
+        sumM += SedimentSrcIn[nIdx] * w;
+    }
+
+    float localMean = sumF / max(sumM, 1.0e-6f);
+    float zeroMean = BedrockSrcIn[idx] - localMean;
+    UpliftRateRW[idx] += zeroMean;
+}
+
+// F3: evaluate host-selected stratovolcanoes and scoria cones into scratch height buffer + flank K.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpVolcanoCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+
+    if (AmpIsOcean(idx) || AmpUniforms.VolcanoCount == 0u)
+    {
+        ScalarDstRW[idx] = 0.0f;
+        return;
+    }
+
+    float2 worldPosM = float2(Uniforms.OriginXM + float(p.x) * Uniforms.DxM,
+                              Uniforms.OriginYM + float(p.y) * Uniforms.DxM);
+    float hAdd = 0.0f;
+    float stratoFootprint = 0.0f;
+
+    for (uint i = 0u; i < AmpUniforms.VolcanoCount; ++i)
+    {
+        VolcanoSiteGpu s = AmpVolcanoSitesIn[i];
+        float2 d = worldPosM - float2(s.PosXM, s.PosYM);
+        float dist2 = dot(d, d);
+        float r2 = s.RadiusM * s.RadiusM;
+
+        if (dist2 < r2)
+        {
+            float dist = sqrt(dist2);
+            float t = saturate(1.0f - dist / s.RadiusM);
+            float cone = t * sqrt(t);
+            hAdd += s.HeightM * cone;
+
+            if (s.IsStrato != 0u)
+            {
+                stratoFootprint += 4.0f * cone;
+                if (s.CraterRadiusM > 0.0f && dist < s.CraterRadiusM)
+                {
+                    float cr = dist / s.CraterRadiusM;
+                    hAdd -= s.CraterDepthM * (1.0f - cr * cr);
+                }
+            }
+        }
+    }
+
+    ScalarDstRW[idx] = hAdd;
+
+    if (stratoFootprint > 0.0f && AmpUniforms.VolcanoKMult != 1.0f)
+    {
+        float fp = saturate(stratoFootprint);
+        KMultRW[idx] *= (1.0f - (1.0f - AmpUniforms.VolcanoKMult) * fp);
+    }
+}
+
+// Separable vertical Gaussian blur + subtract local mean -> add zero-mean volcano relief to BedrockHRW.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpBlurVBedrockCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    int2 p = int2(tid.xy);
+    uint idx = AmpCellIndex(p);
+
+    if (AmpIsOcean(idx))
+    {
+        return;
+    }
+
+    int r = int(AmpUniforms.BlurRadiusPx);
+    float inv2Sig2 = 0.5f / max(AmpUniforms.BlurSigmaPx * AmpUniforms.BlurSigmaPx, 1.0f);
+
+    float sumF = 0.0f;
+    float sumM = 0.0f;
+
+    for (int dy = -r; dy <= r; ++dy)
+    {
+        int ny = clamp(p.y + dy, 0, int(Uniforms.Height) - 1);
+        uint nIdx = AmpCellIndex(int2(p.x, ny));
+        float w = exp(-float(dy * dy) * inv2Sig2);
+        sumF += ScalarSrcIn[nIdx] * w;
+        sumM += SedimentSrcIn[nIdx] * w;
+    }
+
+    float localMean = sumF / max(sumM, 1.0e-6f);
+    float zeroMean = BedrockSrcIn[idx] - localMean;
+    BedrockHRW[idx] = max(BedrockHRW[idx] + zeroMean, 0.5f);
+}

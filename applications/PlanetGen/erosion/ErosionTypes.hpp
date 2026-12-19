@@ -79,6 +79,58 @@ namespace planet::erosion
 
     static_assert(sizeof(UniformsHost) == 160u);
 
+    // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
+    struct AmpUniformsHost
+    {
+        uint32_t Seed;
+        uint32_t VolcanoCount;
+        uint32_t BlurRadiusPx;
+        uint32_t AmpFlags;
+
+        float Aspect;
+        float WarpKm;
+        float WarpWavelengthKm;
+        float KContrast;
+
+        float UContrast;
+        float FoldURel;
+        float FoldURefMYr;
+        float SegmentKm;
+
+        float OldBeltKBoost;
+        float OldBeltExhumLo;
+        float OldBeltExhumHi;
+        float EdotP50;
+
+        float EdotP90;
+        float PlainsURel;
+        float PlainsURefMYr;
+        float BlurSigmaPx;
+
+        float VolcanoKMult;
+        float AmpPad0;
+        float AmpPad1;
+        float AmpPad2;
+    };
+
+    static_assert(sizeof(AmpUniformsHost) == 96u);
+
+    // Exact std430 layout matching VolcanoSiteGpu in Erosion/Bindings.slang.
+    struct VolcanoSiteHost
+    {
+        float PosXM;
+        float PosYM;
+        float HeightM;
+        float RadiusM;
+
+        float CraterRadiusM;
+        float CraterDepthM;
+        uint32_t IsStrato;
+        uint32_t Pad;
+    };
+
+    static_assert(sizeof(VolcanoSiteHost) == 32u);
+
     struct RunOptions
     {
         std::filesystem::path PatchDir;
@@ -123,6 +175,16 @@ namespace planet::erosion
         double RoiCenterY;
         double FinePerturbM;
         double FineUOctave;
+        bool GpuAmplify;
+        double AmpFoldURel;
+        double AmpSegmentKm;
+        double AmpOldBeltKBoost;
+        double AmpOldBeltExhumLo;
+        double AmpOldBeltExhumHi;
+        double AmpPlainsURel;
+        bool AmpVolcanoes;
+        double AmpVolcanoKMult;
+        int32_t AmpSeed;
         bool ValidationFull;
     };
 
@@ -150,6 +212,11 @@ namespace planet::erosion
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;
         std::vector<float> FoldWavelengthKm;
+        std::vector<float> EdotPerMy;
+        std::vector<float> ExhumationKm;
+        std::vector<float> BasinFillKm;
+        std::vector<float> VolcKm;
+        std::vector<float> VolcGrowthKmMy;
         std::vector<float> OctaveWave;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
@@ -167,6 +234,8 @@ namespace planet::erosion
         int32_t DiffuseSubsteps;
         int32_t CoastalPasses;
         int32_t GlacialPasses;
+        bool EnableAmplify;
+        int32_t VolcanoSiteCount;
     };
 
     namespace Keys
@@ -204,7 +273,21 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
         constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };
 
+        constexpr loom::ResourceKey<loom::Buffer> AmpUniforms{ "Erosion.AmpUniforms" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeE{ "Erosion.AmpStrikeE" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeN{ "Erosion.AmpStrikeN" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBandStrength{ "Erosion.AmpBandStrength" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpWavelengthKm{ "Erosion.AmpWavelengthKm" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpEdot{ "Erosion.AmpEdot" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpExhumation{ "Erosion.AmpExhumation" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBasinFill{ "Erosion.AmpBasinFill" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpVolcanoSites{ "Erosion.AmpVolcanoSites" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpRaw{ "Erosion.AmpRaw" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpMaskA{ "Erosion.AmpMaskA" };
+
         constexpr loom::SequenceKey MainSequence{ "Erosion.MainSequence" };
+        constexpr loom::PassGroupKey AmplifyGroup{ "Erosion.AmplifyGroup" };
         constexpr loom::PassGroupKey StepGroup{ "Erosion.StepGroup" };
     }
 }
