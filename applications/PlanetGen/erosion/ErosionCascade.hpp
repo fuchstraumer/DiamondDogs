@@ -36,6 +36,24 @@ namespace planet::erosion
     // ocean while the current sea level is above its MarineSpillH, so the shore follows the sea-level swing.
     // shape_floor is true on the base level only: a fine level keeps the evolved seafloor of the coarse level.
     void PrepareOceanFloor(PatchData& patch, double shelf_width_km, bool shape_floor);
+
+    // Exact Barnes (2014) Priority-Flood from the cells where is_seed[i] != 0.
+    // Seed cells keep initial_seed[i]; non-seed cells rise to max(base_heights[i], parent + eps).
+    void ComputePriorityFlood(int32_t width,
+                              int32_t height,
+                              std::span<const float> base_heights,
+                              std::span<const float> initial_seed,
+                              std::span<const uint8_t> is_seed,
+                              float eps,
+                              std::span<float> out_filled);
+
+    // Adds blurred Gaussian fractal relief to land cells in patch.StartH before the erosion loop.
+    // Fine levels (perturb_octaves > 1) scale the noise by the coarse slope.
+    void ApplyInitialPerturbation(PatchData& patch,
+                                  double perturb_m,
+                                  double sea_level_offset_m,
+                                  double sigma_perturb_px,
+                                  int32_t perturb_octaves);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP

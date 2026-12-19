@@ -2,11 +2,18 @@
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereScene.hpp"
+#include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <span>
+#include <utility>
+#include <vector>
 
 namespace continuum::sphere
 {

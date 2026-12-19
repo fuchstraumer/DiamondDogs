@@ -242,6 +242,9 @@ namespace planet::erosion
         int32_t GlacialPasses;
         bool EnableAmplify;
         int32_t VolcanoSiteCount;
+        bool EnableFluvial{ true };
+        bool EnableDiffuse{ true };
+        bool EnableTalus{ true };
     };
 
     namespace Keys

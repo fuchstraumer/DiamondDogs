@@ -9,9 +9,493 @@
 #include "SequenceBuilder.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "geo/Strata.hpp"
+#include <cassert>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
+
+namespace
+{
+    namespace ep = planet_erosion_shaders::ErosionPatch;
+
+    constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
+    constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
+
+    // Tracks a persistent imported buffer (Home) paired with a frame-lifetime scratch buffer (Scratch).
+    // Each pass reads the current buffer (using BindFrameStart before the first write of the frame)
+    // and writes the opposite buffer, flipping parity automatically so layers do not hardcode A vs B.
+    struct FieldPair
+    {
+        loom::ResourceKey<loom::Buffer> Home;
+        loom::ResourceKey<loom::Buffer> Scratch;
+        bool InScratch{ false };
+        bool WrittenThisStep{ false };
+
+        [[nodiscard]] loom::ResourceKey<loom::Buffer> Current() const noexcept
+        {
+            return InScratch ? Scratch : Home;
+        }
+
+        [[nodiscard]] loom::ResourceKey<loom::Buffer> Next() const noexcept
+        {
+            return InScratch ? Home : Scratch;
+        }
+
+        void BindRead(loom::DispatchBuilder& pass, std::string_view slot) const
+        {
+            if (!WrittenThisStep && !InScratch)
+            {
+                pass.BindFrameStart(slot, Home);
+            }
+            else
+            {
+                pass.Bind(slot, Current());
+            }
+        }
+
+        [[nodiscard]] loom::ResourceKey<loom::Buffer> Advance() noexcept
+        {
+            const loom::ResourceKey<loom::Buffer> dst = Next();
+            InScratch = !InScratch;
+            WrittenThisStep = true;
+            return dst;
+        }
+
+        // For an AddIterated pass index where each iteration alternates buffers starting from base_in_scratch.
+        [[nodiscard]] loom::ResourceKey<loom::Buffer> IterRead(bool base_in_scratch, uint32_t index) const noexcept
+        {
+            const bool srcInScratch = base_in_scratch ^ ((index & 1u) != 0u);
+            return srcInScratch ? Scratch : Home;
+        }
+
+        [[nodiscard]] loom::ResourceKey<loom::Buffer> IterWrite(bool base_in_scratch, uint32_t index) const noexcept
+        {
+            const bool dstInScratch = !(base_in_scratch ^ ((index & 1u) != 0u));
+            return dstInScratch ? Scratch : Home;
+        }
+
+        void BindIterRead(loom::DispatchBuilder& pass, std::string_view slot, bool base_in_scratch, bool base_written, uint32_t index) const
+        {
+            const bool srcInScratch = base_in_scratch ^ ((index & 1u) != 0u);
+
+            if (index == 0u && !base_written && !srcInScratch)
+            {
+                pass.BindFrameStart(slot, Home);
+            }
+            else
+            {
+                pass.Bind(slot, srcInScratch ? Scratch : Home);
+            }
+        }
+
+        void AdvanceCount(uint32_t count) noexcept
+        {
+            if (count > 0u)
+            {
+                if ((count & 1u) != 0u)
+                {
+                    InScratch = !InScratch;
+                }
+
+                WrittenThisStep = true;
+            }
+        }
+    };
+
+    struct LayerState
+    {
+        FieldPair Bedrock;
+        FieldPair Sediment;
+        FieldPair Ice;
+        FieldPair Water;
+        FieldPair DrainArea;
+        loom::PingPong<loom::Buffer> StreamRing;
+        std::optional<loom::PingPong<loom::Buffer>> ReadyRing;
+    };
+
+    struct LayerContext
+    {
+        loom::GraphBuilder& Graph;
+        loom::SequenceBuilder& Seq;
+        const planet::erosion::GraphConfig& Cfg;
+        LayerState& State;
+
+        [[nodiscard]] loom::PassKey Key(std::string_view name) const
+        {
+            return loom::PassKey::FromName(Graph, name);
+        }
+    };
+
+    template<typename BindFn>
+    void AddErosionDispatch(LayerContext& ctx,
+                            std::string_view pass_name,
+                            std::string_view entry_point,
+                            std::span<const std::string_view> bindings,
+                            uint32_t threads_x,
+                            uint32_t threads_y,
+                            BindFn&& bind_extra)
+    {
+        ctx.Seq.AddDispatch(ctx.Key(pass_name), k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ErosionPatch", entry_point);
+            pass.BindByName(bindings);
+            bind_extra(pass);
+            pass.DispatchThreads(threads_x, threads_y, 1);
+        });
+    }
+
+    void AddAmplifyLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+
+        loom::PassGroupScope ampScope = ctx.Seq.OpenGroup(Keys::AmplifyGroup);
+
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpGabor", "ErosionAmpGaborCS", ep::ErosionAmpGaborCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpPlains", "ErosionAmpPlainsCS", ep::ErosionAmpPlainsCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
+                pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHUplift", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
+                pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurVUplift", "ErosionAmpBlurVUpliftCS", ep::ErosionAmpBlurVUpliftCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
+                pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+            });
+
+        if (cfg.VolcanoSiteCount > 0)
+        {
+            AddErosionDispatch(ctx, "Erosion.PrePass.AmpVolcano", "ErosionAmpVolcanoCS", ep::ErosionAmpVolcanoCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
+                });
+
+            AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHVolcano", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
+                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
+                });
+
+            AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurVBedrock", "ErosionAmpBlurVBedrockCS", ep::ErosionAmpBlurVBedrockCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                    pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
+                    pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+                });
+        }
+    }
+
+    // 0. Step counter, 1. Uplift, 2. Strata
+    void AddTectonicLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const uint32_t w = static_cast<uint32_t>(ctx.Cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(ctx.Cfg.Height);
+
+        AddErosionDispatch(ctx, "Erosion.Pass.StepAdvance", "ErosionStepAdvanceCS", ep::ErosionStepAdvanceCS::Bindings, 1u, 1u,
+            [](loom::DispatchBuilder&) {});
+
+        AddErosionDispatch(ctx, "Erosion.Pass.Uplift", "ErosionUpliftCS", ep::ErosionUpliftCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
+                ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.Pass.Strata", "ErosionStrataCS", ep::ErosionStrataCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.Bind("BedrockHIn", ctx.State.Bedrock.Current());
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+            });
+    }
+
+    // 3. Planchon-Darboux depression fill, 3b. Ocean update, 4. D8 Receiver, 5. Drainage area
+    void AddHydrologyLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+        const uint32_t tileRows = static_cast<uint32_t>((cfg.Height + 3) / 4);
+
+        const bool waterBaseScratch = ctx.State.Water.InScratch;
+        const bool waterBaseWritten = ctx.State.Water.WrittenThisStep;
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Fill"), static_cast<uint32_t>(cfg.FillPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                if (it.Index == 0u)
+                {
+                    pass.Shader("ErosionPatch", "ErosionFillTileWarmCS");
+                    pass.BindByName(ep::ErosionFillTileWarmCS::Bindings);
+                }
+                else
+                {
+                    pass.Shader("ErosionPatch", "ErosionFillTileCS");
+                    pass.BindByName(ep::ErosionFillTileCS::Bindings);
+                }
+
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                ctx.State.Water.BindIterRead(pass, "ScalarSrcIn", waterBaseScratch, waterBaseWritten, it.Index);
+                pass.Bind("ScalarDstRW", ctx.State.Water.IterWrite(waterBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, tileRows, 1u);
+            });
+        ctx.State.Water.AdvanceCount(static_cast<uint32_t>(cfg.FillPasses));
+
+        AddErosionDispatch(ctx, "Erosion.Pass.OceanUpdate", "ErosionOceanUpdateCS", ep::ErosionOceanUpdateCS::Bindings, w, h,
+            [](loom::DispatchBuilder&) {});
+
+        AddErosionDispatch(ctx, "Erosion.Pass.Receiver", "ErosionReceiverCS", ep::ErosionReceiverCS::Bindings, w, h,
+            [](loom::DispatchBuilder&) {});
+
+        if (cfg.AreaSolver == AreaMode::Exact)
+        {
+            AddErosionDispatch(ctx, "Erosion.Pass.AreaExactInit", "ErosionAreaExactInitCS", ep::ErosionAreaExactInitCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.Home, loom::AccessModifier::WriteOnly);
+                    pass.Bind("ReadyDstRW", ctx.State.ReadyRing->Initial(), loom::AccessModifier::WriteOnly);
+                });
+            ctx.State.DrainArea.InScratch = false;
+            ctx.State.DrainArea.WrittenThisStep = true;
+
+            const bool areaBaseScratch = ctx.State.DrainArea.InScratch;
+            const bool areaBaseWritten = ctx.State.DrainArea.WrittenThisStep;
+            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.AreaExact"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAreaExactTileCS");
+                    pass.BindByName(ep::ErosionAreaExactTileCS::Bindings);
+                    ctx.State.DrainArea.BindIterRead(pass, "ScalarSrcIn", areaBaseScratch, areaBaseWritten, it.Index);
+                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.IterWrite(areaBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.Bind("ReadySrcIn", ctx.State.ReadyRing->Read(it));
+                    pass.Bind("ReadyDstRW", ctx.State.ReadyRing->Write(it), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(w, h, 1u);
+                });
+            ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
+        }
+        else
+        {
+            const bool areaBaseScratch = ctx.State.DrainArea.InScratch;
+            const bool areaBaseWritten = ctx.State.DrainArea.WrittenThisStep;
+            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    pass.Shader("ErosionPatch", "ErosionAreaJacobiTileCS");
+                    pass.BindByName(ep::ErosionAreaJacobiTileCS::Bindings);
+                    ctx.State.DrainArea.BindIterRead(pass, "ScalarSrcIn", areaBaseScratch, areaBaseWritten, it.Index);
+                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.IterWrite(areaBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(w, tileRows, 1u);
+                });
+            ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
+        }
+    }
+
+    // 6. Implicit Braun-Willett stream power: Loom PingPong ring for StreamH + apply into Bedrock/Sediment
+    void AddFluvialLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+        const uint32_t tileRows = static_cast<uint32_t>((cfg.Height + 3) / 4);
+
+        const loom::ResourceKey<loom::Buffer> sedSrc = ctx.State.Sediment.Current();
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.StreamSolve"), static_cast<uint32_t>(cfg.StreamPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                pass.Shader("ErosionPatch", "ErosionStreamPowerTileCS");
+                pass.BindByName(ep::ErosionStreamPowerTileCS::Bindings);
+                pass.Bind("SedimentSrcIn", sedSrc);
+                pass.Bind("ScalarSrcIn", (it.Index == 0u) ? Keys::TotalH : ctx.State.StreamRing.Read(it));
+                pass.Bind("ScalarDstRW", ctx.State.StreamRing.Write(it), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, tileRows, 1u);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.Pass.StreamApply", "ErosionStreamPowerApplyCS", ep::ErosionStreamPowerApplyCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
+                ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+                pass.Bind("ScalarSrcIn", ctx.State.StreamRing.Last());
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+            });
+    }
+
+    // 7. Hillslope diffusion + 8. Two-material talus (independently toggleable)
+    void AddHillslopeLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+
+        if (cfg.EnableDiffuse && cfg.DiffuseSubsteps > 0)
+        {
+            const bool bedBaseScratch = ctx.State.Bedrock.InScratch;
+            const bool bedBaseWritten = ctx.State.Bedrock.WrittenThisStep;
+            const bool sedBaseScratch = ctx.State.Sediment.InScratch;
+            const bool sedBaseWritten = ctx.State.Sediment.WrittenThisStep;
+
+            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Diffuse"), static_cast<uint32_t>(cfg.DiffuseSubsteps), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    pass.Shader("ErosionPatch", "ErosionDiffuseCS");
+                    pass.BindByName(ep::ErosionDiffuseCS::Bindings);
+                    ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
+                    ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
+                    ctx.State.Ice.BindRead(pass, "IceHIn");
+                    pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(w, h, 1u);
+                });
+            ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(cfg.DiffuseSubsteps));
+            ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(cfg.DiffuseSubsteps));
+        }
+
+        if (cfg.EnableTalus)
+        {
+            AddErosionDispatch(ctx, "Erosion.Pass.Talus", "ErosionTalusCS", ep::ErosionTalusCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
+                    ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+                    ctx.State.Ice.BindRead(pass, "IceHIn");
+                    pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+                });
+        }
+    }
+
+    // 8b. Lateral channel erosion
+    void AddLateralLayer(LayerContext& ctx)
+    {
+        if (ctx.Cfg.LateralPasses <= 0)
+        {
+            return;
+        }
+
+        const uint32_t w = static_cast<uint32_t>(ctx.Cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(ctx.Cfg.Height);
+        const bool bedBaseScratch = ctx.State.Bedrock.InScratch;
+        const bool bedBaseWritten = ctx.State.Bedrock.WrittenThisStep;
+        const bool sedBaseScratch = ctx.State.Sediment.InScratch;
+        const bool sedBaseWritten = ctx.State.Sediment.WrittenThisStep;
+
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Lateral"), static_cast<uint32_t>(ctx.Cfg.LateralPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                pass.Shader("ErosionPatch", "ErosionLateralCS");
+                pass.BindByName(ep::ErosionLateralCS::Bindings);
+                ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
+                ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, h, 1u);
+            });
+        ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.LateralPasses));
+        ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.LateralPasses));
+    }
+
+    // 9. Wind-driven coastal wave erosion & longshore drift
+    void AddCoastalLayer(LayerContext& ctx)
+    {
+        if (ctx.Cfg.CoastalPasses <= 0)
+        {
+            return;
+        }
+
+        const uint32_t w = static_cast<uint32_t>(ctx.Cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(ctx.Cfg.Height);
+        const bool bedBaseScratch = ctx.State.Bedrock.InScratch;
+        const bool bedBaseWritten = ctx.State.Bedrock.WrittenThisStep;
+        const bool sedBaseScratch = ctx.State.Sediment.InScratch;
+        const bool sedBaseWritten = ctx.State.Sediment.WrittenThisStep;
+
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Coastal"), static_cast<uint32_t>(ctx.Cfg.CoastalPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                pass.Shader("ErosionPatch", "ErosionCoastalCS");
+                pass.BindByName(ep::ErosionCoastalCS::Bindings);
+                ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
+                ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, h, 1u);
+            });
+        ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.CoastalPasses));
+        ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.CoastalPasses));
+    }
+
+    // 10. Shallow-ice glacial accumulation, flow, abrasion, and terminus till
+    void AddGlacialLayer(LayerContext& ctx)
+    {
+        if (ctx.Cfg.GlacialPasses <= 0)
+        {
+            return;
+        }
+
+        const uint32_t w = static_cast<uint32_t>(ctx.Cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(ctx.Cfg.Height);
+        const bool bedBaseScratch = ctx.State.Bedrock.InScratch;
+        const bool bedBaseWritten = ctx.State.Bedrock.WrittenThisStep;
+        const bool sedBaseScratch = ctx.State.Sediment.InScratch;
+        const bool sedBaseWritten = ctx.State.Sediment.WrittenThisStep;
+        const bool iceBaseScratch = ctx.State.Ice.InScratch;
+        const bool iceBaseWritten = ctx.State.Ice.WrittenThisStep;
+
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Glacial"), static_cast<uint32_t>(ctx.Cfg.GlacialPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                pass.Shader("ErosionPatch", "ErosionGlacialCS");
+                pass.BindByName(ep::ErosionGlacialCS::Bindings);
+                ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
+                ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
+                ctx.State.Ice.BindIterRead(pass, "IceSrcIn", iceBaseScratch, iceBaseWritten, it.Index);
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.Bind("IceDstRW", ctx.State.Ice.IterWrite(iceBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, h, 1u);
+            });
+        ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
+        ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
+        ctx.State.Ice.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
+    }
+}
 
 namespace planet::erosion
 {
@@ -23,7 +507,7 @@ namespace planet::erosion
         const int64_t cellU2Bytes = cellU1Bytes * 2;
         const int64_t cellU4Bytes = cellU1Bytes * 4;
 
-        // Imported persistent uniforms, static inputs, and LD5 terrain state
+        // Imported persistent uniforms, static inputs, and terrain state
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Uniforms, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataModel, .ByteSize = static_cast<int64_t>(sizeof(geo::StrataGpuModel)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::UpliftRate, .ByteSize = cellF1Bytes });
@@ -78,6 +562,7 @@ namespace planet::erosion
         {
             declareFrame(Keys::IceB, cellF1Bytes);
         }
+
         declareFrame(Keys::WaterB, cellF1Bytes);
         declareFrame(Keys::DrainAreaB, cellF1Bytes);
         declareFrame(Keys::TotalH, cellF1Bytes);
@@ -117,366 +602,47 @@ namespace planet::erosion
             });
         }
 
-        const auto makeKey = [&](std::string_view name) -> loom::PassKey
+        LayerState state
         {
-            return loom::PassKey::FromName(graph, name);
+            .Bedrock = { .Home = Keys::BedrockH, .Scratch = Keys::BedrockB },
+            .Sediment = { .Home = Keys::SedimentH, .Scratch = Keys::SedimentB },
+            .Ice = { .Home = Keys::IceH, .Scratch = Keys::IceB },
+            .Water = { .Home = Keys::WaterH, .Scratch = Keys::WaterB },
+            .DrainArea = { .Home = Keys::DrainArea, .Scratch = Keys::DrainAreaB },
+            .StreamRing = std::move(streamRing),
+            .ReadyRing = std::move(readyRing),
         };
-
-        constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
-        constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
 
         const auto buildSequence = [&](loom::SequenceBuilder& seq)
         {
-            namespace ep = planet_erosion_shaders::ErosionPatch;
             seq.SetBindPrefix("Erosion.");
+            LayerContext ctx{ .Graph = graph, .Seq = seq, .Cfg = cfg, .State = state };
 
             if (cfg.EnableAmplify)
             {
-                loom::PassGroupScope ampScope = seq.OpenGroup(Keys::AmplifyGroup);
-
-                const auto ampGaborPass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAmpGaborCS");
-                    pass.BindByName(ep::ErosionAmpGaborCS::Bindings);
-                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddDispatch(makeKey("Erosion.PrePass.AmpGabor"), k_Trigger, k_Queue, ampGaborPass);
-
-                const auto ampPlainsPass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAmpPlainsCS");
-                    pass.BindByName(ep::ErosionAmpPlainsCS::Bindings);
-                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
-                    pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
-                    pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddDispatch(makeKey("Erosion.PrePass.AmpPlains"), k_Trigger, k_Queue, ampPlainsPass);
-
-                const auto ampBlurHUpliftPass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAmpBlurHCS");
-                    pass.BindByName(ep::ErosionAmpBlurHCS::Bindings);
-                    pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
-                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurHUplift"), k_Trigger, k_Queue, ampBlurHUpliftPass);
-
-                const auto ampBlurVUpliftPass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAmpBlurVUpliftCS");
-                    pass.BindByName(ep::ErosionAmpBlurVUpliftCS::Bindings);
-                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
-                    pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
-                    pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurVUplift"), k_Trigger, k_Queue, ampBlurVUpliftPass);
-
-                if (cfg.VolcanoSiteCount > 0)
-                {
-                    const auto ampVolcanoPass = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ErosionPatch", "ErosionAmpVolcanoCS");
-                        pass.BindByName(ep::ErosionAmpVolcanoCS::Bindings);
-                        pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                    };
-                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpVolcano"), k_Trigger, k_Queue, ampVolcanoPass);
-
-                    const auto ampBlurHVolcanoPass = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ErosionPatch", "ErosionAmpBlurHCS");
-                        pass.BindByName(ep::ErosionAmpBlurHCS::Bindings);
-                        pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
-                        pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
-                        pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                    };
-                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurHVolcano"), k_Trigger, k_Queue, ampBlurHVolcanoPass);
-
-                    const auto ampBlurVBedrockPass = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ErosionPatch", "ErosionAmpBlurVBedrockCS");
-                        pass.BindByName(ep::ErosionAmpBlurVBedrockCS::Bindings);
-                        pass.Bind("ScalarSrcIn", Keys::AmpRaw);
-                        pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
-                        pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
-                        pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                    };
-                    seq.AddDispatch(makeKey("Erosion.PrePass.AmpBlurVBedrock"), k_Trigger, k_Queue, ampBlurVBedrockPass);
-                }
+                AddAmplifyLayer(ctx);
             }
 
             loom::PassGroupScope scope = seq.OpenGroup(Keys::StepGroup);
+            AddTectonicLayer(ctx);
+            AddHydrologyLayer(ctx);
 
-            // 0. Step counter: the one writer of StepState. The sea level of every later pass reads it.
-            const auto stepAdvancePass = [&](loom::DispatchBuilder& pass)
+            if (cfg.EnableFluvial)
             {
-                pass.Shader("ErosionPatch", "ErosionStepAdvanceCS");
-                pass.BindByName(ep::ErosionStepAdvanceCS::Bindings);
-                pass.DispatchThreads(1, 1, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.StepAdvance"), k_Trigger, k_Queue, stepAdvancePass);
-
-            // 1. Uplift: BedrockH/SedimentH (A) -> BedrockB/SedimentB (B), writes TotalH
-            const auto upliftPass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionUpliftCS");
-                pass.BindByName(ep::ErosionUpliftCS::Bindings);
-                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
-                pass.BindFrameStart("SedimentSrcIn", Keys::SedimentH);
-                pass.BindFrameStart("IceHIn", Keys::IceH);
-                pass.Bind("BedrockDstRW", Keys::BedrockB, loom::AccessModifier::WriteOnly);
-                pass.Bind("SedimentDstRW", Keys::SedimentB, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.Uplift"), k_Trigger, k_Queue, upliftPass);
-
-            // 2. Strata: evaluates ddStrata at BedrockB + dip-slope talus cap + frost weathering -> RockProps, RockLayer
-            const auto strataPass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionStrataCS");
-                pass.BindByName(ep::ErosionStrataCS::Bindings);
-                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                pass.Bind("BedrockHIn", Keys::BedrockB);
-                pass.BindFrameStart("IceHIn", Keys::IceH);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.Strata"), k_Trigger, k_Queue, strataPass);
-
-            // 3. Planchon-Darboux depression fill: AddIterated ping-pong WaterH <-> WaterB, lands in WaterH
-            const auto fillPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-            {
-                const bool even = (it.Index & 1u) == 0u;
-                if (it.Index == 0u)
-                {
-                    pass.Shader("ErosionPatch", "ErosionFillTileWarmCS");
-                    pass.BindByName(ep::ErosionFillTileWarmCS::Bindings);
-                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                    pass.BindFrameStart("ScalarSrcIn", Keys::WaterH);
-                }
-                else
-                {
-                    pass.Shader("ErosionPatch", "ErosionFillTileCS");
-                    pass.BindByName(ep::ErosionFillTileCS::Bindings);
-                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                    pass.Bind("ScalarSrcIn", even ? Keys::WaterH : Keys::WaterB);
-                }
-
-                pass.Bind("ScalarDstRW", even ? Keys::WaterB : Keys::WaterH, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
-            };
-            seq.AddIterated(makeKey("Erosion.Pass.Fill"), static_cast<uint32_t>(cfg.FillPasses), k_Trigger, k_Queue, fillPass);
-
-            // 3b. Land that now drains to the ocean below sea level joins the ocean.
-            const auto oceanUpdatePass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionOceanUpdateCS");
-                pass.BindByName(ep::ErosionOceanUpdateCS::Bindings);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.OceanUpdate"), k_Trigger, k_Queue, oceanUpdatePass);
-
-            // 4. D8 steepest descent on WaterH -> Receiver
-            const auto receiverPass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionReceiverCS");
-                pass.BindByName(ep::ErosionReceiverCS::Bindings);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.Receiver"), k_Trigger, k_Queue, receiverPass);
-
-            // 5. Drainage area: AddIterated Exact (with DeclarePingPong Ready ring) or warm-started Block-Jacobi
-            if (cfg.AreaSolver == AreaMode::Exact)
-            {
-                const auto areaInitPass = [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAreaExactInitCS");
-                    pass.BindByName(ep::ErosionAreaExactInitCS::Bindings);
-                    pass.Bind("ScalarDstRW", Keys::DrainArea, loom::AccessModifier::WriteOnly);
-                    pass.Bind("ReadyDstRW", readyRing->Initial(), loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddDispatch(makeKey("Erosion.Pass.AreaExactInit"), k_Trigger, k_Queue, areaInitPass);
-
-                const auto areaExactPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    const bool even = (it.Index & 1u) == 0u;
-                    pass.Shader("ErosionPatch", "ErosionAreaExactTileCS");
-                    pass.BindByName(ep::ErosionAreaExactTileCS::Bindings);
-                    pass.Bind("ScalarSrcIn", even ? Keys::DrainArea : Keys::DrainAreaB);
-                    pass.Bind("ScalarDstRW", even ? Keys::DrainAreaB : Keys::DrainArea, loom::AccessModifier::WriteOnly);
-                    pass.Bind("ReadySrcIn", readyRing->Read(it));
-                    pass.Bind("ReadyDstRW", readyRing->Write(it), loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddIterated(makeKey("Erosion.Pass.AreaExact"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue, areaExactPass);
-            }
-            else
-            {
-                const auto areaJacobiPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    const bool even = (it.Index & 1u) == 0u;
-                    pass.Shader("ErosionPatch", "ErosionAreaJacobiTileCS");
-                    pass.BindByName(ep::ErosionAreaJacobiTileCS::Bindings);
-
-                    if (it.Index == 0u)
-                    {
-                        pass.BindFrameStart("ScalarSrcIn", Keys::DrainArea);
-                    }
-                    else
-                    {
-                        pass.Bind("ScalarSrcIn", even ? Keys::DrainArea : Keys::DrainAreaB);
-                    }
-
-                    pass.Bind("ScalarDstRW", even ? Keys::DrainAreaB : Keys::DrainArea, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
-                };
-                seq.AddIterated(makeKey("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue, areaJacobiPass);
+                AddFluvialLayer(ctx);
             }
 
-            // 6. Implicit Braun-Willett stream power: AddIterated LDS tile solve + apply
-            const auto streamSolvePass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-            {
-                pass.Shader("ErosionPatch", "ErosionStreamPowerTileCS");
-                pass.BindByName(ep::ErosionStreamPowerTileCS::Bindings);
-                pass.Bind("SedimentSrcIn", Keys::SedimentB);
-                pass.Bind("ScalarSrcIn", (it.Index == 0u) ? Keys::TotalH : streamRing.Read(it));
-                pass.Bind("ScalarDstRW", streamRing.Write(it), loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, (cfg.Height + 3) / 4, 1);
-            };
-            seq.AddIterated(makeKey("Erosion.Pass.StreamSolve"), static_cast<uint32_t>(cfg.StreamPasses), k_Trigger, k_Queue, streamSolvePass);
+            AddHillslopeLayer(ctx);
+            AddLateralLayer(ctx);
+            AddCoastalLayer(ctx);
+            AddGlacialLayer(ctx);
 
-            const auto streamApplyPass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionStreamPowerApplyCS");
-                pass.BindByName(ep::ErosionStreamPowerApplyCS::Bindings);
-                pass.Bind("BedrockSrcIn", Keys::BedrockB);
-                pass.Bind("SedimentSrcIn", Keys::SedimentB);
-                pass.BindFrameStart("IceHIn", Keys::IceH);
-                pass.Bind("ScalarSrcIn", streamRing.Last());
-                pass.Bind("BedrockDstRW", Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                pass.Bind("SedimentDstRW", Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.StreamApply"), k_Trigger, k_Queue, streamApplyPass);
-
-            // 7. Hillslope diffusion: odd AddIterated substeps ping-pong A <-> B and land in BedrockB/SedimentB
-            const auto diffusePass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-            {
-                const bool even = (it.Index & 1u) == 0u;
-                pass.Shader("ErosionPatch", "ErosionDiffuseCS");
-                pass.BindByName(ep::ErosionDiffuseCS::Bindings);
-                pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
-                pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
-                pass.BindFrameStart("IceHIn", Keys::IceH);
-                pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddIterated(makeKey("Erosion.Pass.Diffuse"),
-                            static_cast<uint32_t>(cfg.DiffuseSubsteps),
-                            k_Trigger,
-                            k_Queue,
-                            diffusePass);
-
-            // 8. Two-material talus: BedrockB/SedimentB (B) -> BedrockH/SedimentH (A), in-place WearH, writes TotalH
-            const auto talusPass = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ErosionPatch", "ErosionTalusCS");
-                pass.BindByName(ep::ErosionTalusCS::Bindings);
-                pass.Bind("BedrockSrcIn", Keys::BedrockB);
-                pass.Bind("SedimentSrcIn", Keys::SedimentB);
-                pass.BindFrameStart("IceHIn", Keys::IceH);
-                pass.Bind("BedrockDstRW", Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                pass.Bind("SedimentDstRW", Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-            };
-            seq.AddDispatch(makeKey("Erosion.Pass.Talus"), k_Trigger, k_Queue, talusPass);
-
-            // 8b. Lateral channel erosion (wide floodplains/terraces) & arid playa flattening:
-            // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH.
-            if (cfg.LateralPasses > 0)
-            {
-                const auto lateralPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    const bool even = (it.Index & 1u) == 0u;
-                    pass.Shader("ErosionPatch", "ErosionLateralCS");
-                    pass.BindByName(ep::ErosionLateralCS::Bindings);
-                    pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
-                    pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
-                    pass.BindFrameStart("IceHIn", Keys::IceH);
-                    pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddIterated(makeKey("Erosion.Pass.Lateral"),
-                                static_cast<uint32_t>(cfg.LateralPasses),
-                                k_Trigger,
-                                k_Queue,
-                                lateralPass);
-            }
-
-            // 9. Wind-driven coastal wave erosion, longshore beach drift, and alluvial fan spreading:
-            // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH.
-            if (cfg.CoastalPasses > 0)
-            {
-                const auto coastalPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    const bool even = (it.Index & 1u) == 0u;
-                    pass.Shader("ErosionPatch", "ErosionCoastalCS");
-                    pass.BindByName(ep::ErosionCoastalCS::Bindings);
-                    pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
-                    pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
-                    pass.BindFrameStart("IceHIn", Keys::IceH);
-                    pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddIterated(makeKey("Erosion.Pass.Coastal"),
-                                static_cast<uint32_t>(cfg.CoastalPasses),
-                                k_Trigger,
-                                k_Queue,
-                                coastalPass);
-            }
-
-            // 10. Shallow-ice glacial accumulation, flow, basal abrasion, and terminus till:
-            // even AddIterated passes (2x) ping-pong A -> B -> A so state lands back in BedrockH/SedimentH/IceH.
-            if (cfg.GlacialPasses > 0)
-            {
-                const auto glacialPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    const bool even = (it.Index & 1u) == 0u;
-                    pass.Shader("ErosionPatch", "ErosionGlacialCS");
-                    pass.BindByName(ep::ErosionGlacialCS::Bindings);
-                    pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
-                    pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
-
-                    if (it.Index == 0u)
-                    {
-                        pass.BindFrameStart("IceSrcIn", Keys::IceH);
-                    }
-                    else
-                    {
-                        pass.Bind("IceSrcIn", even ? Keys::IceH : Keys::IceB);
-                    }
-
-                    pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
-                    pass.Bind("IceDstRW", even ? Keys::IceB : Keys::IceH, loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(cfg.Width, cfg.Height, 1);
-                };
-                seq.AddIterated(makeKey("Erosion.Pass.Glacial"),
-                                static_cast<uint32_t>(cfg.GlacialPasses),
-                                k_Trigger,
-                                k_Queue,
-                                glacialPass);
-            }
+            // Persistent imported buffers must hold the final state of the step for the next tick and CPU readback.
+            assert(!state.Bedrock.InScratch);
+            assert(!state.Sediment.InScratch);
+            assert(!state.Ice.InScratch);
+            assert(!state.Water.InScratch);
+            assert(!state.DrainArea.InScratch);
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);
