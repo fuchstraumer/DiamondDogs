@@ -757,8 +757,8 @@ namespace
             const FrozenResource& frozen = data.Frozen.Resources[row];
             const std::string name = CopyName(data, row, copy);
 
-            // an OfTarget copy waits for its target's first extent, like the row's first copy
-            if (IsTargetSized(data, row))
+            // an OfTarget copy waits for its target's first extent, like the row's first copy; an unused row has none
+            if (IsTargetSized(data, row) || data.UnusedRows[row] != 0u)
             {
                 graph.ExtraCopies.emplace_back();
                 continue;
@@ -1159,6 +1159,14 @@ namespace
                 continue;
             }
 
+            // no pass uses the row and no CPU copy reads it: it gets no object, and it never holds back a frame
+            if (data.UnusedRows[row] != 0u)
+            {
+                graph.Rows[row].Owned = true;
+                graph.States[row].Readiness = ResourceReadiness::Complete;
+                continue;
+            }
+
             // an OfTarget image waits for its target's first extent (Tick makes it)
             if (IsTargetSized(data, row))
             {
@@ -1353,7 +1361,8 @@ namespace
 
     int32_t TargetOfImage(const CompiledData& data, int32_t row) noexcept
     {
-        if (!IsTargetSized(data, row))
+        // Tick makes no image for an unused row
+        if (!IsTargetSized(data, row) || data.UnusedRows[row] != 0u)
         {
             return -1;
         }

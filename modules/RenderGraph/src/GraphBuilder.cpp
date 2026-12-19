@@ -178,8 +178,7 @@ namespace
 
         KeyRef KeepKeyName(GraphBuilder& graph, std::string_view name)
         {
-            assert(IsModuleDotName(name));
-
+            // a name that is not Module.Name is kept too: Freeze reports it (LM125)
             // The builder's record is mutable only through the builder; Record() is const for Freeze and the tests
             KeyNames& names = *graph.Record().RuntimeNames;
             const uint64_t hash = HashArxSv(name);

@@ -71,6 +71,8 @@ namespace loom
                               "A draw's form does not fit its shaders: MeshShaders takes a DrawMeshTasks form and no vertex or index buffer, and Shaders takes the other forms." },
             CatalogEntry{ LM124, "LM124", k_Error,
                               "An AsyncCompute pass does graphics work: it is a Draw pass, or a Record pass with a target, a vertex or index buffer use, or a frame target. Give it QueueAffinity::Graphics." },
+            CatalogEntry{ LM125, "LM125", k_Error,
+                              "A key made with FromName has a name that is not Module.Name: it needs text on both sides of a '.'." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },

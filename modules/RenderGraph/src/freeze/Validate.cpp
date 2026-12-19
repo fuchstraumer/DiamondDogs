@@ -388,6 +388,26 @@ namespace loom::freeze
         }
     }
 
+    void CheckRuntimeNames(FreezeContext& context)
+    {
+        if (context.Record.RuntimeNames == nullptr)
+        {
+            return;
+        }
+
+        for (const std::string& name : context.Record.RuntimeNames->Names)
+        {
+            if (detail::IsModuleDotName(name))
+            {
+                continue;
+            }
+
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM125, std::source_location{});
+            diag.Resource = KeyRef{ name, detail::HashArxSv(name) };
+            context.Sink.Report(diag);
+        }
+    }
+
     int32_t HistoryDepthOf(const FrozenGraph& graph, ResourceIndex resource)
     {
         if (!resource.IsValid())

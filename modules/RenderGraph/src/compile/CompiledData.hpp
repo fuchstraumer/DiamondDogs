@@ -168,6 +168,9 @@ namespace loom
         std::vector<CompiledAttachment> Attachments;
         std::vector<CompiledParams> Params;
         std::vector<ResourceSpan> Spans;            // [resource]
+        // [resource]: 1 for a declared buffer or image that no pass uses and that has no CpuAccess. Realize makes no
+        // object for it: an object with no usage is invalid on Vulkan and WebGPU.
+        std::vector<uint8_t> UnusedRows;
         std::vector<AliasCandidate> AliasCandidates;    // the rows that may share memory (alias/Lifetimes.cpp)
         std::vector<rhi::ImageLayout> SlotLayouts;  // [slot]: the layout a descriptor names, the use's layout
 

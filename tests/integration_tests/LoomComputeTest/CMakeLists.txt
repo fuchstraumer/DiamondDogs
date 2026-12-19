@@ -4,12 +4,13 @@ lodestone_add_shader_cook(loom_compute_test_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     TARGETS spirv
     HOST_TYPES "math/ShaderHostTypes.hpp"
-    MODULES LoomHashFill.slang)
+    MODULES LoomHashFill.slang LoomBlock.slang)
 set_target_properties(loom_compute_test_shaders PROPERTIES FOLDER "Tests/Integration Tests")
 
 ADD_INTEGRATION_TEST(LoomComputeTest
     "main.cpp"
     "LoomHashFill.slang"
+    "LoomBlock.slang"
     "../fixtures/HeadlessBoot.hpp"
     "../fixtures/HeadlessBoot.cpp")
 add_dependencies(LoomComputeTest loom_compute_test_shaders)

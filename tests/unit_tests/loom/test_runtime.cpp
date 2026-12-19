@@ -1691,10 +1691,10 @@ namespace
         names.shrink_to_fit();
 
         graph->Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
-        graph->Import(loom::BufferImportDeclaration{ .Key = *output, .ByteSize = k_Bytes });
+        graph->Import(loom::BufferImportDeclaration{ .Key = output, .ByteSize = k_Bytes });
         graph->Declare(loom::BufferDeclaration
         {
-            .Key = *output2,
+            .Key = output2,
             .Lifetime = loom::ResourceLifetime::Frame,
             .Size = loom::SizeSource::Bytes(k_Bytes),
             .Cpu = loom::CpuAccess::Readback,
@@ -1705,22 +1705,22 @@ namespace
         const auto fillBody = [&output, &fillParams](loom::DispatchBuilder& pass)
         {
             pass.Shader("LoomHashFill", "HashFillCS");
-            pass.Bind("Output", *output, loom::AccessModifier::WriteOnly);
-            pass.Params(*fillParams);
+            pass.Bind("Output", output, loom::AccessModifier::WriteOnly);
+            pass.Params(fillParams);
             pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
         };
 
         const auto againBody = [&output, &output2, &againParams](loom::DispatchBuilder& pass)
         {
             pass.Shader("LoomHashFill", "HashAgainCS");
-            pass.Bind("Hashed", *output);
-            pass.Bind("Output2", *output2, loom::AccessModifier::WriteOnly);
-            pass.Params(*againParams);
+            pass.Bind("Hashed", output);
+            pass.Bind("Output2", output2, loom::AccessModifier::WriteOnly);
+            pass.Params(againParams);
             pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
         };
 
-        graph->AddDispatch(*fill, k_EveryFrame, k_Graphics, fillBody);
-        graph->AddDispatch(*again, k_EveryFrame, k_Graphics, againBody);
+        graph->AddDispatch(fill, k_EveryFrame, k_Graphics, fillBody);
+        graph->AddDispatch(again, k_EveryFrame, k_Graphics, againBody);
 
         std::optional<loom::CompiledGraph> compiled = loom::Compile(*graph, Inputs(), sink);
         graph.reset();
@@ -1736,29 +1736,65 @@ TEST(RuntimeKeys, TheRuntimeHashIsTheLiteralHash)
     EXPECT_EQ(loom::detail::HashArxSv(name), k_Output.Hash);
 
     loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
-    const std::optional<loom::ResourceKey<loom::Buffer>> key = loom::ResourceKey<loom::Buffer>::FromName(graph, name);
-    ASSERT_TRUE(key.has_value());
-    EXPECT_EQ(*key, k_Output);
-    EXPECT_EQ(key->Name, "Runtime.Output");
-    EXPECT_NE(key->Name.data(), name.data());
+    const loom::ResourceKey<loom::Buffer> key = loom::ResourceKey<loom::Buffer>::FromName(graph, name);
+    EXPECT_EQ(key, k_Output);
+    EXPECT_EQ(key.Name, "Runtime.Output");
+    EXPECT_NE(key.Name.data(), name.data());
 
-    const std::optional<loom::PassKey> pass = loom::PassKey::FromName(graph, "Runtime.Fill");
-    ASSERT_TRUE(pass.has_value());
-    EXPECT_EQ(*pass, k_Fill);
+    const loom::PassKey pass = loom::PassKey::FromName(graph, "Runtime.Fill");
+    EXPECT_EQ(pass, k_Fill);
 }
 
-TEST(RuntimeKeys, ANameThatIsNotModuleDotNameIsRefused)
+TEST(RuntimeKeys, ANameThatIsNotModuleDotNameIsLM125)
 {
-    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
-
     for (const std::string_view name : { "", "NoDot", ".Lead", "Trail." })
     {
-        EXPECT_FALSE(loom::ResourceKey<loom::Image>::FromName(graph, name).has_value()) << name;
-        EXPECT_FALSE(loom::PassKey::FromName(graph, name).has_value()) << name;
-        EXPECT_FALSE(loom::ParamsKey<float>::FromName(graph, name).has_value()) << name;
-    }
+        loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+        BuildHashGraph(graph, k_EveryFrame, k_EveryFrame);
+        const loom::ResourceKey<loom::Image> bad = loom::ResourceKey<loom::Image>::FromName(graph, name);
+        EXPECT_EQ(bad.Name, name);
 
-    EXPECT_TRUE(graph.Record().RuntimeNames->Names.empty());
+        loom::CollectingSink sink;
+        EXPECT_FALSE(loom::Compile(graph, Inputs(), sink).has_value()) << name;
+        ASSERT_EQ(sink.Diagnostics().size(), 1u) << name;
+        EXPECT_EQ(sink.Diagnostics()[0].Code, loom::DiagnosticCode::LM125);
+        EXPECT_EQ(sink.Diagnostics()[0].Resource.Name, name);
+    }
+}
+
+// A declared resource that no pass uses gets no object (an object with no usage is invalid): Compile marks it.
+// A CpuAccess copy, a used row and an import are not marked.
+TEST(RuntimeKeys, ADeclaredRowThatNoPassUsesIsMarkedUnused)
+{
+    constexpr loom::ResourceKey<loom::Buffer> k_Unused{ "Runtime.Unused" };
+    constexpr loom::ResourceKey<loom::Buffer> k_UnusedReadback{ "Runtime.UnusedReadback" };
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    BuildHashGraph(graph, k_EveryFrame, k_EveryFrame);
+
+    const auto declare = [&graph](loom::ResourceKey<loom::Buffer> key, loom::CpuAccess cpu)
+    {
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = key,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(k_Bytes),
+            .Cpu = cpu,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        });
+    };
+
+    declare(k_Unused, loom::CpuAccess::None);
+    declare(k_UnusedReadback, loom::CpuAccess::Readback);
+
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = loom::Compile(graph, Inputs(), sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.ErrorCount();
+    const std::vector<uint8_t>& unused = compiled->Data().UnusedRows;
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Unused.ToRef())], 1u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_UnusedReadback.ToRef())], 0u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Output.ToRef())], 0u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Output2.ToRef())], 0u);
 }
 
 TEST(RuntimeKeys, ANameIsKeptOnce)
@@ -1766,9 +1802,7 @@ TEST(RuntimeKeys, ANameIsKeptOnce)
     loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
     const auto first = loom::ResourceKey<loom::Image>::FromName(graph, "Runtime.Shared");
     const auto second = loom::PassKey::FromName(graph, std::string{ "Runtime.Shared" });
-    ASSERT_TRUE(first.has_value());
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(first->Name.data(), second->Name.data());
+    EXPECT_EQ(first.Name.data(), second.Name.data());
     EXPECT_EQ(graph.Record().RuntimeNames->Names.size(), 1u);
 }
 

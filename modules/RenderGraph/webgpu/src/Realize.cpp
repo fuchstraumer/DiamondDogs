@@ -263,6 +263,14 @@ namespace
         {
             const FrozenResource& frozen = data.Frozen.Resources[row];
 
+            // no pass uses the row and no CPU copy reads it: it gets no object, and it never holds back a frame
+            if (frozen.Origin == ResourceOrigin::Declared && data.UnusedRows[row] != 0u)
+            {
+                graph.Rows[row].Owned = true;
+                graph.States[row].Readiness = ResourceReadiness::Complete;
+                continue;
+            }
+
             // an import waits for Supply
             if (frozen.Origin == ResourceOrigin::Declared)
             {
@@ -834,6 +842,13 @@ namespace
             const int32_t row = data.CopyRows[copy];
             const FrozenResource& frozen = data.Frozen.Resources[row];
             const std::string name = std::format("{}#{}", frozen.Key.Name, copy - data.ExtraCopyBase[row] + 1);
+
+            // an unused row has no copies; the empty entry keeps the copy indices
+            if (data.UnusedRows[row] != 0u)
+            {
+                graph.ExtraCopies.emplace_back();
+                continue;
+            }
 
             if (frozen.Kind == ResourceKind::Image)
             {

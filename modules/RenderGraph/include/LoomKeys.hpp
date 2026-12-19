@@ -93,7 +93,7 @@ namespace loom
 
     namespace detail
     {
-        // GraphBuilder.cpp: a copy of `name` that the graph owns, and its hash. Nothing when `name` is not Module.Name.
+        // GraphBuilder.cpp: a copy of `name` that the graph owns, and its hash. Freeze checks that it is Module.Name (LM125).
         [[nodiscard]] KeyRef KeepKeyName(GraphBuilder& graph, std::string_view name);
         // GraphBuilder.cpp: a new Iteration::Family value for one AddIterated call
         [[nodiscard]] uint32_t NextFamilyId(GraphBuilder& graph);
@@ -118,7 +118,8 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
         [[nodiscard]] static ResourceKey FromName(GraphBuilder& graph, std::string_view name)
         {
             const KeyRef kept = detail::KeepKeyName(graph, name);
@@ -163,7 +164,8 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
         [[nodiscard]] static BaseKey FromName(GraphBuilder& graph, std::string_view name)
         {
             const KeyRef kept = detail::KeepKeyName(graph, name);
@@ -218,7 +220,8 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
         [[nodiscard]] static ParamsKey FromName(GraphBuilder& graph, std::string_view name)
         {
             const KeyRef kept = detail::KeepKeyName(graph, name);

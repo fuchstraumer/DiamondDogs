@@ -865,6 +865,107 @@ namespace
         return failures;
     }
 
+    // ParameterBlock: BlockHashCS reads its seed, count, source and result from one block. A sequence prefix and
+    // BindByName bind all three slots: "gHash" (the block's ordinary data), "Source" (SameAs:Output) and "Result"
+    // (Access:WriteOnly), so names and tags must reach the fields nested in the block
+    using BlockData = host::LoomBlock::BlockHashCS::gHashType<host::CookProfile::Spirv>;
+    constexpr uint32_t k_BlockSeed = 0x2545F491u;
+    constexpr loom::SequenceKey k_BlockSteps{ "LoomBlock.Steps" };
+    constexpr loom::ResourceKey<loom::Buffer> k_BlockOutput{ "LoomBlock.Output" };
+    constexpr loom::ResourceKey<loom::Buffer> k_BlockResult{ "LoomBlock.Result" };
+    constexpr loom::ResourceKey<loom::Buffer> k_BlockData{ "LoomBlock.gHash" };
+    constexpr loom::PassKey k_BlockFill{ "LoomBlock.Fill" };
+    constexpr loom::PassKey k_BlockHash{ "LoomBlock.Hash" };
+
+    uint32_t ExpectedBlockResult(uint32_t index, bool) noexcept
+    {
+        return PcgHash(ExpectedOutput(index, false) ^ k_BlockSeed);
+    }
+
+    rhi::ResourceFuture<GraphicsResource> CreateBlockData(ResourceContext& resources)
+    {
+        const BlockData data{ .Seed = k_BlockSeed, .Count = k_ElementCount };
+        const RhiBufferResourceData initial{ std::as_bytes(std::span{ &data, 1u }), 0u };
+
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUBO;
+        info.Size = sizeof(BlockData);
+        info.Name = "LoomBlock.gHash";
+        return resources.CreateBuffer(info, std::span{ &initial, 1u });
+    }
+
+    void BuildBlockGraph(loom::GraphBuilder& graph)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Declare(AliasBuffer(k_BlockOutput, loom::CpuAccess::None));
+        graph.Declare(AliasBuffer(k_BlockResult, loom::CpuAccess::Readback));
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_BlockData, .ByteSize = static_cast<int64_t>(sizeof(BlockData)) });
+
+        const auto fill = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.Bind("Output", k_BlockOutput, loom::AccessModifier::WriteOnly);
+            pass.StaticParams(FillParams{ .seed = k_Seed, .count = k_ElementCount });
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        const auto hash = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomBlock", "BlockHashCS");
+            pass.BindByName(host::LoomBlock::BlockHashCS::Bindings);
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        const auto steps = [&fill, &hash](loom::SequenceBuilder& sequence)
+        {
+            sequence.SetBindPrefix("LoomBlock.");
+            sequence.AddDispatch(k_BlockFill, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, fill);
+            sequence.AddDispatch(k_BlockHash, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, hash);
+        };
+
+        graph.AddSequence(k_BlockSteps, steps);
+    }
+
+    int32_t RunParameterBlock(HeadlessBoot& boot)
+    {
+        constexpr std::string_view k_Name = "PARAMETER_BLOCK";
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::CollectingSink sink;
+
+        loom::GraphBuilder builder{ "LoomBlock.Graph", "LoomCompute.Shaders" };
+        BuildBlockGraph(builder);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On,
+                                                               loom::LoomDebugModes{}, nullptr, k_Name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        graph->Supply(k_BlockData, CreateBlockData(resources));
+
+        int32_t failures = TickFrames(*graph, resources, k_Name, true) ? 0 : 1;
+        const GraphicsResource data = graph->BufferOf(k_BlockData);
+
+        if (failures == 0)
+        {
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_BlockResult), "Result", k_Name,
+                                    &ExpectedBlockResult, false);
+        }
+
+        graph.reset();
+        DestroyImport(resources, data);
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, k_Name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
     // The shader binary cache: the HASH_TWICE graph realized twice on one folder, each time with a new cache object, as
     // two runs of a program would. The first run misses and writes every program; the second makes every program from
     // the cache. Both runs must match the CPU
@@ -953,6 +1054,7 @@ int main(int argc, char* argv[])
     failures += RunAliasing(boot, loom::MemoryAliasing::OnPoisoned);
     failures += RunDebugModes(boot);
     failures += RunPredicated(boot);
+    failures += RunParameterBlock(boot);
 
     if (failures != 0)
     {
@@ -962,7 +1064,7 @@ int main(int argc, char* argv[])
 
     std::cout << "LoomComputeTest: both variants match the CPU reference, LM701 caught the short import, and the aliased "
                  "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame, "
-                 "and RunIf ran the taken pass and skipped the other, and the second realize made every program from the "
-                 "shader binary cache\n";
+                 "and RunIf ran the taken pass and skipped the other, and BindByName bound a ParameterBlock's fields, "
+                 "and the second realize made every program from the shader binary cache\n";
     return 0;
 }

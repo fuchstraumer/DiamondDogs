@@ -136,6 +136,7 @@ namespace loom
         compile::GatherUses(*data);
         compile::GatherParams(*data);
         compile::ComputeSpans(*data);
+        compile::MarkUnusedRows(*data);
         data->AliasCandidates = FindAliasCandidates(*data);
 
         if (chosen.has_value())
