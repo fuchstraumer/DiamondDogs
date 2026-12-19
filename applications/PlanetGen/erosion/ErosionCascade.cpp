@@ -13,7 +13,6 @@
 namespace
 {
     void Edt1D(std::span<const float> f, std::span<float> d, std::vector<int32_t>& v, std::vector<float>& z);
-    std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height);
     std::array<float, 4> CubicBSplineWeights(double t) noexcept;
     float SampleCubicBSpline(std::span<const float> field, int32_t width, int32_t height, double sx, double sy) noexcept;
 }
@@ -450,6 +449,7 @@ namespace planet::erosion
         const double invNorm = 1.0 / maxAbs;
         const float minLand = static_cast<float>(0.5 + sea_level_offset_m);
         const float invTwoDx = static_cast<float>(0.5 / patch.DxM);
+        const std::vector<float> origH = (perturb_octaves > 1) ? patch.StartH : std::vector<float>{};
 
         for (int32_t y = 1; y + 1 < patch.Height; ++y)
         {
@@ -457,20 +457,22 @@ namespace planet::erosion
             {
                 const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
 
-                if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f && patch.StartH[idx] >= minLand)
+                const float baseH = origH.empty() ? patch.StartH[idx] : origH[idx];
+
+                if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f && baseH >= minLand)
                 {
                     // Fine levels scale the noise by the coarse slope: steep ground gets more relief, flats stay calm.
                     float relief = 1.0f;
 
                     if (perturb_octaves > 1)
                     {
-                        const float sx = (patch.StartH[idx + 1u] - patch.StartH[idx - 1u]) * invTwoDx;
-                        const float sy = (patch.StartH[idx + static_cast<size_t>(patch.Width)] - patch.StartH[idx - static_cast<size_t>(patch.Width)]) * invTwoDx;
+                        const float sx = (origH[idx + 1u] - origH[idx - 1u]) * invTwoDx;
+                        const float sy = (origH[idx + static_cast<size_t>(patch.Width)] - origH[idx - static_cast<size_t>(patch.Width)]) * invTwoDx;
                         relief = std::clamp(0.3f + (5.0f * std::sqrt((sx * sx) + (sy * sy))), 0.3f, 2.5f);
                     }
 
                     const float delta = static_cast<float>(noise[idx] * invNorm * perturb_m) * relief;
-                    patch.StartH[idx] = std::max(minLand, patch.StartH[idx] + delta);
+                    patch.StartH[idx] = std::max(minLand, baseH + delta);
                 }
             }
         }
@@ -536,7 +538,10 @@ namespace
             d[static_cast<size_t>(q)] = (diff * diff) + f[static_cast<size_t>(vk)];
         }
     }
+}
 
+namespace planet::erosion
+{
     std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height)
     {
         const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -604,7 +609,10 @@ namespace
 
         return sdf;
     }
+}
 
+namespace
+{
     std::array<float, 4> CubicBSplineWeights(double t) noexcept
     {
         const double omt = 1.0 - t;

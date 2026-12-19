@@ -107,6 +107,22 @@ namespace
                                      GraphicsResource staging,
                                      std::span<std::byte> dst);
     void DestroyBuffers(ResourceContext& resources, const SimBuffers& bufs);
+    [[nodiscard]] bool RunGpuPerturbation(HeadlessBoot& boot,
+                                          const planet::erosion::UniformsHost& uniforms,
+                                          planet::erosion::PatchData& patch,
+                                          double perturb_m,
+                                          double sea_level_offset_m,
+                                          double sigma_perturb_px,
+                                          int32_t perturb_octaves);
+    [[nodiscard]] bool RunGpuCascadeSdf(HeadlessBoot& boot,
+                                        std::span<const float> mask,
+                                        int32_t width,
+                                        int32_t height,
+                                        std::vector<float>& out_sdf);
+    [[nodiscard]] bool RunGpuUpsampleField(HeadlessBoot& boot,
+                                           std::span<const float> coarse_field,
+                                           const planet::erosion::CascadeUpsampleConfig& cfg,
+                                           std::vector<float>& out_fine);
     [[nodiscard]] bool RunSingleLevel(HeadlessBoot& boot,
                                       const planet::erosion::RunOptions& options,
                                       planet::erosion::PatchData& patch,
@@ -183,7 +199,187 @@ int main(int argc, char** argv)
             const int32_t fineSize = 512;
             const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
-            currentPatch = UpsampleCascadeLevel(currentPatch, currentOut, roiX, roiY, zoom, fineSize, fineSize, lvl, options.FineUOctave);
+
+            {
+                const int32_t cw = currentPatch.Width;
+                const int32_t ch = currentPatch.Height;
+                const double invZoom = 1.0 / static_cast<double>(zoom);
+                const double spanX = static_cast<double>(fineSize) * invZoom;
+                const double spanY = static_cast<double>(fineSize) * invZoom;
+                const double maxOriginX = std::max(2.0, static_cast<double>(cw) - 2.0 - spanX);
+                const double maxOriginY = std::max(2.0, static_cast<double>(ch) - 2.0 - spanY);
+                const double x0 = std::clamp((roiX * static_cast<double>(cw)) - (0.5 * spanX), 2.0, maxOriginX);
+                const double y0 = std::clamp((roiY * static_cast<double>(ch)) - (0.5 * spanY), 2.0, maxOriginY);
+
+                // Coastline of the coarse level's last step, so coast that flooded stays ocean.
+                std::vector<float> coarseMask = currentPatch.OceanBase;
+                if (currentOut.Ocean.size() == coarseMask.size())
+                {
+                    for (size_t i = 0u; i < coarseMask.size(); ++i)
+                    {
+                        coarseMask[i] = (currentOut.Ocean[i] > 0.5f) ? 0.0f : k_LandSentinel;
+                    }
+                }
+
+                std::vector<float> coarseSdf;
+                if (!RunGpuCascadeSdf(boot, coarseMask, cw, ch, coarseSdf))
+                {
+                    return 1;
+                }
+
+                const auto makeCfg = [&](float clampMin, bool hasClamp) -> CascadeUpsampleConfig
+                {
+                    return CascadeUpsampleConfig
+                    {
+                        .CoarseWidth = cw,
+                        .CoarseHeight = ch,
+                        .FineWidth = fineSize,
+                        .FineHeight = fineSize,
+                        .X0 = x0,
+                        .Y0 = y0,
+                        .InvZoom = invZoom,
+                        .ClampMin = clampMin,
+                        .HasClampMin = hasClamp,
+                    };
+                };
+
+                const size_t fineCount = static_cast<size_t>(fineSize) * static_cast<size_t>(fineSize);
+                PatchData fine{};
+                fine.Width = fineSize;
+                fine.Height = fineSize;
+                fine.DxM = currentPatch.DxM * invZoom;
+                fine.OriginXM = currentPatch.OriginXM + (x0 * currentPatch.DxM);
+                fine.OriginYM = currentPatch.OriginYM + (y0 * currentPatch.DxM);
+                fine.WindX = currentPatch.WindX;
+                fine.WindY = currentPatch.WindY;
+                fine.SeaLevelTempC = currentPatch.SeaLevelTempC;
+                fine.HasStrata = currentPatch.HasStrata;
+                fine.StrataGpu = currentPatch.StrataGpu;
+                fine.StartH.resize(fineCount, 0.0f);
+                fine.InitialSediment.resize(fineCount, 0.0f);
+                fine.CoarseRefH.resize(fineCount, 0.0f);
+                fine.SeafloorH.resize(fineCount, 0.0f);
+                fine.OceanBase.resize(fineCount, k_LandSentinel);
+                fine.EdgeInflow.resize(fineCount, 0.0f);
+                fine.OctaveWave.resize(fineCount, 0.0f);
+
+                std::vector<float> sdfFine;
+                std::vector<float> bedFine;
+                std::vector<float> sedFine;
+                std::vector<float> strikeEFine;
+                std::vector<float> strikeNFine;
+                std::vector<float> bandFine;
+                std::vector<float> waveKmFine;
+
+                const bool upOk =
+                    RunGpuUpsampleField(boot, coarseSdf, makeCfg(0.0f, false), sdfFine) &&
+                    RunGpuUpsampleField(boot, currentOut.BedrockH, makeCfg(0.0f, false), bedFine) &&
+                    RunGpuUpsampleField(boot, currentOut.SedimentH, makeCfg(0.0f, true), sedFine) &&
+                    RunGpuUpsampleField(boot, currentOut.WearH, makeCfg(0.0f, true), fine.InitialWear) &&
+                    RunGpuUpsampleField(boot, currentPatch.UpliftRate, makeCfg(0.0f, false), fine.UpliftRate) &&
+                    RunGpuUpsampleField(boot, currentPatch.KMult, makeCfg(0.05f, true), fine.KMult) &&
+                    RunGpuUpsampleField(boot, currentPatch.Precip, makeCfg(0.0f, true), fine.Precip) &&
+                    RunGpuUpsampleField(boot, currentPatch.FoldStrikeEast, makeCfg(0.0f, false), strikeEFine) &&
+                    RunGpuUpsampleField(boot, currentPatch.FoldStrikeNorth, makeCfg(0.0f, false), strikeNFine) &&
+                    RunGpuUpsampleField(boot, currentPatch.BandStrength, makeCfg(0.0f, true), bandFine) &&
+                    RunGpuUpsampleField(boot, currentPatch.FoldWavelengthKm, makeCfg(1.0f, true), waveKmFine);
+
+                if (!upOk)
+                {
+                    return 1;
+                }
+
+                fine.FoldStrikeEast.resize(fineCount, 1.0f);
+                fine.FoldStrikeNorth.resize(fineCount, 0.0f);
+                fine.BandStrength = std::move(bandFine);
+                fine.FoldWavelengthKm = std::move(waveKmFine);
+
+                const double fineScale = std::pow(2.0, lvl);
+                for (int32_t fy = 0; fy < fineSize; ++fy)
+                {
+                    const double yM = fine.OriginYM + (static_cast<double>(fy) * fine.DxM);
+                    for (int32_t fx = 0; fx < fineSize; ++fx)
+                    {
+                        const size_t idx = (static_cast<size_t>(fy) * static_cast<size_t>(fineSize)) + static_cast<size_t>(fx);
+                        const float norm = std::hypot(strikeEFine[idx], strikeNFine[idx]);
+                        const float sE = (norm > 1.0e-6f) ? (strikeEFine[idx] / norm) : 1.0f;
+                        const float sN = (norm > 1.0e-6f) ? (strikeNFine[idx] / norm) : 0.0f;
+                        fine.FoldStrikeEast[idx] = sE;
+                        fine.FoldStrikeNorth[idx] = sN;
+
+                        const double xM = fine.OriginXM + (static_cast<double>(fx) * fine.DxM);
+                        const double acrossM = (-xM * static_cast<double>(sN)) + (yM * static_cast<double>(sE));
+                        const double fineWavelengthM = static_cast<double>(fine.FoldWavelengthKm[idx]) * 1000.0 / fineScale;
+                        const float octaveWave = fine.BandStrength[idx] * static_cast<float>(std::cos(2.0 * std::numbers::pi * acrossM / fineWavelengthM));
+                        fine.OctaveWave[idx] = octaveWave;
+
+                        if (options.FineUOctave > 0.0)
+                        {
+                            fine.UpliftRate[idx] += static_cast<float>(options.FineUOctave * 1.0e-3 * static_cast<double>(octaveWave));
+                        }
+
+                        if (sdfFine[idx] < 0.0f)
+                        {
+                            const float floorM = std::min(bedFine[idx] + sedFine[idx], -1.0f);
+                            fine.OceanBase[idx] = 0.0f;
+                            fine.StartH[idx] = floorM;
+                            fine.InitialSediment[idx] = 0.0f;
+                            fine.CoarseRefH[idx] = floorM;
+                            fine.SeafloorH[idx] = floorM;
+                        }
+                        else
+                        {
+                            fine.OceanBase[idx] = k_LandSentinel;
+                            fine.StartH[idx] = std::max(bedFine[idx], 0.5f);
+                            fine.InitialSediment[idx] = sedFine[idx];
+                            fine.CoarseRefH[idx] = fine.StartH[idx] + fine.InitialSediment[idx];
+                            fine.SeafloorH[idx] = 0.0f;
+                        }
+                    }
+                }
+
+                // Inject coarse drainage area along the 4 inner-border rings.
+                const float coarseCellArea = static_cast<float>(currentPatch.DxM * currentPatch.DxM);
+                const auto injectBorderInflow = [&](int32_t fx, int32_t fy, int32_t out_dx, int32_t out_dy)
+                {
+                    const size_t fineIdx = (static_cast<size_t>(fy) * static_cast<size_t>(fineSize)) + static_cast<size_t>(fx);
+                    if (fine.OceanBase[fineIdx] > k_LandSentinel * 0.5f)
+                    {
+                        return;
+                    }
+                    const double sx = x0 + ((static_cast<double>(fx) + 0.5) * invZoom) - 0.5;
+                    const double sy = y0 + ((static_cast<double>(fy) + 0.5) * invZoom) - 0.5;
+                    const int32_t cxIn = std::clamp(static_cast<int32_t>(std::lround(sx)), 0, cw - 1);
+                    const int32_t cyIn = std::clamp(static_cast<int32_t>(std::lround(sy)), 0, ch - 1);
+                    const int32_t cxOut = std::clamp(cxIn + out_dx, 0, cw - 1);
+                    const int32_t cyOut = std::clamp(cyIn + out_dy, 0, ch - 1);
+                    const size_t idxIn = (static_cast<size_t>(cyIn) * static_cast<size_t>(cw)) + static_cast<size_t>(cxIn);
+                    const size_t idxOut = (static_cast<size_t>(cyOut) * static_cast<size_t>(cw)) + static_cast<size_t>(cxOut);
+                    if (coarseMask[idxOut] > k_LandSentinel * 0.5f)
+                    {
+                        return;
+                    }
+                    const float hIn = currentOut.BedrockH[idxIn] + currentOut.SedimentH[idxIn];
+                    const float hOut = currentOut.BedrockH[idxOut] + currentOut.SedimentH[idxOut];
+                    if (hOut > hIn)
+                    {
+                        fine.EdgeInflow[fineIdx] += std::max(0.0f, currentOut.DrainArea[idxOut] - coarseCellArea) * static_cast<float>(invZoom);
+                    }
+                };
+
+                for (int32_t fx = 1; fx + 1 < fineSize; ++fx)
+                {
+                    injectBorderInflow(fx, 1, 0, -1);
+                    injectBorderInflow(fx, fineSize - 2, 0, 1);
+                }
+                for (int32_t fy = 1; fy + 1 < fineSize; ++fy)
+                {
+                    injectBorderInflow(1, fy, -1, 0);
+                    injectBorderInflow(fineSize - 2, fy, 1, 0);
+                }
+
+                currentPatch = std::move(fine);
+            }
             PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
             levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM);
             levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
@@ -391,7 +587,12 @@ namespace
             .LakeFill = static_cast<float>(options.LakeFill),
         };
 
-        ApplyInitialPerturbation(patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves);
+        if (options.PerturbM > 0.0 &&
+            !RunGpuPerturbation(boot, uniforms, patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves))
+        {
+            std::cerr << "PlanetErosionPatch: GPU perturbation failed\n";
+            return false;
+        }
 
         const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
@@ -916,5 +1117,343 @@ namespace
                 (void)resources.Wait(reply, planet::erosion::k_TimeoutNs);
             }
         }
+    }
+
+    bool RunGpuPerturbation(HeadlessBoot& boot,
+                            const planet::erosion::UniformsHost& uniforms,
+                            planet::erosion::PatchData& patch,
+                            double perturb_m,
+                            double sea_level_offset_m,
+                            double sigma_perturb_px,
+                            int32_t perturb_octaves)
+    {
+        using namespace planet::erosion;
+        const int32_t cellCount = patch.Width * patch.Height;
+
+        const PerturbGraphConfig cfg
+        {
+            .Width = patch.Width,
+            .Height = patch.Height,
+            .CellCount = cellCount,
+            .PerturbM = perturb_m,
+            .SeaLevelOffsetM = sea_level_offset_m,
+            .DxM = patch.DxM,
+            .SigmaPerturbPx = sigma_perturb_px,
+            .PerturbOctaves = perturb_octaves,
+        };
+
+        loom::GraphBuilder builder{ "ErosionPerturb", "planet_erosion_shaders" };
+        BuildPerturbGraph(builder, cfg);
+
+        loom::CollectingSink sink{};
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        const loom::CompileInputs compileInputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, sink);
+
+        if (!compiled.has_value())
+        {
+            std::cerr << "PlanetErosionPatch: perturb loom::Compile failed\n";
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        ResourceContext& resources = boot.Gpu.Resources();
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+            .Debug = loom::LoomDebugModes{},
+        };
+
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            std::cerr << "PlanetErosionPatch: perturb loom::Graph::Realize failed\n";
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+        constexpr BufferUsageBits k_GpuUav = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+
+        GraphicsResource uniformBuf{};
+        GraphicsResource oceanBuf{};
+        GraphicsResource bedInBuf{};
+        GraphicsResource bedOutBuf{};
+        GraphicsResource readbackBuf{};
+        const std::vector<float> zeroBed(static_cast<size_t>(cellCount), 0.0f);
+
+        const auto cleanup = [&]()
+        {
+            graph.reset();
+            for (const GraphicsResource h : { uniformBuf, oceanBuf, bedInBuf, bedOutBuf, readbackBuf })
+            {
+                if (h)
+                {
+                    rhi::OperationFuture reply = resources.DestroyResource(h);
+                    (void)resources.Wait(reply, planet::erosion::k_TimeoutNs);
+                }
+            }
+        };
+
+        const bool uploaded =
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
+                                       std::as_bytes(std::span{ &uniforms, 1u }),
+                                       BufferUsageBits::ComputeShaderUBO, ResourceDomain::CPUToGPU, "Erosion.Perturb.Uniforms", uniformBuf) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::OceanBase,
+                                       std::as_bytes(std::span{ patch.OceanBase }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Perturb.OceanBase", oceanBuf) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::BedrockH,
+                                       std::as_bytes(std::span{ patch.StartH }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Perturb.BedrockIn", bedInBuf) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::BedrockB,
+                                       std::as_bytes(std::span{ zeroBed }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Perturb.BedrockOut", bedOutBuf) &&
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Perturb.Readback", readbackBuf);
+
+        if (!uploaded)
+        {
+            cleanup();
+            return false;
+        }
+
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
+        {
+            const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+            (void)graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+            std::this_thread::yield();
+        }
+
+        if (!graph->Ready() || !TickPassGroup(*graph, resources, Keys::PerturbGroup))
+        {
+            cleanup();
+            return false;
+        }
+
+        const bool readOk = ReadbackBytes(resources, *graph, bedOutBuf, readbackBuf, std::as_writable_bytes(std::span{ patch.StartH }));
+        cleanup();
+        return readOk;
+    }
+
+    bool RunGpuCascadeSdf(HeadlessBoot& boot,
+                          std::span<const float> mask,
+                          int32_t width,
+                          int32_t height,
+                          std::vector<float>& out_sdf)
+    {
+        using namespace planet::erosion;
+        const size_t cellCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        out_sdf.assign(cellCount, 0.0f);
+
+        loom::GraphBuilder builder{ "ErosionCascadeSdf", "planet_erosion_shaders" };
+        BuildCascadeSdfGraph(builder, CascadeSdfConfig{ .Width = width, .Height = height });
+
+        loom::CollectingSink sink{};
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        const loom::CompileInputs compileInputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, sink);
+        if (!compiled.has_value())
+        {
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), loom::RealizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+            .Debug = loom::LoomDebugModes{},
+        });
+        if (!realized.has_value())
+        {
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+        constexpr BufferUsageBits k_GpuUav = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        GraphicsResource maskBuf{};
+        GraphicsResource sdfBuf{};
+        GraphicsResource readbackBuf{};
+
+        const auto cleanup = [&]()
+        {
+            graph.reset();
+            for (const GraphicsResource h : { maskBuf, sdfBuf, readbackBuf })
+            {
+                if (h)
+                {
+                    rhi::OperationFuture reply = resources.DestroyResource(h);
+                    (void)resources.Wait(reply, planet::erosion::k_TimeoutNs);
+                }
+            }
+        };
+
+        const bool uploaded =
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::CascadeMaskIn, std::as_bytes(mask),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Cascade.MaskIn", maskBuf) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::CascadeSdfOut, std::as_bytes(std::span{ out_sdf }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Cascade.SdfOut", sdfBuf) &&
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Cascade.SdfReadback", readbackBuf);
+        if (!uploaded)
+        {
+            cleanup();
+            return false;
+        }
+
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+        while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
+        {
+            const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+            (void)graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+            std::this_thread::yield();
+        }
+
+        if (!graph->Ready() || !TickPassGroup(*graph, resources, Keys::CascadeSdfGroup))
+        {
+            cleanup();
+            return false;
+        }
+
+        const bool readOk = ReadbackBytes(resources, *graph, sdfBuf, readbackBuf, std::as_writable_bytes(std::span{ out_sdf }));
+        cleanup();
+        return readOk;
+    }
+
+    bool RunGpuUpsampleField(HeadlessBoot& boot,
+                             std::span<const float> coarse_field,
+                             const planet::erosion::CascadeUpsampleConfig& cfg,
+                             std::vector<float>& out_fine)
+    {
+        using namespace planet::erosion;
+        const size_t fineCount = static_cast<size_t>(cfg.FineWidth) * static_cast<size_t>(cfg.FineHeight);
+        out_fine.assign(fineCount, 0.0f);
+
+        loom::GraphBuilder builder{ "ErosionCascadeUpsample", "planet_erosion_shaders" };
+        BuildCascadeUpsampleGraph(builder, cfg);
+
+        loom::CollectingSink sink{};
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        const loom::CompileInputs compileInputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, sink);
+        if (!compiled.has_value())
+        {
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), loom::RealizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+            .Debug = loom::LoomDebugModes{},
+        });
+        if (!realized.has_value())
+        {
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+        constexpr BufferUsageBits k_GpuUav = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        GraphicsResource coarseBuf{};
+        GraphicsResource fineBuf{};
+        GraphicsResource readbackBuf{};
+
+        const auto cleanup = [&]()
+        {
+            graph.reset();
+            for (const GraphicsResource h : { coarseBuf, fineBuf, readbackBuf })
+            {
+                if (h)
+                {
+                    rhi::OperationFuture reply = resources.DestroyResource(h);
+                    (void)resources.Wait(reply, planet::erosion::k_TimeoutNs);
+                }
+            }
+        };
+
+        const bool uploaded =
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::CascadeCoarseIn, std::as_bytes(coarse_field),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Cascade.CoarseIn", coarseBuf) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::CascadeFineOut, std::as_bytes(std::span{ out_fine }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Cascade.FineOut", fineBuf) &&
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(fineCount) * sizeof(float), "Erosion.Cascade.UpReadback", readbackBuf);
+        if (!uploaded)
+        {
+            cleanup();
+            return false;
+        }
+
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+        while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
+        {
+            const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+            (void)graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+            std::this_thread::yield();
+        }
+
+        if (!graph->Ready() || !TickPassGroup(*graph, resources, Keys::CascadeUpsampleGroup))
+        {
+            cleanup();
+            return false;
+        }
+
+        const bool readOk = ReadbackBytes(resources, *graph, fineBuf, readbackBuf, std::as_writable_bytes(std::span{ out_fine }));
+        cleanup();
+        return readOk;
     }
 }

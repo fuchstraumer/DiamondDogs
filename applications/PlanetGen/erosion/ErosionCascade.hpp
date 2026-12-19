@@ -47,6 +47,10 @@ namespace planet::erosion
                               float eps,
                               std::span<float> out_filled);
 
+    // Exact O(N) 2D Euclidean signed distance field (Felzenszwalb & Huttenlocher 2012).
+    // Negative on ocean cells, positive on land cells.
+    [[nodiscard]] std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height);
+
     // Adds blurred Gaussian fractal relief to land cells in patch.StartH before the erosion loop.
     // Fine levels (perturb_octaves > 1) scale the noise by the coarse slope.
     void ApplyInitialPerturbation(PatchData& patch,

@@ -10,7 +10,9 @@
 #include "ShaderLibrary.host.hpp"
 #include "geo/Strata.hpp"
 #include <cassert>
+#include <cmath>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -157,12 +159,16 @@ namespace
         AddErosionDispatch(ctx, "Erosion.PrePass.AmpGabor", "ErosionAmpGaborCS", ep::ErosionAmpGaborCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
             });
 
         AddErosionDispatch(ctx, "Erosion.PrePass.AmpPlains", "ErosionAmpPlainsCS", ep::ErosionAmpPlainsCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
                 pass.Bind("ScalarSrcIn", Keys::AmpRaw);
                 pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
                 pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
@@ -171,6 +177,8 @@ namespace
         AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHUplift", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
                 pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
@@ -179,6 +187,8 @@ namespace
         AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurVUplift", "ErosionAmpBlurVUpliftCS", ep::ErosionAmpBlurVUpliftCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
                 pass.Bind("ScalarSrcIn", Keys::AmpRaw);
                 pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
                 pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
@@ -189,12 +199,16 @@ namespace
             AddErosionDispatch(ctx, "Erosion.PrePass.AmpVolcano", "ErosionAmpVolcanoCS", ep::ErosionAmpVolcanoCS::Bindings, w, h,
                 [&](loom::DispatchBuilder& pass)
                 {
+                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                    pass.BindFrameStart("StepStateIn", Keys::StepState);
                     pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
                 });
 
             AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHVolcano", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
                 [&](loom::DispatchBuilder& pass)
                 {
+                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                    pass.BindFrameStart("StepStateIn", Keys::StepState);
                     pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
                     pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
                     pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
@@ -203,6 +217,8 @@ namespace
             AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurVBedrock", "ErosionAmpBlurVBedrockCS", ep::ErosionAmpBlurVBedrockCS::Bindings, w, h,
                 [&](loom::DispatchBuilder& pass)
                 {
+                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                    pass.BindFrameStart("StepStateIn", Keys::StepState);
                     pass.Bind("ScalarSrcIn", Keys::AmpRaw);
                     pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
                     pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
@@ -643,6 +659,270 @@ namespace planet::erosion
             assert(!state.Ice.InScratch);
             assert(!state.Water.InScratch);
             assert(!state.DrainArea.InScratch);
+        };
+
+        graph.AddSequence(Keys::MainSequence, buildSequence);
+    }
+
+    void BuildPerturbGraph(loom::GraphBuilder& graph, const PerturbGraphConfig& cfg)
+    {
+        const int64_t cellF1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(float));
+        const uint32_t partialGroups = static_cast<uint32_t>((cfg.CellCount + 255) / 256);
+        const int64_t partialBytes = static_cast<int64_t>(partialGroups) * static_cast<int64_t>(sizeof(float));
+
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Uniforms, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockH, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockB, .ByteSize = cellF1Bytes });
+
+        const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        {
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        };
+
+        declareFrame(Keys::PerturbTmp, cellF1Bytes);
+        declareFrame(Keys::PerturbOctave, cellF1Bytes);
+        declareFrame(Keys::PerturbPartial, partialBytes);
+        declareFrame(Keys::PerturbAccum, cellF1Bytes);
+        declareFrame(Keys::PerturbStats, static_cast<int64_t>(sizeof(float)));
+        declareFrame(Keys::PerturbMaxBits, static_cast<int64_t>(sizeof(uint32_t)));
+
+        const auto buildSequence = [&](loom::SequenceBuilder& seq)
+        {
+            seq.SetBindPrefix("Erosion.");
+            loom::PassGroupScope scope = seq.OpenGroup(Keys::PerturbGroup);
+
+            const uint32_t w = static_cast<uint32_t>(cfg.Width);
+            const uint32_t h = static_cast<uint32_t>(cfg.Height);
+            const uint32_t cells = static_cast<uint32_t>(cfg.CellCount);
+
+            for (int32_t o = 0; o < cfg.PerturbOctaves; ++o)
+            {
+                const double sigma = cfg.SigmaPerturbPx * std::pow(2.0, static_cast<double>(o));
+                const int32_t radius = std::max(1, static_cast<int32_t>(std::ceil(3.0 * sigma)));
+                const float invTwoSigma2 = static_cast<float>(0.5 / (sigma * sigma));
+                const uint32_t seed = 7u + (977u * static_cast<uint32_t>(o));
+                const float weight = static_cast<float>(std::pow(2.0, 0.8 * static_cast<double>(o)));
+
+                const ep::ErosionPerturbNoiseHCS::Params<planet_erosion_shaders::CookProfile::Spirv> hParams{ radius, seed, invTwoSigma2 };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.NoiseH.{}", o)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionPerturbNoiseHCS");
+                        pass.BindByName(ep::ErosionPerturbNoiseHCS::Bindings);
+                        pass.Bind("ScalarDstRW", Keys::PerturbTmp, loom::AccessModifier::WriteOnly);
+                        pass.StaticParams(hParams);
+                        pass.DispatchThreads(w, h, 1u);
+                    });
+
+                const ep::ErosionPerturbNoiseVCS::Params<planet_erosion_shaders::CookProfile::Spirv> vParams{ radius, invTwoSigma2 };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.NoiseV.{}", o)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionPerturbNoiseVCS");
+                        pass.BindByName(ep::ErosionPerturbNoiseVCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::PerturbTmp);
+                        pass.Bind("ScalarDstRW", Keys::PerturbOctave, loom::AccessModifier::WriteOnly);
+                        pass.StaticParams(vParams);
+                        pass.DispatchThreads(w, h, 1u);
+                    });
+
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.SumSq.{}", o)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionPerturbSumSquaresCS");
+                        pass.BindByName(ep::ErosionPerturbSumSquaresCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::PerturbOctave);
+                        pass.Bind("ScalarDstRW", Keys::PerturbPartial, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(partialGroups * 256u, 1u, 1u);
+                    });
+
+                const ep::ErosionPerturbFinalizeSumCS::Params<planet_erosion_shaders::CookProfile::Spirv> finParams{ partialGroups, cells };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.FinalizeSum.{}", o)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionPerturbFinalizeSumCS");
+                        pass.BindByName(ep::ErosionPerturbFinalizeSumCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::PerturbPartial);
+                        pass.StaticParams(finParams);
+                        pass.DispatchThreads(256u, 1u, 1u);
+                    });
+
+                const ep::ErosionPerturbAccumCS::Params<planet_erosion_shaders::CookProfile::Spirv> accParams
+                {
+                    weight,
+                    (o == 0) ? 1u : 0u,
+                    (o + 1 == cfg.PerturbOctaves) ? 1u : 0u,
+                };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.Accum.{}", o)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionPerturbAccumCS");
+                        pass.BindByName(ep::ErosionPerturbAccumCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::PerturbOctave);
+                        pass.StaticParams(accParams);
+                        pass.DispatchThreads(cells, 1u, 1u);
+                    });
+            }
+
+            const ep::ErosionPerturbApplyCS::Params<planet_erosion_shaders::CookProfile::Spirv> applyParams
+            {
+                static_cast<float>(cfg.PerturbM),
+                static_cast<float>(0.5 + cfg.SeaLevelOffsetM),
+                static_cast<float>(0.5 / cfg.DxM),
+                (cfg.PerturbOctaves > 1) ? 1u : 0u,
+            };
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Perturb.Apply"), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionPerturbApplyCS");
+                    pass.BindByName(ep::ErosionPerturbApplyCS::Bindings);
+                    pass.Bind("BedrockSrcIn", Keys::BedrockH);
+                    pass.Bind("BedrockDstRW", Keys::BedrockB, loom::AccessModifier::WriteOnly);
+                    pass.StaticParams(applyParams);
+                    pass.DispatchThreads(w, h, 1u);
+                });
+        };
+
+        graph.AddSequence(Keys::MainSequence, buildSequence);
+    }
+
+    void BuildCascadeSdfGraph(loom::GraphBuilder& graph, const CascadeSdfConfig& cfg)
+    {
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+        const int64_t cellCount = static_cast<int64_t>(cfg.Width) * static_cast<int64_t>(cfg.Height);
+        const int64_t cellF1Bytes = cellCount * static_cast<int64_t>(sizeof(float));
+        const int64_t zBytes = (cellCount + static_cast<int64_t>(std::max(cfg.Width, cfg.Height))) * static_cast<int64_t>(sizeof(float));
+
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CascadeMaskIn, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CascadeSdfOut, .ByteSize = cellF1Bytes });
+
+        const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        {
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        };
+
+        declareFrame(Keys::CascadeEdtV, cellCount * static_cast<int64_t>(sizeof(int32_t)));
+        declareFrame(Keys::CascadeEdtZ, zBytes);
+        declareFrame(Keys::CascadeTmp, cellF1Bytes);
+        declareFrame(Keys::CascadeDistA, cellF1Bytes);
+        declareFrame(Keys::CascadeDistB, cellF1Bytes);
+
+        const auto buildSequence = [&](loom::SequenceBuilder& seq)
+        {
+            seq.SetBindPrefix("Erosion.");
+            loom::PassGroupScope scope = seq.OpenGroup(Keys::CascadeSdfGroup);
+
+            const auto addEdtPass = [&](uint32_t targetOcean, loom::ResourceKey<loom::Buffer> outKey, std::string_view tag)
+            {
+                const ep::ErosionEdtInitCS::Params<planet_erosion_shaders::CookProfile::Spirv> initParams{ w, h, targetOcean };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Cascade.EdtInit.{}", tag)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionEdtInitCS");
+                        pass.BindByName(ep::ErosionEdtInitCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::CascadeMaskIn);
+                        pass.Bind("ScalarDstRW", outKey, loom::AccessModifier::WriteOnly);
+                        pass.StaticParams(initParams);
+                        pass.DispatchThreads(w, h, 1u);
+                    });
+
+                const ep::ErosionEdt1DCS::Params<planet_erosion_shaders::CookProfile::Spirv> colParams{ w, h, 0u };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Cascade.EdtCol.{}", tag)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionEdt1DCS");
+                        pass.BindByName(ep::ErosionEdt1DCS::Bindings);
+                        pass.Bind("ScalarSrcIn", outKey);
+                        pass.Bind("ScalarDstRW", Keys::CascadeTmp, loom::AccessModifier::WriteOnly);
+                        pass.StaticParams(colParams);
+                        pass.DispatchThreads(w, 1u, 1u);
+                    });
+
+                const ep::ErosionEdt1DCS::Params<planet_erosion_shaders::CookProfile::Spirv> rowParams{ w, h, 1u };
+                seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Cascade.EdtRow.{}", tag)), k_Trigger, k_Queue,
+                    [&](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionEdt1DCS");
+                        pass.BindByName(ep::ErosionEdt1DCS::Bindings);
+                        pass.Bind("ScalarSrcIn", Keys::CascadeTmp);
+                        pass.Bind("ScalarDstRW", outKey, loom::AccessModifier::WriteOnly);
+                        pass.StaticParams(rowParams);
+                        pass.DispatchThreads(h, 1u, 1u);
+                    });
+            };
+
+            addEdtPass(1u, Keys::CascadeDistA, "Ocean");
+            addEdtPass(0u, Keys::CascadeDistB, "Land");
+
+            const ep::ErosionSdfCombineCS::Params<planet_erosion_shaders::CookProfile::Spirv> combParams{ w, h };
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Cascade.SdfCombine"), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionSdfCombineCS");
+                    pass.BindByName(ep::ErosionSdfCombineCS::Bindings);
+                    pass.Bind("ScalarSrcIn", Keys::CascadeMaskIn);
+                    pass.Bind("ScalarDstRW", Keys::CascadeSdfOut, loom::AccessModifier::WriteOnly);
+                    pass.StaticParams(combParams);
+                    pass.DispatchThreads(w, h, 1u);
+                });
+        };
+
+        graph.AddSequence(Keys::MainSequence, buildSequence);
+    }
+
+    void BuildCascadeUpsampleGraph(loom::GraphBuilder& graph, const CascadeUpsampleConfig& cfg)
+    {
+        const int64_t coarseBytes = static_cast<int64_t>(cfg.CoarseWidth) * static_cast<int64_t>(cfg.CoarseHeight) * static_cast<int64_t>(sizeof(float));
+        const int64_t fineBytes = static_cast<int64_t>(cfg.FineWidth) * static_cast<int64_t>(cfg.FineHeight) * static_cast<int64_t>(sizeof(float));
+
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CascadeCoarseIn, .ByteSize = coarseBytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CascadeFineOut, .ByteSize = fineBytes });
+
+        const auto buildSequence = [&](loom::SequenceBuilder& seq)
+        {
+            seq.SetBindPrefix("Erosion.");
+            loom::PassGroupScope scope = seq.OpenGroup(Keys::CascadeUpsampleGroup);
+
+            const ep::ErosionUpsampleBSplineCS::Params<planet_erosion_shaders::CookProfile::Spirv> params
+            {
+                static_cast<uint32_t>(cfg.CoarseWidth),
+                static_cast<uint32_t>(cfg.CoarseHeight),
+                static_cast<uint32_t>(cfg.FineWidth),
+                static_cast<uint32_t>(cfg.FineHeight),
+                static_cast<float>(cfg.X0),
+                static_cast<float>(cfg.Y0),
+                static_cast<float>(cfg.InvZoom),
+                cfg.ClampMin,
+                cfg.HasClampMin ? 1u : 0u,
+            };
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Cascade.UpsampleBSpline"), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Shader("ErosionPatch", "ErosionUpsampleBSplineCS");
+                    pass.BindByName(ep::ErosionUpsampleBSplineCS::Bindings);
+                    pass.Bind("ScalarSrcIn", Keys::CascadeCoarseIn);
+                    pass.Bind("ScalarDstRW", Keys::CascadeFineOut, loom::AccessModifier::WriteOnly);
+                    pass.StaticParams(params);
+                    pass.DispatchThreads(static_cast<uint32_t>(cfg.FineWidth), static_cast<uint32_t>(cfg.FineHeight), 1u);
+                });
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);

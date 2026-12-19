@@ -250,6 +250,39 @@ StructuredBuffer<float> AmpBasinFillIn;
 [ls_resource_tags("SameAs:AmpVolcanoSites")]
 StructuredBuffer<VolcanoSiteGpu> AmpVolcanoSitesIn;
 
+// ==== [perturb] Optional one-shot GPU initial relief perturbation ====
+[ls_resource_tags("SameAs:PerturbAccum")]
+StructuredBuffer<float> PerturbAccumIn;
+[ls_resource_tags("SameAs:PerturbAccum")]
+RWStructuredBuffer<float> PerturbAccumRW;
+
+[ls_resource_tags("SameAs:PerturbStats")]
+StructuredBuffer<float> PerturbStatsIn;
+[ls_resource_tags("SameAs:PerturbStats Access:WriteOnly")]
+RWStructuredBuffer<float> PerturbStatsRW;
+
+[ls_resource_tags("SameAs:PerturbMaxBits")]
+StructuredBuffer<uint> PerturbMaxBitsIn;
+[ls_resource_tags("SameAs:PerturbMaxBits")]
+RWStructuredBuffer<uint> PerturbMaxBitsRW;
+
+// ==== [cascade] Optional one-shot GPU exact Euclidean SDF & cubic B-spline upsample ====
+[ls_resource_tags("SameAs:CascadeEdtV")]
+RWStructuredBuffer<int> CascadeEdtVRW;
+
+[ls_resource_tags("SameAs:CascadeEdtZ")]
+RWStructuredBuffer<float> CascadeEdtZRW;
+
+[ls_resource_tags("SameAs:CascadeDistA")]
+StructuredBuffer<float> CascadeDistAIn;
+[ls_resource_tags("SameAs:CascadeDistA Access:WriteOnly")]
+RWStructuredBuffer<float> CascadeDistARW;
+
+[ls_resource_tags("SameAs:CascadeDistB")]
+StructuredBuffer<float> CascadeDistBIn;
+[ls_resource_tags("SameAs:CascadeDistB Access:WriteOnly")]
+RWStructuredBuffer<float> CascadeDistBRW;
+
 [ls_resource_tags("SameAs:UpliftRate")]
 RWStructuredBuffer<float> UpliftRateRW;
 

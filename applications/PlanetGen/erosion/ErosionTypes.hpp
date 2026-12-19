@@ -227,6 +227,37 @@ namespace planet::erosion
         geo::StrataGpuModel StrataGpu;
     };
 
+    struct PerturbGraphConfig
+    {
+        int32_t Width;
+        int32_t Height;
+        int32_t CellCount;
+        double PerturbM;
+        double SeaLevelOffsetM;
+        double DxM;
+        double SigmaPerturbPx;
+        int32_t PerturbOctaves;
+    };
+
+    struct CascadeSdfConfig
+    {
+        int32_t Width;
+        int32_t Height;
+    };
+
+    struct CascadeUpsampleConfig
+    {
+        int32_t CoarseWidth;
+        int32_t CoarseHeight;
+        int32_t FineWidth;
+        int32_t FineHeight;
+        double X0;
+        double Y0;
+        double InvZoom;
+        float ClampMin;
+        bool HasClampMin;
+    };
+
     struct GraphConfig
     {
         int32_t Width;
@@ -295,9 +326,29 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };
         constexpr loom::ResourceKey<loom::Buffer> AmpMaskA{ "Erosion.AmpMaskA" };
 
+        constexpr loom::ResourceKey<loom::Buffer> PerturbAccum{ "Erosion.PerturbAccum" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbStats{ "Erosion.PerturbStats" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbMaxBits{ "Erosion.PerturbMaxBits" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbTmp{ "Erosion.PerturbTmp" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbOctave{ "Erosion.PerturbOctave" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbPartial{ "Erosion.PerturbPartial" };
+
+        constexpr loom::ResourceKey<loom::Buffer> CascadeEdtV{ "Erosion.CascadeEdtV" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeEdtZ{ "Erosion.CascadeEdtZ" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeDistA{ "Erosion.CascadeDistA" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeDistB{ "Erosion.CascadeDistB" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeMaskIn{ "Erosion.CascadeMaskIn" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeTmp{ "Erosion.CascadeTmp" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeSdfOut{ "Erosion.CascadeSdfOut" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeCoarseIn{ "Erosion.CascadeCoarseIn" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeFineOut{ "Erosion.CascadeFineOut" };
+
         constexpr loom::SequenceKey MainSequence{ "Erosion.MainSequence" };
         constexpr loom::PassGroupKey AmplifyGroup{ "Erosion.AmplifyGroup" };
         constexpr loom::PassGroupKey StepGroup{ "Erosion.StepGroup" };
+        constexpr loom::PassGroupKey PerturbGroup{ "Erosion.PerturbGroup" };
+        constexpr loom::PassGroupKey CascadeSdfGroup{ "Erosion.CascadeSdfGroup" };
+        constexpr loom::PassGroupKey CascadeUpsampleGroup{ "Erosion.CascadeUpsampleGroup" };
     }
 }
 
