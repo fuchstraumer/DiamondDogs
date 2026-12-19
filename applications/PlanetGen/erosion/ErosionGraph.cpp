@@ -119,7 +119,7 @@ namespace planet::erosion
 
         const auto makeKey = [&](std::string_view name) -> loom::PassKey
         {
-            return *loom::PassKey::FromName(graph, name);
+            return loom::PassKey::FromName(graph, name);
         };
 
         constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;

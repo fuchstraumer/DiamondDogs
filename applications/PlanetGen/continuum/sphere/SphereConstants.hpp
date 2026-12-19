@@ -239,8 +239,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
     constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
-    constexpr loom::ResourceKey<loom::Buffer> SmoothAKey{ "Sphere.SmoothA" };
-    constexpr loom::ResourceKey<loom::Buffer> SmoothBKey{ "Sphere.SmoothB" };
+    // ping-pong: members "Sphere.Smooth.0" and ".1"
+    constexpr loom::ResourceKey<loom::Buffer> SmoothKey{ "Sphere.Smooth" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectRangeKey{ "Sphere.AdvectRange" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeFluxKey{ "Sphere.EdgeFlux" };
@@ -258,13 +258,15 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
-    constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchBKey{ "Sphere.OceanStateScratchB" };
+    // the forearc dilation's two outputs; OceanStateScratch keeps OceanStepCS's undilated margin flag
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateAKey{ "Sphere.OceanStateDilateA" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateBKey{ "Sphere.OceanStateDilateB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcPartialKey{ "Sphere.ArcPartial" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBudgetKey{ "Sphere.ArcBudget" };
-    constexpr loom::ResourceKey<loom::Buffer> FlexStateAKey{ "Sphere.FlexStateA" };
-    constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
+    // ping-pong: members "Sphere.FlexState.0" and ".1"
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateKey{ "Sphere.FlexState" };
     constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };
 
     constexpr loom::ResourceKey<loom::Buffer> MarkerPoolKey{ "Sphere.MarkerPool" };

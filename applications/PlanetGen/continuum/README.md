@@ -485,7 +485,7 @@ per step. Every heavy pass is DRAM-bound (long-scoreboard stalls 85-97 %, DRAM 8
 | `MgSetupProbe` (26 colours x 2 axes x 5 passes; now `--gal-assemble=probe` only, "Direct assembly") | 260 | 34.5 |
 | `MgSetupRapL1`-`L7` and the rest of the setup | 36 | 13.4 |
 | BiCGStab iterations (two V-cycles each) | 208 per iteration | 9.3-9.9 per iteration |
-| `SmoothEdot_*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
+| `SmoothEdot.*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
 | Rest of the velocity group, transport, markers, prep | about 50 | 4.3 |
 
 `SmoothSweeps` grows as `(Lw/dx)^2`, so it is 4 times larger at each order; the probing count does not depend on the

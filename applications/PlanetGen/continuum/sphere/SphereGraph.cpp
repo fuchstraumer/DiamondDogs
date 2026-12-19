@@ -1,6 +1,5 @@
 #include "SphereGraph.hpp"
 #include "Iteration.hpp"
-#include "LoomError.hpp"
 #include "LoomKeys.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "SphereConstants.hpp"
@@ -16,11 +15,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <format>
 #include <iostream>
+#include <optional>
+#include <print>
 #include <span>
-#include <string>
-#include <string_view>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,6 +28,148 @@
 
 namespace continuum::sphere
 {
+
+    namespace
+    {
+        struct GraphBufferSizes
+        {
+            int64_t CellF1;
+            int64_t CellF2;
+            int64_t CellF4;
+            int64_t CellU4;
+            int64_t EdgeU2;
+            int64_t EdgeF1;
+            int64_t EdgeF4;
+            int64_t Partial;
+        };
+
+        GraphBufferSizes GetGraphBufferSizes(const GraphConfig& cfg)
+        {
+            const int64_t cellF1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(float));
+            const int64_t cellF2Bytes = cellF1Bytes * 2;
+            const int64_t cellF4Bytes = cellF1Bytes * 4;
+            const int64_t cellU4Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(uint32_t)) * 4;
+            const int64_t edgeU2Bytes = static_cast<int64_t>(cfg.EdgeCount) * static_cast<int64_t>(sizeof(uint32_t)) * 2;
+            const int64_t edgeF1Bytes = static_cast<int64_t>(cfg.EdgeCount) * static_cast<int64_t>(sizeof(float));
+            const int64_t edgeF4Bytes = edgeF1Bytes * 4;
+            const int64_t partialBytes = static_cast<int64_t>(cfg.PartialCount) * static_cast<int64_t>(sizeof(float));
+
+            return GraphBufferSizes
+            {
+                .CellF1 = cellF1Bytes,
+                .CellF2 = cellF2Bytes,
+                .CellF4 = cellF4Bytes,
+                .CellU4 = cellU4Bytes,
+                .EdgeU2 = edgeU2Bytes,
+                .EdgeF1 = edgeF1Bytes,
+                .EdgeF4 = edgeF4Bytes,
+                .Partial = partialBytes
+            };
+        }
+
+        void DeclareSameSizedPersistentBuffers(loom::GraphBuilder& graph, const std::span<const loom::ResourceKey<loom::Buffer>> keys, int64_t byteSize)
+        {
+            for (const auto& key : keys)
+            {
+                graph.Import(loom::BufferImportDeclaration{ .Key = key, .ByteSize = byteSize });
+            }
+        }
+
+        void ImportPersistentBuffers(loom::GraphBuilder& graph, const GraphConfig& cfg, const GraphBufferSizes& sizes)
+        {
+            using BufferKey = loom::ResourceKey<loom::Buffer>;
+            graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
+
+            auto F1SizedKeys = std::array<BufferKey, 12>
+            {
+                LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, BasinFillKey, LipDepositKey, BasinTargetKey,
+                FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey
+            };
+            DeclareSameSizedPersistentBuffers(graph, F1SizedKeys, sizes.CellF1);
+
+            graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
+
+            auto F4SizedKeys = std::array<BufferKey, 7>
+            {
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, PtDvKey
+            };
+            DeclareSameSizedPersistentBuffers(graph, F4SizedKeys, sizes.CellF4);
+
+            graph.Import(loom::BufferImportDeclaration{ .Key = CellEdgesKey, .ByteSize = sizes.CellU4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = sizes.CellU4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = sizes.EdgeU2 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = sizes.EdgeF4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = sizes.EdgeF4 });
+
+            graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
+
+            if (cfg.MarkerTileCount > 0)
+            {
+                const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
+                    * static_cast<int64_t>(sizeof(int32_t));
+                graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
+                graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
+                graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = sizes.CellF1 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = sizes.CellF4 });
+            }
+
+        }
+
+        void DeclarePersistentBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes, const GraphConfig& cfg)
+        {
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Persistent,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = cfg.PersistentCpuAccess,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        }
+
+        void DeclarePersistentCellBuffers(loom::GraphBuilder& graph, const GraphConfig& cfg, const GraphBufferSizes& sizes)
+        {
+            
+            DeclarePersistentBuffer(graph, CellLandKey, sizes.CellF1, cfg);
+            // Persistent graph-owned solve buffers (live across Prep -> PtBatch -> VelAndEdot)
+            DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
+            DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
+            DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
+            DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
+        }
+
+        void DeclarePerFrameBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        {
+            graph.Declare(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        }
+
+        loom::PingPong<loom::Buffer> DeclarePerFramePingPong(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes)
+        {
+            return graph.DeclarePingPong(loom::BufferDeclaration
+            {
+                .Key = key,
+                .Lifetime = loom::ResourceLifetime::Frame,
+                .Size = loom::SizeSource::Bytes(bytes),
+                .Cpu = loom::CpuAccess::None,
+                .HistoryDepth = 0,
+                .NoHistoryAction = loom::OnNoHistory::Invalid,
+            });
+        }
+    }
+
     bool MakeGraphConfig(const SphereMeshData& mesh,
                          const SphereSceneData& scene,
                          const MultigridData& mg,
@@ -39,8 +181,7 @@ namespace continuum::sphere
             1,
             static_cast<int32_t>(std::ceil((k_LwKm * k_LwKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
         const double hMeters = k_ChannelHMaxKm * 1000.0;
-        const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters)
-            / (12.0 * k_ChannelMuPaS);
+        const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters) / (12.0 * k_ChannelMuPaS);
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
         // Denudation shares the channel substeps; its peak coefficient is D * w_max.
         const double erosionPeak = options.ErosionDKm2PerMy * k_ErosionWMax;
@@ -54,7 +195,7 @@ namespace continuum::sphere
         {
             const double teM = options.FlexureTeKm * 1000.0;
             const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
-                / (12.0 * (1.0 - k_FlexurePoisson * k_FlexurePoisson));
+                / (12.0 * (1.0 - (k_FlexurePoisson * k_FlexurePoisson)));
             const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
             const double lambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
             const double c2d = 4.0 * lambdaKm2 / (mesh.DxKm * mesh.DxKm);
@@ -78,13 +219,14 @@ namespace continuum::sphere
             levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size() / 2u));
         }
 
+        levelGalEntries.reserve(mg.GalCols.size());
         for (const std::vector<uint32_t>& cols : mg.GalCols)
         {
             levelGalEntries.push_back(static_cast<int32_t>(cols.size()));
         }
 
         std::vector<int32_t> levelApEntries;
-
+        levelApEntries.reserve(mg.ApCols.size());
         for (const std::vector<uint32_t>& cols : mg.ApCols)
         {
             levelApEntries.push_back(static_cast<int32_t>(cols.size()));
@@ -92,15 +234,13 @@ namespace continuum::sphere
 
         if (options.Solver == SolverKind::Multigrid && levelCells.back() != k_GalDirectCells)
         {
-            std::cerr << std::format("PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}\n",
-                                     levelCells.back(), k_GalDirectCells);
+            std::println(stderr, "PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}", levelCells.back(), k_GalDirectCells);
             return false;
         }
 
         if (options.Solver == SolverKind::Multigrid && mg.ColourCount >= k_GalMaxColours)
         {
-            std::cerr << std::format("PlanetContinuumSphere: probe colouring needs more than {} colours\n",
-                                     k_GalMaxColours);
+            std::println(stderr, "PlanetContinuumSphere: probe colouring needs more than {} colours", k_GalMaxColours);
             return false;
         }
 
@@ -142,6 +282,7 @@ namespace continuum::sphere
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
         };
+
         return true;
     }
 
@@ -150,99 +291,19 @@ namespace continuum::sphere
                     std::vector<MgLevelKeys>& out_level_keys,
                     std::vector<DumpBuffer>& out_debug_dumps)
     {
-        const int64_t cellF1Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(float));
-        const int64_t cellF2Bytes = cellF1Bytes * 2;
-        const int64_t cellF4Bytes = cellF1Bytes * 4;
-        const int64_t cellU4Bytes = static_cast<int64_t>(cfg.CellCount) * static_cast<int64_t>(sizeof(uint32_t)) * 4;
-        const int64_t edgeU2Bytes = static_cast<int64_t>(cfg.EdgeCount) * static_cast<int64_t>(sizeof(uint32_t)) * 2;
-        const int64_t edgeF1Bytes = static_cast<int64_t>(cfg.EdgeCount) * static_cast<int64_t>(sizeof(float));
-        const int64_t edgeF4Bytes = edgeF1Bytes * 4;
-        const int64_t partialBytes = static_cast<int64_t>(cfg.PartialCount) * static_cast<int64_t>(sizeof(float));
-
-        // Imported persistent buffers
-        graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = CellPosKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = CellEdgesKey, .ByteSize = cellU4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = edgeU2Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = edgeF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = edgeF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = cellU4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrWKey, .ByteSize = cellF4Bytes });
-
-        graph.Import(loom::BufferImportDeclaration{ .Key = ThicknessKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = VolcKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = TraitKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = DamageKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = LipKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = BasinFillKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = LipDepositKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = BasinTargetKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
-        graph.Import(loom::BufferImportDeclaration{ .Key = EdotKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = cellF2Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = OceanElevKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
-        graph.Import(loom::BufferImportDeclaration{ .Key = FlexureOffsetKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = DynamicTopoKey, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = DriveAKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = DriveBKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = DriveKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = VelKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = PtDvKey, .ByteSize = cellF4Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
-
-        if (cfg.MarkerTileCount > 0)
-        {
-            const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
-                * static_cast<int64_t>(sizeof(int32_t));
-            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = cellF1Bytes * k_MarkerFamilyCount });
-            graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = cellF4Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = cellF4Bytes });
-        }
-
-        const auto declarePersistent = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
-        {
-            graph.Declare(loom::BufferDeclaration
-            {
-                .Key = key,
-                .Lifetime = loom::ResourceLifetime::Persistent,
-                .Size = loom::SizeSource::Bytes(bytes),
-                .Cpu = cfg.PersistentCpuAccess,
-                .HistoryDepth = 0,
-                .NoHistoryAction = loom::OnNoHistory::Invalid,
-            });
-        };
-
-        declarePersistent(CellLandKey, cellF1Bytes);
-
-        const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
-        {
-            graph.Declare(loom::BufferDeclaration
-            {
-                .Key = key,
-                .Lifetime = loom::ResourceLifetime::Frame,
-                .Size = loom::SizeSource::Bytes(bytes),
-                .Cpu = loom::CpuAccess::None,
-                .HistoryDepth = 0,
-                .NoHistoryAction = loom::OnNoHistory::Invalid,
-            });
-        };
-
-        // Persistent graph-owned solve buffers (live across Prep -> PtBatch -> VelAndEdot)
-        declarePersistent(CellCoeffKey, cellF4Bytes);
-        declarePersistent(CellForceKey, cellF4Bytes);
-        declarePersistent(CellGradKey, cellF4Bytes);
-        declarePersistent(EdgeTractionKey, edgeF4Bytes);
+        // Get sizes shared by most buffers
+        const GraphBufferSizes sizes = GetGraphBufferSizes(cfg);
+        // Import (provide) the cell and persistent buffers we made 
+        ImportPersistentBuffers(graph, cfg, sizes);
+        // Ask the backend to make (declare) the buffers we haven't made
+        DeclarePersistentCellBuffers(graph, cfg, sizes);
 
         // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys. The
         // pseudo-transient solve has no levels.
         const int32_t levelCount = cfg.LevelGalEntries.empty() ? 0 : static_cast<int32_t>(cfg.LevelCells.size());
         const auto runtimeKey = [&graph](const std::string& name)
         {
-            return *loom::ResourceKey<loom::Buffer>::FromName(graph, name);
+            return loom::ResourceKey<loom::Buffer>::FromName(graph, name);
         };
 
         out_level_keys.clear();
@@ -305,51 +366,51 @@ namespace continuum::sphere
                     .Key = keys.RestrictList,
                     .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
                 });
-                declarePersistent(keys.CellCoeff, f1 * 4);
+                DeclarePersistentBuffer(graph, keys.CellCoeff, f1 * 4, cfg);
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
             }
             else if (cfg.GalAssemble == GalAssembleKind::Probe)
             {
                 graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = f1 });
-                declarePersistent(GalProbeXKey, f1 * 4);
-                declarePersistent(GalProbeYKey, f1 * 4);
+                DeclarePersistentBuffer(graph, GalProbeXKey, f1 * 4, cfg);
+                DeclarePersistentBuffer(graph, GalProbeYKey, f1 * 4, cfg);
             }
 
             graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowStart, .ByteSize = (cells + 1) * 4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalCols, .ByteSize = galEntries * 4 });
-            declarePersistent(keys.GalBlocks, galEntries * 16);
+            DeclarePersistentBuffer(graph, keys.GalBlocks, galEntries * 16, cfg);
 
             // The residual and the transfer tables exist on every level but the coarsest
             if (level + 1 < levelCount)
             {
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongIdx, .ByteSize = f1 * 4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = f1 * 4 });
-                declarePersistent(keys.ProlongNorm, f1);
-                declarePersistent(keys.MgR, f1 * 4);
-                declarePersistent(keys.GalFrameW, f1 * 16);
+                DeclarePersistentBuffer(graph, keys.ProlongNorm, f1, cfg);
+                DeclarePersistentBuffer(graph, keys.MgR, f1 * 4, cfg);
+                DeclarePersistentBuffer(graph, keys.GalFrameW, f1 * 16, cfg);
                 const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
-                declarePersistent(keys.ApBlocks, apEntries * 16);
-                declarePersistent(keys.GalSmoothInv, f1 * 4);
+                DeclarePersistentBuffer(graph, keys.ApBlocks, apEntries * 16, cfg);
+                DeclarePersistentBuffer(graph, keys.GalSmoothInv, f1 * 4, cfg);
 
                 if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
                 {
-                    declarePersistent(keys.GalXF, f1 * 2);
-                    declarePersistent(keys.GalBlocksH, galEntries * 8);
-                    declarePersistent(keys.GalRowScale, f1);
+                    DeclarePersistentBuffer(graph, keys.GalXF, f1 * 2, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalBlocksH, galEntries * 8, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalRowScale, f1, cfg);
                 }
             }
 
-            declarePersistent(keys.MgX, f1 * 4);
-            declarePersistent(keys.MgB, f1 * 4);
+            DeclarePersistentBuffer(graph, keys.MgX, f1 * 4, cfg);
+            DeclarePersistentBuffer(graph, keys.MgB, f1 * 4, cfg);
 
             // the coarsest level's dense inverse, built once per setup
             if (level + 1 == levelCount)
             {
                 const int64_t unknowns = 2 * static_cast<int64_t>(k_GalDirectCells);
-                declarePersistent(keys.GalInverse, unknowns * unknowns * static_cast<int64_t>(sizeof(float)));
+                DeclarePersistentBuffer(graph, keys.GalInverse, unknowns * unknowns * static_cast<int64_t>(sizeof(float)), cfg);
             }
         }
 
@@ -359,7 +420,7 @@ namespace continuum::sphere
 
             for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
             {
-                declarePersistent(key, cellF4Bytes);
+                DeclarePersistentBuffer(graph, key, sizes.CellF4, cfg);
             }
         }
 
@@ -379,44 +440,64 @@ namespace continuum::sphere
                 const int64_t bytes = static_cast<int64_t>(cfg.LevelCells[static_cast<size_t>(level)]) * 16;
                 const std::string name = std::format("Sphere.Dbg.L{}.{}", k_DebugCopyLevel, k_DebugCopyNames[i]);
                 const loom::ResourceKey<loom::Buffer> key = runtimeKey(name);
-                declarePersistent(key, bytes);
+                DeclarePersistentBuffer(graph, key, bytes, cfg);
                 debugKeys.push_back(key);
                 out_debug_dumps.push_back(DumpBuffer{ name, key, bytes });
             }
         }
 
         // Frame-lifetime scratch buffers
-        declareFrame(PartialNormKey, partialBytes);
-        declareFrame(SmoothAKey, cellF2Bytes);
-        declareFrame(SmoothBKey, cellF2Bytes);
-        declareFrame(AdvectGradKey, cellF4Bytes);
-        declareFrame(AdvectRangeKey, cellF2Bytes);
-        declareFrame(EdgeFluxKey, edgeF1Bytes);
-        declareFrame(ScaleKey, cellF1Bytes);
-        declareFrame(ThicknessStage1Key, cellF1Bytes);
-        declareFrame(VolcStage1Key, cellF1Bytes);
-        declareFrame(TraitStage1Key, cellF1Bytes);
-        declareFrame(DamageStage1Key, cellF1Bytes);
-        declareFrame(LipStage1Key, cellF1Bytes);
-        declareFrame(BasinFillStage1Key, cellF1Bytes);
-        declareFrame(ThicknessScratchKey, cellF1Bytes);
-        declareFrame(VolcScratchKey, cellF1Bytes);
-        declareFrame(TraitScratchKey, cellF1Bytes);
-        declareFrame(DamageScratchKey, cellF1Bytes);
-        declareFrame(LipScratchKey, cellF1Bytes);
-        declareFrame(BasinFillScratchKey, cellF1Bytes);
-        declareFrame(OceanStateScratchKey, cellF2Bytes);
 
+        DeclarePerFrameBuffer(graph, ScaleKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, ThicknessStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, VolcStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, TraitStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, DamageStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, LipStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, BasinFillStage1Key, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, ThicknessScratchKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, VolcScratchKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, TraitScratchKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, DamageScratchKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, LipScratchKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, BasinFillScratchKey, sizes.CellF1);
+        const loom::PingPong<loom::Buffer> smoothRing = DeclarePerFramePingPong(graph, SmoothKey, sizes.CellF2);
+        DeclarePerFrameBuffer(graph, AdvectRangeKey, sizes.CellF2);
+        DeclarePerFrameBuffer(graph, OceanStateScratchKey, sizes.CellF2);
+        DeclarePerFrameBuffer(graph, AdvectGradKey, sizes.CellF4);
+        DeclarePerFrameBuffer(graph, EdgeFluxKey, sizes.EdgeF1);
+        DeclarePerFrameBuffer(graph, PartialNormKey, sizes.Partial);
+        // A declared resource that no pass uses gets no usage flags, and Realize fails on it: declare a buffer or ring
+        // only when a pass uses it
         if (cfg.ForearcDilatePasses > 0)
         {
-            declareFrame(OceanStateScratchBKey, cellF2Bytes);
+            DeclarePerFrameBuffer(graph, OceanStateDilateAKey, sizes.CellF2);
         }
 
-        declareFrame(ArcAKey, cellF1Bytes);
-        declarePersistent(ArcBKey, cellF1Bytes);
-        declareFrame(ArcPartialKey, partialBytes * 4);
-        declarePersistent(HotspotDepositKey, cellF2Bytes);
-        declareFrame(FlexStateAKey, cellF2Bytes);
+        if (cfg.ForearcDilatePasses > 1)
+        {
+            DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
+        }
+
+        DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF1);
+        DeclarePerFrameBuffer(graph, ArcPartialKey, sizes.Partial * 4);
+        // FlexureInit writes member 0 and FlexureCommit reads it, so member 0 is always used
+        std::optional<loom::PingPong<loom::Buffer>> flexRing;
+        loom::ResourceKey<loom::Buffer> flexInitial = FlexStateKey;
+
+        if (cfg.FlexureSweeps > 0)
+        {
+            flexRing.emplace(DeclarePerFramePingPong(graph, FlexStateKey, sizes.CellF2));
+            flexInitial = flexRing->Initial();
+        }
+        else
+        {
+            DeclarePerFrameBuffer(graph, FlexStateKey, sizes.CellF2);
+        }
+
+        
+        DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF1, cfg);
+        DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
 
         if (cfg.MarkerTileCount > 0)
         {
@@ -427,22 +508,17 @@ namespace continuum::sphere
             const int64_t migrateRecBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(k_MarkerRecordBytes);
             const int64_t migrateCellBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(sizeof(uint32_t));
 
-            declarePersistent(MarkerPoolKey, poolBytes);
-            declarePersistent(MarkerPageTableKey, tileU32Bytes);
-            declarePersistent(MarkerTileCountKey, tileU32Bytes);
+            DeclarePersistentBuffer(graph, MarkerPoolKey, poolBytes, cfg);
+            DeclarePersistentBuffer(graph, MarkerPageTableKey, tileU32Bytes, cfg);
+            DeclarePersistentBuffer(graph, MarkerTileCountKey, tileU32Bytes, cfg);
 
-            declareFrame(MarkerMigrateBufKey, migrateRecBytes);
-            declareFrame(MarkerMigrateCellKey, migrateCellBytes);
-            declareFrame(MarkerTileNeedKey, tileU32Bytes);
-            declareFrame(MarkerTraitRawKey, cellF1Bytes);
+            DeclarePerFrameBuffer(graph, MarkerMigrateBufKey, migrateRecBytes);
+            DeclarePerFrameBuffer(graph, MarkerMigrateCellKey, migrateCellBytes);
+            DeclarePerFrameBuffer(graph, MarkerTileNeedKey, tileU32Bytes);
+            DeclarePerFrameBuffer(graph, MarkerTraitRawKey, sizes.CellF1);
         }
 
-        if (cfg.FlexureSweeps > 0)
-        {
-            declareFrame(FlexStateBKey, cellF2Bytes);
-        }
-
-        declareFrame(FlexBaseKey, cellF1Bytes);
+        DeclarePerFrameBuffer(graph, FlexBaseKey, sizes.CellF1);
 
         // GPU map sheet image for FrameCapture
         graph.Declare(loom::ImageDeclaration
@@ -462,7 +538,7 @@ namespace continuum::sphere
 
         const auto makeKey = [&](std::string_view name) -> loom::PassKey
         {
-            return *loom::PassKey::FromName(graph, name);
+            return loom::PassKey::FromName(graph, name);
         };
 
         constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
@@ -567,12 +643,24 @@ namespace continuum::sphere
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
 
-                for (int32_t iter = 0; iter < k_PtBatchSize; ++iter)
+                // One pseudo-transient iteration is three passes: gradient, tractions, update
+                const auto ptIteration = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
                 {
-                    seq.AddDispatch(makeKey(std::format("Sphere.PtGrad_{}", iter)), k_Trigger, k_Queue, ptGrad);
-                    seq.AddDispatch(makeKey(std::format("Sphere.PtTraction_{}", iter)), k_Trigger, k_Queue, ptTraction);
-                    seq.AddDispatch(makeKey(std::format("Sphere.PtUpdate_{}", iter)), k_Trigger, k_Queue, ptUpdate);
-                }
+                    switch (iteration.Index % 3u)
+                    {
+                    case 0u:
+                        ptGrad(pass);
+                        break;
+                    case 1u:
+                        ptTraction(pass);
+                        break;
+                    default:
+                        ptUpdate(pass);
+                        break;
+                    }
+                };
+
+                seq.AddIterated(makeKey("Sphere.PtIter"), static_cast<uint32_t>(k_PtBatchSize) * 3u, k_Trigger, k_Queue, ptIteration);
 
                 // Final stress/grad refresh + residual norm
                 seq.AddDispatch(makeKey("Sphere.PtGradFinal"), k_Trigger, k_Queue, ptGrad);
@@ -1185,34 +1273,27 @@ namespace continuum::sphere
                 {
                     pass.Shader("ContinuumSphere", "PostSolveStrainCS");
                     pass.BindByName(sc::PostSolveStrainCS::Bindings);
-                    pass.Bind("SmoothOut", SmoothAKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("SmoothOut", smoothRing.Initial(), loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.PostSolveStrain"), k_Trigger, k_Queue, postStrain);
 
-                loom::ResourceKey<loom::Buffer> smoothSrc = SmoothAKey;
-                loom::ResourceKey<loom::Buffer> smoothDst = SmoothBKey;
-
-                for (int32_t sw = 0; sw < cfg.SmoothSweeps; ++sw)
+                const auto smoothPass = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
                 {
-                    const auto smoothPass = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ContinuumSphere", "SmoothEdotCS");
-                        pass.BindByName(sc::SmoothEdotCS::Bindings);
-                        pass.Bind("SmoothIn", smoothSrc);
-                        pass.Bind("SmoothOut", smoothDst, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.CellCount, 1, 1);
-                    };
-                    seq.AddDispatch(makeKey(std::format("Sphere.SmoothEdot_{}", sw)), k_Trigger, k_Queue, smoothPass);
-                    std::swap(smoothSrc, smoothDst);
-                }
+                    pass.Shader("ContinuumSphere", "SmoothEdotCS");
+                    pass.BindByName(sc::SmoothEdotCS::Bindings);
+                    pass.Bind("SmoothIn", smoothRing.Read(iteration));
+                    pass.Bind("SmoothOut", smoothRing.Write(iteration), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+                seq.AddIterated(makeKey("Sphere.SmoothEdot"), static_cast<uint32_t>(cfg.SmoothSweeps), k_Trigger, k_Queue, smoothPass);
 
                 const auto updateEdot = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "UpdateEdotCS");
                     pass.BindByName(sc::UpdateEdotCS::Bindings);
                     pass.BindFrameStart("ThicknessIn", ThicknessKey);
-                    pass.Bind("SmoothIn", smoothSrc);
+                    pass.Bind("SmoothIn", smoothRing.Last());
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.UpdateEdot"), k_Trigger, k_Queue, updateEdot);
@@ -1325,70 +1406,72 @@ namespace continuum::sphere
                                1u);
 
                 // Explicit Clark & Royden channel flow substeps ping-ponging Scratch <-> Stage1
-                loom::ResourceKey<loom::Buffer> chSrcT = ThicknessScratchKey;
-                loom::ResourceKey<loom::Buffer> chSrcV = VolcScratchKey;
-                loom::ResourceKey<loom::Buffer> chSrcTr = TraitScratchKey;
-                loom::ResourceKey<loom::Buffer> chSrcDmg = DamageScratchKey;
-                loom::ResourceKey<loom::Buffer> chSrcLip = LipScratchKey;
-                loom::ResourceKey<loom::Buffer> chSrcFill = BasinFillScratchKey;
-                loom::ResourceKey<loom::Buffer> chDstT = ThicknessStage1Key;
-                loom::ResourceKey<loom::Buffer> chDstV = VolcStage1Key;
-                loom::ResourceKey<loom::Buffer> chDstTr = TraitStage1Key;
-                loom::ResourceKey<loom::Buffer> chDstDmg = DamageStage1Key;
-                loom::ResourceKey<loom::Buffer> chDstLip = LipStage1Key;
-                loom::ResourceKey<loom::Buffer> chDstFill = BasinFillStage1Key;
-
-                for (int32_t sub = 0; sub < cfg.ChannelSubsteps; ++sub)
+                // The six state buffers are the advect stages' outputs, so they cannot be ring members: each substep
+                // picks its source set by parity. Substep s reads set (s % 2) and writes the other set.
+                struct StateSet
                 {
-                    const auto chFlux = [&](loom::DispatchBuilder& pass)
+                    loom::ResourceKey<loom::Buffer> Thickness;
+                    loom::ResourceKey<loom::Buffer> Volc;
+                    loom::ResourceKey<loom::Buffer> Trait;
+                    loom::ResourceKey<loom::Buffer> Damage;
+                    loom::ResourceKey<loom::Buffer> Lip;
+                    loom::ResourceKey<loom::Buffer> BasinFill;
+                };
+
+                const std::array<StateSet, 2> channelSets
+                {
+                    StateSet{ ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey, LipScratchKey, BasinFillScratchKey },
+                    StateSet{ ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key, BasinFillStage1Key },
+                };
+
+                // One substep is two passes: edge flux, then apply
+                const auto channelSubstep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+                {
+                    const uint32_t substep = iteration.Index / 2u;
+                    const StateSet& src = channelSets[substep % 2u];
+                    const StateSet& dst = channelSets[(substep + 1u) % 2u];
+
+                    if ((iteration.Index % 2u) == 0u)
                     {
                         pass.Shader("ContinuumSphere", "ChannelFluxCS");
                         pass.BindByName(sc::ChannelFluxCS::Bindings);
-                        pass.Bind("ThicknessIn", chSrcT);
+                        pass.Bind("ThicknessIn", src.Thickness);
                         pass.DispatchThreads(cfg.EdgeCount, 1, 1);
-                    };
+                        return;
+                    }
 
-                    const auto chApply = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ContinuumSphere", "ChannelApplyCS");
-                        pass.BindByName(sc::ChannelApplyCS::Bindings);
-                        pass.Bind("ThicknessIn", chSrcT);
-                        pass.Bind("VolcIn", chSrcV);
-                        pass.Bind("TraitIn", chSrcTr);
-                        pass.Bind("DamageIn", chSrcDmg);
-                        pass.Bind("LipIn", chSrcLip);
-                        pass.Bind("BasinFillIn", chSrcFill);
-                        pass.Bind("ThicknessOut", chDstT, loom::AccessModifier::WriteOnly);
-                        pass.Bind("VolcOut", chDstV, loom::AccessModifier::WriteOnly);
-                        pass.Bind("TraitOut", chDstTr, loom::AccessModifier::WriteOnly);
-                        pass.Bind("DamageOut", chDstDmg, loom::AccessModifier::WriteOnly);
-                        pass.Bind("LipOut", chDstLip, loom::AccessModifier::WriteOnly);
-                        pass.Bind("BasinFillOut", chDstFill, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.CellCount, 1, 1);
-                    };
+                    pass.Shader("ContinuumSphere", "ChannelApplyCS");
+                    pass.BindByName(sc::ChannelApplyCS::Bindings);
+                    pass.Bind("ThicknessIn", src.Thickness);
+                    pass.Bind("VolcIn", src.Volc);
+                    pass.Bind("TraitIn", src.Trait);
+                    pass.Bind("DamageIn", src.Damage);
+                    pass.Bind("LipIn", src.Lip);
+                    pass.Bind("BasinFillIn", src.BasinFill);
+                    pass.Bind("ThicknessOut", dst.Thickness, loom::AccessModifier::WriteOnly);
+                    pass.Bind("VolcOut", dst.Volc, loom::AccessModifier::WriteOnly);
+                    pass.Bind("TraitOut", dst.Trait, loom::AccessModifier::WriteOnly);
+                    pass.Bind("DamageOut", dst.Damage, loom::AccessModifier::WriteOnly);
+                    pass.Bind("LipOut", dst.Lip, loom::AccessModifier::WriteOnly);
+                    pass.Bind("BasinFillOut", dst.BasinFill, loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
 
-                    seq.AddDispatch(makeKey(std::format("Sphere.ChFlux_{}", sub)), k_Trigger, k_Queue, chFlux);
-                    seq.AddDispatch(makeKey(std::format("Sphere.ChApply_{}", sub)), k_Trigger, k_Queue, chApply);
-
-                    std::swap(chSrcT, chDstT);
-                    std::swap(chSrcV, chDstV);
-                    std::swap(chSrcTr, chDstTr);
-                    std::swap(chSrcDmg, chDstDmg);
-                    std::swap(chSrcLip, chDstLip);
-                    std::swap(chSrcFill, chDstFill);
-                }
+                const uint32_t channelSubsteps = static_cast<uint32_t>(cfg.ChannelSubsteps);
+                seq.AddIterated(makeKey("Sphere.Channel"), channelSubsteps * 2u, k_Trigger, k_Queue, channelSubstep);
+                const StateSet& channelFinal = channelSets[channelSubsteps % 2u];
 
                 // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip/BasinFill
                 const auto copyBack = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "CopyStateCS");
                     pass.BindByName(sc::CopyStateCS::Bindings);
-                    pass.Bind("ThicknessIn", chSrcT);
-                    pass.Bind("VolcIn", chSrcV);
-                    pass.Bind("TraitIn", chSrcTr);
-                    pass.Bind("DamageIn", chSrcDmg);
-                    pass.Bind("LipIn", chSrcLip);
-                    pass.Bind("BasinFillIn", chSrcFill);
+                    pass.Bind("ThicknessIn", channelFinal.Thickness);
+                    pass.Bind("VolcIn", channelFinal.Volc);
+                    pass.Bind("TraitIn", channelFinal.Trait);
+                    pass.Bind("DamageIn", channelFinal.Damage);
+                    pass.Bind("LipIn", channelFinal.Lip);
+                    pass.Bind("BasinFillIn", channelFinal.BasinFill);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.CopyState"), k_Trigger, k_Queue, copyBack);
@@ -1420,23 +1503,29 @@ namespace continuum::sphere
                 };
                 seq.AddDispatch(makeKey("Sphere.OceanStep"), k_Trigger, k_Queue, oceanStep);
 
-                // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree
-                loom::ResourceKey<loom::Buffer> oceanSrc = OceanStateScratchKey;
-                loom::ResourceKey<loom::Buffer> oceanDst = OceanStateScratchBKey;
-
-                for (int32_t sw = 0; sw < cfg.ForearcDilatePasses; ++sw)
+                // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree. Pass i writes
+                // DilateA (even i) or DilateB (odd i) and reads what pass i - 1 wrote; pass 0 reads OceanStateScratch.
+                // No pass writes OceanStateScratch, so it keeps OceanStepCS's undilated margin flag for the
+                // denudation passes (HasOceanNeighbour). A ring cannot do this: its first source must be a member.
+                const std::array<loom::ResourceKey<loom::Buffer>, 2> dilateOut{ OceanStateDilateAKey, OceanStateDilateBKey };
+                const auto forearcDilate = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
                 {
-                    const auto forearcDilate = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ContinuumSphere", "ForearcDilateCS");
-                        pass.BindByName(sc::ForearcDilateCS::Bindings);
-                        pass.Bind("OceanStateIn", oceanSrc);
-                        pass.Bind("OceanStateOut", oceanDst, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.CellCount, 1, 1);
-                    };
-                    seq.AddDispatch(makeKey(std::format("Sphere.ForearcDilate_{}", sw)), k_Trigger, k_Queue, forearcDilate);
-                    std::swap(oceanSrc, oceanDst);
+                    const loom::ResourceKey<loom::Buffer> src = (iteration.Index == 0u) ? OceanStateScratchKey : dilateOut[(iteration.Index - 1u) % 2u];
+                    pass.Shader("ContinuumSphere", "ForearcDilateCS");
+                    pass.BindByName(sc::ForearcDilateCS::Bindings);
+                    pass.Bind("OceanStateIn", src);
+                    pass.Bind("OceanStateOut", dilateOut[iteration.Index % 2u], loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+
+                const uint32_t dilatePasses = static_cast<uint32_t>(cfg.ForearcDilatePasses);
+
+                if (dilatePasses > 0u)
+                {
+                    seq.AddIterated(makeKey("Sphere.ForearcDilate"), dilatePasses, k_Trigger, k_Queue, forearcDilate);
                 }
+
+                const loom::ResourceKey<loom::Buffer> oceanSrc = (dilatePasses > 0u) ? dilateOut[(dilatePasses - 1u) % 2u] : OceanStateScratchKey;
 
                 // Propagate coastal subduction arc signal ~160 km inland (min 1 cell)
                 loom::ResourceKey<loom::Buffer> arcSrc = initialArcKey;
@@ -1604,33 +1693,30 @@ namespace continuum::sphere
                 {
                     pass.Shader("ContinuumSphere", "FlexureInitCS");
                     pass.BindByName(sc::FlexureInitCS::Bindings);
-                    pass.Bind("FlexStateOut", FlexStateAKey, loom::AccessModifier::WriteOnly);
+                    pass.Bind("FlexStateOut", flexInitial, loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.FlexureInit"), k_Trigger, k_Queue, flexInit);
 
-                loom::ResourceKey<loom::Buffer> flexSrc = FlexStateAKey;
-                loom::ResourceKey<loom::Buffer> flexDst = FlexStateBKey;
-
-                for (int32_t sw = 0; sw < cfg.FlexureSweeps; ++sw)
+                const auto flexStep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
                 {
-                    const auto flexStep = [&](loom::DispatchBuilder& pass)
-                    {
-                        pass.Shader("ContinuumSphere", "FlexureStepCS");
-                        pass.BindByName(sc::FlexureStepCS::Bindings);
-                        pass.Bind("FlexStateIn", flexSrc);
-                        pass.Bind("FlexStateOut", flexDst, loom::AccessModifier::WriteOnly);
-                        pass.DispatchThreads(cfg.CellCount, 1, 1);
-                    };
-                    seq.AddDispatch(makeKey(std::format("Sphere.FlexureStep_{}", sw)), k_Trigger, k_Queue, flexStep);
-                    std::swap(flexSrc, flexDst);
+                    pass.Shader("ContinuumSphere", "FlexureStepCS");
+                    pass.BindByName(sc::FlexureStepCS::Bindings);
+                    pass.Bind("FlexStateIn", flexRing->Read(iteration));
+                    pass.Bind("FlexStateOut", flexRing->Write(iteration), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(cfg.CellCount, 1, 1);
+                };
+
+                if (cfg.FlexureSweeps > 0)
+                {
+                    seq.AddIterated(makeKey("Sphere.FlexureStep"), static_cast<uint32_t>(cfg.FlexureSweeps), k_Trigger, k_Queue, flexStep);
                 }
 
                 const auto flexCommit = [&](loom::DispatchBuilder& pass)
                 {
                     pass.Shader("ContinuumSphere", "FlexureCommitCS");
                     pass.BindByName(sc::FlexureCommitCS::Bindings);
-                    pass.Bind("FlexStateIn", flexSrc);
+                    pass.Bind("FlexStateIn", flexRing.has_value() ? flexRing->Last() : flexInitial);
                     pass.DispatchThreads(cfg.CellCount, 1, 1);
                 };
                 seq.AddDispatch(makeKey("Sphere.FlexureCommit"), k_Trigger, k_Queue, flexCommit);
