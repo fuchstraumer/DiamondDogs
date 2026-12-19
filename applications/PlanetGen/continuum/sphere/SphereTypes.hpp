@@ -331,6 +331,7 @@ namespace continuum::sphere
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
         bool DebugLevelCopies;
+        int32_t LevelCount;
     };
 
     // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.

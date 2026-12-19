@@ -308,6 +308,107 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
     constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
 
+    // Static pass keys (level- and index-variant passes use loom::PassKey::FromName at graph build time).
+    constexpr loom::PassKey MantleDrivePassKey{ "Sphere.MantleDrive" };
+    constexpr loom::PassKey PrepCellsPassKey{ "Sphere.PrepCells" };
+    constexpr loom::PassKey PrepCellLandPassKey{ "Sphere.PrepCellLand" };
+    constexpr loom::PassKey PrepForcePassKey{ "Sphere.PrepForce" };
+    constexpr loom::PassKey RhsNormPassKey{ "Sphere.RhsNorm" };
+    constexpr loom::PassKey RhsNormFinishPassKey{ "Sphere.RhsNormFinish" };
+
+    constexpr loom::PassKey PtIterPassKey{ "Sphere.PtIter" };
+    constexpr loom::PassKey PtGradFinalPassKey{ "Sphere.PtGradFinal" };
+    constexpr loom::PassKey PtTractionFinalPassKey{ "Sphere.PtTractionFinal" };
+    constexpr loom::PassKey PtResidNormPassKey{ "Sphere.PtResidNorm" };
+    constexpr loom::PassKey PtResidFinishPassKey{ "Sphere.PtResidFinish" };
+
+    constexpr loom::PassKey MgSetupProbePassKey{ "Sphere.MgSetupProbe" };
+    constexpr loom::PassKey MgSetupAssembleL0PassKey{ "Sphere.MgSetupAssembleL0" };
+    constexpr loom::PassKey MgSetupInvertPassKey{ "Sphere.MgSetupInvert" };
+
+    constexpr loom::PassKey BicgInitVelGradPassKey{ "Sphere.BicgInitVelGrad" };
+    constexpr loom::PassKey BicgInitVelTractionPassKey{ "Sphere.BicgInitVelTraction" };
+    constexpr loom::PassKey BicgInitResidualPassKey{ "Sphere.BicgInitResidual" };
+    constexpr loom::PassKey BicgInitR0PassKey{ "Sphere.BicgInitR0" };
+    constexpr loom::PassKey BicgInitZeroPPassKey{ "Sphere.BicgInitZeroP" };
+    constexpr loom::PassKey BicgInitZeroVPassKey{ "Sphere.BicgInitZeroV" };
+    constexpr loom::PassKey BicgInitScalarsPassKey{ "Sphere.BicgInitScalars" };
+    constexpr loom::PassKey BicgInitDotFFPartialPassKey{ "Sphere.BicgInitDotFFPartial" };
+    constexpr loom::PassKey BicgInitDotFFFinishPassKey{ "Sphere.BicgInitDotFFFinish" };
+    constexpr loom::PassKey BicgInitDotRRPartialPassKey{ "Sphere.BicgInitDotRRPartial" };
+    constexpr loom::PassKey BicgInitDotRRFinishPassKey{ "Sphere.BicgInitDotRRFinish" };
+
+    constexpr loom::PassKey BicgDotR0RPartialPassKey{ "Sphere.BicgDotR0RPartial" };
+    constexpr loom::PassKey BicgDotR0RFinishPassKey{ "Sphere.BicgDotR0RFinish" };
+    constexpr loom::PassKey BicgBetaPassKey{ "Sphere.BicgBeta" };
+    constexpr loom::PassKey BicgUpdatePPassKey{ "Sphere.BicgUpdateP" };
+    constexpr loom::PassKey BicgCopyPToBPassKey{ "Sphere.BicgCopyPToB" };
+    constexpr loom::PassKey BicgCopyXToPhPassKey{ "Sphere.BicgCopyXToPh" };
+    constexpr loom::PassKey BicgApplyPhGradPassKey{ "Sphere.BicgApplyPhGrad" };
+    constexpr loom::PassKey BicgApplyPhTractionPassKey{ "Sphere.BicgApplyPhTraction" };
+    constexpr loom::PassKey BicgApplyPhApplyPassKey{ "Sphere.BicgApplyPhApply" };
+    constexpr loom::PassKey BicgDotR0VPartialPassKey{ "Sphere.BicgDotR0VPartial" };
+    constexpr loom::PassKey BicgDotR0VFinishPassKey{ "Sphere.BicgDotR0VFinish" };
+    constexpr loom::PassKey BicgAlphaPassKey{ "Sphere.BicgAlpha" };
+    constexpr loom::PassKey BicgUpdateSPassKey{ "Sphere.BicgUpdateS" };
+    constexpr loom::PassKey BicgCopySToBPassKey{ "Sphere.BicgCopySToB" };
+    constexpr loom::PassKey BicgCopyXToShPassKey{ "Sphere.BicgCopyXToSh" };
+    constexpr loom::PassKey BicgApplyShGradPassKey{ "Sphere.BicgApplyShGrad" };
+    constexpr loom::PassKey BicgApplyShTractionPassKey{ "Sphere.BicgApplyShTraction" };
+    constexpr loom::PassKey BicgApplyShApplyPassKey{ "Sphere.BicgApplyShApply" };
+    constexpr loom::PassKey BicgDotTSPartialPassKey{ "Sphere.BicgDotTSPartial" };
+    constexpr loom::PassKey BicgDotTSFinishPassKey{ "Sphere.BicgDotTSFinish" };
+    constexpr loom::PassKey BicgDotTTPartialPassKey{ "Sphere.BicgDotTTPartial" };
+    constexpr loom::PassKey BicgDotTTFinishPassKey{ "Sphere.BicgDotTTFinish" };
+    constexpr loom::PassKey BicgOmegaPassKey{ "Sphere.BicgOmega" };
+    constexpr loom::PassKey BicgUpdateXRPassKey{ "Sphere.BicgUpdateXR" };
+    constexpr loom::PassKey BicgDotRRPartialPassKey{ "Sphere.BicgDotRRPartial" };
+    constexpr loom::PassKey BicgDotRRFinishPassKey{ "Sphere.BicgDotRRFinish" };
+
+    constexpr loom::PassKey SolveFinalGradPassKey{ "Sphere.SolveFinalGrad" };
+
+    constexpr loom::PassKey PostSolveStrainPassKey{ "Sphere.PostSolveStrain" };
+    constexpr loom::PassKey SmoothEdotPassKey{ "Sphere.SmoothEdot" };
+    constexpr loom::PassKey UpdateEdotPassKey{ "Sphere.UpdateEdot" };
+
+    constexpr loom::PassKey AdvectGradS1PassKey{ "Sphere.AdvectGrad_S1" };
+    constexpr loom::PassKey AdvectFluxS1PassKey{ "Sphere.AdvectFlux_S1" };
+    constexpr loom::PassKey AdvectPosS1PassKey{ "Sphere.AdvectPos_S1" };
+    constexpr loom::PassKey AdvectApplyS1PassKey{ "Sphere.AdvectApply_S1" };
+    constexpr loom::PassKey AdvectGradS2PassKey{ "Sphere.AdvectGrad_S2" };
+    constexpr loom::PassKey AdvectFluxS2PassKey{ "Sphere.AdvectFlux_S2" };
+    constexpr loom::PassKey AdvectPosS2PassKey{ "Sphere.AdvectPos_S2" };
+    constexpr loom::PassKey AdvectApplyS2PassKey{ "Sphere.AdvectApply_S2" };
+    constexpr loom::PassKey ChannelPassKey{ "Sphere.Channel" };
+    constexpr loom::PassKey CopyStatePassKey{ "Sphere.CopyState" };
+    constexpr loom::PassKey MantleDepositPassKey{ "Sphere.MantleDeposit" };
+    constexpr loom::PassKey OceanStepPassKey{ "Sphere.OceanStep" };
+    constexpr loom::PassKey ForearcDilatePassKey{ "Sphere.ForearcDilate" };
+    constexpr loom::PassKey ArcDepositPassKey{ "Sphere.ArcDeposit" };
+    constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };
+    constexpr loom::PassKey ForearcSinkPassKey{ "Sphere.ForearcSink" };
+    constexpr loom::PassKey ForearcSinkFinishPassKey{ "Sphere.ForearcSinkFinish" };
+    constexpr loom::PassKey DenudeSinkPassKey{ "Sphere.DenudeSink" };
+    constexpr loom::PassKey DenudeSinkFinishPassKey{ "Sphere.DenudeSinkFinish" };
+    constexpr loom::PassKey DenudeDepositPassKey{ "Sphere.DenudeDeposit" };
+
+    constexpr loom::PassKey MarkerInitPoolPassKey{ "Sphere.MarkerInitPool" };
+    constexpr loom::PassKey MarkerSeedTilesPassKey{ "Sphere.MarkerSeedTiles" };
+    constexpr loom::PassKey MarkerInitSmoothTraitPassKey{ "Sphere.MarkerInitSmoothTrait" };
+    constexpr loom::PassKey MarkerClearFramePassKey{ "Sphere.MarkerClearFrame" };
+    constexpr loom::PassKey MarkerAdvectPassKey{ "Sphere.MarkerAdvect" };
+    constexpr loom::PassKey MarkerAllocTilesPassKey{ "Sphere.MarkerAllocTiles" };
+    constexpr loom::PassKey MarkerMigratePassKey{ "Sphere.MarkerMigrate" };
+    constexpr loom::PassKey MarkerTileSortAndP2GPassKey{ "Sphere.MarkerTileSortAndP2G" };
+    constexpr loom::PassKey MarkerSmoothTraitPassKey{ "Sphere.MarkerSmoothTrait" };
+    constexpr loom::PassKey MarkerReleaseEmptyPassKey{ "Sphere.MarkerReleaseEmpty" };
+
+    constexpr loom::PassKey FlexureInitPassKey{ "Sphere.FlexureInit" };
+    constexpr loom::PassKey FlexureStepPassKey{ "Sphere.FlexureStep" };
+    constexpr loom::PassKey FlexureCommitPassKey{ "Sphere.FlexureCommit" };
+
+    constexpr loom::PassKey RenderSheetPassKey{ "Sphere.RenderSheet" };
+
     constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
     constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };
     constexpr loom::ParamsKey<MarkerTileSortPushParams> MarkerTileSortPushKey{ "Sphere.MarkerTileSortPush" };
