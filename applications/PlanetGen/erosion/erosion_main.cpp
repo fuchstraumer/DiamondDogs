@@ -1,3 +1,4 @@
+#include "ErosionCascade.hpp"
 #include "ErosionGraph.hpp"
 #include "ErosionIo.hpp"
 #include "ErosionOptions.hpp"
@@ -52,6 +53,7 @@ namespace
         GraphicsResource Precip;
         GraphicsResource OceanBase;
         GraphicsResource EdgeInflow;
+        GraphicsResource CoarseRefH;
         GraphicsResource BedrockH;
         GraphicsResource SedimentH;
         GraphicsResource IceH;
@@ -84,6 +86,12 @@ namespace
                                      GraphicsResource staging,
                                      std::span<std::byte> dst);
     void DestroyBuffers(ResourceContext& resources, const SimBuffers& bufs);
+    [[nodiscard]] bool RunSingleLevel(HeadlessBoot& boot,
+                                      const planet::erosion::RunOptions& options,
+                                      planet::erosion::PatchData& patch,
+                                      const std::filesystem::path& output_dir,
+                                      double sigma_perturb_px,
+                                      planet::erosion::LevelOutputs& out_state);
 }
 
 int main(int argc, char** argv)
@@ -101,12 +109,10 @@ int main(int argc, char** argv)
 
     PatchData patch{};
 
-    if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
+    if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, options.ShelfFillM, patch))
     {
         return 1;
     }
-
-    const int32_t cellCount = patch.Width * patch.Height;
 
     HeadlessBoot boot{};
     bootstrap::DeviceConfig deviceConfig{};
@@ -128,392 +134,493 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const GraphConfig graphCfg
+    if (options.CascadeLevels <= 1)
     {
-        .Width = patch.Width,
-        .Height = patch.Height,
-        .CellCount = cellCount,
-        .AreaSolver = options.AreaSolver,
-        .FillPasses = options.FillPasses,
-        .AreaPasses = options.AreaPasses,
-        .StreamPasses = options.StreamPasses,
-    };
-
-    loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
-    BuildGraph(builder, graphCfg);
-
-    loom::CollectingSink sink{};
-    const rhi::Device& device = *boot.Device.Rhi().GetDevice();
-    const bootstrap::DeviceFilter filter = boot.Device.Filter();
-    const loom::CompileInputs compileInputs
-    {
-        .Bundle = boot.Content.Bundles().front().Bundle,
-        .Supports = filter.Supports,
-        .SupportsUser = filter.User,
-        .ShaderLimits = loom::ShaderLimitsOf(device),
-        .Limits = loom::LayoutLimitsOf(device),
-    };
-
-    std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, sink);
-
-    if (!compiled.has_value())
-    {
-        std::cerr << "PlanetErosionPatch: loom::Compile failed\n";
-        PrintDiagnostics(sink);
-        return 1;
+        LevelOutputs outState{};
+        return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, outState) ? 0 : 1;
     }
 
-    ResourceContext& resources = boot.Gpu.Resources();
-    const loom::RealizeInputs realizeInputs
+    const double baseDxM = patch.DxM;
+    PatchData currentPatch = std::move(patch);
+    LevelOutputs currentOut{};
+
+    for (int32_t lvl = 0; lvl < options.CascadeLevels; ++lvl)
     {
-        .Resources = resources,
-        .Device = device,
-        .FrameSlots = k_FrameSlots,
-        .Timestamps = loom::PassTimestamps::Off,
-        .Aliasing = loom::MemoryAliasing::On,
-        .Sink = sink,
-        .FrameTargets = {},
-        .TargetSettleSeconds = 0.0,
-        .Debug = loom::LoomDebugModes{},
-    };
+        RunOptions levelOpts = options;
+        const std::filesystem::path levelDir = options.OutputDir / std::format("level_{}", lvl);
 
-    loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
-
-    if (!realized.has_value())
-    {
-        std::cerr << "PlanetErosionPatch: loom::Graph::Realize failed\n";
-        PrintDiagnostics(sink);
-        return 1;
-    }
-
-    std::unique_ptr<loom::Graph> graph = std::move(*realized);
-
-    uint32_t flags = 0u;
-
-    if (patch.HasStrata)
-    {
-        flags |= k_FlagUseStrata;
-    }
-
-    if (options.AreaSolver == AreaMode::Exact)
-    {
-        flags |= k_FlagExactArea;
-    }
-
-    const double degToRad = std::numbers::pi / 180.0;
-    const UniformsHost uniforms
-    {
-        .Width = static_cast<uint32_t>(patch.Width),
-        .Height = static_cast<uint32_t>(patch.Height),
-        .CellCount = static_cast<uint32_t>(cellCount),
-        .Flags = flags,
-        .DxM = static_cast<float>(patch.DxM),
-        .InvDxM = static_cast<float>(1.0 / patch.DxM),
-        .CellAreaM2 = static_cast<float>(patch.DxM * patch.DxM),
-        .DtYr = static_cast<float>(options.DtYr),
-        .BaseK = static_cast<float>(options.BaseK),
-        .StreamM = static_cast<float>(options.StreamM),
-        .StreamN = static_cast<float>(options.StreamN),
-        .BaseDiffusivity = static_cast<float>(options.BaseDiffusivity),
-        .DefaultTalusTan = static_cast<float>(std::tan(options.DefaultTalusDeg * degToRad)),
-        .DefaultScreeTan = static_cast<float>(std::tan(options.DefaultScreeDeg * degToRad)),
-        .TalusRelax = static_cast<float>(options.TalusRelax),
-        .DepositionG = static_cast<float>(options.DepositionG),
-        .FillEpsM = static_cast<float>(options.FillEpsM),
-        .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
-        .UpliftScale = static_cast<float>(options.UpliftScale),
-        .PrecipScale = static_cast<float>(options.PrecipScale),
-        .OriginXM = static_cast<float>(patch.OriginXM),
-        .OriginYM = static_cast<float>(patch.OriginYM),
-        .FillLdsIters = static_cast<uint32_t>(options.FillLdsIters),
-        .AreaLdsIters = static_cast<uint32_t>(options.AreaLdsIters),
-        .MfdExponent = static_cast<float>(options.MfdExponent),
-        .StreamLdsIters = static_cast<uint32_t>(options.StreamLdsIters),
-        .Pad0 = 0u,
-        .Pad1 = 0u,
-    };
-
-    // Smooth sigma=2 px deterministic micro-perturbation on land (matches e0_reference.py).
-    if (options.PerturbM > 0.0)
-    {
-        constexpr int32_t k_Radius = 6;
-        constexpr double k_Sigma = 2.0;
-        std::array<double, (k_Radius * 2) + 1> kernel{};
-        double kSum = 0.0;
-
-        for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+        if (lvl == 0)
         {
-            const double w = std::exp(-0.5 * (static_cast<double>(k * k) / (k_Sigma * k_Sigma)));
-            kernel[static_cast<size_t>(k + k_Radius)] = w;
-            kSum += w;
+            levelOpts.MaxDevM = 0.0;
+        }
+        else
+        {
+            const int32_t zoom = (lvl == 1) ? 4 : 2;
+            const int32_t fineSize = 512;
+            const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
+            const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
+            currentPatch = UpsampleCascadeLevel(currentPatch, currentOut, roiX, roiY, zoom, fineSize, fineSize);
+            levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM);
+            levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
+            levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
         }
 
-        for (double& w : kernel)
+        const double sigmaPx = (lvl == 0) ? 2.0 : 1.5;
+        std::cout << std::format(
+            "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
+            lvl,
+            currentPatch.Width,
+            currentPatch.Height,
+            currentPatch.DxM,
+            levelOpts.DtYr,
+            levelOpts.MaxDevM);
+
+        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, currentOut))
         {
-            w /= kSum;
-        }
-
-        std::vector<double> rawNoise(static_cast<size_t>(cellCount), 0.0);
-
-        for (int32_t y = 0; y < patch.Height; ++y)
-        {
-            for (int32_t x = 0; x < patch.Width; ++x)
-            {
-                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-                uint32_t h = (static_cast<uint32_t>(x) * 0x9E3779B1u) ^ (static_cast<uint32_t>(y) * 0x85EBCA77u) ^ 7u;
-                h ^= h >> 16u;
-                h *= 0x7FEB352Du;
-                h ^= h >> 15u;
-                h *= 0x846CA68Bu;
-                h ^= h >> 16u;
-                rawNoise[idx] = (static_cast<double>(h >> 8u) * (2.0 / 16777216.0)) - 1.0;
-            }
-        }
-
-        std::vector<double> tmpNoise(static_cast<size_t>(cellCount), 0.0);
-        std::vector<double> smoothNoise(static_cast<size_t>(cellCount), 0.0);
-
-        for (int32_t y = 0; y < patch.Height; ++y)
-        {
-            for (int32_t x = 0; x < patch.Width; ++x)
-            {
-                double acc = 0.0;
-
-                for (int32_t k = -k_Radius; k <= k_Radius; ++k)
-                {
-                    const int32_t sx = std::clamp(x + k, 0, patch.Width - 1);
-                    acc += kernel[static_cast<size_t>(k + k_Radius)]
-                        * rawNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(sx)];
-                }
-
-                tmpNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
-            }
-        }
-
-        double maxAbs = 1.0e-12;
-
-        for (int32_t y = 0; y < patch.Height; ++y)
-        {
-            for (int32_t x = 0; x < patch.Width; ++x)
-            {
-                double acc = 0.0;
-
-                for (int32_t k = -k_Radius; k <= k_Radius; ++k)
-                {
-                    const int32_t sy = std::clamp(y + k, 0, patch.Height - 1);
-                    acc += kernel[static_cast<size_t>(k + k_Radius)]
-                        * tmpNoise[(static_cast<size_t>(sy) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)];
-                }
-
-                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-                smoothNoise[idx] = acc;
-                maxAbs = std::max(maxAbs, std::abs(acc));
-            }
-        }
-
-        const float minLand = static_cast<float>(0.5 + options.SeaLevelOffsetM);
-
-        for (int32_t y = 1; y + 1 < patch.Height; ++y)
-        {
-            for (int32_t x = 1; x + 1 < patch.Width; ++x)
-            {
-                const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-
-                if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f)
-                {
-                    const float delta = static_cast<float>((smoothNoise[idx] / maxAbs) * options.PerturbM);
-                    patch.StartH[idx] = std::max(minLand, patch.StartH[idx] + delta);
-                }
-            }
-        }
-    }
-
-    const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
-    const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
-    const std::vector<uint32_t> zeroProv(static_cast<size_t>(cellCount) * 4u, 0u);
-    std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
-
-    for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
-    {
-        if (patch.OceanBase[i] <= k_LandSentinel * 0.5f)
-        {
-            initArea[i] = uniforms.CellAreaM2 + patch.EdgeInflow[i];
-        }
-    }
-
-    constexpr BufferUsageBits k_GpuUav = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
-    SimBuffers bufs{};
-    const bool uploaded =
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
-                                   std::as_bytes(std::span{ &uniforms, 1u }),
-                                   BufferUsageBits::ComputeShaderUBO, ResourceDomain::CPUToGPU, "Erosion.Uniforms", bufs.Uniforms) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::StrataModel,
-                                   std::as_bytes(std::span{ &patch.StrataGpu, 1u }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataModel", bufs.StrataModel) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::UpliftRate,
-                                   std::as_bytes(std::span{ patch.UpliftRate }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.UpliftRate", bufs.UpliftRate) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::KMult,
-                                   std::as_bytes(std::span{ patch.KMult }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.KMult", bufs.KMult) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::Precip,
-                                   std::as_bytes(std::span{ patch.Precip }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Precip", bufs.Precip) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::OceanBase,
-                                   std::as_bytes(std::span{ patch.OceanBase }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.OceanBase", bufs.OceanBase) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::EdgeInflow,
-                                   std::as_bytes(std::span{ patch.EdgeInflow }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.EdgeInflow", bufs.EdgeInflow) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::BedrockH,
-                                   std::as_bytes(std::span{ patch.StartH }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.BedrockH", bufs.BedrockH) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::SedimentH,
-                                   std::as_bytes(std::span{ zeroFloats }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedimentH", bufs.SedimentH) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::IceH,
-                                   std::as_bytes(std::span{ zeroFloats }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceH", bufs.IceH) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::WearH,
-                                   std::as_bytes(std::span{ zeroFloats }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.WearH", bufs.WearH) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::SedProvenance,
-                                   std::as_bytes(std::span{ zeroProv }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedProvenance", bufs.SedProvenance) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::TransportDist,
-                                   std::as_bytes(std::span{ zeroFloats }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.TransportDist", bufs.TransportDist) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::WaterH,
-                                   std::as_bytes(std::span{ patch.StartH }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.WaterH", bufs.WaterH) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::DrainArea,
-                                   std::as_bytes(std::span{ initArea }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.DrainArea", bufs.DrainArea) &&
-        CreateAndSupplyBufferBytes(resources, *graph, Keys::RockLayer,
-                                   std::as_bytes(std::span{ zeroUints }),
-                                   k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockLayer", bufs.RockLayer) &&
-        CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Readback", bufs.Readback);
-
-    if (!uploaded)
-    {
-        std::cerr << "PlanetErosionPatch: buffer upload failed\n";
-        graph.reset();
-        DestroyBuffers(resources, bufs);
-        return 1;
-    }
-
-    const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
-
-    while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
-    {
-        const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
-        resources.Tick(std::span{ &pending, 1u });
-        (void)graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
-        std::this_thread::yield();
-    }
-
-    if (!graph->Ready())
-    {
-        std::cerr << "PlanetErosionPatch: graph did not become ready\n";
-        graph.reset();
-        DestroyBuffers(resources, bufs);
-        return 1;
-    }
-
-    const auto t0 = std::chrono::steady_clock::now();
-
-    for (int32_t step = 0; step < options.Steps; ++step)
-    {
-        if (!TickStepGroup(*graph, resources))
-        {
-            graph.reset();
-            DestroyBuffers(resources, bufs);
             return 1;
         }
     }
 
-    // Readback final state (implicitly waits on the last submitted step via graph.LastSubmit()).
-    std::vector<float> bedrockOut(static_cast<size_t>(cellCount), 0.0f);
-    std::vector<float> sedimentOut(static_cast<size_t>(cellCount), 0.0f);
-    std::vector<float> areaOut(static_cast<size_t>(cellCount), 0.0f);
-    std::vector<float> wearOut(static_cast<size_t>(cellCount), 0.0f);
-    std::vector<uint32_t> layerOut(static_cast<size_t>(cellCount), 0u);
-
-    const bool readOk =
-        ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ bedrockOut })) &&
-        ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ sedimentOut })) &&
-        ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ areaOut })) &&
-        ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ wearOut })) &&
-        ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ layerOut }));
-
-    const auto t1 = std::chrono::steady_clock::now();
-    const double wallSec = std::chrono::duration<double>(t1 - t0).count();
-
-    if (!readOk)
-    {
-        std::cerr << "PlanetErosionPatch: readback failed\n";
-        DestroyBuffers(resources, bufs);
-        return 1;
-    }
-
-    std::vector<float> heightOut(static_cast<size_t>(cellCount), 0.0f);
-    double landSum = 0.0;
-    double landMax = -1.0e30;
-    double sedMax = 0.0;
-    double wearMax = 0.0;
-    int64_t landCount = 0;
-
-    for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
-    {
-        const bool isLand = patch.OceanBase[i] <= k_LandSentinel * 0.5f;
-        const float h = isLand ? (bedrockOut[i] + sedimentOut[i]) : patch.SeafloorH[i];
-        heightOut[i] = h;
-
-        if (isLand)
-        {
-            landSum += static_cast<double>(h);
-            landMax = std::max(landMax, static_cast<double>(h));
-            sedMax = std::max(sedMax, static_cast<double>(sedimentOut[i]));
-            wearMax = std::max(wearMax, static_cast<double>(wearOut[i]));
-            ++landCount;
-        }
-    }
-
-    std::error_code ec;
-    std::filesystem::create_directories(options.OutputDir, ec);
-
-    const bool wroteOk =
-        WriteNpyFloat2D(options.OutputDir / "height_m.npy", patch.Height, patch.Width, heightOut) &&
-        WriteNpyFloat2D(options.OutputDir / "bedrock_m.npy", patch.Height, patch.Width, bedrockOut) &&
-        WriteNpyFloat2D(options.OutputDir / "sediment_m.npy", patch.Height, patch.Width, sedimentOut) &&
-        WriteNpyFloat2D(options.OutputDir / "area_m2.npy", patch.Height, patch.Width, areaOut) &&
-        WriteNpyFloat2D(options.OutputDir / "wear_m.npy", patch.Height, patch.Width, wearOut) &&
-        WriteNpyUint2D(options.OutputDir / "rock_layer.npy", patch.Height, patch.Width, layerOut) &&
-        WriteRunJson(options.OutputDir / "run.json", options, patch, wallSec);
-
-    const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;
-    std::cout << std::format(
-        "PlanetErosionPatch: {}x{} {} steps ({:.2f} My, area={}) in {:.3f} s ({:.2f} ms/step) | "
-        "land mean={:.1f} m max={:.1f} m | sed_max={:.1f} m wear_max={:.1f} m\n",
-        patch.Width,
-        patch.Height,
-        options.Steps,
-        static_cast<double>(options.Steps) * options.DtYr * 1.0e-6,
-        (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi",
-        wallSec,
-        (wallSec * 1000.0) / static_cast<double>(options.Steps),
-        meanLand,
-        landMax,
-        sedMax,
-        wearMax);
-
-    graph.reset();
-    DestroyBuffers(resources, bufs);
-    return wroteOk ? 0 : 1;
+    return 0;
 }
 
 namespace
 {
+    bool RunSingleLevel(HeadlessBoot& boot,
+                        const planet::erosion::RunOptions& options,
+                        planet::erosion::PatchData& patch,
+                        const std::filesystem::path& output_dir,
+                        double sigma_perturb_px,
+                        planet::erosion::LevelOutputs& out_state)
+    {
+        using namespace planet::erosion;
+        const int32_t cellCount = patch.Width * patch.Height;
+
+        double maxDiffusivity = options.BaseDiffusivity;
+
+        if (patch.HasStrata)
+        {
+            const uint32_t layerCount = std::min(patch.StrataGpu.Counts[1], geo::k_StrataMaxLayers);
+            const uint32_t totalLayers = layerCount + ((patch.StrataGpu.Counts[2] != 0u) ? 1u : 0u);
+
+            for (uint32_t i = 0u; i < totalLayers; ++i)
+            {
+                maxDiffusivity = std::max(maxDiffusivity, static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
+            }
+        }
+
+        const double maxDiffuseCfl = (maxDiffusivity * options.DtYr) / (patch.DxM * patch.DxM);
+        int32_t diffuseSubsteps = std::max(1, static_cast<int32_t>(std::ceil(maxDiffuseCfl / 0.20)));
+
+        if ((diffuseSubsteps & 1) == 0)
+        {
+            ++diffuseSubsteps;
+        }
+
+        if (diffuseSubsteps > 1)
+        {
+            std::cout << std::format(
+                "PlanetErosionPatch: diffusion CFL {:.3f} > 0.20 (D_max={:.4g} m^2/yr, dx={:.1f} m) -> substepping {}x\n",
+                maxDiffuseCfl,
+                maxDiffusivity,
+                patch.DxM,
+                diffuseSubsteps);
+        }
+
+        const GraphConfig graphCfg
+        {
+            .Width = patch.Width,
+            .Height = patch.Height,
+            .CellCount = cellCount,
+            .AreaSolver = options.AreaSolver,
+            .FillPasses = options.FillPasses,
+            .AreaPasses = options.AreaPasses,
+            .StreamPasses = options.StreamPasses,
+            .DiffuseSubsteps = diffuseSubsteps,
+        };
+
+        loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
+        BuildGraph(builder, graphCfg);
+
+        loom::CollectingSink sink{};
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        const loom::CompileInputs compileInputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, sink);
+
+        if (!compiled.has_value())
+        {
+            std::cerr << "PlanetErosionPatch: loom::Compile failed\n";
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        ResourceContext& resources = boot.Gpu.Resources();
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+            .Debug = loom::LoomDebugModes{},
+        };
+
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            std::cerr << "PlanetErosionPatch: loom::Graph::Realize failed\n";
+            PrintDiagnostics(sink);
+            return false;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+
+        uint32_t flags = 0u;
+
+        if (patch.HasStrata)
+        {
+            flags |= k_FlagUseStrata;
+        }
+
+        if (options.AreaSolver == AreaMode::Exact)
+        {
+            flags |= k_FlagExactArea;
+        }
+
+        const double degToRad = std::numbers::pi / 180.0;
+        const UniformsHost uniforms
+        {
+            .Width = static_cast<uint32_t>(patch.Width),
+            .Height = static_cast<uint32_t>(patch.Height),
+            .CellCount = static_cast<uint32_t>(cellCount),
+            .Flags = flags,
+            .DxM = static_cast<float>(patch.DxM),
+            .InvDxM = static_cast<float>(1.0 / patch.DxM),
+            .CellAreaM2 = static_cast<float>(patch.DxM * patch.DxM),
+            .DtYr = static_cast<float>(options.DtYr),
+            .BaseK = static_cast<float>(options.BaseK),
+            .StreamM = static_cast<float>(options.StreamM),
+            .StreamN = static_cast<float>(options.StreamN),
+            .BaseDiffusivity = static_cast<float>(options.BaseDiffusivity),
+            .DefaultTalusTan = static_cast<float>(std::tan(options.DefaultTalusDeg * degToRad)),
+            .DefaultScreeTan = static_cast<float>(std::tan(options.DefaultScreeDeg * degToRad)),
+            .TalusRelax = static_cast<float>(options.TalusRelax),
+            .DepositionG = static_cast<float>(options.DepositionG),
+            .FillEpsM = static_cast<float>(options.FillEpsM),
+            .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
+            .UpliftScale = static_cast<float>(options.UpliftScale),
+            .PrecipScale = static_cast<float>(options.PrecipScale),
+            .OriginXM = static_cast<float>(patch.OriginXM),
+            .OriginYM = static_cast<float>(patch.OriginYM),
+            .FillLdsIters = static_cast<uint32_t>(options.FillLdsIters),
+            .AreaLdsIters = static_cast<uint32_t>(options.AreaLdsIters),
+            .MfdExponent = static_cast<float>(options.MfdExponent),
+            .StreamLdsIters = static_cast<uint32_t>(options.StreamLdsIters),
+            .DiffuseDtYr = static_cast<float>(options.DtYr / static_cast<double>(diffuseSubsteps)),
+            .MaxDevM = static_cast<float>(options.MaxDevM),
+        };
+
+        if (options.PerturbM > 0.0)
+        {
+            constexpr int32_t k_Radius = 6;
+            std::array<double, (k_Radius * 2) + 1> kernel{};
+            double kSum = 0.0;
+
+            for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+            {
+                const double w = std::exp(-0.5 * (static_cast<double>(k * k) / (sigma_perturb_px * sigma_perturb_px)));
+                kernel[static_cast<size_t>(k + k_Radius)] = w;
+                kSum += w;
+            }
+
+            for (double& w : kernel)
+            {
+                w /= kSum;
+            }
+
+            std::vector<double> rawNoise(static_cast<size_t>(cellCount), 0.0);
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                    uint32_t h = (static_cast<uint32_t>(x) * 0x9E3779B1u) ^ (static_cast<uint32_t>(y) * 0x85EBCA77u) ^ 7u;
+                    h ^= h >> 16u;
+                    h *= 0x7FEB352Du;
+                    h ^= h >> 15u;
+                    h *= 0x846CA68Bu;
+                    h ^= h >> 16u;
+                    rawNoise[idx] = (static_cast<double>(h >> 8u) * (2.0 / 16777216.0)) - 1.0;
+                }
+            }
+
+            std::vector<double> tmpNoise(static_cast<size_t>(cellCount), 0.0);
+            std::vector<double> smoothNoise(static_cast<size_t>(cellCount), 0.0);
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    double acc = 0.0;
+
+                    for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+                    {
+                        const int32_t sx = std::clamp(x + k, 0, patch.Width - 1);
+                        acc += kernel[static_cast<size_t>(k + k_Radius)]
+                            * rawNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(sx)];
+                    }
+
+                    tmpNoise[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = acc;
+                }
+            }
+
+            double maxAbs = 1.0e-12;
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    double acc = 0.0;
+
+                    for (int32_t k = -k_Radius; k <= k_Radius; ++k)
+                    {
+                        const int32_t sy = std::clamp(y + k, 0, patch.Height - 1);
+                        acc += kernel[static_cast<size_t>(k + k_Radius)]
+                            * tmpNoise[(static_cast<size_t>(sy) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)];
+                    }
+
+                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                    smoothNoise[idx] = acc;
+                    maxAbs = std::max(maxAbs, std::abs(acc));
+                }
+            }
+
+            const float minLand = static_cast<float>(0.5 + options.SeaLevelOffsetM);
+
+            for (int32_t y = 1; y + 1 < patch.Height; ++y)
+            {
+                for (int32_t x = 1; x + 1 < patch.Width; ++x)
+                {
+                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+
+                    if (patch.OceanBase[idx] <= k_LandSentinel * 0.5f && patch.StartH[idx] >= minLand)
+                    {
+                        const float delta = static_cast<float>((smoothNoise[idx] / maxAbs) * options.PerturbM);
+                        patch.StartH[idx] = std::max(minLand, patch.StartH[idx] + delta);
+                    }
+                }
+            }
+        }
+
+        const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
+        const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
+        const std::vector<uint32_t> zeroProv(static_cast<size_t>(cellCount) * 4u, 0u);
+        std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> initWater(static_cast<size_t>(cellCount), 0.0f);
+
+        for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
+        {
+            if (patch.OceanBase[i] <= k_LandSentinel * 0.5f)
+            {
+                initArea[i] = (uniforms.CellAreaM2 * patch.Precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
+                initWater[i] = patch.StartH[i] + patch.InitialSediment[i];
+            }
+        }
+
+        constexpr BufferUsageBits k_GpuUav = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        SimBuffers bufs{};
+        const bool uploaded =
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
+                                       std::as_bytes(std::span{ &uniforms, 1u }),
+                                       BufferUsageBits::ComputeShaderUBO, ResourceDomain::CPUToGPU, "Erosion.Uniforms", bufs.Uniforms) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::StrataModel,
+                                       std::as_bytes(std::span{ &patch.StrataGpu, 1u }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataModel", bufs.StrataModel) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::UpliftRate,
+                                       std::as_bytes(std::span{ patch.UpliftRate }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.UpliftRate", bufs.UpliftRate) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::KMult,
+                                       std::as_bytes(std::span{ patch.KMult }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.KMult", bufs.KMult) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::Precip,
+                                       std::as_bytes(std::span{ patch.Precip }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Precip", bufs.Precip) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::OceanBase,
+                                       std::as_bytes(std::span{ patch.OceanBase }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.OceanBase", bufs.OceanBase) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::EdgeInflow,
+                                       std::as_bytes(std::span{ patch.EdgeInflow }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.EdgeInflow", bufs.EdgeInflow) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::CoarseRefH,
+                                       std::as_bytes(std::span{ patch.CoarseRefH }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoarseRefH", bufs.CoarseRefH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::BedrockH,
+                                       std::as_bytes(std::span{ patch.StartH }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.BedrockH", bufs.BedrockH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::SedimentH,
+                                       std::as_bytes(std::span{ patch.InitialSediment }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedimentH", bufs.SedimentH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::IceH,
+                                       std::as_bytes(std::span{ zeroFloats }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceH", bufs.IceH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::WearH,
+                                       std::as_bytes(std::span{ patch.InitialWear }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.WearH", bufs.WearH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::SedProvenance,
+                                       std::as_bytes(std::span{ zeroProv }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedProvenance", bufs.SedProvenance) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::TransportDist,
+                                       std::as_bytes(std::span{ zeroFloats }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.TransportDist", bufs.TransportDist) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::WaterH,
+                                       std::as_bytes(std::span{ initWater }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.WaterH", bufs.WaterH) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::DrainArea,
+                                       std::as_bytes(std::span{ initArea }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.DrainArea", bufs.DrainArea) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::RockLayer,
+                                       std::as_bytes(std::span{ zeroUints }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockLayer", bufs.RockLayer) &&
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Readback", bufs.Readback);
+
+        if (!uploaded)
+        {
+            std::cerr << "PlanetErosionPatch: buffer upload failed\n";
+            graph.reset();
+            DestroyBuffers(resources, bufs);
+            return false;
+        }
+
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (!graph->Ready() && std::chrono::steady_clock::now() < readyDeadline)
+        {
+            const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+            (void)graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+            std::this_thread::yield();
+        }
+
+        if (!graph->Ready())
+        {
+            std::cerr << "PlanetErosionPatch: graph did not become ready\n";
+            graph.reset();
+            DestroyBuffers(resources, bufs);
+            return false;
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (int32_t step = 0; step < options.Steps; ++step)
+        {
+            if (!TickStepGroup(*graph, resources))
+            {
+                graph.reset();
+                DestroyBuffers(resources, bufs);
+                return false;
+            }
+        }
+
+        out_state.BedrockH.assign(static_cast<size_t>(cellCount), 0.0f);
+        out_state.SedimentH.assign(static_cast<size_t>(cellCount), 0.0f);
+        out_state.DrainArea.assign(static_cast<size_t>(cellCount), 0.0f);
+        out_state.WearH.assign(static_cast<size_t>(cellCount), 0.0f);
+        out_state.RockLayer.assign(static_cast<size_t>(cellCount), 0u);
+
+        const bool readOk =
+            ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
+            ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
+            ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
+            ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
+            ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer }));
+
+        const auto t1 = std::chrono::steady_clock::now();
+        const double wallSec = std::chrono::duration<double>(t1 - t0).count();
+
+        if (!readOk)
+        {
+            std::cerr << "PlanetErosionPatch: readback failed\n";
+            graph.reset();
+            DestroyBuffers(resources, bufs);
+            return false;
+        }
+
+        std::vector<float> heightOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> oceanOut(static_cast<size_t>(cellCount), 0.0f);
+        double landSum = 0.0;
+        double landMax = -1.0e30;
+        double sedMax = 0.0;
+        double wearMax = 0.0;
+        int64_t landCount = 0;
+
+        const float seaThresh = static_cast<float>(options.SeaLevelOffsetM);
+
+        for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
+        {
+            const bool isUnpinned = patch.OceanBase[i] <= k_LandSentinel * 0.5f;
+            const float h = isUnpinned ? (out_state.BedrockH[i] + out_state.SedimentH[i]) : patch.SeafloorH[i];
+            const bool isLand = isUnpinned && (h > seaThresh);
+            heightOut[i] = h;
+            oceanOut[i] = isLand ? 0.0f : 1.0f;
+
+            if (isLand)
+            {
+                landSum += static_cast<double>(h);
+                landMax = std::max(landMax, static_cast<double>(h));
+                sedMax = std::max(sedMax, static_cast<double>(out_state.SedimentH[i]));
+                wearMax = std::max(wearMax, static_cast<double>(out_state.WearH[i]));
+                ++landCount;
+            }
+        }
+
+        std::error_code ec;
+        std::filesystem::create_directories(output_dir, ec);
+
+        const bool wroteOk =
+            WriteNpyFloat2D(output_dir / "height_m.npy", patch.Height, patch.Width, heightOut) &&
+            WriteNpyFloat2D(output_dir / "ocean.npy", patch.Height, patch.Width, oceanOut) &&
+            WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, out_state.BedrockH) &&
+            WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, out_state.SedimentH) &&
+            WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
+            WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
+            WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
+            WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
+
+        const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;
+        std::cout << std::format(
+            "PlanetErosionPatch: {}x{} {} steps ({:.2f} My, area={}) in {:.3f} s ({:.2f} ms/step) | "
+            "land mean={:.1f} m max={:.1f} m | sed_max={:.1f} m wear_max={:.1f} m\n",
+            patch.Width,
+            patch.Height,
+            options.Steps,
+            static_cast<double>(options.Steps) * options.DtYr * 1.0e-6,
+            (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi",
+            wallSec,
+            (wallSec * 1000.0) / static_cast<double>(options.Steps),
+            meanLand,
+            landMax,
+            sedMax,
+            wearMax);
+
+        graph.reset();
+        DestroyBuffers(resources, bufs);
+        return wroteOk;
+    }
+
     void PrintDiagnostics(const loom::CollectingSink& sink)
     {
         for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
@@ -668,6 +775,7 @@ namespace
             bufs.Precip,
             bufs.OceanBase,
             bufs.EdgeInflow,
+            bufs.CoarseRefH,
             bufs.BedrockH,
             bufs.SedimentH,
             bufs.IceH,

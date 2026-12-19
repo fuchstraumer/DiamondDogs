@@ -307,6 +307,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
     float area[4];
     float localA[4];
     uint2 inW[4];
+    uint landMask = 0u;
 
     [unroll]
     for (int r = 0; r < 4; ++r)
@@ -326,6 +327,11 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
             area[r] = ocean ? 0.0 : ScalarSrcIn[idx];
             localA[r] = ocean ? 0.0 : ((Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + EdgeInflowIn[idx]);
             inW[r] = ocean ? uint2(0u, 0u) : GatherIncomingMfdWeights(gx, gy, w, h);
+
+            if (!ocean)
+            {
+                landMask |= (1u << uint(r));
+            }
         }
     }
 
@@ -374,7 +380,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
         {
             float sum = localA[r];
 
-            if (sum > 0.0)
+            if ((landMask & (1u << uint(r))) != 0u)
             {
                 const int k = r + 1;
                 const uint lo = inW[r].x;

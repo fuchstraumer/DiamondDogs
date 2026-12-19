@@ -55,6 +55,8 @@ set_target_properties(planet_erosion_shaders PROPERTIES FOLDER "Applications/Pla
 
 add_executable(PlanetErosionPatch
     "erosion/erosion_main.cpp"
+    "erosion/ErosionCascade.cpp"
+    "erosion/ErosionCascade.hpp"
     "erosion/ErosionGraph.cpp"
     "erosion/ErosionGraph.hpp"
     "erosion/ErosionIo.cpp"

@@ -41,8 +41,14 @@ namespace planet::erosion
             .DepositionG = 0.0,
             .FillEpsM = 1.0e-3,
             .SeaLevelOffsetM = 0.0,
+            .ShelfFillM = 0.0,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
+            .MaxDevM = 0.0,
+            .CascadeLevels = 1,
+            .RoiCenterX = 0.5,
+            .RoiCenterY = 0.5,
+            .FinePerturbM = 2.0,
             .ValidationFull = false,
         };
     }
@@ -246,6 +252,14 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--shelf-fill-m")
+            {
+                if (!ParseDouble(val, out_options.ShelfFillM) || out_options.ShelfFillM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --shelf-fill-m '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--uplift-scale")
             {
                 if (!ParseDouble(val, out_options.UpliftScale))
@@ -259,6 +273,46 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.PrecipScale))
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --precip-scale '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--max-dev-m")
+            {
+                if (!ParseDouble(val, out_options.MaxDevM) || out_options.MaxDevM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --max-dev-m '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--cascade-levels")
+            {
+                if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 3)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --cascade-levels '{}' (use 1..3)\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--roi-x")
+            {
+                if (!ParseDouble(val, out_options.RoiCenterX) || out_options.RoiCenterX < 0.0 || out_options.RoiCenterX > 1.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --roi-x '{}' (use 0..1)\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--roi-y")
+            {
+                if (!ParseDouble(val, out_options.RoiCenterY) || out_options.RoiCenterY < 0.0 || out_options.RoiCenterY > 1.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --roi-y '{}' (use 0..1)\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--fine-perturb-m")
+            {
+                if (!ParseDouble(val, out_options.FinePerturbM) || out_options.FinePerturbM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-perturb-m '{}'\n", val);
                     return false;
                 }
             }
@@ -324,12 +378,32 @@ namespace
             "Usage: PlanetErosionPatch --patch-dir=<dir> --out=<dir> [options]\n"
             "  --steps=N                Simulation steps (default 200)\n"
             "  --dt-yr=F                Time step in years (default 15000)\n"
-            "  --area-mode=exact|jacobi Drainage area solver (default exact)\n"
-            "  --fill-passes=N          Planchon-Darboux dispatches per step (default 16)\n"
-            "  --area-passes=N          Area dispatches per step (default 32)\n"
-            "  --strata-model=<json>    Optional ddStrata JSON model\n"
+            "  --area-mode=jacobi|exact Drainage area solver (default jacobi)\n"
+            "  --fill-passes=N          Planchon-Darboux dispatches per step (default 8)\n"
+            "  --fill-lds-iters=N       Inner wave iterations per fill pass (default 8)\n"
+            "  --area-passes=N          Area dispatches per step (default 8)\n"
+            "  --area-lds-iters=N       Inner wave/LDS iterations per area pass (default 8)\n"
+            "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
+            "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
+            "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
+            "  --base-k=F               Base stream-power erodibility (default 1e-6)\n"
+            "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
+            "  --stream-n=F             Stream-power slope exponent n (default 1.0)\n"
+            "  --diffusivity=F          Base hillslope diffusivity in m^2/yr (default 0.01)\n"
+            "  --talus-deg=F            Default bedrock talus angle in deg (default 40)\n"
+            "  --scree-deg=F            Default scree repose angle in deg (default 35)\n"
+            "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
             "  --deposition-g=F         Yuan 2019 deposition factor (default 0)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
+            "  --shelf-fill-m=F         Unpin shallow shelf > -F m for delta/alluvial fill, 0=off (default 0)\n"
+            "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
+            "  --precip-scale=F         Multiplier on precip (default 1)\n"
+            "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
+            "  --cascade-levels=N       Multi-level GPU cascade count 1..3 (default 1)\n"
+            "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
+            "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
+            "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 2)\n"
+            "  --strata-model=<json>    Optional ddStrata JSON model\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
     }
 }

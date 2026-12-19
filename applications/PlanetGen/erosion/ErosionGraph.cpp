@@ -29,6 +29,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Precip, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoarseRefH, .ByteSize = cellF1Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedimentH, .ByteSize = cellF1Bytes });
@@ -229,18 +230,23 @@ namespace planet::erosion
             };
             seq.AddDispatch(makeKey("Erosion.Pass.StreamApply"), k_Trigger, k_Queue, streamApplyPass);
 
-            // 7. Hillslope diffusion: BedrockH/SedimentH (A) -> BedrockB/SedimentB (B), in-place WearH, writes TotalH
-            const auto diffusePass = [&](loom::DispatchBuilder& pass)
+            // 7. Hillslope diffusion: odd AddIterated substeps ping-pong A <-> B and land in BedrockB/SedimentB
+            const auto diffusePass = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
             {
+                const bool even = (it.Index & 1u) == 0u;
                 pass.Shader("ErosionPatch", "ErosionDiffuseCS");
                 pass.BindByName(ep::ErosionDiffuseCS::Bindings);
-                pass.Bind("BedrockSrcIn", Keys::BedrockH);
-                pass.Bind("SedimentSrcIn", Keys::SedimentH);
-                pass.Bind("BedrockDstRW", Keys::BedrockB, loom::AccessModifier::WriteOnly);
-                pass.Bind("SedimentDstRW", Keys::SedimentB, loom::AccessModifier::WriteOnly);
+                pass.Bind("BedrockSrcIn", even ? Keys::BedrockH : Keys::BedrockB);
+                pass.Bind("SedimentSrcIn", even ? Keys::SedimentH : Keys::SedimentB);
+                pass.Bind("BedrockDstRW", even ? Keys::BedrockB : Keys::BedrockH, loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", even ? Keys::SedimentB : Keys::SedimentH, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(cfg.Width, cfg.Height, 1);
             };
-            seq.AddDispatch(makeKey("Erosion.Pass.Diffuse"), k_Trigger, k_Queue, diffusePass);
+            seq.AddIterated(makeKey("Erosion.Pass.Diffuse"),
+                            static_cast<uint32_t>(cfg.DiffuseSubsteps),
+                            k_Trigger,
+                            k_Queue,
+                            diffusePass);
 
             // 8. Two-material talus: BedrockB/SedimentB (B) -> BedrockH/SedimentH (A), in-place WearH, writes TotalH
             const auto talusPass = [&](loom::DispatchBuilder& pass)

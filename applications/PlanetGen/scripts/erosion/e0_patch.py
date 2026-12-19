@@ -89,6 +89,9 @@ def read_frame(run_dir, index, name, frame, stride=1):
 
 
 def elevation_km(run_dir, index, frame):
+    if "elevation_file" in index:
+        return read_frame(run_dir, index, index["elevation_file"], frame) - index["frames"][frame]["sea_level_km"]
+
     law = index["elevation"]
     t = read_frame(run_dir, index, "T_frames.f32", frame)
     airy = (t - law["t0_km"]) * law["elev_per_t"]

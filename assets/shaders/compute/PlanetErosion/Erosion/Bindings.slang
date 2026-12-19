@@ -39,8 +39,8 @@ struct ErosionUniforms
 
     float MfdExponent;
     uint StreamLdsIters;
-    uint Pad0;
-    uint Pad1;
+    float DiffuseDtYr;
+    float MaxDevM;
 };
 
 // ==== [static] Uniforms and read-only patch inputs ====
@@ -65,6 +65,9 @@ StructuredBuffer<float> OceanBaseIn;
 
 [ls_resource_tags("SameAs:EdgeInflow")]
 StructuredBuffer<float> EdgeInflowIn;
+
+[ls_resource_tags("SameAs:CoarseRefH")]
+StructuredBuffer<float> CoarseRefHIn;
 
 // ==== [state] Persistent LD5 terrain state ====
 [ls_resource_tags("SameAs:BedrockH")]

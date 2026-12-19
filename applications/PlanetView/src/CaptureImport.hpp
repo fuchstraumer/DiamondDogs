@@ -76,10 +76,14 @@ namespace planet_view
         ElevationLaw Law;
         // false when raw_frames.json has no "elevation" block and Law is k_ContinuumV1ElevationLaw
         bool LawFromCapture;
+        // absent in captures without "elevation_file" (falls back to blended law + flexure + dynamic topo)
+        std::optional<std::filesystem::path> ElevationFile;
         // absent in captures without "ocean_elev_file"; the ocean is then flat at Law.OceanFloorKm
         std::optional<OceanBathymetry> Ocean;
         // absent in captures without "flexure_offset_file" (local Airy isostasy only)
         std::optional<FlexureOffset> Flexure;
+        // absent in captures without "dynamic_topo_file"
+        std::optional<std::filesystem::path> DynamicTopoFile;
         // absent in captures without "lip_file"
         std::optional<FloodBasalt> Basalt;
         std::vector<RawFrameInfo> Frames;

@@ -10,6 +10,7 @@ namespace planet::erosion
 {
     [[nodiscard]] bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
                                           const std::optional<std::filesystem::path>& strata_path,
+                                          double shelf_fill_m,
                                           PatchData& out_patch);
 
     [[nodiscard]] bool WriteNpyFloat2D(const std::filesystem::path& file_path,
@@ -25,6 +26,7 @@ namespace planet::erosion
     [[nodiscard]] bool WriteRunJson(const std::filesystem::path& file_path,
                                     const RunOptions& options,
                                     const PatchData& patch,
+                                    int32_t diffuse_substeps,
                                     double wall_seconds);
 }
 

@@ -71,10 +71,13 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
             }
             else
             {
-                const float area = max(DrainAreaIn[idx], Uniforms.CellAreaM2);
+                const float area = max(DrainAreaIn[idx], 0.0);
                 const float kEff = RockPropsIn[idx].x;
-                const float kUse = (SedimentSrcIn[idx] > 0.01) ? (kEff * 2.0) : kEff;
-                rate[r] = kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255;
+                const float sedFrac = saturate(SedimentSrcIn[idx]);
+                const float kUse = kEff * lerp(1.0, 4.0, sedFrac);
+                rate[r] = (area > 0.0)
+                    ? (kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255)
+                    : 0.0;
                 mfd[r] = MfdWeightsIn[idx];
             }
         }
@@ -185,14 +188,47 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
+        const float hTot = TotalHIn[idx];
+        const float waterH = WaterHIn[idx];
         const float landFloor = 0.5 + Uniforms.SeaLevelOffsetM;
-        const float targetH = max(landFloor, ScalarSrcIn[idx]);
-        const float dh = max(0.0, TotalHIn[idx] - targetH);
-        const float sedCut = min(sed, dh);
-        sed -= sedCut;
-        const float bedCut = dh - sedCut;
-        bed -= bedCut;
-        wear += bedCut;
+
+        if (hTot > landFloor)
+        {
+            float targetH = max(landFloor, ScalarSrcIn[idx]);
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
+            }
+
+            const float dh = max(0.0, hTot - targetH);
+            const float sedCut = min(sed, dh);
+            sed -= sedCut;
+            const float bedCut = dh - sedCut;
+            bed -= bedCut;
+            wear += bedCut;
+        }
+
+        // Alluvial basin & shallow-shelf delta fill: rivers entering a submerged depression or
+        // unpinned shallow shelf (WaterH > TotalH) deposit sediment up to the water surface.
+        if (Uniforms.DepositionG > 0.0 && waterH > (hTot + 0.1))
+        {
+            const float area = max(DrainAreaIn[idx], 0.0);
+
+            if (area > Uniforms.CellAreaM2)
+            {
+                const float fillRate = Uniforms.DepositionG * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
+                const float room = max(0.0, (waterH + 0.6) - (bed + sed + ice));
+                float addSed = min(room, fillRate);
+
+                if (Uniforms.MaxDevM > 0.0)
+                {
+                    addSed = min(addSed, max(0.0, (CoarseRefHIn[idx] + Uniforms.MaxDevM) - (bed + sed + ice)));
+                }
+
+                sed += addSed;
+            }
+        }
     }
 
     BedrockDstRW[idx] = bed;
@@ -230,16 +266,31 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
         const float hU = SourceTotalH(CellIndex(x, y + 1u, Uniforms.Width));
 
         const float dEff = RockPropsIn[idx].y;
-        const float cfl = min(dEff * Uniforms.DtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);
+        const float cfl = min(dEff * Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);
         const float dh = cfl * ((hL + hR + hD + hU) - (4.0 * hC));
 
         if (dh >= 0.0)
         {
-            sed += dh;
+            float addSed = dh;
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
+                addSed = max(0.0, min(addSed, maxH - hC));
+            }
+
+            sed += addSed;
         }
         else
         {
-            const float loss = -dh;
+            float loss = -dh;
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                const float minH = max(0.5 + Uniforms.SeaLevelOffsetM, CoarseRefHIn[idx] - Uniforms.MaxDevM);
+                loss = max(0.0, min(loss, hC - minH));
+            }
+
             const float sedLoss = min(sed, loss);
             sed -= sedLoss;
             const float bedLoss = loss - sedLoss;

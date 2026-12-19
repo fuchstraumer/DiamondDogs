@@ -58,8 +58,8 @@ namespace planet::erosion
 
         float MfdExponent;
         uint32_t StreamLdsIters;
-        uint32_t Pad0;
-        uint32_t Pad1;
+        float DiffuseDtYr;
+        float MaxDevM;
     };
 
     static_assert(sizeof(UniformsHost) == 112u);
@@ -90,8 +90,14 @@ namespace planet::erosion
         double DepositionG;
         double FillEpsM;
         double SeaLevelOffsetM;
+        double ShelfFillM;
         double UpliftScale;
         double PrecipScale;
+        double MaxDevM;
+        int32_t CascadeLevels;
+        double RoiCenterX;
+        double RoiCenterY;
+        double FinePerturbM;
         bool ValidationFull;
     };
 
@@ -103,6 +109,9 @@ namespace planet::erosion
         double OriginXM;
         double OriginYM;
         std::vector<float> StartH;
+        std::vector<float> InitialSediment;
+        std::vector<float> InitialWear;
+        std::vector<float> CoarseRefH;
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
         std::vector<float> KMult;
@@ -122,6 +131,7 @@ namespace planet::erosion
         int32_t FillPasses;
         int32_t AreaPasses;
         int32_t StreamPasses;
+        int32_t DiffuseSubsteps;
     };
 
     namespace Keys
@@ -133,6 +143,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
+        constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
 
         constexpr loom::ResourceKey<loom::Buffer> BedrockH{ "Erosion.BedrockH" };
         constexpr loom::ResourceKey<loom::Buffer> BedrockB{ "Erosion.BedrockB" };

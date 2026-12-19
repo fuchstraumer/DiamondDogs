@@ -38,6 +38,7 @@ namespace planet::erosion
 {
     bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
                             const std::optional<std::filesystem::path>& strata_path,
+                            double shelf_fill_m,
                             PatchData& out_patch)
     {
         out_patch = PatchData{};
@@ -131,19 +132,38 @@ namespace planet::erosion
 
         out_patch.OceanBase.resize(cellCount);
         out_patch.SeafloorH.resize(cellCount, 0.0f);
+        out_patch.InitialSediment.assign(cellCount, 0.0f);
+        out_patch.InitialWear.assign(cellCount, 0.0f);
+        out_patch.CoarseRefH.resize(cellCount, 0.0f);
+
+        const float shelfMinM = -static_cast<float>(shelf_fill_m);
 
         for (size_t i = 0u; i < cellCount; ++i)
         {
             if (oceanFlag[i] > 0.5f)
             {
-                out_patch.SeafloorH[i] = out_patch.StartH[i];
-                out_patch.OceanBase[i] = 0.0f;
-                out_patch.StartH[i] = 0.0f;
+                const float seaH = out_patch.StartH[i];
+                out_patch.SeafloorH[i] = seaH;
+
+                if (shelf_fill_m > 0.0 && seaH > shelfMinM)
+                {
+                    // Unpin shallow shelf so rivers, diffusion, and talus can prograde coastal plains/deltas.
+                    out_patch.OceanBase[i] = k_LandSentinel;
+                    out_patch.StartH[i] = seaH;
+                    out_patch.CoarseRefH[i] = seaH;
+                }
+                else
+                {
+                    out_patch.OceanBase[i] = 0.0f;
+                    out_patch.StartH[i] = 0.0f;
+                    out_patch.CoarseRefH[i] = 0.0f;
+                }
             }
             else
             {
                 out_patch.OceanBase[i] = k_LandSentinel;
                 out_patch.StartH[i] = std::max(out_patch.StartH[i], 0.5f);
+                out_patch.CoarseRefH[i] = out_patch.StartH[i];
             }
         }
 
@@ -185,47 +205,85 @@ namespace planet::erosion
     bool WriteRunJson(const std::filesystem::path& file_path,
                       const RunOptions& options,
                       const PatchData& patch,
+                      int32_t diffuse_substeps,
                       double wall_seconds)
     {
         const std::string_view areaModeName = (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi";
+        const std::string strataName = options.StrataModelPath.has_value()
+            ? options.StrataModelPath->generic_string()
+            : std::string{};
         const std::string content = std::format(
             "{{\n"
             "  \"backend\": \"PlanetErosionPatch\",\n"
             "  \"width\": {},\n"
             "  \"height\": {},\n"
             "  \"dx_m\": {:.6f},\n"
+            "  \"origin_x_m\": {:.6f},\n"
+            "  \"origin_y_m\": {:.6f},\n"
             "  \"steps\": {},\n"
             "  \"dt_yr\": {:.6f},\n"
             "  \"total_my\": {:.6f},\n"
             "  \"area_mode\": \"{}\",\n"
             "  \"fill_passes\": {},\n"
+            "  \"fill_lds_iters\": {},\n"
             "  \"area_passes\": {},\n"
+            "  \"area_lds_iters\": {},\n"
+            "  \"stream_passes\": {},\n"
+            "  \"stream_lds_iters\": {},\n"
+            "  \"diffuse_substeps\": {},\n"
+            "  \"mfd_p\": {:.4f},\n"
+            "  \"perturb_m\": {:.4f},\n"
             "  \"base_k\": {:.6e},\n"
             "  \"stream_m\": {:.4f},\n"
             "  \"stream_n\": {:.4f},\n"
             "  \"diffusivity\": {:.6e},\n"
+            "  \"talus_deg\": {:.4f},\n"
+            "  \"scree_deg\": {:.4f},\n"
+            "  \"talus_relax\": {:.4f},\n"
             "  \"deposition_g\": {:.4f},\n"
+            "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
+            "  \"uplift_scale\": {:.4f},\n"
+            "  \"precip_scale\": {:.4f},\n"
+            "  \"max_dev_m\": {:.4f},\n"
             "  \"has_strata\": {},\n"
+            "  \"strata_model\": \"{}\",\n"
             "  \"wall_s\": {:.6f},\n"
             "  \"ms_per_step\": {:.4f}\n"
             "}}\n",
             patch.Width,
             patch.Height,
             patch.DxM,
+            patch.OriginXM,
+            patch.OriginYM,
             options.Steps,
             options.DtYr,
             (static_cast<double>(options.Steps) * options.DtYr) * 1.0e-6,
             areaModeName,
             options.FillPasses,
+            options.FillLdsIters,
             options.AreaPasses,
+            options.AreaLdsIters,
+            options.StreamPasses,
+            options.StreamLdsIters,
+            diffuse_substeps,
+            options.MfdExponent,
+            options.PerturbM,
             options.BaseK,
             options.StreamM,
             options.StreamN,
             options.BaseDiffusivity,
+            options.DefaultTalusDeg,
+            options.DefaultScreeDeg,
+            options.TalusRelax,
             options.DepositionG,
+            options.FillEpsM,
             options.SeaLevelOffsetM,
+            options.UpliftScale,
+            options.PrecipScale,
+            options.MaxDevM,
             patch.HasStrata ? "true" : "false",
+            strataName,
             wall_seconds,
             (wall_seconds * 1000.0) / static_cast<double>(std::max(options.Steps, 1)));
 
