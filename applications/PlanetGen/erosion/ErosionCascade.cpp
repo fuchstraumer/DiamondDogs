@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <vector>
 
@@ -24,7 +25,9 @@ namespace planet::erosion
                                    double roi_center_y,
                                    int32_t zoom_factor,
                                    int32_t fine_width,
-                                   int32_t fine_height)
+                                   int32_t fine_height,
+                                   int32_t fine_level,
+                                   double fine_u_octave)
     {
         const int32_t cw = coarse_patch.Width;
         const int32_t ch = coarse_patch.Height;
@@ -60,6 +63,10 @@ namespace planet::erosion
         fine.EdgeInflow.resize(fineCount, 0.0f);
         fine.HasStrata = coarse_patch.HasStrata;
         fine.StrataGpu = coarse_patch.StrataGpu;
+        fine.FoldStrikeEast.resize(fineCount, 1.0f);
+        fine.FoldStrikeNorth.resize(fineCount, 0.0f);
+        fine.BandStrength.resize(fineCount, 0.0f);
+        fine.FoldWavelengthKm.resize(fineCount, 18.0f);
 
         for (int32_t fy = 0; fy < fine_height; ++fy)
         {
@@ -83,6 +90,29 @@ namespace planet::erosion
                 fine.KMult[idx] = kMultVal;
                 fine.Precip[idx] = precipVal;
                 fine.InitialWear[idx] = wearVal;
+
+                const float strikeEastVal = SampleCubicBSpline(coarse_patch.FoldStrikeEast, cw, ch, sx, sy);
+                const float strikeNorthVal = SampleCubicBSpline(coarse_patch.FoldStrikeNorth, cw, ch, sx, sy);
+                const float strikeNormVal = std::hypot(strikeEastVal, strikeNorthVal);
+                const float strikeE = (strikeNormVal > 1.0e-6f) ? (strikeEastVal / strikeNormVal) : 1.0f;
+                const float strikeN = (strikeNormVal > 1.0e-6f) ? (strikeNorthVal / strikeNormVal) : 0.0f;
+                const float bandVal = std::max(0.0f, SampleCubicBSpline(coarse_patch.BandStrength, cw, ch, sx, sy));
+                const float wavelengthKm = std::max(1.0f, SampleCubicBSpline(coarse_patch.FoldWavelengthKm, cw, ch, sx, sy));
+                fine.FoldStrikeEast[idx] = strikeE;
+                fine.FoldStrikeNorth[idx] = strikeN;
+                fine.BandStrength[idx] = bandVal;
+                fine.FoldWavelengthKm[idx] = wavelengthKm;
+
+                if (fine_u_octave > 0.0)
+                {
+                    const double xM = fine.OriginXM + (static_cast<double>(fx) * fine.DxM);
+                    const double yM = fine.OriginYM + (static_cast<double>(fy) * fine.DxM);
+                    const double acrossM = (-xM * static_cast<double>(strikeN)) + (yM * static_cast<double>(strikeE));
+                    const double fineWavelengthM = static_cast<double>(wavelengthKm) * 1000.0 / std::pow(2.0, fine_level);
+                    const double phase = 2.0 * std::numbers::pi * acrossM / fineWavelengthM;
+                    fine.UpliftRate[idx] += static_cast<float>(fine_u_octave * static_cast<double>(upliftVal) *
+                                                               static_cast<double>(bandVal) * std::cos(phase));
+                }
 
                 if (sdfVal < 0.0f)
                 {

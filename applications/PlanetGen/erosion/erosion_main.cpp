@@ -159,7 +159,7 @@ int main(int argc, char** argv)
             const int32_t fineSize = 512;
             const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
-            currentPatch = UpsampleCascadeLevel(currentPatch, currentOut, roiX, roiY, zoom, fineSize, fineSize);
+            currentPatch = UpsampleCascadeLevel(currentPatch, currentOut, roiX, roiY, zoom, fineSize, fineSize, lvl, options.FineUOctave);
             levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM);
             levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
             levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;

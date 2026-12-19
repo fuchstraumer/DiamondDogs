@@ -107,6 +107,7 @@ namespace planet::erosion
         double RoiCenterX;
         double RoiCenterY;
         double FinePerturbM;
+        double FineUOctave;
         bool ValidationFull;
     };
 
@@ -129,6 +130,10 @@ namespace planet::erosion
         std::vector<float> Precip;
         std::vector<float> OceanBase;
         std::vector<float> EdgeInflow;
+        std::vector<float> FoldStrikeEast;
+        std::vector<float> FoldStrikeNorth;
+        std::vector<float> BandStrength;
+        std::vector<float> FoldWavelengthKm;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
     };

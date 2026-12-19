@@ -243,6 +243,10 @@ def main():
         "edge_inflow_m2": ("edge_inflow_m2.npy", 1.0),
         "inflow_m2": ("edge_inflow_m2.npy", 1.0),
         "precip": ("precip.npy", 1.0),
+        "fold_strike_east": ("fold_strike_east.npy", 1.0),
+        "fold_strike_north": ("fold_strike_north.npy", 1.0),
+        "band_strength": ("band_strength.npy", 1.0),
+        "fold_wavelength_km": ("fold_wavelength_km.npy", 1.0),
     }
 
     for key, (filename, scale) in field_map.items():

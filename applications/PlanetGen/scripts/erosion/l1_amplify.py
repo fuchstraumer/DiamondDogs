@@ -267,6 +267,61 @@ def save_diagnostics(diag_dir, start_m, amp_m, fold_detail, strike_e, strike_n, 
     save_rgb(os.path.join(diag_dir, "4_k_mult_amplified.png"), k_rgb)
 
 
+FAMILY_WAVELENGTH_KM = {
+    "sandstone": 10.0,
+    "shale_slate": 10.0,
+    "limestone": 10.0,
+    "metamorphic": 20.0,
+    "felsic_volcanic": 20.0,
+    "granitic": 35.0,
+    "mafic_volcanic": 35.0,
+}
+DEFAULT_FAMILY_WAVELENGTH_KM = 20.0
+
+
+def family_wavelength_field(patch, strike_e, strike_n, dx_m, args):
+    fields = {w: gabor_fold_field(strike_e, strike_n, dx_m, w, args.aspect, args.warp_km,
+                                  args.warp_wavelength_km, args.seed) for w in (10.0, 20.0, 35.0)}
+
+    if "rock_family" not in patch or "rock_families" not in patch:
+        return fields[DEFAULT_FAMILY_WAVELENGTH_KM]
+
+    fams = json.loads(str(patch["rock_families"]))
+    rf = patch["rock_family"].astype(np.float64)
+    rf_sum = np.maximum(rf.sum(axis=-1), 1e-12)
+    blend = np.zeros_like(strike_e)
+
+    for index, family in enumerate(fams):
+        wavelength = FAMILY_WAVELENGTH_KM.get(family, DEFAULT_FAMILY_WAVELENGTH_KM)
+        blend += (rf[..., index] / rf_sum) * fields[wavelength]
+
+    return blend
+
+
+def tectonic_activity(patch, land):
+    if "edot_per_my" not in patch:
+        return np.zeros(land.shape)
+
+    edot = patch["edot_per_my"].astype(np.float64)
+    p50, p90 = np.percentile(edot[land], [50, 90])
+    return smoothstep(p50, p90, edot)
+
+
+def fold_wavelength_map(patch, shape, default_km):
+    if "rock_family" not in patch or "rock_families" not in patch:
+        return np.full(shape, default_km)
+
+    fams = json.loads(str(patch["rock_families"]))
+    rf = patch["rock_family"].astype(np.float64)
+    rf_sum = np.maximum(rf.sum(axis=-1), 1e-12)
+    wavelength = np.zeros(shape)
+
+    for index, family in enumerate(fams):
+        wavelength += (rf[..., index] / rf_sum) * FAMILY_WAVELENGTH_KM.get(family, DEFAULT_FAMILY_WAVELENGTH_KM)
+
+    return wavelength
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--patch", required=True)
@@ -281,6 +336,8 @@ def main() -> int:
     parser.add_argument("--u-contrast", type=float, default=0.25, help="fractional strike-aligned uplift modulation")
     parser.add_argument("--l0-cell-km", type=float, default=25.0, help="L0 parent cell width (km) for LD9 block zero-mean")
     parser.add_argument("--seed", type=int, default=41)
+    parser.add_argument("--fold-u-mm-yr", type=float, default=0.0, help="fold uplift amplitude (mm/yr) on active belts; 0 = off")
+    parser.add_argument("--wavelength-by-family", action="store_true", help="blend 10/20/35 km fold fields by rock family")
     args = parser.parse_args()
 
     src = np.load(args.patch)
@@ -318,8 +375,11 @@ def main() -> int:
     coast_guard = smoothstep(1.0, 5.0, dist_coast) * smoothstep(50.0, 350.0, start_m)
     interior_mask = land & (coast_guard > 0.0)
 
-    raw_wave = gabor_fold_field(strike_e, strike_n, dx_m, args.wavelength_km, args.aspect,
-                                args.warp_km, args.warp_wavelength_km, args.seed)
+    if args.wavelength_by_family:
+        raw_wave = family_wavelength_field(patch, strike_e, strike_n, dx_m, args)
+    else:
+        raw_wave = gabor_fold_field(strike_e, strike_n, dx_m, args.wavelength_km, args.aspect,
+                                    args.warp_km, args.warp_wavelength_km, args.seed)
     block_px = max(4, int(round(args.l0_cell_km * 1000.0 / dx_m)))
 
     if args.relief_m > 0.0:
@@ -346,7 +406,14 @@ def main() -> int:
     # Structured uplift U(x) and alternating hard/soft bed erodibility K(x) along strike (erosion plan §3.1)
     band_strength = fold_strength * susceptibility
     wave_clamped = np.clip(raw_wave, -2.0, 2.0) * 0.5
-    uplift_amp = np.where(land, uplift * (1.0 + args.u_contrast * band_strength * wave_clamped), 0.0)
+    activity = tectonic_activity(patch, land)
+    fold_u = np.zeros_like(start_m)
+
+    if args.fold_u_mm_yr > 0.0:
+        fold_u = enforce_ld9_block_zero_mean(np.where(land, args.fold_u_mm_yr * activity * band_strength * wave_clamped, 0.0),
+                                             land, block_px)
+
+    uplift_amp = np.where(land, uplift * (1.0 + args.u_contrast * band_strength * wave_clamped) + fold_u, 0.0)
     # Anticline ridges slightly harder, syncline/weak beds slightly softer (alternating strata contrast)
     k_amp = np.where(land, k_mult * np.exp(-args.k_contrast * band_strength * wave_clamped), k_mult)
 
@@ -354,6 +421,9 @@ def main() -> int:
     patch["uplift_mm_yr"] = uplift_amp.astype(np.float32)
     patch["k_mult"] = k_amp.astype(np.float32)
     patch["fold_detail_m"] = detail.astype(np.float32)
+    patch["band_strength"] = band_strength.astype(np.float32)
+    patch["activity"] = activity.astype(np.float32)
+    patch["fold_wavelength_km"] = fold_wavelength_map(patch, start_m.shape, args.wavelength_km).astype(np.float32)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     np.savez_compressed(args.out, **patch)

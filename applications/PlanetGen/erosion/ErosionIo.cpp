@@ -135,7 +135,11 @@ namespace planet::erosion
             !loadOptionalField("K_mult.npy", 1.0f, out_patch.KMult) ||
             !loadOptionalField("precip.npy", 1.0f, out_patch.Precip) ||
             !loadOptionalField("edge_inflow_m2.npy", 0.0f, out_patch.EdgeInflow) ||
-            !loadOptionalField("ocean.npy", 0.0f, oceanFlag))
+            !loadOptionalField("ocean.npy", 0.0f, oceanFlag) ||
+            !loadOptionalField("fold_strike_east.npy", 1.0f, out_patch.FoldStrikeEast) ||
+            !loadOptionalField("fold_strike_north.npy", 0.0f, out_patch.FoldStrikeNorth) ||
+            !loadOptionalField("band_strength.npy", 0.0f, out_patch.BandStrength) ||
+            !loadOptionalField("fold_wavelength_km.npy", 18.0f, out_patch.FoldWavelengthKm))
         {
             return false;
         }

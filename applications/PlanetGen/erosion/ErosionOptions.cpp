@@ -53,6 +53,7 @@ namespace planet::erosion
             .RoiCenterX = 0.5,
             .RoiCenterY = 0.5,
             .FinePerturbM = 2.0,
+            .FineUOctave = 0.0,
             .ValidationFull = false,
         };
     }
@@ -348,6 +349,14 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--fine-u-octave")
+            {
+                if (!ParseDouble(val, out_options.FineUOctave) || out_options.FineUOctave < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-u-octave '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--validation-full")
             {
                 out_options.ValidationFull = true;
@@ -437,6 +446,7 @@ namespace
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 2)\n"
+            "  --fine-u-octave=F        Strike-aligned fine uplift octave amplitude at cascade levels 1 and 2 (default 0 = off)\n"
             "  --strata-model=<json>    Optional ddStrata JSON model\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
     }

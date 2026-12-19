@@ -39,14 +39,14 @@ def crop_margin(array, margin_px):
 
 
 def band_strength_from_patch(patch):
-    if "band_strength" in patch.files:
+    if "band_strength" in patch:
         return patch["band_strength"].astype(np.float64)
 
     dip_rad = np.arccos(np.clip(patch["fold_shortening"].astype(np.float64), 0.05, 1.0))
-    coherence = patch["fold_coherence"].astype(np.float64) if "fold_coherence" in patch.files else np.ones_like(dip_rad)
+    coherence = patch["fold_coherence"].astype(np.float64) if "fold_coherence" in patch else np.ones_like(dip_rad)
     fold_strength = smoothstep(0.15, 1.15, dip_rad) * smoothstep(0.05, 0.25, coherence)
 
-    if "rock_family" in patch.files and "rock_families" in patch.files:
+    if "rock_family" in patch and "rock_families" in patch:
         fams = json.loads(str(patch["rock_families"]))
         susc_vec = np.array([FOLD_SUSCEPTIBILITY.get(f, 0.5) for f in fams], dtype=np.float64)
         susceptibility = np.clip(patch["rock_family"].astype(np.float64) @ susc_vec, 0.05, 1.0)
@@ -98,6 +98,26 @@ def peaks_per_1e4km2(height, dx_m, belt):
     belt_km2 = belt.sum() * (dx_m / 1000.0) ** 2
     count = int(peaks.sum())
     return count, (count / belt_km2 * 1e4 if belt_km2 > 0.0 else float("nan"))
+
+
+def closed_depressions(height, land, sea):
+    """Counts the closed depressions on land: connected regions that a fill would raise.
+
+    The fill is an iterative priority-flood relaxation. Sea cells and grid edges stay fixed as outlets.
+    """
+    edge = np.zeros_like(land)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    fixed = sea | edge
+    filled = np.where(fixed, height, np.inf)
+
+    while True:
+        relaxed = np.where(fixed, height, np.minimum(filled, np.maximum(height, ndimage.minimum_filter(filled, 3, mode="nearest"))))
+        if np.array_equal(relaxed, filled):
+            break
+        filled = relaxed
+
+    depression = land & ((filled - height) > 1e-3)
+    return int(ndimage.label(depression)[1])
 
 
 def write_png(path, height, dx_m, belt, plains):
@@ -158,6 +178,7 @@ def main() -> int:
         "plains_rough_m": float(np.median(rough[plains])),
         "land_pctl_m": {str(p): float(np.percentile(land_heights, p)) for p in PERCENTILES},
         "flat_bench_frac": float(bench.sum() / land.sum()),
+        "closed_depressions_land": closed_depressions(height, ~ocean_run, ocean_run),
     }
 
     flat = [result["peaks_per_1e4km2"], result["ridge_angle_deg"], result["plains_rough_m"], result["flat_bench_frac"]]
