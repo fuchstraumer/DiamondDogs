@@ -46,6 +46,16 @@ struct ErosionUniforms
     float WindX;
     float WindY;
     float CoastalPad;
+
+    float SeaSwingM;
+    float SeaPeriodYr;
+    float StepDtYr;
+    float SwingPad;
+
+    float GlacialStrength;
+    float SeaLevelTempC;
+    float GlacialPad0;
+    float GlacialPad1;
 };
 
 // ==== [static] Uniforms and read-only patch inputs ====
@@ -115,9 +125,19 @@ StructuredBuffer<float> SedimentSrcIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> SedimentDstRW;
 
+StructuredBuffer<float> IceSrcIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> IceDstRW;
+
 StructuredBuffer<uint> ReadySrcIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<uint> ReadyDstRW;
+
+// One word: the number of steps started. ErosionStepAdvanceCS is its only writer; the sea level reads it.
+[ls_resource_tags("SameAs:StepState")]
+StructuredBuffer<uint> StepStateIn;
+[ls_resource_tags("SameAs:StepState")]
+RWStructuredBuffer<uint> StepStateRW;
 
 // ==== [step] Per-step scratch buffers ====
 [ls_resource_tags("SameAs:TotalH")]

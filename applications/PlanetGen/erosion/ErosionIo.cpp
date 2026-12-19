@@ -45,6 +45,7 @@ namespace planet::erosion
         out_patch.DxM = 1000.0;
         out_patch.OriginXM = 0.0;
         out_patch.OriginYM = 0.0;
+        out_patch.SeaLevelTempC = 15.0;
 
         NpyArray startArr{};
 
@@ -94,6 +95,11 @@ namespace planet::erosion
                 if (ParseNumberField(metaView, "wind_y", parsed))
                 {
                     out_patch.WindY = parsed;
+                }
+
+                if (ParseNumberField(metaView, "sea_level_temp_c", parsed))
+                {
+                    out_patch.SeaLevelTempC = parsed;
                 }
             }
         }
@@ -257,6 +263,8 @@ namespace planet::erosion
             "  \"deposition_g\": {:.4f},\n"
             "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
+            "  \"sea_swing_m\": {:.4f},\n"
+            "  \"sea_period_yr\": {:.1f},\n"
             "  \"shelf_fill_m\": {:.4f},\n"
             "  \"coastal_strength\": {:.4f},\n"
             "  \"wind_x\": {:.4f},\n"
@@ -297,6 +305,8 @@ namespace planet::erosion
             options.DepositionG,
             options.FillEpsM,
             options.SeaLevelOffsetM,
+            options.SeaSwingM,
+            options.SeaPeriodYr,
             options.ShelfFillM,
             options.CoastalStrength,
             options.HasWindOverride ? options.WindX : patch.WindX,

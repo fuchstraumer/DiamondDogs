@@ -65,9 +65,19 @@ namespace planet::erosion
         float WindX;
         float WindY;
         float CoastalPad;
+
+        float SeaSwingM;
+        float SeaPeriodYr;
+        float StepDtYr;
+        float SwingPad;
+
+        float GlacialStrength;
+        float SeaLevelTempC;
+        float GlacialPad0;
+        float GlacialPad1;
     };
 
-    static_assert(sizeof(UniformsHost) == 128u);
+    static_assert(sizeof(UniformsHost) == 160u);
 
     struct RunOptions
     {
@@ -95,11 +105,16 @@ namespace planet::erosion
         double DepositionG;
         double FillEpsM;
         double SeaLevelOffsetM;
+        double SeaSwingM;
+        double SeaPeriodYr;
         double ShelfFillM;
         double CoastalStrength;
         double WindX;
         double WindY;
         bool HasWindOverride;
+        double GlacialStrength;
+        double SeaLevelTempC;
+        bool HasTempOverride;
         double UpliftScale;
         double PrecipScale;
         double MaxDevM;
@@ -120,6 +135,7 @@ namespace planet::erosion
         double OriginYM;
         double WindX;
         double WindY;
+        double SeaLevelTempC;
         std::vector<float> StartH;
         std::vector<float> InitialSediment;
         std::vector<float> InitialWear;
@@ -134,6 +150,7 @@ namespace planet::erosion
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;
         std::vector<float> FoldWavelengthKm;
+        std::vector<float> OctaveWave;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
     };
@@ -149,6 +166,7 @@ namespace planet::erosion
         int32_t StreamPasses;
         int32_t DiffuseSubsteps;
         int32_t CoastalPasses;
+        int32_t GlacialPasses;
     };
 
     namespace Keys
@@ -167,6 +185,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> SedimentH{ "Erosion.SedimentH" };
         constexpr loom::ResourceKey<loom::Buffer> SedimentB{ "Erosion.SedimentB" };
         constexpr loom::ResourceKey<loom::Buffer> IceH{ "Erosion.IceH" };
+        constexpr loom::ResourceKey<loom::Buffer> IceB{ "Erosion.IceB" };
         constexpr loom::ResourceKey<loom::Buffer> WearH{ "Erosion.WearH" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };
         constexpr loom::ResourceKey<loom::Buffer> TransportDist{ "Erosion.TransportDist" };
@@ -183,6 +202,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> StreamH{ "Erosion.StreamH" };
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
+        constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };
 
         constexpr loom::SequenceKey MainSequence{ "Erosion.MainSequence" };
         constexpr loom::PassGroupKey StepGroup{ "Erosion.StepGroup" };

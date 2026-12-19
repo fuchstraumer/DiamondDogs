@@ -101,7 +101,7 @@ def peaks_per_1e4km2(height, dx_m, belt):
 
 
 def closed_depressions(height, land, sea):
-    """Counts the closed depressions on land: connected regions that a fill would raise.
+    """Counts the closed depressions on land and their area in pixels: connected regions that a fill would raise.
 
     The fill is an iterative priority-flood relaxation. Sea cells and grid edges stay fixed as outlets.
     """
@@ -117,7 +117,98 @@ def closed_depressions(height, land, sea):
         filled = relaxed
 
     depression = land & ((filled - height) > 1e-3)
-    return int(ndimage.label(depression)[1])
+    _, count = ndimage.label(depression)
+    return int(count), int(depression.sum())
+
+
+def fold_corr(height, dx_m, belt, fold_wave):
+    high = height - ndimage.gaussian_filter(height, 40000.0 / dx_m, mode="nearest")
+    return float(np.corrcoef(high[belt], fold_wave[belt])[0, 1])
+
+
+def fold_delta_corr(height, base_height, belt, fold_wave):
+    """Correlation of the change against a baseline run with the injected wave. Both runs share one start height, so
+    the background relief cancels and only the response to the new term is left."""
+    delta = height - base_height
+    return float(np.corrcoef(delta[belt], fold_wave[belt])[0, 1]), float(delta[belt].std())
+
+
+def ridge_segments(height, dx_m, belt, strike_e, strike_n):
+    """Connected components of high-passed height above 0.5 sigma inside the belt, and their median length along strike (km)."""
+    high = height - ndimage.gaussian_filter(height, 40000.0 / dx_m, mode="nearest")
+    sigma = high[belt].std()
+    labels, count = ndimage.label((high > 0.5 * sigma) & belt)
+    lengths = []
+
+    for index, region in enumerate(ndimage.find_objects(labels), start=1):
+        rows, cols = np.nonzero(labels[region] == index)
+
+        if len(rows) < 10:
+            continue
+
+        rows = rows + region[0].start
+        cols = cols + region[1].start
+        se, sn = float(strike_e[rows, cols].mean()), float(strike_n[rows, cols].mean())
+        norm = max(np.hypot(se, sn), 1e-12)
+        along = cols * se / norm - rows * sn / norm
+        lengths.append((along.max() - along.min() + 1.0) * dx_m / 1000.0)
+
+    return len(lengths), (float(np.median(lengths)) if lengths else 0.0)
+
+
+def plains_band_ratio(height, dx_m, plains, band_lo_m=5000.0, band_hi_m=20000.0):
+    values = np.where(plains, height - height[plains].mean(), 0.0)
+    power = np.abs(np.fft.fft2(values)) ** 2
+    fy = np.fft.fftfreq(values.shape[0], d=dx_m)
+    fx = np.fft.fftfreq(values.shape[1], d=dx_m)
+    frequency = np.hypot(*np.meshgrid(fx, fy))
+    with np.errstate(divide="ignore"):
+        wavelength = np.where(frequency > 0.0, 1.0 / frequency, np.inf)
+    band = power[(wavelength >= band_lo_m) & (wavelength <= band_hi_m)].sum()
+    under = power[wavelength < 3000.0].sum()
+    return float(band / under)
+
+
+def octave_corr(height, dx_m, land, octave_wave):
+    high = height - ndimage.gaussian_filter(height, 40000.0 / dx_m, mode="nearest")
+    belt = land & (octave_wave != 0.0)
+    return float(np.corrcoef(high[belt], octave_wave[belt])[0, 1])
+
+
+def fine_level_metrics(args) -> int:
+    level_dir = os.path.join(args.run, f"level_{args.level}")
+    with open(os.path.join(level_dir, "run.json"), encoding="utf-8") as handle:
+        dx_m = float(json.load(handle)["dx_m"])
+    height = np.load(os.path.join(level_dir, "height_m.npy")).astype(np.float64)
+    ocean = np.load(os.path.join(level_dir, "ocean.npy")) > 0.5
+    land = ~ocean
+    depressions, depression_px = closed_depressions(height, land, ocean)
+    result = {
+        "level": args.level,
+        "dx_m": dx_m,
+        "land_frac": float(land.mean()),
+        "closed_depressions_land": depressions,
+        "depression_area_frac": float(depression_px / max(land.sum(), 1)),
+    }
+    octave_path = os.path.join(level_dir, "octave_wave.npy")
+
+    if os.path.exists(octave_path):
+        result["octave_corr"] = octave_corr(height, dx_m, land, np.load(octave_path).astype(np.float64))
+
+        if args.baseline_run:
+            base_height = np.load(os.path.join(args.baseline_run, f"level_{args.level}", "height_m.npy")).astype(np.float64)
+            wave = np.load(octave_path).astype(np.float64)
+            region = land & (wave != 0.0)
+            delta = (height - base_height)[region]
+            result["octave_delta_corr"] = float(np.corrcoef(delta, wave[region])[0, 1])
+            result["octave_delta_std_m"] = float(delta.std())
+
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, indent=2)
+
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def write_png(path, height, dx_m, belt, plains):
@@ -135,12 +226,20 @@ def main() -> int:
     parser.add_argument("--run", required=True, help="erosion output directory (contains level_0)")
     parser.add_argument("--patch", required=True, help="the L1 patch npz that fed the run")
     parser.add_argument("--out", required=True, help="the JSON file to write; the PNG goes beside it")
+    parser.add_argument("--baseline-run", default=None, help="erosion output of the baseline run; adds fold_delta_corr")
+    parser.add_argument("--level", type=int, default=0, help="erosion level; levels above 0 report the fine-level metrics only")
     args = parser.parse_args()
+
+    if args.level > 0:
+        return fine_level_metrics(args)
 
     patch = np.load(args.patch)
     dx_m = float(patch["dx_m"])
     margin_px = int(patch["margin_px"])
     level_dir = os.path.join(args.run, "level_0")
+
+    if not os.path.isdir(level_dir):
+        level_dir = args.run
     height = crop_margin(np.load(os.path.join(level_dir, "height_m.npy")).astype(np.float64), margin_px)
     ocean_run = crop_margin(np.load(os.path.join(level_dir, "ocean.npy")) > 0.5, margin_px)
     start_m = crop_margin(patch["start_m"].astype(np.float64), margin_px)
@@ -165,6 +264,8 @@ def main() -> int:
     land_heights = height[land]
     bench = land & (height > 0.0) & (height <= BENCH_TOP_M) & (slope < BENCH_SLOPE_DEG)
 
+    depressions, depression_px = closed_depressions(height, ~ocean_run, ocean_run)
+    fold_wave = crop_margin(patch["fold_wave"].astype(np.float64), margin_px) if "fold_wave" in patch else None
     result = {
         "run": os.path.abspath(args.run),
         "patch": os.path.abspath(args.patch),
@@ -178,8 +279,22 @@ def main() -> int:
         "plains_rough_m": float(np.median(rough[plains])),
         "land_pctl_m": {str(p): float(np.percentile(land_heights, p)) for p in PERCENTILES},
         "flat_bench_frac": float(bench.sum() / land.sum()),
-        "closed_depressions_land": closed_depressions(height, ~ocean_run, ocean_run),
+        "closed_depressions_land": depressions,
+        "depression_area_frac": float(depression_px / max(land.sum(), 1)),
+        "plains_band_ratio": plains_band_ratio(height, dx_m, plains),
+        "plains_long_ratio": plains_band_ratio(height, dx_m, plains, 20000.0, 60000.0),
+        "fold_corr": fold_corr(height, dx_m, belt, fold_wave) if fold_wave is not None else None,
     }
+
+    if args.baseline_run and fold_wave is not None:
+        base_dir = os.path.join(args.baseline_run, "level_0")
+        base_dir = base_dir if os.path.isdir(base_dir) else args.baseline_run
+        base_height = crop_margin(np.load(os.path.join(base_dir, "height_m.npy")).astype(np.float64), margin_px)
+        result["fold_delta_corr"], result["fold_delta_std_m"] = fold_delta_corr(height, base_height, belt, fold_wave)
+
+    segment_count, segment_median_km = ridge_segments(height, dx_m, belt, strike_e, strike_n)
+    result["ridge_segments"] = segment_count
+    result["ridge_segment_median_km"] = segment_median_km
 
     flat = [result["peaks_per_1e4km2"], result["ridge_angle_deg"], result["plains_rough_m"], result["flat_bench_frac"]]
     flat += list(result["land_pctl_m"].values())

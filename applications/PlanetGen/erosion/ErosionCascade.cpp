@@ -67,6 +67,7 @@ namespace planet::erosion
         fine.FoldStrikeNorth.resize(fineCount, 0.0f);
         fine.BandStrength.resize(fineCount, 0.0f);
         fine.FoldWavelengthKm.resize(fineCount, 18.0f);
+        fine.OctaveWave.resize(fineCount, 0.0f);
 
         for (int32_t fy = 0; fy < fine_height; ++fy)
         {
@@ -103,15 +104,17 @@ namespace planet::erosion
                 fine.BandStrength[idx] = bandVal;
                 fine.FoldWavelengthKm[idx] = wavelengthKm;
 
+                const double xM = fine.OriginXM + (static_cast<double>(fx) * fine.DxM);
+                const double yM = fine.OriginYM + (static_cast<double>(fy) * fine.DxM);
+                const double acrossM = (-xM * static_cast<double>(strikeN)) + (yM * static_cast<double>(strikeE));
+                const double fineWavelengthM = static_cast<double>(wavelengthKm) * 1000.0 / std::pow(2.0, fine_level);
+                const double phase = 2.0 * std::numbers::pi * acrossM / fineWavelengthM;
+                const float octaveWaveVal = bandVal * static_cast<float>(std::cos(phase));
+                fine.OctaveWave[idx] = octaveWaveVal;
+
                 if (fine_u_octave > 0.0)
                 {
-                    const double xM = fine.OriginXM + (static_cast<double>(fx) * fine.DxM);
-                    const double yM = fine.OriginYM + (static_cast<double>(fy) * fine.DxM);
-                    const double acrossM = (-xM * static_cast<double>(strikeN)) + (yM * static_cast<double>(strikeE));
-                    const double fineWavelengthM = static_cast<double>(wavelengthKm) * 1000.0 / std::pow(2.0, fine_level);
-                    const double phase = 2.0 * std::numbers::pi * acrossM / fineWavelengthM;
-                    fine.UpliftRate[idx] += static_cast<float>(fine_u_octave * static_cast<double>(upliftVal) *
-                                                               static_cast<double>(bandVal) * std::cos(phase));
+                    fine.UpliftRate[idx] += static_cast<float>(fine_u_octave * 1.0e-3 * static_cast<double>(octaveWaveVal));
                 }
 
                 if (sdfVal < 0.0f)

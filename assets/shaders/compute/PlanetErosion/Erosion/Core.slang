@@ -22,7 +22,7 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
 
     if (IsOceanCell(oceanBase))
     {
-        bed = oceanBase + Uniforms.SeaLevelOffsetM;
+        bed = oceanBase + CurrentSeaLevelM();
         sed = 0.0;
     }
     else if (!IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
@@ -112,4 +112,12 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
 
     RockPropsRW[idx] = float4(kEff, dEff, tanTalus, tanScree);
     RockLayerRW[idx] = layerIdx;
+}
+
+// Counts the steps started. One thread, one writer: Loom orders every reader of StepState after it.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void ErosionStepAdvanceCS(uint3 tid : SV_DispatchThreadID)
+{
+    StepStateRW[0] = StepStateRW[0] + 1u;
 }

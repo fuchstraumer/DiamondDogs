@@ -63,6 +63,7 @@ namespace
         GraphicsResource WaterH;
         GraphicsResource DrainArea;
         GraphicsResource RockLayer;
+        GraphicsResource StepState;
         GraphicsResource Readback;
     };
 
@@ -238,6 +239,7 @@ namespace
             .StreamPasses = options.StreamPasses,
             .DiffuseSubsteps = diffuseSubsteps,
             .CoastalPasses = (options.CoastalStrength > 0.0) ? 2 : 0,
+            .GlacialPasses = (options.GlacialStrength > 0.0) ? 2 : 0,
         };
 
         loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
@@ -336,6 +338,14 @@ namespace
             .WindX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX),
             .WindY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY),
             .CoastalPad = 0.0f,
+            .SeaSwingM = static_cast<float>(options.SeaSwingM),
+            .SeaPeriodYr = static_cast<float>(options.SeaPeriodYr),
+            .StepDtYr = static_cast<float>(options.DtYr),
+            .SwingPad = 0.0f,
+            .GlacialStrength = static_cast<float>(options.GlacialStrength),
+            .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
+            .GlacialPad0 = 0.0f,
+            .GlacialPad1 = 0.0f,
         };
 
         if (options.PerturbM > 0.0)
@@ -433,6 +443,7 @@ namespace
 
         const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
+        const std::array<uint32_t, 1> zeroStep{ 0u };
         const std::vector<uint32_t> zeroProv(static_cast<size_t>(cellCount) * 4u, 0u);
         std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> initWater(static_cast<size_t>(cellCount), 0.0f);
@@ -500,6 +511,9 @@ namespace
             CreateAndSupplyBufferBytes(resources, *graph, Keys::RockLayer,
                                        std::as_bytes(std::span{ zeroUints }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockLayer", bufs.RockLayer) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::StepState,
+                                       std::as_bytes(std::span{ zeroStep }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StepState", bufs.StepState) &&
             CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Readback", bufs.Readback);
 
         if (!uploaded)
@@ -546,9 +560,12 @@ namespace
         out_state.WearH.assign(static_cast<size_t>(cellCount), 0.0f);
         out_state.RockLayer.assign(static_cast<size_t>(cellCount), 0u);
 
+        std::vector<float> iceOut(static_cast<size_t>(cellCount), 0.0f);
+
         const bool readOk =
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
+            ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
             ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
             ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer }));
@@ -600,9 +617,11 @@ namespace
             WriteNpyFloat2D(output_dir / "ocean.npy", patch.Height, patch.Width, oceanOut) &&
             WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, out_state.BedrockH) &&
             WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, out_state.SedimentH) &&
+            WriteNpyFloat2D(output_dir / "ice_m.npy", patch.Height, patch.Width, iceOut) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
+            (patch.OctaveWave.empty() || WriteNpyFloat2D(output_dir / "octave_wave.npy", patch.Height, patch.Width, patch.OctaveWave)) &&
             WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
 
         const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;
@@ -790,6 +809,7 @@ namespace
             bufs.WaterH,
             bufs.DrainArea,
             bufs.RockLayer,
+            bufs.StepState,
             bufs.Readback,
         };
 

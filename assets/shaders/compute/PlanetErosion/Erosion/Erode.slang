@@ -190,7 +190,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     {
         const float hTot = TotalHIn[idx];
         const float waterH = WaterHIn[idx];
-        const float landFloor = 0.5 + Uniforms.SeaLevelOffsetM;
+        const float landFloor = 0.5 + CurrentSeaLevelM();
 
         if (hTot > landFloor)
         {
@@ -214,7 +214,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
         // sediment up to the water surface (deltas prograde outward from shore, never as offshore reefs).
         if (Uniforms.DepositionG > 0.0 && waterH > (hTot + 0.1))
         {
-            const float sea = Uniforms.SeaLevelOffsetM;
+            const float sea = CurrentSeaLevelM();
             bool canFill = (waterH > (sea + 0.5));
 
             if (!canFill && hTot > (sea - 80.0))
@@ -273,7 +273,7 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
         const float hC = bed + sed + ice;
-        const float sea = Uniforms.SeaLevelOffsetM;
+        const float sea = CurrentSeaLevelM();
         const uint idxL = CellIndex(x - 1u, y, Uniforms.Width);
         const uint idxR = CellIndex(x + 1u, y, Uniforms.Width);
         const uint idxD = CellIndex(x, y - 1u, Uniforms.Width);
@@ -305,7 +305,7 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
 
             if (Uniforms.MaxDevM > 0.0)
             {
-                const float minH = max(0.5 + Uniforms.SeaLevelOffsetM, CoarseRefHIn[idx] - Uniforms.MaxDevM);
+                const float minH = max(0.5 + CurrentSeaLevelM(), CoarseRefHIn[idx] - Uniforms.MaxDevM);
                 loss = max(0.0, min(loss, hC - minH));
             }
 

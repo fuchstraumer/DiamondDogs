@@ -206,6 +206,10 @@ def project_climate_to_patch(run_dir, frame_idx, data, out_dir):
         precip_patch = np.clip(precip_patch / land_mean, 0.0, 3.0).astype(np.float32)
     np.save(os.path.join(out_dir, "precip.npy"), precip_patch)
 
+    # Patch-mean sea-level equivalent temperature (t_sim_c + 6.5 C/km lapse rate) for dynamic ELA
+    t_sea_c = t_sim_c + 6.5 * np.maximum(h_c, 0.0)
+    sea_level_temp_c = float(np.mean(t_sea_c[pix]))
+
     # Patch-mean prevailing wind vector projected onto (+east, +south) image axes
     w_mean = np.mean(wind_v_c[pix], axis=0)
     wx = float(np.dot(w_mean, east))
@@ -214,8 +218,8 @@ def project_climate_to_patch(run_dir, frame_idx, data, out_dir):
     if w_norm > 1e-6:
         wx /= w_norm
         wy /= w_norm
-    print(f"Climate projected (f={frame_idx}): precip=[{precip_patch.min():.2f}, {precip_patch.max():.2f}], wind=({wx:+.3f}, {wy:+.3f}) (east, south)")
-    return wx, wy
+    print(f"Climate projected (f={frame_idx}): precip=[{precip_patch.min():.2f}, {precip_patch.max():.2f}], wind=({wx:+.3f}, {wy:+.3f}), T_sea={sea_level_temp_c:.1f} C")
+    return wx, wy, sea_level_temp_c
 
 
 def main():
@@ -261,9 +265,9 @@ def main():
                 print(f"Applied multi-scale K_mult heterogeneity -> [{arr.min():.2f}, {arr.max():.2f}]")
             np.save(os.path.join(args.out, filename), arr)
 
-    wind_x, wind_y = 0.0, 0.0
+    wind_x, wind_y, sea_level_temp_c = 0.0, 0.0, 15.0
     if args.climate_run is not None:
-        wind_x, wind_y = project_climate_to_patch(args.climate_run, args.climate_frame, data, args.out)
+        wind_x, wind_y, sea_level_temp_c = project_climate_to_patch(args.climate_run, args.climate_frame, data, args.out)
 
     meta = {
         "dx_m": dx_m,
@@ -273,6 +277,7 @@ def main():
         "origin_y_m": 0.0,
         "wind_x": round(wind_x, 5),
         "wind_y": round(wind_y, 5),
+        "sea_level_temp_c": round(sea_level_temp_c, 2),
     }
     with open(os.path.join(args.out, "patch_meta.json"), "w", encoding="utf-8") as handle:
         json.dump(meta, handle, indent=2)

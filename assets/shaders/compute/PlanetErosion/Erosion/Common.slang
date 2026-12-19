@@ -28,6 +28,13 @@ static const float k_D8InvDistScale[8] =
     1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2,
 };
 
+// Sea level of the current step: the base offset plus a sine swing driven by the GPU step counter.
+internal float CurrentSeaLevelM()
+{
+    const float stepsDone = float(max(StepStateIn[0], 1u) - 1u);
+    return Uniforms.SeaLevelOffsetM + Uniforms.SeaSwingM * sin(6.28318530718 * stepsDone * Uniforms.StepDtYr / max(Uniforms.SeaPeriodYr, 1.0));
+}
+
 internal bool IsOceanCell(float ocean_base)
 {
     return ocean_base > k_LandSentinel;

@@ -34,18 +34,23 @@ namespace planet::erosion
             .BaseK = 1.0e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
-            .BaseDiffusivity = 1.0e-2,
+            .BaseDiffusivity = 3.0,
             .DefaultTalusDeg = 40.0,
             .DefaultScreeDeg = 35.0,
             .TalusRelax = 0.5,
             .DepositionG = 0.0,
             .FillEpsM = 1.0e-3,
             .SeaLevelOffsetM = 0.0,
+            .SeaSwingM = 0.0,
+            .SeaPeriodYr = 100000.0,
             .ShelfFillM = 0.0,
             .CoastalStrength = 1.0,
             .WindX = 0.0,
             .WindY = 0.0,
             .HasWindOverride = false,
+            .GlacialStrength = 1.0,
+            .SeaLevelTempC = 15.0,
+            .HasTempOverride = false,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
@@ -257,6 +262,22 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--sea-swing-m")
+            {
+                if (!ParseDouble(val, out_options.SeaSwingM) || out_options.SeaSwingM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --sea-swing-m '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--sea-period-yr")
+            {
+                if (!ParseDouble(val, out_options.SeaPeriodYr) || out_options.SeaPeriodYr <= 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --sea-period-yr '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--shelf-fill-m")
             {
                 if (!ParseDouble(val, out_options.ShelfFillM) || out_options.ShelfFillM < 0.0)
@@ -292,6 +313,24 @@ namespace planet::erosion
                 }
 
                 out_options.HasWindOverride = true;
+            }
+            else if (key == "--glacial-strength")
+            {
+                if (!ParseDouble(val, out_options.GlacialStrength) || out_options.GlacialStrength < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --glacial-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--sea-level-temp-c")
+            {
+                if (!ParseDouble(val, out_options.SeaLevelTempC))
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --sea-level-temp-c '{}'\n", val);
+                    return false;
+                }
+
+                out_options.HasTempOverride = true;
             }
             else if (key == "--uplift-scale")
             {
@@ -436,6 +475,8 @@ namespace
             "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
             "  --deposition-g=F         Yuan 2019 deposition factor (default 0)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
+            "  --sea-swing-m=F          Sine swing of the sea level around the offset, in m (default 0 = off)\n"
+            "  --sea-period-yr=F        Period of the sea level swing in years (default 100000)\n"
             "  --shelf-fill-m=F         Unpin shallow shelf > -F m for delta/alluvial fill, 0=off (default 0)\n"
             "  --coastal-strength=F     Wind-driven wave erosion & beach drift strength, 0=off (default 1)\n"
             "  --wind-x=F --wind-y=F    Override prevailing wind vector from patch_meta.json\n"
@@ -446,7 +487,7 @@ namespace
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 2)\n"
-            "  --fine-u-octave=F        Strike-aligned fine uplift octave amplitude at cascade levels 1 and 2 (default 0 = off)\n"
+            "  --fine-u-octave=F        Strike-aligned fine uplift octave amplitude in mm/yr at cascade levels 1 and 2 (default 0 = off)\n"
             "  --strata-model=<json>    Optional ddStrata JSON model\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
     }

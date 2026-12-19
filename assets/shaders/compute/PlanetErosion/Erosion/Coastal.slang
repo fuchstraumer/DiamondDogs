@@ -22,7 +22,7 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const float sea = Uniforms.SeaLevelOffsetM;
+        const float sea = CurrentSeaLevelM();
         const float hSelf = bed + sed + ice;
         const float relH = hSelf - sea;
         const float strength = Uniforms.CoastalStrength;

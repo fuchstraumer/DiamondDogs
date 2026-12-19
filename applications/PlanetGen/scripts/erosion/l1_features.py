@@ -20,23 +20,25 @@ import numpy as np
 from scipy import ndimage
 
 from amp_check import BELT_BAND, PLAINS_ROUGH_LIMIT_M, PLAINS_WINDOW_KM, band_strength_from_patch, window_std
-from l1_amplify import enforce_ld9_block_zero_mean, smoothstep
+from l1_amplify import enforce_ld9_block_zero_mean, smooth_zero_mean, smoothstep
 
 STRIKE_BINS = 8
 ALONG_SIGMA_M = 8000.0
 ACROSS_SIGMA_M = 2000.0
 COAST_GUARD_PX = 4
-ROLLING_OCTAVES = ((6.0, 0.6), (15.0, 0.4))
+ROLLING_OCTAVES = ((25.0, 0.6), (60.0, 0.4))
 ROLLING_CELL_KM = 25.0
-ROLLING_K_LOG_AMPLITUDE = 0.2
+ROLLING_K_LOG_AMPLITUDE = 0.0
 STRATO_SPACING_KM = 30.0
 STRATO_RADIUS_KM = 10.0
-STRATO_M_PER_VOLC_FRAC = 1500.0
+STRATO_M_PER_VOLC_KM = 150.0
 STRATO_MAX_M = 2500.0
 STRATO_CRATER_RADIUS_KM = 0.5
 STRATO_CRATER_DEPTH_M = 150.0
-SCORIA_SPACING_KM = 8.0
+SCORIA_SPACING_KM = 12.0
 SCORIA_RADIUS_KM = 1.0
+SCORIA_PERCENTILE_LOW = 92.0
+SCORIA_PERCENTILE_HIGH = 98.0
 
 
 def strike_bin_filters(shape, dx_m):
@@ -98,7 +100,7 @@ def plains_terms(patch, dx_m, seed):
     noise = rolling_noise(mask.shape, dx_m, seed) * mask
     noise /= max(noise[mask > 0.0].std(), 1e-12)
     block_px = max(4, int(round(ROLLING_CELL_KM * 1000.0 / dx_m)))
-    zero_mean = enforce_ld9_block_zero_mean(noise, mask > 0.0, block_px)
+    zero_mean = smooth_zero_mean(noise, mask > 0.0, 0.45 * block_px)
     return zero_mean * mask, noise
 
 
@@ -121,13 +123,15 @@ def cut_crater(field, row, col, radius_km, depth_m, dx_m):
     field[window] -= np.where(dist < radius_m, depth_m * (1.0 - (dist / radius_m) ** 2), 0.0)
 
 
-def stratovolcano_sites(volc, dx_m):
+def stratovolcano_sites(growth, land, dx_m):
+    """Local maxima of recent volcanic growth within 30 km, above the land 90th percentile, at least 30 km apart."""
     window_px = max(3, int(round(STRATO_SPACING_KM * 1000.0 / dx_m)))
-    peaks = (volc == ndimage.maximum_filter(volc, size=window_px, mode="nearest")) & (volc > 0.3)
+    threshold = np.percentile(growth[land], 90)
+    peaks = (growth == ndimage.maximum_filter(growth, size=window_px, mode="nearest")) & (growth > threshold) & land
     rows, cols = np.nonzero(peaks)
     accepted = []
 
-    for index in np.argsort(-volc[rows, cols]):
+    for index in np.argsort(-growth[rows, cols]):
         row, col = rows[index], cols[index]
 
         if all((row - ar) ** 2 + (col - ac) ** 2 >= window_px ** 2 for ar, ac in accepted):
@@ -136,8 +140,9 @@ def stratovolcano_sites(volc, dx_m):
     return accepted
 
 
-def scoria_sites(volc, land, dx_m, seed):
-    candidates = np.argwhere(land & (volc > 0.1) & (volc <= 0.3))
+def scoria_sites(growth, land, dx_m, seed):
+    low, high = np.percentile(growth[land], [SCORIA_PERCENTILE_LOW, SCORIA_PERCENTILE_HIGH])
+    candidates = np.argwhere(land & (growth > low) & (growth <= high))
     np.random.default_rng(seed).shuffle(candidates)
     spacing_px = SCORIA_SPACING_KM * 1000.0 / dx_m
     cells = {}
@@ -157,26 +162,33 @@ def scoria_sites(volc, land, dx_m, seed):
 
 
 def volcano_field(patch, dx_m, seed):
-    if "volc_frac" not in patch:
-        raise SystemExit("Patch is missing volc_frac; re-extract with the P0 e0_patch.py")
+    if "volc_growth_km_my" not in patch:
+        raise SystemExit("Patch is missing volc_growth_km_my; re-extract with the F3 e0_patch.py")
 
-    volc = patch["volc_frac"].astype(np.float64)
+    growth = patch["volc_growth_km_my"].astype(np.float64)
+    volc_km = patch["volc_km"].astype(np.float64)
     land = ~patch["ocean"].astype(bool)
-    field = np.zeros(volc.shape)
-    strato = stratovolcano_sites(volc, dx_m)
-    scoria = scoria_sites(volc, land, dx_m, seed)
+    interior = land & (ndimage.distance_transform_edt(land) > COAST_GUARD_PX)
+    field = np.zeros(growth.shape)
+    strato = stratovolcano_sites(growth, interior, dx_m)
+    scoria = scoria_sites(growth, interior, dx_m, seed)
+
+    footprint = np.zeros(growth.shape)
 
     for row, col in strato:
-        add_cone(field, row, col, min(STRATO_MAX_M, STRATO_M_PER_VOLC_FRAC * volc[row, col]), STRATO_RADIUS_KM, dx_m)
+        add_cone(footprint, row, col, 4.0, STRATO_RADIUS_KM, dx_m)
+        add_cone(field, row, col, min(STRATO_MAX_M, STRATO_M_PER_VOLC_KM * volc_km[row, col]), STRATO_RADIUS_KM, dx_m)
         cut_crater(field, row, col, STRATO_CRATER_RADIUS_KM, STRATO_CRATER_DEPTH_M, dx_m)
 
+    scoria_low = np.percentile(growth[land], SCORIA_PERCENTILE_LOW)
+
     for row, col in scoria:
-        height_m = 100.0 + 150.0 * np.clip((volc[row, col] - 0.1) / 0.2, 0.0, 1.0)
+        height_m = 100.0 + 150.0 * np.clip((growth[row, col] - scoria_low) / 0.2, 0.0, 1.0)
         add_cone(field, row, col, height_m, SCORIA_RADIUS_KM, dx_m)
 
     block_px = max(4, int(round(ROLLING_CELL_KM * 1000.0 / dx_m)))
     print(f"L1 features: {len(strato)} stratovolcanoes, {len(scoria)} scoria cones")
-    return enforce_ld9_block_zero_mean(field, land, block_px), strato, scoria
+    return smooth_zero_mean(field, land, 0.45 * block_px), strato, scoria, np.clip(footprint, 0.0, 1.0)
 
 
 def main() -> int:
@@ -184,7 +196,9 @@ def main() -> int:
     parser.add_argument("--patch", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--seed-noise-m", type=float, default=0.0, help="rms of the strike-aligned seed noise (m); 0 = off")
-    parser.add_argument("--plains-u-mm-yr", type=float, default=0.0, help="rms uplift of rolling plains (mm/yr); 0 = off")
+    parser.add_argument("--plains-u-rel", type=float, default=0.0, help="rolling plains uplift relative to min(plains uplift rms, 0.01 mm/yr); 0 = off")
+    parser.add_argument("--plains-k-log", type=float, default=ROLLING_K_LOG_AMPLITUDE, help="log amplitude of the rolling plains erodibility term; 0 = none")
+    parser.add_argument("--volcano-k-mult", type=float, default=1.0, help="erodibility multiplier on stratovolcano flanks (young, unweathered rock); 1 = unchanged")
     parser.add_argument("--volcanoes", action="store_true", help="add stratovolcanoes and scoria cones from volc_frac")
     parser.add_argument("--seed", type=int, default=41)
     args = parser.parse_args()
@@ -204,14 +218,19 @@ def main() -> int:
         patch["start_m"] = (patch["start_m"].astype(np.float64) + noise).astype(np.float32)
         print(f"L1 features: seed noise rms {args.seed_noise_m:.1f} m over {int(interior.sum())} px")
 
-    if args.plains_u_mm_yr > 0.0:
+    if args.plains_u_rel > 0.0:
         uplift_term, k_term = plains_terms(patch, dx_m, args.seed)
-        patch["uplift_mm_yr"] = (patch["uplift_mm_yr"].astype(np.float64) + args.plains_u_mm_yr * uplift_term).astype(np.float32)
-        patch["k_mult"] = (patch["k_mult"].astype(np.float64) * np.exp(ROLLING_K_LOG_AMPLITUDE * k_term)).astype(np.float32)
-        print(f"L1 features: rolling plains uplift rms {args.plains_u_mm_yr:.3f} mm/yr over {int((uplift_term != 0).sum())} px")
+        plains = plains_mask(patch, dx_m)
+        uplift_now = patch["uplift_mm_yr"].astype(np.float64)
+        u_ref = max(float(np.sqrt(np.mean(uplift_now[plains] ** 2))), 0.01) if plains.any() else 0.0
+        patch["uplift_mm_yr"] = (uplift_now + args.plains_u_rel * u_ref * uplift_term).astype(np.float32)
+        patch["k_mult"] = (patch["k_mult"].astype(np.float64) * np.exp(args.plains_k_log * k_term)).astype(np.float32)
+        print(f"L1 features: rolling plains uplift relative {args.plains_u_rel:.2f} x u_ref {u_ref:.4f} mm/yr")
 
     if args.volcanoes:
-        field, strato, scoria = volcano_field(patch, dx_m, args.seed)
+        field, strato, scoria, footprint = volcano_field(patch, dx_m, args.seed)
+        k_now = patch["k_mult"].astype(np.float64)
+        patch["k_mult"] = (k_now * (1.0 - (1.0 - args.volcano_k_mult) * footprint)).astype(np.float32)
         patch["start_m"] = (patch["start_m"].astype(np.float64) + field).astype(np.float32)
         sites = strato + scoria
         patch["volcano_row"] = np.array([row for row, _ in sites], dtype=np.int64)
