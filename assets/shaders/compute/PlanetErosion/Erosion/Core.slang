@@ -31,6 +31,64 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     TotalHRW[idx] = bed + sed + ice;
 }
 
+// (K multiplier, D multiplier, talus tangent, scree tangent) of the strata at depth z. The model repeats its layer
+// sequence every period of depth; on its own that cut the same pair of benches every 270 m of relief, as concentric
+// rings. So each repeat gets its own contrast from a hash: some repeats make strong cliff bands, most are mild.
+internal float4 StrataRockProps(StrataModel model, float2 u, float z)
+{
+    const StrataSample sample = EvaluateStrata(model, u, z);
+    const StrataLayerRecord rec = model.Layers[min(sample.Layer, 8u)];
+    float contrast = 1.0;
+
+    if (sample.Layer < model.Counts.y)
+    {
+        const float periodM = max(StrataMeanThicknessM(model) * float(model.Counts.y), 1.0);
+        const int cycle = int(floor(sample.Depth_m / periodM));
+        const float h = AmpHashFloat(int2(cycle, 0), 0x51A7u);
+        contrast = 0.15 + (0.85 * h * h);
+    }
+
+    const float talusDeg = lerp(40.0, clamp(rec.Rock.z, 5.0, 82.0), contrast);
+    const float screeDeg = lerp(35.0, clamp(rec.Color.w > 1.0 ? rec.Color.w : 35.0, 5.0, 60.0), contrast);
+    return float4(
+        pow(max(rec.Rock.y, 1.0e-4), contrast),
+        pow(max(rec.Rock.w, 1.0e-4), contrast),
+        tan(talusDeg * k_DegToRad),
+        tan(screeDeg * k_DegToRad));
+}
+
+internal float StrataMeanThicknessM(StrataModel model)
+{
+    const uint layerCount = max(model.Counts.y, 1u);
+    float sum = 0.0;
+
+    for (uint layer = 0u; layer < model.Counts.y; ++layer)
+    {
+        sum += model.Layers[layer].Rock.x;
+    }
+
+    return sum / float(layerCount);
+}
+
+// Lateral thickness noise in about [-1, 1]: octaves at 6, 2.4 and 0.96 km in world space. An octave fades out below
+// two cells, so a coarse level does not alias it into per-cell layer flips.
+internal float StrataJitter(float2 world_m, float dx_m)
+{
+    float sum = 0.0;
+    float waveM = 6000.0;
+    float amp = 0.6;
+
+    for (uint octave = 0u; octave < 3u; ++octave)
+    {
+        const float resolved = saturate((waveM / (2.0 * dx_m)) - 1.0);
+        sum += amp * resolved * AmpGradNoise2D(world_m / waveM, 0x5A3Cu + octave);
+        waveM *= 0.4;
+        amp *= 0.6;
+    }
+
+    return sum;
+}
+
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
 // dip-slope-capped talus tangent, and scree tangent.
 [shader("compute")]
@@ -59,19 +117,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         const float2 u = float2(
             Uniforms.OriginXM + (float(x) * Uniforms.DxM),
             Uniforms.OriginYM + (float(y) * Uniforms.DxM));
-        const float z = BedrockHIn[idx];
-        const StrataSample sample = EvaluateStrata(model, u, z);
-        layerIdx = sample.Layer;
-
-        const uint clampedLayer = min(layerIdx, 8u);
-        const StrataLayerRecord rec = model.Layers[clampedLayer];
-        kEff = kBase * max(rec.Rock.y, 1.0e-4);
-        dEff = Uniforms.BaseDiffusivity * max(rec.Rock.w, 1.0e-4);
-        tanTalus = tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad);
-        tanScree = tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : 35.0, 5.0, 60.0) * k_DegToRad);
-
-        // Dip-slope talus cap: where bedding dips toward the open downhill slope face,
-        // cap the bedrock talus angle at the bedding dip (matches e0_reference.py).
+        // Ground slope from the total height, for the depth footprint below and the dip-slope cap.
         const uint xm = (x > 0u) ? (x - 1u) : x;
         const uint xp = (x + 1u < Uniforms.Width) ? (x + 1u) : x;
         const uint ym = (y > 0u) ? (y - 1u) : y;
@@ -87,6 +133,37 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             (spanX > 0.0) ? ((hR - hL) / spanX) : 0.0,
             (spanY > 0.0) ? ((hU - hD) / spanY) : 0.0);
 
+        // Layers vary in thickness along strike, so the depth is jittered by world-space noise. A cell on a slope
+        // spans |grad h| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
+        // ramp): a layer thinner than the cell blurs out, and only benches the grid resolves stay. A single sample
+        // per cell turned near-flat layers into a terrace every two or three cells along each contour.
+        const float meanThickM = StrataMeanThicknessM(model);
+        const float depthJitterM = 0.6 * meanThickM * StrataJitter(u, Uniforms.DxM);
+        const float footprintHalfM = (0.15 * meanThickM) + (0.5 * length(gradH) * Uniforms.DxM);
+        const float z = BedrockHIn[idx] + depthJitterM;
+        const StrataSample sample = EvaluateStrata(model, u, z);
+        layerIdx = sample.Layer;
+
+        float4 props = StrataRockProps(model, u, z);
+
+        for (int tap = -2; tap <= 2; ++tap)
+        {
+            if (tap != 0)
+            {
+                const float zTap = z + (0.5 * float(tap) * footprintHalfM);
+                props += StrataRockProps(model, u, zTap);
+            }
+        }
+
+        props *= 0.2;
+
+        kEff = kBase * props.x;
+        dEff = Uniforms.BaseDiffusivity * props.y;
+        tanTalus = props.z;
+        tanScree = props.w;
+
+        // Dip-slope talus cap: where bedding dips toward the open downhill slope face,
+        // cap the bedrock talus angle at the bedding dip (matches e0_reference.py).
         const float2 downhill = -gradH;
         const float slopeLen = length(downhill);
         const float2 bedDipDir = sample.BeddingNormal.xy;

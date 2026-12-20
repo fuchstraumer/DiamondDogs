@@ -47,8 +47,16 @@ move the shore, and sediment could not settle offshore.
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
   Steep ground gets more relief and flats stay calm. Level 0 keeps its one-octave `--perturb-m` noise.
-- Stepped bands on slopes and under ice are strata benches (layer contrasts in `K`), not a glacial artifact: they
-  stay with `--glacial-strength=0` and go away without `--strata-model`.
+- **Strata benches (fixed 2026-12-19).** The stepped rings were strata benches from the K contrast alone (uniform
+  layers and talus-only contrast gave none). The model repeats its layer sequence every 270 m of depth with near-flat
+  dip, so every repeat cut the same pair of benches along the contours. `ErosionStrataCS` now:
+  - gives each repeat of the sequence its own contrast, `0.15 + 0.85 h^2` from a hash, applied as `K^c`, `D^c` and a
+    talus angle blended toward 40 degrees. A few repeats make strong cliff bands; most are mild.
+  - jitters the depth by `0.6 x` the mean layer thickness with world-space noise (6, 2.4, 0.96 km; an octave finer
+    than two cells fades out), so contacts wander and pinch out.
+  - averages the rock properties over five depth samples across the cell's footprint, `0.15 x thickness +
+    0.5 |grad h| dx`, so a layer thinner than the cell does not alias into one-cell steps.
+  `ddStrata` itself is unchanged. This is look, not physics, like the amplification.
 
 ## Depression fill and lakes (2026-12-19)
 

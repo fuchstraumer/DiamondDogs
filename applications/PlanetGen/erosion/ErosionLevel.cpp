@@ -87,7 +87,8 @@ namespace planet::erosion
 
             for (uint32_t i = 0u; i < totalLayers; ++i)
             {
-                maxDiffusivity = std::max(maxDiffusivity, static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
+                // Rock[3] multiplies the base diffusivity in ErosionStrataCS; frost adds up to 1.6x more.
+                maxDiffusivity = std::max(maxDiffusivity, 1.6 * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
             }
         }
 

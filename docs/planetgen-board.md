@@ -228,7 +228,9 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
 ### E2 erosion review (Opus, 2026-12-19, unstaged)
 - DONE: depression fill, dynamic ocean, lake fill, glacial cap, lateral fixes, cascade temperature/coastline/diffusivity,
   fine noise (erosion README; mailbox #63-#65).
-- NEXT: strata stepping at fine levels (author: looks bad). Then sediment transport (`docs/planetgen-sediment-plan.md`).
+- DONE 2026-12-19 pm: host split committed (01e14696); strata benches fixed (unstaged; mailbox #66-#67).
+- NEXT: glacier ice pattern (plastic-ice experiment reverted, N-S grooves; `docs/planetgen-glacier-plastic-experiment.diff`),
+  then why 125 m terrain is soft, then sediment transport (`docs/planetgen-sediment-plan.md`), then detail below 125 m.
 - LATER: lateral deletes 65 % of bank; filled basins very smooth; a flooded coast cell stays ocean if its sill rises;
   jacobi drift.
 

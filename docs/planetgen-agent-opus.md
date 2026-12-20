@@ -71,10 +71,23 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
      and seafloor; fine diffusivity `D (dx/dx0)^2`; fine noise 4 octaves, `--fine-perturb-m` 40. Test patch:
      laptop `build/planetgen_captures/2026-12-19/gpu_amp_test/patch_raw` (copy in scratchpad `lat/`). Her ROI pixel
      labels did not map to patch_raw; the three test ROIs are roi (0.8642,0.4075), (0.4038,0.2212), (0.4075,0.8642).
-- **Next (author):** 1. Fix the strata stepping (she: "looks bad") - benches on slopes and under ice at fine levels
-  come from the strata model (vanish without `--strata-model`). 2. Then sediment transport per
-  `docs/planetgen-sediment-plan.md` (S1 flux + ledger, S2 lakes); open questions there (one or two grain sizes, G per
-  rock family). Known: jacobi run-to-run drift (0.9 m at level 0).
+  6. **Cleanup and strata round, 2026-12-19 afternoon** (mailbox #66-#67): the author committed my review work
+     (24f065b3) and my host split (01e14696: `ErosionLevel`, `ErosionCascadeGpu`, `ErosionGpu`; CPU upsample/noise
+     and `--shelf-fill-m` removed; README file table). Unstaged now: the strata bench fix in `ErosionStrataCS`
+     (per-repeat contrast `0.15 + 0.85 h^2`, depth jitter 0.6 x thickness, 5-tap footprint average; README "Strata
+     benches") and the diffusion CFL estimate in `ErosionLevel.cpp`. Cause of the rings: K contrast of a 4-layer
+     sequence that repeats every 270 m with dip 0.008 (tested with `strata_uniform/kOnly/talusOnly` variants).
+- **Next (author, 2026-12-19):** 1. **Glacier ice pattern.** Ice sat at the 350 m cap almost everywhere (53-80 % of
+  the fine windows), so the ice surface copied the bed; flow is CFL-clamped about 50x below need. A perfectly plastic
+  cap (H |grad S| <= 11 m against each neighbour, damped 50 %, no 350 cap) gave thick-hollow / thin-ridge ice (corr
+  0.93 at L0) but carved straight north-south grooves in the bed at L1-L2 (also with the old erosion law, so the cap
+  dynamics cause them; not precipitation, not bindings, D8 table fine). Reverted; the diff is
+  `docs/planetgen-glacier-plastic-experiment.diff`. Find the N-S cause first (suspects: interaction with the
+  wind-directional coastal pass, fine levels starting with zero ice, cap propagation from the borders). Renders that
+  add ice: scratchpad `rend_ice.py`. 2. **Debug why 125 m terrain is soft** (p95 slope 14-20 deg; alpine should be
+  ~30-45): short fine runs, amplification off below L0, diffusion-only hillslopes. The author says something is not
+  working right. 3. Sediment transport (`docs/planetgen-sediment-plan.md`). 4. Then a plan for detail below 125 m
+  (runtime detail driven by the exported layers); she wants it soon but after more progress.
 - **Lessons (2026-12-17/18):**
   - Run every L0 A/B with the standard flags; copy them from Neon's `u54_o8_s41_400my/summary.json` (land fraction
     0.65, dispersed, argand 1.2, ex-w 0, channel-scale 0, trait-span 2.5, rheology-n 3, arc-rate 0.6, flexure-te 40,
