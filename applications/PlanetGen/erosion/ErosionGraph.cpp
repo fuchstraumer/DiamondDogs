@@ -340,6 +340,13 @@ namespace
         if (cfg.GlacialPasses > 0)
         {
             // Steady ice flux: the surface mass balance summed down the same MFD graph, clamped at zero.
+            AddErosionDispatch(ctx, "Erosion.Pass.IceReceiver", "ErosionIceReceiverCS", ep::ErosionIceReceiverCS::Bindings, w, h,
+                [&](loom::DispatchBuilder& pass)
+                {
+                    pass.Bind("ReceiverRW", Keys::IceReceiver, loom::AccessModifier::WriteOnly);
+                    pass.Bind("MfdWeightsRW", Keys::IceMfdWeights, loom::AccessModifier::WriteOnly);
+                });
+
             const bool fluxBaseScratch = ctx.State.IceFlux.InScratch;
             const bool fluxBaseWritten = ctx.State.IceFlux.WrittenThisStep;
             ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.IceFlux"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
@@ -347,6 +354,7 @@ namespace
                 {
                     pass.Shader("ErosionPatch", "ErosionIceFluxJacobiTileCS");
                     pass.BindByName(ep::ErosionIceFluxJacobiTileCS::Bindings);
+                    pass.Bind("MfdWeightsIn", Keys::IceMfdWeights);
                     ctx.State.IceFlux.BindIterRead(pass, "ScalarSrcIn", fluxBaseScratch, fluxBaseWritten, it.Index);
                     pass.Bind("ScalarDstRW", ctx.State.IceFlux.IterWrite(fluxBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
                     pass.DispatchThreads(w, tileRows, 1u);
@@ -598,6 +606,8 @@ namespace planet::erosion
         {
             declareFrame(Keys::IceB, cellF1Bytes);
             declareFrame(Keys::IceFluxB, cellF1Bytes);
+            declareFrame(Keys::IceReceiver, cellU1Bytes);
+            declareFrame(Keys::IceMfdWeights, cellU2Bytes);
         }
 
         declareFrame(Keys::WaterB, cellF1Bytes);

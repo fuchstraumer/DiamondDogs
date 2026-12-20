@@ -84,8 +84,25 @@ the glacial till. The glacial cut already used `dt`.
 
 ## Rules for the passes
 
-- **Glacial.** The bed may sink below its lowest neighbour by a 3 % reverse slope only (an over-deepening cap).
-  Without the cap, the cut dug closed basins up to 1 km deep. Real over-deepenings are about 100 to 400 m.
+- **Glacial (steady ice, 2026-12-20).** A glacier adjusts in about a century and a step is 1875 to 15000 yr, so
+  each step computes the steady glacier, not ice motion through time (the shallow-ice flow needed about 10^5 substeps).
+  - `ErosionIceReceiverCS` routes ice on the filled surface with its own MFD exponent (4: ice gathers into valleys).
+    `ErosionIceFluxJacobiTileCS` sums the mass balance b = min(2, 0.007 (z_s - ELA)) m/yr down that graph, clamped at
+    0 (the terminus is where the flux has melted). The ELA is the 0 C level of the lapse-rate temperature. Output:
+    `ice_flux_m3yr.npy`.
+  - Thickness carries the flux by deformation: H = ((1 - f_s) q / (c S^3))^(1/5), f_s = 0.5, c = 2.2e-5, S from the
+    smoothed ice surface. Caps: 200 kPa on the surface slope and on the steepest bed drop (crests keep thin ice). Ice
+    fills closed basins of the filled surface: without that, a trough the ice deepened lost its ice below the snowline
+    and became a lake, so the ice sat on the spurs.
+  - Abrasion E = K_g u_s, u_s = f_s q / H, K_g = 5e-5 /m times `--glacial-strength` (default 1). The cut fades in over
+    5 to 50 m of ice and is at most H/8 per pass.
+  - Rivers neither cut nor fill under ice (the inverse blend), and diffusion and talus act on bed + sediment. Rivers
+    that targeted the ice-inclusive height cut straight one-cell trenches under the ice.
+  - `--glacial-first-level` (default 1): late glaciation. Glaciers over the whole cascade cut the peaks down to the
+    snowline (the glacial buzzsaw) and then mostly melt away. Level 0 builds the river valleys; the glaciers carve
+    into them.
+  - Open: crest ice is still about 80 % of trough ice. Glacial cycles (an ELA swing over 100 kyr) are future work.
+  - Model and sources: Hergarten 2021 (esurf 9, 937), Liebl et al. 2023 (GMD 16, 1315), Cordonnier et al. 2023.
 - **Lateral.** Major rivers only (50 km2 of drainage area). The playa rule is removed: it added up to 0.35 m of
   sediment per step from nowhere. Lake fill does that work.
 - **Amplification volcanoes.** The zero-mean step is clamped at 0 for volcano relief. A negative remainder was a

@@ -77,6 +77,26 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
      (per-repeat contrast `0.15 + 0.85 h^2`, depth jitter 0.6 x thickness, 5-tap footprint average; README "Strata
      benches") and the diffusion CFL estimate in `ErosionLevel.cpp`. Cause of the rings: K contrast of a 4-layer
      sequence that repeats every 270 m with dip 0.008 (tested with `strata_uniform/kOnly/talusOnly` variants).
+- **Glacier rework (2026-12-20, unstaged, in progress).** Grooves cause: the river cut targeted the ice-inclusive
+  height and carved the bed under the ice. Model now per `docparse-storage/notes/2026-12-20-planetgen-glacier-model.md`:
+  steady ice flux (`ErosionIceFluxJacobiTileCS` on its own receivers, MFD exponent 4), thickness from flux, abrasion
+  K_g u_s with u_s = f_s q / H, river cut and lake fill blended out over 5-50 m of ice, diffusion and talus on bed +
+  sediment only, `--glacial-first-level` (default 1: late glaciation; glaciers over the whole run cut peaks to the
+  snowline), `GlacialStrength` default 1, basin rule (ice fills closed basins of WaterH: fixed ice-on-spurs), bed-drop
+  stress cap (thins crests). Test: mountain ROI (0.3678, 0.2837), `--sea-level-temp-c=17.8`: trough/crest median ice
+  396/335 m (L1), 168/136 m (L2), ice-hollow corr 0.43/0.26. Called done for now by the author (2026-12-20); crest ice
+  still thick. Captures `build/planetgen_captures/2026-12-20/ice_flux/` (d9 = final). **Future:** glacial cycles (ELA swing over 100 kyr) need much wider glaciation
+  over the planet; a bigger epicycle, not now.
+- **Soft 125 m terrain, diagnosis (2026-12-20, no code change).** Runs in `build/planetgen_captures/2026-12-20/soft`
+  (mountain ROI, `runsoft.ps1` and `soft2.py` in the scratchpad). With glaciers off, L2 slope p50/p90 is 6.8/16 deg; the
+  glaciers hid it. Causes, by size: (1) the fine levels are short of time: dt scales with dx, so L2 runs 0.94 My, and
+  small channels (A ~ 1e5 m2) cut only tens of metres in that time; (2) fine diffusion: D scales with dx^2, but
+  sqrt(D t) is still about 2 cells at every level (L1 594 m, L2 210 m); (3) L0 D = 3 m2/yr sets L0 slope p50 4.8 deg
+  (0.3 gives 12 deg), and the fine levels inherit L0; (4) the upsample is a plain cubic B-spline (approximating, no
+  prefilter): -25 % in the 2-4 parent-cell band. Test with a temporary knob (reverted): fine dt x4 plus fine D x0.001
+  gave L2 p50/p90 25/48 deg and 5.7x the 250-500 m relief; dt alone 2.5x, D alone 1.6x. That run shows comb-like
+  parallel gullies and some straight grid lines, so it needs the channel-head threshold. Also: `--talus-deg` has no
+  effect when strata are on (the strata props set the talus angle), and the 3-level cap looks like a parse limit only (the loop handles any level), not tested.
 - **Next (author, 2026-12-19):** 1. **Glacier ice pattern.** Ice sat at the 350 m cap almost everywhere (53-80 % of
   the fine windows), so the ice surface copied the bed; flow is CFL-clamped about 50x below need. A perfectly plastic
   cap (H |grad S| <= 11 m against each neighbour, damped 50 %, no 350 cap) gave thick-hollow / thin-ridge ice (corr

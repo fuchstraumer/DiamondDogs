@@ -164,6 +164,9 @@ namespace planet::erosion
         double WindY;
         bool HasWindOverride;
         double GlacialStrength;
+        // First cascade level that runs glaciers. Late glaciation: the levels before it build river valleys, and the
+        // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
+        int32_t GlacialFirstLevel;
         double SeaLevelTempC;
         bool HasTempOverride;
         double LateralStrength;
@@ -304,6 +307,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> DrainAreaB{ "Erosion.DrainAreaB" };
         constexpr loom::ResourceKey<loom::Buffer> IceFlux{ "Erosion.IceFlux" };
         constexpr loom::ResourceKey<loom::Buffer> IceFluxB{ "Erosion.IceFluxB" };
+        constexpr loom::ResourceKey<loom::Buffer> IceReceiver{ "Erosion.IceReceiver" };
+        constexpr loom::ResourceKey<loom::Buffer> IceMfdWeights{ "Erosion.IceMfdWeights" };
         constexpr loom::ResourceKey<loom::Buffer> Ready{ "Erosion.Ready" };
 
         constexpr loom::ResourceKey<loom::Buffer> TotalH{ "Erosion.TotalH" };

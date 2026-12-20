@@ -54,7 +54,8 @@ namespace planet::erosion
             .WindX = 0.0,
             .WindY = 0.0,
             .HasWindOverride = false,
-            .GlacialStrength = 6.0,
+            .GlacialStrength = 1.0,
+            .GlacialFirstLevel = 1,
             .SeaLevelTempC = 15.0,
             .HasTempOverride = false,
             .LateralStrength = 1.0,
@@ -334,6 +335,14 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.GlacialStrength) || out_options.GlacialStrength < 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --glacial-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--glacial-first-level")
+            {
+                if (!ParseInt32(val, out_options.GlacialFirstLevel) || out_options.GlacialFirstLevel < 0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --glacial-first-level '{}'\n", val);
                     return false;
                 }
             }

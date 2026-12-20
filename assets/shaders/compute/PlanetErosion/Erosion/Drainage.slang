@@ -177,9 +177,27 @@ void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
 
 // Computes D8 steepest descent (ReceiverRW) and MFD flow weights (MfdWeightsRW, packed 8x uint8)
 // on the depression-filled surface WaterHIn. When MfdExponent <= 0, writes 255 to the D8 receiver.
+internal void ComputeReceivers(uint3 tid, float mfd_exponent);
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
+{
+    ComputeReceivers(tid, Uniforms.MfdExponent);
+}
+
+// Ice routes on the same filled surface with its own exponent: a higher exponent concentrates the flux into the
+// steepest descent, so ice gathers into valleys instead of spreading as a sheet.
+static const float k_IceMfdExponent = 4.0;
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionIceReceiverCS(uint3 tid : SV_DispatchThreadID)
+{
+    ComputeReceivers(tid, k_IceMfdExponent);
+}
+
+internal void ComputeReceivers(uint3 tid, float mfd_exponent)
 {
     const uint x = tid.x;
     const uint y = tid.y;
@@ -205,7 +223,7 @@ void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
     uint bestTie = 0u;
     float rawW[8];
     float sumW = 0.0;
-    const bool useMfd = Uniforms.MfdExponent > 0.0;
+    const bool useMfd = mfd_exponent > 0.0;
 
     [unroll]
     for (int k = 0; k < 8; ++k)
@@ -237,7 +255,7 @@ void ErosionReceiverCS(uint3 tid : SV_DispatchThreadID)
 
             if (useMfd)
             {
-                const float wk = pow(slope, Uniforms.MfdExponent);
+                const float wk = pow(slope, mfd_exponent);
                 rawW[k] = wk;
                 sumW += wk;
             }

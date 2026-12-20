@@ -103,6 +103,11 @@ int main(int argc, char** argv)
             levelOpts.GpuAmplify = false;
         }
 
+        if (lvl < options.GlacialFirstLevel)
+        {
+            levelOpts.GlacialStrength = 0.0;
+        }
+
         const double sigmaPx = (lvl == 0) ? 2.0 : 1.5;
         std::cout << std::format(
             "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",

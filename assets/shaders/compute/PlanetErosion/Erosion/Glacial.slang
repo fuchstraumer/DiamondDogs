@@ -35,26 +35,26 @@ internal float IceMassBalanceMYr(uint idx, float surface_m)
     return min(b, k_IceMaxAccumulationMYr) * precip;
 }
 
-// Ice flux averaged over a 5x5 binomial window. Per-cell MFD flux on an ice surface is noisy, and noise in the flux
+// Ice flux averaged over a 3x3 binomial window. A wider window spread valley flux onto narrow spurs. Per-cell MFD flux on an ice surface is noisy, and noise in the flux
 // feeds noise in the thickness, the surface and the next routing.
 internal float GlacialSmoothFlux(int x, int y)
 {
-    const float wts[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
+    const float wts[3] = { 1.0, 2.0, 1.0 };
     float sum = 0.0;
 
     [unroll]
-    for (int j = -2; j <= 2; ++j)
+    for (int j = -1; j <= 1; ++j)
     {
         [unroll]
-        for (int i = -2; i <= 2; ++i)
+        for (int i = -1; i <= 1; ++i)
         {
             const uint cx = uint(clamp(x + i, 0, int(Uniforms.Width) - 1));
             const uint cy = uint(clamp(y + j, 0, int(Uniforms.Height) - 1));
-            sum += wts[i + 2] * wts[j + 2] * max(IceFluxIn[CellIndex(cx, cy, Uniforms.Width)], 0.0);
+            sum += wts[i + 1] * wts[j + 1] * max(IceFluxIn[CellIndex(cx, cy, Uniforms.Width)], 0.0);
         }
     }
 
-    return sum * (1.0 / 256.0);
+    return sum * (1.0 / 16.0);
 }
 
 internal float GlacialSurfaceAt(int x, int y)
@@ -123,6 +123,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         float sU = hSurf;
         float minNbrBed = hBed;
         float sumNbrIce = 0.0;
+        float maxBedDrop = 0.0;
 
         [unroll]
         for (int k = 0; k < 4; ++k)
@@ -137,6 +138,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const float nSurf = nOcean ? sea : (nBed + nIce);
             minNbrBed = min(minNbrBed, nBed);
             sumNbrIce += nIce;
+            maxBedDrop = max(maxBedDrop, hBed - nBed);
 
             if (k == 0)
             {
@@ -167,13 +169,20 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const float deformQ = (1.0 - k_IceSlidingFraction) * fluxPerWidth;
             targetIce = pow(deformQ / (k_IceDeformC * slopeS * slopeS * slopeS), 0.2);
             targetIce = min(targetIce, min(k_IceStressCapM / slopeS, k_IceMaxM));
+            // The same stress cap on the bed: ice cannot stay thick on a bed that drops steeply to a neighbour. Crests and
+            // aretes keep thin ice; a trough floor drops little and is not capped.
+            const float bedDropSlope = max(maxBedDrop * invDx, k_IceMinSurfaceSlope);
+            targetIce = min(targetIce, k_IceStressCapM / bedDropSlope);
+            // Ice fills closed basins of the filled surface. A trough the ice deepens keeps its ice surface high, so the
+            // ice does not follow the bed down below the snowline and melt out into a lake.
+            targetIce = max(targetIce, min(WaterHIn[idx] - hBed, k_IceMaxM));
         }
 
         // Half way per pass: a full snap oscillates, because the slope depends on the ice of the last pass. Then half way
         // to the neighbour mean, a stand-in for longitudinal stress: the slope stencil skips the cell itself, so
         // nothing else damps a one-cell spike of ice.
         const float relaxedIce = ice + (0.1 * (targetIce - ice));
-        const float nextIce = lerp(relaxedIce, 0.25 * sumNbrIce, 0.5);
+        const float nextIce = lerp(relaxedIce, 0.25 * sumNbrIce, 0.15);
         const float massBalance = IceMassBalanceMYr(idx, hSurf);
 
         // Glacial abrasion E = K_g u_s^l with l = 1 (Hallet 1979, as used by iSOSIA and OpenLEM). The sliding speed comes
