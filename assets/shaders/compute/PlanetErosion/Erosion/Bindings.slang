@@ -3,7 +3,6 @@ import LodestoneAttributes;
 import ddStrata;
 
 static const uint k_FlagUseStrata = 1u;
-static const uint k_FlagExactArea = 2u;
 
 struct ErosionUniforms
 {
@@ -139,10 +138,6 @@ RWStructuredBuffer<float> SedimentDstRW;
 StructuredBuffer<float> IceSrcIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> IceDstRW;
-
-StructuredBuffer<uint> ReadySrcIn;
-[ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<uint> ReadyDstRW;
 
 // One word: the number of steps started. ErosionStepAdvanceCS is its only writer; the sea level reads it.
 [ls_resource_tags("SameAs:StepState")]

@@ -116,7 +116,7 @@ def test_t1_drainage_area() -> TestResult:
     patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx)
     out_dir = run_patch(
         "T1",
-        ["--layers=none", "--steps=1", "--perturb-m=0", "--area-mode=exact", "--area-passes=16", "--mfd-p=0"],
+        ["--layers=none", "--steps=1", "--perturb-m=0", "--area-passes=32", "--mfd-p=0"],
         patch_dir,
         base / "out",
     )
@@ -174,7 +174,7 @@ def test_t2_depression_fill() -> TestResult:
     )
 
 
-def _run_t3_steady_state(area_mode: str, subdir: str) -> tuple[float, float, int, float, Path]:
+def _run_t3_steady_state(subdir: str) -> tuple[float, float, int, float, Path]:
     ny, nx, dx = 64, 64, 1000.0
     base = OUT_ROOT / subdir
     u_rate = 1.0e-3
@@ -191,14 +191,13 @@ def _run_t3_steady_state(area_mode: str, subdir: str) -> tuple[float, float, int
         precip=precip,
     )
     out_dir = run_patch(
-        f"T3-{area_mode}",
+        "T3",
         [
             "--layers=uplift,fluvial",
             "--lake-fill=0",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
             f"--base-k={base_k}",
-            f"--area-mode={area_mode}",
             "--steps=400",
             "--dt-yr=15000",
             "--perturb-m=2.0",
@@ -222,9 +221,9 @@ def _run_t3_steady_state(area_mode: str, subdir: str) -> tuple[float, float, int
     return ksn_mean, theta, total_breaks, float(chan.sum()), out_dir
 
 
-def test_t3_stream_power(area_mode: str = "exact", label: str = "T3 Stream Power ksn", subdir: str = "t3_stream_power") -> tuple[TestResult, float]:
+def test_t3_stream_power(label: str, subdir: str) -> tuple[TestResult, float]:
     t0 = time.perf_counter()
-    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state(area_mode, subdir)
+    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state(subdir)
     target_ksn = 500.0
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     passed = (total_breaks == 0) and (rel_err <= 0.15) and (0.35 <= theta <= 0.65)
@@ -467,16 +466,15 @@ def main() -> int:
 
     results.append(test_t1_drainage_area())
     results.append(test_t2_depression_fill())
-    t3_res, _t3_exact_ksn = test_t3_stream_power("exact", "T3 Stream Power (exact)", "t3_stream_power")
+    # The exact area solver was removed on 2026-12-20 (it left cells far from a divide at one cell of area).
+    t3_res, t3_ksn = test_t3_stream_power("T3 Stream Power (jacobi)", "t3_stream_power")
     results.append(t3_res)
-    t3b_res, t3_jacobi_ksn = test_t3_stream_power("jacobi", "T3b Stream Power (jacobi)", "t3b_stream_power_jacobi")
-    results.append(t3b_res)
     results.append(test_t4_diffusion_parabola())
     results.append(test_t5_talus_repose())
     results.append(test_t6_orographic())
     results.append(test_t7_coastal())
     results.append(test_t8_resolution_invariance())
-    results.append(test_t9_planted_bug_self_check(t3_jacobi_ksn))
+    results.append(test_t9_planted_bug_self_check(t3_ksn))
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

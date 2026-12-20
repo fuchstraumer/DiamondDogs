@@ -183,7 +183,6 @@ namespace planet::erosion
             .Width = patch.Width,
             .Height = patch.Height,
             .CellCount = cellCount,
-            .AreaSolver = options.AreaSolver,
             .FillPasses = options.FillPasses,
             .AreaPasses = options.AreaPasses,
             .StreamPasses = options.StreamPasses,
@@ -229,11 +228,6 @@ namespace planet::erosion
         if (patch.HasStrata)
         {
             flags |= k_FlagUseStrata;
-        }
-
-        if (options.AreaSolver == AreaMode::Exact)
-        {
-            flags |= k_FlagExactArea;
         }
 
         const double degToRad = std::numbers::pi / 180.0;
@@ -701,13 +695,12 @@ namespace planet::erosion
 
         const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;
         std::cout << std::format(
-            "PlanetErosionPatch: {}x{} {} steps ({:.2f} My, area={}) in {:.3f} s ({:.2f} ms/step) | "
+            "PlanetErosionPatch: {}x{} {} steps ({:.2f} My) in {:.3f} s ({:.2f} ms/step) | "
             "land mean={:.1f} m max={:.1f} m | sed_max={:.1f} m wear_max={:.1f} m\n",
             patch.Width,
             patch.Height,
             options.Steps,
             static_cast<double>(options.Steps) * options.DtYr * 1.0e-6,
-            (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi",
             wallSec,
             (wallSec * 1000.0) / static_cast<double>(options.Steps),
             meanLand,

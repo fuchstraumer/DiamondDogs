@@ -30,7 +30,6 @@ namespace planet::erosion
             .StrataModelPath = std::nullopt,
             .Steps = 200,
             .DtYr = 15000.0,
-            .AreaSolver = AreaMode::Jacobi,
             .FillPasses = 8,
             .FillLdsIters = 8,
             .AreaPasses = 8,
@@ -156,22 +155,6 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.DtYr) || out_options.DtYr <= 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --dt-yr '{}'\n", val);
-                    return false;
-                }
-            }
-            else if (key == "--area-mode")
-            {
-                if (val == "jacobi")
-                {
-                    out_options.AreaSolver = AreaMode::Jacobi;
-                }
-                else if (val == "exact")
-                {
-                    out_options.AreaSolver = AreaMode::Exact;
-                }
-                else
-                {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --area-mode '{}' (use jacobi|exact)\n", val);
                     return false;
                 }
             }
@@ -807,7 +790,6 @@ namespace
             "  --fft-selftest=<dir>     Run the GPU FFT self-test, write .npy files, and exit (no patch needed)\n"
             "  --steps=N                Simulation steps (default 200)\n"
             "  --dt-yr=F                Time step in years (default 15000)\n"
-            "  --area-mode=jacobi|exact Drainage area solver (default jacobi)\n"
             "  --fill-passes=N          Planchon-Darboux dispatches per step (default 8)\n"
             "  --fill-lds-iters=N       Inner wave iterations per fill pass (default 8)\n"
             "  --area-passes=N          Area dispatches per step (default 8)\n"

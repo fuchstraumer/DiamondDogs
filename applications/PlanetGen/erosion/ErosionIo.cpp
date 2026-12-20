@@ -229,7 +229,8 @@ namespace planet::erosion
                       int32_t diffuse_substeps,
                       double wall_seconds)
     {
-        const std::string_view areaModeName = (options.AreaSolver == AreaMode::Exact) ? "exact" : "jacobi";
+        // The exact solver was removed (2026-12-20); readers of run.json still see the field.
+        const std::string_view areaModeName = "jacobi";
         const std::string strataName = options.StrataModelPath.has_value()
             ? options.StrataModelPath->generic_string()
             : std::string{};

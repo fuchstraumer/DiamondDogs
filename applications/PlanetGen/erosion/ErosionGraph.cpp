@@ -117,7 +117,6 @@ namespace
         FieldPair DrainArea;
         FieldPair IceFlux;
         loom::PingPong<loom::Buffer> StreamRing;
-        std::optional<loom::PingPong<loom::Buffer>> ReadyRing;
     };
 
     struct LayerContext
@@ -428,47 +427,18 @@ namespace
         AddErosionDispatch(ctx, "Erosion.Pass.Receiver", "ErosionReceiverCS", ep::ErosionReceiverCS::Bindings, w, h,
             [](loom::DispatchBuilder&) {});
 
-        if (cfg.AreaSolver == AreaMode::Exact)
-        {
-            AddErosionDispatch(ctx, "Erosion.Pass.AreaExactInit", "ErosionAreaExactInitCS", ep::ErosionAreaExactInitCS::Bindings, w, h,
-                [&](loom::DispatchBuilder& pass)
-                {
-                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.Home, loom::AccessModifier::WriteOnly);
-                    pass.Bind("ReadyDstRW", ctx.State.ReadyRing->Initial(), loom::AccessModifier::WriteOnly);
-                });
-            ctx.State.DrainArea.InScratch = false;
-            ctx.State.DrainArea.WrittenThisStep = true;
-
-            const bool areaBaseScratch = ctx.State.DrainArea.InScratch;
-            const bool areaBaseWritten = ctx.State.DrainArea.WrittenThisStep;
-            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.AreaExact"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
-                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAreaExactTileCS");
-                    pass.BindByName(ep::ErosionAreaExactTileCS::Bindings);
-                    ctx.State.DrainArea.BindIterRead(pass, "ScalarSrcIn", areaBaseScratch, areaBaseWritten, it.Index);
-                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.IterWrite(areaBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
-                    pass.Bind("ReadySrcIn", ctx.State.ReadyRing->Read(it));
-                    pass.Bind("ReadyDstRW", ctx.State.ReadyRing->Write(it), loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(w, h, 1u);
-                });
-            ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
-        }
-        else
-        {
-            const bool areaBaseScratch = ctx.State.DrainArea.InScratch;
-            const bool areaBaseWritten = ctx.State.DrainArea.WrittenThisStep;
-            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
-                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
-                {
-                    pass.Shader("ErosionPatch", "ErosionAreaJacobiTileCS");
-                    pass.BindByName(ep::ErosionAreaJacobiTileCS::Bindings);
-                    ctx.State.DrainArea.BindIterRead(pass, "ScalarSrcIn", areaBaseScratch, areaBaseWritten, it.Index);
-                    pass.Bind("ScalarDstRW", ctx.State.DrainArea.IterWrite(areaBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
-                    pass.DispatchThreads(w, tileRows, 1u);
-                });
-            ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
-        }
+        const bool areaBaseScratch = ctx.State.DrainArea.InScratch;
+        const bool areaBaseWritten = ctx.State.DrainArea.WrittenThisStep;
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.AreaJacobi"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+            {
+                pass.Shader("ErosionPatch", "ErosionAreaJacobiTileCS");
+                pass.BindByName(ep::ErosionAreaJacobiTileCS::Bindings);
+                ctx.State.DrainArea.BindIterRead(pass, "ScalarSrcIn", areaBaseScratch, areaBaseWritten, it.Index);
+                pass.Bind("ScalarDstRW", ctx.State.DrainArea.IterWrite(areaBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(w, tileRows, 1u);
+            });
+        ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
 
         if (cfg.GlacialPasses > 0)
         {
@@ -948,21 +918,6 @@ namespace planet::erosion
             .NoHistoryAction = loom::OnNoHistory::Invalid,
         });
 
-        std::optional<loom::PingPong<loom::Buffer>> readyRing;
-
-        if (cfg.AreaSolver == AreaMode::Exact)
-        {
-            readyRing = graph.DeclarePingPong(loom::BufferDeclaration
-            {
-                .Key = Keys::Ready,
-                .Lifetime = loom::ResourceLifetime::Frame,
-                .Size = loom::SizeSource::Bytes(cellU1Bytes),
-                .Cpu = loom::CpuAccess::None,
-                .HistoryDepth = 0,
-                .NoHistoryAction = loom::OnNoHistory::Invalid,
-            });
-        }
-
         LayerState state
         {
             .Bedrock = { .Home = Keys::BedrockH, .Scratch = Keys::BedrockB },
@@ -972,7 +927,6 @@ namespace planet::erosion
             .DrainArea = { .Home = Keys::DrainArea, .Scratch = Keys::DrainAreaB },
             .IceFlux = { .Home = Keys::IceFlux, .Scratch = Keys::IceFluxB },
             .StreamRing = std::move(streamRing),
-            .ReadyRing = std::move(readyRing),
         };
 
         const auto buildSequence = [&](loom::SequenceBuilder& seq)

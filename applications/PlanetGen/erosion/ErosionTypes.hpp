@@ -12,7 +12,6 @@
 namespace planet::erosion
 {
     constexpr uint32_t k_FlagUseStrata = 1u;
-    constexpr uint32_t k_FlagExactArea = 2u;
     constexpr uint32_t k_LayerUplift = 1u << 0u;
     constexpr uint32_t k_LayerFluvial = 1u << 1u;
     constexpr uint32_t k_LayerDiffuse = 1u << 2u;
@@ -25,13 +24,6 @@ namespace planet::erosion
     constexpr uint32_t k_LayerAll = 0x1FFu;
     constexpr float k_LandSentinel = -1.0e30f;
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
-
-    enum class AreaMode : uint8_t
-    {
-        Invalid = 0,
-        Jacobi = 1,
-        Exact = 2,
-    };
 
     // Exact std140 layout matching ErosionUniforms in Erosion/Bindings.slang.
     struct UniformsHost
@@ -148,7 +140,6 @@ namespace planet::erosion
         std::optional<std::filesystem::path> StrataModelPath;
         int32_t Steps;
         double DtYr;
-        AreaMode AreaSolver;
         int32_t FillPasses;
         int32_t FillLdsIters;
         int32_t AreaPasses;
@@ -302,7 +293,6 @@ namespace planet::erosion
         int32_t Width;
         int32_t Height;
         int32_t CellCount;
-        AreaMode AreaSolver;
         int32_t FillPasses;
         int32_t AreaPasses;
         int32_t StreamPasses;
@@ -365,7 +355,6 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> IceFluxB{ "Erosion.IceFluxB" };
         constexpr loom::ResourceKey<loom::Buffer> IceReceiver{ "Erosion.IceReceiver" };
         constexpr loom::ResourceKey<loom::Buffer> IceMfdWeights{ "Erosion.IceMfdWeights" };
-        constexpr loom::ResourceKey<loom::Buffer> Ready{ "Erosion.Ready" };
 
         constexpr loom::ResourceKey<loom::Buffer> TotalH{ "Erosion.TotalH" };
         constexpr loom::ResourceKey<loom::Buffer> Receiver{ "Erosion.Receiver" };
