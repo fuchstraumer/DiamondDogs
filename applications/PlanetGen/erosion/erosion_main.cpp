@@ -11,6 +11,7 @@
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
 #include "process/CrashReport.hpp"
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -72,9 +73,22 @@ int main(int argc, char** argv)
         return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, 1, outState) ? 0 : 1;
     }
 
-    const double baseDxM = patch.DxM;
+    // Cascade time rule: every level ends at the same time. Level 0 covers the whole run; level l >= 1 covers the last
+    // (levels - l) x FineResponseTimes / BaseK years, and starts from the coarser level's state at that time, not from
+    // its end state. Both levels then hold the same uplift and differ only in how finely they erode.
+    const auto levelSpanYr = [&options](int32_t lvl)
+    {
+        if (lvl == 0)
+        {
+            return static_cast<double>(options.Steps) * options.DtYr;
+        }
+
+        return static_cast<double>(options.CascadeLevels - lvl) * options.FineResponseTimes / options.BaseK;
+    };
+
     PatchData currentPatch = std::move(patch);
     LevelOutputs currentOut{};
+    LevelOutputs snapshotOut{};
 
     for (int32_t lvl = 0; lvl < options.CascadeLevels; ++lvl)
     {
@@ -92,14 +106,14 @@ int main(int argc, char** argv)
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
             PatchData fine{};
 
-            if (!UpsampleCascadeLevel(boot, currentPatch, currentOut, lvl, zoom, 512, roiX, roiY, options.FineUOctave, fine))
+            if (!UpsampleCascadeLevel(boot, currentPatch, snapshotOut, lvl, zoom, 512, roiX, roiY, options.FineUOctave, fine))
             {
                 return 1;
             }
 
             currentPatch = std::move(fine);
             PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
-            levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM) * options.FineTimeScale;
+            levelOpts.DtYr = levelSpanYr(lvl) / static_cast<double>(options.Steps);
             levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
             levelOpts.BaseDiffusivity = options.FineDiffusivity;
             levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
@@ -114,6 +128,31 @@ int main(int argc, char** argv)
         }
 
         const double sigmaPx = (lvl == 0) ? 2.0 : 1.5;
+        const int32_t octaves = (lvl == 0) ? 1 : 4;
+
+        if (lvl + 1 < options.CascadeLevels)
+        {
+            const int32_t replaySteps = static_cast<int32_t>(std::lround(levelSpanYr(lvl + 1) / levelOpts.DtYr));
+            RunOptions snapshotOpts = levelOpts;
+            snapshotOpts.Steps = options.Steps - replaySteps;
+            snapshotOpts.Audit = false;
+
+            if (snapshotOpts.Steps < 1)
+            {
+                std::cerr << std::format("PlanetErosionPatch: level {} spans {:.0f} yr, shorter than the {:.0f} yr that level {} replays\n",
+                                         lvl, levelSpanYr(lvl), levelSpanYr(lvl + 1), lvl + 1);
+                return 1;
+            }
+
+            std::cout << std::format("=== Cascade Level {} snapshot at step {} (level {} replays the last {:.0f} yr) ===\n",
+                                     lvl, snapshotOpts.Steps, lvl + 1, levelSpanYr(lvl + 1));
+            PatchData snapshotPatch = currentPatch;
+
+            if (!RunSingleLevel(boot, snapshotOpts, snapshotPatch, levelDir / "snapshot", sigmaPx, octaves, snapshotOut))
+            {
+                return 1;
+            }
+        }
         std::cout << std::format(
             "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
             lvl,
@@ -123,7 +162,7 @@ int main(int argc, char** argv)
             levelOpts.DtYr,
             levelOpts.MaxDevM);
 
-        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, (lvl == 0) ? 1 : 4, currentOut))
+        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, octaves, currentOut))
         {
             return 1;
         }

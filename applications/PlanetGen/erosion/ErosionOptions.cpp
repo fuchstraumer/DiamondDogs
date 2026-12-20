@@ -46,7 +46,7 @@ namespace planet::erosion
             .DefaultTalusDeg = 40.0,
             .DefaultScreeDeg = 35.0,
             .TalusRelax = 0.5,
-            .DepositionG = 0.0,
+            .DepositionG = 1.0,
             .FillEpsM = 1.0e-3,
             .SeaLevelOffsetM = 0.0,
             .SeaSwingM = 0.0,
@@ -60,7 +60,6 @@ namespace planet::erosion
             .SeaLevelTempC = 15.0,
             .HasTempOverride = false,
             .LateralStrength = 1.0,
-            .LakeFill = 1.0,
             .OrographicStrength = 0.0,
             .OrographicPeriod = 25,
             .OrographicWindMs = 12.0,
@@ -77,7 +76,7 @@ namespace planet::erosion
             .RoiCenterY = 0.5,
             .FinePerturbM = 40.0,
             .FineUOctave = 0.0,
-            .FineTimeScale = 4.0,
+            .FineResponseTimes = 3.0,
             .FineDiffusivity = 0.002,
             .ChannelHeadCM2 = 4500.0,
             .ChannelHeadKm2 = 1.0,
@@ -373,14 +372,6 @@ namespace planet::erosion
                     return false;
                 }
             }
-            else if (key == "--lake-fill")
-            {
-                if (!ParseDouble(val, out_options.LakeFill) || out_options.LakeFill < 0.0)
-                {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-fill '{}'\n", val);
-                    return false;
-                }
-            }
             else if (key == "--orographic-strength")
             {
                 if (!ParseDouble(val, out_options.OrographicStrength) || out_options.OrographicStrength < 0.0)
@@ -505,11 +496,11 @@ namespace planet::erosion
                     return false;
                 }
             }
-            else if (key == "--fine-time-scale")
+            else if (key == "--fine-response-times")
             {
-                if (!ParseDouble(val, out_options.FineTimeScale) || out_options.FineTimeScale <= 0.0)
+                if (!ParseDouble(val, out_options.FineResponseTimes) || out_options.FineResponseTimes <= 0.0)
                 {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-time-scale '{}'\n", val);
+                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-response-times '{}'\n", val);
                     return false;
                 }
             }
@@ -805,7 +796,7 @@ namespace
             "  --scree-deg=F            Default scree repose angle in deg (default 35)\n"
             "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
             "  --talus-passes=N         Talus dispatches per step (default 8)\n"
-            "  --deposition-g=F         Yuan 2019 deposition factor (default 0)\n"
+            "  --deposition-g=F         S1 sediment transport (Yuan 2019): deposit G Qs / Q; 0 = off, no deposition (default 1)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
             "  --sea-swing-m=F          Sine swing of the sea level around the offset, in m (default 0 = off)\n"
             "  --sea-period-yr=F        Period of the sea level swing in years (default 100000)\n"
@@ -818,7 +809,7 @@ namespace
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"
-            "  --fine-time-scale=F      Fine-level time step multiplier on dt x dx/dx0 (default 4)\n"
+            "  --fine-response-times=F  Fine-level run time in fluvial response times 1/base-k (default 3)\n"
             "  --fine-diffusivity=F     Fine-level hillslope diffusivity in m^2/yr (default 0.002)\n"
             "  --channel-head-c-m2=F    Channel head A*S^2 constant in m^2, 0=area only (default 4500)\n"
             "  --channel-head-km2=F     Area that always cuts, km^2; both 0 = no channel head (default 1)\n"

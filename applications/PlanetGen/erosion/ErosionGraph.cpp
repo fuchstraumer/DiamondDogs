@@ -116,6 +116,7 @@ namespace
         FieldPair Water;
         FieldPair DrainArea;
         FieldPair IceFlux;
+        FieldPair SedFlux;
         loom::PingPong<loom::Buffer> StreamRing;
     };
 
@@ -591,6 +592,52 @@ namespace
         AddAuditPass(ctx, planet::erosion::AuditSlot::Lateral);
     }
 
+    // 8c. S1 sediment transport (Yuan et al. 2019): Qs gathered down the MFD graph from the step's fluvial cut and
+    // lateral bank loss, then deposited as D a = (Qs_in + E a) G a / (Q + G a).
+    void AddTransportLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+
+        if (!cfg.EnableTransport)
+        {
+            return;
+        }
+
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+        const uint32_t tileRows = static_cast<uint32_t>((cfg.Height + 3) / 4);
+        const loom::ResourceKey<loom::Buffer> drainArea = ctx.State.DrainArea.Current();
+        const bool fluxBaseScratch = ctx.State.SedFlux.InScratch;
+        const bool fluxBaseWritten = ctx.State.SedFlux.WrittenThisStep;
+
+        const auto bindGather = [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+        {
+            pass.Shader("ErosionPatch", "ErosionSedFluxJacobiTileCS");
+            pass.BindByName(ep::ErosionSedFluxJacobiTileCS::Bindings);
+            pass.Bind("DrainAreaIn", drainArea);
+            ctx.State.SedFlux.BindIterRead(pass, "ScalarSrcIn", fluxBaseScratch, fluxBaseWritten, it.Index);
+            pass.Bind("ScalarDstRW", ctx.State.SedFlux.IterWrite(fluxBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(w, tileRows, 1u);
+        };
+        ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.SedFlux"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue, bindGather);
+        ctx.State.SedFlux.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
+
+        AddErosionDispatch(ctx, "Erosion.Pass.SedDeposit", "ErosionSedDepositCS", ep::ErosionSedDepositCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
+                ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+                ctx.State.Ice.BindRead(pass, "IceHIn");
+                pass.Bind("SedFluxIn", ctx.State.SedFlux.Current());
+                pass.Bind("DrainAreaIn", drainArea);
+                pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
+                pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+            });
+
+        AddAuditPass(ctx, AuditSlot::Transport);
+    }
+
     // 9. Wind-driven coastal wave erosion & longshore drift
     void AddCoastalLayer(LayerContext& ctx)
     {
@@ -829,6 +876,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::WaterH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::DrainArea, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
 
@@ -888,6 +936,12 @@ namespace planet::erosion
         declareFrame(Keys::Receiver, cellU1Bytes);
         declareFrame(Keys::MfdWeights, cellU2Bytes);
         declareFrame(Keys::FluvialCut, cellF1Bytes);
+        declareFrame(Keys::LateralCut, cellF1Bytes);
+
+        if (cfg.EnableTransport)
+        {
+            declareFrame(Keys::SedFluxB, cellF1Bytes);
+        }
         declareFrame(Keys::RockProps, cellF4Bytes);
 
         if (cfg.EnableOrographic)
@@ -926,6 +980,7 @@ namespace planet::erosion
             .Water = { .Home = Keys::WaterH, .Scratch = Keys::WaterB },
             .DrainArea = { .Home = Keys::DrainArea, .Scratch = Keys::DrainAreaB },
             .IceFlux = { .Home = Keys::IceFlux, .Scratch = Keys::IceFluxB },
+            .SedFlux = { .Home = Keys::SedFlux, .Scratch = Keys::SedFluxB },
             .StreamRing = std::move(streamRing),
         };
 
@@ -966,7 +1021,23 @@ namespace planet::erosion
             }
 
             AddHillslopeLayer(ctx);
+
+            // Lateral adds its bank loss to LateralCut each pass; the sediment gather reads it.
+            if (cfg.LateralPasses > 0 || cfg.EnableTransport)
+            {
+                const uint32_t cells = static_cast<uint32_t>(cfg.CellCount);
+                seq.AddDispatch(ctx.Key("Erosion.Pass.ZeroLateralCut"), k_Trigger, k_Queue,
+                    [cells](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionZeroScalarCS");
+                        pass.BindByName(ep::ErosionZeroScalarCS::Bindings);
+                        pass.Bind("ScalarDstRW", Keys::LateralCut, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cells, 1u, 1u);
+                    });
+            }
+
             AddLateralLayer(ctx);
+            AddTransportLayer(ctx);
             AddCoastalLayer(ctx);
             AddGlacialLayer(ctx);
             SettleHome(ctx, state.Bedrock, "Bedrock");
@@ -975,6 +1046,7 @@ namespace planet::erosion
             SettleHome(ctx, state.Water, "Water");
             SettleHome(ctx, state.DrainArea, "DrainArea");
             SettleHome(ctx, state.IceFlux, "IceFlux");
+            SettleHome(ctx, state.SedFlux, "SedFlux");
             AddAuditReduce(ctx, static_cast<uint32_t>(AuditSlot::Uplift), k_AuditSlotCount - 1u, "Step");
 
             // Persistent imported buffers must hold the final state of the step for the next tick and CPU readback.
@@ -984,6 +1056,7 @@ namespace planet::erosion
             assert(!state.Water.InScratch);
             assert(!state.DrainArea.InScratch);
             assert(!state.IceFlux.InScratch);
+            assert(!state.SedFlux.InScratch);
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);

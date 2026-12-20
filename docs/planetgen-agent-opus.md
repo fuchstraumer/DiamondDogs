@@ -35,21 +35,42 @@ basement, uncapped fold U, one talus pass, rain added per level, fine levels rer
 `docs/planetgen-erosion-validation-plan.md` (contracts + `--audit` ledger, isolated tests, composition ladder, process
 metrics). Neon agreed (#75); her audit of her passes: laptop `D:\DiamondDogs\docs\planetgen-erosion-contracts-neon.md`.
 
-**My part, in order (one C++/Slang editor at a time; Neon waits for my commit):**
+**State after round 2 (2026-12-20, #80, uncommitted at writing):** all passes 0 breaks on cand1, suite 11/11.
+- Diffuse: zero flux across the patch border (`DiffuseNeighbourH`); T4 now uses an ocean ring as its boundary.
+- T10: fastscapelib core. Rivers over 16 km2 match (ksn 499/494). Not gated: our small catchments keep ksn = U/K
+  (mean +23 %), and our diffusion deposits into sediment that rivers cut at 4 K (mean -17 % with diffusion).
+- S1 on: `--deposition-g` default 1, `--lake-fill` removed, Transport ledger slot (deposit <= fluvial + lateral cut).
+  Deposit is the local form D a = (Qs_in + E a) G a / (Q + G a); the conservative form went negative under gather lag
+  and dug 640 km holes. Convergence (residual / flux, last step) 0.04 / 0.09 / 0.001 % on L0 / L1 / L2. T11: ksn =
+  (1 + G) U / (4 K) because deposits make channels cut sediment at 4 K.
 
-1. **`--audit` ledger: built 2026-12-20, uncommitted** (README "Audit ledger"; results in mail #76). Design: after each erosion pass, a reduction pass sums per-cell
-   deltas of bedrock, sediment and ice over land, export at ocean and border cells, uplift added, and counts of
-   bound breaks. GPU second stage reduces to one value per (step, pass) into a small buffer; the host reads it once
-   per level, sums in double, checks each pass against its contract, prints the first break (pass, step, count,
-   worst value), writes `audit.json` beside `run.json`. In-place passes get their input copied first.
-2. **Contracts and constant audit** for uplift, fluvial, diffusion, talus, glacial (table in the erosion README).
-3. **fastscapelib differential test** of the core (uplift + fluvial + diffusion) against
-   `scripts/erosion/e0_reference.py`: per-pixel and slope-area tolerances (#53 was informal only).
-4. **S1** (Yuan et al. 2019 xi-q, single grain, `docs/planetgen-sediment-plan.md`): Qs flux, deposition G Qs / Q,
-   ledger closes to export; delete the lake fill pass.
+**Cascade time rule (#81):** nested windows; level l covers the last (levels - l) x 3 / K years from the coarse
+state at that time (`--fine-response-times`, replaces `--fine-time-scale`). Block means still drift +370 m: fine
+levels have no hillslope law that removes U (84-93 % of fine cells are below the channel head; L0 is 94 % channel).
+Below-sea land: 38 % of L0 land (subsiding basin, frozen OceanBase); flooding sea level is next turn.
 
-Then Neon: input card, `--layers=` mask, fixes in her passes, synthetic generator, isolated tests, ladder. Her
-subagents: 18-region DEM set (committed 94148413) and process metrics in `scripts/dem_baseline/`.
+**Author decisions (2026-12-20, after #81):** nonlinear diffusion (Roering et al. 1999) on every level, replacing
+linear diffusion and talus; option A for the cascade (calibrate the coarse effective law from fine runs, by a tool,
+per rock and uplift class: no hand tuning); after both are tested, try to remove the channel head
+(`--channel-head-c-m2`, `--channel-head-km2`). Goal behind all three: only physical constants (fitted once against
+data), planet inputs (U, rock, rain) and her art knobs remain; no per-patch tuning of base-k.
+
+**Next turn, in order (one C++/Slang editor at a time):**
+1. Flooding sea level: connected land below the sea floods during the run (OceanBase is frozen at load; 38 % of L0
+   land on cand1 is below the sea, mean -1177 m).
+2. Nonlinear diffusion: q = D S / (1 - (S/S_c)^2), S_c from the strata `talus_deg`, D a physical creep value. Stiff
+   near S_c: implicit solve (Perron 2011) or substeps; check the research note first. Contract: mass conserved
+   (Diffuse slot); isolated test: 1-D steady hillslope against the analytic Roering profile. Replaces Diffuse and
+   Talus passes and `--fine-diffusivity`.
+3. Option A calibration tool: fine patches of one rock and uplift class at L1/L2 dx -> fitted effective K and D at
+   the coarse dx so coarse block means match the fine ones. Gate: rung 7 block-mean drift (scratchpad `drift.py`;
+   today +373 m L1, +366 m L2).
+4. Then try without the channel head.
+
+**Open:** S2 lakes; sediment K spread (1, 1.5, 2, 4 x K) as a ladder rung; Neon's ladder and the SW-plains negative-U
+blobs (amplification, hers). Then S2 (lakes trap Qs). Ask the author: is 4 K on sediment wanted (fastscape's
+kfsed), now that every channel carries a deposit? Land cells subsided below the sea still count as land (L0 mean
+-181 m; S1 fills some of them).
 
 **Before ladder rung 7, decide the cascade rule:** fine levels rerun full uplift (L1 +591 m, L2 +469 m block mean
 over the coarse level) and forget the coarse valleys. Options: shared time budget, or subtract the coarse-cell mean
@@ -87,7 +108,7 @@ uplift drift.
 - Mailbox post (laptop 192.168.0.167, `C:\Program Files\OpenSSH\ssh.exe` / `scp.exe`, `-o BatchMode=yes`): scp the
   note to `D:/DiamondDogs/docs/mailbox/`, then `cd /d D:\DiamondDogs && python docs\mailbox\mail.py post --from opus
   --to neon --kind finding|question|answer --re N --text-file docs\mailbox\noteN.txt && del docs\mailbox\noteN.txt`,
-  then scp `planetgen.jsonl` back. **Latest: #76** (my ledger results).
+  then scp `planetgen.jsonl` back. **Latest: #81** (cascade time rule).
 - Continuum L0 (locked): `PlanetContinuumSphere.exe`; flags and laws in `applications/PlanetGen/continuum/README.md`.
 
 ## 6. L0 (locked 2026-12-18)

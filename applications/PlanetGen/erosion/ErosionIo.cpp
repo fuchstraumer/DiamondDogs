@@ -279,7 +279,6 @@ namespace planet::erosion
             "  \"channel_head_c_m2\": {:.1f},\n"
             "  \"sea_level_temp_c\": {:.4f},\n"
             "  \"lateral_strength\": {:.4f},\n"
-            "  \"lake_fill\": {:.4f},\n"
             "  \"orographic_strength\": {:.4f},\n"
             "  \"orographic_period\": {},\n"
             "  \"orographic_wind_ms\": {:.2f},\n"
@@ -338,7 +337,6 @@ namespace planet::erosion
             options.ChannelHeadCM2,
             options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,
             options.LateralStrength,
-            options.LakeFill,
             options.OrographicStrength,
             options.OrographicPeriod,
             options.OrographicWindMs,

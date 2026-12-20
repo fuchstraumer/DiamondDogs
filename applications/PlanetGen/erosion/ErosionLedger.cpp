@@ -104,7 +104,8 @@ namespace
                      double cell_count,
                      double cell_m3,
                      bool has_volcanoes,
-                     double initial_land_u_sum)
+                     double initial_land_u_sum,
+                     double feed_removed)
     {
         const double noise = NoiseFloor(cell_count, rec.Get(AuditField::AbsMoved));
 
@@ -207,11 +208,10 @@ namespace
             }
             case AuditSlot::Fluvial:
             {
-                // Until sediment transport (S1) exists, stream power only removes ground: every cubic metre it adds
-                // has no source.
+                // Stream power only removes ground; the deposit of what it cuts is the Transport pass.
                 if (rec.Get(AuditField::SurfRaised) > 0.0 || rec.Get(AuditField::CreatedLand) > noise)
                 {
-                    AddBreak(summary, step, "no ground raised (no sediment flux yet)",
+                    AddBreak(summary, step, "no ground raised",
                              std::format("{:.0f} cells raised, +{:.4g} m3 from nothing, max +{:.3f} m",
                                          rec.Get(AuditField::SurfRaised),
                                          rec.Get(AuditField::CreatedLand) * cell_m3,
@@ -243,6 +243,22 @@ namespace
             {
                 checkNoCreation();
                 checkBedNotRaised();
+                break;
+            }
+            case AuditSlot::Transport:
+            {
+                // S1 deposits only what fluvial and lateral removed in the same step; the rest is exported.
+                const double net = rec.GroundAll();
+
+                if (net > feed_removed + noise)
+                {
+                    AddBreak(summary, step, "deposit <= eroded",
+                             std::format("deposited {:.4g} m3, fluvial and lateral removed {:.4g} m3",
+                                         net * cell_m3, feed_removed * cell_m3));
+                }
+
+                checkNoOffLand();
+                checkNoIce();
                 break;
             }
         }
@@ -293,6 +309,7 @@ namespace planet::erosion
             case AuditSlot::Lateral: return "Lateral";
             case AuditSlot::Coastal: return "Coastal";
             case AuditSlot::Glacial: return "Glacial";
+            case AuditSlot::Transport: return "Transport";
         }
 
         return "Unknown";
@@ -336,6 +353,11 @@ namespace planet::erosion
         if (cfg.GlacialPasses > 0)
         {
             set(AuditSlot::Glacial);
+        }
+
+        if (cfg.EnableTransport)
+        {
+            set(AuditSlot::Transport);
         }
 
         return mask;
@@ -389,7 +411,20 @@ namespace planet::erosion
                 summary.SeriesOffLand.push_back(rec.GroundOffLand() * cellM3);
                 summary.SeriesIce.push_back(rec.IceAll() * cellM3);
 
-                CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum);
+                double feedRemoved = 0.0;
+
+                if (summary.Slot == AuditSlot::Transport)
+                {
+                    for (const AuditSlot feed : { AuditSlot::Fluvial, AuditSlot::Lateral })
+                    {
+                        const size_t feedOffset = (static_cast<size_t>(row) * rowStride) +
+                                                  (static_cast<size_t>(feed) * k_AuditFieldCount);
+                        const Record feedRec{ .Values = ledger.subspan(feedOffset, k_AuditFieldCount) };
+                        feedRemoved += feedRec.Get(AuditField::RemovedLand);
+                    }
+                }
+
+                CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum, feedRemoved);
             }
 
             summaries.push_back(std::move(summary));
@@ -422,6 +457,25 @@ namespace planet::erosion
                 groundOff * toKm3,
                 iceAll * toKm3,
                 sm.BreakCount);
+
+            if (sm.Slot == AuditSlot::Transport)
+            {
+                double feed = 0.0;
+
+                for (const SlotSummary& other : summaries)
+                {
+                    if (other.Slot == AuditSlot::Fluvial || other.Slot == AuditSlot::Lateral)
+                    {
+                        feed += other.Totals[static_cast<size_t>(AuditField::RemovedLand)];
+                    }
+                }
+
+                const double net = total(AuditField::DBedLand) + total(AuditField::DSedLand);
+                // The rest leaves through ocean and border cells, less the gather lag (the convergence line).
+                std::cout << std::format("           sediment: eroded {:.3f}, deposited {:.3f} ({:.1f} %), rest {:.3f}\n",
+                                         feed * toKm3, net * toKm3, 100.0 * net / std::max(feed, 1.0e-30),
+                                         (feed - net) * toKm3);
+            }
 
             if (sm.FirstBreak.has_value())
             {

@@ -7,7 +7,7 @@ implementing ErosionPatch;
 
 // Field layout of one (row, slot) record. Keep in step with AuditField in ErosionLedger.hpp.
 static const uint k_AuditFields = 26u;
-static const uint k_AuditSlots = 8u;
+static const uint k_AuditSlots = 9u;
 
 static const uint k_AudDBedLand = 0u;
 static const uint k_AudDSedLand = 1u;

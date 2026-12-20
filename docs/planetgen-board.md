@@ -43,7 +43,21 @@ rules). Compacted 2026-12-20 (Opus); history is in git.
   bank mass lost, area in cells, dt), coastal gathers and wave cut, amp U not zero-mean, upsample block mean. Audit
   doc on the laptop: `D:\DiamondDogs\docs\planetgen-erosion-contracts-neon.md`.
 - **2026-12-20 Neon's subagents:** 18-region DEM set (94148413); process metrics in progress (`scripts/dem_baseline/`).
-- **Next:** Opus `--audit` ledger.
+- **2026-12-20 Opus (#76, committed 55ef0ae9):** `--audit` ledger built. It found the ping-pong parity bug (8 talus
+  passes left each step in scratch; each step lost its last pass since 95741ea6), fixed with `SettleHome`. Breaks:
+  lake fill, amp U +0.375 %, coastal, glacial till, diffuse border import.
+- **2026-12-20 Neon (#77, #78; 3aad6f61, 707cd17c):** fixed coastal, amplify, glacial, lateral, orographic (0 breaks);
+  `--layers=`, input card; synthetic patches and isolated tests (now 9/9). T3 caught the exact-area bug.
+- **2026-12-20 Opus (#79):** retired `--area-mode=exact` (cells beyond about 64 hops kept one cell of area). Jacobi
+  checked against a converged MFD area on cand1: median 1.000 on L0/L1/L2; L0 rivers > 1e4 km2 p10/p90 0.965/1.030 at
+  8 passes. Drainage area is not a cause of the visual problems.
+- 12-20 Opus #80: diffuse zero-flux border (0 Diffuse breaks), T10 fastscapelib core, S1 sediment (G=1, lake fill
+  removed, Transport slot). Suite 11/11, cand1 0 breaks, 0 validation messages. Sheet `base/s1_sheet.png`.
+- 12-20 Opus #81: cascade time rule (nested windows, 3 / K per level); block-mean drift +370 m remains (no hillslope
+  law on fine levels). Below-sea land 38 % of L0.
+- 12-20 author: nonlinear diffusion on every level (replaces diffuse + talus), cascade option A (calibrate the coarse
+  law from fine runs by a tool), then try removing the channel head.
+- **Next:** Opus: flooding sea level, nonlinear diffusion, option A tool. Neon: the ladder.
 
 ### C. L0 and terrain backlog (the author decides when)
 

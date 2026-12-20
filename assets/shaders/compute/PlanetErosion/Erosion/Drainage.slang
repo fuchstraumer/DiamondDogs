@@ -349,20 +349,44 @@ internal uint2 GatherIncomingMfdWeights(int gx, int gy, int w, int h)
     return uint2(lo, hi);
 }
 
-// The local source term of the gather. Water: precipitation times cell area. Ice: the surface mass balance times
-// cell area, which is negative below the snowline.
-internal float AreaLocalSource(uint idx, bool ice_flux)
+static const uint k_GatherWater = 0u;
+static const uint k_GatherIce = 1u;
+static const uint k_GatherSediment = 2u;
+
+// The volume (m3/yr) that leaves a cell as sediment flux this step: the fluvial cut and the lateral bank loss.
+internal float SedSourceM3Yr(uint idx)
 {
-    if (ice_flux)
+    return (max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0)) * Uniforms.CellAreaM2 / Uniforms.DtYr;
+}
+
+// The share of the sediment supply that a cell passes on: 1 / (1 + G a / Q), Q the drainage area of the step.
+internal float SedKeepFraction(uint idx)
+{
+    const float q = max(DrainAreaIn[idx], 1.0e-3 * Uniforms.CellAreaM2);
+    return 1.0 / (1.0 + (max(Uniforms.DepositionG, 0.0) * Uniforms.CellAreaM2 / q));
+}
+
+// The local source term of the gather. Water: precipitation times cell area. Ice: the surface mass balance times
+// cell area, which is negative below the snowline. Sediment: the eroded volume of the step.
+internal float AreaLocalSource(uint idx, uint mode)
+{
+    if (mode == k_GatherIce)
     {
         return Uniforms.CellAreaM2 * IceMassBalanceMYr(idx, TotalHIn[idx]);
+    }
+
+    if (mode == k_GatherSediment)
+    {
+        return SedSourceM3Yr(idx);
     }
 
     return (Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + EdgeInflowIn[idx];
 }
 
 // Ice flux clamps at zero: the glacier ends where the flux from above has all melted.
-internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
+// Sediment (S1, Yuan et al. 2019): Qs_out = (Qs_in + E a) / (1 + G a / Q), with Q the drainage area of the step (the
+// precipitation-weighted water flux). Border cells are sinks for sediment, as ocean cells are: their flux is the export.
+internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
 {
     const uint lx = local_tid.x;
     const uint halfY = local_tid.y & 1u;
@@ -378,6 +402,7 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
 
     float area[4];
     float localA[4];
+    float keep[4];
     uint2 inW[4];
     uint landMask = 0u;
 
@@ -390,19 +415,27 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
         {
             area[r] = 0.0;
             localA[r] = 0.0;
+            keep[r] = 1.0;
             inW[r] = uint2(0u, 0u);
         }
         else
         {
             const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
-            const bool ocean = IsOceanCell(OceanBaseIn[idx]);
-            area[r] = ocean ? 0.0 : ScalarSrcIn[idx];
-            localA[r] = ocean ? 0.0 : AreaLocalSource(idx, ice_flux);
-            inW[r] = ocean ? uint2(0u, 0u) : GatherIncomingMfdWeights(gx, gy, w, h);
+            const bool sink = IsOceanCell(OceanBaseIn[idx]) ||
+                ((mode == k_GatherSediment) && IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height));
+            area[r] = sink ? 0.0 : ScalarSrcIn[idx];
+            localA[r] = sink ? 0.0 : AreaLocalSource(idx, mode);
+            inW[r] = sink ? uint2(0u, 0u) : GatherIncomingMfdWeights(gx, gy, w, h);
+            keep[r] = 1.0;
 
-            if (!ocean)
+            if (!sink)
             {
                 landMask |= (1u << uint(r));
+
+                if (mode == k_GatherSediment)
+                {
+                    keep[r] = SedKeepFraction(idx);
+                }
             }
         }
     }
@@ -469,7 +502,7 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
                 sum += inflow * inv255;
             }
 
-            area[r] = ice_flux ? max(sum, 0.0) : sum;
+            area[r] = (mode == k_GatherIce) ? max(sum, 0.0) : (sum * keep[r]);
         }
     }
 
@@ -492,12 +525,19 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
 [numthreads(16, 8, 1)]
 void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
 {
-    AreaJacobiTile(group_id, local_tid, false);
+    AreaJacobiTile(group_id, local_tid, k_GatherWater);
 }
 
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionIceFluxJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
 {
-    AreaJacobiTile(group_id, local_tid, true);
+    AreaJacobiTile(group_id, local_tid, k_GatherIce);
+}
+
+[shader("compute")]
+[numthreads(16, 8, 1)]
+void ErosionSedFluxJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+{
+    AreaJacobiTile(group_id, local_tid, k_GatherSediment);
 }

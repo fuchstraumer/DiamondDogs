@@ -72,7 +72,6 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     const int yBase = (int(group_id.y) * 8 + int(local_tid.y)) * 4;
     const int w = int(Uniforms.Width);
     const int h = int(Uniforms.Height);
-    const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
     const float inv255 = 1.0 / 255.0;
 
     float hCur[4];
@@ -112,7 +111,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 const float kUse = kEff * lerp(1.0, 4.0, sedFrac);
                 const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
                 rate[r] = (area > 0.0)
-                    ? (channel * kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255)
+                    ? (channel * kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
                     : 0.0;
                 mfd[r] = MfdWeightsIn[idx];
             }
@@ -203,7 +202,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
 }
 
 // Applies the solved implicit stream-power incision dh = max(0, TotalHIn - ScalarSrcIn):
-// strips Sediment first, then erodes Bedrock and accumulates WearH.
+// strips Sediment first, then erodes Bedrock and accumulates WearH. Deposition is ErosionSedDepositCS (S1).
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
@@ -226,12 +225,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
         const float hTot = TotalHIn[idx];
-        const float waterH = WaterHIn[idx];
         const float landFloor = 0.5 + CurrentSeaLevelM();
-        // Rivers neither cut nor fill under a glacier: the glacial pass carves there. Without this blend, rivers
-        // routed over the flat ice surface cut straight one-cell trenches into the bed, and lake fill put sediment
-        // under hollows of the ice surface.
-        const float riverWeight = 1.0 - smoothstep(5.0, 50.0, ice);
 
         if (hTot > landFloor)
         {
@@ -242,8 +236,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
                 targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
             }
 
-            // Keep fluvial incision active under ice so glaciers do not shield the bed on thin upland ice;
-            // lake fill below still uses riverWeight to avoid depositing sediment in hollows under ice.
+            // Fluvial incision stays active under ice, so glaciers do not shield the bed on thin upland ice.
             // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
             const float maxGroundCut = max(0.0, (bed + sed) - landFloor);
             const float dh = min(max(0.0, hTot - targetH), maxGroundCut);
@@ -254,41 +247,6 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
             bed -= bedCut;
             wear += bedCut;
         }
-
-        // Alluvial basin & shoreline-attached delta fill: rivers entering an enclosed inland
-        // basin (waterH > sea + 0.5) or a shallow coastal cell directly adjacent to land deposit
-        // sediment up to the water surface (deltas prograde outward from shore, never as offshore reefs).
-        // Uses LakeFill, not DepositionG, so lakes fill without the 1 / (1 + G) slowdown of incision.
-        if (Uniforms.LakeFill > 0.0 && waterH > (hTot + 0.1))
-        {
-            const float sea = CurrentSeaLevelM();
-            bool canFill = (waterH > (sea + 0.5));
-
-            if (!canFill && hTot > (sea - 80.0))
-            {
-                const float hL = TotalHIn[CellIndex(x - 1u, y, Uniforms.Width)];
-                const float hR = TotalHIn[CellIndex(x + 1u, y, Uniforms.Width)];
-                const float hD = TotalHIn[CellIndex(x, y - 1u, Uniforms.Width)];
-                const float hU = TotalHIn[CellIndex(x, y + 1u, Uniforms.Width)];
-                canFill = (max(max(hL, hR), max(hD, hU)) > (sea + 0.25));
-            }
-
-            const float area = max(DrainAreaIn[idx], 0.0);
-
-            if (canFill && area > (2.0 * Uniforms.CellAreaM2))
-            {
-                const float fillRate = Uniforms.LakeFill * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
-                const float room = max(0.0, (waterH + 0.4) - (bed + sed + ice));
-                float addSed = riverWeight * min(room, fillRate);
-
-                if (Uniforms.MaxDevM > 0.0)
-                {
-                    addSed = min(addSed, max(0.0, (CoarseRefHIn[idx] + Uniforms.MaxDevM) - (bed + sed + ice)));
-                }
-
-                sed += addSed;
-            }
-        }
     }
 
     BedrockDstRW[idx] = bed;
@@ -296,6 +254,16 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     WearHRW[idx] = wear;
     FluvialCutRW[idx] = appliedCut;
     TotalHRW[idx] = bed + sed + ice;
+}
+
+internal float DiffuseNeighbourH(uint idxN, uint xN, uint yN, float hC, float sea)
+{
+    if (IsBorderCell(xN, yN, Uniforms.Width, Uniforms.Height))
+    {
+        return hC;
+    }
+
+    return IsOceanCell(OceanBaseIn[idxN]) ? min(hC, sea) : SourceGroundH(idxN);
 }
 
 // Explicit 2D hillslope diffusion (CFL-clamped) using per-layer diffusivity from RockProps.y.
@@ -326,10 +294,12 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
         const uint idxR = CellIndex(x + 1u, y, Uniforms.Width);
         const uint idxD = CellIndex(x, y - 1u, Uniforms.Width);
         const uint idxU = CellIndex(x, y + 1u, Uniforms.Width);
-        const float hL = IsOceanCell(OceanBaseIn[idxL]) ? min(hC, sea) : SourceGroundH(idxL);
-        const float hR = IsOceanCell(OceanBaseIn[idxR]) ? min(hC, sea) : SourceGroundH(idxR);
-        const float hD = IsOceanCell(OceanBaseIn[idxD]) ? min(hC, sea) : SourceGroundH(idxD);
-        const float hU = IsOceanCell(OceanBaseIn[idxU]) ? min(hC, sea) : SourceGroundH(idxU);
+        // Zero flux across the patch border: border cells never uplift or erode, so as fixed walls they fed mass into
+        // the interior every step. Ocean neighbours stay sinks at sea level.
+        const float hL = DiffuseNeighbourH(idxL, x - 1u, y, hC, sea);
+        const float hR = DiffuseNeighbourH(idxR, x + 1u, y, hC, sea);
+        const float hD = DiffuseNeighbourH(idxD, x, y - 1u, hC, sea);
+        const float hU = DiffuseNeighbourH(idxU, x, y + 1u, hC, sea);
 
         // Flux form with face diffusivities: the flux from i to j uses 0.5 (D_i + D_j), so the two cells see the same
         // flux and no mass leaks where D changes (strata, frost). With the cell's own D only, a contact lost or made
@@ -376,6 +346,62 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
             wear += bedLoss;
         }
     }
+
+    BedrockDstRW[idx] = bed;
+    SedimentDstRW[idx] = sed;
+    WearHRW[idx] = wear;
+    TotalHRW[idx] = bed + sed + ice;
+}
+
+// S1 deposition (Yuan et al. 2019): D a = (Qs_in + E a) G a / (Q + G a), with Qs_in gathered from the stored flux of
+// the upstream cells. D is never negative. A conservative form, D a = Qs_in + E a - Qs_out, closes the mass exactly but
+// goes negative wherever the gather lags (a route that changed this step), and on cand1 that dug holes hundreds of km
+// deep. The convergence check: TransportDistRW holds |Qs_out - (Qs_in + E a) keep| (m3/yr) of the last step; the host
+// reports it against Qs at the end of the run.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint x = tid.x;
+    const uint y = tid.y;
+
+    if (x >= Uniforms.Width || y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    const uint idx = CellIndex(x, y, Uniforms.Width);
+    float bed = BedrockSrcIn[idx];
+    float sed = SedimentSrcIn[idx];
+    float wear = WearHRW[idx];
+    const float ice = IceHIn[idx];
+    float residual = 0.0;
+
+    if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
+    {
+        const uint2 inW = GatherIncomingMfdWeights(int(x), int(y), int(Uniforms.Width), int(Uniforms.Height));
+        float qsIn = 0.0;
+
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+        {
+            const uint wByte = (k < 4) ? ((inW.x >> (uint(k) * 8u)) & 0xFFu) : ((inW.y >> (uint(k - 4) * 8u)) & 0xFFu);
+
+            if (wByte != 0u)
+            {
+                const uint nIdx = CellIndex(uint(int(x) + k_D8Offset[k].x), uint(int(y) + k_D8Offset[k].y), Uniforms.Width);
+                qsIn += float(wByte) * SedFluxIn[nIdx];
+            }
+        }
+
+        qsIn *= (1.0 / 255.0);
+        const float supply = qsIn + SedSourceM3Yr(idx);
+        const float keep = SedKeepFraction(idx);
+        sed += supply * (1.0 - keep) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        residual = abs(SedFluxIn[idx] - (supply * keep));
+    }
+
+    TransportDistRW[idx] = residual;
 
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;

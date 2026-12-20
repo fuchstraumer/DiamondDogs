@@ -52,6 +52,7 @@ namespace
         GraphicsResource WaterH;
         GraphicsResource DrainArea;
         GraphicsResource IceFlux;
+        GraphicsResource SedFlux;
         GraphicsResource RockLayer;
         GraphicsResource StepState;
         GraphicsResource AmpUniforms;
@@ -71,6 +72,45 @@ namespace
     };
 
     void DestroyBuffers(ResourceContext& resources, const SimBuffers& bufs);
+
+    // S1 convergence check of the last step: the residual |Qs_out - (Qs_in + E a) keep| that the deposit pass stored,
+    // against the flux, over the cells that carry at least 0.1 % of the largest flux.
+    void PrintSedFluxConvergence(std::span<const float> flux, std::span<const float> residual)
+    {
+        float maxFlux = 0.0f;
+
+        for (const float q : flux)
+        {
+            maxFlux = std::max(maxFlux, q);
+        }
+
+        const float floor = 1.0e-3f * maxFlux;
+        double sumFlux = 0.0;
+        double sumResidual = 0.0;
+        std::vector<float> relative;
+
+        for (size_t i = 0u; i < flux.size(); ++i)
+        {
+            if (flux[i] > floor && floor > 0.0f)
+            {
+                sumFlux += flux[i];
+                sumResidual += residual[i];
+                relative.push_back(residual[i] / flux[i]);
+            }
+        }
+
+        if (relative.empty())
+        {
+            std::cout << "PlanetErosionPatch: sediment flux convergence: no flux\n";
+            return;
+        }
+
+        const size_t p99 = (relative.size() * 99u) / 100u;
+        std::nth_element(relative.begin(), relative.begin() + static_cast<std::ptrdiff_t>(p99), relative.end());
+        std::cout << std::format("PlanetErosionPatch: sediment flux convergence (last step, {} cells over 0.1 % of max "
+                                 "{:.4g} m3/yr): residual {:.3f} % of the flux, p99 cell {:.2f} %\n",
+                                 relative.size(), maxFlux, 100.0 * sumResidual / sumFlux, 100.0 * relative[p99]);
+    }
 }
 
 namespace planet::erosion
@@ -196,6 +236,7 @@ namespace planet::erosion
             .EnableFluvial = layerFluvial,
             .EnableDiffuse = layerDiffuse && (options.BaseDiffusivity > 0.0),
             .EnableTalus = layerTalus && (options.TalusPasses > 0),
+            .EnableTransport = layerFluvial && (options.DepositionG > 0.0),
             .EnableOrographic = enableOrographic,
             .OroFftSize = oroFftSize,
             .OroDxEffM = oroDxEffM,
@@ -272,7 +313,7 @@ namespace planet::erosion
             .GlacialStrength = static_cast<float>(options.GlacialStrength),
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
-            .LakeFill = static_cast<float>(options.LakeFill),
+            .Pad0 = 0.0f,
         };
 
         if (options.PerturbM > 0.0 &&
@@ -377,6 +418,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::IceFlux,
                                        std::as_bytes(std::span{ zeroFloats }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceFlux", bufs.IceFlux) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::SedFlux,
+                                       std::as_bytes(std::span{ zeroFloats }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedFlux", bufs.SedFlux) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::RockLayer,
                                        std::as_bytes(std::span{ zeroUints }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockLayer", bufs.RockLayer) &&
@@ -563,6 +607,8 @@ namespace planet::erosion
         std::vector<float> waterOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> oceanBaseOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> precipOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> sedFluxOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> sedResidualOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
@@ -574,7 +620,15 @@ namespace planet::erosion
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
             ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
             ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer })) &&
-            (!enableOrographic || ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precipOut })));
+            (!enableOrographic || ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precipOut }))) &&
+            (!graphCfg.EnableTransport ||
+             (ReadbackBytes(resources, *graph, bufs.SedFlux, bufs.Readback, std::as_writable_bytes(std::span{ sedFluxOut })) &&
+              ReadbackBytes(resources, *graph, bufs.TransportDist, bufs.Readback, std::as_writable_bytes(std::span{ sedResidualOut }))));
+
+        if (readOk && graphCfg.EnableTransport)
+        {
+            PrintSedFluxConvergence(sedFluxOut, sedResidualOut);
+        }
 
         const bool auditReadOk = !options.Audit ||
             ReadbackBytes(resources, *graph, bufs.AuditLedger, bufs.AuditReadback, std::as_writable_bytes(std::span{ auditLedger }));
@@ -685,6 +739,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
             (!enableOrographic || WriteNpyFloat2D(output_dir / "precip_eff.npy", patch.Height, patch.Width, precipOut)) &&
+            (!graphCfg.EnableTransport || WriteNpyFloat2D(output_dir / "sed_flux_m3yr.npy", patch.Height, patch.Width, sedFluxOut)) &&
             (patch.OctaveWave.empty() || WriteNpyFloat2D(output_dir / "octave_wave.npy", patch.Height, patch.Width, patch.OctaveWave)) &&
             WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
 
@@ -738,6 +793,7 @@ namespace
             bufs.WaterH,
             bufs.DrainArea,
             bufs.IceFlux,
+            bufs.SedFlux,
             bufs.RockLayer,
             bufs.StepState,
             bufs.AmpUniforms,

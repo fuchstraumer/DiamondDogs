@@ -54,7 +54,7 @@ struct ErosionUniforms
     float GlacialStrength;
     float SeaLevelTempC;
     float LateralStrength;
-    float LakeFill;
+    float Pad0;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
@@ -177,6 +177,17 @@ RWStructuredBuffer<uint2> MfdWeightsRW;
 StructuredBuffer<float> FluvialCutIn;
 [ls_resource_tags("SameAs:FluvialCut Access:WriteOnly")]
 RWStructuredBuffer<float> FluvialCutRW;
+
+// Per-step lateral bank loss (m) that leaves the cell as sediment flux; ErosionLateralCS adds to it each pass.
+[ls_resource_tags("SameAs:LateralCut")]
+StructuredBuffer<float> LateralCutIn;
+[ls_resource_tags("SameAs:LateralCut")]
+RWStructuredBuffer<float> LateralCutRW;
+
+// Sediment flux Qs (m3/yr) out of each cell (S1, Yuan et al. 2019). Persistent: each step starts its gather from the
+// last step's flux.
+[ls_resource_tags("SameAs:SedFlux")]
+StructuredBuffer<float> SedFluxIn;
 
 // xyz = (K_eff, D_eff, tan_talus_eff), w = tan_scree_eff
 [ls_resource_tags("SameAs:RockProps")]

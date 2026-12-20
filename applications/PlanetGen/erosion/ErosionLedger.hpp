@@ -23,9 +23,10 @@ namespace planet::erosion
         Lateral = 5,
         Coastal = 6,
         Glacial = 7,
+        Transport = 8,
     };
 
-    constexpr uint32_t k_AuditSlotCount = 8u;
+    constexpr uint32_t k_AuditSlotCount = 9u;
 
     // The fields of one (row, slot) record. Keep in step with the k_Aud constants in Erosion/Audit.slang.
     enum class AuditField : uint32_t

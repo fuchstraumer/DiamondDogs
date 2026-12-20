@@ -42,9 +42,18 @@ move the shore, and sediment could not settle offshore.
   under ice, lowland at 250 m included.
 - **Fine levels: time, diffusivity, upsample, channel head (2026-12-20).** The 125 m level was soft (slope p50/p90
   6.8/16 degrees with glaciers off) because it only copied its parent. Four causes, all fixed:
-  - **Time.** dt scaled with dx, so a 125 m level ran 0.94 My, too short for small channels to cut. Now
-    `dt x (dx / dx0) x --fine-time-scale` (default 4): 7.5 My at 250 m, 3.75 My at 125 m. Alone: 2.5x the 250-500 m
-    relief.
+  - **Time (cascade time rule, 2026-12-20; replaces `--fine-time-scale`).** Every level ends at the same time. A
+    knickpoint crosses one coarse cell (width L, A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a fine
+    level needs a few 1 / K to grow its valleys inside each coarse cell. Level l >= 1 covers the last
+    (levels - l) x `--fine-response-times` / `--base-k` years (default 3 response times: 1 My at L1, 0.5 My at L2 with
+    K = 6e-6), and starts from the coarser level's state at that time. A second, shorter run of the coarse level
+    (`level_N/snapshot`) gives that state. Before, fine levels reran the whole uplift history from the coarse end
+    state and overwrote the coarse valleys.
+  - **Open: block means still rise** (cand1: +373 m at L1, +366 m at L2 over the coarse level). At L0, 94 % of land
+    cells drain more than the 1 km2 channel head, so the river law erodes everywhere and stands in for hillslopes. At
+    L1 and L2 only 16 % and 7 % do; the rest lose rock only by talus at the threshold angle and by 0.002 m2/yr
+    diffusion, so uplift wins until slopes reach the talus angle. A hillslope law that carries U off resolved
+    hillslopes is the missing physics.
   - **Diffusivity.** `D (dx / dx0)^2` still smoothed across about 2 cells at every level. Fine levels now use
     `--fine-diffusivity` (default 0.002 m2/yr), a hillslope value; the level-0 `--diffusivity` stands in for relief that
     1 km cells do not resolve. Its default is now 0.3 m2/yr: 3 held the level-0 slope p50 at 4.8 degrees (now 12).
@@ -92,15 +101,37 @@ started with water at ground level, so no pit was ever filled. Rivers ended in h
 - The host seeds `WaterH` with an exact Priority-Flood (Barnes 2014, epsilon gradient) from the ocean and the border.
 - Each step starts from the last step's water. The first fill pass (`ErosionFillTileWarmCS`) raises it by this step's
   uplift, so a rising sill keeps its lake full.
-- **Lake fill** (`--lake-fill`, default 1.0, in `ErosionStreamPowerApplyCS`) fills closed inland basins up to their water
-  surface at a rate set by the upstream area. It no longer needs `--deposition-g`, so lakes fill without the
-  `1 / (1 + G)` slowdown of incision. The sediment is a proxy for the inflow load, which the detachment-limited model
-  does not carry.
+- Lake fill (`--lake-fill`) is removed (2026-12-20): it made 28 % of the L0 erosion volume from nothing. S1 sediment
+  transport deposits instead; lakes that trap all inflow are S2.
 - `lake_depth_m.npy` ignores cells under more than 1 m of ice. `water_surface_m.npy` is the GPU water surface.
 
 Result on the `lateral_ab` patch (832 x 832, 1 km, 500 steps): lakes went from 85 % of the land (OFF) and 6.9 % (ON,
 median depth 97 m, deepest 1006 m) to 0.3 % and 0.5 % (deepest 23 m OFF, 190 m ON). Subsiding basins (uplift down to
 -0.25 mm/yr in the input) now fill as sediment plains or flood from the sea.
+
+## Sediment transport S1 (`--deposition-g`, 2026-12-20)
+
+Yuan et al. (2019), single grain. The fluvial cut and the lateral bank loss of the step are the source E (m/yr);
+the flux Qs (m3/yr) runs down the same MFD graph as the water, and each cell keeps a share of what reaches it:
+
+    Qs_out = (Qs_in + E a) / (1 + G a / Q)        D a = (Qs_in + E a) G a / (Q + G a)
+
+Q is the drainage area of the step (precipitation-weighted, so the water flux at 1 m/yr), a is the cell area. With
+a = 1.56e6 m2 (L0) and G = 1, a river with Q = 1e9 m2 passes 99.8 % of its load on, and a headwater cell with
+Q = 3e6 m2 passes 66 %.
+
+- `ErosionSedFluxJacobiTileCS` is the area gather with this source and factor (`--area-passes` passes, warm start from
+  the last step's `SedFlux`). Ocean and border cells are sinks: their inflow is the export.
+- `ErosionSedDepositCS` adds D dt to the sediment. It runs after Lateral (Lateral sends 65 % of the bank it cuts into
+  Qs; 35 % stays as floodplain).
+- D is never negative. A conservative form (D a = Qs_in + E a - Qs_out from one stored field) closes the mass exactly,
+  but where a route changes in a step the gather lags, D went negative, and on cand1 that dug holes 640 km deep.
+- Convergence check: the deposit pass stores |Qs_out - (Qs_in + E a) keep| in `TransportDist`; the host prints it
+  against Qs at the end of each level. cand1, 8 passes: 0.04 % (L0), 0.09 % (L1), 0.001 % (L2) of the flux; worst 1 %
+  of cells 0.4 %, 3 %, 0.02 %.
+- G = 0 turns S1 off. Default 1. Sediment erodes at up to 4 K (full at 1 m of cover), so steady channels under a
+  deposit cut at 4 K: ksn = (1 + G) U / (4 K) (test T11).
+- Output: `sed_flux_m3yr.npy`. Cost on cand1 L0: 1.76 -> 2.10 ms per step.
 
 ## Rates per step
 
@@ -129,17 +160,20 @@ the glacial till. The glacial cut already used `dt`.
   - Open: crest ice is still about 80 % of trough ice. Glacial cycles (an ELA swing over 100 kyr) are future work.
   - Model and sources: Hergarten 2021 (esurf 9, 937), Liebl et al. 2023 (GMD 16, 1315), Cordonnier et al. 2023.
 - **Lateral.** Major rivers only (50 km2 of drainage area). The playa rule is removed: it added up to 0.35 m of
-  sediment per step from nowhere. Lake fill does that work.
+  sediment per step from nowhere. 65 % of the bank it cuts goes into the S1 flux.
+- **Diffuse border.** No flux crosses the patch border (2026-12-20). Border cells never uplift or erode, so as fixed
+  walls they fed mass into the interior every step (cand1 L0: +7,938 km3). Ocean neighbours stay sinks at sea level.
 - **Amplification volcanoes.** The zero-mean step is clamped at 0 for volcano relief. A negative remainder was a
   closed moat around each cone.
-- `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `lake_fill`, `shelf_width_km`,
+- `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
 
 ## Audit ledger (`--audit`, 2026-12-20)
 
 `--audit` measures mass per pass. It is slower, and it does not change the result.
 
-- After each pass that changes the terrain (amplify, uplift, fluvial, diffuse, talus, lateral, coastal, glacial),
+- After each pass that changes the terrain (amplify, uplift, fluvial, diffuse, talus, lateral, transport, coastal,
+  glacial),
   `ErosionAuditCS` compares bedrock, sediment and ice with a snapshot (`AuditPrev`), then refreshes the snapshot. One
   snapshot covers in-place, ping-pong and iterated passes alike; an iterated pass is audited as one pass.
 - Each 16x16 group sums 26 fields into `AuditPartial`: the change of bed, sediment and ice on land, ocean and border
@@ -149,7 +183,8 @@ the glacial till. The glacial cut already used `dt`.
 - The host reads the ledger once per level, sums in double, checks each pass against its contract, prints the totals
   (km3) and the first break of each pass, and writes `audit.json` beside `run.json` (totals and per-step series in m3).
 - Contracts checked today: all passes keep values finite and sediment and ice >= 0. Uplift: land bedrock gain = sum of
-  U dt, nothing else changes. Fluvial: no ground rises (no sediment flux exists yet, so a rise has no source). Diffuse,
+  U dt, nothing else changes. Fluvial: no ground rises. Transport: the deposit is at most what fluvial and lateral
+  removed in the same step. Diffuse,
   talus, lateral, coastal, glacial: the ground volume never grows. Diffuse, talus, glacial: bedrock never rises.
   Amplify: the sum of U over land is kept to 0.1 %; bedrock is unchanged unless volcanoes are on.
 - Limit: the passes never write ocean or border cells, so mass that leaves the land is gone, not moved. The ledger

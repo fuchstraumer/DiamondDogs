@@ -76,7 +76,7 @@ namespace planet::erosion
         float GlacialStrength;
         float SeaLevelTempC;
         float LateralStrength;
-        float LakeFill;
+        float Pad0;
     };
 
     static_assert(sizeof(UniformsHost) == 160u);
@@ -172,7 +172,6 @@ namespace planet::erosion
         double SeaLevelTempC;
         bool HasTempOverride;
         double LateralStrength;
-        double LakeFill;
         double OrographicStrength;
         int32_t OrographicPeriod;
         double OrographicWindMs;
@@ -189,9 +188,10 @@ namespace planet::erosion
         double RoiCenterY;
         double FinePerturbM;
         double FineUOctave;
-        // Fine levels run DtYr x (dx / dx0) x FineTimeScale per step. With the plain dx scale, a 125 m level ran 0.94 My,
-        // too short for small channels to cut, so it only copied its parent.
-        double FineTimeScale;
+        // A fine level runs FineResponseTimes / BaseK years in total. A knickpoint crosses one coarse cell (width L,
+        // A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a few 1 / K grow the fine valleys inside each
+        // coarse cell; more time rebuilds the coarse relief the level above already made.
+        double FineResponseTimes;
         // Hillslope diffusivity on fine levels, in m2/yr. The level-0 value stands in for relief that 1 km cells do not
         // resolve; fine levels resolve it, so they use a small physical value.
         double FineDiffusivity;
@@ -306,6 +306,8 @@ namespace planet::erosion
         bool EnableFluvial{ true };
         bool EnableDiffuse{ true };
         bool EnableTalus{ true };
+        // S1 sediment transport: on when fluvial runs and DepositionG > 0.
+        bool EnableTransport{ false };
         bool EnableOrographic{ false };
         int32_t OroFftSize{ 1024 };
         float OroDxEffM{ 1000.0f };
@@ -361,6 +363,9 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> MfdWeights{ "Erosion.MfdWeights" };
         constexpr loom::ResourceKey<loom::Buffer> StreamH{ "Erosion.StreamH" };
         constexpr loom::ResourceKey<loom::Buffer> FluvialCut{ "Erosion.FluvialCut" };
+        constexpr loom::ResourceKey<loom::Buffer> LateralCut{ "Erosion.LateralCut" };
+        constexpr loom::ResourceKey<loom::Buffer> SedFlux{ "Erosion.SedFlux" };
+        constexpr loom::ResourceKey<loom::Buffer> SedFluxB{ "Erosion.SedFluxB" };
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
         constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };

@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T9) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T11) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -174,7 +174,7 @@ def test_t2_depression_fill() -> TestResult:
     )
 
 
-def _run_t3_steady_state(subdir: str) -> tuple[float, float, int, float, Path]:
+def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float, int, float, Path]:
     ny, nx, dx = 64, 64, 1000.0
     base = OUT_ROOT / subdir
     u_rate = 1.0e-3
@@ -194,7 +194,7 @@ def _run_t3_steady_state(subdir: str) -> tuple[float, float, int, float, Path]:
         "T3",
         [
             "--layers=uplift,fluvial",
-            "--lake-fill=0",
+            f"--deposition-g={deposition_g}",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
             f"--base-k={base_k}",
@@ -223,7 +223,7 @@ def _run_t3_steady_state(subdir: str) -> tuple[float, float, int, float, Path]:
 
 def test_t3_stream_power(label: str, subdir: str) -> tuple[TestResult, float]:
     t0 = time.perf_counter()
-    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state(subdir)
+    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state(subdir, 0.0)
     target_ksn = 500.0
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     passed = (total_breaks == 0) and (rel_err <= 0.15) and (0.35 <= theta <= 0.65)
@@ -239,6 +239,27 @@ def test_t3_stream_power(label: str, subdir: str) -> tuple[TestResult, float]:
     )
 
 
+def test_t11_sediment_steady_state() -> TestResult:
+    """S1 (Yuan et al. 2019) on the T3 patch with G = 1. At steady state E - D = U and D = G Qs / Q = G U, so the river
+    must cut (1 + G) U. Each step leaves G U dt = 15 m of deposit in the channels, so they cut sediment, which the
+    stream power solve erodes at 4 K (fastscape's separate sediment erodibility): ksn = (1 + G) U / (4 K) = 250.
+    The Transport ledger must close (deposit <= fluvial and lateral cut, each step)."""
+    t0 = time.perf_counter()
+    g = 1.0
+    ksn_mean, theta, total_breaks, n_chan, out_dir = _run_t3_steady_state("t11_sediment", g)
+    target_ksn = 500.0 * (1.0 + g) / 4.0
+    rel_err = abs(ksn_mean - target_ksn) / target_ksn
+    transport_breaks = audit_pass_breaks(load_audit(out_dir), "Transport")
+    passed = total_breaks == 0 and transport_breaks == 0 and rel_err <= 0.15 and 0.35 <= theta <= 0.65
+    return TestResult(
+        name="T11 Sediment S1 (G=1)",
+        passed=passed,
+        measured=f"ksn={ksn_mean:.1f} ({rel_err*100:.1f}%) theta={theta:.3f} breaks={total_breaks} n={int(n_chan)}",
+        target="ksn=(1+G)U/4K=250+-15%, theta ok, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t4_diffusion_parabola() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -246,7 +267,14 @@ def test_t4_diffusion_parabola() -> TestResult:
     u_rate = 1.0e-3
     diff_d = 200.0
     start_m, uplift = sp.ridge_1d(ny, nx, base_m=0.0, uplift_rate=u_rate, border_x=1)
-    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift)
+    # Diffusion has zero flux across the patch border, so the fixed-height boundary is a ring of ocean cells just
+    # inside it (ocean neighbours are sinks at sea level 0).
+    ring = np.zeros((ny, nx), dtype=bool)
+    ring[1, 1:-1] = ring[-2, 1:-1] = ring[1:-1, 1] = ring[1:-1, -2] = True
+    ocean_base = np.where(ring, np.float32(0.0), sp.LAND_OCEAN_BASE_SENTINEL).astype(np.float32)
+    start_m = np.where(ring, np.float32(0.0), start_m).astype(np.float32)
+    uplift = np.where(ring, np.float32(0.0), uplift).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift, ocean_base_m=ocean_base)
     out_dir = run_patch(
         "T4",
         [
@@ -259,10 +287,12 @@ def test_t4_diffusion_parabola() -> TestResult:
         patch_dir,
         base / "out",
     )
-    h = np.load(out_dir / "height_m.npy").astype(np.float64)
-    # All 4 domain borders are fixed to border_h (0.5 m min-height clamp in PlanetErosionPatch),
-    # so the analytic steady state is the 2D Poisson solution -D * laplacian(h) = U on [0, a]^2.
-    border_h = float(h[0, 0])
+    h_all = np.load(out_dir / "height_m.npy").astype(np.float64)
+    # The ocean ring (rows and columns 1 and n-2) is the Dirichlet boundary, so the analytic steady state is the 2D
+    # Poisson solution -D * laplacian(h) = U on [0, a]^2 between the rings. Compare inside the ring, ring included.
+    h = h_all[1:-1, 1:-1]
+    border_h = 0.0
+    ny, nx = h.shape
     a = (nx - 1) * dx
     y_idx, x_idx = np.indices((ny, nx), dtype=np.float64)
     x_m, y_m = x_idx * dx, y_idx * dx
@@ -279,7 +309,7 @@ def test_t4_diffusion_parabola() -> TestResult:
     return TestResult(
         name="T4 Diffusion (2D)",
         passed=passed,
-        measured=f"rms={rms:.1f} m ({rms_pct*100:.2f}% of peak {peak:.0f} m), h_mid={h[31,31]:.0f} m",
+        measured=f"rms={rms:.1f} m ({rms_pct*100:.2f}% of peak {peak:.0f} m), h_mid={h[ny // 2, nx // 2]:.0f} m",
         target="RMS <= 5.0% of 2D Poisson peak",
         elapsed_s=time.perf_counter() - t0,
     )
@@ -407,7 +437,7 @@ def test_t8_resolution_invariance() -> TestResult:
             f"T8-{label}",
             [
                 "--layers=uplift,fluvial,diffuse",
-                "--lake-fill=0",
+                "--deposition-g=0",
                 "--channel-head-c-m2=0",
                 "--channel-head-km2=0",
                 f"--base-k={base_k}",
@@ -456,6 +486,98 @@ def test_t9_planted_bug_self_check(t3_ksn: float) -> TestResult:
     )
 
 
+def _fastscape_core(start_m: np.ndarray, uplift: np.ndarray, dx: float, k: float, kd: float, dt_yr: float,
+                    steps: int) -> tuple[np.ndarray, np.ndarray]:
+    """fastscapelib 0.3.0 run of the core law, set up as e0_reference.py: fixed-value border, MST sink resolver,
+    MFD p 1.1, implicit SPL (m 0.5, n 1), ADI diffusion. Returns height and drainage area."""
+    h = start_m.astype(np.float64).copy()
+    grid = fs.RasterGrid(list(h.shape), [dx, dx], fs.NodeStatus.FIXED_VALUE)
+    flow = fs.FlowGraph(grid, [fs.SingleFlowRouter(), fs.MSTSinkResolver(), fs.MultiFlowRouter(1.1)])
+    spl = fs.SPLEroder(flow, k, 0.5, 1.0, 1e-5)
+    diffusion = fs.DiffusionADIEroder(grid, kd)
+    area = np.zeros_like(h)
+    for _ in range(steps):
+        h = h + uplift * dt_yr
+        flow.update_routes(h)
+        area = flow.accumulate(1.0)
+        h = h - spl.erode(h, area, dt_yr)
+        h = h - diffusion.erode(h, dt_yr)
+    return h, area
+
+
+def _t10_case(subdir: str, layers: str, kd: float) -> dict:
+    ny, nx, dx = 64, 64, 1000.0
+    base = OUT_ROOT / subdir
+    u_rate, k, dt_yr, steps = 1.0e-3, 2.0e-6, 15000.0, 400
+    start_m, uplift, k_mult, precip = sp.block_uplift(
+        ny, nx, base_m=10.0, uplift_rate=u_rate, k_mult_val=1.0, precip_val=1.0, border_px=1
+    )
+    rng = np.random.default_rng(10)
+    noise = rng.uniform(0.0, 2.0, size=(ny, nx)).astype(np.float32)
+    noise[0, :] = noise[-1, :] = noise[:, 0] = noise[:, -1] = 0.0
+    start_m = (start_m + noise).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift, k_mult=k_mult, precip=precip)
+    out_dir = run_patch(
+        "T10",
+        [
+            f"--layers={layers}",
+            "--deposition-g=0",
+            "--channel-head-c-m2=0",
+            "--channel-head-km2=0",
+            f"--base-k={k}",
+            f"--diffusivity={kd}",
+            f"--steps={steps}",
+            f"--dt-yr={dt_yr}",
+            "--perturb-m=0",
+            "--audit",
+        ],
+        patch_dir,
+        base / "out",
+    )
+    h_gpu = np.load(out_dir / "height_m.npy").astype(np.float64)
+    a_gpu = np.load(out_dir / "area_m2.npy").astype(np.float64)
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    # fastscapelib needs kd > 0 for its ADI eroder; 1e-9 m2/yr moves nothing in 6 My.
+    h_ref, a_ref = _fastscape_core(start_m, uplift.astype(np.float64), dx, k, max(kd, 1.0e-9), dt_yr, steps)
+
+    inner = np.zeros((ny, nx), dtype=bool)
+    inner[3 : ny - 3, 3 : nx - 3] = True
+    relief_ref = float(h_ref[inner].max() - 10.0)
+
+    def river_ksn(h: np.ndarray, area: np.ndarray) -> float:
+        slope = compute_steepest_slope(h, dx)
+        chan = inner & (area >= 1.6e7) & (slope > 1.0e-6)
+        return float(np.median(slope[chan] * np.sqrt(area[chan])))
+
+    return {
+        "breaks": breaks,
+        "mean_rel": float(np.mean(h_gpu[inner]) - np.mean(h_ref[inner])) / float(np.mean(h_ref[inner]) - 10.0),
+        "rms_rel": float(np.sqrt(np.mean((h_gpu[inner] - h_ref[inner]) ** 2))) / relief_ref,
+        "ksn_gpu": river_ksn(h_gpu, a_gpu),
+        "ksn_ref": river_ksn(h_ref, a_ref),
+    }
+
+
+def test_t10_fastscape_core() -> TestResult:
+    """Differential test of the core against fastscapelib, same patch and start height, 6 My to steady state.
+    Run F (uplift, fluvial): the river law must match, so the median ksn of rivers over 16 km2 must agree within 5 %.
+    Run C (plus diffuse, kd 10): mean height within 25 %. Known differences, not gated: small catchments (our cells
+    keep ksn = U/K at every area, fastscapelib's MFD solve gives lower slopes below 16 km2, so our mean is higher in
+    run F), and our diffusion deposits into sediment, which fluvial cuts at up to 4 K (lower relief in run C)."""
+    t0 = time.perf_counter()
+    f = _t10_case("t10_fastscape_fluvial", "uplift,fluvial", 0.0)
+    c = _t10_case("t10_fastscape_core", "uplift,fluvial,diffuse", 10.0)
+    ksn_rel = abs(f["ksn_gpu"] - f["ksn_ref"]) / f["ksn_ref"]
+    passed = f["breaks"] == 0 and c["breaks"] == 0 and ksn_rel <= 0.05 and abs(c["mean_rel"]) <= 0.25
+    return TestResult(
+        name="T10 fastscapelib core",
+        passed=passed,
+        measured=(f"F ksn {f['ksn_gpu']:.0f}/{f['ksn_ref']:.0f} mean {f['mean_rel']*100:+.0f}% rms {f['rms_rel']*100:.0f}%; "
+                  f"C mean {c['mean_rel']*100:+.0f}% rms {c['rms_rel']*100:.0f}% breaks={f['breaks'] + c['breaks']}"),
+        target="F river ksn<=5%, C mean<=25%, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
 def main() -> int:
     if not EXE_PATH.exists():
         print(f"ERROR: PlanetErosionPatch.exe not found at {EXE_PATH}", file=sys.stderr)
@@ -475,6 +597,8 @@ def main() -> int:
     results.append(test_t7_coastal())
     results.append(test_t8_resolution_invariance())
     results.append(test_t9_planted_bug_self_check(t3_ksn))
+    results.append(test_t10_fastscape_core())
+    results.append(test_t11_sediment_steady_state())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

@@ -87,8 +87,9 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
             const float bedLoss = loss - sedLoss;
             bed -= bedLoss;
             wear += bedLoss;
-            // Convert 35% of undercut bank material into flat alluvial floodplain sediment.
+            // 35 % of the undercut bank stays as floodplain sediment; the rest leaves as sediment flux (S1).
             sed += 0.35 * loss;
+            LateralCutRW[idx] += 0.65 * loss;
         }
     }
 
