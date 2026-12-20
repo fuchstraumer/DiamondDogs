@@ -122,12 +122,23 @@ namespace planet::erosion
         int32_t stratoCount = 0;
         int32_t scoriaCount = 0;
 
-        if (options.GpuAmplify)
+        const bool layerUplift = (options.LayerMask & k_LayerUplift) != 0u;
+        const bool layerFluvial = (options.LayerMask & k_LayerFluvial) != 0u;
+        const bool layerDiffuse = (options.LayerMask & k_LayerDiffuse) != 0u;
+        const bool layerTalus = (options.LayerMask & k_LayerTalus) != 0u;
+        const bool layerLateral = (options.LayerMask & k_LayerLateral) != 0u;
+        const bool layerCoastal = (options.LayerMask & k_LayerCoastal) != 0u;
+        const bool layerGlacial = (options.LayerMask & k_LayerGlacial) != 0u;
+        const bool layerOrographic = (options.LayerMask & k_LayerOrographic) != 0u;
+        const bool layerAmplify = (options.LayerMask & k_LayerAmplify) != 0u;
+
+        const bool enableAmplify = options.GpuAmplify && layerAmplify;
+        const bool enableOrographic = (options.OrographicStrength > 0.0) && layerOrographic;
+
+        if (enableAmplify)
         {
             PrepareAmplifyInputs(options, patch, ampUniforms, volcanoSites, stratoCount, scoriaCount);
         }
-
-        const bool enableOrographic = options.OrographicStrength > 0.0;
         const int32_t oroFftSize = 1024;
         const float windRawX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX);
         const float windRawY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY);
@@ -176,13 +187,16 @@ namespace planet::erosion
             .FillPasses = options.FillPasses,
             .AreaPasses = options.AreaPasses,
             .StreamPasses = options.StreamPasses,
-            .DiffuseSubsteps = diffuseSubsteps,
-            .TalusPasses = options.TalusPasses,
-            .LateralPasses = (options.LateralStrength > 0.0) ? 2 : 0,
-            .CoastalPasses = (options.CoastalStrength > 0.0) ? 2 : 0,
-            .GlacialPasses = (options.GlacialStrength > 0.0) ? 2 : 0,
-            .EnableAmplify = options.GpuAmplify,
+            .DiffuseSubsteps = layerDiffuse ? diffuseSubsteps : 0,
+            .TalusPasses = layerTalus ? options.TalusPasses : 0,
+            .LateralPasses = (layerLateral && options.LateralStrength > 0.0) ? 2 : 0,
+            .CoastalPasses = (layerCoastal && options.CoastalStrength > 0.0) ? 2 : 0,
+            .GlacialPasses = (layerGlacial && options.GlacialStrength > 0.0) ? 2 : 0,
+            .EnableAmplify = enableAmplify,
             .VolcanoSiteCount = static_cast<int32_t>(volcanoSites.size()),
+            .EnableFluvial = layerFluvial,
+            .EnableDiffuse = layerDiffuse && (options.BaseDiffusivity > 0.0),
+            .EnableTalus = layerTalus && (options.TalusPasses > 0),
             .EnableOrographic = enableOrographic,
             .OroFftSize = oroFftSize,
             .OroDxEffM = oroDxEffM,
@@ -243,7 +257,7 @@ namespace planet::erosion
             .DepositionG = static_cast<float>(options.DepositionG),
             .FillEpsM = static_cast<float>(options.FillEpsM),
             .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
-            .UpliftScale = static_cast<float>(options.UpliftScale),
+            .UpliftScale = static_cast<float>(layerUplift ? options.UpliftScale : 0.0),
             .PrecipScale = static_cast<float>(options.PrecipScale),
             .OriginXM = static_cast<float>(patch.OriginXM),
             .OriginYM = static_cast<float>(patch.OriginYM),
@@ -379,7 +393,7 @@ namespace planet::erosion
 
         bool ampUploaded = true;
 
-        if (uploaded && options.GpuAmplify)
+        if (uploaded && enableAmplify)
         {
             const VolcanoSiteHost dummySite{};
             const std::span<const VolcanoSiteHost> siteSpan = volcanoSites.empty()
@@ -483,7 +497,7 @@ namespace planet::erosion
             return false;
         }
 
-        if (options.GpuAmplify)
+        if (enableAmplify)
         {
             const auto tAmp0 = std::chrono::steady_clock::now();
 
@@ -521,6 +535,26 @@ namespace planet::erosion
                 graph.reset();
                 DestroyBuffers(resources, bufs);
                 return false;
+            }
+
+            if (step == 0)
+            {
+                std::vector<float> cardU(static_cast<size_t>(cellCount), 0.0f);
+                std::vector<float> cardK(static_cast<size_t>(cellCount), 0.0f);
+                std::vector<float> cardP(static_cast<size_t>(cellCount), 0.0f);
+                std::vector<uint32_t> cardLayer(static_cast<size_t>(cellCount), 0u);
+                const bool cardReadOk =
+                    ReadbackBytes(resources, *graph, bufs.UpliftRate, bufs.Readback, std::as_writable_bytes(std::span{ cardU })) &&
+                    ReadbackBytes(resources, *graph, bufs.KMult, bufs.Readback, std::as_writable_bytes(std::span{ cardK })) &&
+                    ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ cardP })) &&
+                    ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ cardLayer }));
+
+                if (cardReadOk)
+                {
+                    std::error_code dirErr;
+                    std::filesystem::create_directories(output_dir, dirErr);
+                    (void)WriteInputCard(output_dir / "input_card.json", options, patch, cardU, cardK, cardP, cardLayer, graphCfg.DiffuseSubsteps);
+                }
             }
         }
 

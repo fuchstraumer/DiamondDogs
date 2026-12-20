@@ -207,14 +207,8 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             dhBed -= cut;
         }
 
-        // Terminus & lateral moraine till deposition where flowing ice ablates near/below ELA.
-        if (ice > 5.0 && tempC > -1.5 && massBalance < 0.0)
-        {
-            const float till = min(
-                0.5,
-                Uniforms.GlacialStrength * 0.0005 * min(ice, 80.0) * smoothstep(-1.5, 2.5, tempC)) * (halfDt * 2.0 / k_RefDtYr);
-            dhBed += till;
-        }
+        // Terminus till deposition is omitted until S5 feeds glacial abrasion into carried sediment flux Qs,
+        // so glacial erosion never creates sediment mass out of nothing.
 
         if (Uniforms.MaxDevM > 0.0)
         {

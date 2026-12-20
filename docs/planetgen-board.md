@@ -56,6 +56,10 @@ rules). Compacted 2026-12-20 (Opus); history is in git.
 - Glacial cycles (ELA swing over 100 kyr) need wider glaciation; a later epicycle.
 - PlanetView: must add `dynamic_topo` to h_airy + h_flex; terrain plan T0-T2; global tiled erosion.
 
+- **2026-12-20 Neon (mailbox #75, #77, unstaged on `55ef0ae9`):**
+  1. **18-region DEM catalog & Part 4 process metrics (committed `94148413`):** 18 Copernicus GLO-90 regions (`regions.json`, `fetch_catalog.py`, `dem_catalog_{l1,l2}_sheet.png`) + extended `measure_dem.py` (basin-relative `chi`/`ksn`/`chi_r2`, `slope_mode_deg`, 24-bin 2D PSD `psd_beta`, 8-dir flow histogram, Hack's law, width function, hypsometric curve; `test_measure_dem.py` 6/6 pass).
+  2. **Shader contract fixes + `--layers=` + Input Card (unstaged):** Fixed `Coastal.slang` (conservative symmetric pairwise face fluxes for longshore & fan; `--audit` L0 `+56,660 -> -8,377 km3`, `0` breaks L0/L1/L2), `Amplify.slang` (`UContrast` folded into `foldRaw` + 2-pass WaveOps exact land-mean subtraction; `0` breaks), `Glacial.slang` (removed un-sourced till creation until S5; `0` breaks L1/L2), `Lateral.slang` (`qScale` physical `km2` + `0.5 * dtScale` for `2x` passes; `0` breaks), and `Orographic.slang` (2-pass WaveOps excess-above-`MinPrecip` land-mean normalization; `precip mean_ratio = 1.0000` on L0/L1/L2). Added `--layers=...` mask flag + `WriteInputCard` (`input_card.json` + stdout summary with band warnings). Verified `ninja-clang-cl` Release (`48` entrypoints, `0` PlanetGen warnings), `ValidationLayers::Full` exit `0` / `0` errors on `full3`, `core`, and `glacial_only`. Only `Diffuse` border-ring wall breaks remain (left to Opus).
+
 ## Later (the author decides)
 
 - Native live 3D Globe Studio (live L0 -> GPU climate/lithology -> GPU erosion -> first-person walk); art knobs

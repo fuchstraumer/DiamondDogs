@@ -37,7 +37,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-19 night, Handoff Review Cleanup + Fixed Strata + Max Fluvial/Glacial + Smith-Barstad FFT Rainshadows; Next: Sediment Transport S1–S3)
+## 3. Current State (2026-12-20, Validation Plan Part 1 & 4: 18-Region DEM Catalog, Process Metrics, Shader Contract Fixes, `--layers=`, Input Card)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked & Audited Baseline)
 - **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (72 entry points, ~9.8 s full cook) `__include`s 13 fragments under `Sphere/` (`Bindings`, `Common`, `Prep`, `Operator`, `Strain`, `Advect`, `Surface`, `Visual`, `Multigrid`, `Galerkin`, `Mantle`, `Ocean`, `Flexure`) plus 4 marker fragments under `Sphere/Markers/` (`Common`, `Allocator`, `Advect`, `TileSortP2G`). Host code in `applications/PlanetGen/continuum/sphere_main.cpp` + 9 modules under `continuum/sphere/`; links `planet_geo`.
@@ -111,9 +111,27 @@ Keep this file pruned: add what is true now, delete superseded history.
 - **Toggleable Smith & Barstad (2004) FFT rainshadows (`Orographic.slang`, `ErosionGraph.cpp`, `ErosionLevel.cpp`, `ErosionCascadeGpu.cpp`, `erosion_main.cpp`, `ErosionOptions.cpp`):** Added `Keys::OrographicGroup` (`AddOrographicLayer`, gated by `EnableOrographic` / `--orographic-strength`, default `0.0`, `--no-orographic`, `--orographic-period=25`, `--orographic-wind-ms=12`, `--orographic-tau-s=1000`, `--orographic-nm=0.005`, `--orographic-hw-m=2500`, `--orographic-min-precip=0.15`), reusing `AddFft2D` (`ErosionFft.hpp`). Subtracts perimeter-mean `PadRefH` before cosine tapering to eliminate fine-level edge cliffs, upsamples coarse `PrecipEff` into fine levels' `PrecipBase` (`0.35×` fine strength), and exports `precip_eff.npy`. Overhead: `+13 ms` across all 3 levels.
 - **Verified (`ninja-clang-cl` Release, `0` PlanetGen warnings, `40` entrypoints):** `--validation-full` 3-level cascade exit `0` / `0` `Validation Error`/`VUID_NAME`/`SYNC-HAZARD` lines (`build/planetgen_captures/2026-12-20/{handoff_cleanup,handoff_cleanup_r2,orographic_ab,orographic_ab_v2}/`).
 
-### Next Steps (Morning)
-1. **Sediment Transport S1–S3 (`docs/planetgen-sediment-plan.md`, Yuan 2019 `xi-q`):** Author decisions locked — **2 marine grain sizes (sand + mud)** in S3, **rock-dependent `G`** (coarse granite drops sooner than shale mud). Start with S1 (`Qs` flux + deposit + `<1e-6` ledger + `(1+G)` 1D slope test) → S2 (lake trapping) → S3 (2-grain marine deltas/shelves).
-2. **Parked:** `jacobi` 500-step determinism drift (`exact` is bit-identical).
+### Erosion Validation Plan Part 1 & Part 4 (2026-12-20, unstaged on top of `55ef0ae9`)
+- **18-Region Copernicus GLO-90 DEM Catalog & Part 4 Process Metrics (committed `94148413`):**
+  - `applications/PlanetGen/scripts/dem_baseline/{regions.json,fetch_catalog.py}` + 18 regions across 6 tectonic/climatic regimes in `build/planetgen_captures/2026-12-20/dem_baselines/` (`dem_catalog_{l1,l2}_sheet.png`).
+  - Extended `measure_dem.py` with Perron & Royden (2013) basin-relative `chi` (`ksn_m_09`, `chi_r2`), `slope_mode_deg`/`slope_gt_35_frac`/`slope_gt_40_frac`, Perron (2008) 24-bin 2D radially-averaged PSD (`psd_beta`, `spectral_peak_wl_km`), 8-dir flow-direction histogram (`cardinal_frac`, `anisotropy_max_over_min`), Hack's law & 16-bin width function, and 11-point hypsometric curve. Verified `test_measure_dem.py` (6/6 pass, planted-bug checks) + `catalog_metrics.{json,md}` (L2 Earth `chi_r2` p10/p50/p90 `0.355/0.623/0.744`, `ksn` `0.062/0.209/0.361`, `psd_beta` `2.77/3.27/3.41`, `hack_h` `0.464/0.497/0.546`).
+- **Shader Contract Fixes (verified against Opus's `--audit` ledger `55ef0ae9` on `cand1_f85`, 3 levels × 500 steps, `--lake-fill=0`):**
+  - **`Coastal.slang`:** Rewrote longshore beach smoothing and low-slope alluvial fan spreading as strictly conservative symmetric pairwise face fluxes (`F_ij = -F_ji`) between interior unpinned cells; wave headland attack remains pure marine export/erosion. `--audit` `Coastal`: `+56,660 -> -8,377 km^3` (L0), `+317 -> -62.5 km^3` (L1), `-0.000 km^3` (L2), **`0` breaks on all 3 levels**.
+  - **`Amplify.slang` + `ErosionGraph.cpp`:** Folded `UContrast` delta into `foldRaw` and added 2-pass WaveOps land-mean reduction (`ErosionAmpUpliftMeanTileCS`, `ErosionAmpUpliftApplyCS`). `--audit` `Amplify`: `SumULand` conserved (`0.067 vs 0.067 mm/yr`), **`0` breaks**.
+  - **`Glacial.slang`:** Removed un-sourced terminus till creation (`dhBed += till`) until S5 feeds glacial abrasion into S1 `Qs`. `--audit` `Glacial`: **`0` breaks on L1/L2**.
+  - **`Lateral.slang`:** Fixed `qScale` to use physical area (`nArea * 1e-6` km²) instead of cell count (removes `4x`/`8x` fine-level inflation) and halved `dtScale` for the `2x` `AddIterated` passes. `--audit` `Lateral`: **`0` breaks on all 3 levels**.
+  - **`Orographic.slang` + `ErosionGraph.cpp`:** Added 2-pass WaveOps excess-above-`MinPrecip` land-mean normalization (`ErosionOrographicNormTileCS`, `ErosionOrographicNormApplyCS`). Input Card confirms `precip mean_ratio = 1.0000` on L0, L1, and L2.
+- **`--layers=...` Mask Flag & Per-Level Input Card:**
+  - Added `--layers=uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify|all|none` (`ErosionTypes.hpp`, `ErosionOptions.cpp`, `ErosionLevel.cpp`, `ErosionGraph.cpp`, `ErosionIo.cpp`, `Core.slang::ErosionZeroScalarCS`).
+  - Added `WriteInputCard` (`ErosionIo.{hpp,cpp}`, called after step 0 in `ErosionLevel.cpp`): prints one-page derived-input summary (`height_m`, `uplift` + `fab/tect RMS`, `K_eff` geo/arith, `D_eff`, `precip` + `mean_ratio`, `climate`/`ELA`, exposed `strata` histogram, band warnings) and writes `input_card.json`.
+- **Verified (`ninja-clang-cl` Release, `48` entrypoints cooked, `0` PlanetGen warnings):**
+  - `ValidationLayers::Full` exit `0` / `0` `Validation Error`/`VUID_NAME`/`SYNC-HAZARD` on `full3` (3-level `--audit --gpu-amplify --orographic-strength=1`), `core` (`--layers=uplift,fluvial,diffuse`), and `glacial_only` (`--layers=glacial --glacial-first-level=0`) in `build/planetgen_captures/2026-12-20/contract_fixes_val/`.
+  - 500-step 3-level `--audit` (`contract_fixes_audit/`): **`0` breaks** on `Amplify`, `Uplift`, `Fluvial`, `Talus`, `Lateral`, `Coastal`, `Glacial` across all 3 levels (only `Diffuse` border-ring wall remains for Opus).
+
+### Next Steps
+1. **Part 2 Synthetic Patch Generator + Isolated Pass Test Runner** (ready for `Gemini Helium (Medium)` using `--layers=` and `--audit`).
+2. **Opus S1 (single-grain Yuan 2019 `Qs` + deleting lake fill)** and `fastscapelib` differential core test -> then Composition Ladder (Part 3) and S2/S3 (2 marine grain sizes + rock-dependent `G`).
+3. **Parked:** `jacobi` 500-step determinism drift (`exact` is bit-identical).
 
 ### Amplification round 2 findings (2026-12-19)
 - **Diffusion eats weak uplift.** At `--diffusivity=10` a modulated uplift gives relief of about `U * lambda^2 / (4 pi^2 D)`: 10 km -> 2.5e5 yr, 20 km -> 1e6 yr. The belts' own uplift is about 0.025 mm/yr (median negative), so an amplitude relative to it gives a few metres. Use absolute amplitudes: `--fold-u-rel 15` with `u_ref = max(rms, 0.05)` is 0.75 mm/yr.

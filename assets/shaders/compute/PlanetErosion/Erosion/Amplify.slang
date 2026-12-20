@@ -159,17 +159,15 @@ void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
         segMask = 0.5f + 0.5f * tanh(2.0f * n);
     }
 
-    // A1: fold uplift raw term (m/yr) written to scratch for LD9 zero-mean pass
+    // A1: fold uplift raw term + fractional uplift modulation (m/yr) written to scratch for exact zero-mean pass.
     float foldRaw = 0.0f;
     if (AmpUniforms.FoldURel > 0.0f)
     {
         foldRaw = AmpUniforms.FoldURel * AmpUniforms.FoldURefMYr * gate * waveClamped * segMask;
     }
-    ScalarDstRW[idx] = foldRaw;
 
-    // Baseline fractional uplift modulation
-    float uNow = UpliftRateRW[idx];
-    UpliftRateRW[idx] = uNow * (1.0f + AmpUniforms.UContrast * bandStrength * waveClamped);
+    const float uContrastDelta = UpliftRateIn[idx] * AmpUniforms.UContrast * bandStrength * waveClamped;
+    ScalarDstRW[idx] = foldRaw + uContrastDelta;
 
     // A3: old-belt K contrast boost
     float oldBelt = 0.0f;
@@ -273,7 +271,7 @@ void ErosionAmpBlurHCS(uint3 tid : SV_DispatchThreadID)
     SedimentDstRW[idx] = sumM;
 }
 
-// Separable vertical Gaussian blur + subtract local mean -> add zero-mean uplift to UpliftRateRW.
+// Separable vertical Gaussian blur + subtract local mean -> write local zero-mean uplift delta to ScalarDstRW.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionAmpBlurVUpliftCS(uint3 tid : SV_DispatchThreadID)
@@ -286,8 +284,9 @@ void ErosionAmpBlurVUpliftCS(uint3 tid : SV_DispatchThreadID)
     int2 p = int2(tid.xy);
     uint idx = AmpCellIndex(p);
 
-    if (AmpIsOcean(idx))
+    if (AmpIsOcean(idx) || IsBorderCell(tid.x, tid.y, Uniforms.Width, Uniforms.Height))
     {
+        ScalarDstRW[idx] = 0.0f;
         return;
     }
 
@@ -307,8 +306,119 @@ void ErosionAmpBlurVUpliftCS(uint3 tid : SV_DispatchThreadID)
     }
 
     float localMean = sumF / max(sumM, 1.0e-6f);
-    float zeroMean = BedrockSrcIn[idx] - localMean;
-    UpliftRateRW[idx] += zeroMean;
+    ScalarDstRW[idx] = BedrockSrcIn[idx] - localMean;
+}
+
+groupshared float gs_AmpWaveSum[64];
+groupshared float gs_AmpWaveCnt[64];
+
+// Reduce (sumDelta, landCount) per 16x16 tile into ScalarDstRW[2*g + 0..1] for exact land-mean U conservation.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpUpliftMeanTileCS(uint3 tid : SV_DispatchThreadID,
+                                uint3 gid : SV_GroupID,
+                                uint gindex : SV_GroupIndex,
+                                uniform uint groupsX)
+{
+    const bool inside = (tid.x < Uniforms.Width) && (tid.y < Uniforms.Height);
+    float val = 0.0f;
+    float cnt = 0.0f;
+
+    if (inside)
+    {
+        const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
+
+        if (!AmpIsOcean(idx) && !IsBorderCell(tid.x, tid.y, Uniforms.Width, Uniforms.Height))
+        {
+            val = ScalarSrcIn[idx];
+            cnt = 1.0f;
+        }
+    }
+
+    const float waveSum = WaveActiveSum(val);
+    const float waveCnt = WaveActiveSum(cnt);
+    const uint laneCount = max(WaveGetLaneCount(), 1u);
+    const uint waveIdx = gindex / laneCount;
+    const uint waveCount = (256u + laneCount - 1u) / laneCount;
+
+    if (WaveIsFirstLane())
+    {
+        gs_AmpWaveSum[waveIdx] = waveSum;
+        gs_AmpWaveCnt[waveIdx] = waveCnt;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gindex == 0u)
+    {
+        float totalSum = 0.0f;
+        float totalCnt = 0.0f;
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            totalSum += gs_AmpWaveSum[w];
+            totalCnt += gs_AmpWaveCnt[w];
+        }
+
+        const uint gIdx = (gid.y * groupsX) + gid.x;
+        ScalarDstRW[gIdx * 2u] = totalSum;
+        ScalarDstRW[(gIdx * 2u) + 1u] = totalCnt;
+    }
+}
+
+// Subtract exact global land mean of the uplift delta so SumULand is conserved to float round-off.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionAmpUpliftApplyCS(uint3 tid : SV_DispatchThreadID,
+                             uint gindex : SV_GroupIndex,
+                             uniform uint groupCount)
+{
+    float partSum = 0.0f;
+    float partCnt = 0.0f;
+
+    for (uint g = gindex; g < groupCount; g += 256u)
+    {
+        partSum += ScalarSrcIn[g * 2u];
+        partCnt += ScalarSrcIn[(g * 2u) + 1u];
+    }
+
+    const float waveSum = WaveActiveSum(partSum);
+    const float waveCnt = WaveActiveSum(partCnt);
+    const uint laneCount = max(WaveGetLaneCount(), 1u);
+    const uint waveIdx = gindex / laneCount;
+    const uint waveCount = (256u + laneCount - 1u) / laneCount;
+
+    if (WaveIsFirstLane())
+    {
+        gs_AmpWaveSum[waveIdx] = waveSum;
+        gs_AmpWaveCnt[waveIdx] = waveCnt;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    float totalSum = 0.0f;
+    float totalCnt = 0.0f;
+
+    for (uint w = 0u; w < waveCount; ++w)
+    {
+        totalSum += gs_AmpWaveSum[w];
+        totalCnt += gs_AmpWaveCnt[w];
+    }
+
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
+
+    if (AmpIsOcean(idx) || IsBorderCell(tid.x, tid.y, Uniforms.Width, Uniforms.Height))
+    {
+        return;
+    }
+
+    const float meanDelta = (totalCnt > 0.0f) ? (totalSum / totalCnt) : 0.0f;
+    UpliftRateRW[idx] += BedrockSrcIn[idx] - meanDelta;
 }
 
 // F3: evaluate host-selected stratovolcanoes and scoria cones into scratch height buffer + flank K.

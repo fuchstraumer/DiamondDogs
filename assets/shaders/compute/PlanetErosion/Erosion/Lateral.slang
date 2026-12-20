@@ -27,7 +27,8 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
         const float hSelf = bed + sed;
         // Major rivers only: 50 km2 of drainage area (at least 12 cells).
         const float areaThresh = max(12.0 * Uniforms.CellAreaM2, 5.0e7);
-        const float dtScale = Uniforms.DtYr / k_RefDtYr;
+        // Runs in 2x AddIterated ping-pong passes, so each pass takes half of DtYr.
+        const float dtScale = (0.5 * Uniforms.DtYr) / k_RefDtYr;
 
         // 1. Lateral bank undercutting by adjacent low-slope major rivers: widens V-cuts into flat floodplains.
         float bestCut = 0.0;
@@ -63,7 +64,8 @@ void ErosionLateralCS(uint3 tid : SV_DispatchThreadID)
                 if (riverSlope < 0.035)
                 {
                     const float gentle = 1.0 - (riverSlope / 0.035);
-                    const float qScale = sqrt(nArea / Uniforms.CellAreaM2) * 0.004;
+                    // Scale with physical area in km^2 (resolution-invariant across L0/L1/L2).
+                    const float qScale = sqrt(nArea * 1.0e-6) * 0.004;
                     const float bankH = hSelf - hN;
                     const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.35, 3.0);
                     const float cut = min(bankH * 0.5, dtScale * min(bankH * 0.12, Uniforms.LateralStrength * qScale * gentle * rockRel * bankH * 0.08));

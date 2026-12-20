@@ -288,6 +288,7 @@ namespace planet::erosion
             "  \"orographic_min_precip\": {:.3f},\n"
             "  \"shelf_width_km\": {:.2f},\n"
             "  \"cascade_levels\": {},\n"
+            "  \"layer_mask\": {},\n"
             "  \"gpu_amplify\": {},\n"
             "  \"has_strata\": {},\n"
             "  \"strata_model\": \"{}\",\n"
@@ -346,6 +347,7 @@ namespace planet::erosion
             options.OrographicMinPrecip,
             options.ShelfWidthKm,
             options.CascadeLevels,
+            options.LayerMask,
             options.GpuAmplify ? "true" : "false",
             patch.HasStrata ? "true" : "false",
             strataName,
@@ -360,6 +362,353 @@ namespace planet::erosion
         }
 
         out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        return out.good();
+    }
+
+    bool WriteInputCard(const std::filesystem::path& file_path,
+                        const RunOptions& options,
+                        const PatchData& patch,
+                        std::span<const float> uplift_eff,
+                        std::span<const float> k_mult_eff,
+                        std::span<const float> precip_eff,
+                        std::span<const uint32_t> rock_layer,
+                        int32_t diffuse_substeps)
+    {
+        const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
+        const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
+        const double elaM = (seaTempC / 0.0065) + options.SeaLevelOffsetM;
+        const uint32_t coverLayers = patch.HasStrata ? std::min(patch.StrataGpu.Counts[1], geo::k_StrataMaxLayers) : 0u;
+        const bool hasBasement = patch.HasStrata && (patch.StrataGpu.Counts[2] != 0u);
+        const uint32_t totalLayers = coverLayers + (hasBasement ? 1u : 0u);
+
+        std::vector<double> startH;
+        std::vector<double> uMmYr;
+        std::vector<double> kEff;
+        std::vector<double> dEff;
+        std::vector<double> precipVals;
+        std::vector<int64_t> layerCounts(static_cast<size_t>(std::max(totalLayers, 1u)), 0);
+
+        const size_t approxLand = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
+        startH.reserve(approxLand);
+        uMmYr.reserve(approxLand);
+        kEff.reserve(approxLand);
+        dEff.reserve(approxLand);
+        precipVals.reserve(approxLand);
+
+        double sumUPre = 0.0;
+        double sumUEff = 0.0;
+        double sumUPreSq = 0.0;
+        double sumUFabSq = 0.0;
+        double sumLogK = 0.0;
+        double sumK = 0.0;
+        double sumD = 0.0;
+        double sumPrecipBase = 0.0;
+        double sumPrecipEff = 0.0;
+        int64_t aboveEla = 0;
+
+        for (int32_t y = 0; y < patch.Height; ++y)
+        {
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
+
+                if (border || (patch.MarineSpillH[i] < seaStart))
+                {
+                    continue;
+                }
+
+                const double hM = static_cast<double>(patch.StartH[i] + patch.InitialSediment[i]);
+                startH.push_back(hM);
+
+                if (hM > elaM)
+                {
+                    ++aboveEla;
+                }
+
+                const double uPre = static_cast<double>(patch.UpliftRate[i]) * 1000.0;
+                const double uCur = static_cast<double>(uplift_eff[i]) * 1000.0;
+                const double uFab = uCur - uPre;
+                uMmYr.push_back(uCur);
+                sumUPre += uPre;
+                sumUEff += uCur;
+                sumUPreSq += uPre * uPre;
+                sumUFabSq += uFab * uFab;
+
+                const uint32_t lyr = rock_layer[i];
+                double kLayer = 1.0;
+                double dLayer = 1.0;
+
+                if (patch.HasStrata && lyr < totalLayers)
+                {
+                    // Rock = (Thickness_m, Erodibility, TalusAngle_deg, Diffusivity).
+                    kLayer = static_cast<double>(patch.StrataGpu.Layers[lyr].Rock[1]);
+                    dLayer = static_cast<double>(patch.StrataGpu.Layers[lyr].Rock[3]);
+                    ++layerCounts[static_cast<size_t>(lyr)];
+                }
+                else
+                {
+                    ++layerCounts[0];
+                }
+
+                const double kVal = std::max(options.BaseK * static_cast<double>(k_mult_eff[i]) * kLayer, 1.0e-12);
+                const double dVal = std::max(options.BaseDiffusivity * dLayer, 0.0);
+                kEff.push_back(kVal);
+                dEff.push_back(dVal);
+                sumLogK += std::log(kVal);
+                sumK += kVal;
+                sumD += dVal;
+
+                const double pBase = static_cast<double>(patch.Precip[i]) * options.PrecipScale;
+                const double pEff = static_cast<double>(precip_eff[i]) * options.PrecipScale;
+                precipVals.push_back(pEff);
+                sumPrecipBase += pBase;
+                sumPrecipEff += pEff;
+            }
+        }
+
+        const int64_t landCells = static_cast<int64_t>(startH.size());
+        const double invLand = (landCells > 0) ? (1.0 / static_cast<double>(landCells)) : 0.0;
+        const double landFrac = static_cast<double>(landCells) / static_cast<double>(std::max(patch.Width * patch.Height, 1));
+
+        const auto percentile = [](std::vector<double>& v, double q) -> double
+        {
+            if (v.empty())
+            {
+                return 0.0;
+            }
+
+            const size_t idx = std::min(static_cast<size_t>(std::floor(q * static_cast<double>(v.size() - 1u))), v.size() - 1u);
+            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(idx), v.end());
+            return v[idx];
+        };
+
+        const double hMin = startH.empty() ? 0.0 : *std::min_element(startH.begin(), startH.end());
+        const double hMax = startH.empty() ? 0.0 : *std::max_element(startH.begin(), startH.end());
+        const double hP50 = percentile(startH, 0.50);
+        const double uP05 = percentile(uMmYr, 0.05);
+        const double uP50 = percentile(uMmYr, 0.50);
+        const double uP95 = percentile(uMmYr, 0.95);
+        const double uMax = uMmYr.empty() ? 0.0 : *std::max_element(uMmYr.begin(), uMmYr.end());
+        const double uRmsPre = std::sqrt(sumUPreSq * invLand);
+        const double uRmsFab = std::sqrt(sumUFabSq * invLand);
+        const double fabToTectRatio = (uRmsPre > 1.0e-6) ? (uRmsFab / uRmsPre) : 0.0;
+
+        const double kP05 = percentile(kEff, 0.05);
+        const double kP50 = percentile(kEff, 0.50);
+        const double kP95 = percentile(kEff, 0.95);
+        const double kGeoMean = (landCells > 0) ? std::exp(sumLogK * invLand) : 0.0;
+        const double kArithMean = sumK * invLand;
+
+        const double dP05 = percentile(dEff, 0.05);
+        const double dP50 = percentile(dEff, 0.50);
+        const double dP95 = percentile(dEff, 0.95);
+        const double dMean = sumD * invLand;
+
+        const double pMin = precipVals.empty() ? 0.0 : *std::min_element(precipVals.begin(), precipVals.end());
+        const double pP50 = percentile(precipVals, 0.50);
+        const double pMax = precipVals.empty() ? 0.0 : *std::max_element(precipVals.begin(), precipVals.end());
+        const double pBaseMean = sumPrecipBase * invLand;
+        const double pEffMean = sumPrecipEff * invLand;
+        const double pMeanRatio = (pBaseMean > 1.0e-6) ? (pEffMean / pBaseMean) : 1.0;
+        const double aboveElaFrac = static_cast<double>(aboveEla) * invLand;
+
+        std::vector<std::string> warnings;
+
+        if (hasBasement && landCells > 0)
+        {
+            const double baseFrac = static_cast<double>(layerCounts[static_cast<size_t>(coverLayers)]) * invLand;
+
+            if (baseFrac > 0.60)
+            {
+                warnings.push_back(std::format("basement exposure {:.1f}% > 60%", baseFrac * 100.0));
+            }
+        }
+
+        if (options.BaseK > 0.0 && landCells > 0)
+        {
+            const double kRelGeo = kGeoMean / options.BaseK;
+
+            if (kRelGeo < 0.30 || kRelGeo > 3.0)
+            {
+                warnings.push_back(std::format("K_eff geo-mean {:.3g} is {:.2f}x BaseK (outside [0.3, 3.0])", kGeoMean, kRelGeo));
+            }
+        }
+
+        if (uMax > 10.0)
+        {
+            warnings.push_back(std::format("U_max {:.2f} mm/yr > 10 mm/yr", uMax));
+        }
+
+        if (options.GpuAmplify && fabToTectRatio > 3.0)
+        {
+            warnings.push_back(std::format("fabricated/tectonic U RMS ratio {:.2f} > 3.0", fabToTectRatio));
+        }
+
+        if (std::abs(pMeanRatio - 1.0) > 0.05)
+        {
+            warnings.push_back(std::format("precip mean ratio {:.3f} (eff {:.3f} vs base {:.3f}) drifted > 5%", pMeanRatio, pEffMean, pBaseMean));
+        }
+
+        if (pEffMean < 0.2 || pEffMean > 2.5)
+        {
+            warnings.push_back(std::format("precip mean {:.3f} outside [0.2, 2.5]", pEffMean));
+        }
+
+        std::cout << std::format(
+            "PlanetErosionPatch: input card ({}x{} @ {:.0f} m, land {:.1f}%, {} cells, diffuse {}x)\n"
+            "  height_m:   min {:.1f}  p50 {:.1f}  max {:.1f}  relief {:.1f}\n"
+            "  uplift:     p05 {:.3f}  p50 {:.3f}  p95 {:.3f}  max {:.3f} mm/yr  (mean {:.3f} vs pre {:.3f}, fab/tect RMS {:.2f})\n"
+            "  K_eff:      p05 {:.3g}  p50 {:.3g}  p95 {:.3g}  geo {:.3g}  arith {:.3g}\n"
+            "  D_eff:      p05 {:.3g}  p50 {:.3g}  p95 {:.3g}  mean {:.3g} m^2/yr\n"
+            "  precip:     min {:.3f}  p50 {:.3f}  max {:.3f}  mean {:.3f} (base {:.3f}, ratio {:.4f})\n"
+            "  climate:    sea_temp {:.1f} C  ELA {:.0f} m  above_ELA {:.1f}%\n",
+            patch.Width,
+            patch.Height,
+            patch.DxM,
+            landFrac * 100.0,
+            landCells,
+            diffuse_substeps,
+            hMin,
+            hP50,
+            hMax,
+            hMax - hMin,
+            uP05,
+            uP50,
+            uP95,
+            uMax,
+            sumUEff * invLand,
+            sumUPre * invLand,
+            fabToTectRatio,
+            kP05,
+            kP50,
+            kP95,
+            kGeoMean,
+            kArithMean,
+            dP05,
+            dP50,
+            dP95,
+            dMean,
+            pMin,
+            pP50,
+            pMax,
+            pEffMean,
+            pBaseMean,
+            pMeanRatio,
+            seaTempC,
+            elaM,
+            aboveElaFrac * 100.0);
+
+        if (patch.HasStrata && totalLayers > 0u)
+        {
+            std::cout << "  strata:    ";
+
+            for (uint32_t lyr = 0u; lyr < totalLayers; ++lyr)
+            {
+                const double frac = static_cast<double>(layerCounts[static_cast<size_t>(lyr)]) * invLand * 100.0;
+                const char* const label = (hasBasement && lyr == coverLayers) ? "base" : "L";
+                std::cout << std::format(" {}{}={:.1f}%", label, (hasBasement && lyr == coverLayers) ? "" : std::to_string(lyr), frac);
+            }
+
+            std::cout << "\n";
+        }
+
+        for (const std::string& warn : warnings)
+        {
+            std::cout << std::format("  WARNING: {}\n", warn);
+        }
+
+        std::string layersJson = "[";
+
+        for (uint32_t lyr = 0u; lyr < totalLayers; ++lyr)
+        {
+            if (lyr > 0u)
+            {
+                layersJson += ", ";
+            }
+
+            layersJson += std::format("{:.5f}", static_cast<double>(layerCounts[static_cast<size_t>(lyr)]) * invLand);
+        }
+
+        layersJson += "]";
+
+        std::string warnsJson = "[";
+
+        for (size_t i = 0u; i < warnings.size(); ++i)
+        {
+            if (i > 0u)
+            {
+                warnsJson += ", ";
+            }
+
+            warnsJson += "\"" + warnings[i] + "\"";
+        }
+
+        warnsJson += "]";
+
+        const std::string json = std::format(
+            "{{\n"
+            "  \"width\": {},\n"
+            "  \"height\": {},\n"
+            "  \"dx_m\": {:.2f},\n"
+            "  \"land_cells\": {},\n"
+            "  \"land_frac\": {:.5f},\n"
+            "  \"diffuse_substeps\": {},\n"
+            "  \"height_m\": {{ \"min\": {:.2f}, \"p50\": {:.2f}, \"max\": {:.2f}, \"relief\": {:.2f} }},\n"
+            "  \"uplift_mm_yr\": {{ \"p05\": {:.4f}, \"p50\": {:.4f}, \"p95\": {:.4f}, \"max\": {:.4f}, \"mean\": {:.4f}, \"pre_mean\": {:.4f}, \"fab_to_tect_rms\": {:.4f} }},\n"
+            "  \"k_eff\": {{ \"p05\": {:.6g}, \"p50\": {:.6g}, \"p95\": {:.6g}, \"geo_mean\": {:.6g}, \"arith_mean\": {:.6g} }},\n"
+            "  \"d_eff\": {{ \"p05\": {:.6g}, \"p50\": {:.6g}, \"p95\": {:.6g}, \"mean\": {:.6g} }},\n"
+            "  \"precip\": {{ \"min\": {:.4f}, \"p50\": {:.4f}, \"max\": {:.4f}, \"mean\": {:.4f}, \"base_mean\": {:.4f}, \"mean_ratio\": {:.5f} }},\n"
+            "  \"climate\": {{ \"sea_level_temp_c\": {:.2f}, \"ela_m\": {:.1f}, \"above_ela_frac\": {:.5f} }},\n"
+            "  \"strata_layer_fracs\": {},\n"
+            "  \"warnings\": {}\n"
+            "}}\n",
+            patch.Width,
+            patch.Height,
+            patch.DxM,
+            landCells,
+            landFrac,
+            diffuse_substeps,
+            hMin,
+            hP50,
+            hMax,
+            hMax - hMin,
+            uP05,
+            uP50,
+            uP95,
+            uMax,
+            sumUEff * invLand,
+            sumUPre * invLand,
+            fabToTectRatio,
+            kP05,
+            kP50,
+            kP95,
+            kGeoMean,
+            kArithMean,
+            dP05,
+            dP50,
+            dP95,
+            dMean,
+            pMin,
+            pP50,
+            pMax,
+            pEffMean,
+            pBaseMean,
+            pMeanRatio,
+            seaTempC,
+            elaM,
+            aboveElaFrac,
+            layersJson,
+            warnsJson);
+
+        std::ofstream out{ file_path, std::ios::binary | std::ios::trunc };
+
+        if (!out.is_open())
+        {
+            return false;
+        }
+
+        out.write(json.data(), static_cast<std::streamsize>(json.size()));
         return out.good();
     }
 }

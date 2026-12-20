@@ -15,6 +15,7 @@ namespace
 {
     [[nodiscard]] bool ParseDouble(std::string_view text, double& out_value) noexcept;
     [[nodiscard]] bool ParseInt32(std::string_view text, int32_t& out_value) noexcept;
+    [[nodiscard]] bool ParseLayerMask(std::string_view text, uint32_t& out_mask) noexcept;
     void PrintUsage();
 }
 
@@ -93,6 +94,7 @@ namespace planet::erosion
             .AmpSeed = 41,
             .ValidationFull = false,
             .Audit = false,
+            .LayerMask = k_LayerAll,
         };
     }
 
@@ -648,6 +650,16 @@ namespace planet::erosion
             {
                 out_options.Audit = true;
             }
+            else if (key == "--layers")
+            {
+                if (!ParseLayerMask(val, out_options.LayerMask))
+                {
+                    std::cerr << std::format(
+                        "PlanetErosionPatch: invalid --layers '{}' (use comma-separated uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,all,none)\n",
+                        val);
+                    return false;
+                }
+            }
             else
             {
                 std::cerr << std::format("PlanetErosionPatch: unknown option '{}'\n", arg);
@@ -710,6 +722,84 @@ namespace
         return (res.ec == std::errc{}) && (res.ptr == end);
     }
 
+    bool ParseLayerMask(std::string_view text, uint32_t& out_mask) noexcept
+    {
+        using namespace planet::erosion;
+
+        if (text.empty())
+        {
+            return false;
+        }
+
+        uint32_t mask = 0u;
+        size_t pos = 0u;
+
+        while (pos <= text.size())
+        {
+            const size_t comma = text.find(',', pos);
+            const std::string_view token = (comma == std::string_view::npos) ? text.substr(pos) : text.substr(pos, comma - pos);
+
+            if (token == "all")
+            {
+                mask = k_LayerAll;
+            }
+            else if (token == "none")
+            {
+                mask = 0u;
+            }
+            else if (token == "uplift")
+            {
+                mask |= k_LayerUplift;
+            }
+            else if (token == "fluvial")
+            {
+                mask |= k_LayerFluvial;
+            }
+            else if (token == "diffuse")
+            {
+                mask |= k_LayerDiffuse;
+            }
+            else if (token == "talus")
+            {
+                mask |= k_LayerTalus;
+            }
+            else if (token == "lateral")
+            {
+                mask |= k_LayerLateral;
+            }
+            else if (token == "coastal")
+            {
+                mask |= k_LayerCoastal;
+            }
+            else if (token == "glacial")
+            {
+                mask |= k_LayerGlacial;
+            }
+            else if (token == "orographic")
+            {
+                mask |= k_LayerOrographic;
+            }
+            else if (token == "amplify")
+            {
+                mask |= k_LayerAmplify;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (comma == std::string_view::npos)
+            {
+                break;
+            }
+
+            pos = comma + 1u;
+        }
+
+        out_mask = mask;
+        return true;
+    }
+
     void PrintUsage()
     {
         std::cerr <<
@@ -767,6 +857,7 @@ namespace
             "  --orographic-hw-m=F      Orographic moisture scale height in m (default 2500)\n"
             "  --orographic-min-precip=F Minimum effective normalized precip (default 0.15)\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n"
-            "  --audit                  Run the mass ledger per pass and write audit.json (slower)\n";
+            "  --audit                  Run the mass ledger per pass and write audit.json (slower)\n"
+            "  --layers=LIST            Comma-separated active layers (uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,all,none)\n";
     }
 }

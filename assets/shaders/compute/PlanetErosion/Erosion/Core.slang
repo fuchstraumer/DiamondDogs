@@ -215,6 +215,17 @@ void ErosionCopyScalarCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+// Writes zero to a frame-lifetime scalar scratch buffer (e.g. FluvialCut when fluvial is masked off but glacial runs).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ErosionZeroScalarCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        ScalarDstRW[tid.x] = 0.0f;
+    }
+}
+
 // Counts the steps started. One thread, one writer: Loom orders every reader of StepState after it.
 [shader("compute")]
 [numthreads(1, 1, 1)]

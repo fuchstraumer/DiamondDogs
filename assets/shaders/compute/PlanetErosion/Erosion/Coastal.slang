@@ -1,7 +1,69 @@
 implementing ErosionPatch;
 
-// Wind-driven coastal wave erosion, oblique longshore beach drift, and low-slope alluvial fan spreading.
+// Wind-driven coastal wave erosion, conservative longshore beach smoothing, and low-slope alluvial fan spreading.
 // Runs in pairs (2x AddIterated) after Talus so BedrockH/SedimentH ping-pong A -> B -> A.
+// Longshore beach smoothing and alluvial fan spreading use symmetric pairwise face fluxes between interior unpinned
+// cells (F_ij = -F_ji) so they conserve bedrock + sediment to floating-point round-off.
+
+internal float CoastalBeachWeight(float rel_h, float strength)
+{
+    if (rel_h <= -30.0 || rel_h >= 75.0)
+    {
+        return 0.0;
+    }
+
+    const float bandWeight = 1.0 - smoothstep(18.0, 75.0, abs(rel_h));
+    return min(0.22, 0.10 * strength) * bandWeight;
+}
+
+internal float CoastalCellMaxSlope(int x, int y, float h_self, float sea)
+{
+    float maxSlope = 0.0;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const int nx = x + k_D8Offset[k].x;
+        const int ny = y + k_D8Offset[k].y;
+
+        if (nx < 0 || ny < 0 || nx >= int(Uniforms.Width) || ny >= int(Uniforms.Height))
+        {
+            continue;
+        }
+
+        const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
+
+        if (!IsOceanCell(OceanBaseIn[nIdx]))
+        {
+            const float hNbr = SourceTotalH(nIdx);
+            const float distM = Uniforms.DxM * k_D8DistScale[k];
+            maxSlope = max(maxSlope, abs(hNbr - h_self) / distM);
+        }
+    }
+
+    return maxSlope;
+}
+
+internal float CoastalFanWeight(int x, int y, float h_self, float sea, float strength)
+{
+    const float relH = h_self - sea;
+
+    if (relH <= -25.0)
+    {
+        return 0.0;
+    }
+
+    const float maxSlope = CoastalCellMaxSlope(x, y, h_self, sea);
+
+    if (maxSlope >= 0.14)
+    {
+        return 0.0;
+    }
+
+    const float slopeWeight = 1.0 - smoothstep(0.03, 0.14, maxSlope);
+    return min(0.16, 0.10 * strength) * slopeWeight;
+}
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
@@ -31,14 +93,16 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
         const float windLen = length(windRaw);
         const float2 windDir = (windLen > 1.0e-4) ? (windRaw / windLen) : float2(0.0, 0.0);
 
+        const float selfBeachW = CoastalBeachWeight(relH, strength);
+        const float selfFanW = CoastalFanWeight(int(x), int(y), hSelf, sea, strength);
+
         int seaNbrs = 0;
-        int landNbrs = 0;
         float2 seaVec = float2(0.0, 0.0);
-        float beachSumH = 0.0;
-        float beachSumW = 0.0;
-        float sedNbrSum = 0.0;
-        float sedNbrW = 0.0;
-        float maxSlope = 0.0;
+        float dhBeach = 0.0;
+        float dSedFan = 0.0;
+
+        // Sum of k_D8InvDistScale over 8 neighbors is 4 + 4/sqrt(2) = 6.82842712.
+        const float invEightWeight = 1.0 / 6.82842712;
 
         [unroll]
         for (int k = 0; k < 8; ++k)
@@ -53,6 +117,7 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
 
             const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
             const bool nbrPinnedOcean = IsOceanCell(OceanBaseIn[nIdx]);
+            const bool nbrBorder = IsBorderCell(uint(nx), uint(ny), Uniforms.Width, Uniforms.Height);
             const float hNbr = nbrPinnedOcean ? min(sea, hSelf) : SourceTotalH(nIdx);
             const float relNbr = hNbr - sea;
             const float2 dirK = normalize(float2(float(k_D8Offset[k].x), float(k_D8Offset[k].y)));
@@ -62,39 +127,39 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
                 ++seaNbrs;
                 seaVec += dirK;
             }
-            else
-            {
-                ++landNbrs;
-            }
 
-            if (!nbrPinnedOcean)
+            // Conservative pairwise fluxes only exchange between interior unpinned cells.
+            if (!nbrPinnedOcean && !nbrBorder)
             {
-                const float distM = Uniforms.DxM * k_D8DistScale[k];
-                maxSlope = max(maxSlope, abs(hNbr - hSelf) / distM);
+                const float nbrBeachW = CoastalBeachWeight(relNbr, strength);
+                const float faceBeachW = 0.5 * (selfBeachW + nbrBeachW);
 
-                // Longshore beach smoothing only exchanges between real unpinned coastal/surf cells
-                // (never lifting deep shelf edges toward pinned sea = 0).
-                if (relNbr > -35.0 && relNbr < 90.0)
+                if (faceBeachW > 0.0)
                 {
-                    const float upwindBias = (windLen > 1.0e-4) ? (1.0 + 0.75 * max(0.0, dot(-dirK, windDir))) : 1.0;
-                    const float w = upwindBias * k_D8InvDistScale[k];
-                    beachSumH += w * hNbr;
-                    beachSumW += w;
+                    // Symmetric wind anisotropy: faster along the wind axis, F_ij = -F_ji identically.
+                    const float windSym = (windLen > 1.0e-4) ? (1.0 + 0.5 * abs(dot(dirK, windDir))) : 1.0;
+                    dhBeach += faceBeachW * windSym * k_D8InvDistScale[k] * invEightWeight * (hNbr - hSelf);
                 }
 
-                // Cardinal neighbors for low-slope alluvial fan & coastal plain spreading.
+                // Cardinal neighbors for conservative low-slope alluvial fan sediment diffusion.
+                // 0.25 * 0.16 * 4 = 0.16 <= 1.0 guarantees sed + dSedFan >= 0 without asymmetric clamping.
                 if ((k & 1) == 0)
                 {
-                    sedNbrSum += SedimentSrcIn[nIdx];
-                    sedNbrW += 1.0;
+                    const float nbrFanW = CoastalFanWeight(nx, ny, hNbr, sea, strength);
+                    const float faceFanW = 0.5 * (selfFanW + nbrFanW);
+
+                    if (faceFanW > 0.0)
+                    {
+                        dSedFan += 0.25 * faceFanW * (SedimentSrcIn[nIdx] - sed);
+                    }
                 }
             }
         }
 
-        float dhTotal = 0.0;
+        float dhWave = 0.0;
 
-        // 1. Directional wave headland attack: quadratic in coastal exposure so skinny protruding
-        // fingers (seaNbrs >= 4) blunt back into sea cliffs and wave-cut platforms.
+        // 1. Directional wave headland attack (pure marine export/erosion): quadratic in coastal exposure so
+        // protruding headlands blunt back into sea cliffs and wave-cut platforms.
         if (seaNbrs >= 2 && relH > 1.0 && relH < 420.0)
         {
             const float exposure = float(seaNbrs) * 0.125;
@@ -108,41 +173,21 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
             const float cut = min(
                 relH - 1.0,
                 strength * 0.0045 * exposure * exposure * windFactor * heightWeight * rockRel * Uniforms.DtYr * 0.5);
-            dhTotal -= cut;
+            dhWave = -cut;
         }
 
-        // 2. Longshore beach & cove filling: smooths the actual shoreline band (-30 m .. +75 m)
-        // where land and shallow water meet, building curved pocket beaches and gentle aprons.
-        const bool nearShore = (seaNbrs > 0 && landNbrs > 0) || (relH > -20.0 && relH < 35.0 && (seaNbrs > 0 || landNbrs >= 4));
+        // Apply conservative fan sediment flux directly to sediment (guaranteed non-negative).
+        sed += dSedFan;
 
-        if (beachSumW > 0.0 && nearShore && relH > -30.0 && relH < 75.0)
-        {
-            const float avgBeachH = beachSumH / beachSumW;
-            const float bandWeight = 1.0 - smoothstep(18.0, 75.0, abs(relH));
-            const float littoralRate = min(0.22, 0.10 * strength) * bandWeight;
-            dhTotal += littoralRate * (avgBeachH - hSelf);
-        }
-
-        // 3. Low-slope alluvial fan & beach apron spreading (gated to gentle slopes < 8 deg so
-        // alpine ridges stay razor-sharp while river mouths and valley floors fan out cleanly).
-        float dSedFan = 0.0;
-
-        if (sedNbrW > 0.0 && maxSlope < 0.14 && relH > -25.0 && (sed > 0.2 || sedNbrSum > 0.8))
-        {
-            const float avgSed = sedNbrSum / sedNbrW;
-            const float slopeWeight = 1.0 - smoothstep(0.03, 0.14, maxSlope);
-            const float fanRate = min(0.16, 0.10 * strength) * slopeWeight;
-            dSedFan = clamp(fanRate * (avgSed - sed), -sed, 12.0);
-        }
-
-        float totalDelta = dhTotal + dSedFan;
+        float totalDelta = dhWave + dhBeach;
 
         if (Uniforms.MaxDevM > 0.0)
         {
+            const float curH = bed + sed + ice;
             const float minH = CoarseRefHIn[idx] - Uniforms.MaxDevM;
             const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
-            const float clampedH = clamp(hSelf + totalDelta, minH, maxH);
-            totalDelta = clampedH - hSelf;
+            const float clampedH = clamp(curH + totalDelta, minH, maxH);
+            totalDelta = clampedH - curH;
         }
 
         if (totalDelta >= 0.0)

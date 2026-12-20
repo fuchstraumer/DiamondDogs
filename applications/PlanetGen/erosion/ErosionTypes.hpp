@@ -13,6 +13,16 @@ namespace planet::erosion
 {
     constexpr uint32_t k_FlagUseStrata = 1u;
     constexpr uint32_t k_FlagExactArea = 2u;
+    constexpr uint32_t k_LayerUplift = 1u << 0u;
+    constexpr uint32_t k_LayerFluvial = 1u << 1u;
+    constexpr uint32_t k_LayerDiffuse = 1u << 2u;
+    constexpr uint32_t k_LayerTalus = 1u << 3u;
+    constexpr uint32_t k_LayerLateral = 1u << 4u;
+    constexpr uint32_t k_LayerCoastal = 1u << 5u;
+    constexpr uint32_t k_LayerGlacial = 1u << 6u;
+    constexpr uint32_t k_LayerOrographic = 1u << 7u;
+    constexpr uint32_t k_LayerAmplify = 1u << 8u;
+    constexpr uint32_t k_LayerAll = 0x1FFu;
     constexpr float k_LandSentinel = -1.0e30f;
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
 
@@ -212,6 +222,8 @@ namespace planet::erosion
         // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
         // contracts on the host, into audit.json. See the erosion README, "Audit ledger".
         bool Audit;
+        // Bitmask of k_Layer* flags (--layers=uplift,fluvial,...), defaulting to k_LayerAll.
+        uint32_t LayerMask;
         // When set, the program runs the FFT self-test into this folder and exits. See ErosionFft.hpp.
         std::optional<std::filesystem::path> FftSelftestDir;
     };
@@ -329,6 +341,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
         constexpr loom::ResourceKey<loom::Buffer> PrecipBase{ "Erosion.PrecipBase" };
         constexpr loom::ResourceKey<loom::Buffer> OroFftData{ "Erosion.OroFftData" };
+        constexpr loom::ResourceKey<loom::Buffer> OroRawP{ "Erosion.OroRawP" };
+        constexpr loom::ResourceKey<loom::Buffer> OroNormTile{ "Erosion.OroNormTile" };
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
         constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
@@ -377,6 +391,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> AmpRaw{ "Erosion.AmpRaw" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };
         constexpr loom::ResourceKey<loom::Buffer> AmpMaskA{ "Erosion.AmpMaskA" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpDelta{ "Erosion.AmpDelta" };
 
         constexpr loom::ResourceKey<loom::Buffer> PerturbAccum{ "Erosion.PerturbAccum" };
         constexpr loom::ResourceKey<loom::Buffer> PerturbStats{ "Erosion.PerturbStats" };

@@ -255,6 +255,7 @@ namespace
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.BindFrameStart("UpliftRateIn", Keys::UpliftRate);
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
             });
 
@@ -286,6 +287,37 @@ namespace
                 pass.Bind("ScalarSrcIn", Keys::AmpRaw);
                 pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
                 pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+                pass.Bind("ScalarDstRW", Keys::AmpDelta, loom::AccessModifier::WriteOnly);
+            });
+
+        const uint32_t ampGroupsX = (w + k_AuditTile - 1u) / k_AuditTile;
+        const uint32_t ampGroupCount = AuditGroupCount(cfg);
+        const ep::ErosionAmpUpliftMeanTileCS::Params<planet_erosion_shaders::CookProfile::Spirv> ampMeanParams{ ampGroupsX };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.PrePass.AmpUpliftMeanTile"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionAmpUpliftMeanTileCS");
+                pass.BindByName(ep::ErosionAmpUpliftMeanTileCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.Bind("ScalarSrcIn", Keys::AmpDelta);
+                pass.Bind("ScalarDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
+                pass.StaticParams(ampMeanParams);
+                pass.DispatchThreads(w, h, 1u);
+            });
+
+        const ep::ErosionAmpUpliftApplyCS::Params<planet_erosion_shaders::CookProfile::Spirv> ampApplyParams{ ampGroupCount };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.PrePass.AmpUpliftApply"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionAmpUpliftApplyCS");
+                pass.BindByName(ep::ErosionAmpUpliftApplyCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.Bind("BedrockSrcIn", Keys::AmpDelta);
+                pass.Bind("ScalarSrcIn", Keys::AmpMaskA);
+                pass.StaticParams(ampApplyParams);
+                pass.DispatchThreads(w, h, 1u);
             });
 
         if (cfg.VolcanoSiteCount > 0)
@@ -745,8 +777,49 @@ namespace
                 pass.BindByName(ep::ErosionOrographicApplyCS::Bindings);
                 pass.Bind("FftDataRW", Keys::OroFftData);
                 pass.BindFrameStart("PrecipBaseIn", Keys::PrecipBase);
-                pass.Bind("PrecipRW", Keys::Precip, loom::AccessModifier::WriteOnly);
+                pass.Bind("ScalarDstRW", Keys::OroRawP, loom::AccessModifier::WriteOnly);
                 pass.StaticParams(applyParams);
+                pass.DispatchThreads(w, h, 1u);
+            });
+
+        const uint32_t oroGroupsX = (w + k_AuditTile - 1u) / k_AuditTile;
+        const uint32_t oroGroupCount = AuditGroupCount(cfg);
+        const ep::ErosionOrographicNormTileCS::Params<planet_erosion_shaders::CookProfile::Spirv> normTileParams
+        {
+            oroGroupsX,
+            cfg.OroMinPrecip,
+        };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.NormTile"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOrographicNormTileCS");
+                pass.BindByName(ep::ErosionOrographicNormTileCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.BindFrameStart("PrecipBaseIn", Keys::PrecipBase);
+                pass.Bind("ScalarSrcIn", Keys::OroRawP);
+                pass.Bind("ScalarDstRW", Keys::OroNormTile, loom::AccessModifier::WriteOnly);
+                pass.StaticParams(normTileParams);
+                pass.DispatchThreads(w, h, 1u);
+            });
+
+        const ep::ErosionOrographicNormApplyCS::Params<planet_erosion_shaders::CookProfile::Spirv> normApplyParams
+        {
+            oroGroupCount,
+            cfg.OroMinPrecip,
+        };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.NormApply"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOrographicNormApplyCS");
+                pass.BindByName(ep::ErosionOrographicNormApplyCS::Bindings);
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.BindFrameStart("PrecipBaseIn", Keys::PrecipBase);
+                pass.Bind("BedrockSrcIn", Keys::OroRawP);
+                pass.Bind("ScalarSrcIn", Keys::OroNormTile);
+                pass.Bind("PrecipRW", Keys::Precip, loom::AccessModifier::WriteOnly);
+                pass.StaticParams(normApplyParams);
                 pass.DispatchThreads(w, h, 1u);
             });
     }
@@ -850,14 +923,19 @@ namespace planet::erosion
         if (cfg.EnableOrographic)
         {
             const int64_t fftBytes = static_cast<int64_t>(cfg.OroFftSize) * static_cast<int64_t>(cfg.OroFftSize) * static_cast<int64_t>(sizeof(float) * 2);
+            const int64_t normTileBytes = static_cast<int64_t>(AuditGroupCount(cfg)) * 2 * static_cast<int64_t>(sizeof(float));
             declareFrame(Keys::OroFftData, fftBytes);
+            declareFrame(Keys::OroRawP, cellF1Bytes);
+            declareFrame(Keys::OroNormTile, normTileBytes);
         }
 
         if (cfg.EnableAmplify)
         {
+            const int64_t maskBytes = std::max(cellF1Bytes, static_cast<int64_t>(AuditGroupCount(cfg)) * 2 * static_cast<int64_t>(sizeof(float)));
             declareFrame(Keys::AmpRaw, cellF1Bytes);
             declareFrame(Keys::AmpBlurA, cellF1Bytes);
-            declareFrame(Keys::AmpMaskA, cellF1Bytes);
+            declareFrame(Keys::AmpMaskA, maskBytes);
+            declareFrame(Keys::AmpDelta, cellF1Bytes);
         }
 
         loom::PingPong<loom::Buffer> streamRing = graph.DeclarePingPong(loom::BufferDeclaration
@@ -919,6 +997,18 @@ namespace planet::erosion
             if (cfg.EnableFluvial)
             {
                 AddFluvialLayer(ctx);
+            }
+            else if (cfg.GlacialPasses > 0)
+            {
+                const uint32_t cells = static_cast<uint32_t>(cfg.CellCount);
+                seq.AddDispatch(ctx.Key("Erosion.Pass.ZeroFluvialCut"), k_Trigger, k_Queue,
+                    [cells](loom::DispatchBuilder& pass)
+                    {
+                        pass.Shader("ErosionPatch", "ErosionZeroScalarCS");
+                        pass.BindByName(ep::ErosionZeroScalarCS::Bindings);
+                        pass.Bind("ScalarDstRW", Keys::FluvialCut, loom::AccessModifier::WriteOnly);
+                        pass.DispatchThreads(cells, 1u, 1u);
+                    });
             }
 
             AddHillslopeLayer(ctx);

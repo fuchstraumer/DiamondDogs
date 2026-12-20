@@ -138,7 +138,8 @@ void ErosionOrographicTransferCS(uint3 tid : SV_DispatchThreadID,
     FftDataRW[outIdx] = OroComplexDiv(num, denom);
 }
 
-// Pass 5: Read the inverse FFT real part at the unpadded cell coordinate, combine with PrecipBase, and write PrecipRW.
+// Pass 5: Read the inverse FFT real part at the unpadded cell coordinate, combine with PrecipBase, and write raw
+// clamped precipitation to ScalarDstRW before land-mean normalization.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionOrographicApplyCS(uint3 tid : SV_DispatchThreadID,
@@ -174,5 +175,122 @@ void ErosionOrographicApplyCS(uint3 tid : SV_DispatchThreadID,
 
     const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
     const float pOroNorm = FftDataRW[(fy * FftSize) + fx].x * k_OroNormScale;
-    PrecipRW[idx] = clamp(PrecipBaseIn[idx] + (Strength * pOroNorm), MinPrecip, 3.5);
+    ScalarDstRW[idx] = clamp(PrecipBaseIn[idx] + (Strength * pOroNorm), MinPrecip, 3.5);
+}
+
+groupshared float gs_OroWaveRaw[64];
+groupshared float gs_OroWaveBase[64];
+
+// Pass 6: Reduce excess precipitation above MinPrecip over interior land cells per 16x16 tile so land mean is
+// preserved without lower-tail clipping bias.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionOrographicNormTileCS(uint3 tid : SV_DispatchThreadID,
+                                 uint3 gid : SV_GroupID,
+                                 uint gindex : SV_GroupIndex,
+                                 uniform uint groupsX,
+                                 uniform float MinPrecip)
+{
+    const bool inside = (tid.x < Uniforms.Width) && (tid.y < Uniforms.Height);
+    float rawEx = 0.0f;
+    float baseEx = 0.0f;
+
+    if (inside)
+    {
+        const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
+
+        if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(tid.x, tid.y, Uniforms.Width, Uniforms.Height))
+        {
+            rawEx = max(ScalarSrcIn[idx] - MinPrecip, 0.0f);
+            baseEx = max(PrecipBaseIn[idx] - MinPrecip, 0.0f);
+        }
+    }
+
+    const float waveRaw = WaveActiveSum(rawEx);
+    const float waveBase = WaveActiveSum(baseEx);
+    const uint laneCount = max(WaveGetLaneCount(), 1u);
+    const uint waveIdx = gindex / laneCount;
+    const uint waveCount = (256u + laneCount - 1u) / laneCount;
+
+    if (WaveIsFirstLane())
+    {
+        gs_OroWaveRaw[waveIdx] = waveRaw;
+        gs_OroWaveBase[waveIdx] = waveBase;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gindex == 0u)
+    {
+        float totalRaw = 0.0f;
+        float totalBase = 0.0f;
+
+        for (uint w = 0u; w < waveCount; ++w)
+        {
+            totalRaw += gs_OroWaveRaw[w];
+            totalBase += gs_OroWaveBase[w];
+        }
+
+        const uint gIdx = (gid.y * groupsX) + gid.x;
+        ScalarDstRW[gIdx * 2u] = totalRaw;
+        ScalarDstRW[(gIdx * 2u) + 1u] = totalBase;
+    }
+}
+
+// Pass 7: Rescale excess precipitation above MinPrecip on interior land cells so mean(PrecipRW) == mean(PrecipBase).
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionOrographicNormApplyCS(uint3 tid : SV_DispatchThreadID,
+                                  uint gindex : SV_GroupIndex,
+                                  uniform uint groupCount,
+                                  uniform float MinPrecip)
+{
+    float partRaw = 0.0f;
+    float partBase = 0.0f;
+
+    for (uint g = gindex; g < groupCount; g += 256u)
+    {
+        partRaw += ScalarSrcIn[g * 2u];
+        partBase += ScalarSrcIn[(g * 2u) + 1u];
+    }
+
+    const float waveRaw = WaveActiveSum(partRaw);
+    const float waveBase = WaveActiveSum(partBase);
+    const uint laneCount = max(WaveGetLaneCount(), 1u);
+    const uint waveIdx = gindex / laneCount;
+    const uint waveCount = (256u + laneCount - 1u) / laneCount;
+
+    if (WaveIsFirstLane())
+    {
+        gs_OroWaveRaw[waveIdx] = waveRaw;
+        gs_OroWaveBase[waveIdx] = waveBase;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    float totalRaw = 0.0f;
+    float totalBase = 0.0f;
+
+    for (uint w = 0u; w < waveCount; ++w)
+    {
+        totalRaw += gs_OroWaveRaw[w];
+        totalBase += gs_OroWaveBase[w];
+    }
+
+    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
+
+    if (IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(tid.x, tid.y, Uniforms.Width, Uniforms.Height))
+    {
+        PrecipRW[idx] = PrecipBaseIn[idx];
+        return;
+    }
+
+    const float scale = (totalRaw > 1.0e-6f) ? (totalBase / totalRaw) : 1.0f;
+    const float rawEx = max(BedrockSrcIn[idx] - MinPrecip, 0.0f);
+    PrecipRW[idx] = clamp(MinPrecip + (rawEx * scale), MinPrecip, 3.5f);
 }
