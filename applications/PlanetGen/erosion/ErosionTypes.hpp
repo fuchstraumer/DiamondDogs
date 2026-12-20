@@ -145,6 +145,7 @@ namespace planet::erosion
         int32_t AreaLdsIters;
         int32_t StreamPasses;
         int32_t StreamLdsIters;
+        int32_t TalusPasses;
         double MfdExponent;
         double PerturbM;
         double BaseK;
@@ -171,6 +172,13 @@ namespace planet::erosion
         bool HasTempOverride;
         double LateralStrength;
         double LakeFill;
+        double OrographicStrength;
+        int32_t OrographicPeriod;
+        double OrographicWindMs;
+        double OrographicTauS;
+        double OrographicNm;
+        double OrographicHwM;
+        double OrographicMinPrecip;
         double ShelfWidthKm;
         double UpliftScale;
         double PrecipScale;
@@ -284,6 +292,7 @@ namespace planet::erosion
         int32_t AreaPasses;
         int32_t StreamPasses;
         int32_t DiffuseSubsteps;
+        int32_t TalusPasses;
         int32_t LateralPasses;
         int32_t CoastalPasses;
         int32_t GlacialPasses;
@@ -292,6 +301,17 @@ namespace planet::erosion
         bool EnableFluvial{ true };
         bool EnableDiffuse{ true };
         bool EnableTalus{ true };
+        bool EnableOrographic{ false };
+        int32_t OroFftSize{ 1024 };
+        float OroDxEffM{ 1000.0f };
+        float OroWindMsX{ 12.0f };
+        float OroWindMsY{ 0.0f };
+        float OroTauS{ 1000.0f };
+        float OroNm{ 0.005f };
+        float OroHwM{ 2500.0f };
+        float OroStrength{ 0.0f };
+        float OroMinPrecip{ 0.15f };
+        float OroPadRefH{ 0.0f };
     };
 
     namespace Keys
@@ -301,6 +321,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> UpliftRate{ "Erosion.UpliftRate" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
+        constexpr loom::ResourceKey<loom::Buffer> PrecipBase{ "Erosion.PrecipBase" };
+        constexpr loom::ResourceKey<loom::Buffer> OroFftData{ "Erosion.OroFftData" };
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
         constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
@@ -329,6 +351,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Receiver{ "Erosion.Receiver" };
         constexpr loom::ResourceKey<loom::Buffer> MfdWeights{ "Erosion.MfdWeights" };
         constexpr loom::ResourceKey<loom::Buffer> StreamH{ "Erosion.StreamH" };
+        constexpr loom::ResourceKey<loom::Buffer> FluvialCut{ "Erosion.FluvialCut" };
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
         constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };
@@ -365,6 +388,7 @@ namespace planet::erosion
 
         constexpr loom::SequenceKey MainSequence{ "Erosion.MainSequence" };
         constexpr loom::PassGroupKey AmplifyGroup{ "Erosion.AmplifyGroup" };
+        constexpr loom::PassGroupKey OrographicGroup{ "Erosion.OrographicGroup" };
         constexpr loom::PassGroupKey StepGroup{ "Erosion.StepGroup" };
         constexpr loom::PassGroupKey PerturbGroup{ "Erosion.PerturbGroup" };
         constexpr loom::PassGroupKey CascadeSdfGroup{ "Erosion.CascadeSdfGroup" };

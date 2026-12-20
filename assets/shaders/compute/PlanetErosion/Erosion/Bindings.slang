@@ -75,6 +75,11 @@ StructuredBuffer<float> KMultIn;
 
 [ls_resource_tags("SameAs:Precip")]
 StructuredBuffer<float> PrecipIn;
+[ls_resource_tags("SameAs:Precip Access:WriteOnly")]
+RWStructuredBuffer<float> PrecipRW;
+
+[ls_resource_tags("SameAs:PrecipBase")]
+StructuredBuffer<float> PrecipBaseIn;
 
 // < 0.0 on land; >= 0.0 on ocean (value is ocean base level elevation in metres, or encoded via OceanMaskIn)
 // We store signed base level: finite elevation in metres on ocean, -1e30f on land.
@@ -171,6 +176,12 @@ RWStructuredBuffer<int> ReceiverRW;
 StructuredBuffer<uint2> MfdWeightsIn;
 [ls_resource_tags("SameAs:MfdWeights Access:WriteOnly")]
 RWStructuredBuffer<uint2> MfdWeightsRW;
+
+// Per-step fluvial cut (m) written by ErosionStreamPowerApplyCS so glacial abrasion applies max(fluvial, glacial).
+[ls_resource_tags("SameAs:FluvialCut")]
+StructuredBuffer<float> FluvialCutIn;
+[ls_resource_tags("SameAs:FluvialCut Access:WriteOnly")]
+RWStructuredBuffer<float> FluvialCutRW;
 
 // xyz = (K_eff, D_eff, tan_talus_eff), w = tan_scree_eff
 [ls_resource_tags("SameAs:RockProps")]

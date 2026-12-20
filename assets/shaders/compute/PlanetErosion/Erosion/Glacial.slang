@@ -199,7 +199,11 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const float rate = Uniforms.GlacialStrength * k_IceAbrasionK * slideSpeed * rockRel * iceWeight;
             // Ice cannot cut more than a fraction of its own thickness per step before the thickness feedback acts.
             // Tied to H, which is smooth, so it leaves no grid pattern (the old cap on the lowest neighbour did).
-            const float cut = min(min(rate * halfDt, 0.125 * nextIce), max(hBed - (sea + 0.5), 0.0));
+            // Subtract the half-step fluvial cut already applied in ErosionStreamPowerApplyCS so combined erosion is
+            // max(fluvial, glacial) rather than fluvial + glacial.
+            const float glacialCut = min(min(rate * halfDt, 0.125 * nextIce), max(hBed - (sea + 0.5), 0.0));
+            const float fluvialCutHalf = 0.5 * max(FluvialCutIn[idx], 0.0);
+            const float cut = max(0.0, glacialCut - fluvialCutHalf);
             dhBed -= cut;
         }
 

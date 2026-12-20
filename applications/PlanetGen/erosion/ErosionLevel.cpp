@@ -38,6 +38,7 @@ namespace
         GraphicsResource UpliftRate;
         GraphicsResource KMult;
         GraphicsResource Precip;
+        GraphicsResource PrecipBase;
         GraphicsResource OceanBase;
         GraphicsResource EdgeInflow;
         GraphicsResource CoarseRefH;
@@ -121,6 +122,46 @@ namespace planet::erosion
             PrepareAmplifyInputs(options, patch, ampUniforms, volcanoSites, stratoCount, scoriaCount);
         }
 
+        const bool enableOrographic = options.OrographicStrength > 0.0;
+        const int32_t oroFftSize = 1024;
+        const float windRawX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX);
+        const float windRawY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY);
+        const float windLen = std::hypot(windRawX, windRawY);
+        const float oroWindDirX = (windLen > 1.0e-6f) ? (windRawX / windLen) : 1.0f;
+        const float oroWindDirY = (windLen > 1.0e-6f) ? (windRawY / windLen) : 0.0f;
+        const int32_t maxDim = std::max(patch.Width, patch.Height);
+        const float oroDxEffM = (maxDim > oroFftSize)
+            ? static_cast<float>(patch.DxM * (static_cast<double>(maxDim) / static_cast<double>(oroFftSize)))
+            : static_cast<float>(patch.DxM);
+
+        double oroPadSum = 0.0;
+        int64_t oroPadCount = 0;
+
+        if (enableOrographic && patch.Width > 0 && patch.Height > 0)
+        {
+            const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
+
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                const size_t topIdx = static_cast<size_t>(x);
+                const size_t botIdx = (static_cast<size_t>(patch.Height - 1) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                oroPadSum += static_cast<double>(std::max(0.0f, (patch.StartH[topIdx] + patch.InitialSediment[topIdx]) - seaStart));
+                oroPadSum += static_cast<double>(std::max(0.0f, (patch.StartH[botIdx] + patch.InitialSediment[botIdx]) - seaStart));
+                oroPadCount += 2;
+            }
+
+            for (int32_t y = 1; y + 1 < patch.Height; ++y)
+            {
+                const size_t leftIdx = static_cast<size_t>(y) * static_cast<size_t>(patch.Width);
+                const size_t rightIdx = leftIdx + static_cast<size_t>(patch.Width - 1);
+                oroPadSum += static_cast<double>(std::max(0.0f, (patch.StartH[leftIdx] + patch.InitialSediment[leftIdx]) - seaStart));
+                oroPadSum += static_cast<double>(std::max(0.0f, (patch.StartH[rightIdx] + patch.InitialSediment[rightIdx]) - seaStart));
+                oroPadCount += 2;
+            }
+        }
+
+        const float oroPadRefH = (oroPadCount > 0) ? static_cast<float>(oroPadSum / static_cast<double>(oroPadCount)) : 0.0f;
+
         const GraphConfig graphCfg
         {
             .Width = patch.Width,
@@ -131,11 +172,23 @@ namespace planet::erosion
             .AreaPasses = options.AreaPasses,
             .StreamPasses = options.StreamPasses,
             .DiffuseSubsteps = diffuseSubsteps,
+            .TalusPasses = options.TalusPasses,
             .LateralPasses = (options.LateralStrength > 0.0) ? 2 : 0,
             .CoastalPasses = (options.CoastalStrength > 0.0) ? 2 : 0,
             .GlacialPasses = (options.GlacialStrength > 0.0) ? 2 : 0,
             .EnableAmplify = options.GpuAmplify,
             .VolcanoSiteCount = static_cast<int32_t>(volcanoSites.size()),
+            .EnableOrographic = enableOrographic,
+            .OroFftSize = oroFftSize,
+            .OroDxEffM = oroDxEffM,
+            .OroWindMsX = static_cast<float>(options.OrographicWindMs) * oroWindDirX,
+            .OroWindMsY = static_cast<float>(options.OrographicWindMs) * oroWindDirY,
+            .OroTauS = static_cast<float>(options.OrographicTauS),
+            .OroNm = static_cast<float>(options.OrographicNm),
+            .OroHwM = static_cast<float>(options.OrographicHwM),
+            .OroStrength = static_cast<float>(options.OrographicStrength),
+            .OroMinPrecip = static_cast<float>(options.OrographicMinPrecip),
+            .OroPadRefH = oroPadRefH,
         };
 
         loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
@@ -356,7 +409,17 @@ namespace planet::erosion
                                            k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpVolcanoSites", bufs.AmpVolcanoSites);
         }
 
-        if (!uploaded || !ampUploaded)
+        bool oroUploaded = true;
+
+        if (uploaded && enableOrographic)
+        {
+            oroUploaded = CreateAndSupplyBufferBytes(
+                resources, *graph, Keys::PrecipBase,
+                std::as_bytes(std::span{ patch.Precip }),
+                k_GpuUav, ResourceDomain::GPUOnly, "Erosion.PrecipBase", bufs.PrecipBase);
+        }
+
+        if (!uploaded || !ampUploaded || !oroUploaded)
         {
             std::cerr << "PlanetErosionPatch: buffer upload failed\n";
             graph.reset();
@@ -394,6 +457,16 @@ namespace planet::erosion
 
         for (int32_t step = 0; step < options.Steps; ++step)
         {
+            const bool refreshOro = enableOrographic &&
+                ((step == 0) || (options.OrographicPeriod > 0 && (step % options.OrographicPeriod) == 0));
+
+            if (refreshOro && !TickPassGroup(*graph, resources, Keys::OrographicGroup))
+            {
+                graph.reset();
+                DestroyBuffers(resources, bufs);
+                return false;
+            }
+
             if (!TickPassGroup(*graph, resources, Keys::StepGroup))
             {
                 graph.reset();
@@ -412,6 +485,7 @@ namespace planet::erosion
         std::vector<float> iceFluxOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> waterOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> oceanBaseOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> precipOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
@@ -422,7 +496,17 @@ namespace planet::erosion
             ReadbackBytes(resources, *graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBaseOut })) &&
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
             ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
-            ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer }));
+            ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer })) &&
+            (!enableOrographic || ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precipOut })));
+
+        if (readOk && enableOrographic)
+        {
+            out_state.PrecipEff = precipOut;
+        }
+        else
+        {
+            out_state.PrecipEff.clear();
+        }
 
         const auto t1 = std::chrono::steady_clock::now();
         const double wallSec = std::chrono::duration<double>(t1 - t0).count();
@@ -520,6 +604,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
+            (!enableOrographic || WriteNpyFloat2D(output_dir / "precip_eff.npy", patch.Height, patch.Width, precipOut)) &&
             (patch.OctaveWave.empty() || WriteNpyFloat2D(output_dir / "octave_wave.npy", patch.Height, patch.Width, patch.OctaveWave)) &&
             WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
 
@@ -556,6 +641,7 @@ namespace
             bufs.UpliftRate,
             bufs.KMult,
             bufs.Precip,
+            bufs.PrecipBase,
             bufs.OceanBase,
             bufs.EdgeInflow,
             bufs.CoarseRefH,

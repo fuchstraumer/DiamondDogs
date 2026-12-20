@@ -36,6 +36,7 @@ namespace planet::erosion
             .AreaLdsIters = 8,
             .StreamPasses = 8,
             .StreamLdsIters = 8,
+            .TalusPasses = 8,
             .MfdExponent = 1.1,
             .PerturbM = 5.0,
             .BaseK = 1.0e-6,
@@ -60,6 +61,13 @@ namespace planet::erosion
             .HasTempOverride = false,
             .LateralStrength = 1.0,
             .LakeFill = 1.0,
+            .OrographicStrength = 0.0,
+            .OrographicPeriod = 25,
+            .OrographicWindMs = 12.0,
+            .OrographicTauS = 1000.0,
+            .OrographicNm = 0.005,
+            .OrographicHwM = 2500.0,
+            .OrographicMinPrecip = 0.15,
             .ShelfWidthKm = 80.0,
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
@@ -113,7 +121,8 @@ namespace planet::erosion
                      key != "--validation-full" &&
                      key != "--gpu-amplify" &&
                      key != "--amp-volcanoes" &&
-                     key != "--no-amp-volcanoes")
+                     key != "--no-amp-volcanoes" &&
+                     key != "--no-orographic")
             {
                 val = std::string_view{ arguments[++i] };
             }
@@ -275,6 +284,14 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--talus-passes")
+            {
+                if (!ParseInt32(val, out_options.TalusPasses) || out_options.TalusPasses < 0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --talus-passes '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--deposition-g")
             {
                 if (!ParseDouble(val, out_options.DepositionG) || out_options.DepositionG < 0.0)
@@ -374,6 +391,66 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.LakeFill) || out_options.LakeFill < 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --lake-fill '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-strength")
+            {
+                if (!ParseDouble(val, out_options.OrographicStrength) || out_options.OrographicStrength < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--no-orographic")
+            {
+                out_options.OrographicStrength = 0.0;
+            }
+            else if (key == "--orographic-period")
+            {
+                if (!ParseInt32(val, out_options.OrographicPeriod) || out_options.OrographicPeriod < 0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-period '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-wind-ms")
+            {
+                if (!ParseDouble(val, out_options.OrographicWindMs) || out_options.OrographicWindMs < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-wind-ms '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-tau-s")
+            {
+                if (!ParseDouble(val, out_options.OrographicTauS) || out_options.OrographicTauS < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-tau-s '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-nm")
+            {
+                if (!ParseDouble(val, out_options.OrographicNm) || out_options.OrographicNm <= 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-nm '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-hw-m")
+            {
+                if (!ParseDouble(val, out_options.OrographicHwM) || out_options.OrographicHwM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-hw-m '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--orographic-min-precip")
+            {
+                if (!ParseDouble(val, out_options.OrographicMinPrecip) || out_options.OrographicMinPrecip < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --orographic-min-precip '{}'\n", val);
                     return false;
                 }
             }
@@ -600,6 +677,11 @@ namespace planet::erosion
             ++out_options.StreamPasses;
         }
 
+        if (out_options.TalusPasses > 0 && (out_options.TalusPasses & 1) != 0)
+        {
+            ++out_options.TalusPasses;
+        }
+
         return true;
     }
 }
@@ -644,6 +726,7 @@ namespace
             "  --talus-deg=F            Default bedrock talus angle in deg (default 40)\n"
             "  --scree-deg=F            Default scree repose angle in deg (default 35)\n"
             "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
+            "  --talus-passes=N         Talus dispatches per step (default 8)\n"
             "  --deposition-g=F         Yuan 2019 deposition factor (default 0)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
             "  --sea-swing-m=F          Sine swing of the sea level around the offset, in m (default 0 = off)\n"
@@ -669,6 +752,14 @@ namespace
             "  --amp-plains-u-rel=F     GPU amp rolling plains uplift multiplier (default 2)\n"
             "  --no-amp-volcanoes       Disable F3 stratovolcanoes/scoria in GPU amp\n"
             "  --strata-model=<json>    Optional ddStrata JSON model\n"
+            "  --orographic-strength=F  Smith & Barstad (2004) FFT rainshadow strength, 0=off (default 0)\n"
+            "  --no-orographic          Disable orographic precipitation (sets strength to 0)\n"
+            "  --orographic-period=N    Steps between orographic refreshes, 0=step 0 only (default 25)\n"
+            "  --orographic-wind-ms=F   Orographic wind speed in m/s (default 12)\n"
+            "  --orographic-tau-s=F     Orographic condensation/fallout time in s (default 1000)\n"
+            "  --orographic-nm=F        Orographic moist Brunt-Vaisala freq in 1/s (default 0.005)\n"
+            "  --orographic-hw-m=F      Orographic moisture scale height in m (default 2500)\n"
+            "  --orographic-min-precip=F Minimum effective normalized precip (default 0.15)\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
     }
 }

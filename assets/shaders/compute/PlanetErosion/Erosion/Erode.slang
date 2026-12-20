@@ -221,6 +221,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     float sed = SedimentSrcIn[idx];
     float wear = WearHRW[idx];
     const float ice = IceHIn[idx];
+    float appliedCut = 0.0;
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
@@ -241,7 +242,12 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
                 targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
             }
 
-            const float dh = riverWeight * max(0.0, hTot - targetH);
+            // Keep fluvial incision active under ice so glaciers do not shield the bed on thin upland ice;
+            // lake fill below still uses riverWeight to avoid depositing sediment in hollows under ice.
+            // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
+            const float maxGroundCut = max(0.0, (bed + sed) - landFloor);
+            const float dh = min(max(0.0, hTot - targetH), maxGroundCut);
+            appliedCut = dh;
             const float sedCut = min(sed, dh);
             sed -= sedCut;
             const float bedCut = dh - sedCut;
@@ -288,6 +294,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;
     WearHRW[idx] = wear;
+    FluvialCutRW[idx] = appliedCut;
     TotalHRW[idx] = bed + sed + ice;
 }
 

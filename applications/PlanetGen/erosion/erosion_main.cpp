@@ -104,6 +104,8 @@ int main(int argc, char** argv)
             levelOpts.BaseDiffusivity = options.FineDiffusivity;
             levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
             levelOpts.GpuAmplify = false;
+            // Coarse L0 owns the regional barrier/rainshadow; fine levels add local ridge-scale modulation on top.
+            levelOpts.OrographicStrength = options.OrographicStrength * 0.35;
         }
 
         if (lvl < options.GlacialFirstLevel)

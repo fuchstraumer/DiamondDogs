@@ -261,6 +261,7 @@ namespace planet::erosion
             "  \"talus_deg\": {:.4f},\n"
             "  \"scree_deg\": {:.4f},\n"
             "  \"talus_relax\": {:.4f},\n"
+            "  \"talus_passes\": {},\n"
             "  \"deposition_g\": {:.4f},\n"
             "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
@@ -278,6 +279,13 @@ namespace planet::erosion
             "  \"sea_level_temp_c\": {:.4f},\n"
             "  \"lateral_strength\": {:.4f},\n"
             "  \"lake_fill\": {:.4f},\n"
+            "  \"orographic_strength\": {:.4f},\n"
+            "  \"orographic_period\": {},\n"
+            "  \"orographic_wind_ms\": {:.2f},\n"
+            "  \"orographic_tau_s\": {:.1f},\n"
+            "  \"orographic_nm\": {:.5f},\n"
+            "  \"orographic_hw_m\": {:.1f},\n"
+            "  \"orographic_min_precip\": {:.3f},\n"
             "  \"shelf_width_km\": {:.2f},\n"
             "  \"cascade_levels\": {},\n"
             "  \"gpu_amplify\": {},\n"
@@ -311,6 +319,7 @@ namespace planet::erosion
             options.DefaultTalusDeg,
             options.DefaultScreeDeg,
             options.TalusRelax,
+            options.TalusPasses,
             options.DepositionG,
             options.FillEpsM,
             options.SeaLevelOffsetM,
@@ -328,6 +337,13 @@ namespace planet::erosion
             options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,
             options.LateralStrength,
             options.LakeFill,
+            options.OrographicStrength,
+            options.OrographicPeriod,
+            options.OrographicWindMs,
+            options.OrographicTauS,
+            options.OrographicNm,
+            options.OrographicHwM,
+            options.OrographicMinPrecip,
             options.ShelfWidthKm,
             options.CascadeLevels,
             options.GpuAmplify ? "true" : "false",

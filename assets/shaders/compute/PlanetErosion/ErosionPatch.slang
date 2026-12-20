@@ -15,3 +15,4 @@ __include "Erosion/Amplify";
 __include "Erosion/Perturb";
 __include "Erosion/Cascade";
 __include "Erosion/Fft";
+__include "Erosion/Orographic";

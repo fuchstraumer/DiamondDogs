@@ -84,7 +84,9 @@ namespace planet::erosion
             }
         }
 
-        const float foldURefMYr = static_cast<float>(std::max((foldUCnt > 0) ? std::sqrt(foldU2Sum / static_cast<double>(foldUCnt)) : 0.0, 0.05e-3));
+        // Cap the reference fold uplift rate so amplified folds stay bounded on active orogens.
+        const double foldURefRaw = (foldUCnt > 0) ? std::sqrt(foldU2Sum / static_cast<double>(foldUCnt)) : 0.0;
+        const float foldURefMYr = static_cast<float>(std::clamp(foldURefRaw, 0.05e-3, 1.0e-3));
         const float plainsURefMYr = static_cast<float>(std::max((plainsUCnt > 0) ? std::sqrt(plainsU2Sum / static_cast<double>(plainsUCnt)) : 0.0, 0.01e-3));
 
         out_sites.clear();

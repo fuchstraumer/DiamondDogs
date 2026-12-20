@@ -14,6 +14,9 @@ def build_l0_strata_json(data):
     land = ~ocean
     start_m = np.asarray(data["start_m"], dtype=np.float64)
     datum_m = float(np.percentile(start_m[land], 75)) if np.any(land) else 1200.0
+    p10_m = float(np.percentile(start_m[land], 10)) if np.any(land) else 0.0
+    # Ensure the folded cover stack spans the eroded elevation range so basement only surfaces in deep exhumed cores.
+    basement_depth_m = max(datum_m - p10_m + 1500.0, 5000.0)
 
     # Nematic mean fold strike axis
     axis = [0.8, 0.6]
@@ -49,28 +52,37 @@ def build_l0_strata_json(data):
 
     if dom_family in (1, 5):  # mafic_volcanic / felsic_volcanic accreted terrane stack
         layers = [
-            {"name": "basalt_flow_a", "thickness_m": 85.0, "erodibility": 0.30, "diffusivity": 0.15, "talus_deg": 58.0, "scree_deg": 37.0, "family": "mafic_volcanic", "color": [0.22, 0.21, 0.20]},
-            {"name": "tuff_shale",    "thickness_m": 35.0, "erodibility": 2.40, "diffusivity": 1.80, "talus_deg": 28.0, "scree_deg": 30.0, "family": "shale_slate",    "color": [0.52, 0.36, 0.24]},
-            {"name": "basalt_flow_b", "thickness_m": 110.0,"erodibility": 0.25, "diffusivity": 0.12, "talus_deg": 58.0, "scree_deg": 37.0, "family": "mafic_volcanic", "color": [0.16, 0.15, 0.16]},
-            {"name": "volc_sandstone","thickness_m": 55.0, "erodibility": 1.10, "diffusivity": 0.80, "talus_deg": 42.0, "scree_deg": 34.0, "family": "sandstone",      "color": [0.58, 0.46, 0.32]},
+            {"name": "basalt_flow_a", "thickness_m": 85.0, "erodibility": 0.65, "diffusivity": 0.60, "talus_deg": 46.0, "scree_deg": 35.0, "family": "mafic_volcanic", "color": [0.22, 0.21, 0.20]},
+            {"name": "tuff_shale",    "thickness_m": 45.0, "erodibility": 1.90, "diffusivity": 1.70, "talus_deg": 30.0, "scree_deg": 30.0, "family": "shale_slate",    "color": [0.52, 0.36, 0.24]},
+            {"name": "basalt_flow_b", "thickness_m": 95.0, "erodibility": 0.60, "diffusivity": 0.55, "talus_deg": 46.0, "scree_deg": 35.0, "family": "mafic_volcanic", "color": [0.16, 0.15, 0.16]},
+            {"name": "volc_sandstone","thickness_m": 60.0, "erodibility": 1.25, "diffusivity": 1.20, "talus_deg": 40.0, "scree_deg": 34.0, "family": "sandstone",      "color": [0.58, 0.46, 0.32]},
         ]
-        basement = {"name": "pluton_granite", "thickness_m": 0.0, "erodibility": 0.25, "diffusivity": 0.40, "talus_deg": 50.0, "scree_deg": 37.0, "family": "granitic", "color": [0.64, 0.56, 0.52]}
+        basement = {"name": "pluton_granite", "thickness_m": 0.0, "erodibility": 0.65, "diffusivity": 0.75, "talus_deg": 45.0, "scree_deg": 35.0, "family": "granitic", "color": [0.64, 0.56, 0.52]}
     elif dom_family in (2, 6):  # granitic / metamorphic cordillera with sedimentary cover
         layers = [
-            {"name": "quartzite_sand", "thickness_m": 75.0, "erodibility": 0.65, "diffusivity": 0.50, "talus_deg": 46.0, "scree_deg": 35.0, "family": "sandstone",      "color": [0.62, 0.54, 0.42]},
-            {"name": "shale_slate",    "thickness_m": 60.0, "erodibility": 2.50, "diffusivity": 1.80, "talus_deg": 28.0, "scree_deg": 30.0, "family": "shale_slate",    "color": [0.42, 0.40, 0.38]},
-            {"name": "limestone_cap",  "thickness_m": 55.0, "erodibility": 0.80, "diffusivity": 0.60, "talus_deg": 48.0, "scree_deg": 36.0, "family": "carbonate",      "color": [0.72, 0.69, 0.62]},
-            {"name": "metabasalt",     "thickness_m": 80.0, "erodibility": 0.32, "diffusivity": 0.20, "talus_deg": 56.0, "scree_deg": 37.0, "family": "mafic_volcanic", "color": [0.24, 0.23, 0.22]},
+            {"name": "quartzite_sand", "thickness_m": 75.0, "erodibility": 0.80, "diffusivity": 0.75, "talus_deg": 44.0, "scree_deg": 34.0, "family": "sandstone",      "color": [0.62, 0.54, 0.42]},
+            {"name": "shale_slate",    "thickness_m": 65.0, "erodibility": 1.85, "diffusivity": 1.70, "talus_deg": 30.0, "scree_deg": 30.0, "family": "shale_slate",    "color": [0.42, 0.40, 0.38]},
+            {"name": "limestone_cap",  "thickness_m": 55.0, "erodibility": 0.90, "diffusivity": 0.85, "talus_deg": 45.0, "scree_deg": 35.0, "family": "carbonate",      "color": [0.72, 0.69, 0.62]},
+            {"name": "metabasalt",     "thickness_m": 75.0, "erodibility": 0.62, "diffusivity": 0.58, "talus_deg": 46.0, "scree_deg": 35.0, "family": "mafic_volcanic", "color": [0.24, 0.23, 0.22]},
         ]
-        basement = {"name": "craton_granite", "thickness_m": 0.0, "erodibility": 0.25, "diffusivity": 0.40, "talus_deg": 50.0, "scree_deg": 37.0, "family": "granitic", "color": [0.66, 0.58, 0.54]}
+        basement = {"name": "craton_granite", "thickness_m": 0.0, "erodibility": 0.65, "diffusivity": 0.75, "talus_deg": 45.0, "scree_deg": 35.0, "family": "granitic", "color": [0.66, 0.58, 0.54]}
     else:  # folded clastic / carbonate forearc basin
         layers = [
-            {"name": "sandstone_a", "thickness_m": 80.0, "erodibility": 0.90, "diffusivity": 0.70, "talus_deg": 44.0, "scree_deg": 34.0, "family": "sandstone",   "color": [0.64, 0.52, 0.36]},
-            {"name": "shale_a",     "thickness_m": 65.0, "erodibility": 2.80, "diffusivity": 2.00, "talus_deg": 27.0, "scree_deg": 30.0, "family": "shale_slate", "color": [0.44, 0.42, 0.40]},
-            {"name": "carbonate_a", "thickness_m": 55.0, "erodibility": 0.75, "diffusivity": 0.55, "talus_deg": 48.0, "scree_deg": 36.0, "family": "carbonate",   "color": [0.74, 0.70, 0.62]},
-            {"name": "sandstone_b", "thickness_m": 70.0, "erodibility": 0.85, "diffusivity": 0.65, "talus_deg": 45.0, "scree_deg": 35.0, "family": "sandstone",   "color": [0.58, 0.46, 0.32]},
+            {"name": "sandstone_a", "thickness_m": 80.0, "erodibility": 0.85, "diffusivity": 0.85, "talus_deg": 43.0, "scree_deg": 34.0, "family": "sandstone",   "color": [0.64, 0.52, 0.36]},
+            {"name": "shale_a",     "thickness_m": 70.0, "erodibility": 1.90, "diffusivity": 1.75, "talus_deg": 29.0, "scree_deg": 30.0, "family": "shale_slate", "color": [0.44, 0.42, 0.40]},
+            {"name": "carbonate_a", "thickness_m": 60.0, "erodibility": 0.70, "diffusivity": 0.65, "talus_deg": 45.0, "scree_deg": 35.0, "family": "carbonate",   "color": [0.74, 0.70, 0.62]},
+            {"name": "sandstone_b", "thickness_m": 70.0, "erodibility": 0.90, "diffusivity": 0.85, "talus_deg": 42.0, "scree_deg": 34.0, "family": "sandstone",   "color": [0.58, 0.46, 0.32]},
         ]
-        basement = {"name": "metamorphic_base", "thickness_m": 0.0, "erodibility": 0.35, "diffusivity": 0.45, "talus_deg": 48.0, "scree_deg": 36.0, "family": "metamorphic", "color": [0.48, 0.46, 0.48]}
+        basement = {"name": "metamorphic_base", "thickness_m": 0.0, "erodibility": 0.65, "diffusivity": 0.75, "talus_deg": 44.0, "scree_deg": 35.0, "family": "metamorphic", "color": [0.48, 0.46, 0.48]}
+
+    # Normalize thickness-weighted geometric mean erodibility and diffusivity to 1.0 so strata add contrast without biasing BaseK.
+    total_thick = sum(layer["thickness_m"] for layer in layers)
+    if total_thick > 0.0:
+        geo_k = float(np.exp(sum((layer["thickness_m"] / total_thick) * np.log(max(layer["erodibility"], 1e-4)) for layer in layers)))
+        geo_d = float(np.exp(sum((layer["thickness_m"] / total_thick) * np.log(max(layer["diffusivity"], 1e-4)) for layer in layers)))
+        for layer in layers:
+            layer["erodibility"] = round(float(np.clip(layer["erodibility"] / geo_k, 0.45, 2.2)), 3)
+            layer["diffusivity"] = round(float(np.clip(layer["diffusivity"] / geo_d, 0.45, 2.2)), 3)
 
     return {
         "note": f"Auto-generated L0-driven ddStrata model (dominant rock_family={dom_family})",
@@ -90,7 +102,7 @@ def build_l0_strata_json(data):
         "fault_throw_m": 90.0,
         "seed": 42,
         "has_basement": True,
-        "basement_depth_m": 1600.0,
+        "basement_depth_m": round(basement_depth_m, 1),
         "layers": layers,
         "basement": basement,
     }

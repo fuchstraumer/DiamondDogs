@@ -244,6 +244,8 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   because `Erode.slang` blends river incision to 0 under ice while uplift continues (`3.75 My`). Packaged
   `build/planetgen_captures/2026-12-19/cloud_handoff/` for cloud-agent review.
 
+- **2026-12-19 night Neon (mailbox #73, unstaged on `a2bcd5dd`):** Acted on cloud handoff review (`2026-12-20-planetgen-handoff-review.md`) + wired `ErosionFft` rainshadows: (1) iterated talus (`AddIterated`, `--talus-passes=8` default; L2 `>40 deg` `37.8% -> 6.8%`, `p95 57.9 -> 40-41 deg`); (2) true `max(fluvial, glacial)` via `Frame` scratch `Keys::FluvialCut` (`k6_def` L2 `18.8 km -> 4.14 km`, `bed min 290 m`, zero N-S grooves `d2x/d2y=1.016`); (3) fixed `build_l0_strata_json` (`basement_depth_m = max(datum - p10 + 1500, 5000)`, normalized cover geometric-mean K/D = 1.0, basement K=0.65/talus=44-45 deg -> L2 now exposes all 4 folded beds `24/22/18/21%` vs `99.65%` basement before; L0 lap_std `202 -> 109 m`) + capped `foldURefMYr` `[0.05e-3, 1.0e-3]`; (4) toggleable Smith-Barstad (2004) FFT rainshadow layer (`Orographic.slang`, `Keys::OrographicGroup`, `--orographic-strength`, default 0, `+13 ms` across 3 levels, `PadRefH` perimeter-mean taper + coarse-to-fine `PrecipEff` handoff). Verified `ninja-clang-cl` Release (`0` PlanetGen warnings), `--validation-full` 3-level exit `0` / `0` errors (`build/planetgen_captures/2026-12-20/orographic_ab_v2/`). Author locked sediment plan choices for morning: **2 marine grain sizes (sand + mud)** in S3 and **rock-dependent `G`**; S1–S3 next.
+
 ## Later (the author decides)
 
 - Native live-simulating 3D Globe Studio (live L0 globe + mantle knobs -> GPU climate/lithology -> GPU erosion ->

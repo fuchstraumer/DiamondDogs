@@ -1,4 +1,5 @@
 #include "ErosionGraph.hpp"
+#include "ErosionFft.hpp"
 #include "Declarations.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
@@ -396,6 +397,7 @@ namespace
                 pass.Bind("ScalarSrcIn", ctx.State.StreamRing.Last());
                 pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+                pass.Bind("FluvialCutRW", Keys::FluvialCut, loom::AccessModifier::WriteOnly);
             });
     }
 
@@ -430,17 +432,27 @@ namespace
             ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(cfg.DiffuseSubsteps));
         }
 
-        if (cfg.EnableTalus)
+        if (cfg.EnableTalus && cfg.TalusPasses > 0)
         {
-            AddErosionDispatch(ctx, "Erosion.Pass.Talus", "ErosionTalusCS", ep::ErosionTalusCS::Bindings, w, h,
-                [&](loom::DispatchBuilder& pass)
+            const bool bedBaseScratch = ctx.State.Bedrock.InScratch;
+            const bool bedBaseWritten = ctx.State.Bedrock.WrittenThisStep;
+            const bool sedBaseScratch = ctx.State.Sediment.InScratch;
+            const bool sedBaseWritten = ctx.State.Sediment.WrittenThisStep;
+
+            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Talus"), static_cast<uint32_t>(cfg.TalusPasses), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
                 {
-                    ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
-                    ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+                    pass.Shader("ErosionPatch", "ErosionTalusCS");
+                    pass.BindByName(ep::ErosionTalusCS::Bindings);
+                    ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
+                    ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
                     ctx.State.Ice.BindRead(pass, "IceHIn");
-                    pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
+                    pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(w, h, 1u);
                 });
+            ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(cfg.TalusPasses));
+            ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(cfg.TalusPasses));
         }
     }
 
@@ -532,6 +544,7 @@ namespace
                 ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
                 ctx.State.Ice.BindIterRead(pass, "IceSrcIn", iceBaseScratch, iceBaseWritten, it.Index);
                 pass.Bind("IceFluxIn", ctx.State.IceFlux.Current());
+                pass.Bind("FluvialCutIn", planet::erosion::Keys::FluvialCut);
                 pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
                 pass.Bind("IceDstRW", ctx.State.Ice.IterWrite(iceBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
@@ -540,6 +553,72 @@ namespace
         ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
         ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
         ctx.State.Ice.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
+    }
+
+    // Optional Smith & Barstad (2004) linear orographic precipitation (rainshadow) refresh group.
+    void AddOrographicLayer(LayerContext& ctx)
+    {
+        using namespace planet::erosion;
+        const GraphConfig& cfg = ctx.Cfg;
+        const uint32_t w = static_cast<uint32_t>(cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(cfg.Height);
+        const uint32_t fftSize = static_cast<uint32_t>(cfg.OroFftSize);
+
+        loom::PassGroupScope scope = ctx.Seq.OpenGroup(Keys::OrographicGroup);
+
+        const ep::ErosionOrographicPackCS::Params<planet_erosion_shaders::CookProfile::Spirv> packParams{ fftSize, cfg.OroPadRefH };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.Pack"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOrographicPackCS");
+                pass.BindByName(ep::ErosionOrographicPackCS::Bindings);
+                pass.BindFrameStart("BedrockHIn", Keys::BedrockH);
+                pass.BindFrameStart("SedimentHIn", Keys::SedimentH);
+                pass.Bind("FftDataRW", Keys::OroFftData, loom::AccessModifier::WriteOnly);
+                pass.StaticParams(packParams);
+                pass.DispatchThreads(fftSize, fftSize, 1u);
+            });
+
+        AddFft2D(ctx.Seq, ctx.Graph, Keys::OroFftData, cfg.OroFftSize, FftDirection::Forward, "Erosion.Oro.FftFwd");
+
+        const ep::ErosionOrographicTransferCS::Params<planet_erosion_shaders::CookProfile::Spirv> transferParams
+        {
+            fftSize,
+            cfg.OroDxEffM,
+            cfg.OroWindMsX,
+            cfg.OroWindMsY,
+            cfg.OroTauS,
+            cfg.OroNm,
+            cfg.OroHwM,
+        };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.Transfer"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOrographicTransferCS");
+                pass.Bind("FftDataRW", Keys::OroFftData);
+                pass.StaticParams(transferParams);
+                pass.DispatchThreads(fftSize, fftSize, 1u);
+            });
+
+        AddFft2D(ctx.Seq, ctx.Graph, Keys::OroFftData, cfg.OroFftSize, FftDirection::Inverse, "Erosion.Oro.FftInv");
+
+        const ep::ErosionOrographicApplyCS::Params<planet_erosion_shaders::CookProfile::Spirv> applyParams
+        {
+            fftSize,
+            cfg.OroStrength,
+            cfg.OroMinPrecip,
+        };
+        ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.Apply"), k_Trigger, k_Queue,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ErosionPatch", "ErosionOrographicApplyCS");
+                pass.BindByName(ep::ErosionOrographicApplyCS::Bindings);
+                pass.Bind("FftDataRW", Keys::OroFftData);
+                pass.BindFrameStart("PrecipBaseIn", Keys::PrecipBase);
+                pass.Bind("PrecipRW", Keys::Precip, loom::AccessModifier::WriteOnly);
+                pass.StaticParams(applyParams);
+                pass.DispatchThreads(w, h, 1u);
+            });
     }
 }
 
@@ -559,6 +638,11 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::UpliftRate, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::KMult, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Precip, .ByteSize = cellF1Bytes });
+
+        if (cfg.EnableOrographic)
+        {
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::PrecipBase, .ByteSize = cellF1Bytes });
+        }
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoarseRefH, .ByteSize = cellF1Bytes });
@@ -618,7 +702,14 @@ namespace planet::erosion
         declareFrame(Keys::TotalH, cellF1Bytes);
         declareFrame(Keys::Receiver, cellU1Bytes);
         declareFrame(Keys::MfdWeights, cellU2Bytes);
+        declareFrame(Keys::FluvialCut, cellF1Bytes);
         declareFrame(Keys::RockProps, cellF4Bytes);
+
+        if (cfg.EnableOrographic)
+        {
+            const int64_t fftBytes = static_cast<int64_t>(cfg.OroFftSize) * static_cast<int64_t>(cfg.OroFftSize) * static_cast<int64_t>(sizeof(float) * 2);
+            declareFrame(Keys::OroFftData, fftBytes);
+        }
 
         if (cfg.EnableAmplify)
         {
@@ -672,6 +763,11 @@ namespace planet::erosion
             if (cfg.EnableAmplify)
             {
                 AddAmplifyLayer(ctx);
+            }
+
+            if (cfg.EnableOrographic)
+            {
+                AddOrographicLayer(ctx);
             }
 
             loom::PassGroupScope scope = seq.OpenGroup(Keys::StepGroup);

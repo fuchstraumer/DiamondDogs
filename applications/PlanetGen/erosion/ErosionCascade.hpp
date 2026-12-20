@@ -16,6 +16,8 @@ namespace planet::erosion
         std::vector<uint32_t> RockLayer;
         // 1 where the cell was ocean at the last step, else 0. The next level takes its coastline from it.
         std::vector<float> Ocean;
+        // Effective precipitation after orographic FFT when enabled; empty when disabled.
+        std::vector<float> PrecipEff;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

@@ -200,7 +200,7 @@ namespace planet::erosion
             upsample(coarse_out.WearH, 0.0f, true, false, fine.InitialWear) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
             upsample(coarse_patch.KMult, 0.05f, true, false, fine.KMult) &&
-            upsample(coarse_patch.Precip, 0.0f, true, false, fine.Precip) &&
+            upsample(coarse_out.PrecipEff.empty() ? coarse_patch.Precip : coarse_out.PrecipEff, 0.0f, true, false, fine.Precip) &&
             upsample(coarse_patch.FoldStrikeEast, 0.0f, false, false, strikeEFine) &&
             upsample(coarse_patch.FoldStrikeNorth, 0.0f, false, false, strikeNFine) &&
             upsample(coarse_patch.BandStrength, 0.0f, true, false, fine.BandStrength) &&
