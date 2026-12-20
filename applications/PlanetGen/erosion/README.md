@@ -133,6 +133,24 @@ Q = 3e6 m2 passes 66 %.
   deposit cut at 4 K: ksn = (1 + G) U / (4 K) (test T11).
 - Output: `sed_flux_m3yr.npy`. Cost on cand1 L0: 1.76 -> 2.10 ms per step.
 
+## Below-sea lakes, Roering creep and cascade calibration (2026-12-20, round 3)
+
+- **Below-sea lakes.** A closed basin whose filled water surface is under the sea traps all sediment that enters it
+  until it is full to the spill height (`SedOutflowM3Yr`); the rest passes on. The depth is measured from the ground
+  before this step's cuts, because the surface was filled before the cuts. Only below-sea basins trap: trapping every
+  pit filled hillside pits flat and made sediment tables (L1 slope mode 24.5 to 5.5 deg). Land that drains to the ocean
+  below sea level already floods (`ErosionOceanUpdateCS`).
+- **Roering creep** (Roering et al. 1999) in `ErosionDiffuseCS`: per face q = D S / (1 - (S/S_c)^2), S from the normal
+  step and the mean tangential step over the diagonals, S_c the lower talus tangent of the two cells, r = S/S_c capped
+  at 0.95. Talus stays as the landslide stage for S > S_c. The explicit limit follows the flux Jacobian
+  D (1 + r^2) / (1 - r^2)^2 (x200 at r = 0.95), not D / (1 - r^2): the host substep count uses it. T12 tests it
+  against the closed-form 1-D profile.
+- **`--sediment-k-factor`** (default 4): K on a sediment-covered bed, times the rock K.
+- **Cascade calibration (option A).** `scripts/erosion/calibrate_coarse.py` runs a block-uplift patch to steady state
+  at 156.25 m (the truth), then each coarse dx over a grid of K scale and D, and fits the K scale at which the coarse
+  mean equals the truth's block mean. K = 6e-6, U = 1 mm/yr: 0.578 at 1250 m, 0.890 at 312.5 m. D does not change the
+  coarse result (bias spread under 50 m for D 0.002 to 3). Apply with `--level-k-scale=s0,s1,...`.
+
 ## Rates per step
 
 Some rules were tuned per step at `dt = 15000 yr`. They now scale with `DtYr / k_RefDtYr`: the lateral bank cut and

@@ -55,17 +55,16 @@ per rock and uplift class: no hand tuning); after both are tested, try to remove
 (`--channel-head-c-m2`, `--channel-head-km2`). Goal behind all three: only physical constants (fitted once against
 data), planet inputs (U, rock, rain) and her art knobs remain; no per-patch tuning of base-k.
 
-**Next turn, in order (one C++/Slang editor at a time):**
-1. Flooding sea level: connected land below the sea floods during the run (OceanBase is frozen at load; 38 % of L0
-   land on cand1 is below the sea, mean -1177 m).
-2. Nonlinear diffusion: q = D S / (1 - (S/S_c)^2), S_c from the strata `talus_deg`, D a physical creep value. Stiff
-   near S_c: implicit solve (Perron 2011) or substeps; check the research note first. Contract: mass conserved
-   (Diffuse slot); isolated test: 1-D steady hillslope against the analytic Roering profile. Replaces Diffuse and
-   Talus passes and `--fine-diffusivity`.
-3. Option A calibration tool: fine patches of one rock and uplift class at L1/L2 dx -> fitted effective K and D at
-   the coarse dx so coarse block means match the fine ones. Gate: rung 7 block-mean drift (scratchpad `drift.py`;
-   today +373 m L1, +366 m L2).
-4. Then try without the channel head.
+**Round 3 (2026-12-20, #82, uncommitted at writing):** author accepted A (closed below-sea basins are lakes at spill
+height) and B (Roering creep with talus kept as the landslide stage). Done: below-sea lake trap (only basins below the
+sea; trapping every pit made sediment tables); Roering face flux in `ErosionDiffuseCS` (r cap 0.95, substeps from the
+flux Jacobian); T12 1-D Roering analytic (E*3 0.56 %, E*10 drift 0.01 %); `--sediment-k-factor`; ledger floor scales
+with iterations; `calibrate_coarse.py` + `--level-k-scale` (0.578, 0.890, 1 for K 6e-6, U 1 mm/yr). cand1 drift
+L1/L2: casc_rule +373/+366, calibA2 +245/+232, no channel head +206/+176. 0 breaks, 0 messages.
+Open: T10 run C fails (+82 % with sediment K 1, frost off): our fluvial + diffusion coupling differs from
+fastscapelib's (rivers 1566 vs 946 m); the old -17 % pass was cancelling errors. Sub-ulp bedrock loss in Diffuse creates
+mass at L0 with D 0.002 (22 breaks): keep L0 D 0.3 until fixed. Drift not closed: calibration is steady state, cand1
+levels are windowed. Channel head removal lowers drift and keeps slope modes; not yet a decision.
 
 **Open:** S2 lakes; sediment K spread (1, 1.5, 2, 4 x K) as a ladder rung; Neon's ladder and the SW-plains negative-U
 blobs (amplification, hers). Then S2 (lakes trap Qs). Ask the author: is 4 K on sediment wanted (fastscape's

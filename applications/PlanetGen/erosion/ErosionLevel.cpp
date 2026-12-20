@@ -139,7 +139,12 @@ namespace planet::erosion
             }
         }
 
-        const double maxDiffuseCfl = (maxDiffusivity * options.DtYr) / (patch.DxM * patch.DxM);
+        // Roering creep is stiff near S_c: the explicit limit follows the flux Jacobian dq/dS = D (1 + r^2) / (1 - r^2)^2,
+        // not D / (1 - r^2). The shader caps r = S / S_c at 0.95 (k_RoeringMaxR), so the bound uses r = 0.95 (x 200).
+        constexpr double k_RoeringMaxR = 0.95;
+        constexpr double k_RoeringMaxR2 = k_RoeringMaxR * k_RoeringMaxR;
+        constexpr double k_RoeringSubstepFactor = (1.0 + k_RoeringMaxR2) / ((1.0 - k_RoeringMaxR2) * (1.0 - k_RoeringMaxR2));
+        const double maxDiffuseCfl = (k_RoeringSubstepFactor * maxDiffusivity * options.DtYr) / (patch.DxM * patch.DxM);
         int32_t diffuseSubsteps = std::max(1, static_cast<int32_t>(std::ceil(maxDiffuseCfl / 0.20)));
 
         if ((diffuseSubsteps & 1) == 0)
@@ -313,7 +318,7 @@ namespace planet::erosion
             .GlacialStrength = static_cast<float>(options.GlacialStrength),
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
-            .Pad0 = 0.0f,
+            .SedimentKFactor = static_cast<float>(options.SedimentKFactor),
         };
 
         if (options.PerturbM > 0.0 &&

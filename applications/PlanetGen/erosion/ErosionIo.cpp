@@ -264,6 +264,7 @@ namespace planet::erosion
             "  \"talus_relax\": {:.4f},\n"
             "  \"talus_passes\": {},\n"
             "  \"deposition_g\": {:.4f},\n"
+            "  \"sediment_k_factor\": {:.4f},\n"
             "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
             "  \"sea_swing_m\": {:.4f},\n"
@@ -322,6 +323,7 @@ namespace planet::erosion
             options.TalusRelax,
             options.TalusPasses,
             options.DepositionG,
+            options.SedimentKFactor,
             options.FillEpsM,
             options.SeaLevelOffsetM,
             options.SeaSwingM,

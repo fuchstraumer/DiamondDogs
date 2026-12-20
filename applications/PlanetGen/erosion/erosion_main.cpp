@@ -101,7 +101,9 @@ int main(int argc, char** argv)
         }
         else
         {
-            const int32_t zoom = (lvl == 1) ? 4 : 2;
+            // Three levels: 1250 -> 312.5 -> 156.25 m (x4, then x2). Four levels: x2 at every step, with 625 m between
+            // L0 and the old L1, so each fine level needs a smaller K correction (calibrate_coarse.py).
+            const int32_t zoom = ((lvl == 1) && (options.CascadeLevels < 4)) ? 4 : 2;
             const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
             PatchData fine{};
@@ -120,6 +122,11 @@ int main(int argc, char** argv)
             levelOpts.GpuAmplify = false;
             // Coarse L0 owns the regional barrier/rainshadow; fine levels add local ridge-scale modulation on top.
             levelOpts.OrographicStrength = options.OrographicStrength * 0.35;
+        }
+
+        if (static_cast<size_t>(lvl) < options.LevelKScale.size())
+        {
+            levelOpts.BaseK = options.BaseK * options.LevelKScale[static_cast<size_t>(lvl)];
         }
 
         if (lvl < options.GlacialFirstLevel)

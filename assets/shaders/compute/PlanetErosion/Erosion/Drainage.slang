@@ -366,6 +366,25 @@ internal float SedKeepFraction(uint idx)
     return 1.0 / (1.0 + (max(Uniforms.DepositionG, 0.0) * Uniforms.CellAreaM2 / q));
 }
 
+// Sediment that leaves a cell, from the volume that enters it (m3/yr). A below-sea lake cell (the filled water surface
+// is above the ground and below the sea) traps everything until it is full to its spill height, then passes the rest on. Other cells keep the
+// Yuan 2019 fraction. ground_h must be the same value in the flux gather and the deposit pass. The water surface was
+// filled before this step's cuts, so the cuts are added back: a river cut is not a lake.
+internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
+{
+    const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
+    const float depth = WaterHIn[idx] - preCutH;
+
+    // Only closed basins whose water surface is below the sea trap everything. Filling every small pit to its spill
+    // height made flat sediment tables on the hillsides.
+    if ((depth > 0.01) && (WaterHIn[idx] < CurrentSeaLevelM()))
+    {
+        return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
+    }
+
+    return supply * SedKeepFraction(idx);
+}
+
 // The local source term of the gather. Water: precipitation times cell area. Ice: the surface mass balance times
 // cell area, which is negative below the snowline. Sediment: the eroded volume of the step.
 internal float AreaLocalSource(uint idx, uint mode)
@@ -431,11 +450,6 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
             if (!sink)
             {
                 landMask |= (1u << uint(r));
-
-                if (mode == k_GatherSediment)
-                {
-                    keep[r] = SedKeepFraction(idx);
-                }
             }
         }
     }
@@ -502,7 +516,19 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
                 sum += inflow * inv255;
             }
 
-            area[r] = (mode == k_GatherIce) ? max(sum, 0.0) : (sum * keep[r]);
+            if (mode == k_GatherIce)
+            {
+                area[r] = max(sum, 0.0);
+            }
+            else if (mode == k_GatherSediment)
+            {
+                const uint outIdx = CellIndex(uint(gx), uint(yBase + r), Uniforms.Width);
+                area[r] = SedOutflowM3Yr(outIdx, sum, TotalHIn[outIdx]);
+            }
+            else
+            {
+                area[r] = sum * keep[r];
+            }
         }
     }
 

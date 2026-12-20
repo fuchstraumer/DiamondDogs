@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T11) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T12) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -280,6 +280,8 @@ def test_t4_diffusion_parabola() -> TestResult:
         [
             "--layers=uplift,diffuse",
             f"--diffusivity={diff_d}",
+            # A steep threshold keeps the Roering factor near 1, so the linear Poisson solution stays the reference.
+            "--talus-deg=80",
             "--steps=400",
             "--dt-yr=25000",
             "--perturb-m=0",
@@ -311,6 +313,71 @@ def test_t4_diffusion_parabola() -> TestResult:
         passed=passed,
         measured=f"rms={rms:.1f} m ({rms_pct*100:.2f}% of peak {peak:.0f} m), h_mid={h[ny // 2, nx // 2]:.0f} m",
         target="RMS <= 5.0% of 2D Poisson peak",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _roering_profile(dist_from_divide_m: np.ndarray, u_rate: float, diff_d: float, sc: float) -> np.ndarray:
+    """Steady 1-D Roering 1999 hillslope below its divide (z <= 0 at the divide distance d >= 0)."""
+    a = np.sqrt(1.0 + (2.0 * u_rate * dist_from_divide_m / (diff_d * sc)) ** 2)
+    return (diff_d * sc * sc / (2.0 * u_rate)) * (np.log((a + 1.0) * 0.5) - a + 1.0)
+
+
+def _t12_case(subdir: str, nx: int, e_star: float, from_analytic: bool, steps: int, dt_yr: float) -> tuple[float, float, int]:
+    ny, dx = 5, 1000.0
+    u_rate, sc = 1.0e-3, 0.8
+    # Column 1 is ocean (the fixed base at 0 m), columns 2..nx-2 are land, and the border column nx-1 has zero flux:
+    # the divide is the face between columns nx-2 and nx-1.
+    length = (nx - 2.5) * dx
+    diff_d = 2.0 * u_rate * length / (e_star * sc)
+    x_m = (np.arange(nx, dtype=np.float64) - 1.0) * dx
+    relief = -float(_roering_profile(np.array([length]), u_rate, diff_d, sc)[0])
+    analytic_row = relief + _roering_profile(length - x_m, u_rate, diff_d, sc)
+    ocean = np.zeros((ny, nx), dtype=bool)
+    ocean[:, 1] = True
+    land = np.zeros((ny, nx), dtype=bool)
+    land[1:-1, 2:-1] = True
+    start_row = analytic_row if from_analytic else np.zeros(nx)
+    start_m = np.where(land, np.tile(start_row, (ny, 1)), 0.0).astype(np.float32)
+    uplift = np.where(land, u_rate, 0.0).astype(np.float32)
+    ocean_base = np.where(ocean, np.float32(0.0), sp.LAND_OCEAN_BASE_SENTINEL).astype(np.float32)
+    base = OUT_ROOT / "t12_roering" / subdir
+    # A hot sea level keeps the frost band (near -2 C, which raises D and lowers S_c) above the profile.
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift, ocean_base_m=ocean_base,
+                               sea_level_temp_c=200.0)
+    out_dir = run_patch(
+        "T12",
+        [
+            "--layers=uplift,diffuse",
+            f"--diffusivity={diff_d}",
+            f"--talus-deg={math.degrees(math.atan(sc))}",
+            f"--steps={steps}",
+            f"--dt-yr={dt_yr}",
+            "--perturb-m=0",
+            "--audit",
+        ],
+        patch_dir,
+        base / "out",
+    )
+    h = np.load(out_dir / "height_m.npy").astype(np.float64)
+    rows = h[1:-1, 2:-1]
+    rms = float(np.sqrt(np.mean((rows - analytic_row[2:-1]) ** 2)))
+    breaks = audit_pass_breaks(load_audit(out_dir), "Diffuse")
+    return rms / relief, relief, breaks
+
+
+def test_t12_roering_hillslope() -> TestResult:
+    t0 = time.perf_counter()
+    # E* = 3 from flat ground (spin-up ~7 slowest-mode decay times), and E* = 10 started on the analytic profile (r = 0.905
+    # at the base, below the shader cap of 0.95; a spin-up takes ~L^2 / D = 85 My, so the test gates the drift instead).
+    err3, relief3, breaks3 = _t12_case("estar3", 14, 3.0, False, 800, 50000.0)
+    err30, relief30, breaks30 = _t12_case("estar10", 24, 10.0, True, 1250, 2000.0)
+    passed = (err3 <= 0.01) and (err30 <= 0.01) and (breaks3 == 0) and (breaks30 == 0)
+    return TestResult(
+        name="T12 Roering 1-D",
+        passed=passed,
+        measured=f"E*3 rms {err3*100:.2f}% of {relief3:.0f} m; E*10 drift {err30*100:.2f}% of {relief30:.0f} m; breaks {breaks3 + breaks30}",
+        target="rms <= 1% of analytic relief, breaks=0",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -516,7 +583,9 @@ def _t10_case(subdir: str, layers: str, kd: float) -> dict:
     noise = rng.uniform(0.0, 2.0, size=(ny, nx)).astype(np.float32)
     noise[0, :] = noise[-1, :] = noise[:, 0] = noise[:, -1] = 0.0
     start_m = (start_m + noise).astype(np.float32)
-    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift, k_mult=k_mult, precip=precip)
+    # fastscapelib has no frost band (near -2 C it raises K and D): a hot sea level keeps it above the relief.
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=uplift, k_mult=k_mult, precip=precip,
+                               sea_level_temp_c=200.0)
     out_dir = run_patch(
         "T10",
         [
@@ -526,6 +595,10 @@ def _t10_case(subdir: str, layers: str, kd: float) -> dict:
             "--channel-head-km2=0",
             f"--base-k={k}",
             f"--diffusivity={kd}",
+            # fastscapelib diffuses linearly: a steep threshold keeps the Roering factor near 1.
+            "--talus-deg=80",
+            # fastscapelib cuts sediment and bedrock at one K.
+            "--sediment-k-factor=1",
             f"--steps={steps}",
             f"--dt-yr={dt_yr}",
             "--perturb-m=0",
@@ -599,6 +672,7 @@ def main() -> int:
     results.append(test_t9_planted_bug_self_check(t3_ksn))
     results.append(test_t10_fastscape_core())
     results.append(test_t11_sediment_steady_state())
+    results.append(test_t12_roering_hillslope())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

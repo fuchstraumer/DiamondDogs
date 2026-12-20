@@ -40,6 +40,7 @@ namespace planet::erosion
             .MfdExponent = 1.1,
             .PerturbM = 5.0,
             .BaseK = 1.0e-6,
+            .LevelKScale = {},
             .StreamM = 0.5,
             .StreamN = 1.0,
             .BaseDiffusivity = 0.3,
@@ -47,6 +48,7 @@ namespace planet::erosion
             .DefaultScreeDeg = 35.0,
             .TalusRelax = 0.5,
             .DepositionG = 1.0,
+            .SedimentKFactor = 4.0,
             .FillEpsM = 1.0e-3,
             .SeaLevelOffsetM = 0.0,
             .SeaSwingM = 0.0,
@@ -221,6 +223,26 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--level-k-scale")
+            {
+                out_options.LevelKScale.clear();
+                std::string_view rest = val;
+
+                while (!rest.empty())
+                {
+                    const size_t comma = rest.find(',');
+                    double scale = 0.0;
+
+                    if (!ParseDouble(rest.substr(0, comma), scale) || scale <= 0.0)
+                    {
+                        std::cerr << std::format("PlanetErosionPatch: invalid --level-k-scale '{}'\n", val);
+                        return false;
+                    }
+
+                    out_options.LevelKScale.push_back(scale);
+                    rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 1);
+                }
+            }
             else if (key == "--stream-m")
             {
                 if (!ParseDouble(val, out_options.StreamM))
@@ -283,6 +305,14 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.DepositionG) || out_options.DepositionG < 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --deposition-g '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--sediment-k-factor")
+            {
+                if (!ParseDouble(val, out_options.SedimentKFactor) || out_options.SedimentKFactor < 1.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --sediment-k-factor '{}' (must be >= 1)\n", val);
                     return false;
                 }
             }
@@ -466,7 +496,7 @@ namespace planet::erosion
             }
             else if (key == "--cascade-levels")
             {
-                if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 3)
+                if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 4)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --cascade-levels '{}' (use 1..3)\n", val);
                     return false;
@@ -789,6 +819,7 @@ namespace
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
             "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
             "  --base-k=F               Base stream-power erodibility (default 1e-6)\n"
+            "  --level-k-scale=F,F,...  per cascade level K scale from calibrate_coarse.py (default 1 for every level)\n"
             "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
             "  --stream-n=F             Stream-power slope exponent n, only 1 (default 1.0)\n"
             "  --diffusivity=F          Level-0 hillslope diffusivity in m^2/yr (default 0.3)\n"
@@ -797,6 +828,7 @@ namespace
             "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
             "  --talus-passes=N         Talus dispatches per step (default 8)\n"
             "  --deposition-g=F         S1 sediment transport (Yuan 2019): deposit G Qs / Q; 0 = off, no deposition (default 1)\n"
+            "  --sediment-k-factor=F    stream power K on a sediment-covered bed, times the rock K (default 4)\n"
             "  --sea-level-offset-m=F   Sea level offset for ria lowstands (default 0)\n"
             "  --sea-swing-m=F          Sine swing of the sea level around the offset, in m (default 0 = off)\n"
             "  --sea-period-yr=F        Period of the sea level swing in years (default 100000)\n"
@@ -805,7 +837,7 @@ namespace
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
-            "  --cascade-levels=N       Multi-level GPU cascade count 1..3 (default 1)\n"
+            "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"

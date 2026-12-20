@@ -108,7 +108,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 const float area = max(DrainAreaIn[idx], 0.0);
                 const float kEff = RockPropsIn[idx].x;
                 const float sedFrac = saturate(SedimentSrcIn[idx]);
-                const float kUse = kEff * lerp(1.0, 4.0, sedFrac);
+                const float kUse = kEff * lerp(1.0, Uniforms.SedimentKFactor, sedFrac);
                 const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
                 rate[r] = (area > 0.0)
                     ? (channel * kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
@@ -266,6 +266,32 @@ internal float DiffuseNeighbourH(uint idxN, uint xN, uint yN, float hC, float se
     return IsOceanCell(OceanBaseIn[idxN]) ? min(hC, sea) : SourceGroundH(idxN);
 }
 
+// A height for the tangential part of a face gradient. A border or ocean cell gives the face mean (capped at the sea),
+// so the two cells of the face compute the same gradient and the flux stays conservative.
+internal float TangentH(uint xN, uint yN, float face_mean, float sea)
+{
+    const uint idxN = CellIndex(xN, yN, Uniforms.Width);
+
+    if (IsBorderCell(xN, yN, Uniforms.Width, Uniforms.Height))
+    {
+        return face_mean;
+    }
+
+    return IsOceanCell(OceanBaseIn[idxN]) ? min(face_mean, sea) : SourceGroundH(idxN);
+}
+
+// Roering et al. 1999 factor 1 / (1 - (S / S_c)^2) for one face. normal_dh is the height step across the face,
+// tangent_dh the mean step along it over two cells. r is capped at k_RoeringMaxR (the host substep bound uses the same
+// value): steeper faces take a linear flux at 10.3 D, and the talus pass moves what is steeper than S_c.
+static const float k_RoeringMaxR = 0.95;
+
+internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
+{
+    const float slope = sqrt((normal_dh * normal_dh) + (tangent_dh * tangent_dh)) * Uniforms.InvDxM;
+    const float r = min(slope / max(sc, 1.0e-3), k_RoeringMaxR);
+    return 1.0 / (1.0 - (r * r));
+}
+
 // Explicit 2D hillslope diffusion (CFL-clamped) using per-layer diffusivity from RockProps.y.
 // Diffusion lowers convex crests (stripping sediment first, then bedrock) and fills concave hollows (into sediment).
 [shader("compute")]
@@ -309,12 +335,36 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
         const float dFaceR = 0.5 * (dSelf + RockPropsIn[idxR].y);
         const float dFaceD = 0.5 * (dSelf + RockPropsIn[idxD].y);
         const float dFaceU = 0.5 * (dSelf + RockPropsIn[idxU].y);
+        // Nonlinear creep (Roering et al. 1999): q = D S / (1 - (S / S_c)^2). S_c of a face is the lower talus tangent
+        // of its two cells. The tangential step uses the four diagonal cells.
+        const float scSelf = RockPropsIn[idx].z;
+        const float hUL = TangentH(x - 1u, y + 1u, 0.5 * (hC + hU), sea);
+        const float hUR = TangentH(x + 1u, y + 1u, 0.5 * (hC + hU), sea);
+        const float hDL = TangentH(x - 1u, y - 1u, 0.5 * (hC + hD), sea);
+        const float hDR = TangentH(x + 1u, y - 1u, 0.5 * (hC + hD), sea);
+        const float hLTu = TangentH(x - 1u, y, 0.5 * (hC + hU), sea);
+        const float hRTu = TangentH(x + 1u, y, 0.5 * (hC + hU), sea);
+        const float hLTd = TangentH(x - 1u, y, 0.5 * (hC + hD), sea);
+        const float hRTd = TangentH(x + 1u, y, 0.5 * (hC + hD), sea);
+        const float hULr = TangentH(x - 1u, y + 1u, 0.5 * (hC + hL), sea);
+        const float hDLr = TangentH(x - 1u, y - 1u, 0.5 * (hC + hL), sea);
+        const float hURr = TangentH(x + 1u, y + 1u, 0.5 * (hC + hR), sea);
+        const float hDRr = TangentH(x + 1u, y - 1u, 0.5 * (hC + hR), sea);
+        const float hUTl = TangentH(x, y + 1u, 0.5 * (hC + hL), sea);
+        const float hDTl = TangentH(x, y - 1u, 0.5 * (hC + hL), sea);
+        const float hUTr = TangentH(x, y + 1u, 0.5 * (hC + hR), sea);
+        const float hDTr = TangentH(x, y - 1u, 0.5 * (hC + hR), sea);
+        const float fL = RoeringFactor(hL - hC, 0.25 * ((hUTl - hDTl) + (hULr - hDLr)), min(scSelf, RockPropsIn[idxL].z));
+        const float fR = RoeringFactor(hR - hC, 0.25 * ((hUTr - hDTr) + (hURr - hDRr)), min(scSelf, RockPropsIn[idxR].z));
+        const float fD = RoeringFactor(hD - hC, 0.25 * ((hRTd - hLTd) + (hDR - hDL)), min(scSelf, RockPropsIn[idxD].z));
+        const float fU = RoeringFactor(hU - hC, 0.25 * ((hRTu - hLTu) + (hUR - hUL)), min(scSelf, RockPropsIn[idxU].z));
         const float dtOverDx2 = Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM;
-        // The clamp is per face: 0.20 keeps the explicit step stable (below 0.25) on every face.
-        const float cL = min(dFaceL * dtOverDx2, 0.20);
-        const float cR = min(dFaceR * dtOverDx2, 0.20);
-        const float cD = min(dFaceD * dtOverDx2, 0.20);
-        const float cU = min(dFaceU * dtOverDx2, 0.20);
+        // The clamp is per face: 0.20 keeps the explicit step stable (below 0.25) on every face. A clamped face moves
+        // less than the law asks; the talus pass then moves the rest.
+        const float cL = min(dFaceL * fL * dtOverDx2, 0.20);
+        const float cR = min(dFaceR * fR * dtOverDx2, 0.20);
+        const float cD = min(dFaceD * fD * dtOverDx2, 0.20);
+        const float cU = min(dFaceU * fU * dtOverDx2, 0.20);
         const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
 
         if (dh >= 0.0)
@@ -396,9 +446,9 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
 
         qsIn *= (1.0 / 255.0);
         const float supply = qsIn + SedSourceM3Yr(idx);
-        const float keep = SedKeepFraction(idx);
-        sed += supply * (1.0 - keep) * Uniforms.DtYr / Uniforms.CellAreaM2;
-        residual = abs(SedFluxIn[idx] - (supply * keep));
+        const float outflow = SedOutflowM3Yr(idx, supply, bed + sed + ice);
+        sed += (supply - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        residual = abs(SedFluxIn[idx] - outflow);
     }
 
     TransportDistRW[idx] = residual;

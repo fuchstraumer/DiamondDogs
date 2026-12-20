@@ -54,7 +54,7 @@ struct ErosionUniforms
     float GlacialStrength;
     float SeaLevelTempC;
     float LateralStrength;
-    float Pad0;
+    float SedimentKFactor;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.

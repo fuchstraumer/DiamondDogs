@@ -616,6 +616,7 @@ namespace
             pass.Shader("ErosionPatch", "ErosionSedFluxJacobiTileCS");
             pass.BindByName(ep::ErosionSedFluxJacobiTileCS::Bindings);
             pass.Bind("DrainAreaIn", drainArea);
+            pass.Bind("WaterHIn", ctx.State.Water.Current());
             ctx.State.SedFlux.BindIterRead(pass, "ScalarSrcIn", fluxBaseScratch, fluxBaseWritten, it.Index);
             pass.Bind("ScalarDstRW", ctx.State.SedFlux.IterWrite(fluxBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(w, tileRows, 1u);
@@ -631,6 +632,7 @@ namespace
                 ctx.State.Ice.BindRead(pass, "IceHIn");
                 pass.Bind("SedFluxIn", ctx.State.SedFlux.Current());
                 pass.Bind("DrainAreaIn", drainArea);
+                pass.Bind("WaterHIn", ctx.State.Water.Current());
                 pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
             });

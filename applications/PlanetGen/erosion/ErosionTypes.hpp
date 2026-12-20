@@ -76,7 +76,7 @@ namespace planet::erosion
         float GlacialStrength;
         float SeaLevelTempC;
         float LateralStrength;
-        float Pad0;
+        float SedimentKFactor;
     };
 
     static_assert(sizeof(UniformsHost) == 160u);
@@ -150,6 +150,9 @@ namespace planet::erosion
         double MfdExponent;
         double PerturbM;
         double BaseK;
+        // Option A cascade calibration: level l runs with BaseK x LevelKScale[l] (calibrate_coarse.py fits it). A
+        // missing entry is 1. The cascade time windows use the unscaled BaseK.
+        std::vector<double> LevelKScale;
         double StreamM;
         double StreamN;
         double BaseDiffusivity;
@@ -157,6 +160,7 @@ namespace planet::erosion
         double DefaultScreeDeg;
         double TalusRelax;
         double DepositionG;
+        double SedimentKFactor;
         double FillEpsM;
         double SeaLevelOffsetM;
         double SeaSwingM;

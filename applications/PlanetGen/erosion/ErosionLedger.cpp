@@ -81,10 +81,11 @@ namespace
     }
 
     // Mass that a pass moves between cells conserves only to float rounding of the stored heights: about 1.2e-4 m per
-    // changed cell near 2 to 4 km of height, at random sign.
-    [[nodiscard]] double NoiseFloor(double cell_count, double abs_moved)
+    // changed cell near 2 to 4 km of height, at random sign (the floor is twice the 1-sigma sum). An iterated pass (diffuse substeps, talus passes) rounds
+    // every cell once per iteration, so the floor grows with the square root of cells times iterations.
+    [[nodiscard]] double NoiseFloor(double cell_count, double iterations, double abs_moved)
     {
-        return (5.0e-4 * std::sqrt(cell_count)) + (1.0e-6 * abs_moved);
+        return (1.0e-3 * std::sqrt(cell_count * iterations)) + (1.0e-6 * abs_moved);
     }
 
     void AddBreak(SlotSummary& summary, int32_t step, std::string rule, std::string detail)
@@ -105,9 +106,10 @@ namespace
                      double cell_m3,
                      bool has_volcanoes,
                      double initial_land_u_sum,
-                     double feed_removed)
+                     double feed_removed,
+                     double iterations)
     {
-        const double noise = NoiseFloor(cell_count, rec.Get(AuditField::AbsMoved));
+        const double noise = NoiseFloor(cell_count, iterations, rec.Get(AuditField::AbsMoved));
 
         if (rec.Get(AuditField::NonFinite) > 0.0)
         {
@@ -424,7 +426,19 @@ namespace planet::erosion
                     }
                 }
 
-                CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum, feedRemoved);
+                double iterations = 1.0;
+
+                if (summary.Slot == AuditSlot::Diffuse)
+                {
+                    iterations = static_cast<double>(std::max(cfg.DiffuseSubsteps, 1));
+                }
+                else if (summary.Slot == AuditSlot::Talus)
+                {
+                    iterations = static_cast<double>(std::max(cfg.TalusPasses, 1));
+                }
+
+                CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum, feedRemoved,
+                            iterations);
             }
 
             summaries.push_back(std::move(summary));
