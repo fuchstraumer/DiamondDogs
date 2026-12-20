@@ -45,12 +45,12 @@ struct ErosionUniforms
     float CoastalStrength;
     float WindX;
     float WindY;
-    float CoastalPad;
+    float ChannelHeadCM2;
 
     float SeaSwingM;
     float SeaPeriodYr;
     float StepDtYr;
-    float SwingPad;
+    float ChannelHeadAreaM2;
 
     float GlacialStrength;
     float SeaLevelTempC;

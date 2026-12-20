@@ -22,6 +22,41 @@ internal void AccumStreamNbr(float h_self, float h_nbr, uint w_byte, float rate_
     }
 }
 
+// Channel head (Montgomery and Dietrich): a channel starts where A S^2 passes C, so steep ground starts channels at a
+// small area and gentle ground needs a large one. Large rivers cut on any slope, so a cell past the area limit always
+// cuts. S is the steepest D8 descent of the step's start height, so the implicit solve stays linear. Below the head,
+// diffusion and talus shape the hillslope. Smooth ramps, so the head makes no grid lines.
+internal float ChannelHeadWeight(uint x, uint y, uint idx, float area)
+{
+    const float headC = Uniforms.ChannelHeadCM2;
+    const float headA = Uniforms.ChannelHeadAreaM2;
+
+    if (headC <= 0.0 && headA <= 0.0)
+    {
+        return 1.0;
+    }
+
+    const float hSelf = TotalHIn[idx];
+    float slope = 0.0;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const int nx = int(x) + k_D8Offset[k].x;
+        const int ny = int(y) + k_D8Offset[k].y;
+
+        if (nx >= 0 && ny >= 0 && nx < int(Uniforms.Width) && ny < int(Uniforms.Height))
+        {
+            const float drop = hSelf - TotalHIn[CellIndex(uint(nx), uint(ny), Uniforms.Width)];
+            slope = max(slope, drop * Uniforms.InvDxM / k_D8DistScale[k]);
+        }
+    }
+
+    const float bySlope = (headC > 0.0) ? smoothstep(0.5, 2.0, (area * slope * slope) / headC) : 0.0;
+    const float byArea = (headA > 0.0) ? smoothstep(0.5 * headA, 1.5 * headA, area) : 0.0;
+    return max(bySlope, byArea);
+}
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
@@ -75,8 +110,9 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 const float kEff = RockPropsIn[idx].x;
                 const float sedFrac = saturate(SedimentSrcIn[idx]);
                 const float kUse = kEff * lerp(1.0, 4.0, sedFrac);
+                const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
                 rate[r] = (area > 0.0)
-                    ? (kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255)
+                    ? (channel * kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255)
                     : 0.0;
                 mfd[r] = MfdWeightsIn[idx];
             }
@@ -288,9 +324,21 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
         const float hD = IsOceanCell(OceanBaseIn[idxD]) ? min(hC, sea) : SourceGroundH(idxD);
         const float hU = IsOceanCell(OceanBaseIn[idxU]) ? min(hC, sea) : SourceGroundH(idxU);
 
-        const float dEff = RockPropsIn[idx].y;
-        const float cfl = min(dEff * Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);
-        const float dh = cfl * ((hL + hR + hD + hU) - (4.0 * hC));
+        // Flux form with face diffusivities: the flux from i to j uses 0.5 (D_i + D_j), so the two cells see the same
+        // flux and no mass leaks where D changes (strata, frost). With the cell's own D only, a contact lost or made
+        // (D_i - D_j)(h_j - h_i) each step.
+        const float dSelf = RockPropsIn[idx].y;
+        const float dFaceL = 0.5 * (dSelf + RockPropsIn[idxL].y);
+        const float dFaceR = 0.5 * (dSelf + RockPropsIn[idxR].y);
+        const float dFaceD = 0.5 * (dSelf + RockPropsIn[idxD].y);
+        const float dFaceU = 0.5 * (dSelf + RockPropsIn[idxU].y);
+        const float dtOverDx2 = Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM;
+        // The clamp is per face: 0.20 keeps the explicit step stable (below 0.25) on every face.
+        const float cL = min(dFaceL * dtOverDx2, 0.20);
+        const float cR = min(dFaceR * dtOverDx2, 0.20);
+        const float cD = min(dFaceD * dtOverDx2, 0.20);
+        const float cU = min(dFaceU * dtOverDx2, 0.20);
+        const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
 
         if (dh >= 0.0)
         {

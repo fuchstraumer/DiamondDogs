@@ -273,6 +273,8 @@ namespace planet::erosion
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
             "  \"glacial_strength\": {:.4f},\n"
+            "  \"channel_head_km2\": {:.4f},\n"
+            "  \"channel_head_c_m2\": {:.1f},\n"
             "  \"sea_level_temp_c\": {:.4f},\n"
             "  \"lateral_strength\": {:.4f},\n"
             "  \"lake_fill\": {:.4f},\n"
@@ -321,6 +323,8 @@ namespace planet::erosion
             options.PrecipScale,
             options.MaxDevM,
             options.GlacialStrength,
+            options.ChannelHeadKm2,
+            options.ChannelHeadCM2,
             options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,
             options.LateralStrength,
             options.LakeFill,

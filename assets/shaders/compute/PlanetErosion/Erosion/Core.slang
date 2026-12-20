@@ -48,8 +48,11 @@ internal float4 StrataRockProps(StrataModel model, float2 u, float z)
         contrast = 0.15 + (0.85 * h * h);
     }
 
-    const float talusDeg = lerp(40.0, clamp(rec.Rock.z, 5.0, 82.0), contrast);
-    const float screeDeg = lerp(35.0, clamp(rec.Color.w > 1.0 ? rec.Color.w : 35.0, 5.0, 60.0), contrast);
+    // Weak repeats pull toward the run's default angles (--talus-deg, --scree-deg), not toward fixed literals.
+    const float defaultTalusDeg = atan(Uniforms.DefaultTalusTan) / k_DegToRad;
+    const float defaultScreeDeg = atan(Uniforms.DefaultScreeTan) / k_DegToRad;
+    const float talusDeg = lerp(defaultTalusDeg, clamp(rec.Rock.z, 5.0, 82.0), contrast);
+    const float screeDeg = lerp(defaultScreeDeg, clamp(rec.Color.w > 1.0 ? rec.Color.w : defaultScreeDeg, 5.0, 60.0), contrast);
     return float4(
         pow(max(rec.Rock.y, 1.0e-4), contrast),
         pow(max(rec.Rock.w, 1.0e-4), contrast),

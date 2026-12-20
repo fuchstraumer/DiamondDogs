@@ -41,7 +41,7 @@ namespace planet::erosion
             .BaseK = 1.0e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
-            .BaseDiffusivity = 3.0,
+            .BaseDiffusivity = 0.3,
             .DefaultTalusDeg = 40.0,
             .DefaultScreeDeg = 35.0,
             .TalusRelax = 0.5,
@@ -69,6 +69,10 @@ namespace planet::erosion
             .RoiCenterY = 0.5,
             .FinePerturbM = 40.0,
             .FineUOctave = 0.0,
+            .FineTimeScale = 4.0,
+            .FineDiffusivity = 0.002,
+            .ChannelHeadCM2 = 4500.0,
+            .ChannelHeadKm2 = 1.0,
             .GpuAmplify = false,
             .AmpFoldURel = 30.0,
             .AmpSegmentKm = 70.0,
@@ -232,9 +236,10 @@ namespace planet::erosion
             }
             else if (key == "--stream-n")
             {
-                if (!ParseDouble(val, out_options.StreamN))
+                // The implicit stream solve is linear in the slope, so only n = 1 is implemented.
+                if (!ParseDouble(val, out_options.StreamN) || out_options.StreamN != 1.0)
                 {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --stream-n '{}'\n", val);
+                    std::cerr << std::format("PlanetErosionPatch: invalid --stream-n '{}' (only 1 is implemented)\n", val);
                     return false;
                 }
             }
@@ -436,6 +441,38 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--fine-time-scale")
+            {
+                if (!ParseDouble(val, out_options.FineTimeScale) || out_options.FineTimeScale <= 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-time-scale '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--fine-diffusivity")
+            {
+                if (!ParseDouble(val, out_options.FineDiffusivity) || out_options.FineDiffusivity < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --fine-diffusivity '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--channel-head-c-m2")
+            {
+                if (!ParseDouble(val, out_options.ChannelHeadCM2) || out_options.ChannelHeadCM2 < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --channel-head-c-m2 '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--channel-head-km2")
+            {
+                if (!ParseDouble(val, out_options.ChannelHeadKm2) || out_options.ChannelHeadKm2 < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --channel-head-km2 '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--fine-u-octave")
             {
                 if (!ParseDouble(val, out_options.FineUOctave) || out_options.FineUOctave < 0.0)
@@ -520,6 +557,10 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--fft-selftest")
+            {
+                out_options.FftSelftestDir = std::filesystem::path{ val };
+            }
             else if (key == "--validation-full")
             {
                 out_options.ValidationFull = true;
@@ -529,6 +570,11 @@ namespace planet::erosion
                 std::cerr << std::format("PlanetErosionPatch: unknown option '{}'\n", arg);
                 return false;
             }
+        }
+
+        if (out_options.FftSelftestDir.has_value())
+        {
+            return true;
         }
 
         if (out_options.PatchDir.empty() || out_options.OutputDir.empty())
@@ -580,6 +626,7 @@ namespace
     {
         std::cerr <<
             "Usage: PlanetErosionPatch --patch-dir=<dir> --out=<dir> [options]\n"
+            "  --fft-selftest=<dir>     Run the GPU FFT self-test, write .npy files, and exit (no patch needed)\n"
             "  --steps=N                Simulation steps (default 200)\n"
             "  --dt-yr=F                Time step in years (default 15000)\n"
             "  --area-mode=jacobi|exact Drainage area solver (default jacobi)\n"
@@ -592,8 +639,8 @@ namespace
             "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
             "  --base-k=F               Base stream-power erodibility (default 1e-6)\n"
             "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
-            "  --stream-n=F             Stream-power slope exponent n (default 1.0)\n"
-            "  --diffusivity=F          Base hillslope diffusivity in m^2/yr (default 0.01)\n"
+            "  --stream-n=F             Stream-power slope exponent n, only 1 (default 1.0)\n"
+            "  --diffusivity=F          Level-0 hillslope diffusivity in m^2/yr (default 0.3)\n"
             "  --talus-deg=F            Default bedrock talus angle in deg (default 40)\n"
             "  --scree-deg=F            Default scree repose angle in deg (default 35)\n"
             "  --talus-relax=F          Talus relaxation factor (default 0.5)\n"
@@ -609,7 +656,11 @@ namespace
             "  --cascade-levels=N       Multi-level GPU cascade count 1..3 (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
-            "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 2)\n"
+            "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"
+            "  --fine-time-scale=F      Fine-level time step multiplier on dt x dx/dx0 (default 4)\n"
+            "  --fine-diffusivity=F     Fine-level hillslope diffusivity in m^2/yr (default 0.002)\n"
+            "  --channel-head-c-m2=F    Channel head A*S^2 constant in m^2, 0=area only (default 4500)\n"
+            "  --channel-head-km2=F     Area that always cuts, km^2; both 0 = no channel head (default 1)\n"
             "  --fine-u-octave=F        Strike-aligned fine uplift octave amplitude in mm/yr at cascade levels 1 and 2 (default 0 = off)\n"
             "  --gpu-amplify            Run GPU amplification pre-pass (A1-A3, F2-F3) before step 0 on Level 0\n"
             "  --amp-fold-u-rel=F       GPU amp fold uplift multiplier (default 30)\n"

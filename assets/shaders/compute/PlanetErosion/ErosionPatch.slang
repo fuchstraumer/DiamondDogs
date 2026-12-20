@@ -14,3 +14,4 @@ __include "Erosion/Glacial";
 __include "Erosion/Amplify";
 __include "Erosion/Perturb";
 __include "Erosion/Cascade";
+__include "Erosion/Fft";

@@ -97,6 +97,44 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
   gave L2 p50/p90 25/48 deg and 5.7x the 250-500 m relief; dt alone 2.5x, D alone 1.6x. That run shows comb-like
   parallel gullies and some straight grid lines, so it needs the channel-head threshold. Also: `--talus-deg` has no
   effect when strata are on (the strata props set the talus angle), and the 3-level cap looks like a parse limit only (the loop handles any level), not tested.
+- **Soft terrain fix (2026-12-20, unstaged; the glacier work is staged apart).** All four causes plus a channel head:
+  `--fine-time-scale` 4, `--fine-diffusivity` 0.002, `--diffusivity` default 0.3, Catmull-Rom for bedrock in
+  `ErosionUpsampleBSplineCS` (`interpolate` param), `ChannelHeadAreaM2` in the uniforms (was `SwingPad`),
+  `--channel-head-km2` 0.1. Found and fixed a talus bug on the way: bedrock under sediment piles was detached
+  (Talus.slang `bedDiff`). Runs `t_ng`, `t_def`, `t_dev300`, `t_ts2` in `.../2026-12-20/soft`. L2 p50/p90 32/50 deg glaciers
+  off, 36/50 on. Open: land drops about 600 m at fine levels; 45-degree routing artifacts; she wants turbulence or
+  perturbation next so the erosion looks less uniform. Not built on ninja-msvc.
+- **FFT module and Duet's two bugs (2026-12-20, unstaged).** A Sonnet subagent built `Fft.slang` + `ErosionFft.cpp/.hpp`
+  (float32 radix-4, forward and inverse, 256/512/1024, `AddFft2D`, `--fft-selftest`, `fft_check.py`); I reran it: all
+  errors below 3e-6. It moved the patch load after the GPU boot in `erosion_main.cpp`. Not yet used: next is Smith-Barstad
+  rain (keep the FFT plan; renormalize to the climate mean; add an upwind depletion factor only if a second range looks
+  too wet). Fixed from `docparse-storage/notes/2026-12-20-planetgen-erosion-variation.md`: face-D diffusion, talus and
+  scree defaults from the uniforms, `--stream-n` only 1. Next from that note: A*S^2 channel head, DMult/CMult region
+  domains plus lateral facies.
+- **Slope-aware channel head (2026-12-20, unstaged).** `ChannelHeadWeight` in Erode.slang: max of ramp(A S^2 / C) and
+  ramp(A / A_full); `ChannelHeadCM2` takes the `CoastalPad` uniform slot. Runs `c_*` in `.../soft`. Smooth uplands, comb
+  stays on steep flanks; uplands show lumps from the fine start noise (low D leaves them). Next: DMult/CMult domains.
+- **Next (author, 2026-12-20): calibrate against real DEMs.** Diagnosis (she agreed): in hypsometric tint at 128 km
+  (`tint_cmp.png`, `tint_amp.png` in `build/planetgen_captures/2026-12-20/soft`, script `tint.py` in the scratchpad) our
+  terrain is not noisy, it is structured wrong: no valley hierarchy (parallel comb of equal valleys down one regional
+  slope), no broad flat valley floors, no two-sided crest, uniform gully density. Root cause is level 0: ROI uplift is
+  ~0 (p95 0.1 mm/yr, patch max 0.3) against 1-10 mm/yr for active ranges, and the relief comes from a 4.2 km start
+  plateau, so the run cuts young consequent canyons into a plateau instead of growing a steady-state range.
+  `--uplift-scale=30` blew up (47 km peaks): U and K must be calibrated together (steady relief ~ (U/K)^(1/n)).
+  Her references: NZ Southern Alps (~200 km view) and North Cascades / Glacier Peak (~80 km view) in a DEM tint layer.
+  Plan, in order:
+  1. **Haiku subagent** (she asked) downloads Copernicus GLO-30 tiles (public AWS bucket `copernicus-dem-30m`, she
+     allows as many as needed) for the Southern Alps and North Cascades, crops and resamples to 1 km / 250 m / 125 m
+     npy, and renders the same tint. Keep the tooling as scripts in `applications/PlanetGen/erosion/` or the scratchpad.
+  2. **Metrics on DEMs and our runs alike:** band RMS per wavelength, slope and curvature histograms, hypsometric curve,
+     network stats (Hack's law, valley-floor width, trunk-valley spacing). Each gap gets a number.
+  3. **Level-0 regime** (shared with Neon via the mailbox): realistic U, calibrated K, lower start surface, run to
+     steady state.
+  4. **Valley floors:** sediment transport and deposition (sediment plan S1/S2).
+  5. **Fine variation:** Duet's DMult/CMult region domains + lateral facies, then Smith-Barstad rain on the new FFT
+     (keep the FFT plan; renormalize to the climate mean).
+  All 2026-12-20 work after the staged glacier set is unstaged (soft-terrain fixes, talus fix, face-D diffusion, talus
+  defaults, stream-n guard, slope-aware channel head, FFT module). Not built on ninja-msvc.
 - **Next (author, 2026-12-19):** 1. **Glacier ice pattern.** Ice sat at the 350 m cap almost everywhere (53-80 % of
   the fine windows), so the ice surface copied the bed; flow is CFL-clamped about 50x below need. A perfectly plastic
   cap (H |grad S| <= 11 m against each neighbour, damped 50 %, no 350 cap) gave thick-hollow / thin-ridge ice (corr

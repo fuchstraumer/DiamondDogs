@@ -141,7 +141,7 @@ namespace planet::erosion
             }
         }
 
-        const auto upsample = [&](std::span<const float> coarse_field, float clamp_min, bool has_clamp, std::vector<float>& out_field) -> bool
+        const auto upsample = [&](std::span<const float> coarse_field, float clamp_min, bool has_clamp, bool interpolate, std::vector<float>& out_field) -> bool
         {
             const CascadeUpsampleConfig cfg
             {
@@ -154,6 +154,7 @@ namespace planet::erosion
                 .InvZoom = invZoom,
                 .ClampMin = clamp_min,
                 .HasClampMin = has_clamp,
+                .Interpolate = interpolate,
             };
 
             loom::GraphBuilder builder{ "ErosionCascadeUpsample", "planet_erosion_shaders" };
@@ -193,17 +194,17 @@ namespace planet::erosion
         std::vector<float> strikeNFine;
 
         const bool upOk =
-            upsample(coarseSdf, 0.0f, false, sdfFine) &&
-            upsample(coarse_out.BedrockH, 0.0f, false, bedFine) &&
-            upsample(coarse_out.SedimentH, 0.0f, true, sedFine) &&
-            upsample(coarse_out.WearH, 0.0f, true, fine.InitialWear) &&
-            upsample(coarse_patch.UpliftRate, 0.0f, false, fine.UpliftRate) &&
-            upsample(coarse_patch.KMult, 0.05f, true, fine.KMult) &&
-            upsample(coarse_patch.Precip, 0.0f, true, fine.Precip) &&
-            upsample(coarse_patch.FoldStrikeEast, 0.0f, false, strikeEFine) &&
-            upsample(coarse_patch.FoldStrikeNorth, 0.0f, false, strikeNFine) &&
-            upsample(coarse_patch.BandStrength, 0.0f, true, fine.BandStrength) &&
-            upsample(coarse_patch.FoldWavelengthKm, 1.0f, true, fine.FoldWavelengthKm);
+            upsample(coarseSdf, 0.0f, false, false, sdfFine) &&
+            upsample(coarse_out.BedrockH, 0.0f, false, true, bedFine) &&
+            upsample(coarse_out.SedimentH, 0.0f, true, false, sedFine) &&
+            upsample(coarse_out.WearH, 0.0f, true, false, fine.InitialWear) &&
+            upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
+            upsample(coarse_patch.KMult, 0.05f, true, false, fine.KMult) &&
+            upsample(coarse_patch.Precip, 0.0f, true, false, fine.Precip) &&
+            upsample(coarse_patch.FoldStrikeEast, 0.0f, false, false, strikeEFine) &&
+            upsample(coarse_patch.FoldStrikeNorth, 0.0f, false, false, strikeNFine) &&
+            upsample(coarse_patch.BandStrength, 0.0f, true, false, fine.BandStrength) &&
+            upsample(coarse_patch.FoldWavelengthKm, 1.0f, true, false, fine.FoldWavelengthKm);
 
         if (!upOk)
         {

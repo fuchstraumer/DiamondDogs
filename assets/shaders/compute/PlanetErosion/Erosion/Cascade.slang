@@ -117,6 +117,19 @@ internal float4 CubicBSplineWeights(float t)
         t3 / 6.0f);
 }
 
+// Interpolating cubic: passes through the samples, so ridges and valley floors keep their height. The B-spline above
+// approximates, and took about a quarter of the relief in the band of 2 to 4 coarse cells at each level.
+internal float4 CatmullRomWeights(float t)
+{
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return float4(
+        ((-t3) + (2.0f * t2) - t) * 0.5f,
+        ((3.0f * t3) - (5.0f * t2) + 2.0f) * 0.5f,
+        ((-3.0f * t3) + (4.0f * t2) + t) * 0.5f,
+        (t3 - t2) * 0.5f);
+}
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionUpsampleBSplineCS(uint3 tid : SV_DispatchThreadID,
@@ -128,7 +141,8 @@ void ErosionUpsampleBSplineCS(uint3 tid : SV_DispatchThreadID,
                               uniform float y0,
                               uniform float invZoom,
                               uniform float clampMin,
-                              uniform uint hasClampMin)
+                              uniform uint hasClampMin,
+                              uniform uint interpolate)
 {
     if (tid.x >= fineWidth || tid.y >= fineHeight)
     {
@@ -139,8 +153,10 @@ void ErosionUpsampleBSplineCS(uint3 tid : SV_DispatchThreadID,
     const float sy = y0 + ((float(tid.y) + 0.5f) * invZoom) - 0.5f;
     const int ix = int(floor(sx));
     const int iy = int(floor(sy));
-    const float4 wx = CubicBSplineWeights(sx - float(ix));
-    const float4 wy = CubicBSplineWeights(sy - float(iy));
+    const float tx = sx - float(ix);
+    const float ty = sy - float(iy);
+    const float4 wx = (interpolate != 0u) ? CatmullRomWeights(tx) : CubicBSplineWeights(tx);
+    const float4 wy = (interpolate != 0u) ? CatmullRomWeights(ty) : CubicBSplineWeights(ty);
 
     float sum = 0.0f;
 

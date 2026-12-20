@@ -945,6 +945,7 @@ namespace planet::erosion
                 static_cast<float>(cfg.InvZoom),
                 cfg.ClampMin,
                 cfg.HasClampMin ? 1u : 0u,
+                cfg.Interpolate ? 1u : 0u,
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Cascade.UpsampleBSpline"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)

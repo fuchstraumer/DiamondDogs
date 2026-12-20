@@ -64,12 +64,12 @@ namespace planet::erosion
         float CoastalStrength;
         float WindX;
         float WindY;
-        float CoastalPad;
+        float ChannelHeadCM2;
 
         float SeaSwingM;
         float SeaPeriodYr;
         float StepDtYr;
-        float SwingPad;
+        float ChannelHeadAreaM2;
 
         float GlacialStrength;
         float SeaLevelTempC;
@@ -180,6 +180,16 @@ namespace planet::erosion
         double RoiCenterY;
         double FinePerturbM;
         double FineUOctave;
+        // Fine levels run DtYr x (dx / dx0) x FineTimeScale per step. With the plain dx scale, a 125 m level ran 0.94 My,
+        // too short for small channels to cut, so it only copied its parent.
+        double FineTimeScale;
+        // Hillslope diffusivity on fine levels, in m2/yr. The level-0 value stands in for relief that 1 km cells do not
+        // resolve; fine levels resolve it, so they use a small physical value.
+        double FineDiffusivity;
+        // Channel head: a cell cuts where A S^2 passes ChannelHeadCM2 (steep ground starts channels at a small area), or
+        // where A passes ChannelHeadKm2 (a large river cuts on any slope). Without it, every fine cell cuts a channel.
+        double ChannelHeadCM2;
+        double ChannelHeadKm2;
         bool GpuAmplify;
         double AmpFoldURel;
         double AmpSegmentKm;
@@ -191,6 +201,8 @@ namespace planet::erosion
         double AmpVolcanoKMult;
         int32_t AmpSeed;
         bool ValidationFull;
+        // When set, the program runs the FFT self-test into this folder and exits. See ErosionFft.hpp.
+        std::optional<std::filesystem::path> FftSelftestDir;
     };
 
     struct PatchData
@@ -258,6 +270,8 @@ namespace planet::erosion
         double InvZoom;
         float ClampMin;
         bool HasClampMin;
+        // Catmull-Rom instead of the B-spline. For heights, where the B-spline's blur costs relief.
+        bool Interpolate;
     };
 
     struct GraphConfig

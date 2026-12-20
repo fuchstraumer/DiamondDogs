@@ -1,5 +1,6 @@
 #include "ErosionCascade.hpp"
 #include "ErosionCascadeGpu.hpp"
+#include "ErosionFft.hpp"
 #include "ErosionIo.hpp"
 #include "ErosionLevel.hpp"
 #include "ErosionOptions.hpp"
@@ -31,15 +32,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    PatchData patch{};
-
-    if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
-    {
-        return 1;
-    }
-
-    PrepareOceanFloor(patch, options.ShelfWidthKm, true);
-
     HeadlessBoot boot{};
     bootstrap::DeviceConfig deviceConfig{};
     deviceConfig.Validation = options.ValidationFull ? rhi::ValidationLayers::Full : rhi::ValidationLayers::None;
@@ -59,6 +51,20 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+
+    if (options.FftSelftestDir.has_value())
+    {
+        return RunFftSelfTest(boot, *options.FftSelftestDir) ? 0 : 1;
+    }
+
+    PatchData patch{};
+
+    if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
+    {
+        return 1;
+    }
+
+    PrepareOceanFloor(patch, options.ShelfWidthKm, true);
 
     if (options.CascadeLevels <= 1)
     {
@@ -93,12 +99,9 @@ int main(int argc, char** argv)
 
             currentPatch = std::move(fine);
             PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
-            levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM);
+            levelOpts.DtYr = options.DtYr * (currentPatch.DxM / baseDxM) * options.FineTimeScale;
             levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
-            // Hillslope diffusivity stands in for unresolved relief, so it scales with the cell area. At the base
-            // 3 m2/yr over 1.9 My smooths across sqrt(D t) = 2.4 km and erased every feature a fine level resolves.
-            const double dxRatio = currentPatch.DxM / baseDxM;
-            levelOpts.BaseDiffusivity = options.BaseDiffusivity * dxRatio * dxRatio;
+            levelOpts.BaseDiffusivity = options.FineDiffusivity;
             levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
             levelOpts.GpuAmplify = false;
         }

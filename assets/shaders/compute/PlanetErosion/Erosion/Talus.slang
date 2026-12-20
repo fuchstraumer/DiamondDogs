@@ -25,8 +25,10 @@ internal float2 ComputeTalusTransfer(float h_a,
     const float sedExcess = max(0.0, diff - (dist_m * tan_scree_a));
     const float sedMove = min(w * sedExcess, 0.125 * sed_a);
 
-    const float remDiff = diff - sedMove;
-    const float bedExcess = max(0.0, remDiff - (dist_m * tan_talus_a));
+    // Bedrock fails only where the bedrock itself stands above the neighbour's ground. With the total height here, a
+    // steep sediment pile detached the bedrock under it each step, and the bed sank kilometres below its pile.
+    const float bedDiff = diff - sed_a;
+    const float bedExcess = max(0.0, bedDiff - (dist_m * tan_talus_a));
     const float bedMove = w * bedExcess;
 
     return float2(bedMove, sedMove);

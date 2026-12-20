@@ -40,10 +40,35 @@ move the shore, and sediment could not settle offshore.
   had no coast to measure from in an all-ocean window and set every cell to -4500 m.
 - A fine level copies `SeaLevelTempC` from the coarse level. Before, it was 0 C, so 81 to 99 % of each fine window was
   under ice, lowland at 250 m included.
-- **Hillslope diffusivity scales with the cell area** on fine levels: `D x (dx / dx0)^2`, so 0.19 m2/yr at 250 m and
-  0.047 m2/yr at 125 m. The base 3 m2/yr stands in for relief that a 1 km cell cannot resolve. Kept at fine levels, it
-  smoothed across `sqrt(D t) = 2.4 km` in 1.9 My and erased every feature the fine level resolves (p95 slope 5 to 8
-  degrees at 125 m). With the scaling: 11 to 21 degrees, incised valleys and ridges.
+- **Fine levels: time, diffusivity, upsample, channel head (2026-12-20).** The 125 m level was soft (slope p50/p90
+  6.8/16 degrees with glaciers off) because it only copied its parent. Four causes, all fixed:
+  - **Time.** dt scaled with dx, so a 125 m level ran 0.94 My, too short for small channels to cut. Now
+    `dt x (dx / dx0) x --fine-time-scale` (default 4): 7.5 My at 250 m, 3.75 My at 125 m. Alone: 2.5x the 250-500 m
+    relief.
+  - **Diffusivity.** `D (dx / dx0)^2` still smoothed across about 2 cells at every level. Fine levels now use
+    `--fine-diffusivity` (default 0.002 m2/yr), a hillslope value; the level-0 `--diffusivity` stands in for relief that
+    1 km cells do not resolve. Its default is now 0.3 m2/yr: 3 held the level-0 slope p50 at 4.8 degrees (now 12).
+  - **Upsample.** The plain cubic B-spline approximates and took about 25 % of the relief in the band of 2 to 4 coarse
+    cells. Bedrock now uses Catmull-Rom (interpolating); the other fields keep the B-spline, which cannot overshoot.
+  - **Channel head (slope-aware since 2026-12-20).** A cell cuts where `A S^2` passes `--channel-head-c-m2` (default
+    4500 m2; Montgomery and Dietrich), or where `A` passes `--channel-head-km2` (default 1 km2), whichever is larger,
+    each through a smooth ramp. S is the steepest D8 descent of the step's start height. The area term keeps large
+    rivers cutting on gentle plains: `A S^2` alone stops a 1000 km2 river at S = 0.001. Effect on the mountain ROI
+    (glaciers off): gentle uplands stay smooth hillslope, steep flanks keep dense gullies, L2 slope p50 34 -> 25
+    degrees. On slopes steeper than about 0.5 one cell already passes C, so the comb on steep flanks stays.
+  Result on the mountain ROI, glaciers off: L2 slope p50/p90 32/50 degrees, 5.8x the 250-500 m relief. Cost: the fine
+  levels now erode more in total than level 0, so the land drops (L2 median 2.7 km -> 2.1 km). `--max-dev-m=300` holds
+  it but takes most of the new relief. Known artifacts: straight 45-degree ridgelines and valleys from D8 and MFD
+  routing, and planar facets at the talus angle.
+- **Talus moves bedrock by the bedrock step only (fixed 2026-12-20).** It used the total height, so a steep sediment
+  pile detached the bedrock under it each step. The bed sank up to 12 km below the pile, and sediment reached 13 km.
+- **Diffusion uses face diffusivities (fixed 2026-12-20).** The flux between two cells uses `0.5 (D_i + D_j)`, with the
+  stability clamp (0.20) on each face. Before, each cell used its own D, so a contact between rocks of different D lost
+  or made `(D_i - D_j)(h_j - h_i)` each step. With only diffusion and talus on, level 0 land volume now changes by
+  -0.01 % over 500 steps (some flux leaves into ocean cells).
+- **Strata talus and scree pull toward `--talus-deg` and `--scree-deg` (fixed 2026-12-20)**, not toward fixed 40 and 35
+  degrees, so the flags work with strata on. Found by the 2026-12-20 erosion-variation note.
+- `--stream-n` accepts only 1: the implicit stream solve is linear in the slope.
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
   Steep ground gets more relief and flats stay calm. Level 0 keeps its one-octave `--perturb-m` noise.
@@ -109,3 +134,22 @@ the glacial till. The glacial cut already used `dt`.
   closed moat around each cone.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `lake_fill`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
+
+## FFT module
+
+`Fft.slang` (`ErosionFftRowsCS`, `ErosionFftColumnsCS`) and `ErosionFft.hpp/.cpp` are a float32 complex 2D FFT. It is
+a module for later use (orographic precipitation). The erosion steps do not call it.
+
+- Data: `RWStructuredBuffer<float2>` (real, imaginary), row-major, square N x N, N = 256, 512 or 1024. Both passes work
+  in place.
+- Direction: forward is e^-i and has no scale. Inverse is e^+i and scales by 1/N per axis, so inverse(forward(x)) = x.
+  The spectrum layout is the same as `numpy.fft.fft2`.
+- Use: `AddFft2D(seq, graph, key, size, direction, prefix)` adds a row pass and a column pass to an open sequence. The
+  caller imports the buffer and opens the pass group.
+- Method: radix-4 decimation in time, based on the OceanFft FFT (the header of `Fft.slang` lists the changes). A group
+  has 256 threads and 4 lines (8 KB per line at N = 1024, 32 KB LDS). A thread loops over N / 256 butterflies per
+  stage, so one group shape serves all sizes. The 1024 case has 256 butterflies per line, so one line uses 256 threads.
+- Self-test: `PlanetErosionPatch --fft-selftest=<dir> [--validation-full]` runs forward then inverse for a random
+  complex field and a real terrain-like field at each size, and writes `<case>_<N>_{in,fwd,roundtrip}.npy` (float32,
+  shape N x 2N: view as complex64). Then run `python fft_check.py <dir>`. It compares with numpy and exits 1 above
+  1e-5 error.
