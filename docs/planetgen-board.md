@@ -233,6 +233,16 @@ Compacted 2026-12-16 (Opus); earlier history is in git.
   then why 125 m terrain is soft, then sediment transport (`docs/planetgen-sediment-plan.md`), then detail below 125 m.
 - LATER: lateral deletes 65 % of bank; filled basins very smooth; a flooded coast cell stays ocean if its sill rises;
   jacobi drift.
+- **2026-12-19 Neon (mailbox #72, unstaged on `f061c6e5`):** Built reusable Copernicus GLO-90/30 baseline scripts
+  (`applications/PlanetGen/scripts/dem_baseline/{fetch_dem,tint_dem,measure_dem}.py`) and 4 Earth baselines
+  (`nz_southern_alps`, `north_cascades`, `appalachians_ridge_valley`, `sierra_nevada`, L0/L1/L2). Fixed `LM501` cycle
+  in `ErosionGraph.cpp:229` (`ctx.State.Bedrock.WrittenThisStep = true;` after `AmpBlurVBedrock`; `ValidationLayers::Full`
+  exit 0 / 0 msgs with `2 strato, 275 scoria`). Scouted active orogen `cand1_f85` (`cells600_5my_o8_s804129517`, `f=85`,
+  `25.8,137.1`, `dh/dt max 1.77 mm/yr`): answers `#71` — active uplift eliminates the parallel comb, and at
+  `--amp-fold-u-rel=1.5 --base-k=6e-6` fluvial `k6_ng` L2 matches Earth spectrum/drainage (`BP 1-4km=180.3 m`,
+  `BP 16-64km=727.2 m`, `Dd=0.47 / Vsp=1.05 km / Ord=4`), while `k6_def` L2 still balloons to `18.8 km` (`84.8%` ice)
+  because `Erode.slang` blends river incision to 0 under ice while uplift continues (`3.75 My`). Packaged
+  `build/planetgen_captures/2026-12-19/cloud_handoff/` for cloud-agent review.
 
 ## Later (the author decides)
 
