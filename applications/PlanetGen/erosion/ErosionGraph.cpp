@@ -1,5 +1,6 @@
 #include "ErosionGraph.hpp"
 #include "ErosionFft.hpp"
+#include "ErosionLedger.hpp"
 #include "Declarations.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
@@ -16,6 +17,7 @@
 #include <format>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace
@@ -149,6 +151,96 @@ namespace
         });
     }
 
+    constexpr uint32_t k_AuditTile = 16u;
+
+    [[nodiscard]] uint32_t AuditGroupCount(const planet::erosion::GraphConfig& cfg)
+    {
+        const uint32_t groupsX = (static_cast<uint32_t>(cfg.Width) + k_AuditTile - 1u) / k_AuditTile;
+        const uint32_t groupsY = (static_cast<uint32_t>(cfg.Height) + k_AuditTile - 1u) / k_AuditTile;
+        return groupsX * groupsY;
+    }
+
+    // --audit: compares the current terrain state with the snapshot of the last audit and writes one partial row per
+    // thread group into the slot of this pass. Add it after every pass that changes bedrock, sediment or ice.
+    void AddAuditPass(LayerContext& ctx, planet::erosion::AuditSlot slot)
+    {
+        using namespace planet::erosion;
+
+        if (!ctx.Cfg.EnableAudit)
+        {
+            return;
+        }
+
+        const uint32_t w = static_cast<uint32_t>(ctx.Cfg.Width);
+        const uint32_t h = static_cast<uint32_t>(ctx.Cfg.Height);
+        const uint32_t groupsX = (w + k_AuditTile - 1u) / k_AuditTile;
+        const ep::ErosionAuditCS::Params<planet_erosion_shaders::CookProfile::Spirv> params
+        {
+            static_cast<uint32_t>(slot),
+            groupsX,
+            AuditGroupCount(ctx.Cfg),
+        };
+        const std::string passName = std::format("Erosion.Audit.{}", AuditSlotName(slot));
+
+        ctx.Seq.AddDispatch(ctx.Key(passName), k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ErosionPatch", "ErosionAuditCS");
+            pass.BindByName(ep::ErosionAuditCS::Bindings);
+
+            // OceanUpdate writes OceanBase after Uplift. The passes before it read the frame-start value; so must
+            // their audits, or the read closes a cycle.
+            if (slot == AuditSlot::Amplify || slot == AuditSlot::Uplift)
+            {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+            }
+
+            // StepAdvance writes StepState later in the same frame as the amplify pre-pass.
+            if (slot == AuditSlot::Amplify)
+            {
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+            }
+
+            ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
+            ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
+            ctx.State.Ice.BindRead(pass, "IceSrcIn");
+            pass.StaticParams(params);
+            pass.DispatchThreads(w, h, 1u);
+        });
+    }
+
+    // --audit: sums the partials of slots [slot_first, slot_first + slot_count) into the ledger row of this step.
+    void AddAuditReduce(LayerContext& ctx, uint32_t slot_first, uint32_t slot_count, std::string_view tag)
+    {
+        using namespace planet::erosion;
+
+        if (!ctx.Cfg.EnableAudit)
+        {
+            return;
+        }
+
+        const ep::ErosionAuditReduceCS::Params<planet_erosion_shaders::CookProfile::Spirv> params
+        {
+            slot_first,
+            AuditGroupCount(ctx.Cfg),
+            AuditActiveMask(ctx.Cfg),
+            static_cast<uint32_t>(ctx.Cfg.AuditRows),
+        };
+        const std::string passName = std::format("Erosion.Audit.Reduce{}", tag);
+
+        ctx.Seq.AddDispatch(ctx.Key(passName), k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ErosionPatch", "ErosionAuditReduceCS");
+            pass.BindByName(ep::ErosionAuditReduceCS::Bindings);
+
+            if (slot_first == static_cast<uint32_t>(AuditSlot::Amplify))
+            {
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+            }
+            pass.StaticParams(params);
+            pass.DispatchThreads(slot_count * k_AuditFieldCount * 256u, 1u, 1u);
+        });
+    }
+
     void AddAmplifyLayer(LayerContext& ctx)
     {
         using namespace planet::erosion;
@@ -229,6 +321,9 @@ namespace
             // BedrockH is written in place above, so Uplift must read the updated buffer rather than FrameStart.
             ctx.State.Bedrock.WrittenThisStep = true;
         }
+
+        AddAuditPass(ctx, AuditSlot::Amplify);
+        AddAuditReduce(ctx, static_cast<uint32_t>(AuditSlot::Amplify), 1u, "Amplify");
     }
 
     // 0. Step counter, 1. Uplift, 2. Strata
@@ -251,6 +346,8 @@ namespace
                 pass.Bind("BedrockDstRW", ctx.State.Bedrock.Advance(), loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
             });
+
+        AddAuditPass(ctx, AuditSlot::Uplift);
 
         AddErosionDispatch(ctx, "Erosion.Pass.Strata", "ErosionStrataCS", ep::ErosionStrataCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
@@ -399,6 +496,8 @@ namespace
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.Advance(), loom::AccessModifier::WriteOnly);
                 pass.Bind("FluvialCutRW", Keys::FluvialCut, loom::AccessModifier::WriteOnly);
             });
+
+        AddAuditPass(ctx, AuditSlot::Fluvial);
     }
 
     // 7. Hillslope diffusion + 8. Two-material talus (independently toggleable)
@@ -430,6 +529,7 @@ namespace
                 });
             ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(cfg.DiffuseSubsteps));
             ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(cfg.DiffuseSubsteps));
+            AddAuditPass(ctx, AuditSlot::Diffuse);
         }
 
         if (cfg.EnableTalus && cfg.TalusPasses > 0)
@@ -453,6 +553,7 @@ namespace
                 });
             ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(cfg.TalusPasses));
             ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(cfg.TalusPasses));
+            AddAuditPass(ctx, AuditSlot::Talus);
         }
     }
 
@@ -485,6 +586,7 @@ namespace
             });
         ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.LateralPasses));
         ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.LateralPasses));
+        AddAuditPass(ctx, planet::erosion::AuditSlot::Lateral);
     }
 
     // 9. Wind-driven coastal wave erosion & longshore drift
@@ -516,6 +618,7 @@ namespace
             });
         ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.CoastalPasses));
         ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.CoastalPasses));
+        AddAuditPass(ctx, planet::erosion::AuditSlot::Coastal);
     }
 
     // 10. Shallow-ice glacial accumulation, flow, abrasion, and terminus till
@@ -553,6 +656,32 @@ namespace
         ctx.State.Bedrock.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
         ctx.State.Sediment.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
         ctx.State.Ice.AdvanceCount(static_cast<uint32_t>(ctx.Cfg.GlacialPasses));
+        AddAuditPass(ctx, planet::erosion::AuditSlot::Glacial);
+    }
+
+    // The persistent buffer must hold the final state of the step: the next step reads it at frame start, and the
+    // host reads it back. An odd count of ping-pong writes (8 talus passes, 2 coastal) ends in scratch, so copy back.
+    void SettleHome(LayerContext& ctx, FieldPair& field, std::string_view tag)
+    {
+        if (!field.InScratch)
+        {
+            return;
+        }
+
+        const uint32_t cells = static_cast<uint32_t>(ctx.Cfg.CellCount);
+        const std::string passName = std::format("Erosion.Pass.SettleHome.{}", tag);
+        const loom::ResourceKey<loom::Buffer> src = field.Current();
+
+        ctx.Seq.AddDispatch(ctx.Key(passName), k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ErosionPatch", "ErosionCopyScalarCS");
+            pass.BindByName(ep::ErosionCopyScalarCS::Bindings);
+            pass.Bind("ScalarSrcIn", src);
+            pass.Bind("ScalarDstRW", field.Home, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cells, 1u, 1u);
+        });
+
+        field.InScratch = false;
     }
 
     // Optional Smith & Barstad (2004) linear orographic precipitation (rainshadow) refresh group.
@@ -659,6 +788,18 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
+
+        if (cfg.EnableAudit)
+        {
+            const int64_t recordBytes = static_cast<int64_t>(k_AuditFieldCount) * static_cast<int64_t>(sizeof(float));
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AuditPrev, .ByteSize = cellF4Bytes });
+            graph.Import(loom::BufferImportDeclaration{
+                .Key = Keys::AuditPartial,
+                .ByteSize = static_cast<int64_t>(k_AuditSlotCount) * static_cast<int64_t>(AuditGroupCount(cfg)) * recordBytes });
+            graph.Import(loom::BufferImportDeclaration{
+                .Key = Keys::AuditLedger,
+                .ByteSize = static_cast<int64_t>(cfg.AuditRows) * static_cast<int64_t>(k_AuditSlotCount) * recordBytes });
+        }
 
         if (cfg.EnableAmplify)
         {
@@ -784,6 +925,13 @@ namespace planet::erosion
             AddLateralLayer(ctx);
             AddCoastalLayer(ctx);
             AddGlacialLayer(ctx);
+            SettleHome(ctx, state.Bedrock, "Bedrock");
+            SettleHome(ctx, state.Sediment, "Sediment");
+            SettleHome(ctx, state.Ice, "Ice");
+            SettleHome(ctx, state.Water, "Water");
+            SettleHome(ctx, state.DrainArea, "DrainArea");
+            SettleHome(ctx, state.IceFlux, "IceFlux");
+            AddAuditReduce(ctx, static_cast<uint32_t>(AuditSlot::Uplift), k_AuditSlotCount - 1u, "Step");
 
             // Persistent imported buffers must hold the final state of the step for the next tick and CPU readback.
             assert(!state.Bedrock.InScratch);

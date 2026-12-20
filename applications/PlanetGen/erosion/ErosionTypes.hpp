@@ -209,6 +209,9 @@ namespace planet::erosion
         double AmpVolcanoKMult;
         int32_t AmpSeed;
         bool ValidationFull;
+        // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
+        // contracts on the host, into audit.json. See the erosion README, "Audit ledger".
+        bool Audit;
         // When set, the program runs the FFT self-test into this folder and exits. See ErosionFft.hpp.
         std::optional<std::filesystem::path> FftSelftestDir;
     };
@@ -312,6 +315,9 @@ namespace planet::erosion
         float OroStrength{ 0.0f };
         float OroMinPrecip{ 0.15f };
         float OroPadRefH{ 0.0f };
+        bool EnableAudit{ false };
+        // Ledger rows: the amplify pre-pass (row 0) and one row per step.
+        int32_t AuditRows{ 0 };
     };
 
     namespace Keys
@@ -355,6 +361,9 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
         constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditPrev{ "Erosion.AuditPrev" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditPartial{ "Erosion.AuditPartial" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditLedger{ "Erosion.AuditLedger" };
 
         constexpr loom::ResourceKey<loom::Buffer> AmpUniforms{ "Erosion.AmpUniforms" };
         constexpr loom::ResourceKey<loom::Buffer> AmpStrikeE{ "Erosion.AmpStrikeE" };

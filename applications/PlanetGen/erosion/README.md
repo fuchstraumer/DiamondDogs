@@ -135,6 +135,28 @@ the glacial till. The glacial cut already used `dt`.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `lake_fill`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
 
+## Audit ledger (`--audit`, 2026-12-20)
+
+`--audit` measures mass per pass. It is slower, and it does not change the result.
+
+- After each pass that changes the terrain (amplify, uplift, fluvial, diffuse, talus, lateral, coastal, glacial),
+  `ErosionAuditCS` compares bedrock, sediment and ice with a snapshot (`AuditPrev`), then refreshes the snapshot. One
+  snapshot covers in-place, ping-pong and iterated passes alike; an iterated pass is audited as one pass.
+- Each 16x16 group sums 26 fields into `AuditPartial`: the change of bed, sediment and ice on land, ocean and border
+  cells; ground made and removed on land; the change on land cells beside the border and beside the ocean; U dt and
+  U over land; counts of negative sediment or ice, NaN, and raised cells; and the largest rise and fall.
+  `ErosionAuditReduceCS` sums the partials (Kahan) into one ledger row per step (row 0 is the amplify pre-pass).
+- The host reads the ledger once per level, sums in double, checks each pass against its contract, prints the totals
+  (km3) and the first break of each pass, and writes `audit.json` beside `run.json` (totals and per-step series in m3).
+- Contracts checked today: all passes keep values finite and sediment and ice >= 0. Uplift: land bedrock gain = sum of
+  U dt, nothing else changes. Fluvial: no ground rises (no sediment flux exists yet, so a rise has no source). Diffuse,
+  talus, lateral, coastal, glacial: the ground volume never grows. Diffuse, talus, glacial: bedrock never rises.
+  Amplify: the sum of U over land is kept to 0.1 %; bedrock is unchanged unless volcanoes are on.
+- Limit: the passes never write ocean or border cells, so mass that leaves the land is gone, not moved. The ledger
+  cannot tell export from a sink; it sees only the net change. The ring fields show where a gain enters.
+- The step ends with a copy back to the persistent buffers (`ErosionCopyScalarCS`) when an odd count of ping-pong
+  writes left a field in scratch. Without it (8 talus passes, 2026-12-20), each step lost its last pass.
+
 ## FFT module
 
 `Fft.slang` (`ErosionFftRowsCS`, `ErosionFftColumnsCS`) and `ErosionFft.hpp/.cpp` are a float32 complex 2D FFT. It is

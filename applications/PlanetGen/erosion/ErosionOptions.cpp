@@ -92,6 +92,7 @@ namespace planet::erosion
             .AmpVolcanoKMult = 0.3,
             .AmpSeed = 41,
             .ValidationFull = false,
+            .Audit = false,
         };
     }
 
@@ -119,6 +120,7 @@ namespace planet::erosion
             }
             else if (i + 1u < arguments.size() &&
                      key != "--validation-full" &&
+                     key != "--audit" &&
                      key != "--gpu-amplify" &&
                      key != "--amp-volcanoes" &&
                      key != "--no-amp-volcanoes" &&
@@ -642,6 +644,10 @@ namespace planet::erosion
             {
                 out_options.ValidationFull = true;
             }
+            else if (key == "--audit")
+            {
+                out_options.Audit = true;
+            }
             else
             {
                 std::cerr << std::format("PlanetErosionPatch: unknown option '{}'\n", arg);
@@ -760,6 +766,7 @@ namespace
             "  --orographic-nm=F        Orographic moist Brunt-Vaisala freq in 1/s (default 0.005)\n"
             "  --orographic-hw-m=F      Orographic moisture scale height in m (default 2500)\n"
             "  --orographic-min-precip=F Minimum effective normalized precip (default 0.15)\n"
-            "  --validation-full        Enable Vulkan ValidationLayers::Full\n";
+            "  --validation-full        Enable Vulkan ValidationLayers::Full\n"
+            "  --audit                  Run the mass ledger per pass and write audit.json (slower)\n";
     }
 }

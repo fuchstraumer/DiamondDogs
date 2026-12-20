@@ -203,6 +203,18 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
     RockLayerRW[idx] = layerIdx;
 }
 
+// Copies one state field from the frame scratch buffer back to its persistent buffer, so that the next step and the
+// readback see the final state. The graph adds it when an odd number of ping-pong writes leaves a field in scratch.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ErosionCopyScalarCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        ScalarDstRW[tid.x] = ScalarSrcIn[tid.x];
+    }
+}
+
 // Counts the steps started. One thread, one writer: Loom orders every reader of StepState after it.
 [shader("compute")]
 [numthreads(1, 1, 1)]

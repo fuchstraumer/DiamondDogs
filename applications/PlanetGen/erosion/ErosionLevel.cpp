@@ -5,6 +5,7 @@
 #include "ErosionGpu.hpp"
 #include "ErosionGraph.hpp"
 #include "ErosionIo.hpp"
+#include "ErosionLedger.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
@@ -63,6 +64,10 @@ namespace
         GraphicsResource AmpBasinFill;
         GraphicsResource AmpVolcanoSites;
         GraphicsResource Readback;
+        GraphicsResource AuditPrev;
+        GraphicsResource AuditPartial;
+        GraphicsResource AuditLedger;
+        GraphicsResource AuditReadback;
     };
 
     void DestroyBuffers(ResourceContext& resources, const SimBuffers& bufs);
@@ -189,6 +194,8 @@ namespace planet::erosion
             .OroStrength = static_cast<float>(options.OrographicStrength),
             .OroMinPrecip = static_cast<float>(options.OrographicMinPrecip),
             .OroPadRefH = oroPadRefH,
+            .EnableAudit = options.Audit,
+            .AuditRows = options.Steps + 1,
         };
 
         loom::GraphBuilder builder{ "ErosionPatch", "planet_erosion_shaders" };
@@ -419,7 +426,49 @@ namespace planet::erosion
                 k_GpuUav, ResourceDomain::GPUOnly, "Erosion.PrecipBase", bufs.PrecipBase);
         }
 
-        if (!uploaded || !ampUploaded || !oroUploaded)
+        // --audit: the snapshot starts at the uploaded state, so the amplify pre-pass and step 1 compare against it.
+        bool auditUploaded = true;
+        double initialLandUSum = 0.0;
+        std::vector<float> auditLedger;
+
+        if (uploaded && options.Audit)
+        {
+            std::vector<float> prev(static_cast<size_t>(cellCount) * 4u, 0.0f);
+            const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
+
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                    const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
+                    prev[(i * 4u) + 0u] = patch.StartH[i];
+                    prev[(i * 4u) + 1u] = patch.InitialSediment[i];
+
+                    if (!border && !(patch.MarineSpillH[i] < seaStart))
+                    {
+                        initialLandUSum += static_cast<double>(patch.UpliftRate[i]);
+                    }
+                }
+            }
+
+            const uint32_t groupCount =
+                ((static_cast<uint32_t>(patch.Width) + 15u) / 16u) * ((static_cast<uint32_t>(patch.Height) + 15u) / 16u);
+            const std::vector<float> partialZeros(static_cast<size_t>(k_AuditSlotCount) * groupCount * k_AuditFieldCount, 0.0f);
+            auditLedger.assign(static_cast<size_t>(graphCfg.AuditRows) * k_AuditSlotCount * k_AuditFieldCount, 0.0f);
+
+            auditUploaded =
+                CreateAndSupplyBufferBytes(resources, *graph, Keys::AuditPrev, std::as_bytes(std::span{ prev }),
+                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AuditPrev", bufs.AuditPrev) &&
+                CreateAndSupplyBufferBytes(resources, *graph, Keys::AuditPartial, std::as_bytes(std::span{ partialZeros }),
+                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AuditPartial", bufs.AuditPartial) &&
+                CreateAndSupplyBufferBytes(resources, *graph, Keys::AuditLedger, std::as_bytes(std::span{ auditLedger }),
+                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AuditLedger", bufs.AuditLedger) &&
+                CreateReadbackBuffer(resources, static_cast<uint64_t>(auditLedger.size()) * sizeof(float),
+                                     "Erosion.AuditReadback", bufs.AuditReadback);
+        }
+
+        if (!uploaded || !ampUploaded || !oroUploaded || !auditUploaded)
         {
             std::cerr << "PlanetErosionPatch: buffer upload failed\n";
             graph.reset();
@@ -499,6 +548,9 @@ namespace planet::erosion
             ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer })) &&
             (!enableOrographic || ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precipOut })));
 
+        const bool auditReadOk = !options.Audit ||
+            ReadbackBytes(resources, *graph, bufs.AuditLedger, bufs.AuditReadback, std::as_writable_bytes(std::span{ auditLedger }));
+
         if (readOk && enableOrographic)
         {
             out_state.PrecipEff = precipOut;
@@ -511,7 +563,7 @@ namespace planet::erosion
         const auto t1 = std::chrono::steady_clock::now();
         const double wallSec = std::chrono::duration<double>(t1 - t0).count();
 
-        if (!readOk)
+        if (!readOk || !auditReadOk)
         {
             std::cerr << "PlanetErosionPatch: readback failed\n";
             graph.reset();
@@ -608,6 +660,11 @@ namespace planet::erosion
             (patch.OctaveWave.empty() || WriteNpyFloat2D(output_dir / "octave_wave.npy", patch.Height, patch.Width, patch.OctaveWave)) &&
             WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
 
+        if (wroteOk && options.Audit)
+        {
+            CheckAuditLedger(auditLedger, graphCfg, options, patch, initialLandUSum, output_dir / "audit.json");
+        }
+
         const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;
         std::cout << std::format(
             "PlanetErosionPatch: {}x{} {} steps ({:.2f} My, area={}) in {:.3f} s ({:.2f} ms/step) | "
@@ -666,6 +723,10 @@ namespace
             bufs.AmpBasinFill,
             bufs.AmpVolcanoSites,
             bufs.Readback,
+            bufs.AuditPrev,
+            bufs.AuditPartial,
+            bufs.AuditLedger,
+            bufs.AuditReadback,
         };
 
         planet::erosion::DestroyHandles(resources, handles);

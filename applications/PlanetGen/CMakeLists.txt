@@ -76,6 +76,8 @@ add_executable(PlanetErosionPatch
     "erosion/ErosionGraph.hpp"
     "erosion/ErosionIo.cpp"
     "erosion/ErosionIo.hpp"
+    "erosion/ErosionLedger.cpp"
+    "erosion/ErosionLedger.hpp"
     "erosion/ErosionLevel.cpp"
     "erosion/ErosionLevel.hpp"
     "erosion/ErosionOptions.cpp"
