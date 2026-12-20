@@ -114,6 +114,39 @@ holds only current state, rules, next work and commands. Rewritten 2026-12-08 ni
 - **Slope-aware channel head (2026-12-20, unstaged).** `ChannelHeadWeight` in Erode.slang: max of ramp(A S^2 / C) and
   ramp(A / A_full); `ChannelHeadCM2` takes the `CoastalPad` uniform slot. Runs `c_*` in `.../soft`. Smooth uplands, comb
   stays on steep flanks; uplands show lumps from the fine start noise (low D leaves them). Next: DMult/CMult domains.
+- **State at 95741ea6 (2026-12-20 morning).** She committed all my 12-20 work (f061c6e5), Neon's DEM scripts
+  (0d9bb07e, `applications/PlanetGen/scripts/dem_baseline/`) and Neon's #73 round (95741ea6): iterated talus
+  (`--talus-passes` 8), fluvial cut kept under ice with glacial = max(fluvial, glacial) via `Keys::FluvialCut`, strata
+  json datum/basement fix, `foldURefMYr` clamp [0.05, 1] mm/yr, Smith-Barstad rain (`Orographic.slang`,
+  `--orographic-strength`). Fresh-eyes review: docparse-storage `notes/2026-12-20-planetgen-handoff-review.md`. Neon's
+  data copied to `build/planetgen_captures/2026-12-19/{dem_baselines,cloud_handoff}` and `2026-12-20/neon/`.
+  Base-model errors I measured on `oro_on` (scratchpad `base/base1.py`):
+  1. **RETRACTED: drainage area too dispersed.** My 13.9 % "D8 on the same surface" was a scratch priority-flood D8
+     that routed through ocean and filled pits. In the model, `--mfd-p` 1.1/2/4/8/0 (D8) all give 4.8-5.0 % of L1 cells
+     above 10 km2 and the same metrics (`build/planetgen_captures/2026-12-20/base/`, `mfd_sheet.png`, `mfd_metrics.md`,
+     staged to DEM grids by scratchpad `base/stage.py`). D8 adds straight N-S lowland channels. Keep 1.1.
+     The real gap: band relief 4-16 km is 85-130 m (L1/L2) against NZ 324-388 and Cascades 339-391 m, while 16-64 km is
+     close. The relief sits in one regional ramp; valleys at 5-15 km spacing never form. They must form at L0, which is
+     fold stripes and checker. Next test: L0 with amplification off and strata jitter off.
+     **Level-0 and terrace tests (same folder, `l0_sheet.png`, `terrace_sheet.png`, `nolake_sheet.png`; runner scratchpad
+     `base/runl0.ps1`):** patch inputs are smooth (Laplacian/std <= 0.005). The L0 strike stripes come from
+     `--gpu-amplify` (gone in `noamp`, `bare`); without amp L0 grows a real dendritic network, but L1 does not keep it.
+     **Terraces = `--lake-fill`:** `ErosionStreamPowerApplyCS` adds sediment from nothing (`LakeFill K A^m dt 12`, no
+     source term) up to the spill level, so basins become flat polygons with crisp edges; the channel head then leaves
+     the flats uncut. Sediment p99 L0/L1/L2: 6202/1266/240 m with lake fill, 819/139/59 without (full setup).
+     `full_nolake` (amp + strata + orographic, `--lake-fill=0`) shows the first real valley hierarchy at L1/L2. Open:
+     L0 keeps closed pits without fill (L0 relief 2635 -> 4082 m); fine gully fuzz everywhere; valleys narrow, no floors;
+     45-degree diagonal trunks in `bare_nolake`; 4-16 km band still ~1/3 of the DEMs. Wrong guesses I tested and dropped:
+     the GPU water surface is not a phantom sheet (water - height at output = one step of erosion; 64 fill passes change
+     nothing).
+     Also fixed on the way: LM501 cycle with `--gpu-amplify` + orographic (Oro.Pack bound BedrockH/SedimentH as
+     FrameStart after the amp pre-pass wrote BedrockH; now `FieldPair::BindRead`). Not yet told Neon.
+  2. **Cascade stacks uplift:** L0 still 2.8 km below start (transient), L1 block mean +591 m over L0, L2 +469 m over L1.
+  3. **Orographic rain not mass-conserving:** precip_eff median 1.3 / 1.71 / 2.87 at L0/L1/L2 (base 1.0, clamp 3.5 hit);
+     fine levels take coarse PrecipEff as base and add 0.35x again. A hidden K boost of ~sqrt(2.87) at L2.
+  4. No deposition (`deposition_g` 0): no valley floors (S1).
+  5. Fluvial cut under ice is solved on TotalH (ice surface) and applied to the bed: the old one-cell groove mechanism;
+     `d2x/d2y` does not detect thin trenches. Needs a visual check.
 - **Next (author, 2026-12-20): calibrate against real DEMs.** Diagnosis (she agreed): in hypsometric tint at 128 km
   (`tint_cmp.png`, `tint_amp.png` in `build/planetgen_captures/2026-12-20/soft`, script `tint.py` in the scratchpad) our
   terrain is not noisy, it is structured wrong: no valley hierarchy (parallel comb of equal valleys down one regional
