@@ -302,6 +302,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> WaterB{ "Erosion.WaterB" };
         constexpr loom::ResourceKey<loom::Buffer> DrainArea{ "Erosion.DrainArea" };
         constexpr loom::ResourceKey<loom::Buffer> DrainAreaB{ "Erosion.DrainAreaB" };
+        constexpr loom::ResourceKey<loom::Buffer> IceFlux{ "Erosion.IceFlux" };
+        constexpr loom::ResourceKey<loom::Buffer> IceFluxB{ "Erosion.IceFluxB" };
         constexpr loom::ResourceKey<loom::Buffer> Ready{ "Erosion.Ready" };
 
         constexpr loom::ResourceKey<loom::Buffer> TotalH{ "Erosion.TotalH" };

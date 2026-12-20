@@ -112,6 +112,7 @@ namespace
         FieldPair Ice;
         FieldPair Water;
         FieldPair DrainArea;
+        FieldPair IceFlux;
         loom::PingPong<loom::Buffer> StreamRing;
         std::optional<loom::PingPong<loom::Buffer>> ReadyRing;
     };
@@ -335,6 +336,23 @@ namespace
                 });
             ctx.State.DrainArea.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
         }
+
+        if (cfg.GlacialPasses > 0)
+        {
+            // Steady ice flux: the surface mass balance summed down the same MFD graph, clamped at zero.
+            const bool fluxBaseScratch = ctx.State.IceFlux.InScratch;
+            const bool fluxBaseWritten = ctx.State.IceFlux.WrittenThisStep;
+            ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.IceFlux"), static_cast<uint32_t>(cfg.AreaPasses), k_Trigger, k_Queue,
+                [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
+                {
+                    pass.Shader("ErosionPatch", "ErosionIceFluxJacobiTileCS");
+                    pass.BindByName(ep::ErosionIceFluxJacobiTileCS::Bindings);
+                    ctx.State.IceFlux.BindIterRead(pass, "ScalarSrcIn", fluxBaseScratch, fluxBaseWritten, it.Index);
+                    pass.Bind("ScalarDstRW", ctx.State.IceFlux.IterWrite(fluxBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
+                    pass.DispatchThreads(w, tileRows, 1u);
+                });
+            ctx.State.IceFlux.AdvanceCount(static_cast<uint32_t>(cfg.AreaPasses));
+        }
     }
 
     // 6. Implicit Braun-Willett stream power: Loom PingPong ring for StreamH + apply into Bedrock/Sediment
@@ -502,6 +520,7 @@ namespace
                 ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
                 ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
                 ctx.State.Ice.BindIterRead(pass, "IceSrcIn", iceBaseScratch, iceBaseWritten, it.Index);
+                pass.Bind("IceFluxIn", ctx.State.IceFlux.Current());
                 pass.Bind("BedrockDstRW", ctx.State.Bedrock.IterWrite(bedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", ctx.State.Sediment.IterWrite(sedBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
                 pass.Bind("IceDstRW", ctx.State.Ice.IterWrite(iceBaseScratch, it.Index), loom::AccessModifier::WriteOnly);
@@ -541,6 +560,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::TransportDist, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::WaterH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::DrainArea, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
 
@@ -577,6 +597,7 @@ namespace planet::erosion
         if (cfg.GlacialPasses > 0)
         {
             declareFrame(Keys::IceB, cellF1Bytes);
+            declareFrame(Keys::IceFluxB, cellF1Bytes);
         }
 
         declareFrame(Keys::WaterB, cellF1Bytes);
@@ -625,6 +646,7 @@ namespace planet::erosion
             .Ice = { .Home = Keys::IceH, .Scratch = Keys::IceB },
             .Water = { .Home = Keys::WaterH, .Scratch = Keys::WaterB },
             .DrainArea = { .Home = Keys::DrainArea, .Scratch = Keys::DrainAreaB },
+            .IceFlux = { .Home = Keys::IceFlux, .Scratch = Keys::IceFluxB },
             .StreamRing = std::move(streamRing),
             .ReadyRing = std::move(readyRing),
         };
@@ -659,6 +681,7 @@ namespace planet::erosion
             assert(!state.Ice.InScratch);
             assert(!state.Water.InScratch);
             assert(!state.DrainArea.InScratch);
+            assert(!state.IceFlux.InScratch);
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);

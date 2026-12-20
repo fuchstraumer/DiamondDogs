@@ -70,6 +70,13 @@ internal float SourceTotalH(uint idx)
     return BedrockSrcIn[idx] + SedimentSrcIn[idx] + IceHIn[idx];
 }
 
+// Ground height (bed + sediment) from the pass's source buffers. Hillslope creep and talus act on the ground: under a
+// glacier the ice surface must not move bed material, or the ice pattern prints into the bed.
+internal float SourceGroundH(uint idx)
+{
+    return BedrockSrcIn[idx] + SedimentSrcIn[idx];
+}
+
 internal uint UnpackMfdByte(uint2 packed, uint dir)
 {
     const uint word = (dir < 4u) ? packed.x : packed.y;

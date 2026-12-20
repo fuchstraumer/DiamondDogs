@@ -1,8 +1,89 @@
 implementing ErosionPatch;
 
-// Shallow-ice glacial accumulation, nonlinear ice flow, basal abrasion/quarrying (U-shaped troughs,
-// cirques, and sharp aretes), and terminus moraine till deposition above the climate snowline (ELA).
-// Runs in pairs (2x AddIterated) so BedrockH, SedimentH, and IceH ping-pong A -> B -> A.
+// Steady-state glaciers. A glacier adjusts in about a century, and a step is 1875 to 15000 years, so each step uses the
+// steady ice: ErosionIceFluxJacobiTileCS sums the surface mass balance down the MFD graph (IceFluxIn), and this pass
+// sets the thickness that carries that flux by shallow-ice deformation and sliding. Then basal abrasion and terminus
+// till. Runs in pairs (2x AddIterated) so BedrockH, SedimentH, and IceH ping-pong A -> B -> A.
+
+// Mass balance b = min(p_max, beta (z_s - ELA)) in m of ice per year (Cordonnier et al. 2023, eq. 2). The ELA is the
+// 0 C level of the lapse-rate temperature. Precipitation scales the snowfall side only.
+static const float k_IceBalanceGradient = 0.007;
+static const float k_IceMaxAccumulationMYr = 2.0;
+static const float k_IceMaxAblationMYr = 10.0;
+
+// Shallow-ice deformation flux q_d = c S^3 H^5, c = 2 A (rho g)^3 / (n + 2) with A = 7.57e-17 Pa^-3 yr^-1, n = 3.
+static const float k_IceDeformC = 2.2e-5;
+static const float k_IceSlidingFraction = 0.5;
+static const float k_IceMinSurfaceSlope = 0.005;
+// Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
+static const float k_IceStressCapM = 22.2;
+static const float k_IceMaxM = 2000.0;
+static const float k_IceAbrasionK = 5.0e-5;
+
+internal float IceMassBalanceMYr(uint idx, float surface_m)
+{
+    const float relH = max(surface_m - CurrentSeaLevelM(), 0.0);
+    const float elaRelM = Uniforms.SeaLevelTempC / 0.0065;
+    const float b = k_IceBalanceGradient * (relH - elaRelM);
+
+    if (b <= 0.0)
+    {
+        return max(b, -k_IceMaxAblationMYr);
+    }
+
+    const float precip = clamp(PrecipIn[idx] * Uniforms.PrecipScale, 0.2, 2.0);
+    return min(b, k_IceMaxAccumulationMYr) * precip;
+}
+
+// Ice flux averaged over a 5x5 binomial window. Per-cell MFD flux on an ice surface is noisy, and noise in the flux
+// feeds noise in the thickness, the surface and the next routing.
+internal float GlacialSmoothFlux(int x, int y)
+{
+    const float wts[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
+    float sum = 0.0;
+
+    [unroll]
+    for (int j = -2; j <= 2; ++j)
+    {
+        [unroll]
+        for (int i = -2; i <= 2; ++i)
+        {
+            const uint cx = uint(clamp(x + i, 0, int(Uniforms.Width) - 1));
+            const uint cy = uint(clamp(y + j, 0, int(Uniforms.Height) - 1));
+            sum += wts[i + 2] * wts[j + 2] * max(IceFluxIn[CellIndex(cx, cy, Uniforms.Width)], 0.0);
+        }
+    }
+
+    return sum * (1.0 / 256.0);
+}
+
+internal float GlacialSurfaceAt(int x, int y)
+{
+    const uint cx = uint(clamp(x, 0, int(Uniforms.Width) - 1));
+    const uint cy = uint(clamp(y, 0, int(Uniforms.Height) - 1));
+    const uint nIdx = CellIndex(cx, cy, Uniforms.Width);
+    return BedrockSrcIn[nIdx] + SedimentSrcIn[nIdx] + IceSrcIn[nIdx];
+}
+
+// Ice averages stress over several thicknesses (longitudinal coupling), so the slope comes from a smoothed surface: a
+// central difference over 4 cells, weighted 1-2-1 across the 3 rows (or columns) beside it.
+internal float GlacialSmoothSlope(int x, int y)
+{
+    float gx = 0.0;
+    float gy = 0.0;
+
+    [unroll]
+    for (int o = -1; o <= 1; ++o)
+    {
+        const float wgt = (o == 0) ? 0.5 : 0.25;
+        gx += wgt * (GlacialSurfaceAt(x + 2, y + o) - GlacialSurfaceAt(x - 2, y + o));
+        gy += wgt * (GlacialSurfaceAt(x + o, y + 2) - GlacialSurfaceAt(x + o, y - 2));
+    }
+
+    const float scale = 0.25 * Uniforms.InvDxM;
+    return length(float2(gx, gy) * scale);
+}
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
@@ -34,22 +115,14 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         const float hSurf = hBed + ice;
         const float relH = max(hSurf - sea, 0.0);
 
-        // Environmental lapse rate (-6.5 C/km) sets the dynamic Equilibrium Line Altitude (ELA).
         const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
-        const float precip = max(PrecipIn[idx] * Uniforms.PrecipScale, 0.05);
-        const float acc = precip * smoothstep(0.0, -5.0, tempC) * 0.0020 * halfDt;
-        const float abl = smoothstep(0.0, 6.0, tempC) * 0.010 * halfDt;
-
-        // Shallow-ice approximation (SIA) nonlinear diffusion along cardinal neighbors,
-        // CFL-clamped so ice flow stays unconditionally stable at dx = 125..1000 m.
-        const float maxCflDiff = 0.16 * Uniforms.DxM * Uniforms.DxM / max(halfDt, 1.0);
         const float invDx = Uniforms.InvDxM;
-        float fluxSum = 0.0;
         float sL = hSurf;
         float sR = hSurf;
         float sD = hSurf;
         float sU = hSurf;
         float minNbrBed = hBed;
+        float sumNbrIce = 0.0;
 
         [unroll]
         for (int k = 0; k < 4; ++k)
@@ -63,6 +136,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const float nBed = nOcean ? min(hBed, sea) : (BedrockSrcIn[nIdx] + SedimentSrcIn[nIdx]);
             const float nSurf = nOcean ? sea : (nBed + nIce);
             minNbrBed = min(minNbrBed, nBed);
+            sumNbrIce += nIce;
 
             if (k == 0)
             {
@@ -80,41 +154,48 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             {
                 sD = nSurf;
             }
-
-            const float hMean = 0.5 * (ice + nIce);
-
-            if (hMean > 0.5)
-            {
-                const float dS = (nSurf - hSurf) * invDx;
-                const float dIce = min(0.18 * hMean * hMean * abs(dS), maxCflDiff);
-                fluxSum += dIce * (nSurf - hSurf) * invDx * invDx;
-            }
         }
 
-        const float nextIce = clamp(ice + acc - abl + (fluxSum * halfDt), 0.0, 350.0);
+        // Thickness that carries the steady flux: the deformation share (1 - f_s) q = c S^3 H^5, per unit width.
+        // Thick where the flux is high and the surface flat (trunk valleys, hollows), thin on steep ridges.
+        const float fluxPerWidth = GlacialSmoothFlux(int(x), int(y)) * invDx;
+        const float slopeS = max(GlacialSmoothSlope(int(x), int(y)), k_IceMinSurfaceSlope);
+        float targetIce = 0.0;
 
-        // Glacial quarrying & abrasion: basal sliding ~ H * |grad S| widens V-valleys into
-        // U-shaped troughs and scoops cirques while thin ice on divides preserves sharp aretes.
-        const float gradX = 0.5 * (sR - sL) * invDx;
-        const float gradY = 0.5 * (sU - sD) * invDx;
-        const float gradS = sqrt((gradX * gradX) + (gradY * gradY));
+        if (fluxPerWidth > 0.0)
+        {
+            const float deformQ = (1.0 - k_IceSlidingFraction) * fluxPerWidth;
+            targetIce = pow(deformQ / (k_IceDeformC * slopeS * slopeS * slopeS), 0.2);
+            targetIce = min(targetIce, min(k_IceStressCapM / slopeS, k_IceMaxM));
+        }
+
+        // Half way per pass: a full snap oscillates, because the slope depends on the ice of the last pass. Then half way
+        // to the neighbour mean, a stand-in for longitudinal stress: the slope stencil skips the cell itself, so
+        // nothing else damps a one-cell spike of ice.
+        const float relaxedIce = ice + (0.1 * (targetIce - ice));
+        const float nextIce = lerp(relaxedIce, 0.25 * sumNbrIce, 0.5);
+        const float massBalance = IceMassBalanceMYr(idx, hSurf);
+
+        // Glacial abrasion E = K_g u_s^l with l = 1 (Hallet 1979, as used by iSOSIA and OpenLEM). The sliding speed comes
+        // from the steady flux, u_s = f_s q / H, so the cut grows downstream with flux: trunk valleys deepen into U
+        // troughs, thin ice on divides keeps aretes. K_g = 5e-5 /m gives about 2 mm/yr for a 350 m trunk glacier
+        // sliding at 43 m/yr. The cut fades in over 5..50 m of ice, the inverse of the river blend in ErosionCS.
         float dhBed = 0.0;
 
-        if (nextIce > 15.0 && hBed > (sea + 1.0))
+        if (nextIce > 5.0 && hBed > (sea + 1.0))
         {
-            const float uSlide = nextIce * gradS;
+            const float slideSpeed = k_IceSlidingFraction * fluxPerWidth / max(nextIce, 10.0);
             const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.30, 3.0);
-            // Over-deepening cap: the bed may sink below its lowest neighbour by a 3 % reverse slope only. Without it
-            // the cut dug closed basins up to 1 km deep, which became lakes after the ice melted.
-            const float floorH = max(sea + 0.5, minNbrBed - (0.03 * Uniforms.DxM));
-            const float cut = min(
-                max(hBed - floorH, 0.0),
-                Uniforms.GlacialStrength * 1.2e-6 * uSlide * rockRel * halfDt);
+            const float iceWeight = smoothstep(5.0, 50.0, nextIce);
+            const float rate = Uniforms.GlacialStrength * k_IceAbrasionK * slideSpeed * rockRel * iceWeight;
+            // Ice cannot cut more than a fraction of its own thickness per step before the thickness feedback acts.
+            // Tied to H, which is smooth, so it leaves no grid pattern (the old cap on the lowest neighbour did).
+            const float cut = min(min(rate * halfDt, 0.125 * nextIce), max(hBed - (sea + 0.5), 0.0));
             dhBed -= cut;
         }
 
         // Terminus & lateral moraine till deposition where flowing ice ablates near/below ELA.
-        if (ice > 5.0 && tempC > -1.5 && abl > acc)
+        if (ice > 5.0 && tempC > -1.5 && massBalance < 0.0)
         {
             const float till = min(
                 0.5,

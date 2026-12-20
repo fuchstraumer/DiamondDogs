@@ -49,6 +49,7 @@ namespace
         GraphicsResource TransportDist;
         GraphicsResource WaterH;
         GraphicsResource DrainArea;
+        GraphicsResource IceFlux;
         GraphicsResource RockLayer;
         GraphicsResource StepState;
         GraphicsResource AmpUniforms;
@@ -305,6 +306,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::DrainArea,
                                        std::as_bytes(std::span{ initArea }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.DrainArea", bufs.DrainArea) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::IceFlux,
+                                       std::as_bytes(std::span{ zeroFloats }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceFlux", bufs.IceFlux) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::RockLayer,
                                        std::as_bytes(std::span{ zeroUints }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockLayer", bufs.RockLayer) &&
@@ -405,6 +409,7 @@ namespace planet::erosion
         out_state.RockLayer.assign(static_cast<size_t>(cellCount), 0u);
 
         std::vector<float> iceOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> iceFluxOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> waterOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> oceanBaseOut(static_cast<size_t>(cellCount), 0.0f);
 
@@ -412,6 +417,7 @@ namespace planet::erosion
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
             ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
+            ReadbackBytes(resources, *graph, bufs.IceFlux, bufs.Readback, std::as_writable_bytes(std::span{ iceFluxOut })) &&
             ReadbackBytes(resources, *graph, bufs.WaterH, bufs.Readback, std::as_writable_bytes(std::span{ waterOut })) &&
             ReadbackBytes(resources, *graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBaseOut })) &&
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
@@ -508,6 +514,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, out_state.BedrockH) &&
             WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, out_state.SedimentH) &&
             WriteNpyFloat2D(output_dir / "ice_m.npy", patch.Height, patch.Width, iceOut) &&
+            WriteNpyFloat2D(output_dir / "ice_flux_m3yr.npy", patch.Height, patch.Width, iceFluxOut) &&
             WriteNpyFloat2D(output_dir / "water_surface_m.npy", patch.Height, patch.Width, waterOut) &&
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
@@ -560,6 +567,7 @@ namespace
             bufs.TransportDist,
             bufs.WaterH,
             bufs.DrainArea,
+            bufs.IceFlux,
             bufs.RockLayer,
             bufs.StepState,
             bufs.AmpUniforms,

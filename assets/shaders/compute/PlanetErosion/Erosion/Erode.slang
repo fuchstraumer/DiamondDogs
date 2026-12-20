@@ -191,6 +191,10 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
         const float hTot = TotalHIn[idx];
         const float waterH = WaterHIn[idx];
         const float landFloor = 0.5 + CurrentSeaLevelM();
+        // Rivers neither cut nor fill under a glacier: the glacial pass carves there. Without this blend, rivers
+        // routed over the flat ice surface cut straight one-cell trenches into the bed, and lake fill put sediment
+        // under hollows of the ice surface.
+        const float riverWeight = 1.0 - smoothstep(5.0, 50.0, ice);
 
         if (hTot > landFloor)
         {
@@ -201,7 +205,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
                 targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
             }
 
-            const float dh = max(0.0, hTot - targetH);
+            const float dh = riverWeight * max(0.0, hTot - targetH);
             const float sedCut = min(sed, dh);
             sed -= sedCut;
             const float bedCut = dh - sedCut;
@@ -233,7 +237,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
             {
                 const float fillRate = Uniforms.LakeFill * Uniforms.BaseK * pow(area, Uniforms.StreamM) * Uniforms.DtYr * 12.0;
                 const float room = max(0.0, (waterH + 0.4) - (bed + sed + ice));
-                float addSed = min(room, fillRate);
+                float addSed = riverWeight * min(room, fillRate);
 
                 if (Uniforms.MaxDevM > 0.0)
                 {
@@ -273,16 +277,16 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const float hC = bed + sed + ice;
+        const float hC = bed + sed;
         const float sea = CurrentSeaLevelM();
         const uint idxL = CellIndex(x - 1u, y, Uniforms.Width);
         const uint idxR = CellIndex(x + 1u, y, Uniforms.Width);
         const uint idxD = CellIndex(x, y - 1u, Uniforms.Width);
         const uint idxU = CellIndex(x, y + 1u, Uniforms.Width);
-        const float hL = IsOceanCell(OceanBaseIn[idxL]) ? min(hC, sea) : SourceTotalH(idxL);
-        const float hR = IsOceanCell(OceanBaseIn[idxR]) ? min(hC, sea) : SourceTotalH(idxR);
-        const float hD = IsOceanCell(OceanBaseIn[idxD]) ? min(hC, sea) : SourceTotalH(idxD);
-        const float hU = IsOceanCell(OceanBaseIn[idxU]) ? min(hC, sea) : SourceTotalH(idxU);
+        const float hL = IsOceanCell(OceanBaseIn[idxL]) ? min(hC, sea) : SourceGroundH(idxL);
+        const float hR = IsOceanCell(OceanBaseIn[idxR]) ? min(hC, sea) : SourceGroundH(idxR);
+        const float hD = IsOceanCell(OceanBaseIn[idxD]) ? min(hC, sea) : SourceGroundH(idxD);
+        const float hU = IsOceanCell(OceanBaseIn[idxU]) ? min(hC, sea) : SourceGroundH(idxU);
 
         const float dEff = RockPropsIn[idx].y;
         const float cfl = min(dEff * Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);

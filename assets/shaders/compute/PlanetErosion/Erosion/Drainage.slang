@@ -331,9 +331,20 @@ internal uint2 GatherIncomingMfdWeights(int gx, int gy, int w, int h)
     return uint2(lo, hi);
 }
 
-[shader("compute")]
-[numthreads(16, 8, 1)]
-void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+// The local source term of the gather. Water: precipitation times cell area. Ice: the surface mass balance times
+// cell area, which is negative below the snowline.
+internal float AreaLocalSource(uint idx, bool ice_flux)
+{
+    if (ice_flux)
+    {
+        return Uniforms.CellAreaM2 * IceMassBalanceMYr(idx, TotalHIn[idx]);
+    }
+
+    return (Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + EdgeInflowIn[idx];
+}
+
+// Ice flux clamps at zero: the glacier ends where the flux from above has all melted.
+internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, bool ice_flux)
 {
     const uint lx = local_tid.x;
     const uint halfY = local_tid.y & 1u;
@@ -368,7 +379,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
             const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
             const bool ocean = IsOceanCell(OceanBaseIn[idx]);
             area[r] = ocean ? 0.0 : ScalarSrcIn[idx];
-            localA[r] = ocean ? 0.0 : ((Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + EdgeInflowIn[idx]);
+            localA[r] = ocean ? 0.0 : AreaLocalSource(idx, ice_flux);
             inW[r] = ocean ? uint2(0u, 0u) : GatherIncomingMfdWeights(gx, gy, w, h);
 
             if (!ocean)
@@ -440,7 +451,7 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
                 sum += inflow * inv255;
             }
 
-            area[r] = sum;
+            area[r] = ice_flux ? max(sum, 0.0) : sum;
         }
     }
 
@@ -457,6 +468,20 @@ void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_G
             }
         }
     }
+}
+
+[shader("compute")]
+[numthreads(16, 8, 1)]
+void ErosionAreaJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+{
+    AreaJacobiTile(group_id, local_tid, false);
+}
+
+[shader("compute")]
+[numthreads(16, 8, 1)]
+void ErosionIceFluxJacobiTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
+{
+    AreaJacobiTile(group_id, local_tid, true);
 }
 
 // LDS buffers kept for exact topological gather (ErosionAreaExactTileCS).

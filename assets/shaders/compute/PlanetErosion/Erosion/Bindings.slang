@@ -157,6 +157,10 @@ StructuredBuffer<float> WaterHIn;
 [ls_resource_tags("SameAs:DrainArea")]
 StructuredBuffer<float> DrainAreaIn;
 
+// Steady ice flux in m^3 of ice per year, from ErosionIceFluxJacobiTileCS.
+[ls_resource_tags("SameAs:IceFlux")]
+StructuredBuffer<float> IceFluxIn;
+
 [ls_resource_tags("SameAs:Receiver")]
 StructuredBuffer<int> ReceiverIn;
 [ls_resource_tags("SameAs:Receiver Access:WriteOnly")]
