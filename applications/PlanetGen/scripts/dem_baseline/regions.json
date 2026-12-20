@@ -1,0 +1,149 @@
+{
+  "dataset": "glo90",
+  "regions": [
+    {
+      "name": "nz_southern_alps",
+      "lat": -43.6,
+      "lon": 170.1,
+      "category": "active_glaciated_orogen",
+      "glaciated": true,
+      "notes": "Transpressional Alpine Fault range; steep glacial U-valleys and high relief."
+    },
+    {
+      "name": "north_cascades",
+      "lat": 48.7,
+      "lon": -121.2,
+      "category": "active_glaciated_orogen",
+      "glaciated": true,
+      "notes": "Heavily glaciated crystalline peaks, cirques, and hanging valleys."
+    },
+    {
+      "name": "swiss_alps_berner",
+      "lat": 46.55,
+      "lon": 8.0,
+      "category": "active_glaciated_orogen",
+      "glaciated": true,
+      "notes": "Bernese Oberland; classic Alpine glacial troughs, horns, and arêtes."
+    },
+    {
+      "name": "patagonia_andes",
+      "lat": -47.0,
+      "lon": -73.0,
+      "category": "active_glaciated_orogen",
+      "glaciated": true,
+      "notes": "Southern Patagonian Andes near Northern Ice Field; extreme glacial incision."
+    },
+    {
+      "name": "taiwan_central_range",
+      "lat": 23.7,
+      "lon": 121.1,
+      "category": "active_nonglaciated_orogen",
+      "glaciated": false,
+      "notes": "Rapidly uplifting fluvial-dominated slate/metamorphic belt; high rainfall and landsliding."
+    },
+    {
+      "name": "zagros_fold_belt",
+      "lat": 32.5,
+      "lon": 49.5,
+      "category": "active_nonglaciated_orogen",
+      "glaciated": false,
+      "notes": "Semi-arid active fold-and-thrust belt with strong ridge-valley structural control."
+    },
+    {
+      "name": "olympic_mountains",
+      "lat": 47.8,
+      "lon": -123.6,
+      "category": "active_nonglaciated_orogen",
+      "glaciated": false,
+      "notes": "Accretionary wedge with radial drainage and high orographic precipitation."
+    },
+    {
+      "name": "san_gabriel_california",
+      "lat": 34.3,
+      "lon": -117.8,
+      "category": "active_nonglaciated_orogen",
+      "glaciated": false,
+      "notes": "Steep semi-arid Transverse Range bounded by active reverse faults."
+    },
+    {
+      "name": "appalachians_ridge_valley",
+      "lat": 40.5,
+      "lon": -77.8,
+      "category": "old_passive_folded_belt",
+      "glaciated": false,
+      "notes": "Ancient eroded fold belt with parallel resistant ridges and trellis drainage."
+    },
+    {
+      "name": "scottish_highlands",
+      "lat": 57.0,
+      "lon": -4.8,
+      "category": "old_passive_folded_belt",
+      "glaciated": true,
+      "notes": "Old Caledonian basement with Pleistocene glacial glens and rounded moors."
+    },
+    {
+      "name": "drakensberg_escarpment",
+      "lat": -29.3,
+      "lon": 29.3,
+      "category": "old_passive_folded_belt",
+      "glaciated": false,
+      "notes": "Passive-margin Great Escarpment with basalt-capped plateau and steep scarp retreat."
+    },
+    {
+      "name": "sierra_nevada",
+      "lat": 37.2,
+      "lon": -118.8,
+      "category": "granitic_fault_block_plateau",
+      "glaciated": true,
+      "notes": "Asymmetric tilted granitic fault block with glaciated high crest and deep canyons."
+    },
+    {
+      "name": "colorado_plateau_canyons",
+      "lat": 37.5,
+      "lon": -111.0,
+      "category": "granitic_fault_block_plateau",
+      "glaciated": false,
+      "notes": "Uplifted flat-lying sedimentary plateau incised by arid canyon networks."
+    },
+    {
+      "name": "tibet_eastern_margin",
+      "lat": 30.5,
+      "lon": 102.0,
+      "category": "granitic_fault_block_plateau",
+      "glaciated": false,
+      "notes": "Steeply incised eastern plateau margin (Hengduan/Daxue Shan) with extreme relief."
+    },
+    {
+      "name": "iceland_highlands",
+      "lat": 64.7,
+      "lon": -18.5,
+      "category": "volcanic_extensional",
+      "glaciated": true,
+      "notes": "Mid-ocean ridge volcanic plateau with rift morphology, tuyas, and ice caps."
+    },
+    {
+      "name": "basin_and_range_nv",
+      "lat": 39.5,
+      "lon": -117.0,
+      "category": "volcanic_extensional",
+      "glaciated": false,
+      "notes": "Extensional horst-and-graben desert ranges separated by alluvial basins."
+    },
+    {
+      "name": "norway_fjords",
+      "lat": 61.2,
+      "lon": 6.8,
+      "category": "coastal_fjord_passive_lowland",
+      "glaciated": true,
+      "notes": "Sognefjord area; deeply overdeepened glacial fjords cutting a high plateau."
+    },
+    {
+      "name": "ozark_plateau",
+      "lat": 36.0,
+      "lon": -93.2,
+      "category": "coastal_fjord_passive_lowland",
+      "glaciated": false,
+      "notes": "Low-relief dissected carbonate plateau with dendritic valleys and gentle divides."
+    }
+  ]
+}
