@@ -572,8 +572,9 @@ namespace
             {
                 pass.Shader("ErosionPatch", "ErosionOrographicPackCS");
                 pass.BindByName(ep::ErosionOrographicPackCS::Bindings);
-                pass.BindFrameStart("BedrockHIn", Keys::BedrockH);
-                pass.BindFrameStart("SedimentHIn", Keys::SedimentH);
+                // The amplify pre-pass may write BedrockH in place earlier this frame; FrameStart would close a cycle.
+                ctx.State.Bedrock.BindRead(pass, "BedrockHIn");
+                ctx.State.Sediment.BindRead(pass, "SedimentHIn");
                 pass.Bind("FftDataRW", Keys::OroFftData, loom::AccessModifier::WriteOnly);
                 pass.StaticParams(packParams);
                 pass.DispatchThreads(fftSize, fftSize, 1u);
