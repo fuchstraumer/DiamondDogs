@@ -224,6 +224,9 @@ namespace
                     pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
                     pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
                 });
+
+            // BedrockH is written in place above, so Uplift must read the updated buffer rather than FrameStart.
+            ctx.State.Bedrock.WrittenThisStep = true;
         }
     }
 
