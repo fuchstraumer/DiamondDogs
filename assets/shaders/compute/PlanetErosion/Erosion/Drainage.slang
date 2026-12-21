@@ -389,7 +389,7 @@ internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
         return 0.0;
     }
 
-    if ((lakeState > 0.5) && (depth > 0.0))
+    if ((Uniforms.LakeTrap > 0.5) && (lakeState > 0.5) && (depth > 0.0))
     {
         return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
     }

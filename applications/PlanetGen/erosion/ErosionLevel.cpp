@@ -619,7 +619,7 @@ namespace planet::erosion
             .FrostKBoost = k_FrostKBoost,
             .FrostDiffBoost = k_FrostDiffBoost,
             .FrostTalusCut = k_FrostTalusCut,
-            .FrostPad = 0.0f,
+            .LakeTrap = options.LakeTrap ? 1.0f : 0.0f,
         };
 
         if (options.PerturbM > 0.0 &&

@@ -284,7 +284,9 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - **Amplify roughness** sums heights relative to the centre cell (float cancellation in E[h^2] - E[h]^2).
 - **Orographic** spacing is per axis when a patch larger than the FFT is resampled; a zero wind prints a warning.
   Still open: the orographic relief uses the start sea level, not the swing.
-- **Not done (forks):** origins as float uniforms, heights stored absolute, CFL 0.20.
+- **Deferred to planet scale:** float origins (3 cm ulp at 440 km; a patch-local origin needs a periodic noise hash,
+  or levels and seams lose continuity) and a per-patch height datum (gains 1 bit here: heights are from sea level).
+  The diffusion CFL stays 0.20: Roering diffusivity grows with slope inside a step.
 
 ## Rates per step
 

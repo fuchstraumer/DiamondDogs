@@ -83,7 +83,8 @@ namespace planet::erosion
         float FrostKBoost;
         float FrostDiffBoost;
         float FrostTalusCut;
-        float FrostPad;
+        // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them (sinks still keep all).
+        float LakeTrap;
     };
 
     static_assert(sizeof(UniformsHost) == 176u);
@@ -198,6 +199,7 @@ namespace planet::erosion
         int32_t AnchorBlock;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
         bool Lakes;
+        bool LakeTrap;
         double LakeEvapM;
         double LakeSeepScale;
         int32_t CascadeLevels;

@@ -88,10 +88,30 @@ L1/L2 by 190-310 m. No one change is at fault: the cascade is chaotic in detail.
 realisations: L1 4.3-7.6 %, L2 3.3-8.4 %; slope p50 (np.gradient) L1 8.3-10.1, L2 9.9-11.1 deg. Single-run
 comparisons (the anchoring decision included) are inside this spread: judge with ensembles. Batch B done (shaders: one sea
 level in StepState[1], one ocean rule, GPU EDT, frost uniforms, Amplify shift, orographic per-axis dx): 13/13, 0
-breaks, 0 msgs, drift L1 0 / L2 +2 m, lakes L1 5.2 % / L2 3.9 % (inside the spread). Open forks for her: height
-datum, origin method (hi/lo or patch-local), CFL 0.20/0.25.
+breaks, 0 msgs, drift L1 0 / L2 +2 m, lakes L1 5.2 % / L2 3.9 % (inside the spread). Forks decided: CFL stays 0.20;
+height datum and origin fix DEFERRED to planet scale. Why: a datum gains only x1-2 here (heights are from sea level,
+relief ~ magnitude); origins <= 440 km give a 3 cm ulp; a wrapped patch-local origin needs a periodic noise hash
+(the lattice hash is not periodic, so a wrap breaks level-to-level and seam continuity).
 
-**Next turn:** her anchoring decision, L0 channel lakes, then lookdev knobs (strata contrast, 5-20 km K variation, fine orographic
+**Anchoring note (her request):** regional climate models fix the same fine-in-coarse drift with spectral nudging
+(von Storch et al. 2000, Mon. Wea. Rev.; from memory, not checked): nudge only long wavelengths, leave short ones
+free. By that logic the in-block correction should be smooth (uniform/bilinear), not ridge-weighted. Multigrid FAS
+corrections are smooth too. Decide with seed ensembles: one run per option is inside the realisation spread.
+
+**Thin L0 channel lakes (2026-12-20, open):** real and caused by the lake coupling: 117-142 thin depressions per L0
+realisation with lakes on, 29 with --lakes=0 (scripts/erosion/thin_lakes.py: PD fill, length >= 8 cells, cells < 2.5 x
+length). Median depth 7 m, trunk rivers (A p50 371 km2), deep valleys (wear 5.6 km), ~160 m sediment, bedrock sill
+62 m in 73/105. Ruled out: ice, uplift at the sill, rock layer, river flow depth (18/105). Added (unstaged) a
+no-incision-under-lake gate in Erode.slang (physically right): run gateL0 thin 109, depression cells 47k -> 23k, so
+not the main cause. Next: a debug switch that labels lakes but lets sediment pass (no trapping), compare thin counts.
+
+**No-trap ensemble (2026-12-20).** `--lake-trap=0` (debug: open and closed lakes pass sediment on; sinks keep all; lake
+gate on). L0 only, 3 realisations each (sea offset 0 / 1 / 2 mm), thin lakes (count, cells): lakes on 109-182
+(2340-4296); no-trap 62-76 (1447-1906); lakes off 29-39 (685-783). All exit 0, 0 messages, 0 breaks. ens_on_r0 equals
+gateL0 bit for bit, so the switch is neutral at 1. Trapping explains about half of the excess; the rest is another
+part of the lake coupling. Runs: `build/planetgen_captures/runs/ens_{on,off,notrap}_r{0,1,2}`.
+
+**Next turn:** her choice on the no-trap result, then her anchoring decision, then lookdev knobs (strata contrast, 5-20 km K variation, fine orographic
 rain). Dry world and wind (aeolian) erosion: her idea, later.
 
 **Open:** bars and islets (S3 marine); sediment K spread rung; Neon's ladder; DEM tools assume 3 levels.
@@ -152,3 +172,17 @@ connected to the ocean. Never derive ocean age from ridge distance.
   the solver.
 - Float32 heights: a change below one ulp vanishes. With many substeps that is a bias, not noise; check with a float32
   CPU copy of the pass.
+
+**In progress (2026-12-20, she said go; usage 99 %):** test the spill route for the remaining half of the thin L0 lakes.
+Plan: on ens_on_r* vs ens_notrap_r*, compare the sill (outlet) cells of thin lakes: wear and area there against the
+lake floor. If the sill gets little incision while the lake area is large, the flat water surface spreads the MFD flow
+and starves the sill. If interrupted: rerun this check from the runs folder; no code change is pending.
+Result (scratchpad sill.py, 6 runs): at the sill (ring cell nearest the fill level) drainage area is only 2-3 % of the
+lake's largest area, in both lakes-on and no-trap; wear at the sill equals the lake floor (ratio 0.97-1.04). So the
+river does not pass through the sill: the sill is starved and not cut. Caveat: the sill pick takes one ring cell, and
+ties are possible; check the routed outlet before a fix. Fix is a modelling fork for her.
+Outlet check (scratchpad out.py, outlet = ring cell with the largest drainage area): the earlier sill pick was the wrong
+cell in 76-89 % of lakes, so the "2-3 % area at the sill" result is withdrawn. The real outlet carries a median 0.49-0.60
+of the lake's largest area; only 24-34 % of lakes send >= 90 % through one cell. Outlet wear = lake floor x1.05-1.15.
+Reading: the outflow splits over several rim cells (likely MFD on the flat water surface), so no single outlet gets the
+full river and cuts down. Same with no-trap. A fix (e.g. single outlet / D8 off lake surfaces) is her fork.

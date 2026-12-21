@@ -59,7 +59,7 @@ struct ErosionUniforms
     float FrostKBoost;
     float FrostDiffBoost;
     float FrostTalusCut;
-    float FrostPad;
+    float LakeTrap;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.

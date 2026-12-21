@@ -75,6 +75,7 @@ namespace planet::erosion
             .MaxDevM = 0.0,
             .AnchorBlock = 0,
             .Lakes = true,
+            .LakeTrap = true,
             .LakeEvapM = 1.2,
             .LakeSeepScale = 1.0,
             .CascadeLevels = 1,
@@ -508,6 +509,16 @@ namespace planet::erosion
                 }
                 out_options.Lakes = (on != 0);
             }
+            else if (key == "--lake-trap")
+            {
+                int32_t on = 0;
+                if (!ParseInt32(val, on) || on < 0 || on > 1)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-trap '{}'\n", val);
+                    return false;
+                }
+                out_options.LakeTrap = (on != 0);
+            }
             else if (key == "--lake-evap-m")
             {
                 if (!ParseDouble(val, out_options.LakeEvapM) || out_options.LakeEvapM < 0.0)
@@ -876,6 +887,7 @@ namespace
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
             "  --lakes=0|1              S2 lake water balance every 25 steps (default 1)\n"
+            "  --lake-trap=0|1          debug: 0 = lakes pass sediment on (sinks keep all) (default 1)\n"
             "  --lake-evap-m=F          lake evaporation at 20 C, m/yr (default 1.2)\n"
             "  --lake-seep-scale=F      multiplier on the rock seepage table (default 1)\n"
             "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"
