@@ -259,23 +259,15 @@ namespace
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
             });
 
-        AddErosionDispatch(ctx, "Erosion.PrePass.AmpPlains", "ErosionAmpPlainsCS", ep::ErosionAmpPlainsCS::Bindings, w, h,
-            [&](loom::DispatchBuilder& pass)
-            {
-                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.Bind("ScalarSrcIn", Keys::AmpRaw);
-                pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
-                pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
-            });
-
+        // The local zero-mean blur is a high-pass near 25 km: it runs on the fold field only, and the broad plains
+        // swells are added after it.
         AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHUplift", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
-                pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
+                pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
                 pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
             });
 
@@ -284,10 +276,20 @@ namespace
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.Bind("ScalarSrcIn", Keys::AmpRaw);
+                pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
                 pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
-                pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
+                pass.Bind("BedrockSrcIn", Keys::AmpRaw);
                 pass.Bind("ScalarDstRW", Keys::AmpDelta, loom::AccessModifier::WriteOnly);
+            });
+
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpPlains", "ErosionAmpPlainsCS", ep::ErosionAmpPlainsCS::Bindings, w, h,
+            [&](loom::DispatchBuilder& pass)
+            {
+                pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("StepStateIn", Keys::StepState);
+                pass.Bind("ScalarSrcIn", Keys::AmpDelta);
+                pass.BindFrameStart("BedrockSrcIn", Keys::BedrockH);
+                pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
             });
 
         const uint32_t ampGroupsX = (w + k_AuditTile - 1u) / k_AuditTile;
@@ -300,7 +302,7 @@ namespace
                 pass.BindByName(ep::ErosionAmpUpliftMeanTileCS::Bindings);
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.Bind("ScalarSrcIn", Keys::AmpDelta);
+                pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
                 pass.Bind("ScalarDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
                 pass.StaticParams(ampMeanParams);
                 pass.DispatchThreads(w, h, 1u);
@@ -314,7 +316,7 @@ namespace
                 pass.BindByName(ep::ErosionAmpUpliftApplyCS::Bindings);
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.Bind("BedrockSrcIn", Keys::AmpDelta);
+                pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
                 pass.Bind("ScalarSrcIn", Keys::AmpMaskA);
                 pass.StaticParams(ampApplyParams);
                 pass.DispatchThreads(w, h, 1u);

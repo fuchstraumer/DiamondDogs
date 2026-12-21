@@ -285,6 +285,36 @@ internal float TangentH(uint xN, uint yN, float face_mean, float sea)
 // value): steeper faces take a linear flux at 10.3 D, and the talus pass moves what is steeper than S_c.
 static const float k_RoeringMaxR = 0.95;
 
+// value + delta with stochastic rounding. A change far below one ulp of a large height rounds to no change: a tiny loss
+// from tall bedrock or thick sediment vanished while the matching gain landed exactly in a thin layer, and with many
+// diffuse substeps that made mass (+1.4e6 m3 per step at 156 m cells, D = 1). A small change is applied in whole ulps,
+// the last one with probability equal to the remainder, so the rounding has no bias. A change of 64 ulps or more uses
+// plain rounding (its relative bias is small, and its noise is lower). The hash mixes the cell index, the step, the
+// value, the change and a salt. The change must be in it: a cell whose loss rounded to nothing kept the same value and
+// salt, drew the same number every substep, and stayed stuck, which brought the bias back.
+internal float AddUnbiased(float value, float delta, uint idx, float salt)
+{
+    const float mag = abs(delta);
+    const float ulp = asfloat(asuint(abs(value)) + 1u) - abs(value);
+    // Near zero the ulp is denormal (flushed to 0 on the GPU).
+    if ((mag <= 0.0) || (mag >= ulp * 64.0))
+    {
+        return value + delta;
+    }
+    const float steps = mag / ulp;
+    const float whole = floor(steps);
+    uint h = (idx * 747796405u) ^ (asuint(value) * 2891336453u) ^ (asuint(salt) * 1103515245u)
+           ^ (asuint(delta) * 2246822519u) ^ (StepStateIn[0] * 3266489917u);
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    h = h * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    const float u = float(h >> 8u) * (1.0 / 16777216.0);
+    const float n = whole + ((u < (steps - whole)) ? 1.0 : 0.0);
+    return value + (sign(delta) * n * ulp);
+}
+
 internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
 {
     const float slope = sqrt((normal_dh * normal_dh) + (tangent_dh * tangent_dh)) * Uniforms.InvDxM;
@@ -377,7 +407,7 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
                 addSed = max(0.0, min(addSed, maxH - hC));
             }
 
-            sed += addSed;
+            sed = AddUnbiased(sed, addSed, idx, bed);
         }
         else
         {
@@ -390,10 +420,12 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
             }
 
             const float sedLoss = min(sed, loss);
-            sed -= sedLoss;
+            const float sedBefore = sed;
+            sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed);
             const float bedLoss = loss - sedLoss;
-            bed -= bedLoss;
-            wear += bedLoss;
+            const float bedBefore = bed;
+            bed = AddUnbiased(bed, -bedLoss, idx, sedBefore);
+            wear += bedBefore - bed;
         }
     }
 

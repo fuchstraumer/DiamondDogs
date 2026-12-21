@@ -97,6 +97,7 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
         const float selfFanW = CoastalFanWeight(int(x), int(y), hSelf, sea, strength);
 
         int seaNbrs = 0;
+        int pinnedSeaNbrs = 0;
         float2 seaVec = float2(0.0, 0.0);
         float dhBeach = 0.0;
         float dSedFan = 0.0;
@@ -126,6 +127,11 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
             {
                 ++seaNbrs;
                 seaVec += dirK;
+            }
+
+            if (nbrPinnedOcean)
+            {
+                ++pinnedSeaNbrs;
             }
 
             // Conservative pairwise fluxes only exchange between interior unpinned cells.
@@ -159,8 +165,12 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
         float dhWave = 0.0;
 
         // 1. Directional wave headland attack (pure marine export/erosion): quadratic in coastal exposure so
-        // protruding headlands blunt back into sea cliffs and wave-cut platforms.
-        if (seaNbrs >= 2 && relH > 1.0 && relH < 420.0)
+        // protruding headlands blunt back into sea cliffs and wave-cut platforms. Waves cut to the wave base, below
+        // the sea: a stop at +1 m left flat remnant islets that nothing could remove. Below the sea only open-ocean
+        // neighbours count, so a closed below-sea basin is not cut deeper.
+        const float k_WaveBaseM = -5.0;
+        const bool waveReach = (relH > 1.0) || (pinnedSeaNbrs >= 2);
+        if (seaNbrs >= 2 && waveReach && relH > k_WaveBaseM && relH < 420.0)
         {
             const float exposure = float(seaNbrs) * 0.125;
             const float seaLen = length(seaVec);
@@ -171,7 +181,7 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
             const float heightWeight = 1.0 - smoothstep(25.0, 420.0, relH);
             const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.30, 3.0);
             const float cut = min(
-                relH - 1.0,
+                relH - k_WaveBaseM,
                 strength * 0.0045 * exposure * exposure * windFactor * heightWeight * rockRel * Uniforms.DtYr * 0.5);
             dhWave = -cut;
         }

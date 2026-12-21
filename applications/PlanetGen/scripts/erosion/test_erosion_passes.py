@@ -554,27 +554,39 @@ def test_t9_planted_bug_self_check(t3_ksn: float) -> TestResult:
 
 
 def _fastscape_core(start_m: np.ndarray, uplift: np.ndarray, dx: float, k: float, kd: float, dt_yr: float,
-                    steps: int) -> tuple[np.ndarray, np.ndarray]:
+                    steps: int, d8: bool) -> tuple[np.ndarray, np.ndarray]:
     """fastscapelib 0.3.0 run of the core law, set up as e0_reference.py: fixed-value border, MST sink resolver,
-    MFD p 1.1, implicit SPL (m 0.5, n 1), ADI diffusion. Returns height and drainage area."""
+    MFD p 1.1 (or single-direction flow when d8), implicit SPL (m 0.5, n 1). Diffusion is explicit with no flux across
+    the outer ring, as ours: fastscapelib's ADI eroder uses the fixed border as a sink, which lowered its mean height
+    by about 260 m (14 %) on this block. kd dt / dx^2 must stay below 0.25. Returns height and drainage area."""
     h = start_m.astype(np.float64).copy()
     grid = fs.RasterGrid(list(h.shape), [dx, dx], fs.NodeStatus.FIXED_VALUE)
-    flow = fs.FlowGraph(grid, [fs.SingleFlowRouter(), fs.MSTSinkResolver(), fs.MultiFlowRouter(1.1)])
+    routers = [fs.SingleFlowRouter(), fs.MSTSinkResolver()]
+    if not d8:
+        routers.append(fs.MultiFlowRouter(1.1))
+    flow = fs.FlowGraph(grid, routers)
     spl = fs.SPLEroder(flow, k, 0.5, 1.0, 1e-5)
-    diffusion = fs.DiffusionADIEroder(grid, kd)
+    c = kd * dt_yr / (dx * dx)
+    assert c < 0.25, "explicit reference diffusion is unstable"
     area = np.zeros_like(h)
     for _ in range(steps):
         h = h + uplift * dt_yr
         flow.update_routes(h)
         area = flow.accumulate(1.0)
         h = h - spl.erode(h, area, dt_yr)
-        h = h - diffusion.erode(h, dt_yr)
+        g = h.copy()
+        g[0, :], g[-1, :] = g[1, :], g[-2, :]
+        g[:, 0], g[:, -1] = g[:, 1], g[:, -2]
+        lap = g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:] - 4.0 * g[1:-1, 1:-1]
+        h[1:-1, 1:-1] += c * lap
     return h, area
 
 
-def _t10_case(subdir: str, layers: str, kd: float) -> dict:
+def _t10_case(subdir: str, layers: str, kd: float, d8: bool) -> dict:
     ny, nx, dx = 64, 64, 1000.0
-    base = OUT_ROOT / subdir
+    # One receiver per cell makes both MFD laws equal: (A w)^m (fastscapelib) and A^m w (ours, goSPL).
+    flow_args = ["--mfd-p=0"] if d8 else []
+    base = OUT_ROOT / (subdir + ("_d8" if d8 else ""))
     u_rate, k, dt_yr, steps = 1.0e-3, 2.0e-6, 15000.0, 400
     start_m, uplift, k_mult, precip = sp.block_uplift(
         ny, nx, base_m=10.0, uplift_rate=u_rate, k_mult_val=1.0, precip_val=1.0, border_px=1
@@ -603,15 +615,14 @@ def _t10_case(subdir: str, layers: str, kd: float) -> dict:
             f"--dt-yr={dt_yr}",
             "--perturb-m=0",
             "--audit",
-        ],
+        ] + flow_args,
         patch_dir,
         base / "out",
     )
     h_gpu = np.load(out_dir / "height_m.npy").astype(np.float64)
     a_gpu = np.load(out_dir / "area_m2.npy").astype(np.float64)
     breaks = int(load_audit(out_dir).get("total_breaks", -1))
-    # fastscapelib needs kd > 0 for its ADI eroder; 1e-9 m2/yr moves nothing in 6 My.
-    h_ref, a_ref = _fastscape_core(start_m, uplift.astype(np.float64), dx, k, max(kd, 1.0e-9), dt_yr, steps)
+    h_ref, a_ref = _fastscape_core(start_m, uplift.astype(np.float64), dx, k, kd, dt_yr, steps, d8)
 
     inner = np.zeros((ny, nx), dtype=bool)
     inner[3 : ny - 3, 3 : nx - 3] = True
@@ -628,28 +639,35 @@ def _t10_case(subdir: str, layers: str, kd: float) -> dict:
         "rms_rel": float(np.sqrt(np.mean((h_gpu[inner] - h_ref[inner]) ** 2))) / relief_ref,
         "ksn_gpu": river_ksn(h_gpu, a_gpu),
         "ksn_ref": river_ksn(h_ref, a_ref),
+        "mean_gpu": float(np.mean(h_gpu[inner])),
+        "mean_ref": float(np.mean(h_ref[inner])),
     }
 
 
 def test_t10_fastscape_core() -> TestResult:
-    """Differential test of the core against fastscapelib, same patch and start height, 6 My to steady state.
-    Run F (uplift, fluvial): the river law must match, so the median ksn of rivers over 16 km2 must agree within 5 %.
-    Run C (plus diffuse, kd 10): mean height within 25 %. Known differences, not gated: small catchments (our cells
-    keep ksn = U/K at every area, fastscapelib's MFD solve gives lower slopes below 16 km2, so our mean is higher in
-    run F), and our diffusion deposits into sediment, which fluvial cuts at up to 4 K (lower relief in run C)."""
+    """Differential test of the core solvers against fastscapelib, same patch and start height, 6 My to steady
+    state, single-direction flow (D8) on both sides. The two codes use different MFD laws: fastscapelib cuts with
+    (A w)^m, we cut with A^m w (the goSPL form, kept on purpose, so one channel's cut does not depend on how the grid
+    splits its flow). With one receiver they are equal, so D8 compares the solvers only.
+    Run F (uplift, fluvial): median ksn of rivers over 16 km2 within 5 %. Run C (plus diffuse, kd 10): mean height
+    within 10 %. Run M (run C with MFD p 1.1) is reported, not gated: it shows the law difference (+82 % on
+    2026-12-20)."""
     t0 = time.perf_counter()
-    f = _t10_case("t10_fastscape_fluvial", "uplift,fluvial", 0.0)
-    c = _t10_case("t10_fastscape_core", "uplift,fluvial,diffuse", 10.0)
+    f = _t10_case("t10_fastscape_fluvial", "uplift,fluvial", 0.0, True)
+    c = _t10_case("t10_fastscape_core", "uplift,fluvial,diffuse", 10.0, True)
+    m = _t10_case("t10_fastscape_core", "uplift,fluvial,diffuse", 10.0, False)
     ksn_rel = abs(f["ksn_gpu"] - f["ksn_ref"]) / f["ksn_ref"]
-    passed = f["breaks"] == 0 and c["breaks"] == 0 and ksn_rel <= 0.05 and abs(c["mean_rel"]) <= 0.25
+    breaks = f["breaks"] + c["breaks"] + m["breaks"]
+    passed = breaks == 0 and ksn_rel <= 0.05 and abs(c["mean_rel"]) <= 0.10
     return TestResult(
         name="T10 fastscapelib core",
         passed=passed,
-        measured=(f"F ksn {f['ksn_gpu']:.0f}/{f['ksn_ref']:.0f} mean {f['mean_rel']*100:+.0f}% rms {f['rms_rel']*100:.0f}%; "
-                  f"C mean {c['mean_rel']*100:+.0f}% rms {c['rms_rel']*100:.0f}% breaks={f['breaks'] + c['breaks']}"),
-        target="F river ksn<=5%, C mean<=25%, breaks=0",
+        measured=(f"F ksn {f['ksn_gpu']:.0f}/{f['ksn_ref']:.0f}; C mean {c['mean_rel']*100:+.1f}% "
+                  f"rms {c['rms_rel']*100:.1f}%; M(MFD) mean {m['mean_rel']*100:+.0f}% breaks={breaks}"),
+        target="D8: F ksn<=5%, C mean<=10%, breaks=0",
         elapsed_s=time.perf_counter() - t0,
     )
+
 
 def main() -> int:
     if not EXE_PATH.exists():

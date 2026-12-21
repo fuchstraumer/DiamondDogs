@@ -144,7 +144,9 @@ void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
     float bandStrength = AmpBandStrengthIn[idx];
     float edot = AmpEdotIn[idx];
     float activity = smoothstep(AmpUniforms.EdotP50, max(AmpUniforms.EdotP90, AmpUniforms.EdotP50 + 1.0e-6f), edot);
-    float gate = bandStrength * (0.35f + 0.65f * activity);
+    // Thick basin fill buries the folds under it.
+    float foldBasinDamp = 1.0f - smoothstep(0.2f, 1.0f, AmpBasinFillIn[idx]);
+    float gate = bandStrength * (0.35f + 0.65f * activity) * foldBasinDamp;
 
     // A2: anisotropic along-strike segment mask in world coordinates (zero-FFT)
     float segMask = 1.0f;
@@ -156,7 +158,8 @@ void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
         float2 anisoCoord = float2(dot(worldPosM, strikeVec) / alongM,
                                    dot(worldPosM, acrossVec) / acrossM);
         float n = AmpGradNoise2D(anisoCoord, AmpUniforms.Seed ^ 0xA2A2u);
-        segMask = 0.5f + 0.5f * tanh(2.0f * n);
+        // About half of the belt is off: separate fold trains, not one wave along the whole strike.
+        segMask = smoothstep(-0.05f, 0.25f, n);
     }
 
     // A1: fold uplift raw term + fractional uplift modulation (m/yr) written to scratch for exact zero-mean pass.
@@ -166,7 +169,7 @@ void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
         foldRaw = AmpUniforms.FoldURel * AmpUniforms.FoldURefMYr * gate * waveClamped * segMask;
     }
 
-    const float uContrastDelta = UpliftRateIn[idx] * AmpUniforms.UContrast * bandStrength * waveClamped;
+    const float uContrastDelta = UpliftRateIn[idx] * AmpUniforms.UContrast * bandStrength * waveClamped * segMask * foldBasinDamp;
     ScalarDstRW[idx] = foldRaw + uContrastDelta;
 
     // A3: old-belt K contrast boost
@@ -178,10 +181,12 @@ void ErosionAmpGaborCS(uint3 tid : SV_DispatchThreadID)
                              AmpExhumationIn[idx]) * (1.0f - activity);
     }
     float contrast = AmpUniforms.KContrast * (1.0f + AmpUniforms.OldBeltKBoost * oldBelt);
-    KMultRW[idx] = KMultRW[idx] * exp(-contrast * bandStrength * waveClamped);
+    KMultRW[idx] = KMultRW[idx] * exp(-contrast * bandStrength * waveClamped * segMask * foldBasinDamp);
 }
 
-// F2: rolling plains uplift (25 km + 60 km world-space gradient noise), combined with fold_u_raw.
+// F2: rolling plains rises (60 km + 140 km world-space gradient noise, positive part), added to the local zero-mean
+// fold delta.
+// It runs after the local zero-mean blur: that blur is a high-pass near 25 km, and it turned broad swells into pits.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionAmpPlainsCS(uint3 tid : SV_DispatchThreadID)
@@ -225,15 +230,19 @@ void ErosionAmpPlainsCS(uint3 tid : SV_DispatchThreadID)
     float stdH = sqrt(max(sumH2 / cnt - meanH * meanH, 0.0f));
     float bandStrength = AmpBandStrengthIn[idx];
 
-    if (stdH < 120.0f && bandStrength <= 0.15f)
+    // Soft gate: a hard edge in U makes a step in the relief.
+    float plainsGate = (1.0f - smoothstep(80.0f, 160.0f, stdH)) * (1.0f - smoothstep(0.10f, 0.25f, bandStrength));
+    if (plainsGate > 0.0f)
     {
         float basinDamp = 1.0f - smoothstep(0.2f, 1.0f, AmpBasinFillIn[idx]);
         float2 worldPosM = float2(Uniforms.OriginXM + float(p.x) * Uniforms.DxM,
                                   Uniforms.OriginYM + float(p.y) * Uniforms.DxM);
-        float n25 = AmpGradNoise2D(worldPosM * (1.0f / 25000.0f), AmpUniforms.Seed ^ 0xF225u);
         float n60 = AmpGradNoise2D(worldPosM * (1.0f / 60000.0f), AmpUniforms.Seed ^ 0xF260u);
-        float rolling = (0.6f * n25 + 0.4f * n60) * 1.4f;
-        acc += AmpUniforms.PlainsURel * AmpUniforms.PlainsURefMYr * rolling * basinDamp;
+        float n140 = AmpGradNoise2D(worldPosM * (1.0f / 140000.0f), AmpUniforms.Seed ^ 0xF140u);
+        // Rises only: troughs sank plains with no uplift of their own by hundreds of metres and drowned their coasts.
+        // The exact land-mean pass spreads the offset thinly over the whole patch.
+        float rolling = max(0.6f * n60 + 0.4f * n140, 0.0f) * 0.4f;
+        acc += AmpUniforms.PlainsURel * AmpUniforms.PlainsURefMYr * rolling * basinDamp * plainsGate;
     }
 
     ScalarDstRW[idx] = acc;

@@ -150,6 +150,46 @@ Q = 3e6 m2 passes 66 %.
   at 156.25 m (the truth), then each coarse dx over a grid of K scale and D, and fits the K scale at which the coarse
   mean equals the truth's block mean. K = 6e-6, U = 1 mm/yr: 0.578 at 1250 m, 0.890 at 312.5 m. D does not change the
   coarse result (bias spread under 50 m for D 0.002 to 3). Apply with `--level-k-scale=s0,s1,...`.
+- **T10 compares the solvers with D8.** fastscapelib cuts with (A w)^m per receiver, we cut with A^m w (the goSPL
+  form, kept so that one channel's cut does not depend on how the grid splits its flow). With one receiver they are
+  equal. The reference also uses zero-flux diffusion at the border, as ours: fastscapelib's fixed border took about
+  260 m of mean height. Result: run C +2.7 %; the MFD law alone gives +69 %.
+
+## Diffuse rounding bias (2026-12-20)
+
+A creep loss far below one float ulp of the bedrock height rounds to no change, while the matching gain lands exactly
+in the thin sediment layer of the neighbour. With many substeps this made mass: +1.4e6 m3 per step at 156.25 m cells
+and D = 1 (499 ledger breaks per run). It grows with the substep count and with height (each power of two doubles the
+ulp). `ErosionDiffuseCS` now applies small changes (under 64 ulps) to bedrock and sediment with stochastic rounding
+(`AddUnbiased`): whole ulps, the last one with probability equal to the remainder. The hash must change every substep
+(it mixes the step and the change itself). A hash of the cell's own values alone repeated the same draw while the
+value stayed stuck, and kept most of the bias. After the fix: 0 breaks at D = 0.002, 0.25 and 1 on cand1, +1.3e4 m3 per
+step at L2 with D = 1. A float32 numpy copy of the pass (rounding off: +1.3e5 m3 per step on a 256 x 256 block, on:
+about 1e2) confirmed the cause.
+
+## Amplification bands (2026-12-20)
+
+The L0 strike stripes and the pitted plains came from amplification (`scripts/erosion/band_check.py`, cand1 L0, 2-20 km
+band on crops). Not from the old-belt K boost (no change with it at 0), and not from the sub-grid octave (power above
+0.4 cycles per cell is 0.3 % with amplification on or off). Fixes in `Amplify.slang`:
+
+- **Folds come in segments.** The segment mask is `smoothstep(-0.05, 0.25, n)`, so about half the belt has no fold
+  fabric. The old `0.5 + 0.5 tanh(2 n)` stayed near 0.5 everywhere. The mask now gates the fold U, the U contrast and
+  the K contrast together.
+- **Basin fill buries folds.** The fold gate, the U contrast and the K contrast fall to 0 as basin fill goes from 0.2
+  to 1, as the plains already did.
+- **Plains swells are broad rises.** The local zero-mean blur is a high-pass near 25 km. It ran on the plains field
+  too, and turned its 25 km + 60 km noise into 12 km pits. The plains pass now runs after the blur, with the positive
+  part of 60 km + 140 km noise at amplitude 0.4 and a soft gate on roughness and band strength. Two-sided swells sank
+  plains with no uplift of their own by up to 700 m and drowned their coasts. The exact global land mean of U is
+  still removed after it.
+- **Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets (70 on
+  cand1, median 1 m high) that nothing removed. Below the sea a cell is cut only with at least two open-ocean
+  neighbours, so closed below-sea basins are not deepened. Islets, bars and shoals made of sediment need marine
+  transport (S2).
+
+Basin crop, band rms / coherence: before 245 m / 0.51, amplification off 126 m / 0.15, now 158 m / 0.25. NW plain band
+rms: 76, 28, 46 m. Small land pieces: 0 (amplification off: 4).
 
 ## Rates per step
 
