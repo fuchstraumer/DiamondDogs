@@ -76,12 +76,11 @@ StructuredBuffer<float> SedSupplyIn;
 [ls_resource_tags("SameAs:AnchorU")]
 StructuredBuffer<float> AnchorUIn;
 // S2 lakes: the host water balance writes the water surface (LakeWater) for the step whose StepState equals
-// LakeEpoch[0], and marks closed-lake cells (LakeClosed 1; 2 on the deepest cell, the basin's sink) so that the ocean
-// update does not flood them.
+// LakeEpoch[0], and the cell state (LakeState: 0 dry, 1 open lake, 2 closed lake, 3 the sink of a closed basin).
 [ls_resource_tags("SameAs:LakeWater")]
 StructuredBuffer<float> LakeWaterIn;
-[ls_resource_tags("SameAs:LakeClosed")]
-StructuredBuffer<float> LakeClosedIn;
+[ls_resource_tags("SameAs:LakeState")]
+StructuredBuffer<float> LakeStateIn;
 [ls_resource_tags("SameAs:LakeEpoch")]
 StructuredBuffer<uint> LakeEpochIn;
 

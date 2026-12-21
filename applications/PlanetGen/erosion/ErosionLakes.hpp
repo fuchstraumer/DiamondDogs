@@ -42,6 +42,8 @@ namespace planet::erosion
         // bed + sediment + ice, the ground the GPU fill uses
         std::span<const float> GroundH;
         std::span<const float> SedimentH;
+        // a cell under more than 1 m of ice holds no lake: a hollow in a glacier surface is not one
+        std::span<const float> IceH;
         // 1 on ocean and border cells (the fill seeds)
         std::span<const uint8_t> IsSeed;
         // water source per cell (m3/yr): precipitation times cell area plus border inflow
@@ -52,11 +54,12 @@ namespace planet::erosion
     };
 
     // Fills out_water with the water surface (open lakes full to their spill, closed lakes at the level where
-    // inflow equals evaporation plus seepage, dry floors at the ground) and out_closed with 1 on closed-lake cells.
+    // inflow equals evaporation plus seepage, the eps routing fill elsewhere) and out_state with the cell state:
+    // 0 dry, 1 open lake, 2 closed lake, 3 the sink of a closed lake or a dry basin.
     [[nodiscard]] LakeStats SolveLakes(const LakeInputs& in,
                                        const LakeParams& params,
                                        std::span<float> out_water,
-                                       std::span<float> out_closed);
+                                       std::span<float> out_state);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_LAKES_HPP

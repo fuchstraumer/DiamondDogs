@@ -382,6 +382,95 @@ def test_t12_roering_hillslope() -> TestResult:
     )
 
 
+def test_t13_lake_water_balance() -> TestResult:
+    # A closed bowl with one spill cell in a high wall. Every interior cell drains to the bowl, so the inflow is
+    # P a N; a closed lake stands where inflow = evaporation x lake area (seepage off), so it covers Q / (E a) cells.
+    t0 = time.perf_counter()
+    n, dx = 64, 1000.0
+    base = OUT_ROOT / "t13_lakes"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    r = np.hypot(xx - (n - 1) / 2.0, yy - (n - 1) / 2.0) / (n / 2.0)
+    start_m = 10.0 + 80.0 * np.minimum(r, 1.0) ** 2
+    start_m[0, :] = start_m[-1, :] = start_m[:, 0] = start_m[:, -1] = 500.0
+    start_m[0, n // 2] = 100.0
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    evap0, temp_c = 3.0, 20.0
+    out_dir = run_patch(
+        "T13",
+        [
+            "--layers=uplift",
+            "--steps=30",
+            "--perturb-m=0",
+            f"--lake-evap-m={evap0}",
+            "--lake-seep-scale=0",
+            f"--sea-level-temp-c={temp_c}",
+            "--audit",
+        ],
+        patch_dir,
+        base / "out",
+    )
+    h = np.load(out_dir / "height_m.npy").astype(np.float64)
+    water = np.load(out_dir / "water_surface_m.npy").astype(np.float64)
+    audit = load_audit(out_dir)
+    total_breaks = int(audit.get("total_breaks", -1))
+    lake_cells = int((np.load(out_dir / "lake_state.npy")[1:-1, 1:-1] > 0.5).sum())
+    evap = evap0 * (temp_c - 0.0065 * 100.0) / 20.0
+    inflow_cells = float((n - 2) * (n - 2))
+    expected = inflow_cells / evap
+    err = abs(lake_cells - expected) / expected
+    err_chain, chain_text, breaks_chain = _t13_chain(4.5, temp_c)
+    passed = (total_breaks == 0) and (err <= 0.03) and (err_chain <= 0.03) and (breaks_chain == 0)
+    return TestResult(
+        name="T13 Lake balance",
+        passed=passed,
+        measured=f"bowl {lake_cells}/{expected:.0f} ({err*100:.1f}%); {chain_text}; breaks={total_breaks + breaks_chain}",
+        target="<= 3% of the water balance, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _t13_chain(evap0: float, temp_c: float) -> tuple[float, str, int]:
+    # Lake U overflows through a notch into closed lake D. D must hold all the inflow less what U evaporates: an
+    # upstream lake passes on its inflow minus its losses, not its whole inflow.
+    ny, nx, dx = 64, 129, 1000.0
+    base = OUT_ROOT / "t13_chain"
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float64)
+    # D is deep, so its lake stays below the notch and the two lakes stay apart. All above sea level.
+    def bowl(cx: float, floor_m: float) -> np.ndarray:
+        r = np.hypot(xx - cx, yy - (ny - 1) / 2.0) / 32.0
+        return floor_m + (1090.0 - floor_m) * np.minimum(r, 1.0) ** 2
+    start_m = np.where(xx < 64, bowl(32.0, 1010.0), bowl(96.0, 600.0))
+    notch_m, rim_m, row = 1020.0, 1100.0, 32
+    start_m[row, 32:64] = np.minimum(start_m[row, 32:64], notch_m)
+    start_m[row, 33:64] = notch_m
+    start_m[row, 65:97] = np.minimum(start_m[row, 65:97], notch_m - 1.0)
+    start_m[:, 64] = 1500.0
+    start_m[row, 64] = notch_m
+    start_m[0, :] = start_m[-1, :] = start_m[:, 0] = start_m[:, -1] = 1500.0
+    start_m[0, 96] = rim_m
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T13 chain",
+        ["--layers=uplift", "--steps=30", "--perturb-m=0", f"--lake-evap-m={evap0}", "--lake-seep-scale=0",
+         f"--sea-level-temp-c={temp_c}", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    h = np.load(out_dir / "height_m.npy").astype(np.float64)
+    water = np.load(out_dir / "water_surface_m.npy").astype(np.float64)
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    lake = np.load(out_dir / "lake_state.npy") > 0.5
+    area_u = int((start_m[1:-1, 1:64] < notch_m).sum())
+    evap_u = evap0 * (temp_c - 0.0065 * notch_m) / 20.0
+    # D's lowest saddle is the notch too (it is closed below it), so both evaporate at the notch temperature.
+    evap_d = evap_u
+    inflow = float((ny - 2) * (nx - 2))
+    expected_d = (inflow - evap_u * area_u) / evap_d
+    lake_d = int(lake[1:-1, 65:-1].sum())
+    err = abs(lake_d - expected_d) / expected_d
+    return err, f"chain D {lake_d}/{expected_d:.0f} ({err*100:.1f}%)", breaks
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -691,6 +780,7 @@ def main() -> int:
     results.append(test_t10_fastscape_core())
     results.append(test_t11_sediment_steady_state())
     results.append(test_t12_roering_hillslope())
+    results.append(test_t13_lake_water_balance())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

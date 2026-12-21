@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <ratio>
@@ -42,7 +43,7 @@ namespace
         GraphicsResource SedSupply;
         GraphicsResource AnchorU;
         GraphicsResource LakeWater;
-        GraphicsResource LakeClosed;
+        GraphicsResource LakeState;
         GraphicsResource LakeEpoch;
         GraphicsResource KMult;
         GraphicsResource Precip;
@@ -125,6 +126,7 @@ namespace
     // (deadbeat). Bilinear weights between block centres spread the correction over the cells.
     constexpr int32_t k_AnchorWindowSteps = 25;
     constexpr double k_AnchorMaxRateMYr = 2.0e-3;
+    constexpr double k_AnchorFloorWeight = 0.1;
 
     struct AnchorController
     {
@@ -167,6 +169,8 @@ namespace
             const size_t blockCount = static_cast<size_t>(BlocksX * BlocksY);
             std::vector<double> sum(blockCount, 0.0);
             std::vector<int32_t> count(blockCount, 0);
+            std::vector<double> lowH(blockCount, std::numeric_limits<double>::infinity());
+            std::vector<double> highH(blockCount, -std::numeric_limits<double>::infinity());
 
             for (int32_t y = 1; y + 1 < Height; ++y)
             {
@@ -179,8 +183,11 @@ namespace
                     }
 
                     const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
-                    sum[b] += static_cast<double>(bed[i] + sed[i]) - static_cast<double>(patch.AnchorTargetH[i]);
+                    const double hCell = static_cast<double>(bed[i] + sed[i]);
+                    sum[b] += hCell - static_cast<double>(patch.AnchorTargetH[i]);
                     ++count[b];
+                    lowH[b] = std::min(lowH[b], hCell);
+                    highH[b] = std::max(highH[b], hCell);
                 }
             }
 
@@ -214,6 +221,30 @@ namespace
             ++Updates;
             const double toU = (UpliftScale > 0.0) ? (1.0 / UpliftScale) : 0.0;
 
+            // Within a block the correction goes mostly to high ground: weight k_AnchorFloorWeight + (h - low) /
+            // (high - low), scaled to a block mean of 1. A uniform correction moved valley floors too and dammed
+            // valleys. The block low, span and scale are interpolated between block centres like the rate: taken per
+            // block, the weight jumped at block edges and printed the blocks into the terrain as flats and square lakes.
+            std::vector<double> norm(blockCount, 0.0);
+            for (int32_t y = 1; y + 1 < Height; ++y)
+            {
+                for (int32_t x = 1; x + 1 < Width; ++x)
+                {
+                    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x);
+                    const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
+                    if (count[b] > 0 && patch.OceanBase[i] < sea_level_m && patch.AnchorTargetH[i] > sea_level_m)
+                    {
+                        const double span = std::max(highH[b] - lowH[b], 1.0);
+                        norm[b] += k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - lowH[b]) / span);
+                    }
+                }
+            }
+
+            for (size_t b = 0u; b < blockCount; ++b)
+            {
+                norm[b] = (count[b] > 0) ? (static_cast<double>(count[b]) / norm[b]) : 0.0;
+            }
+
             for (int32_t y = 0; y < Height; ++y)
             {
                 const double by = std::clamp(((static_cast<double>(y) + 0.5) / static_cast<double>(BlockCells)) - 0.5, 0.0, static_cast<double>(BlocksY - 1));
@@ -231,7 +262,37 @@ namespace
                     const double r01 = Rate[(static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x0)];
                     const double r11 = Rate[(static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x1)];
                     const double r = ((1.0 - fy) * (((1.0 - fx) * r00) + (fx * r10))) + (fy * (((1.0 - fx) * r01) + (fx * r11)));
-                    CellU[(static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x)] = static_cast<float>(r * toU);
+                    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x);
+                    const std::array<size_t, 4> corner{
+                        (static_cast<size_t>(y0) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x0),
+                        (static_cast<size_t>(y0) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x1),
+                        (static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x0),
+                        (static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x1),
+                    };
+                    const std::array<double, 4> bw{ (1.0 - fy) * (1.0 - fx), (1.0 - fy) * fx, fy * (1.0 - fx), fy * fx };
+                    double wSum = 0.0;
+                    double low = 0.0;
+                    double span = 0.0;
+                    double scale = 0.0;
+                    for (size_t k = 0u; k < 4u; ++k)
+                    {
+                        if (count[corner[k]] > 0)
+                        {
+                            wSum += bw[k];
+                            low += bw[k] * lowH[corner[k]];
+                            span += bw[k] * std::max(highH[corner[k]] - lowH[corner[k]], 1.0);
+                            scale += bw[k] * norm[corner[k]];
+                        }
+                    }
+                    double weight = 1.0;
+                    if (wSum > 1.0e-9)
+                    {
+                        low /= wSum;
+                        span /= wSum;
+                        scale /= wSum;
+                        weight = scale * std::max(k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - low) / span), k_AnchorFloorWeight);
+                    }
+                    CellU[i] = static_cast<float>(r * weight * toU);
                 }
             }
             }
@@ -261,7 +322,8 @@ namespace
                                    const planet::erosion::UniformsHost& uniforms,
                                    std::span<const float> bed,
                                    std::span<const float> sed,
-                                   planet::erosion::LakeStats& out_stats)
+                                   planet::erosion::LakeStats& out_stats,
+                                   std::vector<float>& out_lake_state)
     {
         using namespace planet::erosion;
         const size_t n = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
@@ -307,6 +369,7 @@ namespace
             .Height = patch.Height,
             .GroundH = ground,
             .SedimentH = sed,
+            .IceH = ice,
             .IsSeed = isSeed,
             .WaterSource = source,
             .RockLayer = rockLayer,
@@ -321,12 +384,13 @@ namespace
             .FillEpsM = uniforms.FillEpsM,
         };
         std::vector<float> water(n, 0.0f);
-        std::vector<float> closed(n, 0.0f);
-        out_stats = SolveLakes(in, params, water, closed);
+        std::vector<float>& state = out_lake_state;
+        state.assign(n, 0.0f);
+        out_stats = SolveLakes(in, params, water, state);
         const std::array<uint32_t, 1> epoch{ stepState[0] + 1u };
 
         return WriteHostBuffer(resources, bufs.LakeWater, std::as_bytes(std::span{ water })) &&
-               WriteHostBuffer(resources, bufs.LakeClosed, std::as_bytes(std::span{ closed })) &&
+               WriteHostBuffer(resources, bufs.LakeState, std::as_bytes(std::span{ state })) &&
                WriteHostBuffer(resources, bufs.LakeEpoch, std::as_bytes(std::span{ epoch }));
     }
 }
@@ -610,9 +674,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeWater,
                                        std::as_bytes(std::span{ anchorZero }),
                                        k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeWater", bufs.LakeWater) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeClosed,
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeState,
                                        std::as_bytes(std::span{ anchorZero }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeClosed", bufs.LakeClosed) &&
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeState", bufs.LakeState) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeEpoch,
                                        std::as_bytes(std::span{ k_NoLakeEpoch }),
                                        k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeEpoch", bufs.LakeEpoch) &&
@@ -799,6 +863,7 @@ namespace planet::erosion
         std::vector<float> anchorBed(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> anchorSed(static_cast<size_t>(cellCount), 0.0f);
         LakeStats lakeStats{};
+        std::vector<float> lakeState;
 
         if (anchoring)
         {
@@ -865,7 +930,7 @@ namespace planet::erosion
                 }
             }
 
-            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, lakeStats))
+            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, lakeStats, lakeState))
             {
                 std::cerr << "PlanetErosionPatch: lake update failed\n";
                 graph.reset();
@@ -1042,6 +1107,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "ice_flux_m3yr.npy", patch.Height, patch.Width, iceFluxOut) &&
             WriteNpyFloat2D(output_dir / "water_surface_m.npy", patch.Height, patch.Width, waterOut) &&
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
+            (lakeState.empty() || WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakeState)) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
@@ -1088,7 +1154,7 @@ namespace
             bufs.SedSupply,
             bufs.AnchorU,
             bufs.LakeWater,
-            bufs.LakeClosed,
+            bufs.LakeState,
             bufs.LakeEpoch,
             bufs.KMult,
             bufs.Precip,

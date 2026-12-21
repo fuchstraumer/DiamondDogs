@@ -66,10 +66,21 @@ validation messages. Cost: the L1 west sediment plain (mostly drift) is gone. Ru
 `base/anchor8_sheet.png`, images `lookdev_anchor/`. Mailbox latest #84. Block 16 (`base/anchor16`): drift -3 / 0 m,
 rms 273 / 119 m, 0 breaks; smoother, but still no wide plain, and slopes and curvature drop further from the DEMs.
 
-**Next turn:** lookdev knobs: strata contrast, 5-20 km K variation, fine orographic rain. Wide valley floors must now
-come from physics inside a block (S2 lakes trapping Qs), not from drift.
+**Round 5b: S2 lakes done, uncommitted** (README "Lakes S2"; ErosionLakes.cpp, fill-spill-merge in double; her review
+found the faults of the first version). Anchoring now height-weighted (continuous between blocks); no lakes on ice.
+`base/lakes8d`: 0 breaks, drift -3 / +3 m, suite 13/13 (T13 exact). Lakes on 4.3 / 4.6 % of L1/L2 land, one deeper
+than 100 m per level. L0 has thin lakes along river channels (small area): check for in-channel deposition steps.
+Maps: `lookdev_lakes2/` (`scripts/erosion/lake_map.py`). Mailbox latest #86.
 
-**Open:** S2 (lakes trap Qs, bars, islets); sediment K spread rung; Neon's ladder; DEM tools assume 3 levels.
+**Open decision (hers):** anchoring weight. Uniform (lakes8b: L2 slope p50 17.0 deg, a few dammed valley lakes) vs
+ridge-weighted (lakes8d, current code: clean lakes, L2 slope p50 12.3 deg against DEM 16.8-24). Neither is clearly right.
+Run and render commands: `scripts/erosion/README.md`, "Running and looking at runs" (`run_cand1.ps1`, `drift_check.py`,
+`lake_map.py`).
+
+**Next turn:** her anchoring decision, L0 channel lakes, then lookdev knobs (strata contrast, 5-20 km K variation, fine orographic
+rain). Dry world and wind (aeolian) erosion: her idea, later.
+
+**Open:** bars and islets (S3 marine); sediment K spread rung; Neon's ladder; DEM tools assume 3 levels.
 
 ## 4. Erosion state (cand1 test patch, 2026-12-20)
 

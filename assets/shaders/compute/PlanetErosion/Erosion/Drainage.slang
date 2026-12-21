@@ -173,7 +173,7 @@ void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
     const float water = WaterHIn[idx];
 
     // A closed lake below the sea (a Dead Sea) is not the ocean.
-    if ((water < CurrentSeaLevelM()) && (LakeClosedIn[idx] < 0.5))
+    if ((water < CurrentSeaLevelM()) && (LakeStateIn[idx] < 1.5))
     {
         OceanBaseRW[idx] = min(OceanBaseRW[idx], water);
     }
@@ -378,15 +378,18 @@ internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 
-    // S2: standing water exists only where the host water balance put it (erosion README, "Lakes S2"), so every lake
-    // cell traps up to its surface. The deepest cell of a closed basin (LakeClosed 2) is its only sink: it keeps all it
-    // gets. Other cells with no receiver (float flats) must not, or one cell takes a whole river and grows a tower.
-    if (LakeClosedIn[idx] > 1.5)
+    // S2: standing water exists only on the cells the host water balance marks as lake (erosion README, "Lakes S2"),
+    // and each traps up to its surface; eps water on a dry flat is not a lake. The sink of a closed basin (state 3)
+    // keeps all it gets. Other cells with no receiver (float flats) must not, or one cell takes a whole river and
+    // grows a tower.
+    const float lakeState = LakeStateIn[idx];
+
+    if (lakeState > 2.5)
     {
         return 0.0;
     }
 
-    if (depth > 0.01)
+    if ((lakeState > 0.5) && (depth > 0.0))
     {
         return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
     }

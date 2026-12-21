@@ -216,6 +216,43 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
   `AnchorU` (a host-visible buffer, written only after a readback has waited for the graph), and the uplift pass,
   the fill start and the audit all use U + AnchorU. The ledger books it as uplift, so it adds no breaks.
 - It moves mass up or down only at the block scale. Inside a block the fine physics shapes the valleys and basins.
+- Inside a block the correction goes mostly to high ground: weight 0.1 + (h - low) / (high - low), scaled to a block
+  mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
+  block low, span and scale are interpolated between block centres like the rate: taken per block, the weight
+  jumped at block edges and printed the blocks into the terrain as flat rectangles and square lakes.
+
+## Lakes S2 (`--lakes`, 2026-12-20)
+
+A hollow holds a lake only if its water balance says so. Every 25 steps the host reads the terrain and solves
+fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
+
+- **Pools.** Each cell drains to its steepest lower neighbour. A flat drains breadth first to its lower edge, and a flat
+  with no lower edge is one pit. Every cell joins the pool of the pit (or the ocean) it drains to. Two pools touch at
+  a saddle, the lowest max(g_i, g_j) over their shared edge.
+- **Balance.** A pool fills until its inflow equals its loss, (E + seepage) x lake area. Inflow is the precipitation
+  on its catchment plus what full pools upstream pass on (their inflow minus their own loss). If the loss at the
+  lowest saddle is still smaller, the pool is full and spills there. Two full pools that spill into each other merge
+  into one lake and are solved again.
+- **Evaporation** E = `--lake-evap-m` x max(T, 0) / 20 C (default 1.2 m/yr), T from the sea-level temperature and a
+  lapse rate of 6.5 C/km at the pool's spill height (an approximation: the lake surface is lower). No humidity term.
+  `--lake-evap-m=0` with `--lake-seep-scale=0` keeps every hollow full; a dry world sets both high.
+- **Seepage** per rock family of the floor (`k_FamilySeepMYr`: limestone 2 m/yr, mafic volcanic 1, sandstone and
+  regolith 0.5, shale 0.005), times `--lake-seep-scale`. Lake mud seals the floor: 5 m of sediment brings it to 0.01.
+- **Output to the GPU.** `LakeWater` is the water surface for the warm fill pass of the next step (`LakeEpoch` names
+  that step), and `LakeState` is 0 dry, 1 open lake, 2 closed lake, 3 the sink of a closed lake or dry basin. Lake
+  cells step up one float ulp per cell from the sink (closed) or from the outlet (open): the smallest slope the
+  float surface holds, about 1 cm over 100 cells at 2 km. Dry land gets the usual eps routing fill.
+- **Sediment.** Only lake cells (state 1 to 3) trap, up to their surface; eps water on a dry flat is not a lake. The
+  sink (3) keeps all it gets. A cell with no receiver for any other reason (a float flat) does not: that rule made
+  65 km towers in the first run, where one cell took a whole river each step.
+- **Ocean.** Closed lakes (2, 3) below the sea are not flooded by the ocean update (a Dead Sea).
+- Test T13: a bowl (lake area = Q / (E a), exact) and two bowls in a chain (the lower lake holds all the inflow less
+  what the upper lake loses, exact). The first version took one branch of the flood tree as the inflow (-24 %).
+- Ice: a cell under more than 1 m of ice is never lake and adds no loss, so a hollow in a glacier surface fills and
+  spills. Counting ground with ice made 1 to 3 cell "lakes" up to 700 m deep on L1 and L2.
+- Output `lake_state.npy` (the last update). `scripts/erosion/lake_map.py <level dir> --out X.png --contour-m N` draws a
+  topographic map: hillshade, hypsometric tint, contours, open lakes blue and closed lakes teal by depth, the bed's
+  shading fading as exp(-depth / 25 m).
 
 ## Rates per step
 

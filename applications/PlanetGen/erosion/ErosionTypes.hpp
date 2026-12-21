@@ -347,7 +347,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> SedSupply{ "Erosion.SedSupply" };
         constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };
         constexpr loom::ResourceKey<loom::Buffer> LakeWater{ "Erosion.LakeWater" };
-        constexpr loom::ResourceKey<loom::Buffer> LakeClosed{ "Erosion.LakeClosed" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeState{ "Erosion.LakeState" };
         constexpr loom::ResourceKey<loom::Buffer> LakeEpoch{ "Erosion.LakeEpoch" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
