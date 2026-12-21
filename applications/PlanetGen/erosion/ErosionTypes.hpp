@@ -189,6 +189,10 @@ namespace planet::erosion
         double MaxDevM;
         // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
         int32_t AnchorBlock;
+        // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
+        bool Lakes;
+        double LakeEvapM;
+        double LakeSeepScale;
         int32_t CascadeLevels;
         double RoiCenterX;
         double RoiCenterY;
@@ -342,6 +346,9 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> UpliftRate{ "Erosion.UpliftRate" };
         constexpr loom::ResourceKey<loom::Buffer> SedSupply{ "Erosion.SedSupply" };
         constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeWater{ "Erosion.LakeWater" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeClosed{ "Erosion.LakeClosed" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeEpoch{ "Erosion.LakeEpoch" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
         constexpr loom::ResourceKey<loom::Buffer> PrecipBase{ "Erosion.PrecipBase" };

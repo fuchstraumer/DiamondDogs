@@ -5,6 +5,7 @@
 #include "ErosionGpu.hpp"
 #include "ErosionGraph.hpp"
 #include "ErosionIo.hpp"
+#include "ErosionLakes.hpp"
 #include "ErosionLedger.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
@@ -40,6 +41,9 @@ namespace
         GraphicsResource UpliftRate;
         GraphicsResource SedSupply;
         GraphicsResource AnchorU;
+        GraphicsResource LakeWater;
+        GraphicsResource LakeClosed;
+        GraphicsResource LakeEpoch;
         GraphicsResource KMult;
         GraphicsResource Precip;
         GraphicsResource PrecipBase;
@@ -245,6 +249,85 @@ namespace
         std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
         rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
         return resources.Wait(unmapReply, planet::erosion::k_TimeoutNs) == rhi::FutureState::Complete;
+    }
+
+    // S2: reads the rest of the state, solves the lake water balance on the host, and hands the water surface to the
+    // warm fill pass of the next step (LakeEpoch = the StepState value that step will have).
+    [[nodiscard]] bool UpdateLakes(ResourceContext& resources,
+                                   const loom::Graph& graph,
+                                   const SimBuffers& bufs,
+                                   const planet::erosion::PatchData& patch,
+                                   const planet::erosion::RunOptions& options,
+                                   const planet::erosion::UniformsHost& uniforms,
+                                   std::span<const float> bed,
+                                   std::span<const float> sed,
+                                   planet::erosion::LakeStats& out_stats)
+    {
+        using namespace planet::erosion;
+        const size_t n = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
+        std::vector<float> ice(n, 0.0f);
+        std::vector<float> precip(n, 0.0f);
+        std::vector<float> oceanBase(n, 0.0f);
+        std::vector<uint32_t> rockLayer(n, 0u);
+        std::array<uint32_t, 1> stepState{ 0u };
+
+        const bool readOk =
+            ReadbackBytes(resources, graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ ice })) &&
+            ReadbackBytes(resources, graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precip })) &&
+            ReadbackBytes(resources, graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBase })) &&
+            ReadbackBytes(resources, graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ rockLayer })) &&
+            ReadbackBytes(resources, graph, bufs.StepState, bufs.Readback, std::as_writable_bytes(std::span{ stepState }));
+
+        if (!readOk)
+        {
+            return false;
+        }
+
+        const double stepsDone = static_cast<double>(std::max(stepState[0], 1u) - 1u);
+        const double seaM = options.SeaLevelOffsetM +
+            (options.SeaSwingM * std::sin(2.0 * std::numbers::pi * stepsDone * options.DtYr / std::max(options.SeaPeriodYr, 1.0)));
+        std::vector<float> ground(n, 0.0f);
+        std::vector<uint8_t> isSeed(n, 0u);
+        std::vector<float> source(n, 0.0f);
+
+        for (int32_t y = 0; y < patch.Height; ++y)
+        {
+            for (int32_t x = 0; x < patch.Width; ++x)
+            {
+                const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
+                const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
+                ground[i] = bed[i] + sed[i] + ice[i];
+                isSeed[i] = (border || (static_cast<double>(oceanBase[i]) < seaM)) ? 1u : 0u;
+                source[i] = (uniforms.CellAreaM2 * precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
+            }
+        }
+
+        const LakeInputs in{
+            .Width = patch.Width,
+            .Height = patch.Height,
+            .GroundH = ground,
+            .SedimentH = sed,
+            .IsSeed = isSeed,
+            .WaterSource = source,
+            .RockLayer = rockLayer,
+            .Strata = patch.HasStrata ? &patch.StrataGpu : nullptr,
+        };
+        const LakeParams params{
+            .EvapM0 = options.LakeEvapM,
+            .SeepScale = options.LakeSeepScale,
+            .SeaLevelTempC = static_cast<double>(uniforms.SeaLevelTempC),
+            .SeaLevelM = seaM,
+            .CellAreaM2 = static_cast<double>(uniforms.CellAreaM2),
+            .FillEpsM = uniforms.FillEpsM,
+        };
+        std::vector<float> water(n, 0.0f);
+        std::vector<float> closed(n, 0.0f);
+        out_stats = SolveLakes(in, params, water, closed);
+        const std::array<uint32_t, 1> epoch{ stepState[0] + 1u };
+
+        return WriteHostBuffer(resources, bufs.LakeWater, std::as_bytes(std::span{ water })) &&
+               WriteHostBuffer(resources, bufs.LakeClosed, std::as_bytes(std::span{ closed })) &&
+               WriteHostBuffer(resources, bufs.LakeEpoch, std::as_bytes(std::span{ epoch }));
     }
 }
 
@@ -507,6 +590,7 @@ namespace planet::erosion
 
         SimBuffers bufs{};
         const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
+        const std::array<uint32_t, 1> k_NoLakeEpoch{ 0xFFFFFFFFu };
         const bool uploaded =
             CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
                                        std::as_bytes(std::span{ &uniforms, 1u }),
@@ -523,6 +607,15 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::AnchorU,
                                        std::as_bytes(std::span{ anchorZero }),
                                        k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.AnchorU", bufs.AnchorU) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeWater,
+                                       std::as_bytes(std::span{ anchorZero }),
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeWater", bufs.LakeWater) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeClosed,
+                                       std::as_bytes(std::span{ anchorZero }),
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeClosed", bufs.LakeClosed) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeEpoch,
+                                       std::as_bytes(std::span{ k_NoLakeEpoch }),
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeEpoch", bufs.LakeEpoch) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::KMult,
                                        std::as_bytes(std::span{ patch.KMult }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.KMult", bufs.KMult) &&
@@ -703,14 +796,13 @@ namespace planet::erosion
 
         const bool anchoring = !patch.AnchorTargetH.empty() && (uniforms.UpliftScale > 0.0f);
         AnchorController anchor{};
-        std::vector<float> anchorBed;
-        std::vector<float> anchorSed;
+        std::vector<float> anchorBed(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<float> anchorSed(static_cast<size_t>(cellCount), 0.0f);
+        LakeStats lakeStats{};
 
         if (anchoring)
         {
             anchor.Init(patch, options.DtYr, static_cast<double>(uniforms.UpliftScale));
-            anchorBed.assign(static_cast<size_t>(cellCount), 0.0f);
-            anchorSed.assign(static_cast<size_t>(cellCount), 0.0f);
         }
 
         const auto t0 = std::chrono::steady_clock::now();
@@ -754,22 +846,35 @@ namespace planet::erosion
                 }
             }
 
-            const bool anchorNow = anchoring && (step + 1 < options.Steps) && ((step == 0) || (((step + 1) % k_AnchorWindowSteps) == 0));
+            const bool windowEnd = (step + 1 < options.Steps) && ((step == 0) || (((step + 1) % k_AnchorWindowSteps) == 0));
+            const bool anchorNow = anchoring && windowEnd;
+            const bool lakesNow = options.Lakes && windowEnd;
 
-            if (anchorNow)
+            if (anchorNow || lakesNow)
             {
-                const bool anchorOk =
+                const bool stateOk =
                     ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ anchorBed })) &&
                     ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ anchorSed }));
 
-                if (!anchorOk)
+                if (!stateOk)
                 {
-                    std::cerr << "PlanetErosionPatch: anchor readback failed\n";
+                    std::cerr << "PlanetErosionPatch: window readback failed\n";
                     graph.reset();
                     DestroyBuffers(resources, bufs);
                     return false;
                 }
+            }
 
+            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, lakeStats))
+            {
+                std::cerr << "PlanetErosionPatch: lake update failed\n";
+                graph.reset();
+                DestroyBuffers(resources, bufs);
+                return false;
+            }
+
+            if (anchorNow)
+            {
                 anchor.Update(patch, anchorBed, anchorSed, static_cast<float>(options.SeaLevelOffsetM));
 
                 if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ anchor.CellU })))
@@ -780,6 +885,14 @@ namespace planet::erosion
                     return false;
                 }
             }
+        }
+
+        if (options.Lakes)
+        {
+            std::cout << std::format(
+                "PlanetErosionPatch: lakes (last update) {} depressions: {} open ({} cells), {} closed ({} cells, deepest {:.1f} m), {} dry\n",
+                lakeStats.Depressions, lakeStats.OpenLakes, lakeStats.OpenCells, lakeStats.ClosedLakes, lakeStats.ClosedCells,
+                lakeStats.MaxClosedDepthM, lakeStats.DryBasins);
         }
 
         if (anchoring)
@@ -974,6 +1087,9 @@ namespace
             bufs.UpliftRate,
             bufs.SedSupply,
             bufs.AnchorU,
+            bufs.LakeWater,
+            bufs.LakeClosed,
+            bufs.LakeEpoch,
             bufs.KMult,
             bufs.Precip,
             bufs.PrecipBase,

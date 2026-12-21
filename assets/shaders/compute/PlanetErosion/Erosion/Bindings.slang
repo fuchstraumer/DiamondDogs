@@ -75,6 +75,15 @@ StructuredBuffer<float> SedSupplyIn;
 // Block-mean anchoring: the host adds this U correction on fine levels (zero elsewhere).
 [ls_resource_tags("SameAs:AnchorU")]
 StructuredBuffer<float> AnchorUIn;
+// S2 lakes: the host water balance writes the water surface (LakeWater) for the step whose StepState equals
+// LakeEpoch[0], and marks closed-lake cells (LakeClosed 1; 2 on the deepest cell, the basin's sink) so that the ocean
+// update does not flood them.
+[ls_resource_tags("SameAs:LakeWater")]
+StructuredBuffer<float> LakeWaterIn;
+[ls_resource_tags("SameAs:LakeClosed")]
+StructuredBuffer<float> LakeClosedIn;
+[ls_resource_tags("SameAs:LakeEpoch")]
+StructuredBuffer<uint> LakeEpochIn;
 
 [ls_resource_tags("SameAs:KMult")]
 StructuredBuffer<float> KMultIn;

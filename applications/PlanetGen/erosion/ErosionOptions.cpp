@@ -74,6 +74,9 @@ namespace planet::erosion
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
             .AnchorBlock = 0,
+            .Lakes = true,
+            .LakeEvapM = 1.2,
+            .LakeSeepScale = 1.0,
             .CascadeLevels = 1,
             .RoiCenterX = 0.5,
             .RoiCenterY = 0.5,
@@ -495,6 +498,32 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--lakes")
+            {
+                int32_t on = 0;
+                if (!ParseInt32(val, on) || on < 0 || on > 1)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lakes '{}'\n", val);
+                    return false;
+                }
+                out_options.Lakes = (on != 0);
+            }
+            else if (key == "--lake-evap-m")
+            {
+                if (!ParseDouble(val, out_options.LakeEvapM) || out_options.LakeEvapM < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-evap-m '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (key == "--lake-seep-scale")
+            {
+                if (!ParseDouble(val, out_options.LakeSeepScale) || out_options.LakeSeepScale < 0.0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-seep-scale '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--anchor-block")
             {
                 if (!ParseInt32(val, out_options.AnchorBlock) || out_options.AnchorBlock < 0)
@@ -846,6 +875,9 @@ namespace
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
+            "  --lakes=0|1              S2 lake water balance every 25 steps (default 1)\n"
+            "  --lake-evap-m=F          lake evaporation at 20 C, m/yr (default 1.2)\n"
+            "  --lake-seep-scale=F      multiplier on the rock seepage table (default 1)\n"
             "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"
             "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"

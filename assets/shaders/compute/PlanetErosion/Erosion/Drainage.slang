@@ -9,7 +9,10 @@ implementing ErosionPatch;
 internal float FillStartWater(uint idx, float g, float lift_scale)
 {
     const float lift = lift_scale * max((UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr, 0.0);
-    return max(g, ScalarSrcIn[idx] + lift);
+    // On the step after a lake update, the warm pass starts from the host water balance instead of the last water.
+    const bool lakeStart = (lift_scale > 0.5) && (LakeEpochIn[0] == StepStateIn[0]);
+    const float start = lakeStart ? LakeWaterIn[idx] : ScalarSrcIn[idx];
+    return max(g, start + lift);
 }
 
 internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
@@ -169,7 +172,8 @@ void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = CellIndex(tid.x, tid.y, Uniforms.Width);
     const float water = WaterHIn[idx];
 
-    if (water < CurrentSeaLevelM())
+    // A closed lake below the sea (a Dead Sea) is not the ocean.
+    if ((water < CurrentSeaLevelM()) && (LakeClosedIn[idx] < 0.5))
     {
         OceanBaseRW[idx] = min(OceanBaseRW[idx], water);
     }
@@ -366,18 +370,23 @@ internal float SedKeepFraction(uint idx)
     return 1.0 / (1.0 + (max(Uniforms.DepositionG, 0.0) * Uniforms.CellAreaM2 / q));
 }
 
-// Sediment that leaves a cell, from the volume that enters it (m3/yr). A below-sea lake cell (the filled water surface
-// is above the ground and below the sea) traps everything until it is full to its spill height, then passes the rest on. Other cells keep the
-// Yuan 2019 fraction. ground_h must be the same value in the flux gather and the deposit pass. The water surface was
+// Sediment that leaves a cell, from the volume that enters it (m3/yr). A lake cell traps everything until it is full
+// to its surface, then passes the rest on. Other cells keep the Yuan 2019 fraction. ground_h must be the same value in the flux gather and the deposit pass. The water surface was
 // filled before this step's cuts, so the cuts are added back: a river cut is not a lake.
 internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
 {
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 
-    // Only closed basins whose water surface is below the sea trap everything. Filling every small pit to its spill
-    // height made flat sediment tables on the hillsides.
-    if ((depth > 0.01) && (WaterHIn[idx] < CurrentSeaLevelM()))
+    // S2: standing water exists only where the host water balance put it (erosion README, "Lakes S2"), so every lake
+    // cell traps up to its surface. The deepest cell of a closed basin (LakeClosed 2) is its only sink: it keeps all it
+    // gets. Other cells with no receiver (float flats) must not, or one cell takes a whole river and grows a tower.
+    if (LakeClosedIn[idx] > 1.5)
+    {
+        return 0.0;
+    }
+
+    if (depth > 0.01)
     {
         return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
     }
