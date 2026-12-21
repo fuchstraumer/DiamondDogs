@@ -77,9 +77,16 @@ namespace planet::erosion
         float SeaLevelTempC;
         float LateralStrength;
         float SedimentKFactor;
+
+        // Periglacial frost: at the -2 C peak, K, D and the talus tangent scale by 1 + KBoost, 1 + DiffBoost and
+        // 1 - TalusCut. The host diffusion CFL reads DiffBoost too.
+        float FrostKBoost;
+        float FrostDiffBoost;
+        float FrostTalusCut;
+        float FrostPad;
     };
 
-    static_assert(sizeof(UniformsHost) == 160u);
+    static_assert(sizeof(UniformsHost) == 176u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -325,7 +332,8 @@ namespace planet::erosion
         bool EnableTransport{ false };
         bool EnableOrographic{ false };
         int32_t OroFftSize{ 1024 };
-        float OroDxEffM{ 1000.0f };
+        float OroDxEffXM{ 1000.0f };
+        float OroDxEffYM{ 1000.0f };
         float OroWindMsX{ 12.0f };
         float OroWindMsY{ 0.0f };
         float OroTauS{ 1000.0f };

@@ -18,6 +18,7 @@
 #include "geo/Strata.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -125,6 +126,9 @@ namespace
     // terrain, takes the land mean of (height - coarse final height) in each block, and sets a U correction per block
     // that removes the error over the next window and cancels the drift that it measured in the last window
     // (deadbeat). Bilinear weights between block centres spread the correction over the cells.
+    constexpr float k_FrostKBoost = 1.25f;
+    constexpr float k_FrostDiffBoost = 0.60f;
+    constexpr float k_FrostTalusCut = 0.15f;
     constexpr int32_t k_AnchorWindowSteps = 25;
     constexpr double k_AnchorMaxRateMYr = 2.0e-3;
     constexpr double k_AnchorFloorWeight = 0.1;
@@ -332,7 +336,7 @@ namespace
         std::vector<float> precip(n, 0.0f);
         std::vector<float> oceanBase(n, 0.0f);
         std::vector<uint32_t> rockLayer(n, 0u);
-        std::array<uint32_t, 1> stepState{ 0u };
+        std::array<uint32_t, 2> stepState{ 0u, 0u };
 
         const bool readOk =
             ReadbackBytes(resources, graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ ice })) &&
@@ -346,9 +350,8 @@ namespace
             return false;
         }
 
-        const double stepsDone = static_cast<double>(std::max(stepState[0], 1u) - 1u);
-        const double seaM = options.SeaLevelOffsetM +
-            (options.SeaSwingM * std::sin(2.0 * std::numbers::pi * stepsDone * options.DtYr / std::max(options.SeaPeriodYr, 1.0)));
+        // The GPU's sea level of this step (ErosionStepAdvanceCS), so the seeds match IsOceanCell cell for cell.
+        const float seaM = std::bit_cast<float>(stepState[1]);
         std::vector<float> ground(n, 0.0f);
         std::vector<uint8_t> isSeed(n, 0u);
         std::vector<float> source(n, 0.0f);
@@ -360,7 +363,7 @@ namespace
                 const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
                 const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
                 ground[i] = bed[i] + sed[i] + ice[i];
-                isSeed[i] = (border || (static_cast<double>(oceanBase[i]) < seaM)) ? 1u : 0u;
+                isSeed[i] = (border || (oceanBase[i] < seaM)) ? 1u : 0u;
                 source[i] = (uniforms.CellAreaM2 * precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
             }
         }
@@ -417,8 +420,8 @@ namespace planet::erosion
 
             for (uint32_t i = 0u; i < totalLayers; ++i)
             {
-                // Rock[3] multiplies the base diffusivity in ErosionStrataCS; frost adds up to 1.6x more.
-                maxDiffusivity = std::max(maxDiffusivity, 1.6 * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
+                // Rock[3] multiplies the base diffusivity in ErosionStrataCS; frost multiplies it by up to 1 + DiffBoost.
+                maxDiffusivity = std::max(maxDiffusivity, (1.0 + static_cast<double>(k_FrostDiffBoost)) * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
             }
         }
 
@@ -473,10 +476,20 @@ namespace planet::erosion
         const float windLen = std::hypot(windRawX, windRawY);
         const float oroWindDirX = (windLen > 1.0e-6f) ? (windRawX / windLen) : 1.0f;
         const float oroWindDirY = (windLen > 1.0e-6f) ? (windRawY / windLen) : 0.0f;
-        const int32_t maxDim = std::max(patch.Width, patch.Height);
-        const float oroDxEffM = (maxDim > oroFftSize)
-            ? static_cast<float>(patch.DxM * (static_cast<double>(maxDim) / static_cast<double>(oroFftSize)))
+        // A patch larger than the FFT on either axis is resampled to N x N (ErosionOrographicPackCS), each axis by
+        // its own factor.
+        const bool oroResample = (patch.Width > oroFftSize) || (patch.Height > oroFftSize);
+        const float oroDxEffXM = oroResample
+            ? static_cast<float>(patch.DxM * (static_cast<double>(patch.Width) / static_cast<double>(oroFftSize)))
             : static_cast<float>(patch.DxM);
+        const float oroDxEffYM = oroResample
+            ? static_cast<float>(patch.DxM * (static_cast<double>(patch.Height) / static_cast<double>(oroFftSize)))
+            : static_cast<float>(patch.DxM);
+
+        if (enableOrographic && windLen <= 1.0e-6f)
+        {
+            std::cerr << "PlanetErosionPatch: warning: the wind is zero; orographic precipitation uses a wind toward +x\n";
+        }
 
         double oroPadSum = 0.0;
         int64_t oroPadCount = 0;
@@ -527,7 +540,8 @@ namespace planet::erosion
             .EnableTransport = layerFluvial && (options.DepositionG > 0.0),
             .EnableOrographic = enableOrographic,
             .OroFftSize = oroFftSize,
-            .OroDxEffM = oroDxEffM,
+            .OroDxEffXM = oroDxEffXM,
+            .OroDxEffYM = oroDxEffYM,
             .OroWindMsX = static_cast<float>(options.OrographicWindMs) * oroWindDirX,
             .OroWindMsY = static_cast<float>(options.OrographicWindMs) * oroWindDirY,
             .OroTauS = static_cast<float>(options.OrographicTauS),
@@ -602,6 +616,10 @@ namespace planet::erosion
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
             .SedimentKFactor = static_cast<float>(options.SedimentKFactor),
+            .FrostKBoost = k_FrostKBoost,
+            .FrostDiffBoost = k_FrostDiffBoost,
+            .FrostTalusCut = k_FrostTalusCut,
+            .FrostPad = 0.0f,
         };
 
         if (options.PerturbM > 0.0 &&
@@ -613,7 +631,7 @@ namespace planet::erosion
 
         const std::vector<float> zeroFloats(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<uint32_t> zeroUints(static_cast<size_t>(cellCount), 0u);
-        const std::array<uint32_t, 1> zeroStep{ 0u };
+        const std::array<uint32_t, 2> zeroStep{ 0u, std::bit_cast<uint32_t>(static_cast<float>(options.SeaLevelOffsetM)) };
         const std::vector<uint32_t> zeroProv(static_cast<size_t>(cellCount) * 4u, 0u);
         std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> initWater(static_cast<size_t>(cellCount), 0.0f);
@@ -660,7 +678,8 @@ namespace planet::erosion
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
         {
 
-            if (patch.OceanBase[i] <= k_LandSentinel * 0.5f)
+            // Land by the same rule as the seeds above and IsOceanCell: the sea at step 0 is below MarineSpillH.
+            if (!(patch.MarineSpillH[i] < static_cast<float>(options.SeaLevelOffsetM)))
             {
                 initArea[i] = (uniforms.CellAreaM2 * patch.Precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
             }

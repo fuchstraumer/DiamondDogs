@@ -14,7 +14,7 @@ void ErosionEdtInitCS(uint3 tid : SV_DispatchThreadID, uniform uint width, unifo
 
     const uint idx = CellIndex(tid.x, tid.y, width);
     const bool isOcean = ScalarSrcIn[idx] > (-1.0e30f * 0.5f);
-    ScalarDstRW[idx] = (isOcean == (targetOcean != 0u)) ? 0.0f : 1.0e20f;
+    ScalarDstRW[idx] = (isOcean == (targetOcean != 0u)) ? 0.0f : asfloat(0x7F800000u);
 }
 
 // One thread per column (isRow == 0) or per row (isRow == 1).
@@ -38,38 +38,60 @@ void ErosionEdt1DCS(uint3 tid : SV_DispatchThreadID, uniform uint width, uniform
     const float posInf = asfloat(infBits);
     const float negInf = -posInf;
 
-    int k = 0;
-    CascadeEdtVRW[vBase + 0u] = 0;
-    CascadeEdtZRW[zBase + 0u] = negInf;
-    CascadeEdtZRW[zBase + 1u] = posInf;
+    // A cell with no target is +inf and stays out of the lower envelope (a finite 1e20 stand-in gave a noisy s).
+    // q^2 - v^2 is formed as an exact integer product (q - v)(q + v).
+    int k = -1;
 
-    for (uint q = 1u; q < n; ++q)
+    for (uint q = 0u; q < n; ++q)
     {
         const uint qCell = (isRow != 0u) ? CellIndex(q, lineIdx, width) : CellIndex(lineIdx, q, width);
         const float fq = ScalarSrcIn[qCell];
-        float s = 0.0f;
 
-        while (true)
+        if (isinf(fq))
+        {
+            continue;
+        }
+
+        float s = negInf;
+
+        while (k >= 0)
         {
             const int vk = CascadeEdtVRW[vBase + uint(k)];
             const uint vCell = (isRow != 0u) ? CellIndex(uint(vk), lineIdx, width) : CellIndex(lineIdx, uint(vk), width);
             const float fv = ScalarSrcIn[vCell];
-            const float qf = float(q);
-            const float vkf = float(vk);
-            s = ((fq + (qf * qf)) - (fv + (vkf * vkf))) / (2.0f * (qf - vkf));
+            const int dq = int(q) - vk;
+            s = ((fq - fv) + float(dq * (int(q) + vk))) / float(2 * dq);
 
-            if (s > CascadeEdtZRW[zBase + uint(k)] || k == 0)
+            if (s <= CascadeEdtZRW[zBase + uint(k)])
+            {
+                --k;
+            }
+            else
             {
                 break;
             }
+        }
 
-            --k;
+        if (k < 0)
+        {
+            s = negInf;
         }
 
         ++k;
         CascadeEdtVRW[vBase + uint(k)] = int(q);
         CascadeEdtZRW[zBase + uint(k)] = s;
         CascadeEdtZRW[zBase + uint(k + 1)] = posInf;
+    }
+
+    if (k < 0)
+    {
+        for (uint q = 0u; q < n; ++q)
+        {
+            const uint qCell = (isRow != 0u) ? CellIndex(q, lineIdx, width) : CellIndex(lineIdx, q, width);
+            ScalarDstRW[qCell] = posInf;
+        }
+
+        return;
     }
 
     k = 0;
@@ -102,7 +124,10 @@ void ErosionSdfCombineCS(uint3 tid : SV_DispatchThreadID, uniform uint width, un
 
     const uint idx = CellIndex(tid.x, tid.y, width);
     const bool isOcean = ScalarSrcIn[idx] > (-1.0e30f * 0.5f);
-    ScalarDstRW[idx] = isOcean ? -sqrt(CascadeDistBIn[idx]) : sqrt(CascadeDistAIn[idx]);
+    // The coast lies half a cell past the last cell centre of each side (as ComputeSignedDistanceField). A patch with
+    // no cell of the other side gives +inf; the cap keeps the upsample (negative Catmull-Rom weights) finite.
+    const float distCells = min(sqrt(isOcean ? CascadeDistBIn[idx] : CascadeDistAIn[idx]), 1.0e6f) - 0.5f;
+    ScalarDstRW[idx] = isOcean ? -distCells : distCells;
 }
 
 internal float4 CubicBSplineWeights(float t)

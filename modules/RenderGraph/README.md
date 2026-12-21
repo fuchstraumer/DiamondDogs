@@ -10,7 +10,10 @@ Everything in a graph is identified by a typed key (`include/LoomKeys.hpp`): `Re
 
 - Keys use the `Module.Name` format and are identified by hash; the string is kept for diagnostics.
 - Literal keys are `consteval`, so malformed names fail to compile.
-- Runtime keys (for data-driven graphs) are created with `FromName(graph, name)`, which returns empty on invalid names. The graph stores each runtime string once in a stable `KeyNames` deque (`src/Records.hpp`) shared across the builder, `CompiledGraph`, and `Graph`.
+- Runtime keys (for data-driven graphs) are created with `FromName(graph, name)`. A name that is not `Module.Name` fails Freeze with LM125, which names the key. The graph stores each runtime string once in a stable `KeyNames` deque (`src/Records.hpp`) shared across the builder, `CompiledGraph`, and `Graph`.
+- A declared buffer or image that no pass uses and that has no `CpuAccess` gets no object: Realize skips it
+  (`CompiledData::UnusedRows`), because an object with no usage is invalid on Vulkan and WebGPU. So a graph may declare
+  a resource that only some configurations use.
 
 ## Compile Pipeline
 

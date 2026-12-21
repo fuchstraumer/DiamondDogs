@@ -209,6 +209,9 @@ void ErosionAmpPlainsCS(uint3 tid : SV_DispatchThreadID)
     // Local roughness over 20 km window using 7x7 strided samples of BedrockSrcIn
     float halfWinPx = max(3.0f, 10000.0f * Uniforms.InvDxM);
     float stridePx = halfWinPx / 3.0f;
+    // Heights are summed relative to the centre cell: absolute h^2 near 4 km is 1.6e7, where float cancellation in
+    // sumH2/cnt - meanH^2 is a few m^2.
+    const float refH = BedrockSrcIn[idx];
     float sumH = 0.0f;
     float sumH2 = 0.0f;
     float cnt = 0.0f;
@@ -219,7 +222,7 @@ void ErosionAmpPlainsCS(uint3 tid : SV_DispatchThreadID)
         for (int sx = -3; sx <= 3; ++sx)
         {
             int nx = clamp(p.x + int(round(float(sx) * stridePx)), 0, int(Uniforms.Width) - 1);
-            float h = BedrockSrcIn[AmpCellIndex(int2(nx, ny))];
+            float h = BedrockSrcIn[AmpCellIndex(int2(nx, ny))] - refH;
             sumH += h;
             sumH2 += h * h;
             cnt += 1.0f;

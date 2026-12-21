@@ -28,11 +28,10 @@ static const float k_D8InvDistScale[8] =
     1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2,
 };
 
-// Sea level of the current step: the base offset plus a sine swing driven by the GPU step counter.
+// Sea level of the current step: the base offset plus a sine swing, written once per step by ErosionStepAdvanceCS.
 internal float CurrentSeaLevelM()
 {
-    const float stepsDone = float(max(StepStateIn[0], 1u) - 1u);
-    return Uniforms.SeaLevelOffsetM + Uniforms.SeaSwingM * sin(6.28318530718 * stepsDone * Uniforms.StepDtYr / max(Uniforms.SeaPeriodYr, 1.0));
+    return asfloat(StepStateIn[1]);
 }
 
 // OceanBaseIn holds the marine spill height: the lowest sea level that floods the cell through cells connected to the

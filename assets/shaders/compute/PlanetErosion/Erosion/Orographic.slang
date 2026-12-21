@@ -83,7 +83,8 @@ internal float2 OroComplexDiv(float2 num, float2 den)
 [numthreads(16, 16, 1)]
 void ErosionOrographicTransferCS(uint3 tid : SV_DispatchThreadID,
                                  uniform uint FftSize,
-                                 uniform float DxEffM,
+                                 uniform float DxEffXM,
+                                 uniform float DxEffYM,
                                  uniform float WindMsX,
                                  uniform float WindMsY,
                                  uniform float TauS,
@@ -99,9 +100,9 @@ void ErosionOrographicTransferCS(uint3 tid : SV_DispatchThreadID,
     const int halfN = n / 2;
     const int ix = (int(tid.x) <= halfN) ? int(tid.x) : (int(tid.x) - n);
     const int iy = (int(tid.y) <= halfN) ? int(tid.y) : (int(tid.y) - n);
-    const float dk = k_OroTwoPi / max(float(n) * DxEffM, 1.0);
-    const float kx = float(ix) * dk;
-    const float ky = float(iy) * dk;
+    // A patch larger than the FFT is resampled to N x N, so the spacing differs per axis on a non-square patch.
+    const float kx = float(ix) * (k_OroTwoPi / max(float(n) * DxEffXM, 1.0));
+    const float ky = float(iy) * (k_OroTwoPi / max(float(n) * DxEffYM, 1.0));
     const float k2 = (kx * kx) + (ky * ky);
     const float sigma = (WindMsX * kx) + (WindMsY * ky);
     const uint outIdx = (tid.y * FftSize) + tid.x;

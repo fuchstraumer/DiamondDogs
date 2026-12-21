@@ -767,7 +767,8 @@ namespace
         const ep::ErosionOrographicTransferCS::Params<planet_erosion_shaders::CookProfile::Spirv> transferParams
         {
             fftSize,
-            cfg.OroDxEffM,
+            cfg.OroDxEffXM,
+            cfg.OroDxEffYM,
             cfg.OroWindMsX,
             cfg.OroWindMsY,
             cfg.OroTauS,
@@ -887,7 +888,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(2u * sizeof(uint32_t)) });
 
         if (cfg.EnableAudit)
         {

@@ -55,6 +55,11 @@ struct ErosionUniforms
     float SeaLevelTempC;
     float LateralStrength;
     float SedimentKFactor;
+
+    float FrostKBoost;
+    float FrostDiffBoost;
+    float FrostTalusCut;
+    float FrostPad;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.

@@ -77,6 +77,20 @@ ridge-weighted (lakes8d, current code: clean lakes, L2 slope p50 12.3 deg agains
 Run and render commands: `scripts/erosion/README.md`, "Running and looking at runs" (`run_cand1.ps1`, `drift_check.py`,
 `lake_map.py`).
 
+**Batch A (host precision, 2026-12-20):** her list plus a second opinion, checked. Done: one float/double
+Priority-Flood template with the GPU's diagonal eps (the CPU start fill used a flat eps: a diagonal could start under
+the GPU fill); lake routing flood in float, seeds >= float ground (was a round-to-nearest bug of mine); SDF in double,
+infinity handled, half-cell offset, shelf 0 guard; ledger floor by ulp and pass counts; FillEpsM warning (fires: 1e-3
+is 1-2 ulp at 4-9 km). Run batchA: 13/13, 0 breaks, 0 msgs, drift L1 -8 / L2 0 m; the L1 terrain and its lakes
+changed a lot (open cells 10.4k -> 18.5k) from small changes. A/B (runs/abSdf, abEps, headRerun, batchA2): runs are
+bit-exact repeatable, HEAD reproduces lakes8d exactly, and EACH single change alone moves L0 by 145-170 m RMS and
+L1/L2 by 190-310 m. No one change is at fault: the cascade is chaotic in detail. Lake share spread over the 4
+realisations: L1 4.3-7.6 %, L2 3.3-8.4 %; slope p50 (np.gradient) L1 8.3-10.1, L2 9.9-11.1 deg. Single-run
+comparisons (the anchoring decision included) are inside this spread: judge with ensembles. Batch B done (shaders: one sea
+level in StepState[1], one ocean rule, GPU EDT, frost uniforms, Amplify shift, orographic per-axis dx): 13/13, 0
+breaks, 0 msgs, drift L1 0 / L2 +2 m, lakes L1 5.2 % / L2 3.9 % (inside the spread). Open forks for her: height
+datum, origin method (hi/lo or patch-local), CFL 0.20/0.25.
+
 **Next turn:** her anchoring decision, L0 channel lakes, then lookdev knobs (strata contrast, 5-20 km K variation, fine orographic
 rain). Dry world and wind (aeolian) erosion: her idea, later.
 

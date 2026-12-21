@@ -196,9 +196,9 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
         const float dtFrost = (tempC + 2.0) / 3.5;
         const float frost = exp(-0.5 * dtFrost * dtFrost);
-        kEff *= (1.0 + (1.25 * frost));
-        dEff *= (1.0 + (0.60 * frost));
-        tanTalus *= (1.0 - (0.15 * frost));
+        kEff *= (1.0 + (Uniforms.FrostKBoost * frost));
+        dEff *= (1.0 + (Uniforms.FrostDiffBoost * frost));
+        tanTalus *= (1.0 - (Uniforms.FrostTalusCut * frost));
     }
 
     RockPropsRW[idx] = float4(kEff, dEff, tanTalus, tanScree);
@@ -228,10 +228,18 @@ void ErosionZeroScalarCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// Counts the steps started. One thread, one writer: Loom orders every reader of StepState after it.
+// Counts the steps started, and stores the sea level of the step in StepState[1] (float bits). One thread, one writer:
+// Loom orders every reader of StepState after it. Every pass and the host lake solver read this one value, so they
+// agree on each coast cell.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void ErosionStepAdvanceCS(uint3 tid : SV_DispatchThreadID)
 {
-    StepStateRW[0] = StepStateRW[0] + 1u;
+    const uint stepsStarted = StepStateRW[0] + 1u;
+    const float stepsDone = float(stepsStarted - 1u);
+    const float phase = stepsDone * Uniforms.StepDtYr / max(Uniforms.SeaPeriodYr, 1.0);
+    // Only the fraction of a period goes into sin: a large argument loses digits in float.
+    const float seaM = Uniforms.SeaLevelOffsetM + Uniforms.SeaSwingM * sin(6.28318530718 * frac(phase));
+    StepStateRW[0] = stepsStarted;
+    StepStateRW[1] = asuint(seaM);
 }

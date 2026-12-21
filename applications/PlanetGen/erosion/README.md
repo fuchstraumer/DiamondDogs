@@ -254,6 +254,38 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
   topographic map: hillshade, hypsometric tint, contours, open lakes blue and closed lakes teal by depth, the bed's
   shading fading as exp(-depth / 25 m).
 
+## Host precision (batch A, 2026-12-20)
+
+- **One Priority-Flood** (`ErosionFlood.hpp`, a template on the height type). The step is eps on a side and eps x sqrt(2)
+  on a diagonal, as in the GPU fill. With `float` the arithmetic is the GPU's, so a fill that starts the GPU
+  Planchon-Darboux passes is at or above their own fill (they only lower). The start fill used a flat eps before, so
+  a diagonal could start under the GPU fill.
+- **Lake output.** The lake solver works in double, but its routing flood runs in `float` on the GPU's ground sum
+  (bed + sed + ice, in that order), and each seed is at least its float ground. A level rounded to nearest could fall
+  half an ulp under the spill cell before. The solver's cell area is `DxM^2` in double, not the float uniform.
+- **Signed distance (`ComputeSignedDistanceField`)** is in double (f + q^2 is exact past 2^24), leaves cells with no
+  target out of the envelope (a 1e20 stand-in gave noise), and subtracts half a cell: the coast lies between the
+  last ocean and the first land centre. A shelf width of 0 has no shelf.
+- **Ledger floor** is 4 ulp of the highest height per cell (at least 1e-3 m), and lateral, coastal and glacial count
+  their 2 passes.
+- **Fill eps check.** The run warns when `FillEpsM` is under 4 ulp of the highest ground. At 1e-3 m it is: about 2
+  ulp at 4 km and 1 ulp at 8.9 km (L0 of cand1).
+
+## Shader precision (batch B, 2026-12-20)
+
+- **One sea level.** `ErosionStepAdvanceCS` computes the sea level of each step once (sin of the fraction of a period
+  only) and stores its float bits in `StepState[1]`. `CurrentSeaLevelM()` and the host lake solver read that value,
+  so the GPU coast and the lake seeds agree on every cell. The start fill, its seeds and its land sources all use
+  `MarineSpillH < sea` (the land sources used the input sentinel before).
+- **GPU distance field** (`ErosionEdt1DCS`) as the CPU one: +inf for no target and left out of the envelope,
+  q^2 - v^2 as an exact integer product, half a cell off each side. The combined value is capped at 1e6 cells,
+  because the Catmull-Rom upsample has negative weights and inf would give NaN.
+- **Frost** factors (K 1.25, D 0.60, talus 0.15) come from the uniforms; the host CFL reads the same D factor.
+- **Amplify roughness** sums heights relative to the centre cell (float cancellation in E[h^2] - E[h]^2).
+- **Orographic** spacing is per axis when a patch larger than the FFT is resampled; a zero wind prints a warning.
+  Still open: the orographic relief uses the start sea level, not the swing.
+- **Not done (forks):** origins as float uniforms, heights stored absolute, CFL 0.20.
+
 ## Rates per step
 
 Some rules were tuned per step at `dt = 15000 yr`. They now scale with `DtYr / k_RefDtYr`: the lateral bank cut and
