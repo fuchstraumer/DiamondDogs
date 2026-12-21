@@ -57,9 +57,10 @@ namespace planet::erosion
         WorstNegSed = 23,
         DGroundBorderRing = 24,
         DGroundOceanRing = 25,
+        SupplyExpected = 26,
     };
 
-    constexpr uint32_t k_AuditFieldCount = 26u;
+    constexpr uint32_t k_AuditFieldCount = 27u;
 
     [[nodiscard]] std::string_view AuditSlotName(AuditSlot slot);
 

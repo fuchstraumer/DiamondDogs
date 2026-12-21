@@ -23,7 +23,9 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     // Ocean cells keep their seafloor (bed and sediment) and get no uplift.
     if (!IsOceanCell(oceanBase) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        bed += UpliftRateIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
+        bed += (UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr;
+        // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
+        sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
     }
 
     BedrockDstRW[idx] = bed;

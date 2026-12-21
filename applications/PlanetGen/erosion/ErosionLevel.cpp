@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -37,6 +38,8 @@ namespace
         GraphicsResource Uniforms;
         GraphicsResource StrataModel;
         GraphicsResource UpliftRate;
+        GraphicsResource SedSupply;
+        GraphicsResource AnchorU;
         GraphicsResource KMult;
         GraphicsResource Precip;
         GraphicsResource PrecipBase;
@@ -110,6 +113,138 @@ namespace
         std::cout << std::format("PlanetErosionPatch: sediment flux convergence (last step, {} cells over 0.1 % of max "
                                  "{:.4g} m3/yr): residual {:.3f} % of the flux, p99 cell {:.2f} %\n",
                                  relative.size(), maxFlux, 100.0 * sumResidual / sumFlux, 100.0 * relative[p99]);
+    }
+
+    // Block-mean anchoring (erosion README, "Block-mean anchoring"). Every k_AnchorWindowSteps steps the host reads the
+    // terrain, takes the land mean of (height - coarse final height) in each block, and sets a U correction per block
+    // that removes the error over the next window and cancels the drift that it measured in the last window
+    // (deadbeat). Bilinear weights between block centres spread the correction over the cells.
+    constexpr int32_t k_AnchorWindowSteps = 25;
+    constexpr double k_AnchorMaxRateMYr = 2.0e-3;
+
+    struct AnchorController
+    {
+        int32_t Width = 0;
+        int32_t Height = 0;
+        int32_t BlockCells = 0;
+        int32_t BlocksX = 0;
+        int32_t BlocksY = 0;
+        double WindowYr = 0.0;
+        double UpliftScale = 0.0;
+        bool HavePrevious = false;
+        std::vector<double> PrevError;
+        std::vector<double> Rate;
+        std::vector<float> CellU;
+        double MaxAbsRate = 0.0;
+        double LastMeanError = 0.0;
+        double LastRmsError = 0.0;
+        int32_t Updates = 0;
+
+        void Init(const planet::erosion::PatchData& patch, double dt_yr, double uplift_scale)
+        {
+            Width = patch.Width;
+            Height = patch.Height;
+            BlockCells = std::max(patch.AnchorBlockCells, 1);
+            BlocksX = (Width + BlockCells - 1) / BlockCells;
+            BlocksY = (Height + BlockCells - 1) / BlockCells;
+            WindowYr = static_cast<double>(k_AnchorWindowSteps) * dt_yr;
+            UpliftScale = uplift_scale;
+            PrevError.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
+            Rate.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
+            CellU.assign(static_cast<size_t>(Width) * static_cast<size_t>(Height), 0.0f);
+        }
+
+        // Fills CellU with the per-cell U correction to upload, in the units of UpliftRate.
+        void Update(const planet::erosion::PatchData& patch,
+                    std::span<const float> bed,
+                    std::span<const float> sed,
+                    float sea_level_m)
+        {
+            const size_t blockCount = static_cast<size_t>(BlocksX * BlocksY);
+            std::vector<double> sum(blockCount, 0.0);
+            std::vector<int32_t> count(blockCount, 0);
+
+            for (int32_t y = 1; y + 1 < Height; ++y)
+            {
+                for (int32_t x = 1; x + 1 < Width; ++x)
+                {
+                    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x);
+                    if (patch.OceanBase[i] >= sea_level_m || patch.AnchorTargetH[i] <= sea_level_m)
+                    {
+                        continue;
+                    }
+
+                    const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
+                    sum[b] += static_cast<double>(bed[i] + sed[i]) - static_cast<double>(patch.AnchorTargetH[i]);
+                    ++count[b];
+                }
+            }
+
+            const int32_t minCount = (BlockCells * BlockCells) / 4;
+            double errSum = 0.0;
+            double errSq = 0.0;
+            int32_t used = 0;
+
+            for (size_t b = 0u; b < blockCount; ++b)
+            {
+                if (count[b] < minCount)
+                {
+                    Rate[b] = 0.0;
+                    PrevError[b] = 0.0;
+                    continue;
+                }
+
+                const double e = sum[b] / static_cast<double>(count[b]);
+                const double drift = HavePrevious ? (((e - PrevError[b]) / WindowYr) - Rate[b]) : 0.0;
+                Rate[b] = std::clamp(-drift - (e / WindowYr), -k_AnchorMaxRateMYr, k_AnchorMaxRateMYr);
+                PrevError[b] = e;
+                MaxAbsRate = std::max(MaxAbsRate, std::abs(Rate[b]));
+                errSum += e;
+                errSq += e * e;
+                ++used;
+            }
+
+            LastMeanError = (used > 0) ? (errSum / used) : 0.0;
+            LastRmsError = (used > 0) ? std::sqrt(errSq / used) : 0.0;
+            HavePrevious = true;
+            ++Updates;
+            const double toU = (UpliftScale > 0.0) ? (1.0 / UpliftScale) : 0.0;
+
+            for (int32_t y = 0; y < Height; ++y)
+            {
+                const double by = std::clamp(((static_cast<double>(y) + 0.5) / static_cast<double>(BlockCells)) - 0.5, 0.0, static_cast<double>(BlocksY - 1));
+                const int32_t y0 = std::min(static_cast<int32_t>(by), BlocksY - 1);
+                const int32_t y1 = std::min(y0 + 1, BlocksY - 1);
+                const double fy = by - static_cast<double>(y0);
+                for (int32_t x = 0; x < Width; ++x)
+                {
+                    const double bx = std::clamp(((static_cast<double>(x) + 0.5) / static_cast<double>(BlockCells)) - 0.5, 0.0, static_cast<double>(BlocksX - 1));
+                    const int32_t x0 = std::min(static_cast<int32_t>(bx), BlocksX - 1);
+                    const int32_t x1 = std::min(x0 + 1, BlocksX - 1);
+                    const double fx = bx - static_cast<double>(x0);
+                    const double r00 = Rate[(static_cast<size_t>(y0) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x0)];
+                    const double r10 = Rate[(static_cast<size_t>(y0) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x1)];
+                    const double r01 = Rate[(static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x0)];
+                    const double r11 = Rate[(static_cast<size_t>(y1) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x1)];
+                    const double r = ((1.0 - fy) * (((1.0 - fx) * r00) + (fx * r10))) + (fy * (((1.0 - fx) * r01) + (fx * r11)));
+                    CellU[(static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x)] = static_cast<float>(r * toU);
+                }
+            }
+            }
+    };
+
+    [[nodiscard]] bool WriteHostBuffer(ResourceContext& resources, GraphicsResource dst, std::span<const std::byte> src)
+    {
+        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
+
+        if (resources.Wait(mapReply, planet::erosion::k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
+        rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
+        return resources.Wait(unmapReply, planet::erosion::k_TimeoutNs) == rhi::FutureState::Complete;
     }
 }
 
@@ -371,6 +506,7 @@ namespace planet::erosion
         }
 
         SimBuffers bufs{};
+        const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
         const bool uploaded =
             CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
                                        std::as_bytes(std::span{ &uniforms, 1u }),
@@ -381,6 +517,12 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::UpliftRate,
                                        std::as_bytes(std::span{ patch.UpliftRate }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.UpliftRate", bufs.UpliftRate) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::SedSupply,
+                                       std::as_bytes(std::span{ patch.SedSupply }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedSupply", bufs.SedSupply) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::AnchorU,
+                                       std::as_bytes(std::span{ anchorZero }),
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.AnchorU", bufs.AnchorU) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::KMult,
                                        std::as_bytes(std::span{ patch.KMult }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.KMult", bufs.KMult) &&
@@ -559,6 +701,18 @@ namespace planet::erosion
                 ampMs);
         }
 
+        const bool anchoring = !patch.AnchorTargetH.empty() && (uniforms.UpliftScale > 0.0f);
+        AnchorController anchor{};
+        std::vector<float> anchorBed;
+        std::vector<float> anchorSed;
+
+        if (anchoring)
+        {
+            anchor.Init(patch, options.DtYr, static_cast<double>(uniforms.UpliftScale));
+            anchorBed.assign(static_cast<size_t>(cellCount), 0.0f);
+            anchorSed.assign(static_cast<size_t>(cellCount), 0.0f);
+        }
+
         const auto t0 = std::chrono::steady_clock::now();
 
         for (int32_t step = 0; step < options.Steps; ++step)
@@ -599,6 +753,41 @@ namespace planet::erosion
                     (void)WriteInputCard(output_dir / "input_card.json", options, patch, cardU, cardK, cardP, cardLayer, graphCfg.DiffuseSubsteps);
                 }
             }
+
+            const bool anchorNow = anchoring && (step + 1 < options.Steps) && ((step == 0) || (((step + 1) % k_AnchorWindowSteps) == 0));
+
+            if (anchorNow)
+            {
+                const bool anchorOk =
+                    ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ anchorBed })) &&
+                    ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ anchorSed }));
+
+                if (!anchorOk)
+                {
+                    std::cerr << "PlanetErosionPatch: anchor readback failed\n";
+                    graph.reset();
+                    DestroyBuffers(resources, bufs);
+                    return false;
+                }
+
+                anchor.Update(patch, anchorBed, anchorSed, static_cast<float>(options.SeaLevelOffsetM));
+
+                if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ anchor.CellU })))
+                {
+                    std::cerr << "PlanetErosionPatch: anchor upload failed\n";
+                    graph.reset();
+                    DestroyBuffers(resources, bufs);
+                    return false;
+                }
+            }
+        }
+
+        if (anchoring)
+        {
+            std::cout << std::format(
+                "PlanetErosionPatch: anchor {}x{} blocks of {} cells, {} updates, last block error mean {:+.1f} m rms {:.1f} m, max |dU| {:.3f} mm/yr\n",
+                anchor.BlocksX, anchor.BlocksY, anchor.BlockCells, anchor.Updates, anchor.LastMeanError, anchor.LastRmsError,
+                anchor.MaxAbsRate * 1.0e3);
         }
 
         out_state.BedrockH.assign(static_cast<size_t>(cellCount), 0.0f);
@@ -783,6 +972,8 @@ namespace
             bufs.Uniforms,
             bufs.StrataModel,
             bufs.UpliftRate,
+            bufs.SedSupply,
+            bufs.AnchorU,
             bufs.KMult,
             bufs.Precip,
             bufs.PrecipBase,

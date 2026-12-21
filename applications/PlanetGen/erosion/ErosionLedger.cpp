@@ -198,10 +198,14 @@ namespace
                              std::format("land bedrock gained {:.6g} m3, U dt gives {:.6g} m3", got * cell_m3, expected * cell_m3));
                 }
 
-                if (std::abs(rec.Get(AuditField::DSedLand)) > noise)
+                // Basin fill supply is the one import: land sediment gains supply x dt (0 outside filled basins).
+                const double supply = rec.Get(AuditField::SupplyExpected);
+                const double sedGot = rec.Get(AuditField::DSedLand);
+
+                if (std::abs(sedGot - supply) > (noise + (1.0e-5 * std::abs(supply))))
                 {
-                    AddBreak(summary, step, "sediment unchanged",
-                             std::format("land sediment changed by {:.4g} m3", rec.Get(AuditField::DSedLand) * cell_m3));
+                    AddBreak(summary, step, "sediment gain = supply dt",
+                             std::format("land sediment changed by {:.4g} m3, supply gives {:.4g} m3", sedGot * cell_m3, supply * cell_m3));
                 }
 
                 checkNoOffLand();

@@ -199,6 +199,7 @@ namespace planet::erosion
             upsample(coarse_out.SedimentH, 0.0f, true, false, sedFine) &&
             upsample(coarse_out.WearH, 0.0f, true, false, fine.InitialWear) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
+            upsample(coarse_patch.SedSupply, 0.0f, true, false, fine.SedSupply) &&
             upsample(coarse_patch.KMult, 0.05f, true, false, fine.KMult) &&
             upsample(coarse_out.PrecipEff.empty() ? coarse_patch.Precip : coarse_out.PrecipEff, 0.0f, true, false, fine.Precip) &&
             upsample(coarse_patch.FoldStrikeEast, 0.0f, false, false, strikeEFine) &&
@@ -341,5 +342,34 @@ namespace
         graph.reset();
         DestroyHandles(resources, handles);
         return ran;
+    }
+
+}
+
+namespace planet::erosion
+{
+    void BuildAnchorTarget(const PatchData& coarse_patch,
+                           const LevelOutputs& coarse_final,
+                           int32_t zoom,
+                           int32_t block_coarse,
+                           PatchData& fine)
+    {
+        const size_t fineCount = static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height);
+        const int32_t x0 = static_cast<int32_t>(std::lround((fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM));
+        const int32_t y0 = static_cast<int32_t>(std::lround((fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM));
+        fine.AnchorTargetH.assign(fineCount, 0.0f);
+        fine.AnchorBlockCells = block_coarse * zoom;
+
+        for (int32_t fy = 0; fy < fine.Height; ++fy)
+        {
+            const int32_t cy = std::clamp(y0 + (fy / zoom), 0, coarse_patch.Height - 1);
+            for (int32_t fx = 0; fx < fine.Width; ++fx)
+            {
+                const int32_t cx = std::clamp(x0 + (fx / zoom), 0, coarse_patch.Width - 1);
+                const size_t c = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
+                const size_t i = (static_cast<size_t>(fy) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(fx);
+                fine.AnchorTargetH[i] = coarse_final.BedrockH[c] + coarse_final.SedimentH[c];
+            }
+        }
     }
 }

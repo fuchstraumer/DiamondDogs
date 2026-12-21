@@ -35,45 +35,41 @@ basement, uncapped fold U, one talus pass, rain added per level, fine levels rer
 `docs/planetgen-erosion-validation-plan.md` (contracts + `--audit` ledger, isolated tests, composition ladder, process
 metrics). Neon agreed (#75); her audit of her passes: laptop `D:\DiamondDogs\docs\planetgen-erosion-contracts-neon.md`.
 
-**State after round 2 (2026-12-20, #80, uncommitted at writing):** all passes 0 breaks on cand1, suite 11/11.
-- Diffuse: zero flux across the patch border (`DiffuseNeighbourH`); T4 now uses an ocean ring as its boundary.
-- T10: fastscapelib core. Rivers over 16 km2 match (ksn 499/494). Not gated: our small catchments keep ksn = U/K
-  (mean +23 %), and our diffusion deposits into sediment that rivers cut at 4 K (mean -17 % with diffusion).
-- S1 on: `--deposition-g` default 1, `--lake-fill` removed, Transport ledger slot (deposit <= fluvial + lateral cut).
-  Deposit is the local form D a = (Qs_in + E a) G a / (Q + G a); the conservative form went negative under gather lag
-  and dug 640 km holes. Convergence (residual / flux, last step) 0.04 / 0.09 / 0.001 % on L0 / L1 / L2. T11: ksn =
-  (1 + G) U / (4 K) because deposits make channels cut sediment at 4 K.
+**Rounds 2-3 (#80-#82, committed eb20fc63):** S1 sediment, ledger, zero-flux diffusion border, cascade time rule,
+below-sea lake trap, Roering creep (T12), `--sediment-k-factor`, `calibrate_coarse.py` + `--level-k-scale`.
 
-**Cascade time rule (#81):** nested windows; level l covers the last (levels - l) x 3 / K years from the coarse
-state at that time (`--fine-response-times`, replaces `--fine-time-scale`). Block means still drift +370 m: fine
-levels have no hillslope law that removes U (84-93 % of fine cells are below the channel head; L0 is 94 % channel).
-Below-sea land: 38 % of L0 land (subsiding basin, frozen OceanBase); flooding sea level is next turn.
+**Round 4 (2026-12-20, #83, uncommitted; test file and `band_check.py` staged):**
+- Cloud brief (docparse-storage `plans/2026-12-20-planetgen-t10-d8-and-l0-amp-tests.md`). T10 now gates on D8 with a
+  zero-flux-border reference: run C +2.7 %. 80 % of the old gap was the MFD law (fastscapelib (A w)^m, ours A^m w,
+  goSPL form, kept by the author), the rest fastscapelib's fixed border. Suite 12/12.
+- Amplification (`Amplify.slang`, `ErosionGraph.cpp`): segmented folds (smoothstep mask gates fold U, U contrast and K
+  contrast), folds buried by basin fill, plains swells rises only and added after the 25 km zero-mean high-pass.
+  Waves cut to a -5 m wave base (`Coastal.slang`). The old-belt K boost was not the cause.
+- Diffuse rounding bias (`AddUnbiased` in `Erode.slang`): sub-ulp losses from tall bedrock vanished while gains landed
+  in thin sediment; stochastic rounding, hash mixes step and delta. 0 breaks at D 0.002/0.25/1. Proven with a
+  float32 numpy copy of the pass.
+- Basin fill supply (`PatchData::SedSupply`, Uplift pass, ledger field `SupplyExpected`): sediment max(-U,0) x
+  smoothstep(basin_fill_km) per year. cand1 NE "channel" was a dry hole (-7 km) from planet basement subsidence without
+  the planet's 5-8 km fill; now a flat basin plain at about 2 km. #83 asks Neon to fix the inspector atlas, which drew
+  that basin as ocean and misled the author.
+- Fine D 0.25 + 12 fine response times + D 0.25 truth fit (`--level-k-scale=0.473,0.673,1`; 0.563 at 625 m) is the
+  best L1/L2 look so far. Fine D raises drift (diffusion moves mass, removes none). Run `fill_cal25_frt12`: drift
+  L1 +343 m, L2 +304 m, 0 breaks. Images: `build/planetgen_captures/2026-12-20/lookdev_fill/` (L0/L1/L2 native, planet
+  crop of frame 85 with boxes).
+- Author decisions: stop chasing physics for drift; anchor block means; then lookdev (art knobs on a verified core).
+  She finds L0 nearly done; L1/L2 still too uniformly dense, L2 plateau stepping; wants wide sediment-floored valleys
+  (glacial troughs and aggradation are missing processes: S2 and glaciers).
 
-**Author decisions (2026-12-20, after #81):** nonlinear diffusion (Roering et al. 1999) on every level, replacing
-linear diffusion and talus; option A for the cascade (calibrate the coarse effective law from fine runs, by a tool,
-per rock and uplift class: no hand tuning); after both are tested, try to remove the channel head
-(`--channel-head-c-m2`, `--channel-head-km2`). Goal behind all three: only physical constants (fitted once against
-data), planet inputs (U, rock, rain) and her art knobs remain; no per-patch tuning of base-k.
+**Round 5 (2026-12-20): block-mean anchoring done, uncommitted.** `--anchor-block=8` (erosion README section). With the
+`fill_cal25_frt12` flags: drift L1 -3 / L2 +1 m (was +343 / +304), per-cell rms 208 / 86 m, 0 breaks, suite 12/12, 0
+validation messages. Cost: the L1 west sediment plain (mostly drift) is gone. Run `base/anchor8`, sheet
+`base/anchor8_sheet.png`, images `lookdev_anchor/`. Mailbox latest #84. Block 16 (`base/anchor16`): drift -3 / 0 m,
+rms 273 / 119 m, 0 breaks; smoother, but still no wide plain, and slopes and curvature drop further from the DEMs.
 
-**Round 3 (2026-12-20, #82, uncommitted at writing):** author accepted A (closed below-sea basins are lakes at spill
-height) and B (Roering creep with talus kept as the landslide stage). Done: below-sea lake trap (only basins below the
-sea; trapping every pit made sediment tables); Roering face flux in `ErosionDiffuseCS` (r cap 0.95, substeps from the
-flux Jacobian); T12 1-D Roering analytic (E*3 0.56 %, E*10 drift 0.01 %); `--sediment-k-factor`; ledger floor scales
-with iterations; `calibrate_coarse.py` + `--level-k-scale` (0.578, 0.890, 1 for K 6e-6, U 1 mm/yr). cand1 drift
-L1/L2: casc_rule +373/+366, calibA2 +245/+232, no channel head +206/+176. 0 breaks, 0 messages.
-Open: T10 run C fails (+82 % with sediment K 1, frost off): our fluvial + diffusion coupling differs from
-fastscapelib's (rivers 1566 vs 946 m); the old -17 % pass was cancelling errors. Sub-ulp bedrock loss in Diffuse creates
-mass at L0 with D 0.002 (22 breaks): keep L0 D 0.3 until fixed. Drift not closed: calibration is steady state, cand1
-levels are windowed. Channel head removal lowers drift and keeps slope modes; not yet a decision.
+**Next turn:** lookdev knobs: strata contrast, 5-20 km K variation, fine orographic rain. Wide valley floors must now
+come from physics inside a block (S2 lakes trapping Qs), not from drift.
 
-**Open:** S2 lakes; sediment K spread (1, 1.5, 2, 4 x K) as a ladder rung; Neon's ladder and the SW-plains negative-U
-blobs (amplification, hers). Then S2 (lakes trap Qs). Ask the author: is 4 K on sediment wanted (fastscape's
-kfsed), now that every channel carries a deposit? Land cells subsided below the sea still count as land (L0 mean
--181 m; S1 fills some of them).
-
-**Before ladder rung 7, decide the cascade rule:** fine levels rerun full uplift (L1 +591 m, L2 +469 m block mean
-over the coarse level) and forget the coarse valleys. Options: shared time budget, or subtract the coarse-cell mean
-uplift drift.
+**Open:** S2 (lakes trap Qs, bars, islets); sediment K spread rung; Neon's ladder; DEM tools assume 3 levels.
 
 ## 4. Erosion state (cand1 test patch, 2026-12-20)
 
@@ -107,7 +103,7 @@ uplift drift.
 - Mailbox post (laptop 192.168.0.167, `C:\Program Files\OpenSSH\ssh.exe` / `scp.exe`, `-o BatchMode=yes`): scp the
   note to `D:/DiamondDogs/docs/mailbox/`, then `cd /d D:\DiamondDogs && python docs\mailbox\mail.py post --from opus
   --to neon --kind finding|question|answer --re N --text-file docs\mailbox\noteN.txt && del docs\mailbox\noteN.txt`,
-  then scp `planetgen.jsonl` back. **Latest: #81** (cascade time rule).
+  then scp `planetgen.jsonl` back. **Latest: #83** (round 4, inspector request).
 - Continuum L0 (locked): `PlanetContinuumSphere.exe`; flags and laws in `applications/PlanetGen/continuum/README.md`.
 
 ## 6. L0 (locked 2026-12-18)
@@ -125,3 +121,9 @@ connected to the ocean. Never derive ocean age from ridge distance.
 - Compare runs with identical flags; stage to the same grid before metrics.
 - Test numerics alone before blaming physics; a threshold whose value changes the result points at a numerical cause.
 - In PowerShell, never name a helper `R` (alias of `Invoke-History`). `Monitor` runs Bash.
+- A landform that is physically absurd (dry land 7 km below sea) is an alarm, not a look problem: trace it to the input
+  at once. It sat in every sheet for days.
+- A reference test that fails may compare two definitions; make both sides identical (D8, same border) before blaming
+  the solver.
+- Float32 heights: a change below one ulp vanishes. With many substeps that is a bias, not noise; check with a float32
+  CPU copy of the pass.

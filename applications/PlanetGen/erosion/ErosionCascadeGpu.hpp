@@ -34,6 +34,14 @@ namespace planet::erosion
                                             double roi_y,
                                             double fine_u_octave,
                                             PatchData& out_fine);
+
+    // Fills fine.AnchorTargetH with the coarse level's final height (constant over each coarse cell, the same cell map
+    // that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
+    void BuildAnchorTarget(const PatchData& coarse_patch,
+                           const LevelOutputs& coarse_final,
+                           int32_t zoom,
+                           int32_t block_coarse,
+                           PatchData& fine);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP

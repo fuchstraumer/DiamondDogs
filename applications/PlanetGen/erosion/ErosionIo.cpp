@@ -165,6 +165,17 @@ namespace planet::erosion
             return false;
         }
 
+        // Basin fill supply: where the planet filled a sinking basin (basin_fill_km), sediment arrives as fast as the
+        // basement sinks, so the surface holds as on the planet. U stays the basement rate.
+        out_patch.SedSupply.resize(cellCount, 0.0f);
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            const float fill = std::clamp((out_patch.BasinFillKm[i] - 0.2f) / 0.8f, 0.0f, 1.0f);
+            const float weight = fill * fill * (3.0f - (2.0f * fill));
+            out_patch.SedSupply[i] = std::max(-out_patch.UpliftRate[i], 0.0f) * weight;
+        }
+
         out_patch.OceanBase.resize(cellCount);
         out_patch.SeafloorH.resize(cellCount, 0.0f);
         out_patch.InitialSediment.assign(cellCount, 0.0f);

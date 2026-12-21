@@ -69,6 +69,13 @@ StructuredBuffer<StrataModel> StrataModelIn;
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;
 
+// Basin fill supply in m/yr of sediment (host: max(-U, 0) where the planet filled the basin).
+[ls_resource_tags("SameAs:SedSupply")]
+StructuredBuffer<float> SedSupplyIn;
+// Block-mean anchoring: the host adds this U correction on fine levels (zero elsewhere).
+[ls_resource_tags("SameAs:AnchorU")]
+StructuredBuffer<float> AnchorUIn;
+
 [ls_resource_tags("SameAs:KMult")]
 StructuredBuffer<float> KMultIn;
 

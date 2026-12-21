@@ -155,6 +155,15 @@ Q = 3e6 m2 passes 66 %.
   equal. The reference also uses zero-flux diffusion at the border, as ours: fastscapelib's fixed border took about
   260 m of mean height. Result: run C +2.7 %; the MFD law alone gives +69 %.
 
+## Basin fill supply (2026-12-20)
+
+The patch U is the basement rate. Where the planet filled a sinking basin (`basin_fill_km`), its surface held because
+sediment arrived as fast as the basement sank; erosion got the subsidence without the fill and dug dry holes (cand1 NE
+basin: start 2.3 km, U -0.61 mm/yr, end -2.2 km median, -7 km deepest). Now each cell gets a sediment supply
+`max(-U, 0) smoothstep(0.2, 1.0, basin_fill_km)` in m/yr (`PatchData::SedSupply`, upsampled to the fine levels like U),
+added as sediment in `ErosionUpliftCS`. The ledger's Uplift contract is "sediment gain = supply dt" (audit field
+`SupplyExpected`). cand1: NE basin ends at 2.0 km on 3.6 km of sediment; land below -100 m 78632 -> 299 cells.
+
 ## Diffuse rounding bias (2026-12-20)
 
 A creep loss far below one float ulp of the bedrock height rounds to no change, while the matching gain lands exactly
@@ -190,6 +199,23 @@ band on crops). Not from the old-belt K boost (no change with it at 0), and not 
 
 Basin crop, band rms / coherence: before 245 m / 0.51, amplification off 126 m / 0.15, now 158 m / 0.25. NW plain band
 rms: 76, 28, 46 m. Small land pieces: 0 (amplification off: 4).
+
+## Block-mean anchoring (`--anchor-block=N`, 2026-12-20)
+
+The coarse level is the truth at its scale; a fine level adds detail. Without a tie, a fine level with more resolved
+relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 with the `fill_cal25_frt12` flags).
+`--max-dev-m` clamped heights to stop this, which makes plateaus. Anchoring corrects U instead:
+
+- Target: the coarse level's final height (bed + sediment), held constant over each coarse cell. The fine level starts
+  from the coarse snapshot, so the target is where the coarse level ends, not where the fine level starts.
+- Blocks of N x N coarse cells (N = 8: 32 fine cells on L1, 16 on L2). Every 25 steps the host reads bed and sediment
+  and takes the land mean of (height - target) in each block. Ocean cells, the border and blocks under 1/4 land skip.
+- Deadbeat control per block: drift = (e - e_prev) / W - rate_prev, rate = -drift - e / W, bound +-2 mm/yr (W is the
+  window, 25 steps). The correction removes this window's error over the next one and cancels the drift it measured.
+- Bilinear weights between block centres spread the rate over the cells (no block edges in U). The host writes it to
+  `AnchorU` (a host-visible buffer, written only after a readback has waited for the graph), and the uplift pass,
+  the fill start and the audit all use U + AnchorU. The ledger books it as uplift, so it adds no breaks.
+- It moves mass up or down only at the block scale. Inside a block the fine physics shapes the valleys and basins.
 
 ## Rates per step
 

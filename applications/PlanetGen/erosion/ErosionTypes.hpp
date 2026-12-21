@@ -187,6 +187,8 @@ namespace planet::erosion
         double UpliftScale;
         double PrecipScale;
         double MaxDevM;
+        // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
+        int32_t AnchorBlock;
         int32_t CascadeLevels;
         double RoiCenterX;
         double RoiCenterY;
@@ -239,6 +241,11 @@ namespace planet::erosion
         std::vector<float> CoarseRefH;
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
+        std::vector<float> SedSupply;
+        // Coarse level's final height, constant over each coarse cell; empty = no anchoring.
+        std::vector<float> AnchorTargetH;
+        // Fine cells per anchor block side.
+        int32_t AnchorBlockCells;
         std::vector<float> KMult;
         std::vector<float> Precip;
         std::vector<float> OceanBase;
@@ -333,6 +340,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Uniforms{ "Erosion.Uniforms" };
         constexpr loom::ResourceKey<loom::Buffer> StrataModel{ "Erosion.StrataModel" };
         constexpr loom::ResourceKey<loom::Buffer> UpliftRate{ "Erosion.UpliftRate" };
+        constexpr loom::ResourceKey<loom::Buffer> SedSupply{ "Erosion.SedSupply" };
+        constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
         constexpr loom::ResourceKey<loom::Buffer> PrecipBase{ "Erosion.PrecipBase" };

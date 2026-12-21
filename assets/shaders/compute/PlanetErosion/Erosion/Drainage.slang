@@ -8,7 +8,7 @@ implementing ErosionPatch;
 // keeps its lake full. The host seeds the first step with an exact Priority-Flood fill.
 internal float FillStartWater(uint idx, float g, float lift_scale)
 {
-    const float lift = lift_scale * max(UpliftRateIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr, 0.0);
+    const float lift = lift_scale * max((UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr, 0.0);
     return max(g, ScalarSrcIn[idx] + lift);
 }
 

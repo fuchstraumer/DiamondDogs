@@ -113,6 +113,11 @@ int main(int argc, char** argv)
                 return 1;
             }
 
+            if (options.AnchorBlock > 0)
+            {
+                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, fine);
+            }
+
             currentPatch = std::move(fine);
             PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
             levelOpts.DtYr = levelSpanYr(lvl) / static_cast<double>(options.Steps);

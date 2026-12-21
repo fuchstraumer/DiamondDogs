@@ -6,7 +6,7 @@ implementing ErosionPatch;
 // step. The host reads the ledger once per level and checks each pass against its contract (erosion README).
 
 // Field layout of one (row, slot) record. Keep in step with AuditField in ErosionLedger.hpp.
-static const uint k_AuditFields = 26u;
+static const uint k_AuditFields = 27u;
 static const uint k_AuditSlots = 9u;
 
 static const uint k_AudDBedLand = 0u;
@@ -35,6 +35,7 @@ static const uint k_AudLandCells = 22u;
 static const uint k_AudWorstNegSed = 23u;
 static const uint k_AudDGroundBorderRing = 24u;
 static const uint k_AudDGroundOceanRing = 25u;
+static const uint k_AudSupplyExpected = 26u;
 
 // A cell counts as raised above this change. Float rounding at 4 km of height is about 5e-4 m.
 static const float k_AudRaiseEpsM = 1.0e-3;
@@ -151,11 +152,12 @@ void ErosionAuditCS(uint3 tid : SV_DispatchThreadID,
             }
             else
             {
-                const float u = UpliftRateIn[idx];
+                const float u = UpliftRateIn[idx] + AnchorUIn[idx];
                 values[k_AudDBedLand] = dBed;
                 values[k_AudDSedLand] = dSed;
                 values[k_AudDIceLand] = dIce;
                 values[k_AudUpliftExpected] = u * Uniforms.UpliftScale * Uniforms.DtYr;
+                values[k_AudSupplyExpected] = SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
                 values[k_AudSumULand] = u;
                 values[k_AudCreatedLand] = max(0.0, dGround);
                 values[k_AudRemovedLand] = max(0.0, -dGround);

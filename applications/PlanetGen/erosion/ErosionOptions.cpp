@@ -73,6 +73,7 @@ namespace planet::erosion
             .UpliftScale = 1.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
+            .AnchorBlock = 0,
             .CascadeLevels = 1,
             .RoiCenterX = 0.5,
             .RoiCenterY = 0.5,
@@ -494,6 +495,14 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--anchor-block")
+            {
+                if (!ParseInt32(val, out_options.AnchorBlock) || out_options.AnchorBlock < 0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --anchor-block '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--cascade-levels")
             {
                 if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 4)
@@ -837,6 +846,7 @@ namespace
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
+            "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"
             "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
