@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -80,12 +81,20 @@ namespace
                field == AuditField::MaxBedRaise || field == AuditField::WorstNegSed;
     }
 
-    // Mass that a pass moves between cells conserves only to float rounding of the stored heights: about 1.2e-4 m per
-    // changed cell near 2 to 4 km of height, at random sign (the floor is twice the 1-sigma sum). An iterated pass (diffuse substeps, talus passes) rounds
-    // every cell once per iteration, so the floor grows with the square root of cells times iterations.
-    [[nodiscard]] double NoiseFloor(double cell_count, double iterations, double abs_moved)
+    // Mass that a pass moves between cells conserves only to float rounding of the stored heights: half an ulp per
+    // changed cell at random sign. The floor per cell is 4 ulp of the highest height (1e-3 m at 2 to 4 km, the old fixed
+    // value, which stays the minimum). An iterated pass rounds every cell once per iteration, so the floor grows with the
+    // square root of cells times iterations.
+    [[nodiscard]] double NoiseFloor(double cell_count, double iterations, double abs_moved, double cell_floor_m)
     {
-        return (1.0e-3 * std::sqrt(cell_count * iterations)) + (1.0e-6 * abs_moved);
+        return (cell_floor_m * std::sqrt(cell_count * iterations)) + (1.0e-6 * abs_moved);
+    }
+
+    [[nodiscard]] double CellFloorM(double max_abs_height_m)
+    {
+        const float h = static_cast<float>(std::max(max_abs_height_m, 1.0));
+        const double ulp = static_cast<double>(std::nextafter(h, std::numeric_limits<float>::infinity()) - h);
+        return std::max(4.0 * ulp, 1.0e-3);
     }
 
     void AddBreak(SlotSummary& summary, int32_t step, std::string rule, std::string detail)
@@ -107,9 +116,10 @@ namespace
                      bool has_volcanoes,
                      double initial_land_u_sum,
                      double feed_removed,
-                     double iterations)
+                     double iterations,
+                     double cell_floor_m)
     {
-        const double noise = NoiseFloor(cell_count, iterations, rec.Get(AuditField::AbsMoved));
+        const double noise = NoiseFloor(cell_count, iterations, rec.Get(AuditField::AbsMoved), cell_floor_m);
 
         if (rec.Get(AuditField::NonFinite) > 0.0)
         {
@@ -374,12 +384,14 @@ namespace planet::erosion
                              const RunOptions& options,
                              const PatchData& patch,
                              double initial_land_u_sum,
+                             double max_abs_height_m,
                              const std::filesystem::path& json_path)
     {
         const uint32_t mask = AuditActiveMask(cfg);
         const int32_t steps = options.Steps;
         const double cellCount = static_cast<double>(cfg.CellCount);
         const double cellM3 = patch.DxM * patch.DxM;
+        const double cellFloorM = CellFloorM(max_abs_height_m);
         const size_t rowStride = static_cast<size_t>(k_AuditSlotCount) * k_AuditFieldCount;
         std::vector<SlotSummary> summaries;
 
@@ -440,9 +452,21 @@ namespace planet::erosion
                 {
                     iterations = static_cast<double>(std::max(cfg.TalusPasses, 1));
                 }
+                else if (summary.Slot == AuditSlot::Lateral)
+                {
+                    iterations = static_cast<double>(std::max(cfg.LateralPasses, 1));
+                }
+                else if (summary.Slot == AuditSlot::Coastal)
+                {
+                    iterations = static_cast<double>(std::max(cfg.CoastalPasses, 1));
+                }
+                else if (summary.Slot == AuditSlot::Glacial)
+                {
+                    iterations = static_cast<double>(std::max(cfg.GlacialPasses, 1));
+                }
 
                 CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum, feedRemoved,
-                            iterations);
+                            iterations, cellFloorM);
             }
 
             summaries.push_back(std::move(summary));

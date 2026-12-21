@@ -69,12 +69,14 @@ namespace planet::erosion
 
     // Checks every (step, slot) record of the ledger against the contract of its pass, prints the totals and the first
     // break of each pass, and writes audit.json. ledger holds (steps + 1) x k_AuditSlotCount x k_AuditFieldCount floats;
-    // row 0 is the amplify pre-pass, row s is step s. Returns the number of contract breaks.
+    // row 0 is the amplify pre-pass, row s is step s. max_abs_height_m sets the float rounding floor. Returns the number of
+    // contract breaks.
     int64_t CheckAuditLedger(std::span<const float> ledger,
                              const GraphConfig& cfg,
                              const RunOptions& options,
                              const PatchData& patch,
                              double initial_land_u_sum,
+                             double max_abs_height_m,
                              const std::filesystem::path& json_path);
 }
 

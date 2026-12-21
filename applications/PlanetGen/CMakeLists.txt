@@ -66,6 +66,7 @@ add_executable(PlanetErosionPatch
     "erosion/ErosionAmplifyPrep.hpp"
     "erosion/ErosionCascade.cpp"
     "erosion/ErosionCascade.hpp"
+    "erosion/ErosionFlood.hpp"
     "erosion/ErosionCascadeGpu.cpp"
     "erosion/ErosionCascadeGpu.hpp"
     "erosion/ErosionFft.cpp"

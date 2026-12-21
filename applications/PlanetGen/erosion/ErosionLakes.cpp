@@ -1,4 +1,5 @@
 #include "ErosionLakes.hpp"
+#include "ErosionFlood.hpp"
 #include "geo/Strata.hpp"
 #include <algorithm>
 #include <array>
@@ -62,69 +63,6 @@ namespace
         std::unordered_map<int32_t, Saddle> Nbrs;
         bool Live;
     };
-
-    struct FloodResult
-    {
-        std::vector<double> Filled;
-        std::vector<int32_t> Parent;
-    };
-
-    void PriorityFlood(int32_t w,
-                       int32_t h,
-                       std::span<const double> ground,
-                       std::span<const uint8_t> is_seed,
-                       std::span<const double> seed_h,
-                       double eps,
-                       FloodResult& out)
-    {
-        using Node = std::pair<double, int32_t>;
-        const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
-        out.Filled.assign(ground.begin(), ground.end());
-        out.Parent.assign(n, -1);
-        std::vector<uint8_t> done(n, 0u);
-        std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
-
-        for (size_t i = 0u; i < n; ++i)
-        {
-            if (is_seed[i] != 0u)
-            {
-                done[i] = 1u;
-                out.Filled[i] = seed_h[i];
-                open.emplace(seed_h[i], static_cast<int32_t>(i));
-            }
-        }
-
-        while (!open.empty())
-        {
-            const auto [ch, c] = open.top();
-            open.pop();
-            const int32_t cx = c % w;
-            const int32_t cy = c / w;
-
-            for (int32_t k = 0; k < 8; ++k)
-            {
-                const int32_t nx = cx + k_Dx[k];
-                const int32_t ny = cy + k_Dy[k];
-
-                if (nx < 0 || ny < 0 || nx >= w || ny >= h)
-                {
-                    continue;
-                }
-
-                const size_t ni = (static_cast<size_t>(ny) * static_cast<size_t>(w)) + static_cast<size_t>(nx);
-
-                if (done[ni] != 0u)
-                {
-                    continue;
-                }
-
-                done[ni] = 1u;
-                out.Filled[ni] = std::max(ground[ni], ch + (eps * k_Dist[k]));
-                out.Parent[ni] = c;
-                open.emplace(out.Filled[ni], static_cast<int32_t>(ni));
-            }
-        }
-    }
 
     double SeepRate(const LakeInputs& in, const LakeParams& params, size_t i)
     {
@@ -656,13 +594,16 @@ namespace planet::erosion
 
         // 6. Routing surface for the dry land: an eps flood from the ocean, the border, the lakes and the dry sinks,
         // the surface the GPU fill keeps. Only lake cells (state >= 1) hold standing water.
-        FloodResult route{};
-        PriorityFlood(w, h, g, waterSeed, water, static_cast<double>(params.FillEpsM), route);
+        // The flood runs in float with the GPU fill's arithmetic, so the GPU passes start at or above their own fill.
+        // A seed never sits below its float ground: a level rounded to float can fall half an ulp under the spill cell.
+        std::vector<float> seedF(n, 0.0f);
 
         for (size_t i = 0u; i < n; ++i)
         {
-            out_water[i] = static_cast<float>(route.Filled[i]);
+            seedF[i] = std::max(static_cast<float>(water[i]), in.GroundH[i]);
         }
+
+        PriorityFlood<float>(w, h, in.GroundH, seedF, waterSeed, params.FillEpsM, out_water);
 
         return stats;
     }

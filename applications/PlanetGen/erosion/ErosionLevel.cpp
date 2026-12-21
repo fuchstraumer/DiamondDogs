@@ -1,6 +1,7 @@
 #include "ErosionLevel.hpp"
 #include "ErosionAmplifyPrep.hpp"
 #include "ErosionCascade.hpp"
+#include "ErosionFlood.hpp"
 #include "ErosionCascadeGpu.hpp"
 #include "ErosionGpu.hpp"
 #include "ErosionGraph.hpp"
@@ -380,7 +381,7 @@ namespace
             .SeepScale = options.LakeSeepScale,
             .SeaLevelTempC = static_cast<double>(uniforms.SeaLevelTempC),
             .SeaLevelM = seaM,
-            .CellAreaM2 = static_cast<double>(uniforms.CellAreaM2),
+            .CellAreaM2 = patch.DxM * patch.DxM,
             .FillEpsM = uniforms.FillEpsM,
         };
         std::vector<float> water(n, 0.0f);
@@ -640,7 +641,20 @@ namespace planet::erosion
                 }
             }
 
-            ComputePriorityFlood(patch.Width, patch.Height, groundH, groundH, isSeed, eps, initWater);
+            // The fill gradient is eps per cell step. Under about 4 ulp of the highest ground, float adds round it to
+            // whole ulps or to zero, and the fill leaves flats.
+            const auto [lowIt, highIt] = std::minmax_element(groundH.begin(), groundH.end());
+            const float maxGroundH = std::max({ std::abs(*lowIt), std::abs(*highIt), 1.0f });
+            const float groundUlp = std::nextafter(maxGroundH, std::numeric_limits<float>::infinity()) - maxGroundH;
+
+            if (eps < 4.0f * groundUlp)
+            {
+                std::cerr << std::format("PlanetErosionPatch: warning: FillEpsM {:.3g} m is under 4 ulp ({:.3g} m) of the highest ground "
+                                         "({:.0f} m); the fill can leave flats\n",
+                                         eps, 4.0f * groundUlp, maxGroundH);
+            }
+
+            PriorityFlood<float>(patch.Width, patch.Height, groundH, groundH, isSeed, eps, initWater);
         }
 
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
@@ -1081,7 +1095,7 @@ namespace planet::erosion
                 }
             }
 
-            ComputePriorityFlood(patch.Width, patch.Height, heightOut, seedHeights, isSeed, 0.0f, spillHeights);
+            PriorityFlood<float>(patch.Width, patch.Height, heightOut, seedHeights, isSeed, 0.0f, spillHeights);
 
             for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
             {
@@ -1118,7 +1132,15 @@ namespace planet::erosion
 
         if (wroteOk && options.Audit)
         {
-            CheckAuditLedger(auditLedger, graphCfg, options, patch, initialLandUSum, output_dir / "audit.json");
+            double maxAbsHeightM = 0.0;
+
+            for (size_t i = 0u; i < heightOut.size(); ++i)
+            {
+                const double startH = static_cast<double>(patch.StartH[i]) + static_cast<double>(patch.InitialSediment[i]);
+                maxAbsHeightM = std::max({ maxAbsHeightM, std::abs(static_cast<double>(heightOut[i])), std::abs(startH) });
+            }
+
+            CheckAuditLedger(auditLedger, graphCfg, options, patch, initialLandUSum, maxAbsHeightM, output_dir / "audit.json");
         }
 
         const double meanLand = (landCount > 0) ? (landSum / static_cast<double>(landCount)) : 0.0;

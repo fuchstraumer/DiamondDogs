@@ -26,18 +26,9 @@ namespace planet::erosion
     // shape_floor is true on the base level only: a fine level keeps the evolved seafloor of the coarse level.
     void PrepareOceanFloor(PatchData& patch, double shelf_width_km, bool shape_floor);
 
-    // Exact Barnes (2014) Priority-Flood from the cells where is_seed[i] != 0.
-    // Seed cells keep initial_seed[i]; non-seed cells rise to max(base_heights[i], parent + eps).
-    void ComputePriorityFlood(int32_t width,
-                              int32_t height,
-                              std::span<const float> base_heights,
-                              std::span<const float> initial_seed,
-                              std::span<const uint8_t> is_seed,
-                              float eps,
-                              std::span<float> out_filled);
-
     // Exact O(N) 2D Euclidean signed distance field (Felzenszwalb & Huttenlocher 2012).
-    // Negative on ocean cells, positive on land cells.
+    // In cells, to the coast, which lies half a cell past the last cell centre of each side. Negative on ocean cells,
+    // positive on land cells; infinite when the patch has no cell of the other side.
     [[nodiscard]] std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height);
 }
 

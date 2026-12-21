@@ -1,4 +1,5 @@
 #include "ErosionCascade.hpp"
+#include "ErosionFlood.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -10,7 +11,7 @@
 
 namespace
 {
-    void Edt1D(std::span<const float> f, std::span<float> d, std::vector<int32_t>& v, std::vector<float>& z);
+    void Edt1D(std::span<const double> f, std::span<double> d, std::vector<int32_t>& v, std::vector<double>& z);
 }
 
 namespace planet::erosion
@@ -27,7 +28,7 @@ namespace planet::erosion
         // Shelf from -10 m to -120 m, a 50 km slope to -3500 m, then the abyss to -4500 m over 400 km.
         const auto profileM = [shelfKm](float dist_km) -> float
         {
-            if (dist_km <= shelfKm)
+            if (shelfKm > 0.0f && dist_km <= shelfKm)
             {
                 return -10.0f - (110.0f * (dist_km / shelfKm));
             }
@@ -66,137 +67,81 @@ namespace planet::erosion
         }
 
         patch.MarineSpillH.assign(count, 0.0f);
-        ComputePriorityFlood(width, height, baseHeights, seedHeights, isSeed, 0.0f, patch.MarineSpillH);
-    }
-
-    void ComputePriorityFlood(int32_t width,
-                              int32_t height,
-                              std::span<const float> base_heights,
-                              std::span<const float> initial_seed,
-                              std::span<const uint8_t> is_seed,
-                              float eps,
-                              std::span<float> out_filled)
-    {
-        struct FloodNode
-        {
-            float WaterH;
-            int32_t Idx;
-
-            bool operator>(const FloodNode& other) const noexcept
-            {
-                return WaterH > other.WaterH;
-            }
-        };
-
-        const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
-        std::vector<uint8_t> done(count, 0u);
-        std::priority_queue<FloodNode, std::vector<FloodNode>, std::greater<FloodNode>> open;
-
-        for (size_t i = 0u; i < count; ++i)
-        {
-            if (is_seed[i] != 0u)
-            {
-                done[i] = 1u;
-                out_filled[i] = initial_seed[i];
-                open.push(FloodNode{ .WaterH = initial_seed[i], .Idx = static_cast<int32_t>(i) });
-            }
-            else
-            {
-                out_filled[i] = base_heights[i];
-            }
-        }
-
-        constexpr int32_t k_FillDx[8]{ 1, 1, 0, -1, -1, -1, 0, 1 };
-        constexpr int32_t k_FillDy[8]{ 0, 1, 1, 1, 0, -1, -1, -1 };
-
-        while (!open.empty())
-        {
-            const FloodNode cur = open.top();
-            open.pop();
-            const int32_t cx = cur.Idx % width;
-            const int32_t cy = cur.Idx / width;
-
-            for (int32_t k = 0; k < 8; ++k)
-            {
-                const int32_t nx = cx + k_FillDx[k];
-                const int32_t ny = cy + k_FillDy[k];
-
-                if (nx < 0 || ny < 0 || nx >= width || ny >= height)
-                {
-                    continue;
-                }
-
-                const size_t n = (static_cast<size_t>(ny) * static_cast<size_t>(width)) + static_cast<size_t>(nx);
-
-                if (done[n] != 0u)
-                {
-                    continue;
-                }
-
-                done[n] = 1u;
-                out_filled[n] = std::max(base_heights[n], cur.WaterH + eps);
-                open.push(FloodNode{ .WaterH = out_filled[n], .Idx = static_cast<int32_t>(n) });
-            }
-        }
+        PriorityFlood<float>(width, height, baseHeights, seedHeights, isSeed, 0.0f, patch.MarineSpillH);
     }
 }
 
 namespace
 {
-    // Exact O(N) 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher 2012).
-    void Edt1D(std::span<const float> f, std::span<float> d, std::vector<int32_t>& v, std::vector<float>& z)
+    // Exact O(N) 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher 2012), in double: f + q^2 stays
+    // exact past 2^24, where float fails at a width of 4096. Infinite entries (no target) are left out of the lower
+    // envelope; a line with no finite entry stays infinite.
+    void Edt1D(std::span<const double> f, std::span<double> d, std::vector<int32_t>& v, std::vector<double>& z)
     {
+        constexpr double k_Inf = std::numeric_limits<double>::infinity();
         const int32_t n = static_cast<int32_t>(f.size());
         v.resize(static_cast<size_t>(n));
         z.resize(static_cast<size_t>(n + 1));
+        int32_t k = -1;
 
-        int32_t k = 0;
-        v[0] = 0;
-        z[0] = -std::numeric_limits<float>::infinity();
-        z[1] = std::numeric_limits<float>::infinity();
-
-        for (int32_t q = 1; q < n; ++q)
+        for (int32_t q = 0; q < n; ++q)
         {
-            float s = 0.0f;
+            const double fq = f[static_cast<size_t>(q)];
 
-            while (true)
+            if (!std::isfinite(fq))
+            {
+                continue;
+            }
+
+            const double qd = static_cast<double>(q);
+            double s = -k_Inf;
+
+            while (k >= 0)
             {
                 const int32_t vk = v[static_cast<size_t>(k)];
-                const float fq = f[static_cast<size_t>(q)];
-                const float fv = f[static_cast<size_t>(vk)];
-                s = ((fq + static_cast<float>(q * q)) - (fv + static_cast<float>(vk * vk)))
-                    / static_cast<float>(2 * (q - vk));
+                const double vd = static_cast<double>(vk);
+                s = ((fq + (qd * qd)) - (f[static_cast<size_t>(vk)] + (vd * vd))) / (2.0 * (qd - vd));
 
-                if (s > z[static_cast<size_t>(k)] || k == 0)
+                if (s <= z[static_cast<size_t>(k)])
                 {
-                    if (s <= z[static_cast<size_t>(k)] && k == 0)
-                    {
-                        break;
-                    }
-
+                    --k;
+                }
+                else
+                {
                     break;
                 }
+            }
 
-                --k;
+            if (k < 0)
+            {
+                s = -k_Inf;
             }
 
             ++k;
             v[static_cast<size_t>(k)] = q;
             z[static_cast<size_t>(k)] = s;
-            z[static_cast<size_t>(k + 1)] = std::numeric_limits<float>::infinity();
+            z[static_cast<size_t>(k + 1)] = k_Inf;
+        }
+
+        if (k < 0)
+        {
+            std::fill(d.begin(), d.end(), k_Inf);
+            return;
         }
 
         k = 0;
 
         for (int32_t q = 0; q < n; ++q)
         {
-            while (z[static_cast<size_t>(k + 1)] < static_cast<float>(q))
+            const double qd = static_cast<double>(q);
+
+            while (z[static_cast<size_t>(k + 1)] < qd)
             {
                 ++k;
             }
 
             const int32_t vk = v[static_cast<size_t>(k)];
-            const float diff = static_cast<float>(q - vk);
+            const double diff = qd - static_cast<double>(vk);
             d[static_cast<size_t>(q)] = (diff * diff) + f[static_cast<size_t>(vk)];
         }
     }
@@ -207,11 +152,11 @@ namespace planet::erosion
     std::vector<float> ComputeSignedDistanceField(std::span<const float> ocean_base, int32_t width, int32_t height)
     {
         const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
-        constexpr float k_Inf = 1.0e20f;
+        constexpr double k_Inf = std::numeric_limits<double>::infinity();
 
-        const auto runEdt2D = [&](bool target_ocean) -> std::vector<float>
+        const auto runEdt2D = [&](bool target_ocean) -> std::vector<double>
         {
-            std::vector<float> grid(count, k_Inf);
+            std::vector<double> grid(count, k_Inf);
 
             for (size_t i = 0u; i < count; ++i)
             {
@@ -219,15 +164,15 @@ namespace planet::erosion
 
                 if (isOcean == target_ocean)
                 {
-                    grid[i] = 0.0f;
+                    grid[i] = 0.0;
                 }
             }
 
-            std::vector<float> tmp(count, 0.0f);
-            std::vector<float> lineIn(static_cast<size_t>(std::max(width, height)), 0.0f);
-            std::vector<float> lineOut(static_cast<size_t>(std::max(width, height)), 0.0f);
+            std::vector<double> tmp(count, 0.0);
+            std::vector<double> lineIn(static_cast<size_t>(std::max(width, height)), 0.0);
+            std::vector<double> lineOut(static_cast<size_t>(std::max(width, height)), 0.0);
             std::vector<int32_t> v;
-            std::vector<float> z;
+            std::vector<double> z;
 
             for (int32_t x = 0; x < width; ++x)
             {
@@ -259,14 +204,16 @@ namespace planet::erosion
             return grid;
         };
 
-        const std::vector<float> distToOceanSq = runEdt2D(true);
-        const std::vector<float> distToLandSq = runEdt2D(false);
+        const std::vector<double> distToOceanSq = runEdt2D(true);
+        const std::vector<double> distToLandSq = runEdt2D(false);
         std::vector<float> sdf(count, 0.0f);
 
         for (size_t i = 0u; i < count; ++i)
         {
             const bool isOcean = ocean_base[i] > (planet::erosion::k_LandSentinel * 0.5f);
-            sdf[i] = isOcean ? -std::sqrt(distToLandSq[i]) : std::sqrt(distToOceanSq[i]);
+            // Each side measures to the nearest cell centre of the other side; the coast lies half a cell between them.
+            // An empty target (all land or all ocean) gives an infinite distance.
+            sdf[i] = static_cast<float>(isOcean ? -(std::sqrt(distToLandSq[i]) - 0.5) : (std::sqrt(distToOceanSq[i]) - 0.5));
         }
 
         return sdf;
