@@ -1,12 +1,22 @@
 #include "PatchIo.hpp"
+#include "PatchTypes.hpp"
+#include "geo/Strata.hpp"
 #include <array>
 #include <charconv>
+#include <cstdint>
 #include <cstring>
+#include <expected>
+#include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <nlohmann/json.hpp>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace
 {
