@@ -172,6 +172,21 @@ DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
     _mm256_storeu_pd(ptr, data);
 }
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::LoadFloat(const float* ptr) noexcept
+{
+    return DoubleVector{ _mm256_cvtps_pd(_mm_loadu_ps(ptr)) };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::StoreFloat(float* ptr) const noexcept
+{
+    _mm_storeu_ps(ptr, _mm256_cvtpd_ps(data));
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::StoreInt32(int32_t* ptr) const noexcept
+{
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(ptr), _mm256_cvttpd_epi32(data));
+}
+
 DD_MATH_FORCEINLINE double DoubleVector::x() const noexcept
 {
     return _mm_cvtsd_f64(_mm256_castpd256_pd128(data));

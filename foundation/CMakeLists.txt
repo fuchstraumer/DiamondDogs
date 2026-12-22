@@ -165,13 +165,15 @@ if(NOT EMSCRIPTEN)
         "include/math/MathBackendDX.inl"
         "include/math/QuaternionBackendDX.inl"
         "include/math/TranscendentalBackendDX.inl"
-        "include/math/MathDoubleBackendAVX.inl")
+        "include/math/MathDoubleBackendAVX.inl"
+        "include/math/MathWideBackendAVX.inl")
 elseif(EMSCRIPTEN)
     set(math_backend_source_files
         "include/math/MathBackendWASM.inl"
         "include/math/QuaternionBackendWASM.inl"
         "include/math/TranscendentalBackendWASM.inl"
-        "include/math/MathDoubleBackendScalar.inl")
+        "include/math/MathDoubleBackendScalar.inl"
+        "include/math/MathWideBackendScalar.inl")
 else()
     message(FATAL_ERROR "Unsupported platform for math backend source files")
 endif()
@@ -182,6 +184,7 @@ set(maths_source_files
     "include/math/MathHashes.hpp"
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
+    "include/math/MathWide.hpp"
     ${math_backend_source_files})
 
 source_group("foundation" FILES ${foundation_source_files})
