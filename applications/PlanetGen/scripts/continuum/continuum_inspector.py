@@ -614,9 +614,8 @@ def render_raw_layer_png(
         arr = raw_fields["dynamic_topo_km"]
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
         dyn_km = arr[fi][pix]
-        # Match Atlas sea-level coastline (Airy elevation + dynamic topo >= sea level -0.5 km)
-        elev_km = np.where(t_img > 0.5, (t_img - 36.0) * (1.0 - 2800.0 / 3300.0), -4.0) + dyn_km
-        above_sea = elev_km >= -0.5
+        # Match Atlas sea-level coastline using the unified elevation law and per-frame sea level
+        above_sea = _compute_elevation_m(raw_fields, raw_meta, frame_idx, pix) >= 0.0
         coast = np.zeros_like(above_sea)
         coast[:, :-1] |= (above_sea[:, :-1] != above_sea[:, 1:])
         coast[:-1, :] |= (above_sea[:-1, :] != above_sea[1:, :])
