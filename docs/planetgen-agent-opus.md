@@ -294,3 +294,16 @@ never move, so each patch gets an edge wall that dams it (L0 too). **Next turn:*
 The Loom header change (Graph::Write) and a RhiResources change (PersistentlyMapped needs host-coherent memory) landed on
 2026-12-21, unstaged. PlanetErosionPatch is not built with them yet: after the next build, run the suite and compare one
 L0 run with round_r0 (bit-equal expected) before any erosion change.
+
+**Edge wall and bedrock clamp fixed (2026-12-22).** New Loom code: suite 15/15, L0 bit-equal to round_r0. Her commit cb212137 holds
+the lake work of 2026-12-21. Then two fixes, staged for her: (1) `UpsampleCascadeLevel` floored the bedrock at 0.5 m, not the ground (2.4 km too high under
+deep fills); (2) the fine border follows the coarse run (`--edge-follow`, `BuildEdgeHistory`, `SetEdgeUplift`; the rate goes
+through `AnchorU`). Suite 16/16 with T16, L0 still bit-equal. Lesson: a moving border hides a wrong start, as the anchor did;
+T16 checks the start and the end separately. Numbers: audit-locations item 1.
+**Her question: is this the right path?** She fears that we drift from art direction and fast iteration. Facts for it: L0
+preview (`--lake-every=25 --area-passes=8`) 4.3 s for 500 steps, 1.4 s for 100; whole 3-level cascade 11 s against 2.7 min
+with the defaults. Knob sheet `runs/knobs.png`. The lone ridge at G (she loves it) is mostly the procedural plains swell
+(`--amp-plains-u-rel`): rise 687 m with it, 140 m without. The plateau in the NE is the planet's filled basin that rivers
+have not reached (U about 0, worn 0 to 250 m); the lowland in front was 7 to 8 km high at the start and lost 6 to 8 km.
+Milestone E6 (live preview) in planetgen-gpu-erosion-plan.md was never built. My proposal: stop new physics, build E6.
+**Next:** her decision on that. Then 1b (carve river paths after the upsample).

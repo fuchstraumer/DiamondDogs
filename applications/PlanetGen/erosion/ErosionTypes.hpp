@@ -204,6 +204,11 @@ namespace planet::erosion
         int32_t LakeEvery;
         double LakeEvapM;
         double LakeSeepScale;
+        // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
+        bool EdgeFollow;
+        // Keeps the ground after this step (where the next cascade level starts) and at every anchor window after it.
+        // 0 = keep nothing.
+        int32_t RecordFromStep;
         int32_t CascadeLevels;
         double RoiCenterX;
         double RoiCenterY;
@@ -261,6 +266,11 @@ namespace planet::erosion
         std::vector<float> AnchorTargetH;
         // Fine cells per anchor block side.
         int32_t AnchorBlockCells;
+        // The path of the border ground on a fine level: border cell indices, frame times since the level started (the
+        // first is 0), and frames x cells heights. Empty = the border does not move.
+        std::vector<int32_t> EdgeCells;
+        std::vector<double> EdgeFrameYr;
+        std::vector<float> EdgeFrameH;
         std::vector<float> KMult;
         std::vector<float> Precip;
         std::vector<float> OceanBase;

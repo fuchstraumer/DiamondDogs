@@ -18,6 +18,10 @@ namespace planet::erosion
         std::vector<float> Ocean;
         // Effective precipitation after orographic FFT when enabled; empty when disabled.
         std::vector<float> PrecipEff;
+        // Ground (bed + sediment) from RunOptions.RecordFromStep to the end of the run, with the time of each frame since
+        // the level started. The next level's border follows it (BuildEdgeHistory).
+        std::vector<double> GroundFrameYr;
+        std::vector<std::vector<float>> GroundFrames;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

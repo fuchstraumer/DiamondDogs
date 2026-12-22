@@ -884,7 +884,7 @@ namespace planet::erosion
             }
         }
 
-        // 7. Routing surface for the dry land: an eps flood from the ocean, the border, the lakes and the dry sinks,
+        // 7. Routing surface for the dry land: an eps flood from the ocean, the border, the lakes and the closed basins,
         // the surface the GPU fill keeps. Only lake cells (state >= 1) hold standing water.
         // The flood runs in float with the GPU fill's arithmetic, so the GPU passes start at or above their own fill.
         // A seed never sits below its float ground: a level rounded to float can fall half an ulp under the spill cell.

@@ -201,12 +201,13 @@ namespace
             case AuditSlot::Uplift:
             {
                 const double expected = rec.Get(AuditField::UpliftExpected);
-                const double got = rec.Get(AuditField::DBedLand);
+                // The border bedrock follows the coarse level at a known rate, which the expected sum includes.
+                const double got = rec.Get(AuditField::DBedLand) + rec.Get(AuditField::DBedBorder);
 
                 if (std::abs(got - expected) > (noise + (1.0e-5 * std::abs(expected))))
                 {
                     AddBreak(summary, step, "bedrock gain = U dt",
-                             std::format("land bedrock gained {:.6g} m3, U dt gives {:.6g} m3", got * cell_m3, expected * cell_m3));
+                             std::format("land and border bedrock gained {:.6g} m3, U dt gives {:.6g} m3", got * cell_m3, expected * cell_m3));
                 }
 
                 // Basin fill supply is the one import: land sediment gains supply x dt (0 outside filled basins).
@@ -219,7 +220,14 @@ namespace
                              std::format("land sediment changed by {:.4g} m3, supply gives {:.4g} m3", sedGot * cell_m3, supply * cell_m3));
                 }
 
-                checkNoOffLand();
+                const double offLand = rec.GroundOffLand() - rec.Get(AuditField::DBedBorder);
+
+                if (std::abs(offLand) > noise)
+                {
+                    AddBreak(summary, step, "ocean and border sediment unchanged",
+                             std::format("ocean ground and border sediment changed by {:.4g} m3", offLand * cell_m3));
+                }
+
                 checkNoIce();
                 break;
             }

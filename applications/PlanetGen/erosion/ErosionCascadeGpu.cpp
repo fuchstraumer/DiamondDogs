@@ -23,6 +23,9 @@
 
 namespace
 {
+    // Land of a fine level starts, and its border stays, at least this high above the datum.
+    constexpr float k_MinLandGroundM = 0.5f;
+
     // Runs a one-shot graph that reads one float field and writes another, and reads the output back.
     [[nodiscard]] bool RunFieldGraph(HeadlessBoot& boot,
                                      loom::GraphBuilder& builder,
@@ -248,7 +251,9 @@ namespace planet::erosion
                 else
                 {
                     fine.OceanBase[idx] = k_LandSentinel;
-                    fine.StartH[idx] = std::max(bedFine[idx], 0.5f);
+                    // Keep the ground above the sea, not the bedrock: under a deep basin fill the bedrock top is
+                    // kilometres below it, and a floor on the bedrock lifted the whole ground by that depth.
+                    fine.StartH[idx] = std::max(bedFine[idx], k_MinLandGroundM - sedFine[idx]);
                     fine.InitialSediment[idx] = sedFine[idx];
                     fine.CoarseRefH[idx] = fine.StartH[idx] + fine.InitialSediment[idx];
                     fine.SeafloorH[idx] = 0.0f;
@@ -369,6 +374,78 @@ namespace planet::erosion
                 const size_t c = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
                 const size_t i = (static_cast<size_t>(fy) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(fx);
                 fine.AnchorTargetH[i] = coarse_final.BedrockH[c] + coarse_final.SedimentH[c];
+            }
+        }
+    }
+
+    void BuildEdgeHistory(const PatchData& coarse_patch,
+                          const LevelOutputs& coarse_final,
+                          double fine_span_yr,
+                          PatchData& fine)
+    {
+        const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
+        fine.EdgeCells.clear();
+        fine.EdgeFrameYr.clear();
+        fine.EdgeFrameH.clear();
+
+        if (coarseYr.empty())
+        {
+            return;
+        }
+
+        for (int32_t y = 0; y < fine.Height; ++y)
+        {
+            for (int32_t x = 0; x < fine.Width; ++x)
+            {
+                if ((x == 0) || (y == 0) || (x + 1 == fine.Width) || (y + 1 == fine.Height))
+                {
+                    fine.EdgeCells.push_back((y * fine.Width) + x);
+                }
+            }
+        }
+
+        const double cellRatio = fine.DxM / coarse_patch.DxM;
+        const double x0 = (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM;
+        const double y0 = (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM;
+
+        // Bilinear value of a coarse field at the centre of a fine cell.
+        const auto coarseAt = [&](const std::vector<float>& field, int32_t cell) -> double
+        {
+            const double sx = std::clamp(x0 + ((static_cast<double>(cell % fine.Width) + 0.5) * cellRatio) - 0.5,
+                                         0.0, static_cast<double>(coarse_patch.Width - 1));
+            const double sy = std::clamp(y0 + ((static_cast<double>(cell / fine.Width) + 0.5) * cellRatio) - 0.5,
+                                         0.0, static_cast<double>(coarse_patch.Height - 1));
+            const int32_t cx = std::min(static_cast<int32_t>(sx), coarse_patch.Width - 2);
+            const int32_t cy = std::min(static_cast<int32_t>(sy), coarse_patch.Height - 2);
+            const double tx = sx - static_cast<double>(cx);
+            const double ty = sy - static_cast<double>(cy);
+            const size_t i = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
+            const size_t below = i + static_cast<size_t>(coarse_patch.Width);
+            const double top = (static_cast<double>(field[i]) * (1.0 - tx)) + (static_cast<double>(field[i + 1u]) * tx);
+            const double bottom = (static_cast<double>(field[below]) * (1.0 - tx)) + (static_cast<double>(field[below + 1u]) * tx);
+            return (top * (1.0 - ty)) + (bottom * ty);
+        };
+
+        // The first frame is the coarse ground where the fine level starts, and both levels end at the same time. The
+        // replay is a whole number of coarse steps, so its length differs a little from the fine level's.
+        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+
+        for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
+        {
+            const std::vector<float>& ground = coarse_final.GroundFrames[frame];
+            const double part = (coarseYr[frame] - coarseYr.front()) / replayYr;
+            fine.EdgeFrameYr.push_back(part * fine_span_yr);
+
+            for (const int32_t cell : fine.EdgeCells)
+            {
+                // The start height differs a little from the coarse ground (another interpolation, the floor). That
+                // difference fades out, so the border ends on the coarse ground. It stays above the sea: the ocean
+                // update floods a border cell below it, and lets the sea into a dry inland basin.
+                const size_t i = static_cast<size_t>(cell);
+                const double start = static_cast<double>(fine.StartH[i]) + static_cast<double>(fine.InitialSediment[i]);
+                const double offset = start - coarseAt(coarse_final.GroundFrames.front(), cell);
+                const float h = static_cast<float>(coarseAt(ground, cell) + (offset * (1.0 - part)));
+                fine.EdgeFrameH.push_back(std::max(h, k_MinLandGroundM));
             }
         }
     }

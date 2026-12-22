@@ -143,6 +143,9 @@ void ErosionAuditCS(uint3 tid : SV_DispatchThreadID,
                 values[k_AudDBedBorder] = dBed;
                 values[k_AudDSedBorder] = dSed;
                 values[k_AudDIceBorder] = dIce;
+                // The border follows the coarse level: an import or export of ground, booked with the uplift.
+                values[k_AudUpliftExpected] =
+                    IsOceanCell(OceanBaseIn[idx]) ? 0.0 : (AnchorUIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr);
             }
             else if (ocean)
             {

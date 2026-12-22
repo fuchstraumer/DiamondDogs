@@ -27,6 +27,11 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
         sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
     }
+    else if (!IsOceanCell(oceanBase))
+    {
+        // The border of a fine level follows the coarse level's ground (AnchorU holds that rate; 0 on level 0).
+        bed += AnchorUIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
+    }
 
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;

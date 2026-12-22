@@ -179,11 +179,11 @@ void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// Computes D8 steepest descent (ReceiverRW) and MFD flow weights (MfdWeightsRW, packed 8x uint8)
-// on the depression-filled surface WaterHIn. When MfdExponent <= 0, writes 255 to the D8 receiver.
 // LakeRecvIn of a cell inside a lake or closed basin (ErosionLakes.cpp has the same value).
 static const int k_LakeInterior = -2;
 
+// Computes D8 steepest descent (ReceiverRW) and MFD flow weights (MfdWeightsRW, packed 8x uint8)
+// on the depression-filled surface WaterHIn. When MfdExponent <= 0, writes 255 to the D8 receiver.
 internal void ComputeReceivers(uint3 tid, float mfd_exponent);
 
 [shader("compute")]

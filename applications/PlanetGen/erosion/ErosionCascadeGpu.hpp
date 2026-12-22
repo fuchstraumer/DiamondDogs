@@ -42,6 +42,13 @@ namespace planet::erosion
                            int32_t zoom,
                            int32_t block_coarse,
                            PatchData& fine);
+
+    // Fills fine.EdgeCells, EdgeFrameYr and EdgeFrameH: the path of each border cell from its start height to the coarse
+    // level's final ground, through the coarse frames. Both levels end at the same time.
+    void BuildEdgeHistory(const PatchData& coarse_patch,
+                          const LevelOutputs& coarse_final,
+                          double fine_span_yr,
+                          PatchData& fine);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP

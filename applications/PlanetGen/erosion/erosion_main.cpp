@@ -118,6 +118,11 @@ int main(int argc, char** argv)
                 BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, fine);
             }
 
+            if (options.EdgeFollow)
+            {
+                BuildEdgeHistory(currentPatch, currentOut, levelSpanYr(lvl), fine);
+            }
+
             currentPatch = std::move(fine);
             PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
             levelOpts.DtYr = levelSpanYr(lvl) / static_cast<double>(options.Steps);
@@ -147,6 +152,7 @@ int main(int argc, char** argv)
             const int32_t replaySteps = static_cast<int32_t>(std::lround(levelSpanYr(lvl + 1) / levelOpts.DtYr));
             RunOptions snapshotOpts = levelOpts;
             snapshotOpts.Steps = options.Steps - replaySteps;
+            levelOpts.RecordFromStep = options.EdgeFollow ? snapshotOpts.Steps : 0;
             snapshotOpts.Audit = false;
 
             if (snapshotOpts.Steps < 1)

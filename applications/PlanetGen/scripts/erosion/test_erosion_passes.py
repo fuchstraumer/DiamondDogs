@@ -563,6 +563,65 @@ def test_t15_bridged_lake() -> TestResult:
     )
 
 
+def _t16_border_error(patch_dir: Path, out_dir: Path, follow: int, coarse_dir: str) -> tuple[float, float, float, int]:
+    # A two-level cascade. Returns the p95 of |fine border - coarse ground in coarse_dir|, the p95 of the coarse ground's
+    # own change under the border, the lowest coarse bedrock under it, and the ledger breaks of the fine level.
+    dx, fine_n = 1250.0, 512
+    run_patch(
+        f"T16 follow={follow}",
+        ["--cascade-levels=2", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", "--fine-response-times=12", "--perturb-m=5",
+         "--fine-perturb-m=0", "--lakes=0", "--layers=uplift,fluvial,diffuse,talus", f"--edge-follow={follow}", "--audit"],
+        patch_dir,
+        out_dir,
+    )
+    origin = round(json.loads((out_dir / "level_1" / "run.json").read_text())["origin_x_m"] / dx)
+    pos = origin + ((np.arange(fine_n) + 0.5) / 4.0) - 0.5
+    lo = np.floor(pos).astype(int)
+    t = pos - lo
+    ring = np.ones((fine_n, fine_n), bool)
+    ring[1:-1, 1:-1] = False
+
+    def coarse_ring(name: str) -> np.ndarray:
+        a = np.load(out_dir / name).astype(np.float64)
+        rows = (a[lo] * (1.0 - t)[:, None]) + (a[lo + 1] * t[:, None])
+        return ((rows[:, lo] * (1.0 - t)) + (rows[:, lo + 1] * t))[ring]
+
+    fine = np.load(out_dir / "level_1" / "height_m.npy").astype(np.float64)[ring]
+    error = np.abs(fine - coarse_ring(f"{coarse_dir}/height_m.npy"))
+    moved = np.abs(coarse_ring("level_0/snapshot/height_m.npy") - coarse_ring("level_0/height_m.npy"))
+    deep = float(coarse_ring("level_0/snapshot/bedrock_m.npy").min())
+    breaks = int(load_audit(out_dir / "level_1").get("total_breaks", -1))
+    return float(np.percentile(error, 95.0)), float(np.percentile(moved, 95.0)), deep, breaks
+
+
+def test_t16_cascade_edge() -> TestResult:
+    # A fine level starts on the coarse level's ground, and its border ends there. The west half sinks under a basin fill,
+    # so its bedrock goes kilometres below the sea while the ground holds: a floor on the bedrock lifted the fine level
+    # there. The east half is a high plateau that sinks with no fill: a border that kept its start height stood up as a
+    # wall. It stays above the sea, because the border never goes below it.
+    # Two runs: a held border shows the start. The moving border alone hides a wrong start, because it corrects it.
+    t0 = time.perf_counter()
+    n, dx = 256, 1250.0
+    base = OUT_ROOT / "t16_edge"
+    _, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    west = xx < n // 2
+    start_m = np.where(west, 1200.0, 4000.0) + (4.0 * xx)
+    patch_dir = sp.write_patch(
+        base / "patch", start_m.astype(np.float32), dx_m=dx,
+        uplift_m_yr=np.where(west, -1.0e-3, -1.0e-4).astype(np.float32),
+    )
+    np.save(patch_dir / "basin_fill_km.npy", np.where(west, 5.0, 0.0).astype(np.float32))
+    start_err, moved, deep, breaks_held = _t16_border_error(patch_dir, base / "held", 0, "level_0/snapshot")
+    end_err, _, _, breaks = _t16_border_error(patch_dir, base / "follow", 1, "level_0")
+    return TestResult(
+        name="T16 Cascade edge",
+        passed=start_err <= 20.0 and end_err <= 20.0 and moved >= 100.0 and deep <= -1000.0 and breaks == 0 and breaks_held == 0,
+        measured=f"start err p95 {start_err:.1f} m, end {end_err:.1f} m (moved {moved:.0f}, bed {deep:.0f}), breaks={breaks}",
+        target="both <= 20 m, moved >= 100 m, bed <= -1000 m, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -875,6 +934,7 @@ def main() -> int:
     results.append(test_t13_lake_water_balance())
     results.append(test_t14_single_outlet())
     results.append(test_t15_bridged_lake())
+    results.append(test_t16_cascade_edge())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

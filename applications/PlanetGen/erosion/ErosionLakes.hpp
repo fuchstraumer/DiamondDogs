@@ -69,9 +69,9 @@ namespace planet::erosion
         std::span<float> Loss;
     };
 
-    // Fills out_water with the water surface (open lakes full to their spill, closed lakes at the level where
-    // inflow equals evaporation plus seepage, the eps routing fill elsewhere) and out_state with the cell state:
-    // 0 dry, 1 open lake, 2 closed lake, 3 the dry floor of a closed basin, below its rim.
+    // Fills out.Water with the routing surface: an open lake at its spill level, a closed basin at its rim, the eps
+    // routing fill elsewhere. out.State holds the cell state: 0 dry, 1 open lake, 2 closed lake (the lowest cells whose
+    // evaporation and seepage match the inflow), 3 the dry floor of a closed basin, below its rim.
     // Each open lake has one outlet (erosion README, "Lake outlets"); out.Receiver routes the lake and its spillway D8.
     [[nodiscard]] LakeStats SolveLakes(const LakeInputs& in,
                                        const LakeParams& params,

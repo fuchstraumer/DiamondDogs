@@ -79,6 +79,8 @@ namespace planet::erosion
             .LakeEvery = 1,
             .LakeEvapM = 1.2,
             .LakeSeepScale = 1.0,
+            .EdgeFollow = true,
+            .RecordFromStep = 0,
             .CascadeLevels = 1,
             .RoiCenterX = 0.5,
             .RoiCenterY = 0.5,
@@ -510,6 +512,16 @@ namespace planet::erosion
                 }
                 out_options.Lakes = (on != 0);
             }
+            else if (key == "--edge-follow")
+            {
+                int32_t on = 0;
+                if (!ParseInt32(val, on) || on < 0 || on > 1)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --edge-follow '{}'\n", val);
+                    return false;
+                }
+                out_options.EdgeFollow = (on != 0);
+            }
             else if (key == "--lake-every")
             {
                 if (!ParseInt32(val, out_options.LakeEvery) || out_options.LakeEvery < 1)
@@ -901,6 +913,7 @@ namespace
             "  --lake-evap-m=F          lake evaporation at 20 C, m/yr (default 1.2)\n"
             "  --lake-seep-scale=F      multiplier on the rock seepage table (default 1)\n"
             "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"
+            "  --edge-follow=0|1        debug: 0 = the border of a fine level never moves (default 1)\n"
             "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"

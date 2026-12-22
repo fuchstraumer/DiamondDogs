@@ -305,6 +305,63 @@ namespace
             }
     };
 
+    void AppendGroundFrame(std::span<const float> bed, std::span<const float> sed, double time_yr, planet::erosion::LevelOutputs& io_state)
+    {
+        std::vector<float> ground(bed.size(), 0.0f);
+
+        for (size_t i = 0u; i < ground.size(); ++i)
+        {
+            ground[i] = bed[i] + sed[i];
+        }
+
+        io_state.GroundFrameYr.push_back(time_yr);
+        io_state.GroundFrames.push_back(std::move(ground));
+    }
+
+    // Writes the U of the border cells into io_u: the rate that brings each one from its current ground to the coarse
+    // level's path at end_yr. 0 when the border does not follow. The uplift pass adds it to the bedrock.
+    void SetEdgeUplift(const planet::erosion::PatchData& patch,
+                       std::span<const float> bed,
+                       std::span<const float> sed,
+                       double now_yr,
+                       double end_yr,
+                       double uplift_scale,
+                       std::span<float> io_u)
+    {
+        const std::vector<double>& frameYr = patch.EdgeFrameYr;
+        const size_t cells = patch.EdgeCells.size();
+
+        if (frameYr.empty())
+        {
+            for (int32_t y = 0; y < patch.Height; ++y)
+            {
+                for (int32_t x = 0; x < patch.Width; ++x)
+                {
+                    if ((x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height))
+                    {
+                        io_u[(static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x)] = 0.0f;
+                    }
+                }
+            }
+            return;
+        }
+
+        const auto nextIt = std::upper_bound(frameYr.begin(), frameYr.end(), end_yr);
+        const size_t next = std::min(static_cast<size_t>(nextIt - frameYr.begin()), frameYr.size() - 1u);
+        const size_t before = (next > 0u) ? (next - 1u) : 0u;
+        const double gapYr = frameYr[next] - frameYr[before];
+        const double t = (gapYr > 0.0) ? std::clamp((end_yr - frameYr[before]) / gapYr, 0.0, 1.0) : 1.0;
+
+        for (size_t e = 0u; e < cells; ++e)
+        {
+            const size_t i = static_cast<size_t>(patch.EdgeCells[e]);
+            const double target = (static_cast<double>(patch.EdgeFrameH[(before * cells) + e]) * (1.0 - t)) +
+                                  (static_cast<double>(patch.EdgeFrameH[(next * cells) + e]) * t);
+            const double ground = static_cast<double>(bed[i]) + static_cast<double>(sed[i]);
+            io_u[i] = static_cast<float>((target - ground) / ((end_yr - now_yr) * uplift_scale));
+        }
+    }
+
     [[nodiscard]] bool WriteHostBuffer(ResourceContext& resources, GraphicsResource dst, std::span<const std::byte> src)
     {
         rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
@@ -379,6 +436,10 @@ namespace
                 {
                     nextBed += (uplift[i] + anchor_u[i]) * uniforms.UpliftScale * uniforms.DtYr;
                     nextSed += patch.SedSupply[i] * uniforms.UpliftScale * uniforms.DtYr;
+                }
+                else if (border && !(oceanBase[i] < seaM))
+                {
+                    nextBed += anchor_u[i] * uniforms.UpliftScale * uniforms.DtYr;
                 }
 
                 ground[i] = nextBed + nextSed + ice[i];
@@ -925,6 +986,9 @@ namespace planet::erosion
         }
 
         const bool anchoring = !patch.AnchorTargetH.empty() && (uniforms.UpliftScale > 0.0f);
+        const bool edgeFollowing = !patch.EdgeFrameYr.empty() && (uniforms.UpliftScale > 0.0f);
+        // What the AnchorU buffer holds: the anchor's correction inside, the edge path on the border.
+        std::vector<float> hostU(static_cast<size_t>(cellCount), 0.0f);
         AnchorController anchor{};
         std::vector<float> anchorBed(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> anchorSed(static_cast<size_t>(cellCount), 0.0f);
@@ -937,6 +1001,8 @@ namespace planet::erosion
             anchor.Init(patch, options.DtYr, static_cast<double>(uniforms.UpliftScale));
         }
 
+        out_state.GroundFrameYr.clear();
+        out_state.GroundFrames.clear();
         const auto t0 = std::chrono::steady_clock::now();
 
         for (int32_t step = 0; step < options.Steps; ++step)
@@ -980,10 +1046,13 @@ namespace planet::erosion
 
             const bool windowEnd = (step + 1 < options.Steps) && ((step == 0) || (((step + 1) % k_AnchorWindowSteps) == 0));
             const bool anchorNow = anchoring && windowEnd;
+            const bool hostUNow = (anchoring || edgeFollowing) && windowEnd;
+            const bool recordNow = (options.RecordFromStep > 0) && (step + 1 < options.Steps) &&
+                                   ((step + 1 == options.RecordFromStep) || (windowEnd && (step + 1 > options.RecordFromStep)));
             const bool lakesNow = options.Lakes && (step + 1 < options.Steps) &&
                                   ((step == 0) || (((step + 1) % options.LakeEvery) == 0));
 
-            if (anchorNow || lakesNow)
+            if (hostUNow || recordNow || lakesNow)
             {
                 const bool stateOk =
                     ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ anchorBed })) &&
@@ -998,11 +1067,25 @@ namespace planet::erosion
                 }
             }
 
+            if (recordNow)
+            {
+                AppendGroundFrame(anchorBed, anchorSed, static_cast<double>(step + 1) * options.DtYr, out_state);
+            }
+
             if (anchorNow)
             {
                 anchor.Update(patch, anchorBed, anchorSed, static_cast<float>(options.SeaLevelOffsetM));
+                hostU = anchor.CellU;
+            }
 
-                if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ anchor.CellU })))
+            if (hostUNow)
+            {
+                const int32_t nextWindow = std::min((((step + 1) / k_AnchorWindowSteps) + 1) * k_AnchorWindowSteps, options.Steps);
+                SetEdgeUplift(patch, anchorBed, anchorSed,
+                              static_cast<double>(step + 1) * options.DtYr, static_cast<double>(nextWindow) * options.DtYr,
+                              static_cast<double>(uniforms.UpliftScale), hostU);
+
+                if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ hostU })))
                 {
                     std::cerr << "PlanetErosionPatch: anchor upload failed\n";
                     graph.reset();
@@ -1012,8 +1095,7 @@ namespace planet::erosion
             }
 
             // After the anchor, so the lakes see the uplift that the next step applies.
-            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed,
-                                         anchoring ? std::span<const float>{ anchor.CellU } : std::span<const float>{ anchorZero },
+            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, hostU,
                                          lakeStats, lakeState, lakeOutlet))
             {
                 std::cerr << "PlanetErosionPatch: lake update failed\n";
@@ -1083,6 +1165,11 @@ namespace planet::erosion
         else
         {
             out_state.PrecipEff.clear();
+        }
+
+        if (readOk && (options.RecordFromStep > 0))
+        {
+            AppendGroundFrame(out_state.BedrockH, out_state.SedimentH, static_cast<double>(options.Steps) * options.DtYr, out_state);
         }
 
         const auto t1 = std::chrono::steady_clock::now();

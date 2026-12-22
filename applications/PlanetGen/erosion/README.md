@@ -223,7 +223,7 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
 
 ## Lakes S2 (`--lakes`, 2026-12-20)
 
-A hollow holds a lake only if its water balance says so. Every 25 steps the host reads the terrain and solves
+A hollow holds a lake only if its water balance says so. Every `--lake-every` steps (default 1) the host reads the terrain and solves
 fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 
 - **Pools.** Each cell drains to its steepest lower neighbour. A flat drains breadth first to its lower edge, and a flat
@@ -239,9 +239,10 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - **Seepage** per rock family of the floor (`k_FamilySeepMYr`: limestone 2 m/yr, mafic volcanic 1, sandstone and
   regolith 0.5, shale 0.005), times `--lake-seep-scale`. Lake mud seals the floor: 5 m of sediment brings it to 0.01.
 - **Output to the GPU.** `LakeWater` is the water surface for the warm fill pass of the next step (`LakeEpoch` names
-  that step), and `LakeState` is 0 dry, 1 open lake, 2 closed lake, 3 the dry floor of a closed basin. Cells step
-  up two (straight) or three (diagonal) float ulp per cell from the outlet, and `LakeWater` in a closed basin is its rim: the smallest slope the float
-  surface holds, about 1 cm over 100 cells at 2 km. Dry land gets the usual eps routing fill.
+  that step), and `LakeState` is 0 dry, 1 open lake, 2 closed lake, 3 the dry floor of a closed basin.
+  `LakeWater` stands at the spill level of an open lake and at the rim of a closed basin. From the outlet it steps up two
+  float ulp per straight cell and three per diagonal one, close to the smallest slope that the float surface holds (a few
+  cm over 100 cells at 2 km). Dry land gets the usual eps routing fill.
 - **Sediment.** Only marked cells (state 1 to 3) trap; eps water on a dry flat is not a lake. A lake fills to its surface
   and a closed basin to its rim, and the rest goes over the outlet. No cell keeps all it gets: that rule made towers of
   up to 2,700 km, where one cell took a whole river.
@@ -393,9 +394,26 @@ nearer the outlet.
   flux, so `--area-passes` is 64 by default. Cost on L0: about 125 ms per step. The preview (25, 8 passes) takes 8 ms.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
   shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
-- **Open: the patch edge.** Border cells keep their start height while the inside follows the coarse level down, so the
-  edge ends as a wall one cell wide (up to 1.7 km typical on L1 and L2, 8 km on L0) that dams rivers into large lakes.
+- **The patch edge** dams rivers when it stands too high: see "The border of a fine level".
 - Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them.
+
+## The border of a fine level
+
+The border cells are the base level of every river that leaves the patch, and no erosion pass changes them.
+
+- **Fine levels follow the coarse run** (`--edge-follow`, default 1). The coarse level keeps its ground from the step where
+  the fine level starts, then every 25 steps, and at its end. `BuildEdgeHistory` makes a path for each border cell from
+  its start height to the coarse level's final ground. Every 25 steps the host turns the path into a rate and writes it into
+  the border cells of `AnchorU`; `ErosionUpliftCS` adds it to the bedrock. The ledger books it with the uplift.
+- A held border stood 1.2 to 2 km too high (mean) on L1 along the scarps, and dammed lakes on up to 76 % of a patch (7 % now).
+- **The start.** `UpsampleCascadeLevel` keeps the ground of land above 0.5 m, not the bedrock. Under a deep basin fill the
+  bedrock top is below the sea; a floor on it lifted the whole ground, by 2.4 km on average on one L2 patch.
+- **Limits.** The path stays above 0.5 m, because the ocean update floods a border cell below the sea. It follows the
+  ground, not the water, so a coarse lake that crosses the border drains there.
+- **Level 0** has no coarser level: its border keeps the start height. Keep sites inside the patch margin
+  (`margin_px` in `patch_meta.json`, 128 of 768 cells on cand1).
+- Test T16. A held border must equal the coarse start, a moving one the coarse end. The second check alone passes with a
+  wrong start, because the path corrects it.
 
 ## Alluvial fans
 
