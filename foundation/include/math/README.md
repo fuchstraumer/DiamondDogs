@@ -88,4 +88,15 @@ Float4x4 f4x4 = FromMatrix<Float4x4>(m); // Explicit template required for Matri
 *   **Hot loops:** if a loop over many `Double3` values is hot, write a file-local AVX2 (`__m256d`) kernel in the
     `.cpp`. The maintainer moves proven kernels into this library, with a scalar WASM fallback.
 
+## 8. Wide vectors
+
+`MathWide.hpp` has eight lanes for loops over long arrays: `FloatVector8`, `IntVector8` and `VectorMask8`. One lane is one cell of a
+field. Use `Vector` for one 3D or 4D value. The backends are AVX2 and plain loops (`DD_MATH_WIDE_FORCE_SCALAR`).
+
+*   **Do not load data that overlaps a store of a moment ago.** A load that is only partly inside a fresh store cannot take the
+    data from the store buffer, and it stalls. An in-place sweep over a row does this. Hold the store back by one group.
+*   **The last group** of a row can overlap the one before it, when the result of a cell does not depend on being done twice.
+*   `Min` and `Max` give the same lane as `std::min` and `std::max` on a tie, signed zeros included.
+*   Gathers help when the scalar loop mispredicts its branches. They do not help a loop that waits for memory.
+
 Note that all matrix types are default-initialized (when not given constructor arguments) as identity matrices.

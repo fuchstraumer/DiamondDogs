@@ -118,7 +118,7 @@ namespace planet::erosion
 
     bool UpsampleCascadeLevel(HeadlessBoot& boot,
                               const PatchData& coarse_patch,
-                              const LevelOutputs& coarse_out,
+                              const LevelStart& coarse_start,
                               int32_t level,
                               int32_t zoom,
                               int32_t fine_size,
@@ -136,13 +136,13 @@ namespace planet::erosion
         const double x0 = std::clamp((roi_x * static_cast<double>(cw)) - (0.5 * span), 2.0, maxOriginX);
         const double y0 = std::clamp((roi_y * static_cast<double>(ch)) - (0.5 * span), 2.0, maxOriginY);
 
-        // Coastline of the coarse level's last step, so coast that flooded stays ocean.
+        // Coastline of the coarse level at the start time, so coast that flooded stays ocean.
         std::vector<float> coarseMask = coarse_patch.OceanBase;
-        if (coarse_out.Ocean.size() == coarseMask.size())
+        if (coarse_start.Ocean.size() == coarseMask.size())
         {
             for (size_t i = 0u; i < coarseMask.size(); ++i)
             {
-                coarseMask[i] = (coarse_out.Ocean[i] > 0.5f) ? 0.0f : k_LandSentinel;
+                coarseMask[i] = (coarse_start.Ocean[i] > 0.5f) ? 0.0f : k_LandSentinel;
             }
         }
 
@@ -213,13 +213,13 @@ namespace planet::erosion
 
         const bool upOk =
             upsample(coarseSdf, 0.0f, false, false, sdfFine) &&
-            upsample(coarse_out.BedrockH, 0.0f, false, true, bedFine) &&
-            upsample(coarse_out.SedimentH, 0.0f, true, false, sedFine) &&
-            upsample(coarse_out.WearH, 0.0f, true, false, fine.InitialWear) &&
+            upsample(coarse_start.BedrockH, 0.0f, false, true, bedFine) &&
+            upsample(coarse_start.SedimentH, 0.0f, true, false, sedFine) &&
+            upsample(coarse_start.WearH, 0.0f, true, false, fine.InitialWear) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
             upsample(coarse_patch.SedSupply, 0.0f, true, false, fine.SedSupply) &&
             upsample(coarse_patch.KMult, 0.05f, true, false, fine.KMult) &&
-            upsample(coarse_out.PrecipEff.empty() ? coarse_patch.Precip : coarse_out.PrecipEff, 0.0f, true, false, fine.Precip) &&
+            upsample(coarse_start.PrecipEff.empty() ? coarse_patch.Precip : coarse_start.PrecipEff, 0.0f, true, false, fine.Precip) &&
             upsample(coarse_patch.FoldStrikeEast, 0.0f, false, false, strikeEFine) &&
             upsample(coarse_patch.FoldStrikeNorth, 0.0f, false, false, strikeNFine) &&
             upsample(coarse_patch.BandStrength, 0.0f, true, false, fine.BandStrength) &&

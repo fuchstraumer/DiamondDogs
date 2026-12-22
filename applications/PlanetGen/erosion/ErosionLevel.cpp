@@ -8,13 +8,16 @@
 #include "ErosionIo.hpp"
 #include "ErosionLakes.hpp"
 #include "ErosionLedger.hpp"
+#include "ErosionTimers.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
 #include "LoomGraph.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceTypes.hpp"
+#include "ResourceFuture.hpp"
 #include "RhiResourceFlags.hpp"
+#include "containers/SmallVector.hpp"
 #include "geo/Strata.hpp"
 #include <algorithm>
 #include <array>
@@ -33,6 +36,7 @@
 #include <ratio>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace
@@ -43,17 +47,17 @@ namespace
         GraphicsResource StrataModel;
         GraphicsResource UpliftRate;
         GraphicsResource SedSupply;
-        GraphicsResource AnchorU;
-        GraphicsResource LakeWater;
-        GraphicsResource LakeState;
-        GraphicsResource LakeRecv;
-        GraphicsResource LakeLoss;
-        GraphicsResource LakeEpoch;
+        planet::erosion::MappedBuffer AnchorU;
+        planet::erosion::MappedBuffer LakeWater;
+        planet::erosion::MappedBuffer LakeState;
+        planet::erosion::MappedBuffer LakeRecv;
+        planet::erosion::MappedBuffer LakeLoss;
+        planet::erosion::MappedBuffer LakeEpoch;
         GraphicsResource KMult;
         GraphicsResource Precip;
         GraphicsResource PrecipBase;
         GraphicsResource OceanBase;
-        GraphicsResource EdgeInflow;
+        planet::erosion::MappedBuffer EdgeInflow;
         GraphicsResource CoarseRefH;
         GraphicsResource BedrockH;
         GraphicsResource SedimentH;
@@ -68,6 +72,15 @@ namespace
         GraphicsResource SedFlux;
         GraphicsResource RockLayer;
         GraphicsResource StepState;
+        // The state that the lakes read back each step. A field that cannot change is copied once.
+        planet::erosion::MappedBuffer StepStateOut;
+        planet::erosion::MappedBuffer BedrockOut;
+        planet::erosion::MappedBuffer SedimentOut;
+        planet::erosion::MappedBuffer OceanBaseOut;
+        planet::erosion::MappedBuffer IceOut;
+        planet::erosion::MappedBuffer PrecipOut;
+        planet::erosion::MappedBuffer RockLayerOut;
+        planet::erosion::MappedBuffer UpliftOut;
         GraphicsResource AmpUniforms;
         GraphicsResource AmpStrikeE;
         GraphicsResource AmpStrikeN;
@@ -458,130 +471,177 @@ namespace
                ReadbackBytes(resources, graph, bufs.MfdWeights, bufs.Readback, std::as_writable_bytes(std::span{ route }));
     }
 
-    [[nodiscard]] bool WriteHostBuffer(ResourceContext& resources, GraphicsResource dst, std::span<const std::byte> src)
+    // The sea level of a step, as CurrentSeaLevelM computes it on the GPU.
+    [[nodiscard]] float SeaLevelAtStep(const planet::erosion::RunOptions& options, int32_t step)
     {
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
-
-        if (resources.Wait(mapReply, planet::erosion::k_TimeoutNs) != rhi::FutureState::Complete)
-        {
-            return false;
-        }
-
-        std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
-        return resources.Wait(unmapReply, planet::erosion::k_TimeoutNs) == rhi::FutureState::Complete;
+        const double stepYr = static_cast<double>(step) * options.DtYr;
+        const double phase = 2.0 * std::numbers::pi * stepYr / std::max(options.SeaPeriodYr, 1.0);
+        return static_cast<float>(options.SeaLevelOffsetM + (options.SeaSwingM * std::sin(phase)));
     }
 
-    // S2: reads the rest of the state, solves the lake water balance on the host, and hands the water surface to the
-    // warm fill pass of the next step (LakeEpoch = the StepState value that step will have).
-    [[nodiscard]] bool UpdateLakes(ResourceContext& resources,
-                                   const loom::Graph& graph,
-                                   const SimBuffers& bufs,
-                                   const planet::erosion::PatchData& patch,
-                                   const planet::erosion::RunOptions& options,
-                                   const planet::erosion::UniformsHost& uniforms,
-                                   std::span<const float> bed,
-                                   std::span<const float> sed,
-                                   std::span<const float> anchor_u,
-                                   std::span<const EdgeFlux> edge_inflow,
-                                   planet::erosion::LakeStats& out_stats,
-                                   std::vector<float>& out_lake_state,
-                                   std::vector<uint8_t>& io_outlet)
+    // Keeps the state where the next cascade level starts, and writes it to output_dir. The ground, water and sediment
+    // flux are the first recorded frame.
+    [[nodiscard]] bool RecordNextStart(ResourceContext& resources,
+                                       const loom::Graph& graph,
+                                       const SimBuffers& bufs,
+                                       const planet::erosion::PatchData& patch,
+                                       std::span<const float> bed,
+                                       std::span<const float> sed,
+                                       bool read_precip,
+                                       float sea_level_m,
+                                       const std::filesystem::path& output_dir,
+                                       planet::erosion::LevelOutputs& io_state)
     {
         using namespace planet::erosion;
-        const size_t n = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
-        std::vector<float> ice(n, 0.0f);
-        std::vector<float> precip(n, 0.0f);
-        std::vector<float> oceanBase(n, 0.0f);
-        std::vector<uint32_t> rockLayer(n, 0u);
-        std::array<uint32_t, 2> stepState{ 0u, 0u };
+        LevelStart& start = io_state.NextStart;
+        start.BedrockH.assign(bed.begin(), bed.end());
+        start.SedimentH.assign(sed.begin(), sed.end());
+        start.WearH.assign(bed.size(), 0.0f);
+        start.Ocean.assign(bed.size(), 0.0f);
+        start.PrecipEff.assign(read_precip ? bed.size() : 0u, 0.0f);
+        std::vector<float> oceanBase(bed.size(), 0.0f);
 
-        // Read back, not patch.UpliftRate: the GPU amplification rewrites the uplift.
-        std::vector<float> uplift(n, 0.0f);
         const bool readOk =
-            ReadbackBytes(resources, graph, bufs.UpliftRate, bufs.Readback, std::as_writable_bytes(std::span{ uplift })) &&
-            ReadbackBytes(resources, graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ ice })) &&
-            ReadbackBytes(resources, graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precip })) &&
+            ReadbackBytes(resources, graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ start.WearH })) &&
             ReadbackBytes(resources, graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBase })) &&
-            ReadbackBytes(resources, graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ rockLayer })) &&
-            ReadbackBytes(resources, graph, bufs.StepState, bufs.Readback, std::as_writable_bytes(std::span{ stepState }));
+            (!read_precip || ReadbackBytes(resources, graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ start.PrecipEff })));
 
         if (!readOk)
         {
             return false;
         }
 
-        // The GPU's sea level of this step (ErosionStepAdvanceCS), so the seeds match IsOceanCell cell for cell.
-        const float seaM = std::bit_cast<float>(stepState[1]);
-        std::vector<float> ground(n, 0.0f);
-        std::vector<uint8_t> isSeed(n, 0u);
-        std::vector<float> source(n, 0.0f);
-
-        for (int32_t y = 0; y < patch.Height; ++y)
+        for (size_t i = 0u; i < oceanBase.size(); ++i)
         {
-            for (int32_t x = 0; x < patch.Width; ++x)
+            start.Ocean[i] = (oceanBase[i] >= sea_level_m) ? 0.0f : 1.0f;
+        }
+
+        std::error_code ec;
+        std::filesystem::create_directories(output_dir, ec);
+        return WriteNpyFloat2D(output_dir / "height_m.npy", patch.Height, patch.Width, io_state.GroundFrames.front()) &&
+               WriteNpyFloat2D(output_dir / "bedrock_m.npy", patch.Height, patch.Width, start.BedrockH) &&
+               WriteNpyFloat2D(output_dir / "sediment_m.npy", patch.Height, patch.Width, start.SedimentH) &&
+               WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, start.WearH) &&
+               WriteNpyFloat2D(output_dir / "ocean.npy", patch.Height, patch.Width, start.Ocean) &&
+               WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, io_state.WaterFrames.front()) &&
+               WriteNpyFloat2D(output_dir / "sed_flux_m3yr.npy", patch.Height, patch.Width, io_state.SedFluxFrames.front());
+    }
+
+    // S2: the lake water balance on the host, and its work arrays.
+    struct LakeHost
+    {
+        planet::erosion::LakeSolver Solver;
+        planet::erosion::LakeStats Stats{};
+        std::vector<float> Ground;
+        std::vector<uint8_t> IsSeed;
+        std::vector<float> Source;
+        std::vector<float> EdgeWater;
+        std::vector<float> Water;
+        std::vector<float> State;
+        std::vector<int32_t> Receiver;
+        std::vector<float> Loss;
+        std::vector<uint8_t> Outlet;
+        std::vector<uint8_t> PrevOutlet;
+        // The copies of the fields that change rarely.
+        bool HaveUplift{ false };
+        bool HavePrecip{ false };
+
+        explicit LakeHost(const planet::erosion::PatchData& patch) :
+            Solver{ patch.Width, patch.Height }
+        {
+            const size_t count = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
+            Ground.assign(count, 0.0f);
+            IsSeed.assign(count, 0u);
+            Source.assign(count, 0.0f);
+            EdgeWater.assign(count, 0.0f);
+            Water.assign(count, 0.0f);
+            State.assign(count, 0.0f);
+            Receiver.assign(count, -1);
+            Loss.assign(count, 0.0f);
+            Outlet.assign(count, 0u);
+            PrevOutlet.assign(count, 0u);
+        }
+
+        void SetEdgeWater(std::span<const EdgeFlux> edge_inflow)
+        {
+            for (size_t i = 0u; i < edge_inflow.size(); ++i)
             {
-                const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(patch.Width)) + static_cast<size_t>(x);
-                const bool border = (x == 0) || (y == 0) || (x + 1 == patch.Width) || (y + 1 == patch.Height);
-                isSeed[i] = (border || (oceanBase[i] < seaM)) ? 1u : 0u;
-                // The ground the next step's fill sees: ErosionUpliftCS in the same float arithmetic. At 15 kyr a step
-                // uplift is many meters, so lakes solved on the old ground come out tilted.
-                float nextBed = bed[i];
-                float nextSed = sed[i];
-
-                if (isSeed[i] == 0u)
-                {
-                    nextBed += (uplift[i] + anchor_u[i]) * uniforms.UpliftScale * uniforms.DtYr;
-                    nextSed += patch.SedSupply[i] * uniforms.UpliftScale * uniforms.DtYr;
-                }
-                else if (border && !(oceanBase[i] < seaM))
-                {
-                    nextBed += anchor_u[i] * uniforms.UpliftScale * uniforms.DtYr;
-                }
-
-                const bool closed = !(oceanBase[i] < seaM) && (edge_inflow[i].WaterM2 < 0.0f);
-                ground[i] = closed ? k_BorderWallM : (nextBed + nextSed + ice[i]);
-                source[i] = (uniforms.CellAreaM2 * precip[i] * uniforms.PrecipScale) + std::max(edge_inflow[i].WaterM2, 0.0f);
+                EdgeWater[i] = edge_inflow[i].WaterM2;
             }
         }
 
-        const LakeInputs in{
-            .Width = patch.Width,
-            .Height = patch.Height,
-            .GroundH = ground,
-            .SedimentH = sed,
-            .IceH = ice,
-            .IsSeed = isSeed,
-            .WaterSource = source,
-            .RockLayer = rockLayer,
-            .Strata = patch.HasStrata ? &patch.StrataGpu : nullptr,
-            .PrevOutlet = io_outlet,
-        };
-        const LakeParams params{
-            .EvapM0 = options.LakeEvapM,
-            .SeepScale = options.LakeSeepScale,
-            .SeaLevelTempC = static_cast<double>(uniforms.SeaLevelTempC),
-            .SeaLevelM = seaM,
-            .CellAreaM2 = patch.DxM * patch.DxM,
-            .FillEpsM = uniforms.FillEpsM,
-        };
-        std::vector<float> water(n, 0.0f);
-        std::vector<float>& state = out_lake_state;
-        state.assign(n, 0.0f);
-        std::vector<uint8_t> outlet(n, 0u);
-        std::vector<int32_t> receiver(n, -1);
-        std::vector<float> loss(n, 0.0f);
-        const LakeOutputs out{ .Water = water, .State = state, .Outlet = outlet, .Receiver = receiver, .Loss = loss };
-        out_stats = SolveLakes(in, params, out);
-        io_outlet = std::move(outlet);
-        const std::array<uint32_t, 1> epoch{ stepState[0] + 1u };
+        // Solves the lakes for the ground of the next step, and hands the water surface to the warm fill pass of that step
+        // (LakeEpoch = the StepState value it will have). The state is in the mapped readback buffers.
+        void Update(const SimBuffers& bufs,
+                    const planet::erosion::PatchData& patch,
+                    const planet::erosion::RunOptions& options,
+                    const planet::erosion::UniformsHost& uniforms,
+                    std::span<const float> anchor_u,
+                    planet::erosion::StageTimes& io_times)
+        {
+            using namespace planet::erosion;
+            StageTimer timer{ io_times, HostStage::LakeInputs };
+            // The GPU's sea level of this step (ErosionStepAdvanceCS), so the seeds match IsOceanCell cell for cell.
+            const std::span<const uint32_t> stepState = bufs.StepStateOut.As<uint32_t>();
+            const float seaM = std::bit_cast<float>(stepState[1]);
+            const NextGroundInputs next
+            {
+                .Width = patch.Width,
+                .Height = patch.Height,
+                .BedrockH = bufs.BedrockOut.As<float>(),
+                .SedimentH = bufs.SedimentOut.As<float>(),
+                .IceH = bufs.IceOut.As<float>(),
+                .UpliftRate = bufs.UpliftOut.As<float>(),
+                .AnchorU = anchor_u,
+                .SedSupply = patch.SedSupply,
+                .Precip = bufs.PrecipOut.As<float>(),
+                .OceanBase = bufs.OceanBaseOut.As<float>(),
+                .EdgeWaterM2 = EdgeWater,
+                .SeaLevelM = seaM,
+                .UpliftScale = uniforms.UpliftScale,
+                .DtYr = uniforms.DtYr,
+                .CellAreaM2 = uniforms.CellAreaM2,
+                .PrecipScale = uniforms.PrecipScale,
+                .BorderWallM = k_BorderWallM,
+            };
+            BuildLakeGround(next, Ground, IsSeed, Source);
+            timer.Pause();
 
-        return WriteHostBuffer(resources, bufs.LakeWater, std::as_bytes(std::span{ water })) &&
-               WriteHostBuffer(resources, bufs.LakeState, std::as_bytes(std::span{ state })) &&
-               WriteHostBuffer(resources, bufs.LakeRecv, std::as_bytes(std::span{ receiver })) &&
-               WriteHostBuffer(resources, bufs.LakeLoss, std::as_bytes(std::span{ loss })) &&
-               WriteHostBuffer(resources, bufs.LakeEpoch, std::as_bytes(std::span{ epoch }));
-    }
+            const LakeInputs in
+            {
+                .Width = patch.Width,
+                .Height = patch.Height,
+                .GroundH = Ground,
+                .SedimentH = next.SedimentH,
+                .IceH = next.IceH,
+                .IsSeed = IsSeed,
+                .WaterSource = Source,
+                .RockLayer = bufs.RockLayerOut.As<uint32_t>(),
+                .Strata = patch.HasStrata ? &patch.StrataGpu : nullptr,
+                .PrevOutlet = PrevOutlet,
+            };
+            const LakeParams params
+            {
+                .EvapM0 = options.LakeEvapM,
+                .SeepScale = options.LakeSeepScale,
+                .SeaLevelTempC = static_cast<double>(uniforms.SeaLevelTempC),
+                .SeaLevelM = seaM,
+                .CellAreaM2 = patch.DxM * patch.DxM,
+                .FillEpsM = uniforms.FillEpsM,
+            };
+            const LakeOutputs out{ .Water = Water, .State = State, .Outlet = Outlet, .Receiver = Receiver, .Loss = Loss };
+            Stats = Solver.Solve(in, params, out, io_times);
+            std::swap(Outlet, PrevOutlet);
+
+            timer.Begin(HostStage::Upload);
+            const std::array<uint32_t, 1> epoch{ stepState[0] + 1u };
+            WriteMapped(bufs.LakeWater, std::as_bytes(std::span{ Water }));
+            WriteMapped(bufs.LakeState, std::as_bytes(std::span{ State }));
+            WriteMapped(bufs.LakeRecv, std::as_bytes(std::span{ Receiver }));
+            WriteMapped(bufs.LakeLoss, std::as_bytes(std::span{ Loss }));
+            WriteMapped(bufs.LakeEpoch, std::as_bytes(std::span{ epoch }));
+        }
+    };
 }
 
 namespace planet::erosion
@@ -595,6 +655,8 @@ namespace planet::erosion
                         LevelOutputs& out_state)
     {
         const int32_t cellCount = patch.Width * patch.Height;
+        StageTimes stageTimes{};
+        StageTimer timer{ stageTimes, HostStage::Setup };
 
         double maxDiffusivity = options.BaseDiffusivity;
 
@@ -875,7 +937,7 @@ namespace planet::erosion
                 groundH[i] = (isLand && (edgeInflow[i].WaterM2 < 0.0f)) ? k_BorderWallM : groundH[i];
             }
 
-            PriorityFlood<float>(patch.Width, patch.Height, groundH, groundH, isSeed, eps, initWater);
+            PriorityFlood(patch.Width, patch.Height, groundH, groundH, isSeed, eps, initWater);
         }
 
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
@@ -893,6 +955,8 @@ namespace planet::erosion
         const std::vector<int32_t> noLakeRecv(static_cast<size_t>(cellCount), -1);
         const std::vector<std::array<uint32_t, 2>> noRoute(static_cast<size_t>(cellCount), std::array<uint32_t, 2>{ 0u, 0u });
         const std::array<uint32_t, 1> k_NoLakeEpoch{ 0xFFFFFFFFu };
+        const size_t fieldBytes = static_cast<size_t>(cellCount) * sizeof(float);
+        const bool hasIce = graphCfg.GlacialPasses > 0;
         const bool uploaded =
             CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
                                        std::as_bytes(std::span{ &uniforms, 1u }),
@@ -906,24 +970,24 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::SedSupply,
                                        std::as_bytes(std::span{ patch.SedSupply }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedSupply", bufs.SedSupply) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::AnchorU,
-                                       std::as_bytes(std::span{ anchorZero }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.AnchorU", bufs.AnchorU) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeWater,
-                                       std::as_bytes(std::span{ anchorZero }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeWater", bufs.LakeWater) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeState,
-                                       std::as_bytes(std::span{ anchorZero }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeState", bufs.LakeState) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeRecv,
-                                       std::as_bytes(std::span{ noLakeRecv }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeRecv", bufs.LakeRecv) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeLoss,
-                                       std::as_bytes(std::span{ anchorZero }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeLoss", bufs.LakeLoss) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::LakeEpoch,
-                                       std::as_bytes(std::span{ k_NoLakeEpoch }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.LakeEpoch", bufs.LakeEpoch) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::AnchorU,
+                                        std::as_bytes(std::span{ anchorZero }),
+                                        "Erosion.AnchorU", bufs.AnchorU) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LakeWater,
+                                        std::as_bytes(std::span{ anchorZero }),
+                                        "Erosion.LakeWater", bufs.LakeWater) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LakeState,
+                                        std::as_bytes(std::span{ anchorZero }),
+                                        "Erosion.LakeState", bufs.LakeState) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LakeRecv,
+                                        std::as_bytes(std::span{ noLakeRecv }),
+                                        "Erosion.LakeRecv", bufs.LakeRecv) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LakeLoss,
+                                        std::as_bytes(std::span{ anchorZero }),
+                                        "Erosion.LakeLoss", bufs.LakeLoss) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LakeEpoch,
+                                        std::as_bytes(std::span{ k_NoLakeEpoch }),
+                                        "Erosion.LakeEpoch", bufs.LakeEpoch) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::KMult,
                                        std::as_bytes(std::span{ patch.KMult }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.KMult", bufs.KMult) &&
@@ -933,9 +997,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::OceanBase,
                                        std::as_bytes(std::span{ patch.MarineSpillH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.OceanBase", bufs.OceanBase) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::EdgeInflow,
-                                       std::as_bytes(std::span{ edgeInflow }),
-                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.EdgeInflow", bufs.EdgeInflow) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::EdgeInflow,
+                                        std::as_bytes(std::span{ edgeInflow }),
+                                        "Erosion.EdgeInflow", bufs.EdgeInflow) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::CoarseRefH,
                                        std::as_bytes(std::span{ patch.CoarseRefH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoarseRefH", bufs.CoarseRefH) &&
@@ -978,7 +1042,15 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::StepState,
                                        std::as_bytes(std::span{ zeroStep }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StepState", bufs.StepState) &&
-            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(std::array<uint32_t, 2>), "Erosion.Readback", bufs.Readback);
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(std::array<uint32_t, 2>), "Erosion.Readback", bufs.Readback) &&
+            CreateMappedReadback(resources, sizeof(zeroStep), "Erosion.StepStateOut", bufs.StepStateOut) &&
+            CreateMappedReadback(resources, fieldBytes, "Erosion.BedrockOut", bufs.BedrockOut) &&
+            CreateMappedReadback(resources, fieldBytes, "Erosion.SedimentOut", bufs.SedimentOut) &&
+            CreateMappedReadback(resources, fieldBytes, "Erosion.OceanBaseOut", bufs.OceanBaseOut) &&
+            CreateMappedReadback(resources, fieldBytes, "Erosion.PrecipOut", bufs.PrecipOut) &&
+            CreateMappedReadback(resources, fieldBytes, "Erosion.UpliftOut", bufs.UpliftOut) &&
+            (!hasIce || CreateMappedReadback(resources, fieldBytes, "Erosion.IceOut", bufs.IceOut)) &&
+            (!patch.HasStrata || CreateMappedReadback(resources, fieldBytes, "Erosion.RockLayerOut", bufs.RockLayerOut));
 
         bool ampUploaded = true;
 
@@ -1110,11 +1182,11 @@ namespace planet::erosion
         // What the AnchorU buffer holds: the anchor's correction inside, the edge path on the border.
         std::vector<float> hostU(static_cast<size_t>(cellCount), 0.0f);
         AnchorController anchor{};
-        std::vector<float> anchorBed(static_cast<size_t>(cellCount), 0.0f);
-        std::vector<float> anchorSed(static_cast<size_t>(cellCount), 0.0f);
-        LakeStats lakeStats{};
-        std::vector<float> lakeState;
-        std::vector<uint8_t> lakeOutlet(static_cast<size_t>(cellCount), 0u);
+        // The last readback of the ground.
+        const std::span<const float> bedNow = bufs.BedrockOut.As<float>();
+        const std::span<const float> sedNow = bufs.SedimentOut.As<float>();
+        LakeHost lakes{ patch };
+        lakes.SetEdgeWater(edgeInflow);
 
         if (anchoring)
         {
@@ -1130,6 +1202,7 @@ namespace planet::erosion
 
         for (int32_t step = 0; step < options.Steps; ++step)
         {
+            timer.Begin(HostStage::Submit);
             const bool refreshOro = enableOrographic &&
                 ((step == 0) || (options.OrographicPeriod > 0 && (step % options.OrographicPeriod) == 0));
 
@@ -1139,6 +1212,9 @@ namespace planet::erosion
                 DestroyBuffers(resources, bufs);
                 return false;
             }
+
+            // The orographic passes rewrite the precipitation.
+            lakes.HavePrecip = lakes.HavePrecip && !refreshOro;
 
             if (!TickPassGroup(*graph, resources, Keys::StepGroup))
             {
@@ -1179,9 +1255,46 @@ namespace planet::erosion
 
             if (hostUNow || inflowNow || recordNow || lakesNow)
             {
-                const bool stateOk =
-                    ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ anchorBed })) &&
-                    ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ anchorSed }));
+                // All copies start together, and the small one goes first: the wait for it is the wait for the GPU.
+                timer.Begin(HostStage::GpuWait);
+                foundation::SmallVector<rhi::OperationFuture, 8> copies;
+                copies.push_back(StartReadback(resources, *graph, bufs.StepState, bufs.StepStateOut));
+                copies.push_back(StartReadback(resources, *graph, bufs.BedrockH, bufs.BedrockOut));
+                copies.push_back(StartReadback(resources, *graph, bufs.SedimentH, bufs.SedimentOut));
+
+                if (lakesNow)
+                {
+                    copies.push_back(StartReadback(resources, *graph, bufs.OceanBase, bufs.OceanBaseOut));
+
+                    if (hasIce)
+                    {
+                        copies.push_back(StartReadback(resources, *graph, bufs.IceH, bufs.IceOut));
+                    }
+
+                    if (patch.HasStrata)
+                    {
+                        copies.push_back(StartReadback(resources, *graph, bufs.RockLayer, bufs.RockLayerOut));
+                    }
+
+                    if (!std::exchange(lakes.HavePrecip, true))
+                    {
+                        copies.push_back(StartReadback(resources, *graph, bufs.Precip, bufs.PrecipOut));
+                    }
+
+                    // Read back, not patch.UpliftRate: the GPU amplification rewrites the uplift before the first step.
+                    if (!std::exchange(lakes.HaveUplift, true))
+                    {
+                        copies.push_back(StartReadback(resources, *graph, bufs.UpliftRate, bufs.UpliftOut));
+                    }
+                }
+
+                bool stateOk = resources.Wait(copies.front(), k_TimeoutNs) == rhi::FutureState::Complete;
+                timer.Begin(HostStage::Readback);
+
+                for (rhi::OperationFuture& copy : copies)
+                {
+                    stateOk = stateOk && (resources.Wait(copy, k_TimeoutNs) == rhi::FutureState::Complete);
+                }
 
                 if (!stateOk)
                 {
@@ -1194,7 +1307,8 @@ namespace planet::erosion
 
             if (recordNow)
             {
-                AppendGroundFrame(anchorBed, anchorSed, static_cast<double>(step + 1) * options.DtYr, out_state);
+                timer.Begin(HostStage::Frames);
+                AppendGroundFrame(bedNow, sedNow, static_cast<double>(step + 1) * options.DtYr, out_state);
 
                 if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), out_state))
                 {
@@ -1203,7 +1317,19 @@ namespace planet::erosion
                     DestroyBuffers(resources, bufs);
                     return false;
                 }
+
+                if ((step + 1 == options.RecordFromStep) &&
+                    !RecordNextStart(resources, *graph, bufs, patch, bedNow, sedNow, enableOrographic,
+                                     SeaLevelAtStep(options, step), output_dir / "snapshot", out_state))
+                {
+                    std::cerr << "PlanetErosionPatch: the start state of the next level failed\n";
+                    graph.reset();
+                    DestroyBuffers(resources, bufs);
+                    return false;
+                }
             }
+
+            timer.Begin(HostStage::Anchor);
 
             // The correction set now holds until the next window.
             const int32_t nextWindow = std::min((((step + 1) / k_AnchorWindowSteps) + 1) * k_AnchorWindowSteps, options.Steps);
@@ -1212,53 +1338,40 @@ namespace planet::erosion
 
             if (anchorNow)
             {
-                anchor.Update(patch, anchorBed, anchorSed, nowYr, windowEndYr, static_cast<float>(options.SeaLevelOffsetM));
+                anchor.Update(patch, bedNow, sedNow, nowYr, windowEndYr, static_cast<float>(options.SeaLevelOffsetM));
                 hostU = anchor.CellU;
             }
 
             if (hostUNow)
             {
-                SetEdgeUplift(patch, anchorBed, anchorSed, nowYr, windowEndYr, static_cast<double>(uniforms.UpliftScale), hostU);
-
-                if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ hostU })))
-                {
-                    std::cerr << "PlanetErosionPatch: anchor upload failed\n";
-                    graph.reset();
-                    DestroyBuffers(resources, bufs);
-                    return false;
-                }
+                SetEdgeUplift(patch, bedNow, sedNow, nowYr, windowEndYr, static_cast<double>(uniforms.UpliftScale), hostU);
+                WriteMapped(bufs.AnchorU, std::as_bytes(std::span{ hostU }));
             }
 
             if (inflowNow)
             {
                 SetEdgeInflow(patch, 0.5 * (nowYr + windowEndYr), edgeInflow);
-
-                if (!WriteHostBuffer(resources, bufs.EdgeInflow, std::as_bytes(std::span{ edgeInflow })))
-                {
-                    std::cerr << "PlanetErosionPatch: border water upload failed\n";
-                    graph.reset();
-                    DestroyBuffers(resources, bufs);
-                    return false;
-                }
+                WriteMapped(bufs.EdgeInflow, std::as_bytes(std::span{ edgeInflow }));
+                lakes.SetEdgeWater(edgeInflow);
             }
+
+            timer.Pause();
 
             // After the anchor, so the lakes see the uplift that the next step applies.
-            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, hostU, edgeInflow,
-                                         lakeStats, lakeState, lakeOutlet))
+            if (lakesNow)
             {
-                std::cerr << "PlanetErosionPatch: lake update failed\n";
-                graph.reset();
-                DestroyBuffers(resources, bufs);
-                return false;
+                lakes.Update(bufs, patch, options, uniforms, hostU, stageTimes);
             }
         }
+
+        timer.Begin(HostStage::Outputs);
 
         if (options.Lakes)
         {
             std::cout << std::format(
                 "PlanetErosionPatch: lakes (last update) {} depressions: {} open ({} cells), {} closed ({} cells, deepest {:.1f} m), {} dry\n",
-                lakeStats.Depressions, lakeStats.OpenLakes, lakeStats.OpenCells, lakeStats.ClosedLakes, lakeStats.ClosedCells,
-                lakeStats.MaxClosedDepthM, lakeStats.DryBasins);
+                lakes.Stats.Depressions, lakes.Stats.OpenLakes, lakes.Stats.OpenCells, lakes.Stats.ClosedLakes, lakes.Stats.ClosedCells,
+                lakes.Stats.MaxClosedDepthM, lakes.Stats.DryBasins);
         }
 
         if (anchoring)
@@ -1307,15 +1420,6 @@ namespace planet::erosion
         const bool auditReadOk = !options.Audit ||
             ReadbackBytes(resources, *graph, bufs.AuditLedger, bufs.AuditReadback, std::as_writable_bytes(std::span{ auditLedger }));
 
-        if (readOk && enableOrographic)
-        {
-            out_state.PrecipEff = precipOut;
-        }
-        else
-        {
-            out_state.PrecipEff.clear();
-        }
-
         if (readOk && (options.RecordFromStep > 0))
         {
             AppendGroundFrame(out_state.BedrockH, out_state.SedimentH, static_cast<double>(options.Steps) * options.DtYr, out_state);
@@ -1347,11 +1451,7 @@ namespace planet::erosion
         double wearMax = 0.0;
         int64_t landCount = 0;
 
-        // Sea level of the last step, as CurrentSeaLevelM computes it on the GPU.
-        const double lastStepYr = static_cast<double>(std::max(options.Steps, 1) - 1) * options.DtYr;
-        const float seaThresh = static_cast<float>(
-            options.SeaLevelOffsetM
-            + (options.SeaSwingM * std::sin(2.0 * std::numbers::pi * lastStepYr / std::max(options.SeaPeriodYr, 1.0))));
+        const float seaThresh = SeaLevelAtStep(options, std::max(options.Steps, 1) - 1);
 
         for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
         {
@@ -1359,8 +1459,6 @@ namespace planet::erosion
             const bool isLand = oceanBaseOut[i] >= seaThresh;
             heightOut[i] = h;
             oceanOut[i] = isLand ? 0.0f : 1.0f;
-            out_state.Ocean.resize(static_cast<size_t>(cellCount), 0.0f);
-            out_state.Ocean[i] = oceanOut[i];
 
             if (isLand)
             {
@@ -1394,7 +1492,7 @@ namespace planet::erosion
                 }
             }
 
-            PriorityFlood<float>(patch.Width, patch.Height, heightOut, seedHeights, isSeed, 0.0f, spillHeights);
+            PriorityFlood(patch.Width, patch.Height, heightOut, seedHeights, isSeed, 0.0f, spillHeights);
 
             for (size_t i = 0u; i < static_cast<size_t>(cellCount); ++i)
             {
@@ -1438,7 +1536,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "ice_flux_m3yr.npy", patch.Height, patch.Width, iceFluxOut) &&
             WriteNpyFloat2D(output_dir / "water_surface_m.npy", patch.Height, patch.Width, waterOut) &&
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
-            (lakeState.empty() || WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakeState)) &&
+            (!options.Lakes || WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakes.State)) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             wroteInflow &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
@@ -1478,6 +1576,8 @@ namespace planet::erosion
 
         graph.reset();
         DestroyBuffers(resources, bufs);
+        timer.Pause();
+        stageTimes.Print(output_dir.filename().string(), options.Steps);
         return wroteOk;
     }
 }
@@ -1492,17 +1592,17 @@ namespace
             bufs.StrataModel,
             bufs.UpliftRate,
             bufs.SedSupply,
-            bufs.AnchorU,
-            bufs.LakeWater,
-            bufs.LakeState,
-            bufs.LakeRecv,
-            bufs.LakeLoss,
-            bufs.LakeEpoch,
+            bufs.AnchorU.Handle,
+            bufs.LakeWater.Handle,
+            bufs.LakeState.Handle,
+            bufs.LakeRecv.Handle,
+            bufs.LakeLoss.Handle,
+            bufs.LakeEpoch.Handle,
             bufs.KMult,
             bufs.Precip,
             bufs.PrecipBase,
             bufs.OceanBase,
-            bufs.EdgeInflow,
+            bufs.EdgeInflow.Handle,
             bufs.CoarseRefH,
             bufs.BedrockH,
             bufs.SedimentH,
@@ -1517,6 +1617,14 @@ namespace
             bufs.SedFlux,
             bufs.RockLayer,
             bufs.StepState,
+            bufs.StepStateOut.Handle,
+            bufs.BedrockOut.Handle,
+            bufs.SedimentOut.Handle,
+            bufs.OceanBaseOut.Handle,
+            bufs.IceOut.Handle,
+            bufs.PrecipOut.Handle,
+            bufs.RockLayerOut.Handle,
+            bufs.UpliftOut.Handle,
             bufs.AmpUniforms,
             bufs.AmpStrikeE,
             bufs.AmpStrikeN,

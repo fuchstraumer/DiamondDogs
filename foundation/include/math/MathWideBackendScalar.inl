@@ -124,6 +124,30 @@ DD_MATH_FORCEINLINE IntVector8 IntVector8::LoadBytes(const uint8_t* ptr) noexcep
     return result;
 }
 
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Gather(const int32_t* base, IntVector8 index) noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = base[index.data[i]];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Lookup(IntVector8 index) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[static_cast<size_t>(index.data[i] & 7)];
+    }
+
+    return result;
+}
+
 DD_MATH_FORCEINLINE void IntVector8::Store(int32_t* ptr) const noexcept
 {
     for (size_t i = 0u; i < 8u; ++i)
@@ -342,6 +366,18 @@ DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Abs() const noexcept
     for (size_t i = 0u; i < 8u; ++i)
     {
         result.data[i] = std::abs(data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Truncate() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = std::trunc(data[i]);
     }
 
     return result;

@@ -68,6 +68,10 @@ public:
     // No alignment requirement. The byte forms zero-extend and truncate.
     [[nodiscard]] static IntVector8 Load(const int32_t* ptr) noexcept;
     [[nodiscard]] static IntVector8 LoadBytes(const uint8_t* ptr) noexcept;
+    // Lane i reads base[index lane i].
+    [[nodiscard]] static IntVector8 Gather(const int32_t* base, IntVector8 index) noexcept;
+    // Lane i is lane (index lane i) of this vector. Only the low 3 bits of an index count.
+    [[nodiscard]] IntVector8 Lookup(IntVector8 index) const noexcept;
     void Store(int32_t* ptr) const noexcept;
     void StoreBytes(uint8_t* ptr) const noexcept;
 
@@ -113,6 +117,8 @@ public:
 
     [[nodiscard]] FloatVector8 Sqrt() const noexcept;
     [[nodiscard]] FloatVector8 Abs() const noexcept;
+    // Rounds toward zero.
+    [[nodiscard]] FloatVector8 Truncate() const noexcept;
     // std::min(*this, other) and std::max(*this, other), lane by lane: *this wins a tie, signed zeros included.
     [[nodiscard]] FloatVector8 Min(FloatVector8 other) const noexcept;
     [[nodiscard]] FloatVector8 Max(FloatVector8 other) const noexcept;

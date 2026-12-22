@@ -9,6 +9,7 @@ struct HeadlessBoot;
 namespace planet::erosion
 {
     struct LevelOutputs;
+    struct LevelStart;
 
     // Adds blurred fractal relief to the land cells of patch.StartH on the GPU, before the erosion loop. Fine levels
     // (perturb_octaves > 1) scale the noise by the coarse slope.
@@ -22,10 +23,10 @@ namespace planet::erosion
 
     // Crops a fine_size x fine_size window around (roi_x, roi_y) in [0, 1]^2 of the coarse level, at zoom times the
     // coarse resolution. The GPU upsamples the coarse state with a cubic B-spline and takes the coastline from the
-    // signed distance field of the coarse level's last-step ocean. The host adds the fine fold octave.
+    // signed distance field of the coarse level's ocean at that time. The host adds the fine fold octave.
     [[nodiscard]] bool UpsampleCascadeLevel(HeadlessBoot& boot,
                                             const PatchData& coarse_patch,
-                                            const LevelOutputs& coarse_out,
+                                            const LevelStart& coarse_start,
                                             int32_t level,
                                             int32_t zoom,
                                             int32_t fine_size,

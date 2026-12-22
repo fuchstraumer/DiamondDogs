@@ -69,6 +69,16 @@ DD_MATH_FORCEINLINE IntVector8 IntVector8::LoadBytes(const uint8_t* ptr) noexcep
     return IntVector8{ _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(ptr))) };
 }
 
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Gather(const int32_t* base, IntVector8 index) noexcept
+{
+    return IntVector8{ _mm256_i32gather_epi32(base, index.data, 4) };
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Lookup(IntVector8 index) const noexcept
+{
+    return IntVector8{ _mm256_permutevar8x32_epi32(data, index.data) };
+}
+
 DD_MATH_FORCEINLINE void IntVector8::Store(int32_t* ptr) const noexcept
 {
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(ptr), data);
@@ -173,6 +183,11 @@ DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Sqrt() const noexcept
 DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Abs() const noexcept
 {
     return FloatVector8{ _mm256_andnot_ps(_mm256_set1_ps(-0.0f), data) };
+}
+
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Truncate() const noexcept
+{
+    return FloatVector8{ _mm256_round_ps(data, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC) };
 }
 
 DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Min(FloatVector8 other) const noexcept

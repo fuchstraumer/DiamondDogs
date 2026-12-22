@@ -60,13 +60,26 @@ lodestone_add_shader_cook(planet_erosion_shaders
     MODULES "${PLANET_EROSION_SHADER_DIR}/ErosionPatch.slang")
 set_target_properties(planet_erosion_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
+# The host math of the erosion program that needs no GPU, so that planet_erosion_tests can link it.
+add_library(planet_erosion_host STATIC
+    "erosion/ErosionFlood.cpp"
+    "erosion/ErosionFlood.hpp"
+    "erosion/ErosionLakes.cpp"
+    "erosion/ErosionLakes.hpp"
+    "erosion/ErosionTimers.cpp"
+    "erosion/ErosionTimers.hpp")
+target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")
+target_link_libraries(planet_erosion_host PUBLIC foundation planet_geo)
+target_compile_definitions(planet_erosion_host PRIVATE "NOMINMAX")
+set_target_properties(planet_erosion_host PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_erosion_host LIBRARY)
+
 add_executable(PlanetErosionPatch
     "erosion/erosion_main.cpp"
     "erosion/ErosionAmplifyPrep.cpp"
     "erosion/ErosionAmplifyPrep.hpp"
     "erosion/ErosionCascade.cpp"
     "erosion/ErosionCascade.hpp"
-    "erosion/ErosionFlood.hpp"
     "erosion/ErosionCascadeGpu.cpp"
     "erosion/ErosionCascadeGpu.hpp"
     "erosion/ErosionFft.cpp"
@@ -79,7 +92,6 @@ add_executable(PlanetErosionPatch
     "erosion/ErosionIo.hpp"
     "erosion/ErosionLedger.cpp"
     "erosion/ErosionLedger.hpp"
-    "erosion/ErosionLakes.cpp"
     "erosion/ErosionLevel.cpp"
     "erosion/ErosionLevel.hpp"
     "erosion/ErosionOptions.cpp"
@@ -92,7 +104,7 @@ add_dependencies(PlanetErosionPatch planet_erosion_shaders)
 target_include_directories(PlanetErosionPatch PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetErosionPatch PRIVATE bootstrap_vulkan loom_vulkan planet_geo)
+target_link_libraries(PlanetErosionPatch PRIVATE planet_erosion_host bootstrap_vulkan loom_vulkan planet_geo)
 target_compile_definitions(PlanetErosionPatch PRIVATE
     "NOMINMAX"
     "PLANET_EROSION_MANIFEST=\"$<TARGET_PROPERTY:planet_erosion_shaders,LODESTONE_MANIFEST>\"")

@@ -46,8 +46,8 @@ move the shore, and sediment could not settle offshore.
     knickpoint crosses one coarse cell (width L, A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a fine
     level needs a few 1 / K to grow its valleys inside each coarse cell. Level l >= 1 covers the last
     (levels - l) x `--fine-response-times` / `--base-k` years (default 3 response times: 1 My at L1, 0.5 My at L2 with
-    K = 6e-6), and starts from the coarser level's state at that time. A second, shorter run of the coarse level
-    (`level_N/snapshot`) gives that state. Before, fine levels reran the whole uplift history from the coarse end
+    K = 6e-6), and starts from the coarser level's state at that time. The coarse level keeps that state when it gets
+    there (`RecordNextStart`, `LevelStart`, files in `level_N/snapshot`). Before, fine levels reran the whole uplift history from the coarse end
     state and overwrote the coarse valleys.
   - **Open: block means still rise** (cand1: +373 m at L1, +366 m at L2 over the coarse level). At L0, 94 % of land
     cells drain more than the 1 km2 channel head, so the river law erodes everywhere and stands in for hillslopes. At
@@ -224,7 +224,7 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
 ## Lakes S2 (`--lakes`, 2026-12-20)
 
 A hollow holds a lake only if its water balance says so. Every `--lake-every` steps (default 1) the host reads the terrain and solves
-fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
+fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it:
 
 - **Pools.** Each cell drains to its steepest lower neighbour. A flat drains breadth first to its lower edge, and a flat
   with no lower edge is one pit. Every cell joins the pool of the pit (or the ocean) it drains to. Two pools touch at
@@ -257,6 +257,32 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - Output `lake_state.npy` (the last update). `scripts/erosion/lake_map.py <level dir> --out X.png --contour-m N` draws a
   topographic map: hillshade, hypsometric tint, contours, open lakes blue and closed lakes teal by depth, the bed's
   shading fading as exp(-depth / 25 m).
+
+## How the lake solver stays fast (2026-12-22)
+
+The host solves the lakes in every step, so this is most of the time of a run. On cand1 at 768 x 768 a solve took 107 ms, and now
+9.5 ms. `tests/unit_tests/planet_erosion/ReferenceLakes.cpp` has the same rules as plain loops. `planet_erosion_tests`
+compares every output of both, bit for bit, on 1500 random terrains. Change the reference first when you change a rule.
+
+- **Order-free rules.** `SaddleBetter` is a total order (1 mm height bins, then kept, drop, hash, height, cell), and the sums use
+  whole units (`k_SeepUnitMYr`, `k_SourceUnitM3Yr`). So the result does not depend on the order of the cells or the containers.
+- **Drains.** Eight cells at a time (`math::FloatVector8`). Only cells with no lower neighbour go to the flat search.
+- **Labels.** A cell holds its pool or a pointer down its water path. Each pass replaces pointers by what they point at, with
+  gathers, so the paths halve. Following each path cell by cell spent its time on mispredicted branches.
+- **Saddles.** A pair of cells is looked at once, for both pools. Most pairs lose against the best height without more work.
+- **Wet cells.** The cells of a pool below a level come from a search up the drains from its pit, not from a list of the pool's
+  cells. A merged pool goes on from the rim that its parts reached (`CountPoolBelow`).
+- **The fast flood** (`EpsFlood`). A cell takes max(ground, lowest neighbour + eps). When its ground is one diagonal step or more
+  above *any* neighbour with water, that is its ground, whatever the order. So wide sweeps and then a queue settle the slopes, and
+  only cells beside ground that the flood can raise go through the heap.
+- **Lakes before the flood.** A lake's level needs only the water of the cell it spills into. Where that cell runs down to the
+  ocean or another lake on such slopes, the lake fills in dependency order with no flood (`FillLakesInOrder`). About ten lakes
+  per solve need the flood; the lakes that wait for one fill right after it.
+- **Transfers.** The state comes back in buffers that stay mapped, in cached memory, and all copies start together. Uplift is read
+  once, precipitation after each orographic update, ice only on a level with glaciers.
+- **Tried, no gain:** more slope sweeps, a second set of sweeps after a big lake fills, a queue loop with no branches, streaming
+  stores to the mapped buffers (`memcpy` reaches the PCIe limit, and the pointers are only 16-byte aligned).
+- **Timers.** Each level prints its host time by stage (`ErosionTimers.hpp`). "gpu wait" is the wait for the step's GPU work.
 
 ## Host precision (batch A, 2026-12-20)
 
@@ -402,7 +428,7 @@ nearer the outlet.
   The old limit of 256 rounds left pits unmerged. The route to the outlet crosses cells that stand at the water level
   (a saddle as high as the outlet); without that, half a lake had no route.
 - **Flow passes.** At `--lake-every=1` rivers switch path often, and the sediment gather starts from the last step's
-  flux, so `--area-passes` is 64 by default. Cost on L0: about 125 ms per step. The preview (25, 8 passes) takes 8 ms.
+  flux, so `--area-passes` is 64 by default. The whole GPU step takes about 6 ms on L0.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
   shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
 - **The patch edge** dams rivers when it stands too high: see "The border of a fine level".
