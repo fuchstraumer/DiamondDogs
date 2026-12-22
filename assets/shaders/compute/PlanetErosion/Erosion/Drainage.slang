@@ -9,10 +9,10 @@ implementing ErosionPatch;
 internal float FillStartWater(uint idx, float g, float lift_scale)
 {
     const float lift = lift_scale * max((UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr, 0.0);
-    // On the step after a lake update, the warm pass starts from the host water balance instead of the last water.
+    // On the step after a lake update, the warm pass starts from the host water balance instead of the last water. The
+    // host solved it on this step's ground (uplift included), so it gets no lift: a per-cell lift would tilt the lakes.
     const bool lakeStart = (lift_scale > 0.5) && (LakeEpochIn[0] == StepStateIn[0]);
-    const float start = lakeStart ? LakeWaterIn[idx] : ScalarSrcIn[idx];
-    return max(g, start + lift);
+    return max(g, lakeStart ? LakeWaterIn[idx] : (ScalarSrcIn[idx] + lift));
 }
 
 internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
@@ -181,6 +181,9 @@ void ErosionOceanUpdateCS(uint3 tid : SV_DispatchThreadID)
 
 // Computes D8 steepest descent (ReceiverRW) and MFD flow weights (MfdWeightsRW, packed 8x uint8)
 // on the depression-filled surface WaterHIn. When MfdExponent <= 0, writes 255 to the D8 receiver.
+// LakeRecvIn of a cell inside a lake or closed basin (ErosionLakes.cpp has the same value).
+static const int k_LakeInterior = -2;
+
 internal void ComputeReceivers(uint3 tid, float mfd_exponent);
 
 [shader("compute")]
@@ -228,6 +231,28 @@ internal void ComputeReceivers(uint3 tid, float mfd_exponent)
     float rawW[8];
     float sumW = 0.0;
     const bool useMfd = mfd_exponent > 0.0;
+    const int lakeRecv = LakeRecvIn[idx];
+
+    // Inside a lake the flow fans out over all lake cells nearer the outlet, so a river builds a delta at its mouth. One
+    // receiver per cell drew straight sediment causeways across the lake. It must not leave over a low rim, only through
+    // the outlet cell. When the surface moved since the last lake update and no lake cell is lower, any lower cell will do.
+    bool lakeOnly = false;
+
+    if (lakeRecv == k_LakeInterior)
+    {
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+        {
+            const int nx = int(x) + k_D8Offset[k].x;
+            const int ny = int(y) + k_D8Offset[k].y;
+
+            if (nx >= 0 && ny >= 0 && nx < int(Uniforms.Width) && ny < int(Uniforms.Height))
+            {
+                const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
+                lakeOnly = lakeOnly || ((LakeRecvIn[nIdx] != -1) && (WaterHIn[nIdx] < hSelf));
+            }
+        }
+    }
 
     [unroll]
     for (int k = 0; k < 8; ++k)
@@ -244,7 +269,7 @@ internal void ComputeReceivers(uint3 tid, float mfd_exponent)
         const uint nIdx = CellIndex(uint(nx), uint(ny), Uniforms.Width);
         const float drop = hSelf - WaterHIn[nIdx];
 
-        if (drop > 0.0)
+        if ((drop > 0.0) && !(lakeOnly && (LakeRecvIn[nIdx] == -1)))
         {
             const float slope = drop * k_D8InvDistScale[k];
             const uint tie = HashCell2D(uint(nx), uint(ny));
@@ -266,6 +291,29 @@ internal void ComputeReceivers(uint3 tid, float mfd_exponent)
         }
     }
 
+    // An outlet or spillway cell with a host receiver routes D8 to it: one outlet per lake (erosion README,
+    // "Lake outlets"). Only when the receiver is strictly lower on the current surface: then every edge goes down
+    // and the graph has no cycle, also when the surface moved since the last lake update. Else MFD as usual.
+    bool forced = false;
+
+    if ((lakeRecv >= 0) && (WaterHIn[uint(lakeRecv)] < hSelf))
+    {
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+        {
+            const int nx = int(x) + k_D8Offset[k].x;
+            const int ny = int(y) + k_D8Offset[k].y;
+
+            if (nx >= 0 && ny >= 0 && nx < int(Uniforms.Width) && ny < int(Uniforms.Height) &&
+                int(CellIndex(uint(nx), uint(ny), Uniforms.Width)) == lakeRecv)
+            {
+                bestNbr = lakeRecv;
+                bestDir = k;
+                forced = true;
+            }
+        }
+    }
+
     ReceiverRW[idx] = bestNbr;
 
     uint q[8];
@@ -278,7 +326,7 @@ internal void ComputeReceivers(uint3 tid, float mfd_exponent)
 
     if (bestDir >= 0)
     {
-        if (useMfd && sumW > 0.0)
+        if (useMfd && sumW > 0.0 && !forced)
         {
             uint qSum = 0u;
 
@@ -378,20 +426,20 @@ internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 
-    // S2: standing water exists only on the cells the host water balance marks as lake (erosion README, "Lakes S2"),
-    // and each traps up to its surface; eps water on a dry flat is not a lake. The sink of a closed basin (state 3)
-    // keeps all it gets. Other cells with no receiver (float flats) must not, or one cell takes a whole river and
-    // grows a tower.
+    // S2: only the cells the host water balance marks trap sediment (erosion README, "Lakes S2"); eps water on a dry
+    // flat is not a lake. A lake cell fills to its surface and a closed basin (states 2 and 3) to its rim. The rest goes
+    // on along the host route. A sink that kept all it got put a whole river's sediment into one cell.
     const float lakeState = LakeStateIn[idx];
-
-    if (lakeState > 2.5)
-    {
-        return 0.0;
-    }
 
     if ((Uniforms.LakeTrap > 0.5) && (lakeState > 0.5) && (depth > 0.0))
     {
         return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
+    }
+
+    // A full closed basin passes everything: its own water is gone, so the law below would drop it all in one cell.
+    if (lakeState > 1.5)
+    {
+        return supply;
     }
 
     return supply * SedKeepFraction(idx);
@@ -433,7 +481,7 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
 
     float area[4];
     float localA[4];
-    float keep[4];
+    float waterLoss[4];
     uint2 inW[4];
     uint landMask = 0u;
 
@@ -446,7 +494,7 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
         {
             area[r] = 0.0;
             localA[r] = 0.0;
-            keep[r] = 1.0;
+            waterLoss[r] = 0.0;
             inW[r] = uint2(0u, 0u);
         }
         else
@@ -457,7 +505,7 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
             area[r] = sink ? 0.0 : ScalarSrcIn[idx];
             localA[r] = sink ? 0.0 : AreaLocalSource(idx, mode);
             inW[r] = sink ? uint2(0u, 0u) : GatherIncomingMfdWeights(gx, gy, w, h);
-            keep[r] = 1.0;
+            waterLoss[r] = (mode == k_GatherWater) ? LakeLossIn[idx] : 0.0;
 
             if (!sink)
             {
@@ -539,7 +587,8 @@ internal void AreaJacobiTile(uint3 group_id, uint3 local_tid, uint mode)
             }
             else
             {
-                area[r] = sum * keep[r];
+                // A closed basin loses its water here, on its last cell before the outlet.
+                area[r] = max(sum - waterLoss[r], 0.0);
             }
         }
     }

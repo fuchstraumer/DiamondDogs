@@ -99,7 +99,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
             hCur[r] = ScalarSrcIn[idx];
 
             // No river current under standing water: a lake cell (host lake state, below its surface) does not incise.
-            const bool underLake = (LakeStateIn[idx] > 0.5) && (WaterHIn[idx] > TotalHIn[idx]);
+            const bool underLake = (LakeStateIn[idx] > 0.5) && (LakeStateIn[idx] < 2.5) && (WaterHIn[idx] > TotalHIn[idx]);
 
             if (fixedCell || underLake)
             {

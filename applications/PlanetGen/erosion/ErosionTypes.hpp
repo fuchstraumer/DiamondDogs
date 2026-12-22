@@ -83,7 +83,7 @@ namespace planet::erosion
         float FrostKBoost;
         float FrostDiffBoost;
         float FrostTalusCut;
-        // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them (sinks still keep all).
+        // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them.
         float LakeTrap;
     };
 
@@ -200,6 +200,8 @@ namespace planet::erosion
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
         bool Lakes;
         bool LakeTrap;
+        // steps between lake updates
+        int32_t LakeEvery;
         double LakeEvapM;
         double LakeSeepScale;
         int32_t CascadeLevels;
@@ -358,6 +360,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };
         constexpr loom::ResourceKey<loom::Buffer> LakeWater{ "Erosion.LakeWater" };
         constexpr loom::ResourceKey<loom::Buffer> LakeState{ "Erosion.LakeState" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeRecv{ "Erosion.LakeRecv" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeLoss{ "Erosion.LakeLoss" };
         constexpr loom::ResourceKey<loom::Buffer> LakeEpoch{ "Erosion.LakeEpoch" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };

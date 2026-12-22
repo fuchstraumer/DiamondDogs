@@ -413,7 +413,7 @@ def test_t13_lake_water_balance() -> TestResult:
     water = np.load(out_dir / "water_surface_m.npy").astype(np.float64)
     audit = load_audit(out_dir)
     total_breaks = int(audit.get("total_breaks", -1))
-    lake_cells = int((np.load(out_dir / "lake_state.npy")[1:-1, 1:-1] > 0.5).sum())
+    lake_cells = int(np.isin(np.load(out_dir / "lake_state.npy")[1:-1, 1:-1], (1.0, 2.0)).sum())
     evap = evap0 * (temp_c - 0.0065 * 100.0) / 20.0
     inflow_cells = float((n - 2) * (n - 2))
     expected = inflow_cells / evap
@@ -459,7 +459,7 @@ def _t13_chain(evap0: float, temp_c: float) -> tuple[float, str, int]:
     h = np.load(out_dir / "height_m.npy").astype(np.float64)
     water = np.load(out_dir / "water_surface_m.npy").astype(np.float64)
     breaks = int(load_audit(out_dir).get("total_breaks", -1))
-    lake = np.load(out_dir / "lake_state.npy") > 0.5
+    lake = np.isin(np.load(out_dir / "lake_state.npy"), (1.0, 2.0))
     area_u = int((start_m[1:-1, 1:64] < notch_m).sum())
     evap_u = evap0 * (temp_c - 0.0065 * notch_m) / 20.0
     # D's lowest saddle is the notch too (it is closed below it), so both evaporate at the notch temperature.
@@ -469,6 +469,98 @@ def _t13_chain(evap0: float, temp_c: float) -> tuple[float, str, int]:
     lake_d = int(lake[1:-1, 65:-1].sum())
     err = abs(lake_d - expected_d) / expected_d
     return err, f"chain D {lake_d}/{expected_d:.0f} ({err*100:.1f}%)", breaks
+
+
+def _t14_case(tag: str, sill_a_m: float, sill_b_m: float) -> tuple[float, float]:
+    # An open lake in a bowl with two sills, one on each side wall, each one cell from a low border cell. Returns
+    # the drainage area through sill A and sill B (cells).
+    n, dx = 64, 1000.0
+    base = OUT_ROOT / f"t14_{tag}"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    r = np.hypot(xx - (n - 1) / 2.0, yy - (n - 1) / 2.0) / (n / 2.0)
+    start_m = 10.0 + 80.0 * np.minimum(r, 1.0) ** 2
+    start_m[0, :] = start_m[-1, :] = start_m[:, 0] = start_m[:, -1] = 500.0
+    row = n // 2
+    start_m[row, 0] = start_m[row, -1] = 50.0
+    # Walls beside each sill, so the low border cell is reached only through the sill (not diagonally).
+    start_m[row - 1:row + 2, 1] = start_m[row - 1:row + 2, -2] = 500.0
+    start_m[row, 1] = sill_a_m
+    start_m[row, -2] = sill_b_m
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        f"T14 {tag}",
+        ["--layers=uplift", "--steps=30", "--perturb-m=0", "--lake-evap-m=0.01", "--lake-seep-scale=0",
+         "--sea-level-temp-c=20", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    area = np.load(out_dir / "area_m2.npy").astype(np.float64) / (dx * dx)
+    return float(area[row, 1]), float(area[row, -2])
+
+
+def test_t14_single_outlet() -> TestResult:
+    # One outlet per lake (erosion README, "Lake outlets"): with two sills 1 mm apart, one takes >= 99 % of the
+    # outflow; 1 m apart, the lower one wins; an exact tie picks the same sill on every run.
+    t0 = time.perf_counter()
+    a1, b1 = _t14_case("1mm", 100.0, 100.001)
+    a2, b2 = _t14_case("1m", 101.0, 100.0)
+    a3, b3 = _t14_case("tie", 100.0, 100.0)
+    a4, b4 = _t14_case("tie2", 100.0, 100.0)
+    share1 = max(a1, b1) / (a1 + b1)
+    share3 = max(a3, b3) / (a3 + b3)
+    passed = (share1 >= 0.99) and (b2 / (a2 + b2) >= 0.99) and (share3 >= 0.99) and ((a3 > b3) == (a4 > b4))
+    return TestResult(
+        name="T14 Single outlet",
+        passed=passed,
+        measured=f"1mm {share1*100:.1f}%; 1m lower {b2/(a2+b2)*100:.1f}%; tie {share3*100:.1f}% same={((a3 > b3) == (a4 > b4))}",
+        target=">= 99% through one sill, the lower wins, tie repeats",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t15_bridged_lake() -> TestResult:
+    # Two bowls meet in a notch at 100 m, and the left one leaves through a sill at 100 m: one lake whose two halves
+    # touch in a cell at the water level, not below it. A dry pit (it loses more than its own rain) stands beside the
+    # right half, behind a rim 0.5 m over the water. All the water must leave through the sill. When the route stopped
+    # at the notch, the right half drained into the pit, which kept a whole river's sediment in one cell.
+    t0 = time.perf_counter()
+    n, dx = 64, 1000.0
+    base = OUT_ROOT / "t15_bridge"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    row, mid = 40, n // 2
+    cx = np.where(xx < mid, 16.0, 47.0)
+    r = np.minimum(np.hypot((xx - cx) / 16.0, (yy - row) / 24.0), 1.0)
+    start_m = 10.0 + 80.0 * r**2
+    # High ground in the north: rain without lake area, so the lake overflows in a climate that keeps the pit dry.
+    north = yy < 16
+    start_m[north] = (150.0 + (16.0 - yy))[north]
+    start_m[:, mid] = 500.0
+    start_m[row, mid] = 100.0
+    start_m[0, :] = start_m[-1, :] = start_m[:, 0] = start_m[:, -1] = 500.0
+    start_m[row - 1:row + 2, 1] = 500.0
+    start_m[row, 0:2] = [50.0, 100.0]
+    start_m[row - 1:row + 2, n - 3:n - 1] = 100.5
+    start_m[row, n - 2] = 95.0
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T15",
+        ["--layers=uplift", "--steps=30", "--perturb-m=0", "--lake-evap-m=1.2", "--lake-seep-scale=0",
+         "--sea-level-temp-c=20", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    state = np.load(out_dir / "lake_state.npy")
+    area = np.load(out_dir / "area_m2.npy").astype(np.float64) / (dx * dx)
+    cells = float((n - 2) * (n - 2))
+    share, pit = float(area[row, 1]) / cells, float(area[row, n - 2])
+    dry_pit = float(state[row, n - 2]) == 3.0
+    return TestResult(
+        name="T15 Bridged lake",
+        passed=dry_pit and share >= 0.95 and pit <= 10.0,
+        measured=f"through the sill {share*100:.1f}%; pit gets {pit:.0f} cells, dry sink={dry_pit}",
+        target=">= 95% through the sill, pit <= 10 cells",
+        elapsed_s=time.perf_counter() - t0,
+    )
 
 
 def test_t5_talus_repose() -> TestResult:
@@ -781,6 +873,8 @@ def main() -> int:
     results.append(test_t11_sediment_steady_state())
     results.append(test_t12_roering_hillslope())
     results.append(test_t13_lake_water_balance())
+    results.append(test_t14_single_outlet())
+    results.append(test_t15_bridged_lake())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

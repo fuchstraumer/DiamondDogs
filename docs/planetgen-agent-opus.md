@@ -186,3 +186,111 @@ cell in 76-89 % of lakes, so the "2-3 % area at the sill" result is withdrawn. T
 of the lake's largest area; only 24-34 % of lakes send >= 90 % through one cell. Outlet wear = lake floor x1.05-1.15.
 Reading: the outflow splits over several rim cells (likely MFD on the flat water surface), so no single outlet gets the
 full river and cuts down. Same with no-trap. A fix (e.g. single outlet / D8 off lake surfaces) is her fork.
+
+**In progress (2026-12-21): single lake outlet.** She chose one outlet cell, spec in
+`C:\SoftwareDev\docparse-storage\notes\2026-12-21-planetgen-lake-outlets.md` (section 4 rules, section 5 tests T-a,
+T-b). Steps: (1) host seeds distance 0 at CellHere only; (2) tie-break: saddle tolerance, steepest exit, cell hash,
+hysteresis; (3) host writes a per-cell lake receiver (D8 dir, lakes + a short spillway past CellThere), GPU
+ComputeReceivers uses it; (4) T-a two-sill test; (5) T-b ensemble + out.py + thin_lakes.py. Check the code for which
+steps are done.
+Status 2026-12-21: steps 1-4 done (ErosionLakes SaddleBetter + one seed + LakeOutputs.Receiver + spillway 8 cells;
+LakeRecv buffer; Drainage.slang ComputeReceivers forces D8 where LakeRecvIn >= 0; T14 two-sill test PASS 100 %).
+Step 5 running: runs out1_{on,notrap}_r{0,1,2}; then scratchpad out.py and thin_lakes.py on them.
+Result 2026-12-21 (out1 runs, single outlet): outlet carries the full lake area (p50 0.92-1.01; >= 90 % through one
+cell in 75-82 % of lakes on, 52-64 % no-trap; target 95 %). Thin lakes on 67-120 (was 109-182), no-trap 45-47 (was
+62-76), off 29-39. Outlet wear still = lake floor (0.96-1.03): no cut yet. FAILURE: Transport ledger break 1 in
+out1_on_r0 (step 328) and out1_on_r1: deposited 2.8e13 vs removed 1.1e13 m3. Suspect a routing cycle: forced receivers
+(the outlet steps up by eps, and the WaterH the GPU refills drifts for 25 steps) plus MFD back into the chain. Not
+fixed. Next: find the cycle cell at step 328, then guard (e.g. drop a forced edge when its target is not lower on the
+current WaterH, except the outlet step).
+Spillway fix 2026-12-21 (out2 runs): the spillway no longer steps back into its own pool or chain; a spillway that
+cannot leave the rim undoes the outlet edges. The over-deposit fell from x2.5 to x1.002-1.06, but the breaks rose:
+6 / 9 / 1 on out2_on_r0..2 (first at steps 235 / 208 / 256), 0 on no-trap. Cause still unknown: a cycle at a chain end,
+or the WaterH that drifts for 25 steps, are suspects. Not fixed. Thin lakes: on 91-98, no-trap 47-61; outlet single in
+74-85 % (on). Dam classes (scratchpad dam.py; sediment dam = rock above the lake floor < half the dam height;
+confluence = a cell past the outlet with >= 2x the lake area): on 5-10 confluence, 13-18 sediment, 68-74 rock;
+no-trap 3-9 / 7-15 / 32-43; off 0 / 1-8 / 27-31.
+Guard 2026-12-21 (out3): GPU uses a forced receiver only when strictly lower on WaterH -> 0 breaks in all 6 (cycles
+confirmed as the cause), but single outlets fell back to 23-31 % (the outlet step is uphill by the fill eps). Next try
+(out4, running): open lakes stand k_SpillwayCells+3 ulp over the spill; outlet and spillway are stepped down one ulp
+per cell and seeded into the routing fill (spillway now walks the ground, before the flood). T13, T14 pass.
+out4 result: 0 breaks, but single outlet only 20-25 % (on). Root cause found: the lake surface goes stale. A step is
+15 kyr, so uplift is ~15 m per step; FillStartWater added it per cell to LakeWater even on the update step, and lakes
+update every 25 steps. W spread inside one lake at the end of a run: median 12-47 m, p90 ~300 m. The T14 bowl hides it.
+out5 (running): UpdateLakes solves on the predicted next ground (uplift read back, + AnchorU, + SedSupply, same float
+formula as ErosionUpliftCS), the GPU adds no lift on the update step, anchor runs before lakes, new --lake-every=N
+(default 25). Runs out5_e{25,5,1}_r{0,1,2}; evaluate with thin_lakes.py, scratchpad out.py and w.py. Suite 14/14.
+out5 result: --lake-every=1 gives 92-95 % single outlets (w.py, model lakes) and lakes flat to 0.3 mm; 5 gives 63-71 %,
+25 gives 53-60 %. Staleness confirmed. BUT every=1 has 8/3/8 ledger breaks and sediment towers to 12-20 km, with the
+downhill guard on (no cycle possible), so "cycles were the cause" is WITHDRAWN as the full story. Thin lakes do not
+fall (42-138 at every=1, 74-164 at 25): split outflow is not what keeps them. Cost 235 ms/step vs 12.
+out6 (running): every=1 with --area-passes=64. Suspect: the warm-started SedFlux/area Jacobi (64 cells reach per step)
+counts sediment on the old and the new path when a forced river switches. 0 breaks there would support it.
+out6 result: breaks 1/0/1 (were 8/3/8), 3-5 % over, no towers (max 8887 m), single outlet 99-100 %, passes cost almost
+nothing. Supports the unconverged warm-started sediment gather as the cause; the last 2 breaks are not proven to be it.
+Thin lakes 106/130/215: NOT reduced. README "Lake outlets" written. Defaults unchanged (--lake-every=25, 8 passes).
+Next (her call): start the sediment gather from zero each step (on an acyclic graph it rises from below, so it cannot
+over-deposit; what does not arrive in time counts as export), then the cost of the host lake solve.
+
+**Time-step test (2026-12-21, running).** Thin-lake depth p50 (16-18 m at --lake-every=1) is about one step of uplift
+(15 m), so many may be one-step ponds. Runs ts_{30,7p5}_r{0,1,2}, ts_3p75_r0 (same 7.5 My; 15 kyr = out6_e1), and
+ts_15_r0_s{499,495,475}, ts_7p5_r0_s999 (stopped early = earlier snapshots). Evaluate: scratchpad ts.py. Her idea if it
+holds: treat the water and valley collection inside a step properly (sub-step routing), not only smaller steps.
+Time-step result: NOT step artifacts. Depth p50 9-16 m (30 kyr), 16-18 (15), 13-22 (7.5), 15 (3.75): no trend. 92 / 87 %
+of thin lakes were already ponded 5 / 25 steps before. Land mean falls with the step (712 / 672 / 603 / 579 m): the
+result is not dt-converged. 0 breaks at 30, 7.5 and 3.75 kyr.
+Where they are (scratchpad why.py, why2.py): 69-89 % of thin-lake cells have U < 0, against 28-32 % of open river cells.
+They sink ~1.5 m a step and gain about that in sediment, but do not fill: 88-98 % of river pond cells get > 1000 m of
+supply a step and stay ~4 m below the water (why3.py). Suspect: LateralErode still cuts under lakes (the under-lake
+gate is only in stream power), and SedOutflowM3Yr fills only to water minus this step's cuts. Test: nolat_r{0,1,2}
+(--lateral-strength=0). If W-h goes to ~0, gate lateral erosion under lakes too.
+nolat result: ponds still ~4-7 m short; lateral erosion REFUTED. Traced cell by cell (200-step debug runs, debug code
+removed): SedDeposit fills the ponds (gap 0.02 m), then the COASTAL pass digs them out by ~4 m each step. Cause: its
+alluvial fan term, dSedFan ~ (sed_nbr - sed), diffuses sediment THICKNESS on any land under 0.14 slope, at any height:
+a thick valley fill moves uphill onto thin banks, so ponds deepen and sills rise. Test running: nocoast_r{0,1,2}
+(--coastal-strength=0). Proper fix (her fork): drive the fan by surface height, limited by the donor's sediment.
+SECOND BUG, not fixed: SedDeposit raises single cells by absurd heights in one step (audit max_raise_m, Transport):
+lakes off 1.4 km, ens_on 27 km, out4 266 km, out5_e1 10 456 km, out6 2 708 km. The river cut of the next step removes
+it, so the ledger passes. Suspect: the closed-basin sink (state 3) keeps a whole river in one cell. Single receivers
+made it much worse. Deposit and river cut are ~2-3x uplift every step.
+nocoast result: CONFIRMED. Thin lakes 25/27/21 (were 106/130/215; lakes off 29-39). River ponds fill (63/99/100 %).
+0 breaks, suite 14/14. --coastal-strength=0 also turns off waves and beaches, so it is a test, not the fix.
+Towers still there: Transport max raise 1096-2536 km; nocoast_r0 ENDS with a 348 km sediment cell and passes the ledger.
+Not tested: the fan fix with the old routing (--lake-every=25, 8 passes); the single outlet may not be needed for this.
+Next (her call): fan by surface height; then trace the tower cell (state 3 sink suspected); add a ledger check on
+max_raise_m. Do not commit the single-outlet work before the towers are fixed.
+
+**Fans and piles (2026-12-21).** She chose surface height for the fans: done in Coastal.slang. Thin L0 lakes 106-215 ->
+7-15 with that alone, 6/11/10 with the lake fixes (runs same_r{0,1,2}, --lake-every=1 --area-passes=64; 0 breaks, suite
+15/15, single outlet 97-99 %, 127 ms a step). One default run (same25_r0): 26 thin, single outlet 54 %, 7.8 ms.
+Piles (Transport max raise): 2 708 km before; now 15/22/17 km, 47 km in the default run. Found and fixed: the 256-round
+merge limit (old code, silent), lake routes stopped at bridge cells, touching lakes at one level lost their outflow.
+LEFT, her fork: the closed-sink rule. Cause seen in pile_b1: the GPU splits a big river (MFD) into a one-cell pit that
+the host (D8) calls dry, and state 3 keeps everything. Options: cap the sink at its spill level and pass the rest on;
+or route big rivers one way on the GPU too. My pick: the cap.
+New: audit.json per_step_max_raise_m. Not done: L1/L2, the default interval, the median 550-700 m rise per step.
+
+**Closed basins fill to the rim (2026-12-21, her choice).** Routed like open lakes; LakeLoss takes the water off at the
+outlet. State 3 = dry basin floor. Runs rim_r{0,1,2}: max one-step rise 1.4-1.6 km (was up to 2 708), thin lakes
+12/9/8, 0 breaks, suite 15/15, 126 ms a step. rim25_r0 (defaults, one run): 6.1 km worst, 34 thin, single outlet 59 %.
+Open: the median step still raises some cell 430-710 m (not looked into); the default interval (25) keeps stale lakes;
+L1/L2 and the anchor not run with any of this; the land mean depends on the step size. For Neon: state code 3 changed.
+Cascade rim_cascade: exit 0, 0 messages, 0 breaks, worst rise 621 / 319 / 84 m on L0 / L1 / L2.
+NEW ARTIFACT (seen on lake_map, not in any number): straight sediment causeways across big lakes (rim_r0 NE lake). The
+lake receivers are a breadth-first D8 tree, so rivers cross a lake on straight lines and fill each cell on the line to the
+surface. See runs/causeways.png. Fix idea: spread the lake's sediment by depth instead of along the water route.
+
+**Deltas (2026-12-21, her choice).** Inside a lake the flow is MFD toward the outlet (LakeRecv -2), with near-round
+distances (2 / 3 ulp steps). Causeways gone on the maps. Runs round_r{0,1,2}: thin lakes 9/13/6, single outlet 99-100 %,
+worst rise 0.9/1.8/1.5 km, 0 breaks, 125 ms a step. round_cascade: clean, worst rise 669/355/116 m on L0/L1/L2. Suite
+15/15. Open: the default interval (25, 8 passes) not rerun with deltas; sharp drop at the delta front under water.
+Lake interval with deltas (3 runs each): every 25 steps, 8 passes (defaults, 7.7 ms): thin 37/20/37, single outlet
+56-60 %, worst rise 3.0/2.7/4.9 km. Every 5, 64 passes (30.6 ms): 24/24/27, 56-62 %, 2.2/1.5/1.8 km. Every step (125 ms):
+9/13/6, 99-100 %, 0.9/1.8/1.5 km. 0 breaks in all, no causeways in any. The default is her call.
+
+**Default is now every step (2026-12-21, her choice): `--lake-every=1 --area-passes=64`.** Bit-equal to round_r0. Then a
+visual audit of ten new places: `docs/planetgen-audit-locations.md` has the list and the order. Main find: the border cells
+never move, so each patch gets an edge wall that dams it (L0 too). **Next turn:** the edge wall, with her.
+The Loom header change (Graph::Write) and a RhiResources change (PersistentlyMapped needs host-coherent memory) landed on
+2026-12-21, unstaged. PlanetErosionPatch is not built with them yet: after the next build, run the suite and compare one
+L0 run with round_r0 (bit-equal expected) before any erosion change.

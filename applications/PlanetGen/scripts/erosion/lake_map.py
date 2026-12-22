@@ -4,7 +4,7 @@ blues. One pixel per cell (``--scale`` enlarges it).
 
     py -3.13 lake_map.py <run>/level_1 --out L1_lakes.png --contour-m 100
 
-Reads height_m.npy, water_surface_m.npy, lake_state.npy (0 dry, 1 open lake, 2 closed lake, 3 sink), ocean.npy and
+Reads height_m.npy, water_surface_m.npy, lake_state.npy (0 dry, 1 open lake, 2 closed lake, 3 dry basin floor), ocean.npy and
 run.json (dx_m). See the erosion README, "Lakes S2".
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from scipy import ndimage
 
 
 def hex_rgb(code: str) -> np.ndarray:
@@ -86,14 +87,19 @@ def render(level_dir: Path, contour_m: float, scale: int) -> Image.Image:
     band5 = np.floor((h - sea) / (5.0 * contour_m))
     index[:-1, :] |= band5[:-1, :] != band5[1:, :]
     index[:, :-1] |= band5[:, :-1] != band5[:, 1:]
-    land = ~ocean & (state < 1)
+    land = ~ocean & ((state < 1) | (state > 2.5))
     for mask, alpha in ((edge & land, 0.18), (index & land, 0.35)):
         rgb[mask] = rgb[mask] * (1.0 - alpha) + CONTOUR * alpha
 
     # Lakes and ocean: the colour deepens with depth and the bed's shading fades as exp(-depth / 25 m).
+    # The water surface of a closed basin is its rim (the route for sediment), so the lake takes its highest wet cell.
+    lakes, count = ndimage.label(np.abs(state - 2.0) < 0.5, structure=np.ones((3, 3)))
+    if count > 0:
+        level = np.concatenate(([0.0], np.atleast_1d(ndimage.maximum(h, lakes, np.arange(1, count + 1)))))
+        water = np.where(lakes > 0, level[lakes], water)
     lake_depth = np.maximum(water - h, 0.0)
     bed_light = (0.55 + 0.6 * shade)[..., None]
-    for code_lo, code_hi, shallow, deep in ((0.5, 1.5, OPEN_SHALLOW, OPEN_DEEP), (1.5, 3.5, CLOSED_SHALLOW, CLOSED_DEEP)):
+    for code_lo, code_hi, shallow, deep in ((0.5, 1.5, OPEN_SHALLOW, OPEN_DEEP), (1.5, 2.5, CLOSED_SHALLOW, CLOSED_DEEP)):
         m = (state > code_lo) & (state < code_hi) & ~ocean
         if not m.any():
             continue

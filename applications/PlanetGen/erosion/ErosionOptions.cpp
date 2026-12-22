@@ -32,7 +32,7 @@ namespace planet::erosion
             .DtYr = 15000.0,
             .FillPasses = 8,
             .FillLdsIters = 8,
-            .AreaPasses = 8,
+            .AreaPasses = 64,
             .AreaLdsIters = 8,
             .StreamPasses = 8,
             .StreamLdsIters = 8,
@@ -76,6 +76,7 @@ namespace planet::erosion
             .AnchorBlock = 0,
             .Lakes = true,
             .LakeTrap = true,
+            .LakeEvery = 1,
             .LakeEvapM = 1.2,
             .LakeSeepScale = 1.0,
             .CascadeLevels = 1,
@@ -509,6 +510,14 @@ namespace planet::erosion
                 }
                 out_options.Lakes = (on != 0);
             }
+            else if (key == "--lake-every")
+            {
+                if (!ParseInt32(val, out_options.LakeEvery) || out_options.LakeEvery < 1)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --lake-every '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--lake-trap")
             {
                 int32_t on = 0;
@@ -862,7 +871,7 @@ namespace
             "  --dt-yr=F                Time step in years (default 15000)\n"
             "  --fill-passes=N          Planchon-Darboux dispatches per step (default 8)\n"
             "  --fill-lds-iters=N       Inner wave iterations per fill pass (default 8)\n"
-            "  --area-passes=N          Area dispatches per step (default 8)\n"
+            "  --area-passes=N          Area dispatches per step (default 64)\n"
             "  --area-lds-iters=N       Inner wave/LDS iterations per area pass (default 8)\n"
             "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
@@ -886,8 +895,9 @@ namespace
             "  --uplift-scale=F         Multiplier on uplift_m_yr (default 1)\n"
             "  --precip-scale=F         Multiplier on precip (default 1)\n"
             "  --max-dev-m=F            Schott max elevation deviation on fine levels, 0=off (default 0)\n"
-            "  --lakes=0|1              S2 lake water balance every 25 steps (default 1)\n"
-            "  --lake-trap=0|1          debug: 0 = lakes pass sediment on (sinks keep all) (default 1)\n"
+            "  --lakes=0|1              S2 lake water balance (default 1)\n"
+            "  --lake-every=<n>         steps between lake updates; 25 is a fast preview (default 1)\n"
+            "  --lake-trap=0|1          debug: 0 = lakes pass sediment on (default 1)\n"
             "  --lake-evap-m=F          lake evaporation at 20 C, m/yr (default 1.2)\n"
             "  --lake-seep-scale=F      multiplier on the rock seepage table (default 1)\n"
             "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"

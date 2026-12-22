@@ -73,6 +73,7 @@ namespace
         std::vector<double> SeriesCreated;
         std::vector<double> SeriesOffLand;
         std::vector<double> SeriesIce;
+        std::vector<double> SeriesMaxRaise;
     };
 
     [[nodiscard]] bool IsMaxField(AuditField field)
@@ -428,6 +429,7 @@ namespace planet::erosion
                 summary.SeriesCreated.push_back(rec.Get(AuditField::CreatedLand) * cellM3);
                 summary.SeriesOffLand.push_back(rec.GroundOffLand() * cellM3);
                 summary.SeriesIce.push_back(rec.IceAll() * cellM3);
+                summary.SeriesMaxRaise.push_back(rec.Get(AuditField::MaxRaise));
 
                 double feedRemoved = 0.0;
 
@@ -560,7 +562,9 @@ namespace planet::erosion
             json += "      \"per_step_m3\": { \"ground_land\": " + JsonArray(sm.SeriesGroundLand) +
                     ", \"created_land\": " + JsonArray(sm.SeriesCreated) +
                     ", \"ground_off_land\": " + JsonArray(sm.SeriesOffLand) +
-                    ", \"ice\": " + JsonArray(sm.SeriesIce) + " }\n";
+                    ", \"ice\": " + JsonArray(sm.SeriesIce) + " },\n";
+            // The largest rise of one cell in each step. The totals balance even when one cell takes a whole river.
+            json += "      \"per_step_max_raise_m\": " + JsonArray(sm.SeriesMaxRaise) + "\n";
             json += (i + 1u < summaries.size()) ? "    },\n" : "    }\n";
         }
 

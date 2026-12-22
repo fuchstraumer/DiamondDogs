@@ -147,8 +147,10 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
                     dhBeach += faceBeachW * windSym * k_D8InvDistScale[k] * invEightWeight * (hNbr - hSelf);
                 }
 
-                // Cardinal neighbors for conservative low-slope alluvial fan sediment diffusion.
-                // 0.25 * 0.16 * 4 = 0.16 <= 1.0 guarantees sed + dSedFan >= 0 without asymmetric clamping.
+                // Cardinal neighbors for conservative low-slope alluvial fan spreading. The flux follows the surface, so
+                // sediment only moves downhill. It followed the sediment thickness before, which pushed thick valley
+                // fill uphill onto thin banks and dug a pond into every valley. Each face takes at most a quarter of
+                // the donor's sediment, so sed + dSedFan >= 0, and both cells compute the same flux.
                 if ((k & 1) == 0)
                 {
                     const float nbrFanW = CoastalFanWeight(nx, ny, hNbr, sea, strength);
@@ -156,7 +158,8 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
 
                     if (faceFanW > 0.0)
                     {
-                        dSedFan += 0.25 * faceFanW * (SedimentSrcIn[nIdx] - sed);
+                        const float want = 0.25 * faceFanW * (hNbr - hSelf);
+                        dSedFan += clamp(want, -0.25 * SedimentSrcIn[idx], 0.25 * SedimentSrcIn[nIdx]);
                     }
                 }
             }

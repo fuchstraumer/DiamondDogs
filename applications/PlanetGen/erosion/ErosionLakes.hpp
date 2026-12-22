@@ -51,15 +51,31 @@ namespace planet::erosion
         std::span<const uint32_t> RockLayer;
         // null when the patch has no strata
         const geo::StrataGpuModel* Strata;
+        // 1 on the outlet cell (Saddle CellHere) of each open lake at the last update: the outlet hysteresis
+        std::span<const uint8_t> PrevOutlet;
+    };
+
+    struct LakeOutputs
+    {
+        std::span<float> Water;
+        std::span<float> State;
+        // 1 on the outlet cell of each open lake, for the next update's PrevOutlet
+        std::span<uint8_t> Outlet;
+        // The single (D8) receiver cell index for each outlet and the short spillway past it. -2 inside a lake or closed
+        // basin: MFD, but only to cells of the lake. -1 elsewhere: plain MFD.
+        std::span<int32_t> Receiver;
+        // Water that a closed basin loses (m3/yr) when it stands full to its rim, on its last cell before the outlet; 0
+        // elsewhere. The GPU takes it off the flow there, so only a river the basin cannot take goes over the rim.
+        std::span<float> Loss;
     };
 
     // Fills out_water with the water surface (open lakes full to their spill, closed lakes at the level where
     // inflow equals evaporation plus seepage, the eps routing fill elsewhere) and out_state with the cell state:
-    // 0 dry, 1 open lake, 2 closed lake, 3 the sink of a closed lake or a dry basin.
+    // 0 dry, 1 open lake, 2 closed lake, 3 the dry floor of a closed basin, below its rim.
+    // Each open lake has one outlet (erosion README, "Lake outlets"); out.Receiver routes the lake and its spillway D8.
     [[nodiscard]] LakeStats SolveLakes(const LakeInputs& in,
                                        const LakeParams& params,
-                                       std::span<float> out_water,
-                                       std::span<float> out_state);
+                                       const LakeOutputs& out);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_LAKES_HPP

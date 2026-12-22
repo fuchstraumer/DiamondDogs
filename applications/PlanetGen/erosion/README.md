@@ -239,12 +239,15 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - **Seepage** per rock family of the floor (`k_FamilySeepMYr`: limestone 2 m/yr, mafic volcanic 1, sandstone and
   regolith 0.5, shale 0.005), times `--lake-seep-scale`. Lake mud seals the floor: 5 m of sediment brings it to 0.01.
 - **Output to the GPU.** `LakeWater` is the water surface for the warm fill pass of the next step (`LakeEpoch` names
-  that step), and `LakeState` is 0 dry, 1 open lake, 2 closed lake, 3 the sink of a closed lake or dry basin. Lake
-  cells step up one float ulp per cell from the sink (closed) or from the outlet (open): the smallest slope the
-  float surface holds, about 1 cm over 100 cells at 2 km. Dry land gets the usual eps routing fill.
-- **Sediment.** Only lake cells (state 1 to 3) trap, up to their surface; eps water on a dry flat is not a lake. The
-  sink (3) keeps all it gets. A cell with no receiver for any other reason (a float flat) does not: that rule made
-  65 km towers in the first run, where one cell took a whole river each step.
+  that step), and `LakeState` is 0 dry, 1 open lake, 2 closed lake, 3 the dry floor of a closed basin. Cells step
+  up two (straight) or three (diagonal) float ulp per cell from the outlet, and `LakeWater` in a closed basin is its rim: the smallest slope the float
+  surface holds, about 1 cm over 100 cells at 2 km. Dry land gets the usual eps routing fill.
+- **Sediment.** Only marked cells (state 1 to 3) trap; eps water on a dry flat is not a lake. A lake fills to its surface
+  and a closed basin to its rim, and the rest goes over the outlet. No cell keeps all it gets: that rule made towers of
+  up to 2,700 km, where one cell took a whole river.
+- **Water of a closed basin.** `LakeLoss` holds what the basin loses when it is full, on its last cell before the outlet,
+  and the drainage gather takes it off there. So a closed basin sends no water on, and a river that it cannot take
+  goes over the rim. The river cut works on dry floor (3), but the route there goes up to the rim, so it cuts little.
 - **Ocean.** Closed lakes (2, 3) below the sea are not flooded by the ocean update (a Dead Sea).
 - Test T13: a bowl (lake area = Q / (E a), exact) and two bowls in a chain (the lower lake holds all the inflow less
   what the upper lake loses, exact). The first version took one branch of the flood tree as the inflow (-24 %).
@@ -365,3 +368,38 @@ a module for later use (orographic precipitation). The erosion steps do not call
   complex field and a real terrain-like field at each size, and writes `<case>_<N>_{in,fwd,roundtrip}.npy` (float32,
   shape N x 2N: view as complex64). Then run `python fft_check.py <dir>`. It compares with numpy and exits 1 above
   1e-5 error.
+
+## Lake outlets
+
+Each lake and closed basin has one outlet. The host picks it and writes one receiver cell (`LakeRecv`) for the outlet and
+up to 8 spillway cells past it, which the GPU routes D8. Inside the lake (`LakeRecv` -2) the flow is MFD to lake cells
+nearer the outlet.
+
+- **Deltas.** Each lake cell fills before it passes sediment on, and the flow fans out, so a river fills the lake from its
+  mouth. One receiver per lake cell drew straight causeways across it. Distances count 2 per straight step and 3 per
+  diagonal one: with equal steps the delta fronts stood at 45 degrees.
+
+- **Tie-break.** Saddles within 1 mm (or one float ulp) count as equal. Then: the last outlet, the steeper exit, a hash.
+- **Levels.** An open lake stands 11 ulp over its spill level. The outlet and spillway step down one ulp per cell.
+- **Guard.** The GPU uses a host receiver only when it is strictly lower on the current water, so no cycle can form.
+- **Ground.** The host solves the lakes on the next step's ground (uplift, anchor and fill supply included). The fill
+  adds no lift on that step. Uplift is many meters per 15 kyr step, and a per-cell lift tilted the lakes.
+- **Interval.** `--lake-every=N` (default 1; 25 is a fast preview). Between updates uplift tilts the lakes again and the guard drops most
+  host receivers. Lakes with >= 90 % of the flow through one cell: 53-60 % at 25, 63-71 % at 5, 92-95 % at 1.
+- **One lake.** Full pools that spill in a ring, or into a lake at the same level, merge, with no limit on the count.
+  The old limit of 256 rounds left pits unmerged. The route to the outlet crosses cells that stand at the water level
+  (a saddle as high as the outlet); without that, half a lake had no route.
+- **Flow passes.** At `--lake-every=1` rivers switch path often, and the sediment gather starts from the last step's
+  flux, so `--area-passes` is 64 by default. Cost on L0: about 125 ms per step. The preview (25, 8 passes) takes 8 ms.
+- **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
+  shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
+- **Open: the patch edge.** Border cells keep their start height while the inside follows the coarse level down, so the
+  edge ends as a wall one cell wide (up to 1.7 km typical on L1 and L2, 8 km on L0) that dams rivers into large lakes.
+- Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them.
+
+## Alluvial fans
+
+The fan term in `ErosionCoastalCS` spreads sediment on land with a slope under 0.14, at any height. The flux follows the
+surface height, and each face takes at most a quarter of the donor's sediment. Until 2026-12-21 it followed the
+sediment thickness. That moved thick valley fill uphill onto thin banks, and it made most of the thin channel lakes on
+L0 (106-215 in a run, 6-11 after the fixes).
