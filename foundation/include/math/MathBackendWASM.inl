@@ -162,6 +162,16 @@ DD_MATH_FORCEINLINE Vector::Vector(float scalar) noexcept
 {
 }
 
+DD_MATH_FORCEINLINE Vector Vector::Load(const float* ptr) noexcept
+{
+    return Vector{ wasm_v128_load(ptr) };
+}
+
+DD_MATH_FORCEINLINE void Vector::Store(float* ptr) const noexcept
+{
+    wasm_v128_store(ptr, data);
+}
+
 // Component accessors
 DD_MATH_FORCEINLINE float Vector::x() const noexcept
 {

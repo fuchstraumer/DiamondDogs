@@ -98,3 +98,29 @@ target_compile_definitions(PlanetErosionPatch PRIVATE
     "PLANET_EROSION_MANIFEST=\"$<TARGET_PROPERTY:planet_erosion_shaders,LODESTONE_MANIFEST>\"")
 set_target_properties(PlanetErosionPatch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
+
+# Pure-CPU L0 -> L1 patch extraction transforms and ContentCompiler kinds (no RHI, no Vulkan).
+add_library(planet_patch STATIC
+    "patch/PatchIo.cpp"
+    "patch/PatchIo.hpp"
+    "patch/PatchKinds.cpp"
+    "patch/PatchKinds.hpp"
+    "patch/PatchTransforms.cpp"
+    "patch/PatchTransforms.hpp"
+    "patch/PatchTypes.cpp"
+    "patch/PatchTypes.hpp")
+target_include_directories(planet_patch PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/patch")
+target_include_directories(planet_patch PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/json/include")
+target_link_libraries(planet_patch PUBLIC foundation planet_geo content_compiler)
+target_compile_definitions(planet_patch PRIVATE "NOMINMAX")
+set_target_properties(planet_patch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_patch LIBRARY)
+
+add_executable(PlanetPatchExtract
+    "patch/patch_main.cpp")
+target_link_libraries(PlanetPatchExtract PRIVATE planet_patch)
+target_compile_definitions(PlanetPatchExtract PRIVATE "NOMINMAX")
+set_target_properties(PlanetPatchExtract PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)

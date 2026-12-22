@@ -64,6 +64,7 @@ add_subdirectory(content_compiler)
 add_subdirectory(color_pipe)
 add_subdirectory(planet_geo)
 add_subdirectory(planet_view)
+add_subdirectory(planet_patch)
 
 if(NOT EMSCRIPTEN)
     add_subdirectory(rhi_system)
