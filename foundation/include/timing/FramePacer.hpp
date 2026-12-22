@@ -5,6 +5,9 @@
 #include "utility/Delegate.hpp"
 #include <chrono>
 #include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
 
 namespace foundation
 {
@@ -43,6 +46,15 @@ enum class PacingMode : uint8_t
     FixedCadence = 2,   // frames start on a fixed schedule at CadenceHz; a late frame restarts the schedule
     VrrCeiling = 3      // a frame starts no sooner than 1 / (VrrMaxHz - VrrGuardHz) after the one before it
 };
+
+struct PacingChoice
+{
+    PacingMode Mode{ PacingMode::Uncapped };
+    double CadenceHz{ 0.0 };
+};
+
+/** @brief Reads "uncapped", "vrr", or "cadence:<hz>" (strict finite positive Hz). */
+[[nodiscard]] std::expected<PacingChoice, std::string> ConvertPacing(std::string_view text);
 
 /** Every field is read for the modes that use it; the others are ignored. */
 struct FramePacerSettings

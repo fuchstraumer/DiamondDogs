@@ -8,6 +8,9 @@ set(FOUNDATION_TEST_SOURCES
     async/test_post_and_yield.cpp
     async/test_task_scheduler.cpp
 
+    # CLI tests
+    cli/test_command_line.cpp
+
     # Content key tests
     content/test_bytes_sink.cpp
     content/test_encode.cpp

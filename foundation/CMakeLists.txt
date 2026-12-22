@@ -35,6 +35,11 @@ else()
     list(APPEND foundation_async_source_files "src/async/FrameHeap.cpp")
 endif()
 
+set(foundation_cli_source_files
+    "include/cli/CommandLine.hpp"
+    "include/cli/ReflectedFlags.hpp"
+    "src/cli/CommandLine.cpp")
+
 set(foundation_content_source_files
     "include/content/ByteStreamSink.hpp"
     "include/content/BytesSink.hpp"
@@ -181,6 +186,7 @@ set(maths_source_files
 
 source_group("foundation" FILES ${foundation_source_files})
 source_group("async" FILES ${foundation_async_source_files})
+source_group("cli" FILES ${foundation_cli_source_files})
 source_group("content" FILES ${foundation_content_source_files})
 source_group("net" FILES ${foundation_net_source_files})
 source_group("process" FILES ${foundation_process_source_files})
@@ -195,6 +201,7 @@ source_group("events" FILES ${event_source_files})
 
 add_library(foundation STATIC
     ${foundation_async_source_files}
+    ${foundation_cli_source_files}
     ${foundation_content_source_files}
     ${foundation_net_source_files}
     ${foundation_process_source_files}
