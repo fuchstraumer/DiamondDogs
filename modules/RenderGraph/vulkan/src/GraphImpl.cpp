@@ -161,6 +161,11 @@ namespace
             destroyMade(copy);
         }
 
+        for (const HostCopy& copy : HostCopies)
+        {
+            destroyMade(copy.Future);
+        }
+
         // step 7: the images of a resize that did not swap in, the old images, and the LoomFrame buffer
         for (const NextImage& next : NextImages)
         {
@@ -186,16 +191,29 @@ namespace
         }
     }
 
+    const HostCopy& HostCopyOf(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept
+    {
+        const size_t slotCount = graph.FrameSlots.size();
+        return graph.HostCopies[static_cast<size_t>(host_row) * slotCount + static_cast<size_t>(frame_index) % slotCount];
+    }
+
     const rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(const GraphImpl& graph, int32_t copy) noexcept
     {
         const int32_t rowCount = graph.Compiled.RowCount();
-        return copy < rowCount ? graph.Rows[copy].Future : graph.ExtraCopies[copy - rowCount];
+
+        if (copy >= rowCount)
+        {
+            return graph.ExtraCopies[copy - rowCount];
+        }
+
+        const int32_t hostRow = graph.Host.IndexOf(copy);
+        return hostRow >= 0 ? HostCopyOf(graph, hostRow, graph.FrameIndex).Future : graph.Rows[copy].Future;
     }
 
     rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(GraphImpl& graph, int32_t copy) noexcept
     {
-        const int32_t rowCount = graph.Compiled.RowCount();
-        return copy < rowCount ? graph.Rows[copy].Future : graph.ExtraCopies[copy - rowCount];
+        // the graph is not const, so neither is the future
+        return const_cast<rhi::ResourceFuture<GraphicsResource>&>(FutureOfCopy(std::as_const(graph), copy));
     }
 
     VkImage ImageOfCopy(const GraphImpl& graph, int32_t copy) noexcept

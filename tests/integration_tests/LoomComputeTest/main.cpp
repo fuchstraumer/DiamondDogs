@@ -1011,6 +1011,159 @@ namespace
         return failures;
     }
 
+    // Host-written rows: Again hashes a CpuAccess::Upload buffer that Graph::Write fills. HostMirror is what the CPU
+    // expects in it.
+    constexpr loom::ResourceKey<loom::Buffer> k_Upload{ "LoomCompute.Upload" };
+
+    std::vector<uint32_t>& HostMirror()
+    {
+        static std::vector<uint32_t> mirror(k_ElementCount, 0u);
+        return mirror;
+    }
+
+    uint32_t ExpectedFromMirror(uint32_t index, bool) noexcept
+    {
+        return PcgHash(HostMirror()[index]);
+    }
+
+    // One step of the scenario: how many leading words the app writes before the Tick, or -1 for no Write
+    struct HostWriteStep
+    {
+        int32_t Words;
+        uint32_t Seed;
+    };
+
+    void BuildUploadGraph(loom::GraphBuilder& graph)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+
+        loom::BufferDeclaration upload
+        {
+            .Key = k_Upload,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Size = loom::SizeSource::Bytes(static_cast<int64_t>(k_Bytes)),
+            .Cpu = loom::CpuAccess::Upload,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        };
+        graph.Declare(upload);
+
+        upload.Key = k_Output2;
+        upload.Cpu = loom::CpuAccess::Readback;
+        graph.Declare(upload);
+
+        const auto again = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.Bind("Hashed", k_Upload);
+            pass.Bind("Output2", k_Output2, loom::AccessModifier::WriteOnly);
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        graph.AddDispatch(k_Again, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, again);
+    }
+
+    // Ticks until one frame is submitted
+    bool SubmitOneFrame(loom::Graph& graph, ResourceContext& resources)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
+            resources.Tick(std::span{ &pending, 1u });
+            const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+            if (result.Status == loom::TickStatus::Submitted)
+            {
+                return true;
+            }
+
+            if (result.Status == loom::TickStatus::Failed)
+            {
+                return false;
+            }
+
+            std::this_thread::yield();
+        }
+
+        return false;
+    }
+
+    // With two frame slots: a frame with no Write must read the last contents from the other slot's object, a short
+    // Write must keep the rest, and both must hold when two frames pass between writes.
+    int32_t RunHostWrites(HeadlessBoot& boot, const loom::LoomDebugModes& debug, std::string_view variant_name)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::CollectingSink sink;
+        loom::GraphBuilder builder{ "LoomCompute.UploadGraph", "LoomCompute.Shaders" };
+        BuildUploadGraph(builder);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, builder, loom::MemoryAliasing::On, debug, nullptr,
+                                                               variant_name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        graph->Set(k_AgainParams, AgainParams{ .count = k_ElementCount });
+        HostMirror().assign(k_ElementCount, 0u);
+
+        constexpr int32_t k_All = static_cast<int32_t>(k_ElementCount);
+        constexpr std::array<HostWriteStep, 8> k_Steps
+        {
+            HostWriteStep{ k_All, 1u }, HostWriteStep{ -1, 0u }, HostWriteStep{ -1, 0u }, HostWriteStep{ 100, 2u },
+            HostWriteStep{ -1, 0u }, HostWriteStep{ k_All, 3u }, HostWriteStep{ 7, 4u }, HostWriteStep{ -1, 0u }
+        };
+        int32_t failures = 0;
+
+        // no Write yet: the reader must skip
+        const loom::TickResult early = graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+        if (early.Status != loom::TickStatus::NothingToRun)
+        {
+            std::cerr << std::format("[{}] a Tick before the first Write did not skip the reader\n", variant_name);
+            ++failures;
+        }
+
+        for (size_t step = 0u; step < k_Steps.size() && failures == 0; ++step)
+        {
+            const HostWriteStep& write = k_Steps[step];
+
+            for (int32_t word = 0; word < write.Words; ++word)
+            {
+                HostMirror()[word] = static_cast<uint32_t>(word) ^ (write.Seed * 0x9E3779B9u);
+            }
+
+            if (write.Words >= 0)
+            {
+                const std::span<const uint32_t> words{ HostMirror().data(), static_cast<size_t>(write.Words) };
+                graph->Write(k_Upload, std::as_bytes(words));
+            }
+
+            if (!SubmitOneFrame(*graph, resources))
+            {
+                std::cerr << std::format("[{}] step {} was not submitted\n{}", variant_name, step, graph->ExplainLastTick());
+                ++failures;
+                break;
+            }
+
+            const std::string name = std::format("Output2 after step {}", step);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_Output2), name, variant_name, &ExpectedFromMirror, false);
+        }
+
+        graph.reset();
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, variant_name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
     // Shader objects, and conditional rendering for RunIf: what loom::GatherDeviceNeeds returns for the RunIf graph
     std::vector<bootstrap::Need> TestNeeds()
     {
@@ -1055,6 +1208,12 @@ int main(int argc, char* argv[])
     failures += RunDebugModes(boot);
     failures += RunPredicated(boot);
     failures += RunParameterBlock(boot);
+    failures += RunHostWrites(boot, loom::LoomDebugModes{}, "HOST_WRITES");
+
+    if (LOOM_DEBUG_MODES_ENABLED != 0)
+    {
+        failures += RunHostWrites(boot, loom::LoomDebugModes{ .Poison = true }, "HOST_WRITES poison");
+    }
 
     if (failures != 0)
     {
@@ -1065,6 +1224,7 @@ int main(int argc, char* argv[])
     std::cout << "LoomComputeTest: both variants match the CPU reference, LM701 caught the short import, and the aliased "
                  "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame, "
                  "and RunIf ran the taken pass and skipped the other, and BindByName bound a ParameterBlock's fields, "
+                 "and Graph::Write reached every frame slot, "
                  "and the second realize made every program from the shader binary cache\n";
     return 0;
 }

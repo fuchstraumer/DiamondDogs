@@ -422,11 +422,11 @@ TEST(Order, TwoWriteBindsInOnePassAreOneWriter)
 }
 
 // A ReadWrite pass is the writer and one of the readers. It gets no edge to itself, so there is no cycle. The buffer
-// is an upload buffer: on a transient, a ReadWrite first writer reads undefined contents (LM503).
+// is an import: on a transient, a ReadWrite first writer reads undefined contents (LM503).
 TEST(Order, ReadWritePassHasNoSelfEdge)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
-    graph.Declare(MakeUploadBuffer());
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Data, .ByteSize = 64 });
     graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
     graph.AddDispatch(k_Second, k_EveryFrame, k_Graphics, BindData);
 
@@ -1280,13 +1280,13 @@ TEST(Order, ReadWriteNextWriterKeepsTheWriteLive)
     EXPECT_TRUE(sink.Diagnostics().empty()) << sink.Diagnostics().size() << " diagnostics";
 }
 
-// A ReadWrite pass's read sees the write before it, never its own. On an upload buffer (a source, so not LM503) with
-// no sink, its write is dead.
+// A ReadWrite pass's read sees the write before it, never its own. An OnTrigger writer keeps its contents (a source,
+// so not LM503). With no sink, its write is dead.
 TEST(Order, ReadWriteDoesNotReadItsOwnWrite)
 {
     loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
-    graph.Declare(MakeUploadBuffer());
-    graph.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
+    graph.Declare(MakeBuffer());
+    graph.AddDispatch(k_First, loom::RunPolicy::OnTrigger, k_Graphics, BindData);
 
     loom::CollectingSink sink;
     const std::optional<loom::OrderedGraph> ordered = FreezeAndOrderWithAccesses(graph, sink, { { k_ReadWrite } });

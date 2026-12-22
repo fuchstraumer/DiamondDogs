@@ -43,6 +43,7 @@
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <utility>
@@ -60,6 +61,9 @@ namespace
     ResourceReadiness ReadinessOf(const rhi::ResourceFuture<GraphicsResource>& future);
     // A history ring is as ready as its least ready copy: Failed, then Pending, then Created, then Complete.
     ResourceReadiness ReadinessOfRow(const GraphImpl& graph, int32_t row);
+    // A host-written row: Complete once every slot's object is mapped and the app wrote the row, else Pending or Failed.
+    // Asks for the mapping of each object that exists.
+    ResourceReadiness ReadinessOfHostRow(GraphImpl& graph, int32_t host_row);
     // Makes each view of `row` for its current epoch, and gives the row's readiness with them: Pending while a view is
     // being made, Failed when one cannot be.
     ResourceReadiness ReadinessWithViews(GraphImpl& graph, int32_t row, ResourceReadiness readiness);
@@ -412,6 +416,22 @@ void UpdateFrameConstants(GraphImpl& graph)
     }
 }
 
+void FlushHostRows(GraphImpl& graph, int32_t frame_slot)
+{
+    for (int32_t hostRow = 0; hostRow < graph.Host.Count(); ++hostRow)
+    {
+        const std::span<const std::byte> bytes = graph.Host.PendingBytes(hostRow, frame_slot);
+
+        if (bytes.empty() || graph.States[graph.Host.RowOf(hostRow)].Readiness != ResourceReadiness::Complete)
+        {
+            continue;
+        }
+
+        std::memcpy(HostCopyOf(graph, hostRow, frame_slot).Mapped.Get(), bytes.data(), bytes.size());
+        graph.Host.MarkFlushed(hostRow, frame_slot);
+    }
+}
+
 // The compile thread's results (round 2 Q6): one acquire load per pipeline, until every pipeline has settled. The
 // Tick thread reports LM705, once per failed pipeline, because the sink is not thread-safe.
 void PrepareBarrierAspects(GraphImpl& graph)
@@ -485,7 +505,8 @@ void PollRows(GraphImpl& graph)
         }
 
         const bool wasRecordable = state.Readiness == ResourceReadiness::Created;
-        state.Readiness = ReadinessOfRow(graph, row);
+        const int32_t hostRow = graph.Host.IndexOf(row);
+        state.Readiness = hostRow >= 0 ? ReadinessOfHostRow(graph, hostRow) : ReadinessOfRow(graph, row);
 
         const bool exists = state.Readiness == ResourceReadiness::Created ||
                             state.Readiness == ResourceReadiness::Complete;
@@ -749,6 +770,12 @@ void PlanPoison(GraphImpl& graph)
         const int32_t row = data.CopyRows[copy];
 
         if (IsFrameTargetRow(data, row))
+        {
+            continue;
+        }
+
+        // a GPU fill would replace what the app wrote
+        if (graph.Host.IndexOf(row) >= 0)
         {
             continue;
         }
@@ -1268,6 +1295,33 @@ namespace
         return readiness;
     }
 
+    ResourceReadiness ReadinessOfHostRow(GraphImpl& graph, int32_t host_row)
+    {
+        const size_t slotCount = graph.FrameSlots.size();
+        const size_t first = static_cast<size_t>(host_row) * slotCount;
+        bool mapped = true;
+
+        for (size_t index = first; index < first + slotCount; ++index)
+        {
+            HostCopy& copy = graph.HostCopies[index];
+            const ResourceReadiness made = ReadinessOf(copy.Future);
+
+            if (made == ResourceReadiness::Failed || copy.Mapped.State() == rhi::FutureState::Failed)
+            {
+                return ResourceReadiness::Failed;
+            }
+
+            if (made == ResourceReadiness::Complete && copy.Mapped.State() == rhi::FutureState::Invalid)
+            {
+                copy.Mapped = graph.Resources.MapBuffer(copy.Future.Get(), graph.Host.ByteSizeOf(host_row), 0u);
+            }
+
+            mapped = mapped && copy.Mapped.State() == rhi::FutureState::Complete;
+        }
+
+        return mapped && graph.Host.IsWritten(host_row) ? ResourceReadiness::Complete : ResourceReadiness::Pending;
+    }
+
     // A history ring is as ready as its least ready copy: Failed, then Pending, then Created, then Complete.
     ResourceReadiness ReadinessOfRow(const GraphImpl& graph, int32_t row)
     {
@@ -1448,7 +1502,7 @@ namespace
 
     rhi::BufferHandle BufferOfRow(const GraphImpl& graph, int32_t row)
     {
-        return rhi::BufferHandle{ graph.Rows[row].Future.Get().VkHandle };
+        return rhi::BufferHandle{ FutureOfCopy(graph, row).Get().VkHandle };
     }
 
     // The stages and accesses that a compute queue has
@@ -1920,7 +1974,7 @@ namespace
             return VK_NULL_HANDLE;
         }
 
-        return reinterpret_cast<VkBuffer>(graph.Rows[resource.Value].Future.Get().VkHandle);
+        return reinterpret_cast<VkBuffer>(FutureOfCopy(graph, resource.Value).Get().VkHandle);
     }
 
     bool RecordDraw(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t pass_index, int32_t frame_slot,

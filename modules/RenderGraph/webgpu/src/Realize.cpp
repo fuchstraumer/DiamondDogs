@@ -256,6 +256,7 @@ namespace
     {
         const CompiledData& data = graph.Compiled.Data();
         const int32_t rowCount = static_cast<int32_t>(data.Frozen.Resources.size());
+        graph.Host.Prepare(graph.Compiled, 1);
         graph.Rows.resize(rowCount);
         graph.States.assign(rowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
 

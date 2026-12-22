@@ -105,7 +105,10 @@ namespace
         }
 
         const int32_t copy = CopyOf(graph.Compiled.Data(), row, graph.FrameIndex, true);
-        const rhi::ResourceFuture<GraphicsResource>& future = FutureOfCopy(graph, copy);
+        const int32_t hostRow = graph.Host.IndexOf(row);
+        const int64_t lastFrame = std::max(graph.FrameIndex - 1, int64_t{ 0 });
+        const rhi::ResourceFuture<GraphicsResource>& future = hostRow >= 0 ? HostCopyOf(graph, hostRow, lastFrame).Future :
+                                                                             FutureOfCopy(graph, copy);
         const rhi::FutureState state = future.State();
         const bool exists = state == rhi::FutureState::Created || state == rhi::FutureState::Complete;
         return exists ? future.Get() : GraphicsResource::Null();
@@ -372,6 +375,7 @@ namespace
             PlanQueues(graph.Compiled, queueInputs, graph.FrameIndex, graph.QueueSync, graph.Plan);
         }
 
+        FlushHostRows(graph, frameSlot);
         WriteDescriptors(graph, frameSlot);
 
         const uint64_t signalValue = graph.LastSignaled + 1u;
@@ -409,6 +413,16 @@ namespace
         }
 
         return WaitForTimeline(*impl, slot.SignaledValue, static_cast<uint64_t>(timeout.count()));
+    }
+
+    void Graph::Write(ResourceKey<Buffer> resource, std::span<const std::byte> bytes, std::source_location where)
+    {
+        const int32_t changed = impl->Host.Write(resource.ToRef(), bytes, where, impl->Sink);
+
+        if (changed >= 0)
+        {
+            MarkRowChanged(impl->Compiled, changed, impl->Controls);
+        }
     }
 
     void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future)

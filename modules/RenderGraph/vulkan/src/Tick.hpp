@@ -39,6 +39,9 @@ namespace loom
 
     // The LoomFrame values of this Tick
     void UpdateFrameConstants(GraphImpl& graph);
+    // Copies what the frame slot's objects of the host-written rows have not seen yet. The GPU is done with the slot,
+    // and the submit makes the writes visible to it.
+    void FlushHostRows(GraphImpl& graph, int32_t frame_slot);
 
     // Rewrites the frame slot's descriptor sets where a row changed epoch since the last write. The GPU must be done
     // with the slot.

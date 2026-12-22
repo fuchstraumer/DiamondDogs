@@ -6,6 +6,7 @@ set(LOOM_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/DecideRuns.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/FramePlan.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/LoomDeviceLimits.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/HostRows.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ParamsStore.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/PlanBarriers.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/PlanQueues.hpp"
@@ -132,6 +133,7 @@ set(LOOM_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/DecideRuns.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/PlanBarriers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/PlanQueues.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/HostRows.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/ParamsStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/TargetExtents.cpp"
 )
