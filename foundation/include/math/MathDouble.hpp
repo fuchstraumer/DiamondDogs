@@ -338,6 +338,9 @@ public:
     DoubleVector& operator=(const DoubleVector&) noexcept = default;
     DoubleVector& operator=(DoubleVector&&) noexcept = default;
 
+    [[nodiscard]] static DoubleVector Load(const double* ptr) noexcept;
+    void Store(double* ptr) const noexcept;
+
     [[nodiscard]] double x() const noexcept;
     [[nodiscard]] double y() const noexcept;
     [[nodiscard]] double z() const noexcept;

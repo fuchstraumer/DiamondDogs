@@ -162,6 +162,16 @@ DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double x_val, double y_val, doubl
 DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double scalar) noexcept : data{ _mm256_set1_pd(scalar) }
 {}
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const double* ptr) noexcept
+{
+    return DoubleVector{ _mm256_loadu_pd(ptr) };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
+{
+    _mm256_storeu_pd(ptr, data);
+}
+
 DD_MATH_FORCEINLINE double DoubleVector::x() const noexcept
 {
     return _mm_cvtsd_f64(_mm256_castpd256_pd128(data));

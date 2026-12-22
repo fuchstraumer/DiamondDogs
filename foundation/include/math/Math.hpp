@@ -207,6 +207,9 @@ public:
     DirectX::XMVECTOR Data() const noexcept { return data; }
 #endif
 
+    [[nodiscard]] static Vector Load(const float* ptr) noexcept;
+    void Store(float* ptr) const noexcept;
+
     /** @note Accessing a single scalar value in this vector type is comparatively slow */
     [[nodiscard]] float x() const noexcept;
     /** @note Accessing a single scalar value in this vector type is comparatively slow */

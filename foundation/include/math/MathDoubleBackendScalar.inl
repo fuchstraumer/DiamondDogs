@@ -84,6 +84,19 @@ DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double x_val, double y_val, doubl
 
 DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double scalar) noexcept : data{ scalar, scalar, scalar, scalar } {}
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const double* ptr) noexcept
+{
+    return DoubleVector{ ptr[0], ptr[1], ptr[2], ptr[3] };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
+{
+    ptr[0] = data[0];
+    ptr[1] = data[1];
+    ptr[2] = data[2];
+    ptr[3] = data[3];
+}
+
 DD_MATH_FORCEINLINE double DoubleVector::x() const noexcept
 {
     return data[0];
