@@ -10,7 +10,6 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiHandle.hpp"
-#include "Tick.hpp"
 #include "DecideRuns.hpp"
 #include "PlanBarriers.hpp"
 #include "PlanQueues.hpp"
@@ -23,6 +22,11 @@
 #include "ResourceContext.hpp"
 #include "compile/CompiledData.hpp"
 #include "freeze/FrozenGraph.hpp"
+#include "record/Barriers.hpp"
+#include "tick/Polling.hpp"
+#include "tick/Submit.hpp"
+#include "tick/Targets.hpp"
+#include "tick/Uploads.hpp"
 #include <span>
 #include <cstddef>
 #include <source_location>

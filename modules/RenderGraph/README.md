@@ -134,15 +134,17 @@ Public API: `vulkan/include/LoomGraph.hpp` (`Graph`, `RealizeInputs`, `ShaderLim
 - For large data that the GPU reads many times and the CPU writes rarely, supply a device-local import instead.
 
 ### Tick
-`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame:
+`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame, `Graph::Tick` (`LoomGraph.cpp`) runs these steps. Each step names its file in `vulkan/src`:
 1. Check frame slot availability against the timeline semaphore.
-2. Retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
-3. Poll resource futures and pipeline compile states.
-4. Run `DecideRuns` and check `ParamsStore`.
-5. Acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
-6. Run `PlanBarriers`, copy the pending host-written rows into this frame slot's buffers, and update descriptor sets only for rows whose epoch changed.
-7. Record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
-8. Submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores), present targets, and commit run state.
+2. `tick/Targets`: retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
+3. `tick/Polling`: poll resource futures and pipeline compile states.
+4. Core: run `DecideRuns` and check `ParamsStore`.
+5. `tick/Targets`: acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
+6. Core: run `PlanBarriers`. `tick/Uploads`: copy the pending host-written rows into this frame slot's buffers, and update descriptor sets only for rows whose epoch changed.
+7. `record/Passes` and `record/Barriers`: record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
+8. `tick/Submit`: submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores). `tick/Targets`: present the targets. Then commit the run state.
+
+Each source file has a header of the same name. `record/RecordContext.cpp` is the exception: its header is public (`vulkan/include`).
 
 ### Frame Targets & Loop
 `include/FrameTarget.hpp` abstracts presentation (`OffscreenFrameTarget` for headless/tests; `SwapchainFrameTarget` in `loom_vulkan_platform` wrapping PlatformSystem's `Swapchain` with optional `VK_EXT_swapchain_maintenance1` present fences).

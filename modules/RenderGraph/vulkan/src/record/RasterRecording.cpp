@@ -1,4 +1,4 @@
-#include "RasterRecording.hpp"
+#include "record/RasterRecording.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
 #include "freeze/FrozenGraph.hpp"

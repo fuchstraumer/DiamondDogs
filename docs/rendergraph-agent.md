@@ -66,7 +66,95 @@ history to the archive instead of growing the log.
 - `AddEdge` has a default argument: her deliberate exception, not a rule.
 - VS Code search skips the gitignored `docs/`.
 
-## 4. State (2026-12-14)
+## 4. State (2026-12-21)
+
+**Session 2026-12-21, deferred task 1 (not committed by me; check `git diff --cached`):**
+- **`Graph::Write` (host-written rows), built as she approved.** A declared buffer with `CpuAccess::Upload`. Core
+  `HostRows` (`include/HostRows.hpp`, `src/runtime/HostRows.cpp`): the contents, and per frame slot the count of leading
+  bytes that the slot has not seen. Vulkan: `GraphImpl::HostCopies`, one persistently mapped buffer per frame slot,
+  flushed by `FlushHostRows` just before `WriteDescriptors`; `FutureOfCopy` returns the current slot's object. WebGPU:
+  one buffer, `Queue::WriteBuffer`. New: LM126 (Upload with history or a NoHistoryAction), LM508 (a pass writes an Upload
+  buffer), LM708 (bad Write, once per key). A row is Pending until its first Write, so `Ready()` waits for it.
+- Two old Order tests let a pass write an Upload buffer; they now use an import and an OnTrigger writer.
+- **RhiResources (shared):** `PersistentlyMapped` buffers now require host-coherent memory, because nobody flushes them.
+- **The old handbook claim "startup waits are not needed" was half right:** the wait also gave the app the handle it
+  destroys. The apps now read the handles back from the graph before `graph.reset()` (`GraphImportsOf`, `ReclaimFrom`,
+  `ReclaimGraphImports`).
+- **Apps converted:** PlanetView (PlanetGraph, PlanetSky, TerrainLoom, main) and OceanFft (`OceanGraph.*`, main; she
+  approved my edit of it, for this change). No `Wait` before `Supply` is left in either. `FoamMaterial::Load` and the PlanetGen
+  graphs (`SphereGpu.cpp`, `ErosionGpu.cpp`) still wait: not in this task.
+- **Verified, clang-cl Debug, OBS off, 0 validation lines:** loom_tests 370, LoomCompute (new `HOST_WRITES`, plain and
+  poison), Image, Draw, Async, Mesh, Iterate, View, ContentGpu; PlanetView 400 frames and OceanFft 400 frames. Plant
+  (Write marks slot 0 only) fails `HostRows.EachSlotGetsEveryWriteItHasNotSeen` and `HOST_WRITES`. PlanetView frame 300,
+  old app source against new: at most 1 code value apart, as two old runs are. The GPU test found a real bug: the
+  non-const `FutureOfCopy` overload did not know host rows. NOT run: msvc, a WebGPU run, startup or frame timing.
+- **Not ours, found on the way:** `check_engine.py checks` fails 6 PNG capture checks on OceanFft Debug, and the
+  2026-12-14 exe fails the same 6. PlanetView overexposes the planet from 15900 km, before and after.
+- `build/emscripten` is configured again; `loom_webgpu` and `WebGpuLoomComputeTest` compile. No WebGPU run of Write.
+**Session 2026-12-19 (COMMITTED by her: e9f3cf91, 1b0320a6; she then split SphereGraph.cpp and the erosion code):**
+- The shader binary cache IS committed (she said so). Notes below that say "not committed" are stale.
+- Her 083b45c8 removed `std::optional` from `FromName`. I fixed the callers it broke (ErosionGraph.cpp:122,
+  test_runtime.cpp) and the dead checks (SequenceBuilder `iterationKey`, GpuKind.hpp, GpuBatch.cpp image keys).
+  `GpuBatch.cpp:247` (`node.Pass` is still an optional field) left as is.
+- **LM125** (new): Freeze `CheckRuntimeNames` reports a `FromName` name that is not Module.Name; `Resource` names it,
+  no source line (kept `<source_location>` out of LoomKeys.hpp). I REMOVED her `assert` in `KeepKeyName` so the
+  Debug test can run; told her, she may want it back.
+- **Unused rows skipped** (new): `CompiledData::UnusedRows` (`compile::MarkUnusedRows`, after ComputeSpans): a
+  declared buffer/image with no pass use, not a BindArray element, `CpuAccess::None`. Vulkan and WebGPU Realize make
+  no object, set Readiness Complete, keep empty history-copy entries; `TargetOfImage` returns -1 for it. Before this,
+  usage 0 failed Realize (VUID-VkBufferCreateInfo-None-09500, "graph did not become ready").
+- Tests: `RuntimeKeys.ANameThatIsNotModuleDotNameIsLM125`, `ADeclaredRowThatNoPassUsesIsMarkedUnused`; plant
+  (both calls removed) fails both. clang-cl Debug: loom_tests 364, LoomCompute/Image/Draw/Async, ContentGpu clean.
+  NOT run: msvc, the WebGPU build.
+- **SphereGraph cleanup (her file; she asked):** SmoothEdot and FlexureStep are DeclarePingPong + AddIterated;
+  PtBatch (`Sphere.PtIter`, % 3) and Channel (`Sphere.Channel`, % 2, parity over two `StateSet`s) are AddIterated;
+  ForearcDilate is AddIterated over plain `DilateA/B` (DilateB only for 2+ passes). Denude fix: no dilation pass
+  writes `OceanStateScratch` now, so DenudeSink/Deposit always read OceanStepCS's undilated margin flag
+  (`HasOceanNeighbour`, Ocean.slang). Old code gave them the dilated flag when the pass count was even (o9+).
+  Proof: Release o6 30 My and o8 10 My `--dump-raw` bit-identical to a HEAD baseline. o9 not run.
+  Left: FlexureSweeps forced even (changes numbers if removed; her call); Arc chain parity trick.
+- **Loom gaps SphereGraph showed (design fork for her, not started):** (A) a ring cannot adopt existing keys, mix
+  lifetimes, or take an outside first source; (B) AddIterated is one pass per iteration, so a 2-3 pass body needs
+  `% N` and rings then step per pass. Recommendation: an AddIterated body form
+  (`build(SequenceBuilder&, const Iteration&)`, ring steps once per iteration) first, then a ring "adopt keys" overload.
+- Other SphereGraph antipatterns still open: `makeKey("Sphere.X")` runtime keys for literal names (use constexpr
+  PassKeys); duplicate helpers `addByName`/`addMarkerPass`; `DeclareSameSizedPersistentBuffers` imports (misnamed);
+  debug copies inside BicgIterGroup (PauseGroups?).
+
+**Deferred tasks, in the order I proposed:**
+1. DONE 2026-12-21: the apps' blocking waits before Supply, and `Graph::Write` (above).
+2. DONE 2026-12-22: Tick measured (below). **CPU cost is CLOSED (she said she is not concerned about it at all, and
+   the numbers agree). Do not propose CPU work on Tick again** unless a profile of a real app shows a problem. The
+   per-segment work lists and the "TODO-SOON" note below are dropped with it. Descriptor sets by frequency stay open as a
+   binding design, not as a speed item.
+3. The AddIterated body form (gap B), if she says yes.
+4. WebGPU parity step 6, then planet renderer features (her priorities, 2026-12-22).
+
+**Tick measured 2026-12-22 (clang-cl Profile, uProf; staged Graph::Write code):** PlanetContinuumSphere o8, 100 My, same
+arguments as run 24 (2026-12-17): `loom.tick` 4.53 % of one core (run 33) against 4.60 %. The GPU takes 44 ms per step.
+PlanetView, 3000 frames: 54 and 74 us per frame in two runs (the noise is that large). The old baseline (runs 15/16)
+used PlanetGenLoom, which no longer exists. `cpu_runner` stores a run and exits 0 even when the app fails: check the
+app's own output (runs 25 to 28 are invalid, the sphere graph never became ready).
+
+**2026-12-22, from her review of Graph::Write:** `FutureOfCopy` has no `const_cast` now (`FindFutureOfCopy`, a template on
+the graph type). She does not want `const_cast`. Verified clang-cl Debug, 0 validation lines: loom_tests 370, Compute,
+Image, Draw, View, Mesh, Async, Iterate, ContentGpu. Unstaged at the time of writing.
+**LoomComputeTest takes 175 s, and is not stuck:** `CheckBuffer` waits 5 s for each of 35 readback destroys and ignores
+the result (HOST_WRITES added 16). Give it a limit of 5 minutes, or fix the wait (offered to her).
+**DONE 2026-12-22, her rules: the Vulkan `Tick.cpp` is split** (she committed Graph::Write as 521c17ce first; the split is
+not staged). `vulkan/src/tick/`: Targets, Polling, Uploads, Submit. `vulkan/src/record/`: Barriers, Passes,
+RasterRecording, RecordContext.cpp. One header per source file (she does not want one header for many files); the README's
+Tick steps name the file of each step. Moves only: a script proved all 71 functions identical, and it failed on a plant.
+Verified clang-cl Debug, 0 validation lines: the nine Loom programs, GpuPyramid, LoomTriangle (`--frames=120 --resize`),
+PlanetView and OceanFft (400 frames each). NOT run: msvc, Release. Older notes that say `Tick.cpp` mean these files.
+`Realize.cpp` (1,448 lines) is next in size: raise it with her before a large addition.
+
+**Found and FIXED 2026-12-22 (she approved; not staged): her split (49686636 or de7e93f6) broke PlanetContinuumSphere.** `SphereMgSetup.cpp`
+`ImportAndDeclareLevelBuffers` uses `sizes.CellF1` (level 0) where the old code used `f1` (this level's cells * 4), so
+every coarse level import is LM701 and the graph never becomes ready. Fix applied:
+`const int64_t levelF1 = cells * static_cast<int64_t>(sizeof(float));` in the level loop, and `levelF1` for the 15
+`sizes.CellF1`. With it, o6 5 My prints the same results as the 2026-12-19 Release exe, 0 validation lines. The failure was
+silent because `sphere_main.cpp` does not call `PrintDiagnostics(sink)` when `CreateSimResources` fails (suggested to her, not changed).
 
 **Built and committed:** spec steps 1-7 (Freeze, Resolve, Bind, Size, Order, Layout, `Compile`; `DecideRuns`,
 `PlanBarriers`, `ParamsStore`; `loom_vulkan` compute, images, history rings, Draw and Record passes, frame targets,
@@ -153,7 +241,7 @@ for the first three, they are now committed. OceanGraph.cpp is now
   miss is routine control flow, and a miss can never give wrong behavior. Make PlanBarriers itself faster instead.
 - She said SmallVector only where it fits; flat arrays elsewhere. Do not overfit.
 
-**TODO-SOON (she may want it today):** per-segment work lists. PlanQueues writes, for each segment, the run indices
+**DROPPED 2026-12-22 (CPU cost is closed):** per-segment work lists. PlanQueues writes, for each segment, the run indices
 and the barrier indices it owns, so `RecordFrame`/`RecordBatch` stop walking every run and barrier once per segment
 (today O(segments x (runs + barriers))).
 
@@ -246,6 +334,19 @@ passes closes the interleave risk. She has been burned by lambda-heavy render gr
 `Params<CookProfile>` type per entry point that she must find in the host header and alias, plus a `ParamsKey` per
 use ("death by a thousand annoyances"). (3) `Bind` and `Import` do not feel natural; she does not yet know the shape she
 wants. Do a grilling round on the whole builder surface when she asks, not before.
+
+**PARKED (her call, 2026-12-22): memory accounting per graph.** She wants to know how much memory each graph uses, in
+each of its components; the value grows with the size of the engine. Not started, no date. It is for accounting, NOT for
+speed: `HostRows` and Tick allocate nothing per frame, so an arena there gains nothing. My notes for the design:
+- **Two sources.** CPU: a mimalloc heap per graph, with `FrameHeap` (`foundation/async`) as the model: a heap that is
+  bound to a thread, counters, a snapshot, and a leak line in Debug. GPU: mimalloc never sees this memory. Loom knows
+  the size of each buffer that it declares and makes; an image needs its allocation size from Vulkan.
+- **Components to report:** CPU compiled data, runtime state and `HostRows` storage; GPU persistent rows, history
+  copies, `HostCopies` (one per frame slot), params and LoomFrame buffers, and the alias heaps
+  (`AliasLayout::HeapBytes` exists). Report imports apart: the app owns them, and two graphs can share one.
+- **Open questions:** `std::vector` uses the global `operator new`, so CPU data needs an allocator or a bound heap
+  around Compile and Realize; the compile thread allocates too. The GPU half needs no heap, so it can come first.
+- **Output:** a snapshot struct that the agent tools and a panel can read, beside `ExplainAliasing()`.
 
 **PARKED (her call, 2026-12-04): subgraph instances via a key scope.** The way to handle "instances of a repeated
 subgraph" requests (two CDLOD terrains, shadow cascades, a second view). Today it works, but verbosely: the declaring
