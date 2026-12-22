@@ -76,27 +76,28 @@ namespace continuum::sphere::detail
             {
                 const MgLevelKeys& keys = out_level_keys[static_cast<size_t>(level)];
                 const int64_t cells = cfg.LevelCells[static_cast<size_t>(level)];
+                const int64_t levelF1 = cells * static_cast<int64_t>(sizeof(float));
                 const int64_t galEntries = cfg.LevelGalEntries[static_cast<size_t>(level)];
 
                 // Coarse levels are Galerkin: they need positions, land masks and the transfer tables, not the mesh edges
                 if (level > 0)
                 {
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.Params, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
-                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.CellPos, .ByteSize = sizes.CellF1 * 4 });
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.CellPos, .ByteSize = levelF1 * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.RestrictStart, .ByteSize = (cells + 1) * 4 });
                     graph.Import(loom::BufferImportDeclaration
                     {
                         .Key = keys.RestrictList,
                         .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
                     });
-                    DeclarePersistentBuffer(graph, keys.CellCoeff, sizes.CellF1 * 4, cfg);
+                    DeclarePersistentBuffer(graph, keys.CellCoeff, levelF1 * 4, cfg);
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
                 }
                 else if (cfg.GalAssemble == GalAssembleKind::Probe)
                 {
-                    graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = sizes.CellF1 });
-                    DeclarePersistentBuffer(graph, GalProbeXKey, sizes.CellF1 * 4, cfg);
-                    DeclarePersistentBuffer(graph, GalProbeYKey, sizes.CellF1 * 4, cfg);
+                    graph.Import(loom::BufferImportDeclaration{ .Key = GalColourKey, .ByteSize = levelF1 });
+                    DeclarePersistentBuffer(graph, GalProbeXKey, levelF1 * 4, cfg);
+                    DeclarePersistentBuffer(graph, GalProbeYKey, levelF1 * 4, cfg);
                 }
 
                 graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowStart, .ByteSize = (cells + 1) * 4 });
@@ -106,28 +107,28 @@ namespace continuum::sphere::detail
                 // The residual and the transfer tables exist on every level but the coarsest
                 if (level + 1 < cfg.LevelCount)
                 {
-                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongIdx, .ByteSize = sizes.CellF1 * 4 });
-                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = sizes.CellF1 * 4 });
-                    DeclarePersistentBuffer(graph, keys.ProlongNorm, sizes.CellF1, cfg);
-                    DeclarePersistentBuffer(graph, keys.MgR, sizes.CellF1 * 4, cfg);
-                    DeclarePersistentBuffer(graph, keys.GalFrameW, sizes.CellF1 * 16, cfg);
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongIdx, .ByteSize = levelF1 * 4 });
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = levelF1 * 4 });
+                    DeclarePersistentBuffer(graph, keys.ProlongNorm, levelF1, cfg);
+                    DeclarePersistentBuffer(graph, keys.MgR, levelF1 * 4, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 16, cfg);
                     const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
                     DeclarePersistentBuffer(graph, keys.ApBlocks, apEntries * 16, cfg);
-                    DeclarePersistentBuffer(graph, keys.GalSmoothInv, sizes.CellF1 * 4, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalSmoothInv, levelF1 * 4, cfg);
 
                     if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
                     {
-                        DeclarePersistentBuffer(graph, keys.GalXF, sizes.CellF1 * 2, cfg);
+                        DeclarePersistentBuffer(graph, keys.GalXF, levelF1 * 2, cfg);
                         DeclarePersistentBuffer(graph, keys.GalBlocksH, galEntries * 8, cfg);
-                        DeclarePersistentBuffer(graph, keys.GalRowScale, sizes.CellF1, cfg);
+                        DeclarePersistentBuffer(graph, keys.GalRowScale, levelF1, cfg);
                     }
                 }
 
-                DeclarePersistentBuffer(graph, keys.MgX, sizes.CellF1 * 4, cfg);
-                DeclarePersistentBuffer(graph, keys.MgB, sizes.CellF1 * 4, cfg);
+                DeclarePersistentBuffer(graph, keys.MgX, levelF1 * 4, cfg);
+                DeclarePersistentBuffer(graph, keys.MgB, levelF1 * 4, cfg);
 
                 // the coarsest level's dense inverse, built once per setup
                 if (level + 1 == cfg.LevelCount)

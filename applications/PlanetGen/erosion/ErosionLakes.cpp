@@ -54,6 +54,9 @@ namespace
     constexpr double k_SaddleTolM = 1.0e-3;
     // The spillway past an outlet routes D8 for this many cells, so the eps flat past the rim does not split it again.
     constexpr int32_t k_SpillwayCells = 8;
+    // The cost to cross a lake cell is 1 to k_LakeRouteCosts, from a smooth pattern with a period of k_LakeRouteCells.
+    constexpr int32_t k_LakeRouteCells = 6;
+    constexpr int32_t k_LakeRouteCosts = 4;
 
     struct Saddle
     {
@@ -106,6 +109,35 @@ namespace
 
         return a.Tie > b.Tie;
     }
+
+    // A lake or closed basin on the routing surface.
+    struct LakeBody
+    {
+        int32_t PoolIndex;
+        int32_t OutletCell;
+        int32_t SpillsInto;
+        float LevelM;
+        float LossM3Yr;
+        bool Filled;
+    };
+
+    // A way into a lake that the flood found beside its outlet.
+    struct Detour
+    {
+        float LevelM;
+        int32_t Lake;
+        int32_t OutletCell;
+        int32_t SpillsInto;
+
+        bool operator>(const Detour& other) const noexcept
+        {
+            return LevelM > other.LevelM;
+        }
+    };
+
+    // The step that keeps heights apart in float from level_m up to 1 m above it.
+    [[nodiscard]] float SurfaceStep(float level_m);
+    [[nodiscard]] int32_t LakeRouteCost(int32_t x, int32_t y);
 
     struct Pool
     {
@@ -601,17 +633,40 @@ namespace planet::erosion
             }
         }
 
-        // 5. Levels and the water surface. Lake cells step up two or three float ulp per cell from the outlet,
-        // in a closed basin too, whose routing surface stands at its rim: the smallest slope the GPU float surface holds, so they drain with no visible tilt.
-        std::vector<double> water(g);
-        std::vector<uint8_t> waterSeed(in.IsSeed.begin(), in.IsSeed.end());
-        std::vector<int32_t> dist(n, -1);
-        std::vector<int32_t> queue;
-        std::priority_queue<std::pair<int32_t, int32_t>, std::vector<std::pair<int32_t, int32_t>>, std::greater<>> frontier;
-        // (CellThere, pool) of each open lake: the spillway starts there after the routing fill
-        std::vector<std::pair<int32_t, int32_t>> spillways;
-        // (seed, CellHere) of each spillway, to undo the outlet edges when the spillway cannot leave the rim
-        std::vector<std::pair<int32_t, int32_t>> outletFrom;
+        // A pool that saddles below sea level join to the ocean stands full: the sea supplies its losses. As a closed
+        // basin it never flooded (ErosionOceanUpdateCS skips those), and a coast cell subsided alone to -300 m. A rim
+        // above the sea stays closed (a Dead Sea).
+        std::vector<uint8_t> seaPool(static_cast<size_t>(poolCount), 0u);
+        std::vector<int32_t> seaQueue;
+
+        for (int32_t p = 1; p < poolCount; ++p)
+        {
+            const Pool& pool = pools[static_cast<size_t>(p)];
+            const auto toOcean = pool.Nbrs.find(k_OceanPool);
+
+            if (pool.Live && (toOcean != pool.Nbrs.end()) && (toOcean->second.H < params.SeaLevelM))
+            {
+                seaPool[static_cast<size_t>(p)] = 1u;
+                seaQueue.push_back(p);
+            }
+        }
+
+        for (size_t head = 0u; head < seaQueue.size(); ++head)
+        {
+            for (const auto& [other, s] : pools[static_cast<size_t>(seaQueue[head])].Nbrs)
+            {
+                if ((other != k_OceanPool) && (seaPool[static_cast<size_t>(other)] == 0u) && (s.H < params.SeaLevelM))
+                {
+                    seaPool[static_cast<size_t>(other)] = 1u;
+                    seaQueue.push_back(other);
+                }
+            }
+        }
+
+        // 5. Lake levels and cell states.
+        std::vector<LakeBody> lakes;
+        // lake index per cell, -1 outside. The flood of step 6 enters these cells only when their lake fills.
+        std::vector<int32_t> lakeOf(n, -1);
 
         const auto byGround = [&](int32_t a, int32_t b)
         {
@@ -621,6 +676,7 @@ namespace planet::erosion
         for (int32_t p = 1; p < poolCount; ++p)
         {
             Pool& pool = pools[static_cast<size_t>(p)];
+
             if (!pool.Live)
             {
                 continue;
@@ -630,7 +686,7 @@ namespace planet::erosion
             const Saddle outSaddle = lowestSaddle(p).second;
             const double q = pool.SourceQ + recv[static_cast<size_t>(p)];
             std::sort(pool.Cells.begin(), pool.Cells.end(), byGround);
-            const bool open = full[static_cast<size_t>(p)] != 0u;
+            const bool open = (full[static_cast<size_t>(p)] != 0u) || (seaPool[static_cast<size_t>(p)] != 0u);
 
             if (outSaddle.CellHere < 0)
             {
@@ -641,34 +697,41 @@ namespace planet::erosion
             // match its inflow, and the rest is dry floor (state 3).
             const double level = outSaddle.H;
             size_t rimCount = 0u;
+
             while (rimCount < pool.Cells.size() && g[static_cast<size_t>(pool.Cells[rimCount])] < level)
             {
                 ++rimCount;
             }
 
             size_t lakeCount = rimCount;
+
             if (!open)
             {
                 const double evap = EvapAt(params, level);
                 double loss = 0.0;
                 lakeCount = 0u;
+
                 while (lakeCount < rimCount)
                 {
                     const size_t ci = static_cast<size_t>(pool.Cells[lakeCount]);
                     loss += (in.IceH[ci] <= k_IceNoLakeM) ? ((evap + seep[ci]) * params.CellAreaM2) : 0.0;
+
                     if (loss >= q)
                     {
                         break;
                     }
+
                     ++lakeCount;
                 }
             }
 
             size_t iceFree = 0u;
             int64_t wetCells = 0;
+
             for (size_t k = 0u; k < rimCount; ++k)
             {
                 const size_t ci = static_cast<size_t>(pool.Cells[k]);
+
                 if (in.IceH[ci] <= k_IceNoLakeM)
                 {
                     const bool wet = k < lakeCount;
@@ -701,181 +764,246 @@ namespace planet::erosion
             }
 
             // Pools that merged over a saddle as high as the outlet (within the tolerance) meet in a cell that is not
-            // below the level, so it is not a lake cell. The route to the outlet has to cross it: without it the far
-            // side of the lake had no route and drained into any dry pit beside it.
+            // below the level. The route to the outlet has to cross it: without it the far side of the lake had no route
+            // and drained into any dry pit beside it. The outlet cell itself is such a cell too.
             const double levelTop = level + SaddleTolM(level);
-            const auto isWet = [&](size_t i) -> bool
-            {
-                return label[i] == p && (out_state[i] >= 1.0f || g[i] <= levelTop);
-            };
+            const int32_t lake = static_cast<int32_t>(lakes.size());
 
-            // The start of the gradient: one cell at the outlet, for a closed basin too. Its sediment fills it to the
-            // rim and the rest goes over; Loss takes its water off at the seed. One seed, so the whole outflow leaves
-            // through one cell: CellHere when it is a lake cell, else its lowest lake neighbour, which then routes to
-            // CellHere.
-            queue.clear();
-            const int32_t oc = outSaddle.CellHere;
-            const int32_t ox = oc % w;
-            const int32_t oy = oc / w;
-            int32_t seed = -1;
-            for (int32_t k = -1; k < 8; ++k)
+            for (const int32_t c : pool.Cells)
             {
-                const int32_t nx = (k < 0) ? ox : (ox + k_Dx[k]);
-                const int32_t ny = (k < 0) ? oy : (oy + k_Dy[k]);
-                if (nx < 0 || ny < 0 || nx >= w || ny >= h)
-                {
-                    continue;
-                }
-                const int32_t ni = (ny * w) + nx;
-                const size_t nu = static_cast<size_t>(ni);
-                if (isWet(nu) && dist[nu] < 0 &&
-                    (seed < 0 || ni == oc || (seed != oc && g[nu] < g[static_cast<size_t>(seed)])))
-                {
-                    seed = ni;
-                }
-            }
-
-            if (seed >= 0)
-            {
-                out.Loss[static_cast<size_t>(seed)] = open ? 0.0f : static_cast<float>(need[static_cast<size_t>(p)]);
-                dist[static_cast<size_t>(seed)] = 0;
-                queue.push_back(seed);
-                out.Outlet[static_cast<size_t>(oc)] = 1u;
-                if (seed != oc)
-                {
-                    // The outlet cell routes out of the lake, so the walk below must not enter it.
-                    dist[static_cast<size_t>(oc)] = 0;
-                    out.Receiver[static_cast<size_t>(seed)] = oc;
-                }
-                out.Receiver[static_cast<size_t>(oc)] = outSaddle.CellThere;
-                spillways.emplace_back(outSaddle.CellThere, p);
-                outletFrom.emplace_back(seed, oc);
-            }
-
-            // The water stands k_SpillwayCells + 3 ulp over its spill level, so the outlet and the spillway can step
-            // down one ulp per cell (step 6) and the outlet edge goes down on the GPU surface too (a few mm).
-            float levelF = static_cast<float>(levelTop);
-            for (int32_t k = 0; k < k_SpillwayCells + 3; ++k)
-            {
-                levelF = std::nextafter(levelF, std::numeric_limits<float>::infinity());
-            }
-            const float ulp = std::nextafter(levelF, std::numeric_limits<float>::infinity()) - levelF;
-
-            // Distance to the outlet, 2 ulp per straight step and 3 per diagonal one (close to round), so deltas grow
-            // round too. With one ulp for every step their fronts stood at 45 degrees.
-            frontier = {};
-            for (const int32_t c : queue)
-            {
-                frontier.emplace(0, c);
-            }
-
-            while (!frontier.empty())
-            {
-                const auto [d, c] = frontier.top();
-                frontier.pop();
                 const size_t ci = static_cast<size_t>(c);
 
-                if (d > dist[ci])
+                if ((out_state[ci] >= 1.0f) || (g[ci] <= levelTop))
+                {
+                    lakeOf[ci] = lake;
+                }
+            }
+
+            out.Outlet[static_cast<size_t>(outSaddle.CellHere)] = 1u;
+            lakes.push_back(LakeBody
+            {
+                .PoolIndex = p,
+                .OutletCell = outSaddle.CellHere,
+                .SpillsInto = outSaddle.CellThere,
+                .LevelM = std::nextafter(static_cast<float>(levelTop), std::numeric_limits<float>::infinity()),
+                .LossM3Yr = open ? 0.0f : static_cast<float>(need[static_cast<size_t>(p)]),
+                .Filled = false,
+            });
+        }
+
+        // 6. The routing surface: an eps flood from the ocean and the border, the surface the GPU fill keeps. It goes up
+        // from the lowest cell, and a lake fills when the flood reaches the cell it spills into, at its own level or just
+        // above that cell. So every cell has a lower neighbour, and no river can end on land. Before, each lake got its
+        // level alone, and a river stopped where the next lake stood one float step above the spillway.
+        // The flood runs in float with the GPU fill's arithmetic, so the GPU passes start at or above their own fill.
+        using FloodNode = std::pair<float, int32_t>;
+        std::priority_queue<FloodNode, std::vector<FloodNode>, std::greater<>> flood;
+        std::priority_queue<Detour, std::vector<Detour>, std::greater<>> detours;
+        std::vector<uint8_t> done(n, 0u);
+        std::vector<int32_t> dist(n, -1);
+        // the lakes that spill into each cell, as a list
+        std::vector<int32_t> firstLakeInto(n, -1);
+        std::vector<int32_t> nextLakeInto(lakes.size(), -1);
+        const float eps = params.FillEpsM;
+        const float epsDiag = eps * 1.41421356237310f;
+
+        const auto setWater = [&](int32_t cell, float water_m)
+        {
+            out_water[static_cast<size_t>(cell)] = water_m;
+            done[static_cast<size_t>(cell)] = 1u;
+            flood.emplace(water_m, cell);
+        };
+
+        const auto forEachNeighbour = [&](int32_t cell, const auto& visit)
+        {
+            const int32_t cx = cell % w;
+            const int32_t cy = cell / w;
+
+            for (int32_t k = 0; k < 8; ++k)
+            {
+                const int32_t nx = cx + k_Dx[k];
+                const int32_t ny = cy + k_Dy[k];
+
+                if (nx >= 0 && ny >= 0 && nx < w && ny < h)
+                {
+                    visit((ny * w) + nx, k);
+                }
+            }
+        };
+
+        // Lake cells step up from the outlet by the cost of the way to it: 2 per straight step and 3 per diagonal one
+        // (close to round), times the route cost of the cell. With an equal cost everywhere rivers built straight deltas at 45
+        // degrees. A step costs at least 2, so half the cost still rises by one float step or more on every route.
+        const auto fillLake = [&](int32_t lake, int32_t outlet_cell, int32_t spills_into)
+        {
+            using RouteNode = std::pair<int32_t, int32_t>;
+            LakeBody& body = lakes[static_cast<size_t>(lake)];
+            const float below = out_water[static_cast<size_t>(spills_into)];
+            const float base = std::max(body.LevelM, below + SurfaceStep(below));
+            const float step = SurfaceStep(base);
+            body.Filled = true;
+            body.OutletCell = outlet_cell;
+            body.SpillsInto = spills_into;
+            out.Loss[static_cast<size_t>(outlet_cell)] = body.LossM3Yr;
+
+            std::priority_queue<RouteNode, std::vector<RouteNode>, std::greater<>> route;
+            dist[static_cast<size_t>(outlet_cell)] = 0;
+            route.emplace(0, outlet_cell);
+
+            while (!route.empty())
+            {
+                const auto [cost, cell] = route.top();
+                route.pop();
+
+                if (cost > dist[static_cast<size_t>(cell)])
                 {
                     continue;
                 }
 
-                water[ci] = static_cast<double>(levelF + (static_cast<float>(d) * ulp));
-                waterSeed[ci] = 1u;
-                const int32_t cx = c % w;
-                const int32_t cy = c / w;
+                setWater(cell, base + (static_cast<float>(cost / 2) * step));
+                out.Receiver[static_cast<size_t>(cell)] = k_LakeInterior;
 
-                for (int32_t k = 0; k < 8; ++k)
+                const auto extend = [&](int32_t next, int32_t k)
                 {
-                    const int32_t nx = cx + k_Dx[k];
-                    const int32_t ny = cy + k_Dy[k];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+                    const size_t ni = static_cast<size_t>(next);
+                    const int32_t nextCost = cost + ((((k & 1) != 0) ? 3 : 2) * LakeRouteCost(next % w, next / w));
+
+                    if ((lakeOf[ni] == lake) && (dist[ni] < 0 || nextCost < dist[ni]))
                     {
-                        continue;
+                        dist[ni] = nextCost;
+                        route.emplace(nextCost, next);
                     }
-                    const size_t ni = (static_cast<size_t>(ny) * static_cast<size_t>(w)) + static_cast<size_t>(nx);
-                    const int32_t nd = d + (((k & 1) != 0) ? 3 : 2);
-                    if ((dist[ni] < 0 || nd < dist[ni]) && isWet(ni))
-                    {
-                        out.Receiver[ni] = k_LakeInterior;
-                        dist[ni] = nd;
-                        frontier.emplace(nd, static_cast<int32_t>(ni));
-                    }
+                };
+                forEachNeighbour(cell, extend);
+            }
+
+            out.Receiver[static_cast<size_t>(outlet_cell)] = spills_into;
+
+            // Lake cells with no way to the outlet inside the lake drain over land, as dry cells do.
+            for (const int32_t cell : pools[static_cast<size_t>(body.PoolIndex)].Cells)
+            {
+                const size_t ci = static_cast<size_t>(cell);
+
+                if (lakeOf[ci] != lake || done[ci] != 0u)
+                {
+                    continue;
                 }
+
+                lakeOf[ci] = -1;
+                float lowest = std::numeric_limits<float>::infinity();
+                const auto takeLowest = [&](int32_t next, int32_t k)
+                {
+                    const size_t ni = static_cast<size_t>(next);
+                    lowest = (done[ni] != 0u) ? std::min(lowest, out_water[ni] + (((k & 1) != 0) ? epsDiag : eps)) : lowest;
+                };
+                forEachNeighbour(cell, takeLowest);
+
+                if (lowest < std::numeric_limits<float>::infinity())
+                {
+                    setWater(cell, std::max(in.GroundH[ci], lowest));
+                }
+            }
+        };
+
+        for (size_t l = 0u; l < lakes.size(); ++l)
+        {
+            const size_t into = static_cast<size_t>(lakes[l].SpillsInto);
+            nextLakeInto[l] = firstLakeInto[into];
+            firstLakeInto[into] = static_cast<int32_t>(l);
+        }
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            out_water[i] = in.GroundH[i];
+
+            if (in.IsSeed[i] != 0u)
+            {
+                setWater(static_cast<int32_t>(i), in.GroundH[i]);
             }
         }
 
-        // 6. Spillways: past each outlet, steepest descent on the ground for a few cells, with the water surface one ulp
-        // lower per cell from the lake (the fill keeps it: it only lowers, by eps steps larger than an ulp). The chain stops
-        // at a seed (ocean, border), a lake, its own pool, or a cell that already has a receiver. A step never goes
-        // back into its own pool or chain: the fill raises the first cell past the rim above the lake, so the lake is
-        // often its only lower neighbour, and an edge back into it is a routing cycle. Where no cell is lower, the
-        // chain takes the lowest other neighbour (the eps flat past the rim). A spillway that cannot leave its first
-        // cell undoes the outlet edges, and the GPU routes that outlet MFD as before.
-        std::vector<int32_t> spillChain;
-        for (size_t s = 0u; s < spillways.size(); ++s)
+        while (!flood.empty() || !detours.empty())
         {
-            const auto [start, pool] = spillways[s];
-            spillChain.clear();
-            int32_t c = start;
-            float v = static_cast<float>(water[static_cast<size_t>(outletFrom[s].first)]);
-            if (outletFrom[s].first != outletFrom[s].second)
+            // Closed basins can spill into each other. Then the flood never reaches their outlets, and the one with the
+            // lowest other rim opens there.
+            if (flood.empty())
             {
-                v = std::nextafter(v, -std::numeric_limits<float>::infinity());
-                water[static_cast<size_t>(outletFrom[s].second)] = static_cast<double>(std::max(v, in.GroundH[static_cast<size_t>(outletFrom[s].second)]));
-                waterSeed[static_cast<size_t>(outletFrom[s].second)] = 1u;
+                const Detour detour = detours.top();
+                detours.pop();
+
+                if (!lakes[static_cast<size_t>(detour.Lake)].Filled)
+                {
+                    fillLake(detour.Lake, detour.OutletCell, detour.SpillsInto);
+                }
+
+                continue;
             }
-            for (int32_t step = 0; step < k_SpillwayCells; ++step)
+
+            const auto [curH, cur] = flood.top();
+            flood.pop();
+
+            for (int32_t l = firstLakeInto[static_cast<size_t>(cur)]; l >= 0; l = nextLakeInto[static_cast<size_t>(l)])
+            {
+                if (!lakes[static_cast<size_t>(l)].Filled)
+                {
+                    fillLake(l, lakes[static_cast<size_t>(l)].OutletCell, cur);
+                }
+            }
+
+            const auto spread = [&](int32_t next, int32_t k)
+            {
+                const size_t ni = static_cast<size_t>(next);
+
+                if (done[ni] != 0u)
+                {
+                    return;
+                }
+
+                const int32_t lake = lakeOf[ni];
+
+                if (lake >= 0)
+                {
+                    detours.push(Detour{ std::max(lakes[static_cast<size_t>(lake)].LevelM, curH), lake, next, cur });
+                    return;
+                }
+
+                setWater(next, std::max(in.GroundH[ni], curH + (((k & 1) != 0) ? epsDiag : eps)));
+            };
+            forEachNeighbour(cur, spread);
+        }
+
+        // 7. Spillways: past each outlet, a few cells of single flow, down the steepest ground among the neighbours that are
+        // lower on the routing surface. It stops at a seed (ocean, border), a lake, or a cell that already has a receiver.
+        for (const LakeBody& body : lakes)
+        {
+            int32_t c = body.SpillsInto;
+
+            for (int32_t step = 0; body.Filled && (step < k_SpillwayCells); ++step)
             {
                 const size_t cu = static_cast<size_t>(c);
-                if (in.IsSeed[cu] != 0u || out_state[cu] >= 1.0f || label[cu] == pool || out.Receiver[cu] >= 0)
-                {
-                    break;
-                }
-                v = std::nextafter(v, -std::numeric_limits<float>::infinity());
-                if (in.GroundH[cu] > v)
-                {
-                    break;
-                }
-                spillChain.push_back(c);
-                water[cu] = static_cast<double>(v);
-                waterSeed[cu] = 1u;
 
-                const int32_t cx = c % w;
-                const int32_t cy = c / w;
-                int32_t best = -1;
-                float bestSlope = -std::numeric_limits<float>::infinity();
-                for (int32_t k = 0; k < 8; ++k)
+                if (in.IsSeed[cu] != 0u || lakeOf[cu] >= 0 || out.Receiver[cu] >= 0)
                 {
-                    const int32_t nx = cx + k_Dx[k];
-                    const int32_t ny = cy + k_Dy[k];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h)
-                    {
-                        continue;
-                    }
-                    const int32_t ni = (ny * w) + nx;
-                    const size_t nu = static_cast<size_t>(ni);
-                    const bool inChain = std::find(spillChain.begin(), spillChain.end(), ni) != spillChain.end();
-                    if (label[nu] == pool || inChain || (ni == outletFrom[s].second))
-                    {
-                        continue;
-                    }
-                    const float invDist = ((k & 1) != 0) ? 0.70710678f : 1.0f;
-                    const float slope = static_cast<float>(g[cu] - g[nu]) * invDist;
-                    if (slope > bestSlope)
+                    break;
+                }
+
+                int32_t best = -1;
+                double bestSlope = -std::numeric_limits<double>::infinity();
+                const auto takeSteepest = [&](int32_t next, int32_t k)
+                {
+                    const size_t ni = static_cast<size_t>(next);
+                    const double slope = (g[cu] - g[ni]) / k_Dist[k];
+
+                    if ((out_water[ni] < out_water[cu]) && (slope > bestSlope))
                     {
                         bestSlope = slope;
-                        best = ni;
+                        best = next;
                     }
-                }
+                };
+                forEachNeighbour(c, takeSteepest);
 
                 if (best < 0)
                 {
-                    if (step == 0)
-                    {
-                        out.Receiver[static_cast<size_t>(outletFrom[s].first)] = -1;
-                        out.Receiver[static_cast<size_t>(outletFrom[s].second)] = -1;
-                    }
                     break;
                 }
 
@@ -884,19 +1012,35 @@ namespace planet::erosion
             }
         }
 
-        // 7. Routing surface for the dry land: an eps flood from the ocean, the border, the lakes and the closed basins,
-        // the surface the GPU fill keeps. Only lake cells (state >= 1) hold standing water.
-        // The flood runs in float with the GPU fill's arithmetic, so the GPU passes start at or above their own fill.
-        // A seed never sits below its float ground: a level rounded to float can fall half an ulp under the spill cell.
-        std::vector<float> seedF(n, 0.0f);
-
-        for (size_t i = 0u; i < n; ++i)
-        {
-            seedF[i] = std::max(static_cast<float>(water[i]), in.GroundH[i]);
-        }
-
-        PriorityFlood<float>(w, h, in.GroundH, seedF, waterSeed, params.FillEpsM, out_water);
-
         return stats;
+    }
+}
+
+namespace
+{
+    float SurfaceStep(float level_m)
+    {
+        const float low = std::abs(level_m);
+        const float high = std::abs(level_m + 1.0f);
+        const float largest = std::max(low, high);
+        return std::nextafter(largest, std::numeric_limits<float>::infinity()) - largest;
+    }
+
+    int32_t LakeRouteCost(int32_t x, int32_t y)
+    {
+        const auto cornerValue = [](int32_t cx, int32_t cy) -> double
+        {
+            const uint32_t key = (static_cast<uint32_t>(cy) * 73856093u) ^ (static_cast<uint32_t>(cx) * 19349663u);
+            return static_cast<double>(HashCell(key)) / static_cast<double>(std::numeric_limits<uint32_t>::max());
+        };
+
+        const int32_t cx = x / k_LakeRouteCells;
+        const int32_t cy = y / k_LakeRouteCells;
+        const double tx = static_cast<double>(x % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+        const double ty = static_cast<double>(y % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+        const double top = std::lerp(cornerValue(cx, cy), cornerValue(cx + 1, cy), tx);
+        const double bottom = std::lerp(cornerValue(cx, cy + 1), cornerValue(cx + 1, cy + 1), tx);
+        const double pattern = std::lerp(top, bottom, ty) * static_cast<double>(k_LakeRouteCosts);
+        return 1 + std::min(static_cast<int32_t>(pattern), k_LakeRouteCosts - 1);
     }
 }

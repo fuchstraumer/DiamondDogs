@@ -272,14 +272,16 @@ namespace
             }
             case AuditSlot::Transport:
             {
-                // S1 deposits only what fluvial and lateral removed in the same step; the rest is exported.
+                // S1 deposits only what fluvial and lateral removed in the same step and what crossed the border; the
+                // rest is exported.
                 const double net = rec.GroundAll();
+                const double imported = rec.Get(AuditField::ImportExpected);
 
-                if (net > feed_removed + noise)
+                if (net > feed_removed + imported + noise)
                 {
-                    AddBreak(summary, step, "deposit <= eroded",
-                             std::format("deposited {:.4g} m3, fluvial and lateral removed {:.4g} m3",
-                                         net * cell_m3, feed_removed * cell_m3));
+                    AddBreak(summary, step, "deposit <= eroded + imported",
+                             std::format("deposited {:.4g} m3, fluvial and lateral removed {:.4g} m3, {:.4g} m3 crossed the border",
+                                         net * cell_m3, feed_removed * cell_m3, imported * cell_m3));
                 }
 
                 checkNoOffLand();

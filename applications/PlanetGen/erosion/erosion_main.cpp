@@ -115,8 +115,10 @@ int main(int argc, char** argv)
 
             if (options.AnchorBlock > 0)
             {
-                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, fine);
+                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, levelSpanYr(lvl), fine);
             }
+
+            BuildEdgeInflow(currentPatch, currentOut, levelSpanYr(lvl), fine);
 
             if (options.EdgeFollow)
             {
@@ -152,7 +154,7 @@ int main(int argc, char** argv)
             const int32_t replaySteps = static_cast<int32_t>(std::lround(levelSpanYr(lvl + 1) / levelOpts.DtYr));
             RunOptions snapshotOpts = levelOpts;
             snapshotOpts.Steps = options.Steps - replaySteps;
-            levelOpts.RecordFromStep = options.EdgeFollow ? snapshotOpts.Steps : 0;
+            levelOpts.RecordFromStep = snapshotOpts.Steps;
             snapshotOpts.Audit = false;
 
             if (snapshotOpts.Steps < 1)

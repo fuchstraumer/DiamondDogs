@@ -2,8 +2,10 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP
 #include "ErosionTypes.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace planet::erosion
 {
@@ -22,6 +24,11 @@ namespace planet::erosion
         // the level started. The next level's border follows it (BuildEdgeHistory).
         std::vector<double> GroundFrameYr;
         std::vector<std::vector<float>> GroundFrames;
+        // Drainage area, sediment flux and packed MFD weights (Common.slang, UnpackMfdByte) at the same times. The next
+        // level's border takes its water and sediment from them (BuildEdgeInflow).
+        std::vector<std::vector<float>> WaterFrames;
+        std::vector<std::vector<float>> SedFluxFrames;
+        std::vector<std::vector<std::array<uint32_t, 2>>> RouteFrames;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

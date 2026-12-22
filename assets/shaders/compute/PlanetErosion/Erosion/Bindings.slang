@@ -112,8 +112,10 @@ StructuredBuffer<float> PrecipBaseIn;
 [ls_resource_tags("SameAs:OceanBase")]
 StructuredBuffer<float> OceanBaseIn;
 
+// Water (m2 of drainage area) and sediment (m3/yr) that enter across the patch border. Negative water on a border cell
+// closes it: the coarse level sends water in there, so none leaves (PinnedWater).
 [ls_resource_tags("SameAs:EdgeInflow")]
-StructuredBuffer<float> EdgeInflowIn;
+StructuredBuffer<float2> EdgeInflowIn;
 
 [ls_resource_tags("SameAs:CoarseRefH")]
 StructuredBuffer<float> CoarseRefHIn;

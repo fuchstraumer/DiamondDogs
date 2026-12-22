@@ -11,6 +11,7 @@
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,20 @@ namespace
 {
     // Land of a fine level starts, and its border stays, at least this high above the datum.
     constexpr float k_MinLandGroundM = 0.5f;
+    // A river that enters the patch closes the border on each side of its inlet, up to this many coarse cells away.
+    constexpr int32_t k_InletReachCells = 4;
+    // The D8 neighbours in the order of the packed MFD weights (k_D8Offset in Common.slang).
+    constexpr std::array<std::array<int32_t, 2>, 8> k_FlowDirs
+    {{
+        { 1, 0 },
+        { 1, -1 },
+        { 0, -1 },
+        { -1, -1 },
+        { -1, 0 },
+        { -1, 1 },
+        { 0, 1 },
+        { 1, 1 },
+    }};
 
     // Runs a one-shot graph that reads one float field and writes another, and reads the output back.
     [[nodiscard]] bool RunFieldGraph(HeadlessBoot& boot,
@@ -261,46 +276,6 @@ namespace planet::erosion
             }
         }
 
-        // Inject coarse drainage area along the 4 inner-border rings.
-        const float coarseCellArea = static_cast<float>(coarse_patch.DxM * coarse_patch.DxM);
-        const auto injectBorderInflow = [&](int32_t fx, int32_t fy, int32_t out_dx, int32_t out_dy)
-        {
-            const size_t fineIdx = (static_cast<size_t>(fy) * static_cast<size_t>(fine_size)) + static_cast<size_t>(fx);
-            if (fine.OceanBase[fineIdx] > k_LandSentinel * 0.5f)
-            {
-                return;
-            }
-            const double sx = x0 + ((static_cast<double>(fx) + 0.5) * invZoom) - 0.5;
-            const double sy = y0 + ((static_cast<double>(fy) + 0.5) * invZoom) - 0.5;
-            const int32_t cxIn = std::clamp(static_cast<int32_t>(std::lround(sx)), 0, cw - 1);
-            const int32_t cyIn = std::clamp(static_cast<int32_t>(std::lround(sy)), 0, ch - 1);
-            const int32_t cxOut = std::clamp(cxIn + out_dx, 0, cw - 1);
-            const int32_t cyOut = std::clamp(cyIn + out_dy, 0, ch - 1);
-            const size_t idxIn = (static_cast<size_t>(cyIn) * static_cast<size_t>(cw)) + static_cast<size_t>(cxIn);
-            const size_t idxOut = (static_cast<size_t>(cyOut) * static_cast<size_t>(cw)) + static_cast<size_t>(cxOut);
-            if (coarseMask[idxOut] > k_LandSentinel * 0.5f)
-            {
-                return;
-            }
-            const float hIn = coarse_out.BedrockH[idxIn] + coarse_out.SedimentH[idxIn];
-            const float hOut = coarse_out.BedrockH[idxOut] + coarse_out.SedimentH[idxOut];
-            if (hOut > hIn)
-            {
-                fine.EdgeInflow[fineIdx] += std::max(0.0f, coarse_out.DrainArea[idxOut] - coarseCellArea) * static_cast<float>(invZoom);
-            }
-        };
-
-        for (int32_t fx = 1; fx + 1 < fine_size; ++fx)
-        {
-            injectBorderInflow(fx, 1, 0, -1);
-            injectBorderInflow(fx, fine_size - 2, 0, 1);
-        }
-        for (int32_t fy = 1; fy + 1 < fine_size; ++fy)
-        {
-            injectBorderInflow(1, fy, -1, 0);
-            injectBorderInflow(fine_size - 2, fy, 1, 0);
-        }
-
         out_fine = std::move(fine);
         return true;
     }
@@ -357,24 +332,38 @@ namespace planet::erosion
                            const LevelOutputs& coarse_final,
                            int32_t zoom,
                            int32_t block_coarse,
+                           double fine_span_yr,
                            PatchData& fine)
     {
         const size_t fineCount = static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height);
         const int32_t x0 = static_cast<int32_t>(std::lround((fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM));
         const int32_t y0 = static_cast<int32_t>(std::lround((fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM));
-        fine.AnchorTargetH.assign(fineCount, 0.0f);
+        const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
+        const double replayYr = coarseYr.empty() ? 1.0 : std::max(coarseYr.back() - coarseYr.front(), 1.0);
         fine.AnchorBlockCells = block_coarse * zoom;
+        fine.AnchorFrameYr.clear();
+        fine.AnchorFrameH.clear();
 
-        for (int32_t fy = 0; fy < fine.Height; ++fy)
+        for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
         {
-            const int32_t cy = std::clamp(y0 + (fy / zoom), 0, coarse_patch.Height - 1);
-            for (int32_t fx = 0; fx < fine.Width; ++fx)
+            const std::vector<float>& ground = coarse_final.GroundFrames[frame];
+            std::vector<float> onFine(fineCount, 0.0f);
+
+            for (int32_t fy = 0; fy < fine.Height; ++fy)
             {
-                const int32_t cx = std::clamp(x0 + (fx / zoom), 0, coarse_patch.Width - 1);
-                const size_t c = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
-                const size_t i = (static_cast<size_t>(fy) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(fx);
-                fine.AnchorTargetH[i] = coarse_final.BedrockH[c] + coarse_final.SedimentH[c];
+                const int32_t cy = std::clamp(y0 + (fy / zoom), 0, coarse_patch.Height - 1);
+
+                for (int32_t fx = 0; fx < fine.Width; ++fx)
+                {
+                    const int32_t cx = std::clamp(x0 + (fx / zoom), 0, coarse_patch.Width - 1);
+                    const size_t c = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
+                    const size_t i = (static_cast<size_t>(fy) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(fx);
+                    onFine[i] = ground[c];
+                }
             }
+
+            fine.AnchorFrameYr.push_back((coarseYr[frame] - coarseYr.front()) * (fine_span_yr / replayYr));
+            fine.AnchorFrameH.push_back(std::move(onFine));
         }
     }
 
@@ -447,6 +436,178 @@ namespace planet::erosion
                 const float h = static_cast<float>(coarseAt(ground, cell) + (offset * (1.0 - part)));
                 fine.EdgeFrameH.push_back(std::max(h, k_MinLandGroundM));
             }
+        }
+    }
+
+    void BuildEdgeInflow(const PatchData& coarse_patch,
+                         const LevelOutputs& coarse_final,
+                         double fine_span_yr,
+                         PatchData& fine)
+    {
+        const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
+        const size_t fineCount = static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height);
+        fine.InflowCells.clear();
+        fine.InflowFrameYr.clear();
+        fine.InflowFrameM2.clear();
+        fine.InflowFrameSedM3Yr.clear();
+        fine.OutletCells.clear();
+        fine.OutletFrameM2.clear();
+        fine.EdgeInflow.assign(fineCount, 0.0f);
+
+        if (coarseYr.empty())
+        {
+            return;
+        }
+
+        const double cellRatio = fine.DxM / coarse_patch.DxM;
+        const double x0 = (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM;
+        const double y0 = (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM;
+        const auto coarseIndex = [cellRatio](double origin, int32_t fine_index) -> int32_t
+        {
+            return static_cast<int32_t>(std::lround(origin + ((static_cast<double>(fine_index) + 0.5) * cellRatio) - 0.5));
+        };
+
+        // The coarse cells inside the fine patch.
+        const int32_t insideX0 = coarseIndex(x0, 1);
+        const int32_t insideX1 = coarseIndex(x0, fine.Width - 2);
+        const int32_t insideY0 = coarseIndex(y0, 1);
+        const int32_t insideY1 = coarseIndex(y0, fine.Height - 2);
+        const auto isInside = [&](int32_t cx, int32_t cy) -> bool
+        {
+            return (cx >= insideX0) && (cx <= insideX1) && (cy >= insideY0) && (cy <= insideY1);
+        };
+
+        // The land cells one in from the border, by the coarse cell that contains them. They share what enters it.
+        const int32_t insideWidth = insideX1 - insideX0 + 1;
+        const int32_t insideHeight = insideY1 - insideY0 + 1;
+        const auto insideIndex = [&](int32_t cx, int32_t cy) -> size_t
+        {
+            return (static_cast<size_t>(cy - insideY0) * static_cast<size_t>(insideWidth)) + static_cast<size_t>(cx - insideX0);
+        };
+        std::vector<size_t> cellParent;
+        std::vector<size_t> outletParent;
+        std::vector<int32_t> sharers(static_cast<size_t>(insideWidth) * static_cast<size_t>(insideHeight), 0);
+
+        for (int32_t y = 0; y < fine.Height; ++y)
+        {
+            for (int32_t x = 0; x < fine.Width; ++x)
+            {
+                const int32_t cell = (y * fine.Width) + x;
+                const int32_t edgeDistance = std::min({ x, y, fine.Width - 1 - x, fine.Height - 1 - y });
+
+                if ((edgeDistance > 1) || (fine.OceanBase[static_cast<size_t>(cell)] > k_LandSentinel * 0.5f))
+                {
+                    continue;
+                }
+
+                // A border cell belongs to the coarse cell of its neighbour inside.
+                const int32_t innerX = std::clamp(x, 1, fine.Width - 2);
+                const int32_t innerY = std::clamp(y, 1, fine.Height - 2);
+                const size_t parent = insideIndex(coarseIndex(x0, innerX), coarseIndex(y0, innerY));
+
+                if (edgeDistance == 0)
+                {
+                    fine.OutletCells.push_back(cell);
+                    outletParent.push_back(parent);
+                }
+                else
+                {
+                    fine.InflowCells.push_back(cell);
+                    cellParent.push_back(parent);
+                    ++sharers[parent];
+                }
+            }
+        }
+
+        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+        std::vector<double> waterIn(sharers.size(), 0.0);
+        std::vector<double> sedimentIn(sharers.size(), 0.0);
+        std::vector<double> waterOut(sharers.size(), 0.0);
+        const auto nearbyInflow = [&](size_t parent) -> double
+        {
+            const int32_t px = static_cast<int32_t>(parent % static_cast<size_t>(insideWidth));
+            const int32_t py = static_cast<int32_t>(parent / static_cast<size_t>(insideWidth));
+            double most = 0.0;
+
+            for (int32_t y = std::max(py - k_InletReachCells, 0); y <= std::min(py + k_InletReachCells, insideHeight - 1); ++y)
+            {
+                for (int32_t x = std::max(px - k_InletReachCells, 0); x <= std::min(px + k_InletReachCells, insideWidth - 1); ++x)
+                {
+                    most = std::max(most, waterIn[(static_cast<size_t>(y) * static_cast<size_t>(insideWidth)) + static_cast<size_t>(x)]);
+                }
+            }
+
+            return most;
+        };
+
+        for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
+        {
+            const std::vector<float>& water = coarse_final.WaterFrames[frame];
+            const std::vector<float>& sedFlux = coarse_final.SedFluxFrames[frame];
+            const std::vector<std::array<uint32_t, 2>>& route = coarse_final.RouteFrames[frame];
+            std::fill(waterIn.begin(), waterIn.end(), 0.0);
+            std::fill(sedimentIn.begin(), sedimentIn.end(), 0.0);
+            std::fill(waterOut.begin(), waterOut.end(), 0.0);
+
+            for (int32_t cy = insideY0 - 1; cy <= insideY1 + 1; ++cy)
+            {
+                for (int32_t cx = insideX0 - 1; cx <= insideX1 + 1; ++cx)
+                {
+                    const bool inPatch = (cx >= 0) && (cy >= 0) && (cx < coarse_patch.Width) && (cy < coarse_patch.Height);
+
+                    if (!inPatch)
+                    {
+                        continue;
+                    }
+
+                    const bool fromInside = isInside(cx, cy);
+                    const size_t from = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
+
+                    for (size_t dir = 0u; dir < k_FlowDirs.size(); ++dir)
+                    {
+                        const int32_t toX = cx + k_FlowDirs[dir][0];
+                        const int32_t toY = cy + k_FlowDirs[dir][1];
+
+                        if (isInside(toX, toY) == fromInside)
+                        {
+                            continue;
+                        }
+
+                        const uint32_t packedShare = (route[from][dir / 4u] >> ((dir % 4u) * 8u)) & 0xFFu;
+                        const double share = static_cast<double>(packedShare) / 255.0;
+
+                        if (fromInside)
+                        {
+                            waterOut[insideIndex(cx, cy)] += static_cast<double>(water[from]) * share;
+                        }
+                        else
+                        {
+                            const size_t to = insideIndex(toX, toY);
+                            waterIn[to] += static_cast<double>(water[from]) * share;
+                            sedimentIn[to] += static_cast<double>(sedFlux[from]) * share;
+                        }
+                    }
+                }
+            }
+
+            fine.InflowFrameYr.push_back((coarseYr[frame] - coarseYr.front()) * (fine_span_yr / replayYr));
+
+            for (const size_t parent : cellParent)
+            {
+                const double cells = static_cast<double>(sharers[parent]);
+                fine.InflowFrameM2.push_back(static_cast<float>(waterIn[parent] / cells));
+                fine.InflowFrameSedM3Yr.push_back(static_cast<float>(sedimentIn[parent] / cells));
+            }
+
+            for (const size_t parent : outletParent)
+            {
+                fine.OutletFrameM2.push_back(static_cast<float>(waterOut[parent] - nearbyInflow(parent)));
+            }
+        }
+
+        for (size_t e = 0u; e < fine.InflowCells.size(); ++e)
+        {
+            fine.EdgeInflow[static_cast<size_t>(fine.InflowCells[e])] = fine.InflowFrameM2[e];
         }
     }
 }

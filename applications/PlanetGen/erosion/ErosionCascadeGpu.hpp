@@ -22,8 +22,7 @@ namespace planet::erosion
 
     // Crops a fine_size x fine_size window around (roi_x, roi_y) in [0, 1]^2 of the coarse level, at zoom times the
     // coarse resolution. The GPU upsamples the coarse state with a cubic B-spline and takes the coastline from the
-    // signed distance field of the coarse level's last-step ocean. The host adds the fine fold octave and the coarse
-    // drainage that flows in across the window border (EdgeInflow).
+    // signed distance field of the coarse level's last-step ocean. The host adds the fine fold octave.
     [[nodiscard]] bool UpsampleCascadeLevel(HeadlessBoot& boot,
                                             const PatchData& coarse_patch,
                                             const LevelOutputs& coarse_out,
@@ -35,12 +34,13 @@ namespace planet::erosion
                                             double fine_u_octave,
                                             PatchData& out_fine);
 
-    // Fills fine.AnchorTargetH with the coarse level's final height (constant over each coarse cell, the same cell map
-    // that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
+    // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
+    // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
     void BuildAnchorTarget(const PatchData& coarse_patch,
                            const LevelOutputs& coarse_final,
                            int32_t zoom,
                            int32_t block_coarse,
+                           double fine_span_yr,
                            PatchData& fine);
 
     // Fills fine.EdgeCells, EdgeFrameYr and EdgeFrameH: the path of each border cell from its start height to the coarse
@@ -49,6 +49,14 @@ namespace planet::erosion
                           const LevelOutputs& coarse_final,
                           double fine_span_yr,
                           PatchData& fine);
+
+    // Fills fine.InflowCells and the inflow frames, and sets EdgeInflow to the first frame: the water and sediment that the
+    // coarse level routes from a cell outside the fine patch into a cell inside it, through the coarse frames. Also fills
+    // OutletCells and OutletFrameM2, which close the border where a river comes in.
+    void BuildEdgeInflow(const PatchData& coarse_patch,
+                         const LevelOutputs& coarse_final,
+                         double fine_span_yr,
+                         PatchData& fine);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP

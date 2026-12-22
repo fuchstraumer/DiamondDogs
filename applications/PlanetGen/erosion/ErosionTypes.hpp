@@ -23,6 +23,8 @@ namespace planet::erosion
     constexpr uint32_t k_LayerAmplify = 1u << 8u;
     constexpr uint32_t k_LayerAll = 0x1FFu;
     constexpr float k_LandSentinel = -1.0e30f;
+    // Water surface of a border cell that lets no water out (Drainage.slang has the same value).
+    constexpr float k_BorderWallM = 1.0e5f;
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
 
     // Exact std140 layout matching ErosionUniforms in Erosion/Bindings.slang.
@@ -262,8 +264,10 @@ namespace planet::erosion
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
         std::vector<float> SedSupply;
-        // Coarse level's final height, constant over each coarse cell; empty = no anchoring.
-        std::vector<float> AnchorTargetH;
+        // The coarse level's ground on the fine grid, constant over each coarse cell: frames x cells heights, with the
+        // time of each frame since the fine level started. The last frame is the coarse level's end. Empty = no anchoring.
+        std::vector<double> AnchorFrameYr;
+        std::vector<std::vector<float>> AnchorFrameH;
         // Fine cells per anchor block side.
         int32_t AnchorBlockCells;
         // The path of the border ground on a fine level: border cell indices, frame times since the level started (the
@@ -276,7 +280,19 @@ namespace planet::erosion
         std::vector<float> OceanBase;
         // Lowest sea level that floods each cell from the open ocean (PrepareOceanFloor). The GPU reads it as OceanBase.
         std::vector<float> MarineSpillH;
+        // Water that enters across the patch border (m2 of drainage area). On a fine level: the first inflow frame.
         std::vector<float> EdgeInflow;
+        // The water and sediment (m3/yr) that the coarse level sends across the border of a fine level (BuildEdgeInflow):
+        // the cells one in from the border, frame times since the level started, and frames x cells values. Empty =
+        // EdgeInflow does not change and no sediment enters.
+        std::vector<int32_t> InflowCells;
+        std::vector<double> InflowFrameYr;
+        std::vector<float> InflowFrameM2;
+        std::vector<float> InflowFrameSedM3Yr;
+        // The land border cells, and frames x cells values: the water that the coarse level sends out there, less the most
+        // that comes in nearby. A border cell is an outlet only while this is positive.
+        std::vector<int32_t> OutletCells;
+        std::vector<float> OutletFrameM2;
         std::vector<float> FoldStrikeEast;
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;

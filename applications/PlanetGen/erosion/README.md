@@ -377,11 +377,22 @@ up to 8 spillway cells past it, which the GPU routes D8. Inside the lake (`LakeR
 nearer the outlet.
 
 - **Deltas.** Each lake cell fills before it passes sediment on, and the flow fans out, so a river fills the lake from its
-  mouth. One receiver per lake cell drew straight causeways across it. Distances count 2 per straight step and 3 per
-  diagonal one: with equal steps the delta fronts stood at 45 degrees.
+  mouth. One receiver per lake cell drew straight causeways across it.
+- **Routes through a lake.** A step costs 2 (straight) or 3 (diagonal), times 1 to 4 from a smooth fixed pattern
+  (`LakeRouteCost`). The pattern stands in for an uneven lake bed, which the model does not have. With an equal cost,
+  rivers crossed lakes in ruled lines at 45 degrees and built straight deltas along them.
 
 - **Tie-break.** Saddles within 1 mm (or one float ulp) count as equal. Then: the last outlet, the steeper exit, a hash.
-- **Levels.** An open lake stands 11 ulp over its spill level. The outlet and spillway step down one ulp per cell.
+- **Levels.** One eps flood goes up from the sea and the border, and gives the whole routing surface. A lake fills when
+  the flood reaches the cell it spills into, at its own level or one float step above that cell. Its surface rises by
+  half the route cost, in float steps, away from the outlet. So every land cell has a lower neighbour, and a river
+  cannot end on land. Before, each lake got its level alone: where the next lake stood one float step higher, the
+  river stopped (66,000 km2 in one cell in one trial).
+- **Closed basins that spill into each other.** The flood reaches none of their outlets. The one with the lowest other
+  rim then opens there.
+- **Pits with their rim below the sea** belong to the sea: the solver opens such a pool, also when its water budget would
+  close it. Before, a coast cell that subsided in a dry climate was a closed basin, which the ocean update skips. It sank
+  alone to -300 m, a land speck below the sea. A basin with its rim above the sea stays closed (a Dead Sea).
 - **Guard.** The GPU uses a host receiver only when it is strictly lower on the current water, so no cycle can form.
 - **Ground.** The host solves the lakes on the next step's ground (uplift, anchor and fill supply included). The fill
   adds no lift on that step. Uplift is many meters per 15 kyr step, and a per-cell lift tilted the lakes.
@@ -395,7 +406,8 @@ nearer the outlet.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
   shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
 - **The patch edge** dams rivers when it stands too high: see "The border of a fine level".
-- Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them.
+- Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them. T19, a coast
+  cell that subsides. T20, a lake 3 mm above a wide lake that it spills into.
 
 ## The border of a fine level
 
@@ -408,10 +420,23 @@ The border cells are the base level of every river that leaves the patch, and no
 - A held border stood 1.2 to 2 km too high (mean) on L1 along the scarps, and dammed lakes on up to 76 % of a patch (7 % now).
 - **The start.** `UpsampleCascadeLevel` keeps the ground of land above 0.5 m, not the bedrock. Under a deep basin fill the
   bedrock top is below the sea; a floor on it lifted the whole ground, by 2.4 km on average on one L2 patch.
+- **Water and sediment.** The coarse level also keeps its drainage area, sediment flux and MFD weights in each frame.
+  `BuildEdgeInflow` adds up what each coarse cell outside the window routes into a cell inside it. The fine land cells one
+  in from the border, inside that coarse cell, share it. The host updates `EdgeInflow` every 25 steps. The sediment joins
+  the flux in `SedSourceM3Yr`, and the ledger books it (`ImportExpected`).
+- The old rule gave the full drainage area of every higher cell outside, and never changed. A river that runs beside the
+  border counted once per cell: 71,500 km2 went in at D (0.28, 0.25), where about 20,000 cross. That false river ran along the
+  border of L1, and the real one did not form. L1's main river now follows the path of L0's.
+- **Outlets and walls.** A border cell lets water out only where the coarse level sends more water out than comes in within 4
+  coarse cells. Elsewhere it is closed: its water surface is a wall (`k_BorderWallM`), so the fill, the routing, the lakes
+  and the ice avoid it. The host marks a closed cell with negative water in `EdgeInflow`. Without walls, a big river that
+  entered at the lowest point of the border went straight back out there (70,000 km2 at A (0.12, 0.12)).
 - **Limits.** The path stays above 0.5 m, because the ocean update floods a border cell below the sea. It follows the
   ground, not the water, so a coarse lake that crosses the border drains there.
 - **Level 0** has no coarser level: its border keeps the start height. Keep sites inside the patch margin
   (`margin_px` in `patch_meta.json`, 128 of 768 cells on cand1).
+- Test T18. A river enters in a valley and meets a sill inside: it must go over the sill, not back out.
+- Test T17. On a tilted plane, the water that enters equals the MFD flux across the window's sides, computed in numpy.
 - Test T16. A held border must equal the coarse start, a moving one the coarse end. The second check alone passes with a
   wrong start, because the path corrects it.
 

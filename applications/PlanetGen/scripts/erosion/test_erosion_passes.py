@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T12) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T20) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -622,6 +622,167 @@ def test_t16_cascade_edge() -> TestResult:
     )
 
 
+def test_t17_border_water() -> TestResult:
+    # A fine level gets exactly the water that the coarse level routes into its window. The coarse ground is a tilted
+    # plane, so the flow crosses the west and north sides at an angle. Reference: the MFD split of each coarse cell
+    # around the window, from its water surface. The old rule gave the whole drainage area of every higher cell outside.
+    t0 = time.perf_counter()
+    n, dx, mfd_p = 256, 1250.0, 1.1
+    base = OUT_ROOT / "t17_border_water"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 4000.0 - (10.0 * xx) - (3.0 * yy)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T17",
+        ["--cascade-levels=2", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", "--fine-response-times=12", "--perturb-m=0",
+         "--fine-perturb-m=0", "--lakes=0", "--layers=uplift", f"--mfd-p={mfd_p}"],
+        patch_dir,
+        base / "out",
+    )
+    water = np.load(out_dir / "level_0" / "water_surface_m.npy").astype(np.float64)
+    area = np.load(out_dir / "level_0" / "area_m2.npy").astype(np.float64)
+    card = json.loads((out_dir / "level_1" / "run.json").read_text())
+    lo_x, lo_y = round(card["origin_x_m"] / dx), round(card["origin_y_m"] / dx)
+    hi_x, hi_y = lo_x + 127, lo_y + 127
+    expected = old_rule = 0.0
+
+    for y in range(lo_y - 1, hi_y + 2):
+        for x in range(lo_x - 1, hi_x + 2):
+            if lo_x <= x <= hi_x and lo_y <= y <= hi_y:
+                continue
+            total = into = 0.0
+            for dy, dx_cells in ((0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)):
+                ny, nx = y + dy, x + dx_cells
+                w = max((water[y, x] - water[ny, nx]) / math.hypot(dy, dx_cells), 0.0) ** mfd_p
+                inside = lo_x <= nx <= hi_x and lo_y <= ny <= hi_y
+                total += w
+                into += w if inside else 0.0
+                old_rule += area[y, x] if (inside and w > 0.0 and dy * dx_cells == 0) else 0.0
+            expected += area[y, x] * into / total
+
+    inflow = float(np.load(out_dir / "level_1" / "edge_inflow_m2.npy").astype(np.float64).sum())
+    error = abs(inflow - expected) / expected
+    return TestResult(
+        name="T17 Border water",
+        passed=error <= 0.01 and old_rule >= 1.3 * expected,
+        measured=f"inflow {inflow/1e6:.0f} km2, expected {expected/1e6:.0f} ({error*100:.2f}%), old rule {old_rule/1e6:.0f}",
+        target="within 1%, old rule >= 1.3x",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t18_border_inlet() -> TestResult:
+    # A river enters the fine window from the west, in a valley, and meets a sill 60 m high inside. The water behind it
+    # stands above the ground of the inlet. The river must go over the sill and out in the east, as on the coarse level:
+    # with an open inlet it went straight back out.
+    t0 = time.perf_counter()
+    n, dx, lo = 256, 1250.0, 64
+    base = OUT_ROOT / "t18_border_inlet"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 3000.0 - (2.0 * xx) + (15.0 * np.abs(yy - (n // 2))) + (60.0 * np.exp(-(((xx - (lo + 12)) / 3.0) ** 2)))
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T18",
+        ["--cascade-levels=2", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", "--fine-response-times=12", "--perturb-m=0",
+         "--fine-perturb-m=0", "--lake-evap-m=0", "--lake-seep-scale=0", "--layers=uplift"],
+        patch_dir,
+        base / "out",
+    )
+    level = out_dir / "level_1"
+    area = np.load(level / "area_m2.npy").astype(np.float64)
+    inflow = float(np.load(level / "edge_inflow_m2.npy").astype(np.float64).sum())
+    water_in = inflow + float((area.shape[0] - 2) ** 2) * (dx / 4.0) ** 2
+    west, east = float(area[:, 0].sum()) / water_in, float(area[:, -1].sum()) / water_in
+    return TestResult(
+        name="T18 Border inlet",
+        passed=east >= 0.97 and west <= 0.01 and inflow >= 0.3 * water_in,
+        measured=f"out east {east*100:.1f}%, back out west {west*100:.1f}%, inflow {inflow/water_in*100:.0f}% of the water",
+        target="east >= 97%, west <= 1%",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t19_subsided_coast() -> TestResult:
+    # A coast cell that subsides past the seafloor beside it in one step is a pit with a rim below the sea. It is part
+    # of the sea, however dry the climate. When the lake solver called it a closed basin, it never flooded, and it
+    # subsided alone for the rest of the run. An inland pit below sea level behind a high rim must stay land.
+    t0 = time.perf_counter()
+    n, dx, coast, row = 64, 1000.0, 32, 32
+    base = OUT_ROOT / "t19_subsided_coast"
+    _, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = np.where(xx < coast, -5.0, 1.0 + (2.0 * (xx - coast)))
+    # A ridge behind the coast, so the coast pit has a small catchment.
+    start_m[:, coast + 2] = 100.0
+    # The coast pit drops 20 m a step: to +5 m, then to -15 m, past the -10 m shelf edge beside it. The first step runs
+    # before any lake, so the drop to below the sea must come later.
+    start_m[row, coast] = 25.0
+    ocean_base = np.where(xx < coast, 0.0, -1.0e30)
+    uplift = np.zeros((n, n))
+    uplift[row, coast] = -2.0e-3
+    uplift[row, 48] = -2.0e-3
+    patch_dir = sp.write_patch(
+        base / "patch", start_m.astype(np.float32), dx_m=dx,
+        ocean_base_m=ocean_base.astype(np.float32), uplift_m_yr=uplift.astype(np.float32),
+    )
+    out_dir = run_patch(
+        "T19",
+        ["--layers=uplift", "--steps=10", "--dt-yr=10000", "--perturb-m=0", "--lake-evap-m=50", "--lake-seep-scale=0",
+         "--sea-level-temp-c=20", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    h = np.load(out_dir / "height_m.npy")
+    ocean = np.load(out_dir / "ocean.npy") > 0.5
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    coast_h, inland_h = float(h[row, coast]), float(h[row, 48])
+    flooded, inland_land = bool(ocean[row, coast]), not bool(ocean[row, 48])
+    return TestResult(
+        name="T19 Subsided coast",
+        passed=flooded and inland_land and coast_h < 0.0 and inland_h < 0.0 and breaks == 0,
+        measured=f"coast {coast_h:.0f} m sea={flooded}; inland {inland_h:.0f} m land={inland_land}; breaks={breaks}",
+        target="coast pit is sea, inland pit is land, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t20_lake_into_lake() -> TestResult:
+    # A small lake in the east stands 3 mm above a wide lake and spills into its far shore; the wide lake leaves in the
+    # west. The routing surface of the wide lake rises a little toward its far shore. It must stay below the small lake, or
+    # the river from the east ends at the spill cell.
+    t0 = time.perf_counter()
+    ny, nx, dx = 40, 330, 1000.0
+    base = OUT_ROOT / "t20_lake_into_lake"
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float64)
+    start_m = np.full((ny, nx), 1100.0)
+    wide = (xx >= 10) & (xx < 280) & (np.abs(yy - 20) <= 6)
+    small = (xx >= 284) & (xx < 320) & (np.abs(yy - 20) <= 12)
+    start_m[wide] = 950.0
+    start_m[small] = 950.0
+    start_m[20, 280:284] = 1000.003
+    start_m[20, 0:10] = 1000.0 - (0.5 * (9.0 - np.arange(10)))
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T20",
+        ["--layers=uplift", "--steps=60", "--perturb-m=0", "--lake-evap-m=0", "--lake-seep-scale=0", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    area = np.load(out_dir / "area_m2.npy").astype(np.float64) / (dx * dx)
+    water = np.load(out_dir / "water_surface_m.npy").astype(np.float64)
+    cells = float(nx * ny)
+    lowest = np.min([water[1 + a:ny - 1 + a, 1 + b:nx - 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b], axis=0)
+    stuck = int((lowest >= water[1:-1, 1:-1]).sum())
+    share = float(area[20, 0]) / cells
+    border = float(area[0].sum() + area[-1].sum() + area[1:-1, 0].sum() + area[1:-1, -1].sum()) / cells
+    return TestResult(
+        name="T20 Lake into lake",
+        passed=stuck == 0 and border >= 0.99 and share >= 0.4,
+        measured=f"{border*100:.1f}% of the water leaves, {share*100:.1f}% through the wide lake; stuck cells {stuck}",
+        target=">= 99% leaves, >= 40% through the lake, no stuck cell",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -935,6 +1096,10 @@ def main() -> int:
     results.append(test_t14_single_outlet())
     results.append(test_t15_bridged_lake())
     results.append(test_t16_cascade_edge())
+    results.append(test_t17_border_water())
+    results.append(test_t18_border_inlet())
+    results.append(test_t19_subsided_coast())
+    results.append(test_t20_lake_into_lake())
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

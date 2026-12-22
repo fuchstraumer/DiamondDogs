@@ -63,6 +63,7 @@ namespace
         GraphicsResource TransportDist;
         GraphicsResource WaterH;
         GraphicsResource DrainArea;
+        GraphicsResource MfdWeights;
         GraphicsResource IceFlux;
         GraphicsResource SedFlux;
         GraphicsResource RockLayer;
@@ -81,6 +82,14 @@ namespace
         GraphicsResource AuditPartial;
         GraphicsResource AuditLedger;
         GraphicsResource AuditReadback;
+    };
+
+    // An element of the EdgeInflow buffer: water (m2 of drainage area) and sediment (m3/yr). Negative water closes a border
+    // cell (PinnedWater in Drainage.slang).
+    struct EdgeFlux
+    {
+        float WaterM2;
+        float SedimentM3Yr;
     };
 
     void DestroyBuffers(ResourceContext& resources, const SimBuffers& bufs);
@@ -125,8 +134,8 @@ namespace
     }
 
     // Block-mean anchoring (erosion README, "Block-mean anchoring"). Every k_AnchorWindowSteps steps the host reads the
-    // terrain, takes the land mean of (height - coarse final height) in each block, and sets a U correction per block
-    // that removes the error over the next window and cancels the drift that it measured in the last window
+    // terrain, takes the land mean height of each block, and sets a U correction per block that brings it to the coarse
+    // level's height at the end of the next window, and cancels the drift that it measured in the last window
     // (deadbeat). Bilinear weights between block centres spread the correction over the cells.
     constexpr float k_FrostKBoost = 1.25f;
     constexpr float k_FrostDiffBoost = 0.60f;
@@ -135,6 +144,24 @@ namespace
     constexpr double k_AnchorMaxRateMYr = 2.0e-3;
     constexpr double k_AnchorFloorWeight = 0.1;
 
+    // Two frames of a coarse path and the weight of the second at a time.
+    struct FrameBlend
+    {
+        size_t Before;
+        size_t Next;
+        double T;
+    };
+
+    FrameBlend BlendAt(std::span<const double> frame_yr, double time_yr)
+    {
+        const auto nextIt = std::upper_bound(frame_yr.begin(), frame_yr.end(), time_yr);
+        const size_t next = std::min(static_cast<size_t>(nextIt - frame_yr.begin()), frame_yr.size() - 1u);
+        const size_t before = (next > 0u) ? (next - 1u) : 0u;
+        const double gapYr = frame_yr[next] - frame_yr[before];
+        const double t = (gapYr > 0.0) ? std::clamp((time_yr - frame_yr[before]) / gapYr, 0.0, 1.0) : 1.0;
+        return FrameBlend{ .Before = before, .Next = next, .T = t };
+    }
+
     struct AnchorController
     {
         int32_t Width = 0;
@@ -142,10 +169,10 @@ namespace
         int32_t BlockCells = 0;
         int32_t BlocksX = 0;
         int32_t BlocksY = 0;
-        double WindowYr = 0.0;
+        double PrevYr = 0.0;
         double UpliftScale = 0.0;
         bool HavePrevious = false;
-        std::vector<double> PrevError;
+        std::vector<double> PrevMean;
         std::vector<double> Rate;
         std::vector<float> CellU;
         double MaxAbsRate = 0.0;
@@ -153,16 +180,15 @@ namespace
         double LastRmsError = 0.0;
         int32_t Updates = 0;
 
-        void Init(const planet::erosion::PatchData& patch, double dt_yr, double uplift_scale)
+        void Init(const planet::erosion::PatchData& patch, double uplift_scale)
         {
             Width = patch.Width;
             Height = patch.Height;
             BlockCells = std::max(patch.AnchorBlockCells, 1);
             BlocksX = (Width + BlockCells - 1) / BlockCells;
             BlocksY = (Height + BlockCells - 1) / BlockCells;
-            WindowYr = static_cast<double>(k_AnchorWindowSteps) * dt_yr;
             UpliftScale = uplift_scale;
-            PrevError.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
+            PrevMean.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
             Rate.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
             CellU.assign(static_cast<size_t>(Width) * static_cast<size_t>(Height), 0.0f);
         }
@@ -171,10 +197,23 @@ namespace
         void Update(const planet::erosion::PatchData& patch,
                     std::span<const float> bed,
                     std::span<const float> sed,
+                    double now_yr,
+                    double end_yr,
                     float sea_level_m)
         {
+            // Land of the coarse level's end: the same cells in every update.
+            const std::vector<float>& finalH = patch.AnchorFrameH.back();
+            const FrameBlend nowT = BlendAt(patch.AnchorFrameYr, now_yr);
+            const FrameBlend endT = BlendAt(patch.AnchorFrameYr, end_yr);
+            const auto targetAt = [&](const FrameBlend& at, size_t i) -> double
+            {
+                return (static_cast<double>(patch.AnchorFrameH[at.Before][i]) * (1.0 - at.T)) +
+                       (static_cast<double>(patch.AnchorFrameH[at.Next][i]) * at.T);
+            };
             const size_t blockCount = static_cast<size_t>(BlocksX * BlocksY);
             std::vector<double> sum(blockCount, 0.0);
+            std::vector<double> targetNow(blockCount, 0.0);
+            std::vector<double> targetEnd(blockCount, 0.0);
             std::vector<int32_t> count(blockCount, 0);
             std::vector<double> lowH(blockCount, std::numeric_limits<double>::infinity());
             std::vector<double> highH(blockCount, -std::numeric_limits<double>::infinity());
@@ -184,14 +223,16 @@ namespace
                 for (int32_t x = 1; x + 1 < Width; ++x)
                 {
                     const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x);
-                    if (patch.OceanBase[i] >= sea_level_m || patch.AnchorTargetH[i] <= sea_level_m)
+                    if (patch.OceanBase[i] >= sea_level_m || finalH[i] <= sea_level_m)
                     {
                         continue;
                     }
 
                     const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
                     const double hCell = static_cast<double>(bed[i] + sed[i]);
-                    sum[b] += hCell - static_cast<double>(patch.AnchorTargetH[i]);
+                    sum[b] += hCell;
+                    targetNow[b] += targetAt(nowT, i);
+                    targetEnd[b] += targetAt(endT, i);
                     ++count[b];
                     lowH[b] = std::min(lowH[b], hCell);
                     highH[b] = std::max(highH[b], hCell);
@@ -208,14 +249,16 @@ namespace
                 if (count[b] < minCount)
                 {
                     Rate[b] = 0.0;
-                    PrevError[b] = 0.0;
+                    PrevMean[b] = 0.0;
                     continue;
                 }
 
-                const double e = sum[b] / static_cast<double>(count[b]);
-                const double drift = HavePrevious ? (((e - PrevError[b]) / WindowYr) - Rate[b]) : 0.0;
-                Rate[b] = std::clamp(-drift - (e / WindowYr), -k_AnchorMaxRateMYr, k_AnchorMaxRateMYr);
-                PrevError[b] = e;
+                const double cells = static_cast<double>(count[b]);
+                const double mean = sum[b] / cells;
+                const double e = mean - (targetNow[b] / cells);
+                const double drift = HavePrevious ? (((mean - PrevMean[b]) / (now_yr - PrevYr)) - Rate[b]) : 0.0;
+                Rate[b] = std::clamp((((targetEnd[b] / cells) - mean) / (end_yr - now_yr)) - drift, -k_AnchorMaxRateMYr, k_AnchorMaxRateMYr);
+                PrevMean[b] = mean;
                 MaxAbsRate = std::max(MaxAbsRate, std::abs(Rate[b]));
                 errSum += e;
                 errSq += e * e;
@@ -225,6 +268,7 @@ namespace
             LastMeanError = (used > 0) ? (errSum / used) : 0.0;
             LastRmsError = (used > 0) ? std::sqrt(errSq / used) : 0.0;
             HavePrevious = true;
+            PrevYr = now_yr;
             ++Updates;
             const double toU = (UpliftScale > 0.0) ? (1.0 / UpliftScale) : 0.0;
 
@@ -239,7 +283,7 @@ namespace
                 {
                     const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(Width)) + static_cast<size_t>(x);
                     const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
-                    if (count[b] > 0 && patch.OceanBase[i] < sea_level_m && patch.AnchorTargetH[i] > sea_level_m)
+                    if (count[b] > 0 && patch.OceanBase[i] < sea_level_m && finalH[i] > sea_level_m)
                     {
                         const double span = std::max(highH[b] - lowH[b], 1.0);
                         norm[b] += k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - lowH[b]) / span);
@@ -346,20 +390,72 @@ namespace
             return;
         }
 
-        const auto nextIt = std::upper_bound(frameYr.begin(), frameYr.end(), end_yr);
-        const size_t next = std::min(static_cast<size_t>(nextIt - frameYr.begin()), frameYr.size() - 1u);
-        const size_t before = (next > 0u) ? (next - 1u) : 0u;
-        const double gapYr = frameYr[next] - frameYr[before];
-        const double t = (gapYr > 0.0) ? std::clamp((end_yr - frameYr[before]) / gapYr, 0.0, 1.0) : 1.0;
+        const FrameBlend at = BlendAt(frameYr, end_yr);
 
         for (size_t e = 0u; e < cells; ++e)
         {
             const size_t i = static_cast<size_t>(patch.EdgeCells[e]);
-            const double target = (static_cast<double>(patch.EdgeFrameH[(before * cells) + e]) * (1.0 - t)) +
-                                  (static_cast<double>(patch.EdgeFrameH[(next * cells) + e]) * t);
+            const double target = (static_cast<double>(patch.EdgeFrameH[(at.Before * cells) + e]) * (1.0 - at.T)) +
+                                  (static_cast<double>(patch.EdgeFrameH[(at.Next * cells) + e]) * at.T);
             const double ground = static_cast<double>(bed[i]) + static_cast<double>(sed[i]);
             io_u[i] = static_cast<float>((target - ground) / ((end_yr - now_yr) * uplift_scale));
         }
+    }
+
+    // Sets what enters a fine level across its border to the coarse level's flux at time_yr, and closes the border cells
+    // where the coarse level sends no water out.
+    void SetEdgeInflow(const planet::erosion::PatchData& patch, double time_yr, std::span<EdgeFlux> io_inflow)
+    {
+        const FrameBlend at = BlendAt(patch.InflowFrameYr, time_yr);
+        const auto valueAt = [&](const std::vector<float>& frames, size_t cells, size_t cell) -> float
+        {
+            const double before = static_cast<double>(frames[(at.Before * cells) + cell]);
+            const double next = static_cast<double>(frames[(at.Next * cells) + cell]);
+            return static_cast<float>((before * (1.0 - at.T)) + (next * at.T));
+        };
+
+        const size_t inflowCells = patch.InflowCells.size();
+        const size_t outletCells = patch.OutletCells.size();
+
+        for (size_t e = 0u; e < inflowCells; ++e)
+        {
+            io_inflow[static_cast<size_t>(patch.InflowCells[e])] = EdgeFlux
+            {
+                valueAt(patch.InflowFrameM2, inflowCells, e),
+                valueAt(patch.InflowFrameSedM3Yr, inflowCells, e),
+            };
+        }
+
+        // The largest outlet always stays open.
+        float mostOut = -std::numeric_limits<float>::infinity();
+
+        for (size_t e = 0u; e < outletCells; ++e)
+        {
+            mostOut = std::max(mostOut, valueAt(patch.OutletFrameM2, outletCells, e));
+        }
+
+        for (size_t e = 0u; e < outletCells; ++e)
+        {
+            const float out = valueAt(patch.OutletFrameM2, outletCells, e);
+            const bool open = (out > 0.0f) || (out >= mostOut);
+            io_inflow[static_cast<size_t>(patch.OutletCells[e])].WaterM2 = open ? 0.0f : -1.0f;
+        }
+    }
+
+    // Appends the drainage area, sediment flux and flow directions of the last step to the frames for the next level.
+    [[nodiscard]] bool AppendWaterFrame(ResourceContext& resources,
+                                        const loom::Graph& graph,
+                                        const SimBuffers& bufs,
+                                        size_t cell_count,
+                                        planet::erosion::LevelOutputs& io_state)
+    {
+        using planet::erosion::ReadbackBytes;
+        std::vector<float>& water = io_state.WaterFrames.emplace_back(cell_count, 0.0f);
+        std::vector<float>& sedFlux = io_state.SedFluxFrames.emplace_back(cell_count, 0.0f);
+        std::vector<std::array<uint32_t, 2>>& route = io_state.RouteFrames.emplace_back(cell_count);
+        return ReadbackBytes(resources, graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ water })) &&
+               ReadbackBytes(resources, graph, bufs.SedFlux, bufs.Readback, std::as_writable_bytes(std::span{ sedFlux })) &&
+               ReadbackBytes(resources, graph, bufs.MfdWeights, bufs.Readback, std::as_writable_bytes(std::span{ route }));
     }
 
     [[nodiscard]] bool WriteHostBuffer(ResourceContext& resources, GraphicsResource dst, std::span<const std::byte> src)
@@ -387,6 +483,7 @@ namespace
                                    std::span<const float> bed,
                                    std::span<const float> sed,
                                    std::span<const float> anchor_u,
+                                   std::span<const EdgeFlux> edge_inflow,
                                    planet::erosion::LakeStats& out_stats,
                                    std::vector<float>& out_lake_state,
                                    std::vector<uint8_t>& io_outlet)
@@ -442,8 +539,9 @@ namespace
                     nextBed += anchor_u[i] * uniforms.UpliftScale * uniforms.DtYr;
                 }
 
-                ground[i] = nextBed + nextSed + ice[i];
-                source[i] = (uniforms.CellAreaM2 * precip[i] * uniforms.PrecipScale) + patch.EdgeInflow[i];
+                const bool closed = !(oceanBase[i] < seaM) && (edge_inflow[i].WaterM2 < 0.0f);
+                ground[i] = closed ? k_BorderWallM : (nextBed + nextSed + ice[i]);
+                source[i] = (uniforms.CellAreaM2 * precip[i] * uniforms.PrecipScale) + std::max(edge_inflow[i].WaterM2, 0.0f);
             }
         }
 
@@ -723,6 +821,18 @@ namespace planet::erosion
         std::vector<float> initArea(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> initWater(static_cast<size_t>(cellCount), 0.0f);
 
+        std::vector<EdgeFlux> edgeInflow(static_cast<size_t>(cellCount), EdgeFlux{ 0.0f, 0.0f });
+
+        for (size_t i = 0u; i < edgeInflow.size(); ++i)
+        {
+            edgeInflow[i].WaterM2 = patch.EdgeInflow[i];
+        }
+
+        if (!patch.InflowCells.empty())
+        {
+            SetEdgeInflow(patch, 0.0, edgeInflow);
+        }
+
         // Exact Priority-Flood fill (Barnes 2014, with an epsilon gradient) from the ocean and the patch border. The GPU
         // Planchon-Darboux passes only lower water, so they need a start at or above the true fill.
         {
@@ -759,6 +869,12 @@ namespace planet::erosion
                                          eps, 4.0f * groundUlp, maxGroundH);
             }
 
+            for (size_t i = 0u; i < groundH.size(); ++i)
+            {
+                const bool isLand = !(patch.MarineSpillH[i] < seaStart);
+                groundH[i] = (isLand && (edgeInflow[i].WaterM2 < 0.0f)) ? k_BorderWallM : groundH[i];
+            }
+
             PriorityFlood<float>(patch.Width, patch.Height, groundH, groundH, isSeed, eps, initWater);
         }
 
@@ -775,6 +891,7 @@ namespace planet::erosion
         SimBuffers bufs{};
         const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<int32_t> noLakeRecv(static_cast<size_t>(cellCount), -1);
+        const std::vector<std::array<uint32_t, 2>> noRoute(static_cast<size_t>(cellCount), std::array<uint32_t, 2>{ 0u, 0u });
         const std::array<uint32_t, 1> k_NoLakeEpoch{ 0xFFFFFFFFu };
         const bool uploaded =
             CreateAndSupplyBufferBytes(resources, *graph, Keys::Uniforms,
@@ -817,8 +934,8 @@ namespace planet::erosion
                                        std::as_bytes(std::span{ patch.MarineSpillH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.OceanBase", bufs.OceanBase) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::EdgeInflow,
-                                       std::as_bytes(std::span{ patch.EdgeInflow }),
-                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.EdgeInflow", bufs.EdgeInflow) &&
+                                       std::as_bytes(std::span{ edgeInflow }),
+                                       k_GpuUav, ResourceDomain::CPUToGPU, "Erosion.EdgeInflow", bufs.EdgeInflow) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::CoarseRefH,
                                        std::as_bytes(std::span{ patch.CoarseRefH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoarseRefH", bufs.CoarseRefH) &&
@@ -846,6 +963,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::DrainArea,
                                        std::as_bytes(std::span{ initArea }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.DrainArea", bufs.DrainArea) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::MfdWeights,
+                                       std::as_bytes(std::span{ noRoute }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.MfdWeights", bufs.MfdWeights) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::IceFlux,
                                        std::as_bytes(std::span{ zeroFloats }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceFlux", bufs.IceFlux) &&
@@ -858,7 +978,7 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::StepState,
                                        std::as_bytes(std::span{ zeroStep }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StepState", bufs.StepState) &&
-            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(float), "Erosion.Readback", bufs.Readback);
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(std::array<uint32_t, 2>), "Erosion.Readback", bufs.Readback);
 
         bool ampUploaded = true;
 
@@ -985,7 +1105,7 @@ namespace planet::erosion
                 ampMs);
         }
 
-        const bool anchoring = !patch.AnchorTargetH.empty() && (uniforms.UpliftScale > 0.0f);
+        const bool anchoring = !patch.AnchorFrameYr.empty() && (uniforms.UpliftScale > 0.0f);
         const bool edgeFollowing = !patch.EdgeFrameYr.empty() && (uniforms.UpliftScale > 0.0f);
         // What the AnchorU buffer holds: the anchor's correction inside, the edge path on the border.
         std::vector<float> hostU(static_cast<size_t>(cellCount), 0.0f);
@@ -998,11 +1118,14 @@ namespace planet::erosion
 
         if (anchoring)
         {
-            anchor.Init(patch, options.DtYr, static_cast<double>(uniforms.UpliftScale));
+            anchor.Init(patch, static_cast<double>(uniforms.UpliftScale));
         }
 
         out_state.GroundFrameYr.clear();
         out_state.GroundFrames.clear();
+        out_state.WaterFrames.clear();
+        out_state.SedFluxFrames.clear();
+        out_state.RouteFrames.clear();
         const auto t0 = std::chrono::steady_clock::now();
 
         for (int32_t step = 0; step < options.Steps; ++step)
@@ -1052,7 +1175,9 @@ namespace planet::erosion
             const bool lakesNow = options.Lakes && (step + 1 < options.Steps) &&
                                   ((step == 0) || (((step + 1) % options.LakeEvery) == 0));
 
-            if (hostUNow || recordNow || lakesNow)
+            const bool inflowNow = !patch.InflowCells.empty() && windowEnd;
+
+            if (hostUNow || inflowNow || recordNow || lakesNow)
             {
                 const bool stateOk =
                     ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ anchorBed })) &&
@@ -1070,20 +1195,30 @@ namespace planet::erosion
             if (recordNow)
             {
                 AppendGroundFrame(anchorBed, anchorSed, static_cast<double>(step + 1) * options.DtYr, out_state);
+
+                if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), out_state))
+                {
+                    std::cerr << "PlanetErosionPatch: water readback failed\n";
+                    graph.reset();
+                    DestroyBuffers(resources, bufs);
+                    return false;
+                }
             }
+
+            // The correction set now holds until the next window.
+            const int32_t nextWindow = std::min((((step + 1) / k_AnchorWindowSteps) + 1) * k_AnchorWindowSteps, options.Steps);
+            const double nowYr = static_cast<double>(step + 1) * options.DtYr;
+            const double windowEndYr = static_cast<double>(nextWindow) * options.DtYr;
 
             if (anchorNow)
             {
-                anchor.Update(patch, anchorBed, anchorSed, static_cast<float>(options.SeaLevelOffsetM));
+                anchor.Update(patch, anchorBed, anchorSed, nowYr, windowEndYr, static_cast<float>(options.SeaLevelOffsetM));
                 hostU = anchor.CellU;
             }
 
             if (hostUNow)
             {
-                const int32_t nextWindow = std::min((((step + 1) / k_AnchorWindowSteps) + 1) * k_AnchorWindowSteps, options.Steps);
-                SetEdgeUplift(patch, anchorBed, anchorSed,
-                              static_cast<double>(step + 1) * options.DtYr, static_cast<double>(nextWindow) * options.DtYr,
-                              static_cast<double>(uniforms.UpliftScale), hostU);
+                SetEdgeUplift(patch, anchorBed, anchorSed, nowYr, windowEndYr, static_cast<double>(uniforms.UpliftScale), hostU);
 
                 if (!WriteHostBuffer(resources, bufs.AnchorU, std::as_bytes(std::span{ hostU })))
                 {
@@ -1094,8 +1229,21 @@ namespace planet::erosion
                 }
             }
 
+            if (inflowNow)
+            {
+                SetEdgeInflow(patch, 0.5 * (nowYr + windowEndYr), edgeInflow);
+
+                if (!WriteHostBuffer(resources, bufs.EdgeInflow, std::as_bytes(std::span{ edgeInflow })))
+                {
+                    std::cerr << "PlanetErosionPatch: border water upload failed\n";
+                    graph.reset();
+                    DestroyBuffers(resources, bufs);
+                    return false;
+                }
+            }
+
             // After the anchor, so the lakes see the uplift that the next step applies.
-            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, hostU,
+            if (lakesNow && !UpdateLakes(resources, *graph, bufs, patch, options, uniforms, anchorBed, anchorSed, hostU, edgeInflow,
                                          lakeStats, lakeState, lakeOutlet))
             {
                 std::cerr << "PlanetErosionPatch: lake update failed\n";
@@ -1136,6 +1284,7 @@ namespace planet::erosion
         std::vector<float> sedResidualOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
+            ((options.RecordFromStep <= 0) || AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), out_state)) &&
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
             ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
@@ -1181,6 +1330,12 @@ namespace planet::erosion
             graph.reset();
             DestroyBuffers(resources, bufs);
             return false;
+        }
+
+        // The files show the ground of a closed border cell, not its wall.
+        for (size_t i = 0u; i < waterOut.size(); ++i)
+        {
+            waterOut[i] = (waterOut[i] >= k_BorderWallM) ? (out_state.BedrockH[i] + out_state.SedimentH[i] + iceOut[i]) : waterOut[i];
         }
 
         std::vector<float> heightOut(static_cast<size_t>(cellCount), 0.0f);
@@ -1256,6 +1411,24 @@ namespace planet::erosion
         std::error_code ec;
         std::filesystem::create_directories(output_dir, ec);
 
+        bool wroteInflow = true;
+
+        if (!patch.InflowCells.empty())
+        {
+            std::vector<float> inflowWater(static_cast<size_t>(cellCount), 0.0f);
+            std::vector<float> inflowSediment(static_cast<size_t>(cellCount), 0.0f);
+
+            for (const int32_t cell : patch.InflowCells)
+            {
+                const size_t i = static_cast<size_t>(cell);
+                inflowWater[i] = edgeInflow[i].WaterM2;
+                inflowSediment[i] = edgeInflow[i].SedimentM3Yr;
+            }
+
+            wroteInflow = WriteNpyFloat2D(output_dir / "edge_inflow_m2.npy", patch.Height, patch.Width, inflowWater) &&
+                          WriteNpyFloat2D(output_dir / "edge_sediment_m3yr.npy", patch.Height, patch.Width, inflowSediment);
+        }
+
         const bool wroteOk =
             WriteNpyFloat2D(output_dir / "height_m.npy", patch.Height, patch.Width, heightOut) &&
             WriteNpyFloat2D(output_dir / "ocean.npy", patch.Height, patch.Width, oceanOut) &&
@@ -1267,6 +1440,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
             (lakeState.empty() || WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakeState)) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
+            wroteInflow &&
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
             (!enableOrographic || WriteNpyFloat2D(output_dir / "precip_eff.npy", patch.Height, patch.Width, precipOut)) &&
@@ -1338,6 +1512,7 @@ namespace
             bufs.TransportDist,
             bufs.WaterH,
             bufs.DrainArea,
+            bufs.MfdWeights,
             bufs.IceFlux,
             bufs.SedFlux,
             bufs.RockLayer,
