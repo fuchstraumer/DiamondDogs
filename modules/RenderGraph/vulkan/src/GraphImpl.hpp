@@ -9,7 +9,6 @@
 #include "FrameTarget.hpp"
 #include "HostRows.hpp"
 #include "LoomFrame.hpp"
-#include "RasterRecording.hpp"
 #include "TargetExtents.hpp"
 #include "GpuTimers.hpp"
 #include "LoomGraph.hpp"
@@ -19,6 +18,7 @@
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
 #include "ShaderProgram.hpp"
+#include "record/RasterRecording.hpp"
 #include <vulkan/vulkan_core.h>
 #include <atomic>
 #include <cstdint>
@@ -30,8 +30,8 @@
 
 class ResourceContext;
 
-// The Vulkan backend's state. Realize.cpp builds it, Tick.cpp runs it, GraphImpl.cpp tears it down. Every array is sized
-// at Realize, so a Tick allocates nothing.
+// The Vulkan backend's state. Realize.cpp builds it, tick/ and record/ run it, GraphImpl.cpp tears it down. Every
+// array is sized at Realize, so a Tick allocates nothing.
 namespace loom
 {
     class DiagnosticSink;
