@@ -37,35 +37,33 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-20, Validation Plan Parts 1, 2 & 4 Landed; Handed to Opus for S1)
+## 3. Current State (2026-12-22, Pulled Opus Round 6 `a0d48256`, Landed `planet_patch` C++ Transforms + SIMD)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere` — Locked & Audited Baseline)
 - **Layout:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (72 entry points) + `applications/PlanetGen/continuum/` (split into focused TUs: `SphereGraph`, `SphereMg{Setup,Cycle,Bicg}`, `SphereSimPasses`, `SphereTransportPasses`); links `planet_geo`.
 - **Solver:** BiCGStab + Galerkin multigrid V(2,2), direct L0 assembly, static `CellNbrs`/`CellNbrW`, 8-lane wave-shuffled `GalResidualCS`, 16-bit V-cycle blocks, fused `GalSweepCS`, two-pass `GalApCS` + `GalRapCS`, `BindByName` (`Sphere.` prefix). Solver performance is closed (`~137 s` BARKBOX / `~263 s` laptop for o8 400 My).
-- **Physics & Features:** Thin viscous sheet (`n = 3`, Argand cap `0.2`), `--sea-level=basin`, `--cycle-style=cells` (6-cell staggered spherical Voronoi convection with `|lat| <= 55°` cap), heat-driven rifting (`--rift-mode=heat`), voronoi per-edge belts, lobate LIPs, pulsed shaped hotspot islands with magma-head height limit, biharmonic flexure, dynamic topography, denudation sink + `BasinFill` + `depression_depth_frames.f32`, Lagrangian markers (`32 B` `MarkerRecord`, 10 `geo::RockFamily`), unified `UnifiedElevationKm` (`elevation_frames.f32`), and `continuum_inspector.py` (`SatMap` hotkey `9`).
+- **Physics & Features:** Thin viscous sheet (`n = 3`, Argand cap `0.2`), `--sea-level=basin`, `--cycle-style=cells` (6-cell staggered spherical Voronoi convection with `|lat| <= 55°` cap), heat-driven rifting (`--rift-mode=heat`), voronoi per-edge belts, lobate LIPs, pulsed shaped hotspot islands with magma-head height limit, biharmonic flexure, dynamic topography, denudation sink + `BasinFill` + `depression_depth_frames.f32`, Lagrangian markers (`32 B` `MarkerRecord`, 10 `geo::RockFamily`), unified `UnifiedElevationKm` (`elevation_frames.f32`), and `continuum_inspector.py` (`SatMap` hotkey `9`; `dynamic_topo` coastline fixed to `_compute_elevation_m >= 0.0`).
 - **Active Reference Bake:** `cells600_5my_o8_s804129517` (`o8`, `600 My`, `5 My` cadence, full raw frames locally; active-orogen ROI `cand1_f85` at `f=85`, `center=25.8,137.1`, `dh/dt max 1.77 mm/yr`).
 
-### L1/E2 GPU Erosion (`PlanetErosionPatch` + `assets/shaders/compute/PlanetErosion/`)
-- **Layout:** `ErosionPatch.slang` (48 entry points, `~2.1 s` cook) `__include`s `Erosion/{Bindings,Common,Core,Drainage,Erode,Talus,Lateral,Coastal,Glacial,Amplify,Perturb,Cascade,Fft,Orographic,Audit}.slang`. Host in `applications/PlanetGen/erosion/`; `ddStrata` in `modules/PlanetGeo/` + `assets/shaders/common/Geo/ddStrata.slang`.
-- **Core & Cascade:** 3-level GPU cascade (`1 km -> 250 m -> 125 m`, `ErosionCascadeGpu.cpp`: GPU Felzenszwalb-Huttenlocher EDT SDF, Catmull-Rom bedrock / C2 B-spline upsampling, `EdgeInflow`, `SettleHome()` parity settlement). WaveOps `16×8` register-blocked tiles for Fill, Area (`jacobi` + `exact`), and implicit MFD Braun-Willett stream power (`m=0.5, n=1`).
-- **Operators (all toggleable via `--layers=uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify`):**
-  - **Amplification (`--gpu-amplify`, `0.14 ms`):** A1–A3 Gabor fold fabric + F2 rolling plains + F3 strato/scoria cones + `foldURefMYr` cap `[0.05e-3, 1.0e-3]` + 2-pass WaveOps exact land-mean `U` subtraction (`0` breaks in `--audit`).
-  - **Strata (`ddStrata`, `patch_npz_to_dir.py --emit-strata`):** Fixed basement depth `max(datum - p10 + 1500, 5000)`, normalized cover geometric-mean `K`/`D = 1.0`, lateral thickness jitter + footprint averaging, periglacial `-2 °C` frost weathering.
-  - **Hillslope:** Conservative face-averaged explicit diffusion (auto odd substepping, CFL `<= 0.20`) + `AddIterated` two-material talus (`--talus-passes=8` default; `0` breaks).
-  - **Lateral (`Lateral.slang`):** Resolution-invariant physical `km²` `qScale`, `0.5 * dtScale` across `2×` passes (`0` breaks; feeds S1 `Qs` in S5).
-  - **Coastal (`Coastal.slang`):** Pure-erosion directional wave headland attack + strictly conservative symmetric pairwise face fluxes (`F_ij = -F_ji`) for longshore beach smoothing and low-slope alluvial fan spreading (`0` breaks).
-  - **Glacial (`Glacial.slang`):** Steady-state SIA ice flux (`IceH`), `max(fluvial, glacial)` via `Keys::FluvialCut` (zeroed by `ErosionZeroScalarCS` when fluvial is masked off), un-sourced terminus till removed until S5 (`0` breaks).
-  - **Orographic (`Orographic.slang`):** Toggleable Smith & Barstad (2004) FFT rainshadow (`--orographic-strength`, default `0.0`, `+13 ms` across 3 levels), perimeter-mean `PadRefH` taper, 2-pass WaveOps excess-above-`MinPrecip` land-mean normalization (`precip mean_ratio = 1.0000` on L0/L1/L2).
-- **Validation & Diagnostics (Parts 1, 2 & 4 landed; mailbox `#74–#78`):**
-  - **Audit Ledger (`--audit`, Opus `55ef0ae9`):** GPU reduction after every pass -> `audit.json`. On `cand1_f85` 3-level 500-step (`--lake-fill=0`): **0 breaks** on `Amplify`, `Uplift`, `Fluvial`, `Talus`, `Lateral`, `Coastal`, `Glacial` (only `Diffuse` border-ring wall remains for Opus).
-  - **Input Card (`ErosionIo::WriteInputCard`):** Prints one-page derived-input summary after step 0 + writes `input_card.json` (height, uplift + fab/tect RMS, `K_eff` geo/arith, `D_eff`, precip + mean ratio, climate/ELA, strata histogram, band warnings).
-  - **Part 2 Synthetic Suite (`scripts/erosion/{synthetic_patches,test_erosion_passes}.py`, `6.34 s`):** 9/10 pass (`T1` area `0.000%`, `T2` fill `0.000 m` vs `fastscapelib`, `T3b` stream power `jacobi` `ksn=517` / `p50=500.75` vs `500`, `theta=0.520`, `T4` 2D diffusion `0.85%`, `T5` talus `35.0°`, `T6` orographic `mean=1.0000`, `T7` coastal `0` breaks, `T8` `2x dx` relief `2.0%`, `T9` planted bug). **Open bug caught by T3 (`--area-mode=exact`, `Drainage.slang:601-634`):** cells `> 64` hops from a divide never become `Ready` at `--area-passes=8` and stay stuck at `1 cell`.
-  - **Part 4 Real-Earth DEM Catalog & Process Metrics (`scripts/dem_baseline/`, `94148413`):** 18 Copernicus GLO-90 regions across 6 tectonic/climatic settings (`build/planetgen_captures/2026-12-20/dem_baselines/`), extended `measure_dem.py` (basin-relative `chi`/`ksn`/`chi_r2`, slope mode, 24-bin 2D PSD `psd_beta`, 8-dir flow histogram, Hack's law, width function, hypsometric curve; `test_measure_dem.py` 6/6 pass).
+### L0 -> L1 C++ Patch Extraction (`planet_patch`, `PlanetPatchExtract`, `planet_patch_tests` — Unstaged on `a0d48256`)
+- **Pure-CPU transform library (`applications/PlanetGen/patch/`):** Replaces Python `e0_patch.py` + `patch_npz_to_dir.py` with zero RHI/Vulkan dependency (links `foundation`, `planet_geo`, `content_compiler`).
+  - Discrete stateless transforms (`PatchTransforms.{hpp,cpp}`): `LoadContinuumFrame`, `FloodConnectedOceanSphere` (global L0 8-connected HEALPix BFS separating true ocean from below-sea enclosed continental rift/foreland basins), `FloodConnectedOceanPatch` (2D border-seeded BFS), `SampleGnomonicPatch` (`geo::Healpix` bilinear + 8-neighbor seam fallback + separable Gaussian blur + nematic fold strike), `ComputeEdgeInflow` (Barnes 2014 Priority-Flood + D8 + Kahn's topological area), `DerivePatchFieldsAndStrata` (`ddStrata` JSON normalized to cover geometric-mean `K = 1.0`, `D = 1.0`).
+  - **ContentCompiler integration (`PatchKinds.{hpp,cpp}`):** Registers `planet.ConnectedOceanPatch` and `planet.ExtractContinuumPatch` as `cc::Kind` nodes emitting `cc::field::FieldSamples` (`CpuBytes`) artifacts for `cc::Executor`.
+  - **Foundation SIMD additions (`foundation/include/math/`):** Added unaligned `math::Vector::Load`/`Store` (DX + WASM) and `math::DoubleVector::Load`/`Store` (AVX2 + Scalar).
+  - **SIMD & perf (`PatchTransforms.cpp`):** `math::DoubleVector3x4` gnomonic rays, `math::Vector` 4-wide `GaussianBlur2D` (sequential `d`-outer/`x`-inner vertical pass) + array passes, `foundation::SmallVector` (`kernel` inline 128). Full o8 `cand1_f85` (`768×768`) extraction dropped `2,051 ms -> 620 ms` (`3.31×`, `corr 0.99997` on `start_m`, `0.99989` on `U`, `0.99998` on `basin_fill`, `489` L0 enclosed below-sea basin cells detected).
+  - **Verification:** `ninja-clang-cl` Release `0` warnings; `planet_patch_tests` `6/6` pass (`2 ms`); `math_double_scalar_tests` `13/13` pass (`8 ms`); `PlanetErosionPatch` smoke run on C++-extracted `cpp_patch_cand1_f85` under `--validation-full` exited `0` with `0` errors.
 
-### Next Steps
-1. **Opus active:** `Diffuse` border boundary rule, `fastscapelib` differential core test, and **S1** (single-grain Yuan 2019 `Qs` + deleting lake fill, noting the `exact` area bug in `#78`).
-2. **Neon next (after Opus S1):** Composition Ladder (Part 3 golden runs), S2 (lake trapping checks), and S3 (2 marine grain sizes sand+mud + rock-dependent `G`), then global tiled GPU erosion and `PlanetView` T0–T2.
-3. **Parked:** `jacobi` 500-step determinism drift (`exact` is bit-identical once `AreaPasses` covers path length).
+### L1/E2 GPU Erosion (`PlanetErosionPatch` + `assets/shaders/compute/PlanetErosion/`)
+- **Status (`a0d48256`, Opus Rounds 2–6):** Opus landed S1 single-grain Yuan 2019 `Qs` (`--deposition-g=1`, `--lake-fill` removed), Roering nonlinear creep + stochastic rounding (`AddUnbiased`), coarse-level `K` calibration (`--level-k-scale`), basin-fill external sediment supply (`SedSupply`), high-ground-weighted block-mean anchoring (`--anchor-block=8`), S2 fill-spill-merge lakes (`ErosionLakes.{hpp,cpp}`, single outlet + MFD deltas, `lake_state.npy` where code `3` = dry closed-basin floor, default `--lake-every=1 --area-passes=64`), `Coastal.slang` surface-height alluvial fans, and coarse-guided fine borders (`--edge-follow=1`, suite **16/16**, `0` validation messages).
+- **Mailbox:** `#89` answered `#83` and `#88` (`atlas` NE basin check, `7–8.3 km` start height decomposition, `U < 0` Eulerian decomposition); `#90` reports `planet_patch` + `foundation/include/math` `Load`/`Store`.
+
+### Next Steps (Independent of Opus's Downstream Erosion)
+1. **L0 / Upstream backlog (author's pick):**
+   - Port order-6 `climate_visdev` pass into a C++ `planet.ProjectClimate` transform (and `cc::Kind`) so `precip.npy`, `wind_x`, `wind_y`, and `sea_level_temp_c` come straight out of `PlanetPatchExtract`.
+   - Wire `FloodConnectedOceanSphere` into `PlanetContinuumSphere` (`SphereScene.cpp` / `Visual.slang`) so L0 atlases and raw captures separate inland seas/evaporite basins from ocean at capture time.
+   - L0 heat-rift cleanup (`SphereRifts.cpp`: include dynamic rifts in `dt`, natural rift walk termination, strength-aware core, rift-end swell) and/or label-only exhumed metamorphic surface stamping.
+   - Extract shared Priority-Flood template into `foundation` / `PlanetGeo` (once Opus finishes editing `ErosionFlood.hpp`).
+2. **Later:** Part 3 composition ladder, S3 marine grain sizes (sand + mud) + rock-dependent `G`, global tiled GPU erosion, `PlanetView` T0–T2.
 
 ---
 
