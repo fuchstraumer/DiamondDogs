@@ -7,8 +7,8 @@
 #include "containers/SmallVector.hpp"
 #include "FramePlan.hpp"
 #include "FrameTarget.hpp"
+#include "HostRows.hpp"
 #include "LoomFrame.hpp"
-#include "RasterRecording.hpp"
 #include "TargetExtents.hpp"
 #include "GpuTimers.hpp"
 #include "LoomGraph.hpp"
@@ -18,6 +18,7 @@
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
 #include "ShaderProgram.hpp"
+#include "record/RasterRecording.hpp"
 #include <vulkan/vulkan_core.h>
 #include <atomic>
 #include <cstdint>
@@ -29,8 +30,8 @@
 
 class ResourceContext;
 
-// The Vulkan backend's state. Realize.cpp builds it, Tick.cpp runs it, GraphImpl.cpp tears it down. Every array is sized
-// at Realize, so a Tick allocates nothing.
+// The Vulkan backend's state. Realize.cpp builds it, tick/ and record/ run it, GraphImpl.cpp tears it down. Every
+// array is sized at Realize, so a Tick allocates nothing.
 namespace loom
 {
     class DiagnosticSink;
@@ -125,10 +126,22 @@ namespace loom
         rhi::ResourceFuture<GraphicsResource> Future;
     };
 
+    // The object of one host-written row for one frame slot, and its mapped memory (an empty future until the object
+    // exists). The memory is coherent, so a write needs no flush.
+    struct HostCopy
+    {
+        rhi::ResourceFuture<GraphicsResource> Future;
+        rhi::ResourceFuture<void*> Mapped;
+    };
+
     struct GraphImpl;
 
+    // The object of a host-written row that frame `frame_index` reads
+    [[nodiscard]] const HostCopy& HostCopyOf(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept;
+
     // The object of one copy (CompiledData::CopyRows) of a resource row: a row's first copy is the row's own future,
-    // and a ring's other copies follow every row (CompiledData::RowCount). Not for a frame-target row.
+    // and a ring's other copies follow every row (CompiledData::RowCount). A host-written row gives the object of this
+    // frame's slot. Not for a frame-target row.
     [[nodiscard]] const rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(const GraphImpl& graph, int32_t copy) noexcept;
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(GraphImpl& graph, int32_t copy) noexcept;
 
@@ -191,6 +204,10 @@ namespace loom
         std::vector<PassControl> Controls;
         std::vector<uint64_t> UnknownTriggers;          // keys Trigger reported as LM706, each once
         ParamsStore Params;
+        // CpuAccess::Upload buffers: the contents, and HostCopies[host row * FrameSlots.size() + frame slot]. Their Rows
+        // entries have no future.
+        HostRows Host;
+        std::vector<HostCopy> HostCopies;
         FramePlan Plan;
 
         // Tick's scratch, sized at Realize

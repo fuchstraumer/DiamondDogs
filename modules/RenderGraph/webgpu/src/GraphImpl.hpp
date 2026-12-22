@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_LOOM_WEBGPU_GRAPH_IMPL_HPP
 #include "CompiledGraph.hpp"
 #include "FramePlan.hpp"
+#include "HostRows.hpp"
 #include "LoomGraph.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceFuture.hpp"
@@ -107,6 +108,7 @@ namespace loom
         std::vector<PassControl> Controls;
         std::vector<uint64_t> UnknownTriggers;          // keys Trigger reported as LM706, each once
         ParamsStore Params;
+        HostRows Host;          // CpuAccess::Upload buffers. One slot: the queue orders its writes with the submits
         FramePlan Plan;
 
         // Tick's scratch, sized at Realize

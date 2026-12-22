@@ -22,6 +22,8 @@ namespace loom
 
     // Writes the params bytes of each running pass that takes constants in a uniform buffer into the shared buffer.
     // All of them go before the commands that read them are recorded.
+    // Writes what the host-written rows' buffers have not seen yet
+    void FlushHostRows(GraphImpl& graph);
     void UploadParams(GraphImpl& graph);
 
     // Builds a bind group only for a (pass, phase, group) with a row whose epoch changed since the last build, or

@@ -124,16 +124,27 @@ Public API: `vulkan/include/LoomGraph.hpp` (`Graph`, `RealizeInputs`, `ShaderLim
 
 `Realize` never blocks. Call `Graph::Ready()` to poll until all resources and pipelines are ready. The `Graph` destructor blocks until the last submit and any pending presents finish.
 
+**Supply a pending future. Do not wait for it first.** Move the creation future into `Graph::Supply`: the graph skips the passes that read the import until the object exists, and its submit waits for the upload on the GPU. A failed creation is LM702. The app still owns the object, and the future that names it is now in the graph. Before the graph goes, read the handles back with `BufferOf` and `ImageOf`; after it goes, destroy them. A row that does not exist yet gives a null handle, and `ResourceContext` frees that object at its shutdown.
+
+**Data that the CPU writes: `Graph::Write`.** Declare the buffer with `CpuAccess::Upload`, then call `graph.Write(key, bytes)` when the data changes. Do not use a ring of imports with `SetBufferData`, `Wait` and `Supply`: it blocks the CPU, makes Tick write descriptors again, and cannot work on WebGPU.
+- `Write` replaces the first `bytes.size()` bytes and keeps the rest (0 before any write). It copies the bytes and never blocks. The same bytes again are no change, so `WhenInputsChange` readers do not run.
+- The buffer keeps its last contents. Its readers skip until the first `Write`, so `Ready()` stays false until then. A write with no bytes counts.
+- Vulkan makes one mapped buffer per frame slot, and Tick copies in what the slot has not seen. WebGPU has one buffer and uses `Queue::WriteBuffer`. `HostRows` (`include/HostRows.hpp`) holds the contents.
+- Passes only read it (LM508), and it has no history (LM126). A wrong key or too many bytes is LM708, once per key.
+- For large data that the GPU reads many times and the CPU writes rarely, supply a device-local import instead.
+
 ### Tick
-`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame:
+`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame, `Graph::Tick` (`LoomGraph.cpp`) runs these steps. Each step names its file in `vulkan/src`:
 1. Check frame slot availability against the timeline semaphore.
-2. Retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
-3. Poll resource futures and pipeline compile states.
-4. Run `DecideRuns` and check `ParamsStore`.
-5. Acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
-6. Run `PlanBarriers` and update descriptor sets only for rows whose epoch changed.
-7. Record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
-8. Submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores), present targets, and commit run state.
+2. `tick/Targets`: retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
+3. `tick/Polling`: poll resource futures and pipeline compile states.
+4. Core: run `DecideRuns` and check `ParamsStore`.
+5. `tick/Targets`: acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
+6. Core: run `PlanBarriers`. `tick/Uploads`: copy the pending host-written rows into this frame slot's buffers, and update descriptor sets only for rows whose epoch changed.
+7. `record/Passes` and `record/Barriers`: record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
+8. `tick/Submit`: submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores). `tick/Targets`: present the targets. Then commit the run state.
+
+Each source file has a header of the same name. `record/RecordContext.cpp` is the exception: its header is public (`vulkan/include`).
 
 ### Frame Targets & Loop
 `include/FrameTarget.hpp` abstracts presentation (`OffscreenFrameTarget` for headless/tests; `SwapchainFrameTarget` in `loom_vulkan_platform` wrapping PlatformSystem's `Swapchain` with optional `VK_EXT_swapchain_maintenance1` present fences).

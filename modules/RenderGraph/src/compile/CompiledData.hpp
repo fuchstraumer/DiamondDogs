@@ -209,6 +209,19 @@ namespace loom
         return static_cast<int32_t>(data.Frozen.Resources.size()) + target.Value;
     }
 
+    // A declared buffer with CpuAccess::Upload: Graph::Write fills it (HostRows.hpp)
+    [[nodiscard]] inline bool IsHostWrittenRow(const CompiledData& data, int32_t row) noexcept
+    {
+        if (row >= static_cast<int32_t>(data.Frozen.Resources.size()))
+        {
+            return false;
+        }
+
+        const FrozenResource& resource = data.Frozen.Resources[row];
+        const bool declaredBuffer = resource.Kind == ResourceKind::Buffer && resource.Origin == ResourceOrigin::Declared;
+        return declaredBuffer && data.Frozen.Buffers[resource.DeclarationIndex].Cpu == CpuAccess::Upload;
+    }
+
     // A frame target is an image row too
     [[nodiscard]] inline bool IsImageRow(const CompiledData& data, int32_t row) noexcept
     {

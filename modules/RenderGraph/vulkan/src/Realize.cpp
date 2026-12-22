@@ -743,6 +743,29 @@ namespace
         }
     }
 
+    // Each host-written row's objects, one per frame slot, in persistently mapped memory. PollRows asks for the mapping.
+    void CreateHostCopies(GraphImpl& graph)
+    {
+        const size_t slotCount = graph.FrameSlots.size();
+        graph.HostCopies.reserve(static_cast<size_t>(graph.Host.Count()) * slotCount);
+
+        for (int32_t hostRow = 0; hostRow < graph.Host.Count(); ++hostRow)
+        {
+            const int32_t row = graph.Host.RowOf(hostRow);
+            BufferCreateInfo info = RowBufferInfo(graph, row);
+            info.Domain = ResourceDomain::CPUToGPU;
+            info.Flags = ResourceCreationFlags::PersistentlyMapped;
+            info.Size = graph.Host.ByteSizeOf(hostRow);
+
+            for (size_t slot = 0u; slot < slotCount; ++slot)
+            {
+                const std::string name = std::format("{} slot {}", graph.Compiled.Data().Frozen.Resources[row].Key.Name, slot);
+                info.Name = name;
+                graph.HostCopies.push_back(HostCopy{ .Future = graph.Resources.CreateBuffer(info, {}), .Mapped = {} });
+            }
+        }
+    }
+
     // The copies of each history ring after its first, made like the first (same create info, a numbered name).
     void CreateHistoryCopies(GraphImpl& graph)
     {
@@ -1139,6 +1162,8 @@ namespace
     {
         const CompiledData& data = graph.Compiled.Data();
         const int32_t resourceCount = static_cast<int32_t>(data.Frozen.Resources.size());
+        graph.Host.Prepare(graph.Compiled, static_cast<int32_t>(graph.FrameSlots.size()));
+        CreateHostCopies(graph);
         graph.Rows.resize(resourceCount);
         graph.Views.resize(data.Frozen.Views.size());
         graph.States.assign(data.RowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
@@ -1171,6 +1196,14 @@ namespace
             if (IsTargetSized(data, row))
             {
                 graph.Rows[row].Owned = true;
+                continue;
+            }
+
+            // CreateHostCopies made its objects, one per frame slot
+            if (graph.Host.IndexOf(row) >= 0)
+            {
+                graph.Rows[row].Owned = true;
+                graph.States[row].Epoch = 1u;
                 continue;
             }
 

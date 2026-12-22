@@ -365,6 +365,44 @@ namespace loom::order
         }
     }
 
+    void CheckHostRowWrites(OrderContext& context)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());
+
+        for (int32_t passIdx = 0; passIdx < context.PassCount; ++passIdx)
+        {
+            for (const PassAccess& access : context.PassAccesses[passIdx])
+            {
+                const bool writes = access.Access == ResourceAccess::Write || access.Access == ResourceAccess::ReadWrite;
+
+                if (!writes || access.Slot.Value >= resourceCount)
+                {
+                    continue;
+                }
+
+                const FrozenResource& resource = context.Frozen.Resources[access.Slot.Value];
+                const bool declaredBuffer = resource.Kind == ResourceKind::Buffer && resource.Origin == ResourceOrigin::Declared;
+
+                if (!declaredBuffer || context.Frozen.Buffers[resource.DeclarationIndex].Cpu != CpuAccess::Upload)
+                {
+                    continue;
+                }
+
+                const Diagnostic diagnostic
+                {
+                    .Code = DiagnosticCode::LM508,
+                    .Severity = DiagnosticSeverity::Error,
+                    .Where = access.Where,
+                    .OtherWhere = resource.Where,
+                    .Pass = context.Frozen.Passes[passIdx].Key,
+                    .Resource = resource.Key
+                };
+
+                context.Sink.Report(diagnostic);
+            }
+        }
+    }
+
     int32_t HistoryDepthOfSlot(const OrderContext& context, ResourceSlot slot)
     {
         const int32_t resourceCount = static_cast<int32_t>(context.Frozen.Resources.size());

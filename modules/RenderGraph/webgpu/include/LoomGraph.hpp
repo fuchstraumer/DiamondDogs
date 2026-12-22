@@ -106,6 +106,12 @@ namespace loom
             setParams(params.ToRef(), std::as_bytes(std::span{ &value, 1u }), static_cast<uint32_t>(alignof(T)), where);
         }
 
+        // The contents of a declared buffer with CpuAccess::Upload, from its first byte. Copies the bytes and never blocks;
+        // the next Tick that submits passes them on. The buffer keeps what no Write replaces, and its readers skip until
+        // the first Write (one with no bytes counts). LM708 for another key, or for more bytes than the buffer has.
+        void Write(ResourceKey<Buffer> resource, std::span<const std::byte> bytes,
+                   std::source_location where = std::source_location::current());
+
         // An imported buffer's object. Supply again to replace it: the new future starts a new epoch. The supplier
         // keeps owning the buffer. A key that is not an imported buffer of this graph is ignored.
         void Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future);

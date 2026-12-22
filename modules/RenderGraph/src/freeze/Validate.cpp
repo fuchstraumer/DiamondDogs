@@ -54,6 +54,13 @@ namespace loom::freeze
         {
             ReportMissing(context, "NoHistoryAction", decl.Where);
         }
+
+        if (buffer.Cpu == CpuAccess::Upload && (buffer.HistoryDepth > 0 || buffer.NoHistoryAction != OnNoHistory::Invalid))
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM126, decl.Where);
+            diag.Resource = buffer.Key.ToRef();
+            context.Sink.Report(diag);
+        }
     }
 
     void CheckImage(FreezeContext& context, const DeclarationRecord<ImageDeclaration>& decl)

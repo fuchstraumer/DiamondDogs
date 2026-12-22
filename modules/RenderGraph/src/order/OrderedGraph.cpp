@@ -76,6 +76,7 @@ namespace loom
             CheckReadsBeforeWrites(context, collated, positions, hazardSlots);
             CheckFrameStartSources(context, collated);
             CheckPredicatedHistoryWrites(context);
+            CheckHostRowWrites(context);
 
             // if we found hazards, then we can't return a valid ordered graph
             if (context.Sink.ErrorCount() != errorsBefore)

@@ -2600,11 +2600,15 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, chain.Families);
     vkBufferInfo.pNext = chain.PNext;
 
+    // the owner of a persistent mapping writes with no call that could flush. every buffer has a coherent memory type
+    const bool persistentlyMapped = HasFlag(buffer_info.Flags, ResourceCreationFlags::PersistentlyMapped);
+    const VkMemoryPropertyFlags requiredMemory = persistentlyMapped ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0u;
+
     const VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(buffer_info.Domain, buffer_info.Flags),
         ToVmaMemoryUsage(buffer_info.Domain),
-        0u,
+        requiredMemory,
         0u,
         UINT32_MAX,
         VK_NULL_HANDLE,
