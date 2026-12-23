@@ -29,6 +29,9 @@ namespace
         std::vector<float> Values;
     };
 
+    // The layered cover of a plain where nothing was worn off yet. Real platforms carry 1 to 5 km.
+    constexpr float k_FullCoverM = 3000.0f;
+
     [[nodiscard]] bool ReadFileBytes(const std::filesystem::path& path, std::vector<char>& out_bytes);
     [[nodiscard]] bool ReadNpyAsFloat(const std::filesystem::path& path, NpyArray& out_array);
     [[nodiscard]] bool ParseNumberField(std::string_view json, std::string_view key, double& out_val);
@@ -180,6 +183,16 @@ namespace planet::erosion
         out_patch.SeafloorH.resize(cellCount, 0.0f);
         out_patch.InitialSediment.assign(cellCount, 0.0f);
         out_patch.InitialWear.assign(cellCount, 0.0f);
+        out_patch.InitialIce.assign(cellCount, 0.0f);
+        out_patch.InitialRise.assign(cellCount, 0.0f);
+        out_patch.CoverM.resize(cellCount, 0.0f);
+
+        // The planet's own wear took the cover first.
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            out_patch.CoverM[i] = std::max(k_FullCoverM - (1000.0f * out_patch.ExhumationKm[i]), 0.0f);
+        }
+
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
 
         for (size_t i = 0u; i < cellCount; ++i)
@@ -284,6 +297,10 @@ namespace planet::erosion
             "  \"wind_x\": {:.4f},\n"
             "  \"wind_y\": {:.4f},\n"
             "  \"uplift_scale\": {:.4f},\n"
+            "  \"rebound\": {},\n"
+            "  \"plate_km\": {},\n"
+            "  \"lake_min_depth_m\": {},\n"
+            "  \"lake_mud\": {},\n"
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
             "  \"glacial_strength\": {:.4f},\n"
@@ -346,6 +363,10 @@ namespace planet::erosion
             options.HasWindOverride ? options.WindX : patch.WindX,
             options.HasWindOverride ? options.WindY : patch.WindY,
             options.UpliftScale,
+            options.ReboundStrength,
+            options.PlateKm,
+            options.LakeMinDepthM,
+            options.LakeMud,
             options.PrecipScale,
             options.MaxDevM,
             options.GlacialStrength,

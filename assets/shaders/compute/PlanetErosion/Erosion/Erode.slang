@@ -112,8 +112,11 @@ internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
     // asinh(dx / r) - asinh(headM / r) with r = sqrt(areaIn), written so that areaIn = 0 is allowed
     const float riverGrowth = log((dx + sqrt((dx * dx) + areaIn)) / (headM + sqrt((headM * headM) + areaIn)));
     const float riverTime = riverGrowth + (headM / sqrt(areaIn + (headM * headM)));
-    // Gentle ground needs a larger area to start a stream, so its streams are further apart.
-    const float startM = sqrt(max(Uniforms.ChannelHeadCM2, 0.0)) / max(steepest, 1.0e-4);
+    // Gentle ground needs a larger area to start a stream, so its streams are further apart. ChannelHeadWeight starts one at
+    // ChannelHeadAreaM2 on any slope, which limits the distance.
+    const bool byArea = Uniforms.ChannelHeadAreaM2 > 0.0;
+    const float slopeM = (Uniforms.ChannelHeadCM2 > 0.0 || !byArea) ? (sqrt(max(Uniforms.ChannelHeadCM2, 0.0)) / max(steepest, 1.0e-4)) : dx;
+    const float startM = byArea ? min(slopeM, sqrt(Uniforms.ChannelHeadAreaM2)) : slopeM;
     const float laneM = clamp(startM, headM, dx);
     const float laneIn = areaIn * laneM / dx;
     const float laneStart = sqrt(laneIn + (laneM * headM));

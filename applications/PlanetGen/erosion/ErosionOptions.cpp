@@ -29,7 +29,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 11> k_TuningKnobs
+    constexpr std::array<TuningKnob, 15> k_TuningKnobs
     {
         TuningKnob{ "--ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "ice gain per year per metre above the snow line" },
         TuningKnob{ "--ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "most ice a cell gains, m/yr" },
@@ -41,6 +41,10 @@ namespace
         TuningKnob{ "--frost-k", &planet::erosion::RunOptions::FrostKBoost, 0.0, 10.0, "extra rock weakness at -2 C" },
         TuningKnob{ "--frost-creep", &planet::erosion::RunOptions::FrostDiffBoost, 0.0, 10.0, "extra soil creep at -2 C" },
         TuningKnob{ "--frost-talus", &planet::erosion::RunOptions::FrostTalusCut, 0.0, 0.9, "how much gentler scree gets at -2 C" },
+        TuningKnob{ "--rebound", &planet::erosion::RunOptions::ReboundStrength, 0.0, 1.1, "isostatic rebound of the first level; 1 = physical, 0 = off" },
+        TuningKnob{ "--plate-km", &planet::erosion::RunOptions::PlateKm, 0.0, 120.0, "elastic thickness of the plate that spreads it; 0 = each cell alone" },
+        TuningKnob{ "--lake-min-depth", &planet::erosion::RunOptions::LakeMinDepthM, 0.0, 1.0e6, "m; a lake at least this deep is handed to the next level, a smaller one is a seasonal pond" },
+        TuningKnob{ "--lake-mud", &planet::erosion::RunOptions::LakeMud, 0.0, 1000.0, "how fast mud levels out under lakes; 1 = default, 0 = off" },
         TuningKnob{ "--anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "fastest anchor correction, mm/yr" },
     };
     void PrintUsage();
@@ -53,6 +57,7 @@ namespace planet::erosion
         return RunOptions
         {
             .PatchDir = {},
+            .ParentDir = {},
             .OutputDir = {},
             .StrataModelPath = std::nullopt,
             .Steps = 200,
@@ -66,7 +71,7 @@ namespace planet::erosion
             .TalusPasses = 8,
             .MfdExponent = 1.1,
             .PerturbM = 5.0,
-            .BaseK = 4.5e-6,
+            .BaseK = 7.0e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
             .BaseDiffusivity = 0.3,
@@ -107,16 +112,22 @@ namespace planet::erosion
             .OrographicMinPrecip = 0.15,
             .ShelfWidthKm = 80.0,
             .UpliftScale = 1.0,
+            .ReboundStrength = 1.0,
+            .PlateKm = 40.0,
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
             .AnchorBlock = 0,
+            .ParentAnchorBlock = 0,
             .AnchorMaxMmYr = 2.0,
             .Lakes = true,
             .LakeTrap = true,
             .LakeEvery = 1,
             .LakeEvapM = 1.2,
             .LakeSeepScale = 1.0,
+            .LakeMinDepthM = 10.0,
+            .LakeMud = 1.0,
             .EdgeFollow = true,
+            .RecordFrames = false,
             .RecordFromStep = 0,
             .CascadeLevels = 1,
             .RoiCenterX = 0.5,
@@ -179,6 +190,10 @@ namespace planet::erosion
             if (key == "--patch-dir")
             {
                 out_options.PatchDir = std::filesystem::path{ val };
+            }
+            else if (key == "--parent-dir")
+            {
+                out_options.ParentDir = std::filesystem::path{ val };
             }
             else if (key == "--out")
             {
@@ -591,11 +606,19 @@ namespace planet::erosion
                     return false;
                 }
             }
+            else if (key == "--parent-anchor-block")
+            {
+                if (!ParseInt32(val, out_options.ParentAnchorBlock) || out_options.ParentAnchorBlock < 0)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: invalid --parent-anchor-block '{}'\n", val);
+                    return false;
+                }
+            }
             else if (key == "--cascade-levels")
             {
-                if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 4)
+                if (!ParseInt32(val, out_options.CascadeLevels) || out_options.CascadeLevels < 1 || out_options.CascadeLevels > 5)
                 {
-                    std::cerr << std::format("PlanetErosionPatch: invalid --cascade-levels '{}' (use 1..3)\n", val);
+                    std::cerr << std::format("PlanetErosionPatch: invalid --cascade-levels '{}' (use 1..4, or 2..5 with --parent-dir)\n", val);
                     return false;
                 }
             }
@@ -756,7 +779,7 @@ namespace planet::erosion
                 if (!ParseLayerMask(val, out_options.LayerMask))
                 {
                     std::cerr << std::format(
-                        "PlanetErosionPatch: invalid --layers '{}' (use comma-separated uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,all,none)\n",
+                        "PlanetErosionPatch: invalid --layers '{}' (use comma-separated uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,rebound,all,none)\n",
                         val);
                     return false;
                 }
@@ -783,6 +806,15 @@ namespace planet::erosion
         {
             std::cerr << "PlanetErosionPatch: --patch-dir and --out are required\n";
             PrintUsage();
+            return false;
+        }
+
+        const int32_t parentLevels = out_options.ParentDir.empty() ? 0 : 1;
+
+        if ((out_options.CascadeLevels <= parentLevels) || (out_options.CascadeLevels > parentLevels + 4))
+        {
+            std::cerr << std::format("PlanetErosionPatch: --cascade-levels={} is out of range (use 1..4, or 2..5 with --parent-dir)\n",
+                                     out_options.CascadeLevels);
             return false;
         }
 
@@ -890,6 +922,10 @@ namespace
             {
                 mask |= k_LayerAmplify;
             }
+            else if (token == "rebound")
+            {
+                mask |= k_LayerRebound;
+            }
             else
             {
                 return false;
@@ -921,7 +957,7 @@ namespace
             "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
             "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
-            "  --base-k=F               Base stream-power erodibility, one value for every level (default 4.5e-6)\n"
+            "  --base-k=F               Base stream-power erodibility, one value for every level (default 7e-6)\n"
             "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
             "  --stream-n=F             Stream-power slope exponent n, only 1 (default 1.0)\n"
             "  --diffusivity=F          Level-0 hillslope diffusivity in m^2/yr (default 0.3)\n"
@@ -945,8 +981,11 @@ namespace
             "  --lake-evap-m=F          lake evaporation at 20 C, m/yr (default 1.2)\n"
             "  --lake-seep-scale=F      multiplier on the rock seepage table (default 1)\n"
             "  --anchor-block=N         fine levels: U correction keeps each NxN-coarse-cell block mean on the coarse level, 0=off (default 0)\n"
+            "  --parent-dir=<folder>    patch with larger cells around --patch-dir; it runs first, as level 0, and gives border ground, water,\n"
+            "                           sediment and rain through time\n"
+            "  --parent-anchor-block=N  like --anchor-block, for the patch of --patch-dir under its parent (default 0 = off)\n"
             "  --edge-follow=0|1        debug: 0 = the border of a fine level never moves (default 1)\n"
-            "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level (default 1)\n"
+            "  --cascade-levels=N       Multi-level GPU cascade count 1..4; 4 zooms x2 at every level; one more with --parent-dir (default 1)\n"
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"
@@ -972,7 +1011,7 @@ namespace
             "  --orographic-min-precip=F Minimum effective normalized precip (default 0.15)\n"
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n"
             "  --audit                  Run the mass ledger per pass and write audit.json (slower)\n"
-            "  --layers=LIST            Comma-separated active layers (uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,all,none)\n";
+            "  --layers=LIST            Comma-separated active layers (uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,rebound,all,none)\n";
 
         const planet::erosion::RunOptions defaults = planet::erosion::DefaultOptions();
         std::cerr << "Tuning knobs:\n";

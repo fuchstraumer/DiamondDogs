@@ -198,6 +198,8 @@ namespace planet::patch
         // Load elevation (prefer unified elevation, fall back to Airy + ocean_elev + flexure + dyn_topo)
         std::vector<float> elevNow;
         std::vector<float> elevPrev;
+        std::vector<float> elevNext;
+        const bool hasNext = chosenFrame + 1 < frameCount;
         const bool hasElevInArchive = archive.has_value() && archive->FindChannel("elevation").has_value();
         const bool hasElevMeta = meta.contains("elevation_file") && meta["elevation_file"].is_string();
 
@@ -206,7 +208,8 @@ namespace planet::patch
             const std::filesystem::path elevFile = hasElevMeta ? meta["elevation_file"].get<std::string>() : "elevation_frames.f32";
 
             if (!ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame, out.CellCount, 1, elevNow) ||
-                !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame - 1, out.CellCount, 1, elevPrev))
+                !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame - 1, out.CellCount, 1, elevPrev) ||
+                (hasNext && !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame + 1, out.CellCount, 1, elevNext)))
             {
                 return std::unexpected(PatchError::MissingField);
             }
@@ -321,6 +324,20 @@ namespace planet::patch
                 out.ElevationAboveSeaKm[idx] = hNow;
                 out.UpliftMmYr[idx] = (hNow > 0.0f) ? ((hNow - hPrev) / static_cast<float>(out.DtMy)) : 0.0f;
             }
+        }
+
+        if (!elevNext.empty())
+        {
+            const nlohmann::json& nextJson = framesJson[static_cast<size_t>(chosenFrame + 1)];
+            const float seaRise = static_cast<float>(nextJson.value("sea_level_km", -0.5) - seaNow);
+            const float invNextMy = static_cast<float>(1.0 / std::max(nextJson.value("t_my", 0.0) - tNow, 1.0e-6));
+
+            for (size_t i = 0u; i < elevNext.size(); ++i)
+            {
+                elevNext[i] = (elevNext[i] - elevNow[i] - seaRise) * invNextMy;
+            }
+
+            KeepLastingUplift(elevNext, out.UpliftMmYr);
         }
 
         // Damage & rock family -> KMult
@@ -575,6 +592,17 @@ namespace planet::patch
 
         stats.EnclosedBasinCells = stats.TotalBelowSeaCells - stats.ConnectedOceanCells;
         return stats;
+    }
+
+    void KeepLastingUplift(std::span<const float> next_rate, std::span<float> io_uplift)
+    {
+        for (size_t i = 0u; i < io_uplift.size(); ++i)
+        {
+            const float last = io_uplift[i];
+            const float next = next_rate[i];
+            const float smaller = (std::abs(next) < std::abs(last)) ? next : last;
+            io_uplift[i] = (last * next > 0.0f) ? smaller : 0.0f;
+        }
     }
 
     void GrowOceanToShore(int32_t width,

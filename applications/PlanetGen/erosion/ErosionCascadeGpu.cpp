@@ -2,6 +2,7 @@
 #include "ErosionCascade.hpp"
 #include "ErosionGpu.hpp"
 #include "ErosionGraph.hpp"
+#include "ErosionInheritedLakes.hpp"
 #include "ErosionTypes.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
@@ -15,6 +16,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iostream>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -51,6 +54,74 @@ namespace
                                      loom::ResourceKey<loom::Buffer> out_key,
                                      size_t out_count,
                                      std::vector<float>& out_field);
+
+    // The place of a node in its parent's grid, in cells of the parent, and how many of its cells fit along one of them.
+    struct NodePlace
+    {
+        int32_t X0;
+        int32_t Y0;
+        int32_t Zoom;
+    };
+
+    [[nodiscard]] bool FindNodePlace(const planet::erosion::PatchData& parent, const planet::erosion::PatchData& node, NodePlace& out_place);
+
+    // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
+    // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
+    void BuildAnchorTarget(const planet::erosion::PatchData& coarse_patch,
+                           const planet::erosion::LevelOutputs& coarse_final,
+                           const NodePlace& place,
+                           int32_t block_coarse,
+                           double fine_span_yr,
+                           planet::erosion::PatchData& fine);
+
+    // Fills fine.EdgeCells, EdgeFrameYr and EdgeFrameH: the path of each border cell from its start height to the coarse
+    // level's final ground, through the coarse frames. Both levels end at the same time.
+    void BuildEdgeHistory(const planet::erosion::PatchData& coarse_patch,
+                          const planet::erosion::LevelOutputs& coarse_final,
+                          double fine_span_yr,
+                          planet::erosion::PatchData& fine);
+
+    // Bilinear values of the coarse level's frames of one field at the cells of the fine level, and their times since the
+    // fine level started. Leaves both empty when the coarse level has no such field.
+    void ResampleFrames(const planet::erosion::PatchData& coarse_patch,
+                        const planet::erosion::LevelOutputs& coarse_final,
+                        const std::vector<std::vector<float>>& coarse_frames,
+                        double fine_span_yr,
+                        const planet::erosion::PatchData& fine,
+                        std::vector<double>& out_yr,
+                        std::vector<std::vector<float>>& out_frames);
+
+    // Fills fine.InflowCells and the inflow frames, and sets EdgeInflow to the first frame: the water and sediment that the
+    // coarse level routes from a cell outside the fine patch into a cell inside it, through the coarse frames. Also fills
+    // OutletCells and OutletFrameM2, which close the border where a river comes in.
+    void BuildEdgeInflow(const planet::erosion::PatchData& coarse_patch,
+                         const planet::erosion::LevelOutputs& coarse_final,
+                         double fine_span_yr,
+                         planet::erosion::PatchData& fine);
+
+    // A place in the coarse level's grid, in cells between cell centres.
+    struct CoarsePlace
+    {
+        int32_t X;
+        int32_t Y;
+        double Tx;
+        double Ty;
+    };
+
+    // The place of (fine_x, fine_y), in cells of the fine level from its corner.
+    [[nodiscard]] CoarsePlace FindCoarsePlace(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine, double fine_x, double fine_y);
+    // Bilinear value of a coarse field.
+    [[nodiscard]] double SampleCoarse(const planet::erosion::PatchData& coarse_patch, std::span<const float> field, const CoarsePlace& place);
+    // The highest lake level among the four coarse cells around a place. The caller compares it with the ground, so the shore
+    // follows the fine ground.
+    [[nodiscard]] float LakeLevelNear(const planet::erosion::PatchData& coarse_patch, std::span<const float> lake_levels, const CoarsePlace& place);
+
+    // Fills fine.ParentLakes and OutletFrameLakeM. Leaves both empty when no large lake of the coarse level touches the patch.
+    void BuildParentLakes(const planet::erosion::PatchData& coarse_patch,
+                          const planet::erosion::LevelOutputs& coarse_final,
+                          const NodePlace& place,
+                          double fine_span_yr,
+                          planet::erosion::PatchData& fine);
 }
 
 namespace planet::erosion
@@ -193,7 +264,6 @@ namespace planet::erosion
         fine.WindX = coarse_patch.WindX;
         fine.WindY = coarse_patch.WindY;
         fine.SeaLevelTempC = coarse_patch.SeaLevelTempC;
-        fine.ParentDxM = coarse_patch.DxM;
         fine.HasStrata = coarse_patch.HasStrata;
         fine.StrataGpu = coarse_patch.StrataGpu;
         fine.StartH.resize(fineCount, 0.0f);
@@ -217,6 +287,9 @@ namespace planet::erosion
             upsample(coarse_start.BedrockH, 0.0f, false, true, bedFine) &&
             upsample(coarse_start.SedimentH, 0.0f, true, false, sedFine) &&
             upsample(coarse_start.WearH, 0.0f, true, false, fine.InitialWear) &&
+            upsample(coarse_start.RockRise, 0.0f, false, false, fine.InitialRise) &&
+            upsample(coarse_patch.CoverM, 0.0f, true, false, fine.CoverM) &&
+            upsample(coarse_start.IceH, 0.0f, true, false, fine.InitialIce) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
             upsample(coarse_patch.SedSupply, 0.0f, true, false, fine.SedSupply) &&
             upsample(coarse_patch.KMult, 0.05f, true, false, fine.KMult) &&
@@ -261,6 +334,7 @@ namespace planet::erosion
                     fine.OceanBase[idx] = 0.0f;
                     fine.StartH[idx] = floorM;
                     fine.InitialSediment[idx] = 0.0f;
+                    fine.InitialIce[idx] = 0.0f;
                     fine.CoarseRefH[idx] = floorM;
                     fine.SeafloorH[idx] = floorM;
                 }
@@ -278,6 +352,41 @@ namespace planet::erosion
         }
 
         out_fine = std::move(fine);
+        return true;
+    }
+
+    bool ConnectToParent(const PatchData& parent, const LevelOutputs& parent_state, const ParentLink& link, PatchData& io_node)
+    {
+        NodePlace place{};
+
+        if (!FindNodePlace(parent, io_node, place))
+        {
+            return false;
+        }
+
+        io_node.ParentDxM = parent.DxM;
+
+        if (link.AnchorBlock > 0)
+        {
+            BuildAnchorTarget(parent, parent_state, place, link.AnchorBlock, link.SpanYr, io_node);
+        }
+
+        BuildEdgeInflow(parent, parent_state, link.SpanYr, io_node);
+        BuildParentLakes(parent, parent_state, place, link.SpanYr, io_node);
+        ResampleFrames(parent, parent_state, parent_state.RainFrames, link.SpanYr, io_node, io_node.RainFrameYr, io_node.RainFrames);
+        ResampleFrames(parent, parent_state, parent_state.ReboundFrames, link.SpanYr, io_node, io_node.ReboundFrameYr, io_node.ReboundFrames);
+        ResampleFrames(parent, parent_state, parent_state.RemovedFrames, link.SpanYr, io_node, io_node.ReboundFrameYr, io_node.RemovedFrames);
+
+        if (!io_node.RainFrames.empty())
+        {
+            io_node.Precip = io_node.RainFrames.front();
+        }
+
+        if (link.EdgeFollow)
+        {
+            BuildEdgeHistory(parent, parent_state, link.SpanYr, io_node);
+        }
+
         return true;
     }
 }
@@ -325,23 +434,49 @@ namespace
         return ran;
     }
 
-}
+    using namespace planet::erosion;
 
-namespace planet::erosion
-{
+    bool FindNodePlace(const PatchData& parent, const PatchData& node, NodePlace& out_place)
+    {
+        const double zoom = parent.DxM / node.DxM;
+        const double x0 = (node.OriginXM - parent.OriginXM) / parent.DxM;
+        const double y0 = (node.OriginYM - parent.OriginYM) / parent.DxM;
+        out_place = NodePlace
+        {
+            .X0 = static_cast<int32_t>(std::lround(x0)),
+            .Y0 = static_cast<int32_t>(std::lround(y0)),
+            .Zoom = static_cast<int32_t>(std::lround(zoom)),
+        };
+
+        // One cell of the parent stays on each side, because the water comes in from there.
+        const bool fits =
+            (std::abs(zoom - std::round(zoom)) < 1.0e-3) && (zoom > 1.5) && (x0 >= 1.0) && (y0 >= 1.0) &&
+            (x0 + (static_cast<double>(node.Width) / zoom) <= static_cast<double>(parent.Width - 1)) &&
+            (y0 + (static_cast<double>(node.Height) / zoom) <= static_cast<double>(parent.Height - 1));
+
+        if (!fits)
+        {
+            std::cerr << std::format("PlanetErosionPatch: a patch of {}x{} cells of {:.1f} m at ({:.0f}, {:.0f}) m does not lie inside its parent "
+                                     "of {}x{} cells of {:.1f} m at ({:.0f}, {:.0f}) m (origin_x_m, origin_y_m in patch_meta.json)\n",
+                                     node.Width, node.Height, node.DxM, node.OriginXM, node.OriginYM,
+                                     parent.Width, parent.Height, parent.DxM, parent.OriginXM, parent.OriginYM);
+        }
+
+        return fits;
+    }
+
     void BuildAnchorTarget(const PatchData& coarse_patch,
                            const LevelOutputs& coarse_final,
-                           int32_t zoom,
+                           const NodePlace& place,
                            int32_t block_coarse,
                            double fine_span_yr,
                            PatchData& fine)
     {
         const size_t fineCount = static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height);
-        const int32_t x0 = static_cast<int32_t>(std::lround((fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM));
-        const int32_t y0 = static_cast<int32_t>(std::lround((fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM));
         const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
-        const double replayYr = coarseYr.empty() ? 1.0 : std::max(coarseYr.back() - coarseYr.front(), 1.0);
-        fine.AnchorBlockCells = block_coarse * zoom;
+        const double startYr = coarse_final.NextStartYr;
+        const double replayYr = coarseYr.empty() ? 1.0 : std::max(coarseYr.back() - startYr, 1.0);
+        fine.AnchorBlockCells = block_coarse * place.Zoom;
         fine.AnchorFrameYr.clear();
         fine.AnchorFrameH.clear();
 
@@ -352,18 +487,18 @@ namespace planet::erosion
 
             for (int32_t fy = 0; fy < fine.Height; ++fy)
             {
-                const int32_t cy = std::clamp(y0 + (fy / zoom), 0, coarse_patch.Height - 1);
+                const int32_t cy = std::clamp(place.Y0 + (fy / place.Zoom), 0, coarse_patch.Height - 1);
 
                 for (int32_t fx = 0; fx < fine.Width; ++fx)
                 {
-                    const int32_t cx = std::clamp(x0 + (fx / zoom), 0, coarse_patch.Width - 1);
+                    const int32_t cx = std::clamp(place.X0 + (fx / place.Zoom), 0, coarse_patch.Width - 1);
                     const size_t c = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
                     const size_t i = (static_cast<size_t>(fy) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(fx);
                     onFine[i] = ground[c];
                 }
             }
 
-            fine.AnchorFrameYr.push_back((coarseYr[frame] - coarseYr.front()) * (fine_span_yr / replayYr));
+            fine.AnchorFrameYr.push_back((coarseYr[frame] - startYr) * (fine_span_yr / replayYr));
             fine.AnchorFrameH.push_back(std::move(onFine));
         }
     }
@@ -394,36 +529,23 @@ namespace planet::erosion
             }
         }
 
-        const double cellRatio = fine.DxM / coarse_patch.DxM;
-        const double x0 = (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM;
-        const double y0 = (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM;
-
         // Bilinear value of a coarse field at the centre of a fine cell.
         const auto coarseAt = [&](const std::vector<float>& field, int32_t cell) -> double
         {
-            const double sx = std::clamp(x0 + ((static_cast<double>(cell % fine.Width) + 0.5) * cellRatio) - 0.5,
-                                         0.0, static_cast<double>(coarse_patch.Width - 1));
-            const double sy = std::clamp(y0 + ((static_cast<double>(cell / fine.Width) + 0.5) * cellRatio) - 0.5,
-                                         0.0, static_cast<double>(coarse_patch.Height - 1));
-            const int32_t cx = std::min(static_cast<int32_t>(sx), coarse_patch.Width - 2);
-            const int32_t cy = std::min(static_cast<int32_t>(sy), coarse_patch.Height - 2);
-            const double tx = sx - static_cast<double>(cx);
-            const double ty = sy - static_cast<double>(cy);
-            const size_t i = (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx);
-            const size_t below = i + static_cast<size_t>(coarse_patch.Width);
-            const double top = (static_cast<double>(field[i]) * (1.0 - tx)) + (static_cast<double>(field[i + 1u]) * tx);
-            const double bottom = (static_cast<double>(field[below]) * (1.0 - tx)) + (static_cast<double>(field[below + 1u]) * tx);
-            return (top * (1.0 - ty)) + (bottom * ty);
+            const double x = static_cast<double>(cell % fine.Width) + 0.5;
+            const double y = static_cast<double>(cell / fine.Width) + 0.5;
+            return SampleCoarse(coarse_patch, field, FindCoarsePlace(coarse_patch, fine, x, y));
         };
 
-        // The first frame is the coarse ground where the fine level starts, and both levels end at the same time. The
-        // replay is a whole number of coarse steps, so its length differs a little from the fine level's.
-        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+        // Both levels end at the same time. The replay is a whole number of coarse steps, so its length differs a little
+        // from the fine level's.
+        const double startYr = coarse_final.NextStartYr;
+        const double replayYr = std::max(coarseYr.back() - startYr, 1.0);
 
         for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
         {
             const std::vector<float>& ground = coarse_final.GroundFrames[frame];
-            const double part = (coarseYr[frame] - coarseYr.front()) / replayYr;
+            const double part = (coarseYr[frame] - startYr) / replayYr;
             fine.EdgeFrameYr.push_back(part * fine_span_yr);
 
             for (const int32_t cell : fine.EdgeCells)
@@ -440,16 +562,19 @@ namespace planet::erosion
         }
     }
 
-    void BuildRainHistory(const PatchData& coarse_patch,
-                          const LevelOutputs& coarse_final,
-                          double fine_span_yr,
-                          PatchData& fine)
+    void ResampleFrames(const PatchData& coarse_patch,
+                        const LevelOutputs& coarse_final,
+                        const std::vector<std::vector<float>>& coarse_frames,
+                        double fine_span_yr,
+                        const PatchData& fine,
+                        std::vector<double>& out_yr,
+                        std::vector<std::vector<float>>& out_frames)
     {
         const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
-        fine.RainFrameYr.clear();
-        fine.RainFrames.clear();
+        out_yr.clear();
+        out_frames.clear();
 
-        if (coarseYr.empty() || coarse_final.RainFrames.size() != coarseYr.size())
+        if (coarseYr.empty() || coarse_frames.size() != coarseYr.size())
         {
             return;
         }
@@ -478,18 +603,19 @@ namespace planet::erosion
 
         const std::vector<Lerp> columns = lerpTable(fine.Width, coarse_patch.Width, (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM);
         const std::vector<Lerp> rows = lerpTable(fine.Height, coarse_patch.Height, (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM);
-        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+        const double startYr = coarse_final.NextStartYr;
+        const double replayYr = std::max(coarseYr.back() - startYr, 1.0);
 
         for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
         {
-            fine.RainFrameYr.push_back((coarseYr[frame] - coarseYr.front()) / replayYr * fine_span_yr);
-            const std::vector<float>& rain = coarse_final.RainFrames[frame];
-            std::vector<float>& out = fine.RainFrames.emplace_back(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
+            out_yr.push_back((coarseYr[frame] - startYr) / replayYr * fine_span_yr);
+            const std::vector<float>& field = coarse_frames[frame];
+            std::vector<float>& out = out_frames.emplace_back(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
 
             for (int32_t y = 0; y < fine.Height; ++y)
             {
                 const Lerp row = rows[static_cast<size_t>(y)];
-                const float* above = rain.data() + (static_cast<size_t>(row.First) * static_cast<size_t>(coarse_patch.Width));
+                const float* above = field.data() + (static_cast<size_t>(row.First) * static_cast<size_t>(coarse_patch.Width));
                 const float* below = above + coarse_patch.Width;
                 float* outRow = out.data() + (static_cast<size_t>(y) * static_cast<size_t>(fine.Width));
 
@@ -502,8 +628,6 @@ namespace planet::erosion
                 }
             }
         }
-
-        fine.Precip = fine.RainFrames.front();
     }
 
     void BuildEdgeInflow(const PatchData& coarse_patch,
@@ -586,7 +710,8 @@ namespace planet::erosion
             }
         }
 
-        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+        const double startYr = coarse_final.NextStartYr;
+        const double replayYr = std::max(coarseYr.back() - startYr, 1.0);
         std::vector<double> waterIn(sharers.size(), 0.0);
         std::vector<double> sedimentIn(sharers.size(), 0.0);
         std::vector<double> waterOut(sharers.size(), 0.0);
@@ -657,7 +782,7 @@ namespace planet::erosion
                 }
             }
 
-            fine.InflowFrameYr.push_back((coarseYr[frame] - coarseYr.front()) * (fine_span_yr / replayYr));
+            fine.InflowFrameYr.push_back((coarseYr[frame] - startYr) * (fine_span_yr / replayYr));
 
             for (const size_t parent : cellParent)
             {
@@ -675,6 +800,118 @@ namespace planet::erosion
         for (size_t e = 0u; e < fine.InflowCells.size(); ++e)
         {
             fine.EdgeInflow[static_cast<size_t>(fine.InflowCells[e])] = fine.InflowFrameM2[e];
+        }
+    }
+
+    CoarsePlace FindCoarsePlace(const PatchData& coarse_patch, const PatchData& fine, double fine_x, double fine_y)
+    {
+        const double cellRatio = fine.DxM / coarse_patch.DxM;
+        const double x0 = (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM;
+        const double y0 = (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM;
+        const double sx = std::clamp(x0 + (fine_x * cellRatio) - 0.5, 0.0, static_cast<double>(coarse_patch.Width - 1));
+        const double sy = std::clamp(y0 + (fine_y * cellRatio) - 0.5, 0.0, static_cast<double>(coarse_patch.Height - 1));
+        const int32_t cx = std::min(static_cast<int32_t>(sx), coarse_patch.Width - 2);
+        const int32_t cy = std::min(static_cast<int32_t>(sy), coarse_patch.Height - 2);
+        return CoarsePlace{ .X = cx, .Y = cy, .Tx = sx - static_cast<double>(cx), .Ty = sy - static_cast<double>(cy) };
+    }
+
+    double SampleCoarse(const PatchData& coarse_patch, std::span<const float> field, const CoarsePlace& place)
+    {
+        const size_t i = (static_cast<size_t>(place.Y) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(place.X);
+        const size_t below = i + static_cast<size_t>(coarse_patch.Width);
+        const double top = (static_cast<double>(field[i]) * (1.0 - place.Tx)) + (static_cast<double>(field[i + 1u]) * place.Tx);
+        const double bottom = (static_cast<double>(field[below]) * (1.0 - place.Tx)) + (static_cast<double>(field[below + 1u]) * place.Tx);
+        return (top * (1.0 - place.Ty)) + (bottom * place.Ty);
+    }
+
+    float LakeLevelNear(const PatchData& coarse_patch, std::span<const float> lake_levels, const CoarsePlace& place)
+    {
+        const size_t i = (static_cast<size_t>(place.Y) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(place.X);
+        const size_t below = i + static_cast<size_t>(coarse_patch.Width);
+        return std::max({ lake_levels[i], lake_levels[i + 1u], lake_levels[below], lake_levels[below + 1u] });
+    }
+
+    void BuildParentLakes(const PatchData& coarse_patch,
+                          const LevelOutputs& coarse_final,
+                          const NodePlace& place,
+                          double fine_span_yr,
+                          PatchData& fine)
+    {
+        const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
+        InheritedLakes& lakes = fine.ParentLakes;
+        lakes = InheritedLakes
+        {
+            .BlockCells = place.Zoom,
+            .BlocksX = (fine.Width + place.Zoom - 1) / place.Zoom,
+            .BlocksY = (fine.Height + place.Zoom - 1) / place.Zoom,
+            .FrameYr = {},
+            .BedrockM = {},
+            .Hold = {},
+        };
+        fine.OutletFrameLakeM.clear();
+
+        if (coarseYr.empty() || coarse_final.LakeFrames.size() != coarseYr.size())
+        {
+            return;
+        }
+
+        const double startYr = coarse_final.NextStartYr;
+        const double replayYr = std::max(coarseYr.back() - startYr, 1.0);
+        const size_t blockCount = static_cast<size_t>(lakes.BlocksX) * static_cast<size_t>(lakes.BlocksY);
+        bool touches = false;
+        // A block is held when its cell of the coarse level or a neighbour of that cell has a lake: the lake and its rim.
+        const auto besideLake = [&](const std::vector<float>& levels, int32_t bx, int32_t by) -> bool
+        {
+            const int32_t cx = place.X0 + bx;
+            const int32_t cy = place.Y0 + by;
+
+            for (int32_t y = std::max(cy - 1, 0); y <= std::min(cy + 1, coarse_patch.Height - 1); ++y)
+            {
+                for (int32_t x = std::max(cx - 1, 0); x <= std::min(cx + 1, coarse_patch.Width - 1); ++x)
+                {
+                    if (levels[(static_cast<size_t>(y) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(x)] != k_NoLakeM)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
+        {
+            const std::vector<float>& levels = coarse_final.LakeFrames[frame];
+            std::vector<float>& bedrock = lakes.BedrockM.emplace_back(blockCount, 0.0f);
+            std::vector<uint8_t>& hold = lakes.Hold.emplace_back(blockCount, uint8_t{ 0u });
+            lakes.FrameYr.push_back((coarseYr[frame] - startYr) * (fine_span_yr / replayYr));
+
+            for (int32_t by = 0; by < lakes.BlocksY; ++by)
+            {
+                for (int32_t bx = 0; bx < lakes.BlocksX; ++bx)
+                {
+                    const size_t block = (static_cast<size_t>(by) * static_cast<size_t>(lakes.BlocksX)) + static_cast<size_t>(bx);
+                    const double centreX = (static_cast<double>(bx) + 0.5) * static_cast<double>(place.Zoom);
+                    const double centreY = (static_cast<double>(by) + 0.5) * static_cast<double>(place.Zoom);
+                    bedrock[block] = static_cast<float>(SampleCoarse(coarse_patch, coarse_final.BedrockFrames[frame], FindCoarsePlace(coarse_patch, fine, centreX, centreY)));
+                    hold[block] = besideLake(levels, bx, by) ? 1u : 0u;
+                    touches = touches || (hold[block] != 0u);
+                }
+            }
+
+            for (const int32_t cell : fine.OutletCells)
+            {
+                const double x = static_cast<double>(cell % fine.Width) + 0.5;
+                const double y = static_cast<double>(cell / fine.Width) + 0.5;
+                fine.OutletFrameLakeM.push_back(LakeLevelNear(coarse_patch, levels, FindCoarsePlace(coarse_patch, fine, x, y)));
+            }
+        }
+
+        if (!touches)
+        {
+            lakes.FrameYr.clear();
+            lakes.BedrockM.clear();
+            lakes.Hold.clear();
         }
     }
 }

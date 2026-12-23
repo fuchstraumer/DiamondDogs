@@ -12,6 +12,12 @@ namespace
 {
     // The lowest cell of a block gets this share of the correction, against 1 more for the highest.
     constexpr double k_AnchorFloorWeight = 0.1;
+    // Below this relief in a block the correction gets more even, until all cells get the same. On a plain the highest cells are
+    // bumps of a few metres, and with the whole correction they grew into lumps with square pits between them.
+    constexpr double k_AnchorFlatReliefM = 300.0;
+
+    // The share of a cell at above_low_m over the lowest cell of a block with relief_m, before the scale to a mean of 1.
+    [[nodiscard]] double AnchorWeight(double above_low_m, double relief_m) noexcept;
 }
 
 namespace planet::erosion
@@ -130,8 +136,8 @@ namespace planet::erosion
                 const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
                 if (count[b] > 0 && target.OceanBase[i] < sea_level_m && finalH[i] > sea_level_m)
                 {
-                    const double span = std::max(highH[b] - lowH[b], 1.0);
-                    norm[b] += k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - lowH[b]) / span);
+                    const double span = highH[b] - lowH[b];
+                    norm[b] += AnchorWeight(static_cast<double>(bed[i] + sed[i]) - lowH[b], span);
                 }
             }
         }
@@ -176,7 +182,7 @@ namespace planet::erosion
                     {
                         wSum += bw[k];
                         low += bw[k] * lowH[corner[k]];
-                        span += bw[k] * std::max(highH[corner[k]] - lowH[corner[k]], 1.0);
+                        span += bw[k] * (highH[corner[k]] - lowH[corner[k]]);
                         scale += bw[k] * norm[corner[k]];
                     }
                 }
@@ -186,12 +192,22 @@ namespace planet::erosion
                     low /= wSum;
                     span /= wSum;
                     scale /= wSum;
-                    weight = scale * std::max(k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - low) / span), k_AnchorFloorWeight);
+                    weight = scale * AnchorWeight(static_cast<double>(bed[i] + sed[i]) - low, span);
                 }
                 // The weight can be about 10 on a few high cells, so the limit holds for each cell and not only for each block.
                 const double cellRate = std::clamp(r * weight, -target.MaxRateMYr, target.MaxRateMYr);
                 CellU[i] = static_cast<float>(cellRate * toU);
             }
         }
+    }
+}
+
+namespace
+{
+    double AnchorWeight(double above_low_m, double relief_m) noexcept
+    {
+        const double steep = std::min(relief_m / k_AnchorFlatReliefM, 1.0);
+        const double byHeight = k_AnchorFloorWeight + std::max(above_low_m / std::max(relief_m, 1.0), 0.0);
+        return 1.0 + ((byHeight - 1.0) * steep);
     }
 }

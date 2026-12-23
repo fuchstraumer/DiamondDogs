@@ -35,36 +35,24 @@ namespace planet::erosion
                                             double fine_u_octave,
                                             PatchData& out_fine);
 
-    // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
-    // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
-    void BuildAnchorTarget(const PatchData& coarse_patch,
-                           const LevelOutputs& coarse_final,
-                           int32_t zoom,
-                           int32_t block_coarse,
-                           double fine_span_yr,
-                           PatchData& fine);
+    // How a node hangs under the level above it.
+    struct ParentLink
+    {
+        // The node covers the last SpanYr years of its parent's run.
+        double SpanYr;
+        // Coarse cells per anchor block side; 0 = the node may drift from its parent's heights.
+        int32_t AnchorBlock;
+        // false = debug, the border keeps its start height.
+        bool EdgeFollow;
+    };
 
-    // Fills fine.EdgeCells, EdgeFrameYr and EdgeFrameH: the path of each border cell from its start height to the coarse
-    // level's final ground, through the coarse frames. Both levels end at the same time.
-    void BuildEdgeHistory(const PatchData& coarse_patch,
-                          const LevelOutputs& coarse_final,
-                          double fine_span_yr,
-                          PatchData& fine);
-
-    // Fills fine.RainFrames and RainFrameYr with the coarse level's rain through the fine level's time, and sets Precip to
-    // the first frame.
-    void BuildRainHistory(const PatchData& coarse_patch,
-                          const LevelOutputs& coarse_final,
-                          double fine_span_yr,
-                          PatchData& fine);
-
-    // Fills fine.InflowCells and the inflow frames, and sets EdgeInflow to the first frame: the water and sediment that the
-    // coarse level routes from a cell outside the fine patch into a cell inside it, through the coarse frames. Also fills
-    // OutletCells and OutletFrameM2, which close the border where a river comes in.
-    void BuildEdgeInflow(const PatchData& coarse_patch,
-                         const LevelOutputs& coarse_final,
-                         double fine_span_yr,
-                         PatchData& fine);
+    // A node is its own inputs (start height, uplift, rock, ocean), read from a folder or upsampled, plus a parent. This
+    // adds what comes from the parent through time: the ground under the border, the water and sediment that cross it, the
+    // rain, and the target of the anchor. Returns false when the node's cells do not lie inside its parent's.
+    [[nodiscard]] bool ConnectToParent(const PatchData& parent,
+                                       const LevelOutputs& parent_state,
+                                       const ParentLink& link,
+                                       PatchData& io_node);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_GPU_HPP

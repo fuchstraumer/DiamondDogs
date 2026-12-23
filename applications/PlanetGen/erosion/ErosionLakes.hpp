@@ -78,6 +78,8 @@ namespace planet::erosion
         std::span<const float> OceanBase;
         // drainage area that enters across the border (m2), negative on a border cell that lets no water out
         std::span<const float> EdgeWaterM2;
+        // On a border cell: the water level of the coarse level's lake that stands there, or k_NoLakeM. Not read elsewhere.
+        std::span<const float> EdgeLakeM;
         float SeaLevelM;
         float UpliftScale;
         float DtYr;
@@ -120,6 +122,22 @@ namespace planet::erosion
         std::span<const float> IceH;
     };
 
+    // How the mud on a lake floor spreads in one step: inside each square of BlockCells cells it moves by Share of the way to a
+    // flat floor. The squares shift by the offset, so that their edges do not show and mud gets from one to the next.
+    struct MudSpread
+    {
+        int32_t BlockCells;
+        int32_t OffsetX;
+        int32_t OffsetY;
+        double Share;
+    };
+
+    // How many passes the spread over dt_yr takes. One strong pass left its squares in the lake floor.
+    [[nodiscard]] int32_t MudPasses(double strength, double dt_yr);
+    // One pass over dt_yr: squares of the same size and the same rate on every level. strength is a dial, 1 = our choice. Each
+    // pass has its own number.
+    [[nodiscard]] MudSpread MakeMudSpread(double strength, double dx_m, double dt_yr, int32_t pass);
+
     // The surface that a volume fills to over cells of these heights, lowest cells first. The volume is in heights of one
     // cell and above 0. There is at least one cell.
     [[nodiscard]] double FillLevel(std::span<const float> ground, double volume);
@@ -143,6 +161,10 @@ namespace planet::erosion
         // Fills the floor of each closed basin of the last Solve with the sediment that it kept, lowest cells first. A level
         // above the rim is possible, and then the floor rises past the outlet: no volume is lost.
         void SpreadBasinSediment(const BasinSedimentInputs& in, std::span<float> out_fill_m);
+
+        // Moves mud from the high parts of the floor of each open lake to the low parts, all under water. Adds the change of each cell to
+        // io_fill_m; the sum over a lake is 0. Call it after SpreadBasinSediment. in.KeptM is not read.
+        void SpreadLakeMud(const BasinSedimentInputs& in, const MudSpread& spread, std::span<float> io_fill_m);
 
     private:
 

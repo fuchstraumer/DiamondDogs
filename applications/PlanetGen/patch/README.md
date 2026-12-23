@@ -6,13 +6,24 @@ Pure-CPU C++23 data transforms that replace the Python `e0_patch.py` + `patch_np
 
 Each step is a stateless function in `PatchTransforms.hpp` and composes into `ExtractPatchPipeline`:
 
-1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f` and `f - 1` from a continuum capture, computes `ElevationAboveSeaKm`, Eulerian `UpliftMmYr`, and `KMult` (from `rock_family` + `damage`), and loads optional tectonic/lithology layers.
+1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f - 1`, `f` and `f + 1` from a continuum capture, computes `ElevationAboveSeaKm`, the lasting `UpliftMmYr` (see "Lasting uplift"), and `KMult` (from `rock_family` + `damage`), and loads optional tectonic/lithology layers.
 2. **`FloodConnectedOceanSphere`**: Global L0 connected-ocean BFS on nested HEALPix (`geo::HealpixNeighbors8`). Seeds from thin oceanic crust (`T <= 20 km` and `elev < 0`, or the global minimum if none exist) and floods across `elev < 0`. Enclosed below-sea continental rift basins are kept as land / inland basins instead of ocean.
 3. **`FloodConnectedOceanPatch`**: 2D border-seeded 4-connected BFS on a gnomonic patch (`start_m <= 0`), converting enclosed below-sea ponds to inland basins.
    - **`GrowOceanToShore`**: the planet's ocean mask has cells of 25 km that stand at 45 degrees to the patch in places. Without this step the coast copied them: slivers of ground below the sea counted as land. The mask grows over ground below the sea by at most one planet cell, so a closed basin behind a narrow neck stays a basin.
 4. **`SampleGnomonicPatch`**: Tangent-plane gnomonic resampling from nested HEALPix (`geo::Healpix`) using bilinear face interpolation (with seamless inverse-distance 8-neighbor cross-face seam fallback) + separable half-cell Gaussian smoothing, nematic double-angle `(cos 2θ, sin 2θ)` fold strike averaging, and nearest-neighbor `terrane_id`.
 5. **`ComputeEdgeInflow`**: Runs Barnes (2014) Priority-Flood + steepest-descent D8 routing + Kahn's topological area accumulation on a wider context grid (`context * full_km` at `0.5 * cell_km`), mapping external land catchments crossing into the patch onto ring-1 `edge_inflow_m2`.
 6. **`DerivePatchFieldsAndStrata`**: Derives `band_strength`, `fold_wavelength_km`, and an L0-driven `geo::StrataParams` / `geo::StrataStack` (`strata_model.json`, cover geometric-mean `K = 1.0`, `D = 1.0`).
+
+## Lasting uplift (`KeepLastingUplift`)
+
+The height change of a fixed cell is not the uplift of the crust in it. A mountain range that moves into a cell raises it by kilometres
+in one frame and then stops. In the test area (frame 85) the cells with more than 0.8 mm/yr rose by 5.8 km in the last 5 My and rise by
+0.5 km in the next 5 My. The erosion keeps one rate for 7.5 My, so it added 8.5 km that the planet never makes.
+
+- The patch takes the smaller of the rates of the last and the next frame where both have one sign, and 0 elsewhere. It works on the
+  cells of the planet, before the sampling.
+- It is a stopgap. The clean answer is an uplift that follows the moving crust, and it needs the crust's velocity from the planet.
+- The last frame of a run, and an old capture with no `elevation_file`, keep the rate of the last frame alone.
 
 ## Small terranes (`WeldSmallTerranes`, `--min-terrane-km2`)
 

@@ -80,6 +80,12 @@ namespace
     // The cost to cross a lake cell is 1 to k_LakeRouteCosts, from a smooth pattern with a period of k_LakeRouteCells.
     constexpr int32_t k_LakeRouteCells = 6;
     constexpr int32_t k_LakeRouteCosts = 4;
+    // The squares and the time in which the mud of a lake floor levels out. Together they spread it like a diffusion of about
+    // 700 m2/yr; rivers and slides carry mud 10 to 50 km into real lakes.
+    constexpr double k_MudBlockM = 20000.0;
+    constexpr double k_MudLevelYr = 50000.0;
+    constexpr double k_MudSharePerPass = 0.08;
+    constexpr double k_MudMaxPasses = 8.0;
     // More than the largest step cost, 3 times k_LakeRouteCosts. A power of two.
     constexpr int32_t k_RouteBuckets = 16;
 
@@ -239,6 +245,11 @@ namespace planet::erosion
         std::vector<int32_t> NextLakeInto;
         std::vector<std::pair<float, int32_t>> SortedFloor;
         std::vector<float> BasinGround;
+        // The cells of each square of a lake floor as lists, and the squares with a cell.
+        std::vector<int32_t> FirstInBlock;
+        std::vector<int32_t> NextInBlock;
+        std::vector<int32_t> MudBlocks;
+        std::vector<int32_t> BlockCells;
         std::vector<SpillPath> SpillPaths;
         std::array<std::vector<int32_t>, k_RouteBuckets> RouteBucket;
 
@@ -361,7 +372,8 @@ namespace planet::erosion
             if (!(in.OceanBase[i] < in.SeaLevelM) && !(in.EdgeWaterM2[i] < 0.0f))
             {
                 const float nextBed = in.BedrockH[i] + (in.AnchorU[i] * in.UpliftScale * in.DtYr);
-                out_ground[i] = nextBed + in.SedimentH[i] + (in.IceH.empty() ? 0.0f : in.IceH[i]);
+                const float nextGround = nextBed + in.SedimentH[i] + (in.IceH.empty() ? 0.0f : in.IceH[i]);
+                out_ground[i] = std::max(nextGround, in.EdgeLakeM[i]);
             }
         };
 
@@ -451,6 +463,92 @@ namespace planet::erosion
             for (size_t c = 0u; c < cells.size(); ++c)
             {
                 out_fill_m[static_cast<size_t>(cells[c])] = static_cast<float>(std::max(level - static_cast<double>(ground[c]), 0.0));
+            }
+        }
+    }
+
+    int32_t MudPasses(double strength, double dt_yr)
+    {
+        return static_cast<int32_t>(std::clamp(std::ceil(strength * dt_yr / (k_MudLevelYr * k_MudSharePerPass)), 1.0, k_MudMaxPasses));
+    }
+
+    MudSpread MakeMudSpread(double strength, double dx_m, double dt_yr, int32_t pass)
+    {
+        const int32_t block = std::max(static_cast<int32_t>(std::lround(k_MudBlockM / dx_m)), 2);
+        const uint32_t hash = HashCell(static_cast<uint32_t>(pass));
+        return MudSpread
+        {
+            .BlockCells = block,
+            .OffsetX = static_cast<int32_t>((hash & 0xFFFFu) % static_cast<uint32_t>(block)),
+            .OffsetY = static_cast<int32_t>((hash >> 16u) % static_cast<uint32_t>(block)),
+            .Share = 1.0 - std::exp(-strength * dt_yr / k_MudLevelYr),
+        };
+    }
+
+    void LakeSolver::SpreadLakeMud(const BasinSedimentInputs& in, const MudSpread& spread, std::span<float> io_fill_m)
+    {
+        State& work = *state;
+        const int32_t blocksX = (work.Width / spread.BlockCells) + 2;
+        const int32_t blocksY = (work.Height / spread.BlockCells) + 2;
+        work.FirstInBlock.assign(static_cast<size_t>(blocksX) * static_cast<size_t>(blocksY), -1);
+        work.NextInBlock.resize(io_fill_m.size());
+
+        for (const LakeBody& body : work.Lakes)
+        {
+            // Most of the floor of a closed basin is dry, and SpreadBasinSediment fills it.
+            if (body.LossM3Yr > 0.0f)
+            {
+                continue;
+            }
+
+            work.MudBlocks.clear();
+
+            for (int32_t c = body.FirstCell; c < body.EndCell; ++c)
+            {
+                const int32_t cell = work.LakeCells[static_cast<size_t>(c)];
+                const int32_t blockX = ((cell % work.Width) + spread.OffsetX) / spread.BlockCells;
+                const int32_t blockY = ((cell / work.Width) + spread.OffsetY) / spread.BlockCells;
+                const int32_t block = (blockY * blocksX) + blockX;
+                int32_t& first = work.FirstInBlock[static_cast<size_t>(block)];
+
+                if (first < 0)
+                {
+                    work.MudBlocks.push_back(block);
+                }
+
+                work.NextInBlock[static_cast<size_t>(cell)] = first;
+                first = cell;
+            }
+
+            for (const int32_t block : work.MudBlocks)
+            {
+                work.BasinGround.clear();
+                work.BlockCells.clear();
+                double mud = 0.0;
+
+                for (int32_t cell = std::exchange(work.FirstInBlock[static_cast<size_t>(block)], -1); cell >= 0; cell = work.NextInBlock[static_cast<size_t>(cell)])
+                {
+                    const size_t i = static_cast<size_t>(cell);
+                    work.BlockCells.push_back(cell);
+                    work.BasinGround.push_back(in.BedrockH[i] + (in.IceH.empty() ? 0.0f : in.IceH[i]));
+                    mud += static_cast<double>(in.SedimentH[i]) + static_cast<double>(io_fill_m[i]);
+                }
+
+                if ((work.BlockCells.size() < 2u) || !(mud > 0.0))
+                {
+                    continue;
+                }
+
+                // The lowest rock fills first. The floor stays under water, because the mud was.
+                const double level = FillLevel(work.BasinGround, mud);
+
+                for (size_t c = 0u; c < work.BlockCells.size(); ++c)
+                {
+                    const size_t i = static_cast<size_t>(work.BlockCells[c]);
+                    const double flat = std::max(level - static_cast<double>(work.BasinGround[c]), 0.0);
+                    const double now = static_cast<double>(in.SedimentH[i]) + static_cast<double>(io_fill_m[i]);
+                    io_fill_m[i] += static_cast<float>(spread.Share * (flat - now));
+                }
             }
         }
     }

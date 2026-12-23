@@ -6,11 +6,12 @@ This file holds the rules that the code does not show.
 
 | File | Holds |
 |---|---|
-| `erosion_main.cpp` | Boot and the cascade loop: per-level dt, diffusivity and noise. |
+| `erosion_main.cpp` | Boot and the cascade loop: each level's inputs, time span, diffusivity and noise. |
 | `ErosionLevel.cpp` | `RunSingleLevel`: uploads, steps, readback, lakes, the level's output files. |
-| `ErosionCascadeGpu.cpp` | The GPU start noise and the GPU upsample of a coarse level into a fine window. |
+| `ErosionCascadeGpu.cpp` | The GPU start noise, the GPU upsample of a coarse level into a fine window, and `ConnectToParent`. |
 | `ErosionCascade.cpp` | CPU helpers: `PrepareOceanFloor`, the Priority-Flood, the signed distance field. |
 | `ErosionAnchor.cpp` | The block-mean anchor of a fine level (`AnchorController`). |
+| `ErosionRebound.cpp` | The isostatic rebound: the plate solver and the controller that turns erosion into uplift. |
 | `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
 | `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
 | `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
@@ -176,6 +177,8 @@ value stayed stuck, and kept most of the bias. After the fix: 0 breaks at D = 0.
 step at L2 with D = 1. A float32 numpy copy of the pass (rounding off: +1.3e5 m3 per step on a 256 x 256 block, on:
 about 1e2) confirmed the cause.
 
+On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved, in every step. It can pass the ledger's limit (1 to 24 breaks at site C). Over a run it adds 1 to 3 cm.
+
 ## Amplification bands (2026-12-20)
 
 The L0 strike stripes and the pitted plains came from amplification (`scripts/erosion/band_check.py`, cand1 L0, 2-20 km
@@ -222,6 +225,8 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
   mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
   block low, span and scale are interpolated between block centres like the rate: taken per block, the weight
   jumped at block edges and printed the blocks into the terrain as flat rectangles and square lakes.
+- **On plains the correction is even.** Under 300 m of relief in a block the weight fades to 1 for all cells (`AnchorWeight`). The highest cells of a plain are
+  bumps of a few metres: with the whole correction they grew into lumps with square pits between them (156 m cells, site N).
 
 ## Lakes S2 (`--lakes`, 2026-12-20)
 
@@ -371,7 +376,7 @@ the glacial till. The glacial cut already used `dt`.
 
 ## One K for every cell size (2026-12-22)
 
-K is a property of the rock, so all levels use `--base-k` (default 4.5e-6, chosen by eye). Factors per level hid two faults of the
+K is a property of the rock, so all levels use `--base-k` (default 7e-6, chosen by eye with the rebound on; before it, 4.5e-6). Factors per level hid two faults of the
 law, and they were fitted for one rock and one uplift rate. A wall must wear back by the same distance at every cell size (test
 T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones, now 1.14 and 1.08). The two faults:
 
@@ -383,7 +388,14 @@ T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones
   tell which case it is. A cell no larger than `--headwater-m` uses the plain law.
 
 Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
-`--fine-response-times` / `--base-k` is the time span of a fine level: change both together.
+`--fine-response-times` / `--base-k` is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
+A lower K also gives a planet with higher mountains (6.2 against 5.1 km for the high ground of the test area), for example one with low gravity.
+
+**Limit: long wear of a high plateau.** T25 wears a wall back by a few km. When a wall wears back by tens of km, the wear still depends on
+the cell size: 80, 75, 66, 50 and 35 km at 5000, 2500, 1250, 625 and 312 m. The main rivers cut back at much the same pace. The ground between
+them does not, because a grid puts valleys two cells apart. The cause of the slower wear on fine cells is not known. It is not small relief on the plateau (tested), the
+split of the flow over several neighbours, the channel head, the sediment or the time step. In a real patch the 5 km parent stands about 200 m
+lower than its 1250 m child, almost all of it on ground that started above 3 km.
 
 ## Rain of a fine level (2026-12-22)
 
@@ -396,6 +408,64 @@ Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 
 - The land mean of a level's rain still equals that of its base rain. With only small ground in it, that correction is close to 1.
 - Test T26.
 
+## Inherited lakes (`--lake-min-depth`, 2026-12-22)
+
+A level takes the large lakes of the level above. Without this a lake that crosses the border drained there: the border stands on the
+coarse level's ground, which is the lake's bed. In the test area L0 kept 12 km2 of a lake that covers 34,000 km2 of its window.
+The loss fed itself: no lake, no trapped sediment, no weight, so the crust did not sink and there was no basin.
+
+- **What counts.** A lake whose deepest point is at least `--lake-min-depth` (10 m), with all its cells (`LargeLakeLevels`). A smaller one is
+  a seasonal pond: it stays in the water routing, and the next level does not get it. `lake_kind.npy`: 0 dry, 1 seasonal, 2 lake.
+- **The water level on the border.** A border cell beside such a lake stands at the lake's level: for the fill on the GPU (`PinnedWater`),
+  the lake solver, and the first flood. The level goes in the second value of `EdgeInflow`, which a border cell does not use.
+  Its ground still follows the coarse ground, so nothing slides off it.
+- **The basin and the rim.** `LakeBedController` compares the mean top of the rock in each coarse cell of the lake and its rim with the coarse
+  level's, every 25 steps, and sets the uplift that closes the gap. `--anchor-max` limits the rate, and the ledger books it as uplift.
+- **The rock, not the ground.** With the ground as the target, each new delta pushed the floor down: the lake took 838 m of sediment, against
+  536 m on the coarse level, and got holes 1,200 m deep. With the rock it takes 525 m, and the level's own rivers fill the basin.
+- **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that touches one. It follows the ground and moves high spots most, so the two
+  controllers fought over the lake floor: 148 m rms off at 312 m cells, against 25 m, and the lake broke up into pits and islands.
+- **Result in the test area**, with "Mud under lakes": the same water level, 93 % of the lake cells shared,
+  sediment 658 against 664 m, lake volume 3,600 against 2,400 km3. The next two levels share 81 and 86 % of the lake cells.
+- A closed lake counts up to its highest wet cell, because the solver's surface over it is the rim of the basin.
+- `--lake-min-depth=1000000` hands no lake down. Tests: T30, `test_erosion_inherited_lakes.cpp`.
+
+## Mud under lakes (`--lake-mud`, 2026-12-22)
+
+A lake cell traps sediment until it is full, then passes the rest on. Alone, that rule builds walls: flat causeways up to the water level, and pits
+up to 960 m deep beside them where the floor sinks fast. So the mud of an open lake also moves toward a flat floor (the author's idea).
+
+- `LakeSolver::SpreadLakeMud` takes squares of 20 km. In each one, the mud of one lake moves part of the way to a flat floor, lowest rock first.
+  The mass stays exact, dry cells do not change, and the floor stays under water. The host adds the change through `LakeFill`, before it solves the lakes.
+- The rate is 1 / 50 kyr, as a diffusion of about 700 m2/yr. It is our choice. A step takes up to 8 passes with shifted squares: one strong pass
+  left its squares in the floor.
+- **A rate, not a flat floor at once:** then the deep part would take all that a river brings, and no delta could grow. `--lake-mud` is the dial: 0 = off,
+  1 = default, 5 silts the test lake up.
+- Closed basins are left out: their floor is mostly dry, and `SpreadBasinSediment` fills it.
+- Two levels agree better with it: the lake floor of the 312 m level differs from L0's by 52 m rms, against 177 m.
+- Cost: on a fine level that is half lake, a step takes 75 ms, not 49. A nearly flat floor has many small rounding pits, and `SolvePool` goes through
+  all links of the lake again for each pit that merges (todo-perf). Tests: `MudLevelsOutUnderEachLake`, T22.
+
+## Isostatic rebound (2026-12-22)
+
+The crust floats on the mantle. When erosion takes rock off it, it rises by 2800 / 3300 = 0.85 of what is gone (crust over mantle density, the
+planet's own values). So 1 km of erosion lowers the land by only 150 m, and valleys and peaks go up together.
+
+- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default 40). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
+  With 40 km the plate carries everything narrower than about 200 km by itself. 0 lifts each cell alone: peaks then run away to 34 km.
+  The solver takes the load on blocks of 20 km and sums cosines, so the plate goes on as a mirror image past the border. Cost: under 1 % of a run.
+- **Sediment weighs less than rock:** 2200 against 2800 kg/m3, so a metre of it sinks the crust by 0.67 m, not 0.85. Volume is what the
+  erosion keeps: a metre of worn rock settles as a metre of sediment, with no gain from the pores.
+- **When:** every 25 steps the host adds up what erosion took (the ground against uplift, basin supply and the host's own part), and sets
+  the uplift that brings the plate to its balance at the end of the next window. `AnchorU` carries it, so the ledger books it as uplift.
+- **A finer level** takes its parent's rise, plus what the plate does for the difference between its own erosion and its parent's. With the
+  parent's rise alone, L0 was lifted for rock that it never lost: the gap to the parent on high ground was 2,080 m, now 864 m (447 m without rebound).
+- **`--rebound` is a dial for the author:** 0 = off, 1 = physical. Ground that keeps rising gets amplified by 1 / (1 - 0.85 x rebound): 1.7 times at 0.5, 3.1 at 0.8, 6.6 at 1.
+- The start is taken as balanced. Ocean cells do not move, and sediment that leaves for the sea is no load there yet.
+- The uplift must be real. The height change in a fixed place also counts ranges that move, and with rebound that made 11 km mountains. The patch tool keeps only
+  the uplift that lasts (patch README, "Lasting uplift").
+- Tests: `test_erosion_rebound.cpp` (the exact answer for a wave, steady erosion, a finer level) and T28.
+
 ## Tuning knobs (2026-12-22)
 
 These were constants in the code. They are options now, and the shaders read them from the uniform buffer. `run.json` records them.
@@ -406,7 +476,10 @@ These were constants in the code. They are options now, and the shaders read the
 | `--ice-sliding` | 0.5 | Our choice. More sliding: thinner ice that cuts more. |
 | `--ice-climb-fade`, `--ice-climb-max` | 0.014, 0.02 | 1.2 and 1.7 times a surface slope of 0.012. The two factors: Alley et al. 2003, from memory in our research note, not checked in the paper. The slope 0.012 is our choice. Higher values: deeper hollows and lakes in glacier valleys. |
 | `--frost-k`, `--frost-creep`, `--frost-talus` | 1.25, 0.6, 0.15 | Our choice. The effect of frost at its strongest, -2 C. |
-| `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. |
+| `--rebound`, `--plate-km` | 1, 40 | 1 is physical, 40 km is the planet's plate. See "Isostatic rebound". |
+| `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
+| `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
+| `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 
 Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the
 compiler makes a power of 4 cheap only when it knows the 4.
@@ -494,6 +567,25 @@ nearer the outlet.
 - Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them. T19, a coast
   cell that subsides. T20, a lake 3 mm above a wide lake that it spills into.
 
+## A level is its own inputs plus a parent (`--parent-dir`, 2026-12-22)
+
+A level (a node) has its own start height, uplift, rock and ocean. They come from a patch folder, or `UpsampleCascadeLevel` makes them from
+the level above. `ConnectToParent` then adds what comes from the parent through time: the ground under the border, the water and
+sediment that cross it, the rain, and the target of the anchor. It is the same call for both kinds.
+
+- `--parent-dir=<folder>` names a patch with larger cells around `--patch-dir`. It runs first, as level 0. The patch is then level 1, and the
+  upsampled levels follow. `--cascade-levels` counts all of them: 4 gives 5 km, 1250 m, 312 m and 156 m.
+- The parent and the patch both cover the whole run. The parent keeps a frame after its first step and then every 25 steps.
+- `origin_x_m` and `origin_y_m` in `patch_meta.json` say where the patch lies. Both patches must use one frame. The program stops when the patch
+  does not lie inside its parent with one parent cell to spare. The extract tool writes 0 for every patch, so set the parent's by hand:
+  for two patches with one centre it is minus half of the difference in size.
+- The parent runs without amplification. The amplification subtracts its own mean over 25 km, so the plain U is already the mean of the
+  amplified U. On 5 km cells it would also stretch the folds to 20 km and make other folds than the patch.
+- Each folder has its own `strata_model.json`, with its own datum. The layers of a parent and its patch do not match yet.
+- `--glacial-first-level` and the start noise count from the patch, so they mean the same with and without a parent.
+- `--parent-anchor-block=N` ties the block means of the patch to the parent. Off by default.
+- Test T27.
+
 ## The border of a fine level
 
 The border cells are the base level of every river that leaves the patch, and no erosion pass changes them.
@@ -517,9 +609,13 @@ The border cells are the base level of every river that leaves the patch, and no
   and the ice avoid it. The host marks a closed cell with negative water in `EdgeInflow`. Without walls, a big river that
   entered at the lowest point of the border went straight back out there (70,000 km2 at A (0.12, 0.12)).
 - **Limits.** The path stays above 0.5 m, because the ocean update floods a border cell below the sea. It follows the
-  ground, not the water, so a coarse lake that crosses the border drains there.
-- **Level 0** has no coarser level: its border keeps the start height. Keep sites inside the patch margin
+  ground; the level of a large lake comes on top ("Inherited lakes"). A coarse pond that crosses the border drains there.
+- **The first level** has no parent: its border keeps the start height. Without `--parent-dir`, keep sites inside the patch margin
   (`margin_px` in `patch_meta.json`, 128 of 768 cells on cand1).
+- **The ice comes along** (2026-12-22). An upsampled level starts with its parent's ice (`LevelStart::IceH`). Before, it started with bare glacier
+  hollows, which filled with lakes. Site C, 156 m level: 6.0 -> 1.75 km3 of lake; the 312 m level has 0.03 in the same window. Test T29.
+- **Ponds do not repeat, wet areas do.** On a plain, lakes are about 4 m deep and the ground of two levels differs by 10 m rms. Two runs of one
+  level with a tiny difference share 18 % of their lake cells, the same as two levels do (16 %). The cover (3.0 %), the volume and the place within 8 cells hold.
 - Test T18. A river enters in a valley and meets a sill inside: it must go over the sill, not back out.
 - Test T17. On a tilted plane, the water that enters equals the MFD flux across the window's sides, computed in numpy.
 - Test T16. A held border must equal the coarse start, a moving one the coarse end. The second check alone passes with a

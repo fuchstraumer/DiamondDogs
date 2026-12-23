@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T26) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T29) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -1029,6 +1029,253 @@ def test_t26_child_follows_parent_rain() -> TestResult:
     )
 
 
+def test_t27_patch_under_parent() -> TestResult:
+    # A patch with its own folder runs inside a parent with 5 km cells. A river crosses the parent from west to east, and the
+    # patch covers the middle of it. The patch must carry the parent's water and sediment, end with its border on the parent's
+    # ground, and keep its own start (a hill that the parent does not have). The same patch alone is the control.
+    t0 = time.perf_counter()
+    n, dx, zoom, lo = 128, 5000.0, 4, 32
+    base = OUT_ROOT / "t27_parent"
+
+    def ground(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        # Side valleys lead the water to the river. On flat sides it ran along the edge of the patch.
+        return 6000.0 - (40.0 * x) + (25.0 * np.abs(y - 64.625) * (1.0 + (0.3 * np.cos(x * math.pi / 4.0))))
+
+    centre = np.arange(n) + 0.5
+    parent_dir = sp.write_patch(base / "parent", ground(centre[None, :], centre[:, None]).astype(np.float32), dx_m=dx)
+    fine = lo + ((np.arange(64 * zoom) + 0.5) / zoom)
+    hill = 500.0 * np.exp(-(((fine[None, :] - 64.0) / 4.0) ** 2) - (((fine[:, None] - 48.0) / 4.0) ** 2))
+    patch_dir = sp.write_patch(
+        base / "patch", (ground(fine[None, :], fine[:, None]) + hill).astype(np.float32), dx_m=dx / zoom,
+        origin_x_m=lo * dx, origin_y_m=lo * dx,
+    )
+    # The lakes stay on: without them nothing fills a hollow that new sediment dams, and the water ends there.
+    flags = ["--steps=400", "--dt-yr=500", "--perturb-m=0", "--lake-evap-m=0", "--lake-seep-scale=0", "--layers=uplift,fluvial,diffuse,talus", "--audit"]
+    out_dir = run_patch("T27", [*flags, "--cascade-levels=2", f"--parent-dir={parent_dir}"], patch_dir, base / "out")
+    alone_dir = run_patch("T27 alone", flags, patch_dir, base / "alone")
+    parent, child = out_dir / "level_0", out_dir / "level_1"
+
+    def load(folder: Path, name: str) -> np.ndarray:
+        field = np.load(folder / f"{name}.npy").astype(np.float64)
+        return field[lo : lo + 64, lo : lo + 64] if field.shape[0] == n else field.reshape(64, zoom, 64, zoom)
+
+    def river(folder: Path, name: str) -> float:
+        # the most that crosses a line three quarters of the way through the window
+        field = load(folder, name)
+        return float(field[:, 48].max() if field.ndim == 2 else field[:, :, 48].max())
+
+    water = river(child, "area_m2") / river(parent, "area_m2")
+    # sediment per water where the river enters, against the parent's river one cell outside the window
+    entering = [np.load(child / f"{k}.npy").astype(np.float64)[:, 1].reshape(64, zoom).sum(axis=1).max() for k in ("edge_sediment_m3yr", "edge_inflow_m2")]
+    outside = [np.load(parent / f"{k}.npy").astype(np.float64)[:, lo - 1].max() for k in ("sed_flux_m3yr", "area_m2")]
+    sediment = float((entering[0] / entering[1]) / (outside[0] / outside[1]))
+    area = np.load(child / "area_m2.npy").astype(np.float64)
+    side = area.shape[0]
+    out = float(area[0].sum() + area[-1].sum() + area[1:-1, 0].sum() + area[1:-1, -1].sum())
+    balance = out / (float(np.load(child / "edge_inflow_m2.npy").astype(np.float64).sum()) + (((side - 2) * dx / zoom) ** 2))
+    alone = river(alone_dir, "area_m2") / river(parent, "area_m2")
+    lift = load(child, "height_m").mean(axis=(1, 3)) - load(parent, "height_m")
+    # the parent's ground at the centres of the patch's cells
+    coarse = np.load(parent / "height_m.npy").astype(np.float64)
+    rows = np.array([np.interp(fine, centre, row) for row in coarse])
+    under = np.array([np.interp(fine, centre, column) for column in rows.T]).T
+    ring = np.ones(under.shape, bool)
+    ring[1:-1, 1:-1] = False
+    border = float(np.abs(np.load(child / "height_m.npy") - under)[ring].max())
+    # against the same place on the other side of the river, which has no hill
+    summit = float(lift[12:20, 28:36].mean() - lift[45:53, 28:36].mean())
+    breaks = int(load_audit(child).get("total_breaks", -1))
+    return TestResult(
+        name="T27 Patch in a parent",
+        passed=0.9 <= water <= 1.1 and 0.97 <= balance <= 1.03 and 0.95 <= sediment <= 1.05 and alone <= 0.7 and border <= 5.0 and summit >= 100.0 and breaks == 0,
+        measured=f"river {water:.2f} (alone {alone:.2f}), water out / in {balance:.3f}, sediment {sediment:.2f}, border {border:.0f} m, hill {summit:+.0f} m, breaks={breaks}",
+        target="river 0.9 to 1.1 of the parent's, alone <= 0.7, balance +- 3 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t28_rebound() -> TestResult:
+    # A range wears down. The crust gives back 2800 / 3300 of what erosion takes, spread by the plate, so over the whole patch
+    # the share must match. A fine level wears in its own way: what it loses more than its parent must come back too. What it
+    # loses counts in metres of rock: a metre of loose sediment weighs 2200 / 2800 of one.
+    t0 = time.perf_counter()
+    n, dx, years = 192, 5000.0, 4.0e6
+    base = OUT_ROOT / "t28_rebound"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 500.0 + (4000.0 * np.exp(-(((xx - (n / 2)) / 20.0) ** 2))) + (40.0 * np.sin(xx / 3.0) * np.cos(yy / 4.0))
+    uplift = np.full((n, n), 1.0e-4)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, uplift_m_yr=uplift.astype(np.float32))
+    flags = ["--layers=uplift,fluvial,diffuse,talus,rebound", "--steps=200", f"--dt-yr={years / 200.0}", "--base-k=6e-6", "--perturb-m=0", "--fine-perturb-m=0",
+             "--cascade-levels=2", "--fine-response-times=12", "--audit"]
+    out_dir = run_patch("T28", flags, patch_dir, base / "out")
+    rigid_dir = run_patch("T28 off", [*flags, "--rebound=0"], patch_dir, base / "off")
+    inner = (slice(1, -1), slice(1, -1))
+
+    def column(level: int) -> np.ndarray:
+        folder = out_dir / f"level_{level}"
+        return np.load(folder / "bedrock_m.npy").astype(np.float64) + (np.load(folder / "sediment_m.npy").astype(np.float64) * 2200.0 / 2800.0)
+
+    rise = np.load(out_dir / "level_0" / "rebound_m.npy").astype(np.float64)
+    height = np.load(out_dir / "level_0" / "height_m.npy").astype(np.float64)
+    taken = (start_m + (uplift * years) + rise - column(0))[inner]
+    share = float(rise[inner].mean() / taken.mean())
+    sunk = float((height - np.load(rigid_dir / "level_0" / "height_m.npy"))[inner].mean())
+    lo = round(json.loads((out_dir / "level_1" / "run.json").read_text())["origin_x_m"] / dx)
+    window = (slice(lo, lo + 128), slice(lo, lo + 128))
+    child_rise = float(np.load(out_dir / "level_1" / "rebound_m.npy").astype(np.float64).mean() - rise[window].mean())
+    child_taken = child_rise + float(column(0)[window].mean() - column(1).mean())
+    child = child_rise / child_taken
+    breaks = sum(int(load_audit(out_dir / f"level_{level}").get("total_breaks", -1)) for level in (0, 1))
+    return TestResult(
+        name="T28 Isostatic rebound",
+        passed=abs(share - (2800.0 / 3300.0)) <= 0.02 and taken.mean() >= 500.0 and sunk >= 200.0 and abs(child - (2800.0 / 3300.0)) <= 0.1 and child_taken >= 50.0 and breaks == 0,
+        measured=f"{share:.3f} of {taken.mean():.0f} m comes back, {sunk:.0f} m higher than without; fine level: {child:.2f} of {child_taken:.0f} m more, breaks={breaks}",
+        target="0.848 +- 0.02, fine level +- 0.1",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t29_child_starts_with_ice() -> TestResult:
+    # A fine level that covers one short step cannot grow a glacier, so the ice it ends with is the ice it got. It started
+    # without any, and the bare glacier hollows filled with lakes.
+    t0 = time.perf_counter()
+    n, dx, dt = 192, 1250.0, 50.0
+    base = OUT_ROOT / "t29_ice"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 1500.0 + (12.0 * yy) + (900.0 * np.cos(xx * math.pi / 12.0) ** 2)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, sea_level_temp_c=8.0)
+    out_dir = run_patch(
+        "T29",
+        ["--layers=uplift,fluvial,glacial", "--steps=400", f"--dt-yr={dt}", "--base-k=4.5e-6", f"--fine-response-times={dt * 4.5e-6}", "--glacial-first-level=0",
+         "--perturb-m=0", "--fine-perturb-m=0", "--cascade-levels=2", "--lakes=0"],
+        patch_dir,
+        base / "out",
+    )
+    lo = round(json.loads((out_dir / "level_1" / "run.json").read_text())["origin_x_m"] / dx)
+    given = np.load(out_dir / "level_0" / "snapshot" / "ice_m.npy").astype(np.float64)[lo : lo + 128, lo : lo + 128]
+    fine = np.load(out_dir / "level_1" / "ice_m.npy").astype(np.float64).reshape(128, 4, 128, 4).mean(axis=(1, 3))
+    ratio = float(fine.mean() / given.mean())
+    return TestResult(
+        name="T29 Ice of a fine level",
+        passed=0.85 <= ratio <= 1.15 and given.mean() >= 100.0,
+        measured=f"ice {ratio:.2f} of the parent's ({given.mean():.0f} m mean, {given.max():.0f} m max)",
+        target="0.85 to 1.15",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t30_inherited_lakes() -> TestResult:
+    # Lake A crosses the border of the patch, and its outlet lies outside. Lake B lies inside, but the patch starts without its
+    # basin. The patch must end with both, at the parent's water levels. The control calls every lake a seasonal pond (the threshold
+    # is above their depth), so it hands none down: A drains across the border, and B does not form.
+    t0 = time.perf_counter()
+    n, dx, zoom, lo = 128, 5000.0, 4, 32
+    base = OUT_ROOT / "t30_lakes"
+
+    def ground(x: np.ndarray, y: np.ndarray, with_b: bool) -> np.ndarray:
+        def bowl(cx: float, cy: float, radius: float, depth_m: float) -> np.ndarray:
+            r2 = (((x - cx) ** 2) + ((y - cy) ** 2)) / (radius * radius)
+            return depth_m * np.clip(1.0 - r2, 0.0, 1.0)
+
+        land = 2000.0 - (4.0 * x) + (1.5 * np.abs(y - 64.0))
+        return land - bowl(94.0, 46.0, 14.0, 500.0) - (bowl(58.0, 78.0, 9.0, 300.0) if with_b else 0.0)
+
+    centre = np.arange(n) + 0.5
+    parent_dir = sp.write_patch(base / "parent", ground(centre[None, :], centre[:, None], True).astype(np.float32), dx_m=dx)
+    fine = lo + ((np.arange(64 * zoom) + 0.5) / zoom)
+    patch_dir = sp.write_patch(
+        base / "patch", ground(fine[None, :], fine[:, None], False).astype(np.float32), dx_m=dx / zoom, origin_x_m=lo * dx, origin_y_m=lo * dx,
+    )
+    flags = ["--steps=300", "--dt-yr=1000", "--base-k=1e-7", "--perturb-m=0", "--lake-evap-m=0", "--lake-seep-scale=0", "--layers=uplift,fluvial,diffuse",
+             "--audit", "--cascade-levels=2", f"--parent-dir={parent_dir}"]
+    out_dir = run_patch("T30", flags, patch_dir, base / "out")
+    off_dir = run_patch("T30 off", [*flags, "--lake-min-depth=1000000"], patch_dir, base / "off")
+
+    def lakes(folder: Path) -> tuple[np.ndarray, np.ndarray]:
+        kind = np.load(folder / "lake_kind.npy")
+        water = np.load(folder / "water_surface_m.npy").astype(np.float64)
+        return (kind[lo : lo + 64, lo : lo + 64], water[lo : lo + 64, lo : lo + 64]) if kind.shape[0] == n else (kind, water)
+
+    parent_kind, parent_water = lakes(out_dir / "level_0")
+    child_kind, child_water = lakes(out_dir / "level_1")
+    off_state = np.load(off_dir / "level_1" / "lake_state.npy")
+    off_wet = np.isin(off_state, (1, 2)) & (np.load(off_dir / "level_1" / "water_surface_m.npy") - np.load(off_dir / "level_1" / "height_m.npy") > 10.0)
+    # the halves of the window that hold A and B
+    same, level, off = [], [], []
+    for part in (slice(0, 32), slice(32, 64)):
+        wanted = parent_kind[part] > 1.5
+        fine_part = slice(part.start * zoom, part.stop * zoom)
+        got = child_kind[fine_part].reshape(32, zoom, 64, zoom)
+        cover = (got > 1.5).mean(axis=(1, 3)) > 0.5
+        same.append(float((wanted & cover).sum() / max((wanted | cover).sum(), 1)))
+        level.append(abs(float(np.median(child_water[fine_part][child_kind[fine_part] > 1.5])) - float(np.median(parent_water[part][wanted]))) if cover.any() else math.inf)
+        off.append(float(off_wet[fine_part].sum() / (zoom * zoom) / max(wanted.sum(), 1)))
+
+    off_kind = np.load(off_dir / "level_0" / "lake_kind.npy")
+    seasonal = bool((off_kind < 1.5).all()) and int((off_kind == 1.0).sum()) >= int((parent_kind > 1.5).sum())
+    breaks = sum(int(load_audit(out_dir / f"level_{k}").get("total_breaks", -1)) for k in (0, 1))
+    return TestResult(
+        name="T30 Inherited lakes",
+        passed=min(same) >= 0.8 and max(level) <= 10.0 and max(off) <= 0.2 and seasonal and breaks == 0,
+        measured=f"same cells A {same[0]:.2f} B {same[1]:.2f}, level {level[0]:.1f} / {level[1]:.1f} m, off {off[0]:.2f} / {off[1]:.2f}, seasonal {seasonal}, breaks={breaks}",
+        target="cells >= 0.8, level <= 10 m, off <= 0.2 of the parent's",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _layer_cake(folder: Path) -> Path:
+    # Flat layers of 60 to 80 m, no dip, folds or faults, over a granite basement.
+    def layer(name: str, family: str, thickness_m: float, erodibility: float) -> dict:
+        return {"name": name, "family": family, "thickness_m": thickness_m, "erodibility": erodibility, "diffusivity": 1.0,
+                "talus_deg": 40.0, "scree_deg": 35.0, "color": [0.5, 0.5, 0.5]}
+
+    model = {
+        "layers": [layer("sand", "sandstone", 80.0, 0.8), layer("shale", "shale_slate", 60.0, 1.6), layer("lime", "limestone", 70.0, 0.9)],
+        "basement": layer("granite", "granitic", 0.0, 0.5), "has_basement": True, "basement_depth_m": 3000.0, "datum_m": 1000.0,
+        "dip": [0.0, 0.0], "fold_axis": [1.0, 0.0], "shortening": 1.0, "wavelength_m": 20000.0, "sharpness": 0.0, "phase_rad": 0.0,
+        "warp_amplitude_m": 0.0, "warp_wavelength_m": 0.0, "plunge_variation": 0.0, "plunge_wavelength_m": 0.0,
+        "fault_normal": [0.0, 1.0], "fault_spacing_m": 0.0, "fault_throw_m": 0.0, "seed": 1,
+    }
+    path = folder / "strata_model.json"
+    path.write_text(json.dumps(model, indent=1))
+    return path
+
+
+def test_t31_layers_travel_with_the_rock() -> TestResult:
+    # A block rises by 1 km and nothing wears it: the rock at its surface must stay the same. Then a range that wears while it
+    # rises: the basement must show where more rock is gone than the 3 km of cover, and nowhere else.
+    t0 = time.perf_counter()
+    n, dx = 128, 1250.0
+    base = OUT_ROOT / "t31_layers"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 1000.0 + (3.0 * xx)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, uplift_m_yr=np.full((n, n), 1.0e-3, np.float32))
+    strata = f"--strata-model={_layer_cake(patch_dir)}"
+    still = ["--perturb-m=0", "--layers=uplift", "--dt-yr=10000", strata]
+    first = np.load(run_patch("T31 start", [*still, "--steps=1"], patch_dir, base / "start") / "rock_layer.npy")
+    last = np.load(run_patch("T31 risen", [*still, "--steps=100"], patch_dir, base / "risen") / "rock_layer.npy")
+    inner = (slice(2, -2), slice(2, -2))
+    same = float((first == last)[inner].mean())
+    kinds = len(np.unique(first[inner]))
+
+    ridge = 6.0e-3 * np.exp(-(((xx - (n / 2)) / 14.0) ** 2))
+    ridge_dir = sp.write_patch(base / "ridge", (500.0 + (0.5 * np.minimum(xx, n - 1 - xx))).astype(np.float32), dx_m=dx, uplift_m_yr=ridge.astype(np.float32))
+    out_dir = run_patch("T31 ridge", ["--perturb-m=5", "--layers=uplift,fluvial,diffuse,talus", "--steps=300", "--dt-yr=10000", "--base-k=7e-6", "--audit",
+                                      f"--strata-model={_layer_cake(ridge_dir)}"], ridge_dir, base / "out")
+    wear = np.load(out_dir / "wear_m.npy")[inner]
+    bare = np.load(out_dir / "rock_layer.npy")[inner] == 3
+    core = float(bare[wear > 3300.0].mean()) if (wear > 3300.0).any() else 0.0
+    cover = float(bare[wear < 2700.0].mean())
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    return TestResult(
+        name="T31 Moving layers",
+        passed=same >= 0.98 and kinds >= 3 and core >= 0.98 and cover <= 0.02 and (wear > 3300.0).mean() >= 0.05 and breaks == 0,
+        measured=f"{same:.2f} of the risen block keeps its rock, basement in {core:.2f} of the worn core ({(wear > 3300.0).mean():.0%} of the map) and {cover:.2f} outside, breaks={breaks}",
+        target="1.00, >= 0.98, <= 0.02",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1354,6 +1601,11 @@ def main() -> int:
         test_t24_glacier_overdeepening,
         test_t25_wall_wear_at_two_cell_sizes,
         test_t26_child_follows_parent_rain,
+        test_t27_patch_under_parent,
+        test_t28_rebound,
+        test_t29_child_starts_with_ice,
+        test_t30_inherited_lakes,
+        test_t31_layers_travel_with_the_rock,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

@@ -428,6 +428,15 @@ namespace
         EXPECT_EQ(start[static_cast<size_t>((20 * k_Size) + 50)], 900.0f);
     }
 
+    TEST(PlanetPatchTests, OnlyUpliftThatGoesOnIsKept)
+    {
+        // a range that arrives and stops, one that leaves, steady growth, slowing growth, a sinking basin, calm ground
+        std::vector<float> uplift{ 1.5f, 1.2f, 0.3f, 0.4f, -0.5f, 0.0f };
+        const std::vector<float> next{ 0.1f, -1.0f, 0.3f, 0.2f, -0.8f, 0.7f };
+        KeepLastingUplift(next, uplift);
+        EXPECT_EQ(uplift, (std::vector<float>{ 0.1f, 0.0f, 0.3f, 0.2f, -0.5f, 0.0f }));
+    }
+
     TEST(PlanetPatchTests, WeldRemovesSpecksAndKeepsACornerStrip)
     {
         WeldPlanet planet{};

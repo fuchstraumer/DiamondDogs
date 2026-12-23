@@ -6,6 +6,7 @@ set(PLANET_EROSION_TEST_SOURCES
     test_erosion_anchor.cpp
     test_erosion_flood.cpp
     test_erosion_lakes.cpp
+    test_erosion_rebound.cpp
 )
 
 add_unit_test_target(planet_erosion_tests

@@ -66,8 +66,12 @@ add_library(planet_erosion_host STATIC
     "erosion/ErosionAnchor.hpp"
     "erosion/ErosionFlood.cpp"
     "erosion/ErosionFlood.hpp"
+    "erosion/ErosionInheritedLakes.cpp"
+    "erosion/ErosionInheritedLakes.hpp"
     "erosion/ErosionLakes.cpp"
     "erosion/ErosionLakes.hpp"
+    "erosion/ErosionRebound.cpp"
+    "erosion/ErosionRebound.hpp"
     "erosion/ErosionTimers.cpp"
     "erosion/ErosionTimers.hpp")
 target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")

@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
+#include "ErosionInheritedLakes.hpp"
 #include "LoomKeys.hpp"
 #include "geo/Strata.hpp"
 #include <cstdint>
@@ -21,7 +22,8 @@ namespace planet::erosion
     constexpr uint32_t k_LayerGlacial = 1u << 6u;
     constexpr uint32_t k_LayerOrographic = 1u << 7u;
     constexpr uint32_t k_LayerAmplify = 1u << 8u;
-    constexpr uint32_t k_LayerAll = 0x1FFu;
+    constexpr uint32_t k_LayerRebound = 1u << 9u;
+    constexpr uint32_t k_LayerAll = 0x3FFu;
     constexpr float k_LandSentinel = -1.0e30f;
     // Water surface of a border cell that lets no water out (Drainage.slang has the same value).
     constexpr float k_BorderWallM = 1.0e5f;
@@ -156,6 +158,8 @@ namespace planet::erosion
     struct RunOptions
     {
         std::filesystem::path PatchDir;
+        // The patch around PatchDir's patch, with larger cells. Empty = the first level has no parent.
+        std::filesystem::path ParentDir;
         std::filesystem::path OutputDir;
         std::optional<std::filesystem::path> StrataModelPath;
         int32_t Steps;
@@ -187,7 +191,7 @@ namespace planet::erosion
         double WindY;
         bool HasWindOverride;
         double GlacialStrength;
-        // First cascade level that runs glaciers. Late glaciation: the levels before it build river valleys, and the
+        // First cascade level that runs glaciers, counted from the patch of PatchDir (0). Late glaciation: the levels before it build river valleys, and the
         // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
         int32_t GlacialFirstLevel;
         // Tuning (README, "Tuning knobs"): ice gain per metre above the snow line, its two limits, the sliding share of the
@@ -215,10 +219,15 @@ namespace planet::erosion
         double OrographicMinPrecip;
         double ShelfWidthKm;
         double UpliftScale;
+        // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README, "Isostatic rebound").
+        double ReboundStrength;
+        double PlateKm;
         double PrecipScale;
         double MaxDevM;
         // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
         int32_t AnchorBlock;
+        // The same for the patch under ParentDir's.
+        int32_t ParentAnchorBlock;
         // The fastest correction of a block or a cell.
         double AnchorMaxMmYr;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
@@ -228,10 +237,15 @@ namespace planet::erosion
         int32_t LakeEvery;
         double LakeEvapM;
         double LakeSeepScale;
+        // A lake whose deepest point is at least this deep stays a lake on the level below (README, "Inherited lakes").
+        double LakeMinDepthM;
+        // How fast mud levels out under lakes: 1 = our choice, 0 = off (README, "Mud under lakes").
+        double LakeMud;
         // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
         bool EdgeFollow;
-        // Keeps the ground after this step (where the next cascade level starts) and at every anchor window after it.
-        // 0 = keep nothing.
+        // Keeps the ground, water, sediment and rain at every anchor window for the level below.
+        bool RecordFrames;
+        // The step where the level below starts, from this level's state. 0 = it has its own start and covers the whole run.
         int32_t RecordFromStep;
         int32_t CascadeLevels;
         double RoiCenterX;
@@ -282,6 +296,11 @@ namespace planet::erosion
         std::vector<float> StartH;
         std::vector<float> InitialSediment;
         std::vector<float> InitialWear;
+        std::vector<float> InitialIce;
+        // How far the rock rose since the first level started.
+        std::vector<float> InitialRise;
+        // The layered cover on the basement when the first level started (m).
+        std::vector<float> CoverM;
         std::vector<float> CoarseRefH;
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
@@ -292,8 +311,8 @@ namespace planet::erosion
         std::vector<std::vector<float>> AnchorFrameH;
         // Fine cells per anchor block side.
         int32_t AnchorBlockCells;
-        // The path of the border ground on a fine level: border cell indices, frame times since the level started (the
-        // first is 0), and frames x cells heights. Empty = the border does not move.
+        // The path of the border ground on a fine level: border cell indices, frame times since the level started, and
+        // frames x cells heights. Empty = the border does not move.
         std::vector<int32_t> EdgeCells;
         std::vector<double> EdgeFrameYr;
         std::vector<float> EdgeFrameH;
@@ -304,7 +323,7 @@ namespace planet::erosion
         std::vector<float> MarineSpillH;
         // Water that enters across the patch border (m2 of drainage area). On a fine level: the first inflow frame.
         std::vector<float> EdgeInflow;
-        // The water and sediment (m3/yr) that the coarse level sends across the border of a fine level (BuildEdgeInflow):
+        // The water and sediment (m3/yr) that the coarse level sends across the border of a fine level (ConnectToParent):
         // the cells one in from the border, frame times since the level started, and frames x cells values. Empty =
         // EdgeInflow does not change and no sediment enters.
         std::vector<int32_t> InflowCells;
@@ -315,6 +334,9 @@ namespace planet::erosion
         // that comes in nearby. A border cell is an outlet only while this is positive.
         std::vector<int32_t> OutletCells;
         std::vector<float> OutletFrameM2;
+        // The water level of a large lake of the coarse level that stands at an outlet cell, or k_NoLakeM: frames x cells.
+        std::vector<float> OutletFrameLakeM;
+        InheritedLakes ParentLakes;
         std::vector<float> FoldStrikeEast;
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;
@@ -328,6 +350,11 @@ namespace planet::erosion
         // level's base rain follows it. Empty = the rain does not change.
         std::vector<double> RainFrameYr;
         std::vector<std::vector<float>> RainFrames;
+        // The isostatic rise of the coarse level, and the rock that erosion took off it, in metres, with the time of each
+        // frame since the fine level started. Empty on the first level.
+        std::vector<double> ReboundFrameYr;
+        std::vector<std::vector<float>> ReboundFrames;
+        std::vector<std::vector<float>> RemovedFrames;
         // Cell size of the level above, 0 on the first level. Its rain already holds the mountains that it resolves.
         double ParentDxM;
         std::vector<float> OctaveWave;
@@ -439,6 +466,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> IceH{ "Erosion.IceH" };
         constexpr loom::ResourceKey<loom::Buffer> IceB{ "Erosion.IceB" };
         constexpr loom::ResourceKey<loom::Buffer> WearH{ "Erosion.WearH" };
+        constexpr loom::ResourceKey<loom::Buffer> RockRise{ "Erosion.RockRise" };
+        constexpr loom::ResourceKey<loom::Buffer> CoverThickness{ "Erosion.CoverThickness" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };
         constexpr loom::ResourceKey<loom::Buffer> TransportDist{ "Erosion.TransportDist" };
 

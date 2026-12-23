@@ -18,11 +18,32 @@
 #include <format>
 #include <iostream>
 #include <span>
+#include <optional>
 #include <utility>
+
+namespace
+{
+    using namespace planet::erosion;
+
+    // Levels under the patch of --patch-dir: 0 is that patch, -1 its parent.
+    [[nodiscard]] int32_t LevelUnderPatch(const RunOptions& options, int32_t level) noexcept;
+    // Every level ends at the same time. The patch and its parent cover the whole run. A level under the patch covers the
+    // last (levels - level) x FineResponseTimes / BaseK years, and starts from its parent's state at that time, not from
+    // its end state. Both levels then hold the same uplift and differ only in how finely they erode.
+    [[nodiscard]] double LevelSpanYr(const RunOptions& options, int32_t level) noexcept;
+    // A node's own inputs: from its folder, or upsampled from its parent.
+    [[nodiscard]] bool MakeNode(HeadlessBoot& boot,
+                                const RunOptions& options,
+                                int32_t level,
+                                const PatchData& parent,
+                                const LevelOutputs& parent_state,
+                                PatchData& out_node);
+    [[nodiscard]] bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options);
+    [[nodiscard]] bool RunCascade(HeadlessBoot& boot, const RunOptions& options);
+}
 
 int main(int argc, char** argv)
 {
-    using namespace planet::erosion;
     foundation::process::InstallCrashReport();
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
@@ -58,118 +79,170 @@ int main(int argc, char** argv)
         return RunFftSelfTest(boot, *options.FftSelftestDir) ? 0 : 1;
     }
 
-    PatchData patch{};
-
-    if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
-    {
-        return 1;
-    }
-
-    PrepareOceanFloor(patch, options.ShelfWidthKm, true);
-
     if (options.CascadeLevels <= 1)
     {
+        PatchData patch{};
+
+        if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
+        {
+            return 1;
+        }
+
+        PrepareOceanFloor(patch, options.ShelfWidthKm, true);
         LevelOutputs outState{};
         return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, 1, outState) ? 0 : 1;
     }
 
-    // Cascade time rule: every level ends at the same time. Level 0 covers the whole run; level l >= 1 covers the last
-    // (levels - l) x FineResponseTimes / BaseK years, and starts from the coarser level's state at that time, not from
-    // its end state. Both levels then hold the same uplift and differ only in how finely they erode.
-    const auto levelSpanYr = [&options](int32_t lvl)
+    return RunCascade(boot, options) ? 0 : 1;
+}
+
+namespace
+{
+    int32_t LevelUnderPatch(const RunOptions& options, int32_t level) noexcept
     {
-        if (lvl == 0)
+        return options.ParentDir.empty() ? level : (level - 1);
+    }
+
+    double LevelSpanYr(const RunOptions& options, int32_t level) noexcept
+    {
+        if (LevelUnderPatch(options, level) <= 0)
         {
             return static_cast<double>(options.Steps) * options.DtYr;
         }
 
-        return static_cast<double>(options.CascadeLevels - lvl) * options.FineResponseTimes / options.BaseK;
-    };
+        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / options.BaseK;
+    }
 
-    PatchData currentPatch = std::move(patch);
-    LevelOutputs currentOut{};
-
-    for (int32_t lvl = 0; lvl < options.CascadeLevels; ++lvl)
+    bool MakeNode(HeadlessBoot& boot,
+                  const RunOptions& options,
+                  int32_t level,
+                  const PatchData& parent,
+                  const LevelOutputs& parent_state,
+                  PatchData& out_node)
     {
-        RunOptions levelOpts = options;
-        const std::filesystem::path levelDir = options.OutputDir / std::format("level_{}", lvl);
+        const int32_t underPatch = LevelUnderPatch(options, level);
 
-        if (lvl == 0)
+        if (underPatch < 0)
         {
-            levelOpts.MaxDevM = 0.0;
+            // The layers of a parent have their own datum, so its folder has its own model.
+            const std::optional<std::filesystem::path> strata = options.StrataModelPath.has_value()
+                ? std::optional<std::filesystem::path>{ options.ParentDir / "strata_model.json" }
+                : std::nullopt;
+            return LoadPatchDirectory(options.ParentDir, strata, out_node);
+        }
+
+        if (underPatch == 0)
+        {
+            return LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+        }
+
+        // Two levels under the patch: 1250 -> 312.5 -> 156.25 m (x4, then x2). Three: x2 at every step, with 625 m between,
+        // so each level adds less detail.
+        const int32_t levelsUnderPatch = LevelUnderPatch(options, options.CascadeLevels - 1);
+        const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3)) ? 4 : 2;
+        const double roiX = (underPatch == 1) ? options.RoiCenterX : 0.5;
+        const double roiY = (underPatch == 1) ? options.RoiCenterY : 0.5;
+        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, out_node);
+    }
+
+    bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options)
+    {
+        const int32_t underPatch = LevelUnderPatch(options, level);
+        out_options = options;
+
+        if (underPatch <= 0)
+        {
+            out_options.MaxDevM = 0.0;
         }
         else
         {
-            // Three levels: 1250 -> 312.5 -> 156.25 m (x4, then x2). Four levels: x2 at every step, with 625 m between
-            // L0 and the old L1, so each level adds less detail.
-            const int32_t zoom = ((lvl == 1) && (options.CascadeLevels < 4)) ? 4 : 2;
-            const double roiX = (lvl == 1) ? options.RoiCenterX : 0.5;
-            const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
-            PatchData fine{};
-
-            if (!UpsampleCascadeLevel(boot, currentPatch, currentOut.NextStart, lvl, zoom, 512, roiX, roiY, options.FineUOctave, fine))
-            {
-                return 1;
-            }
-
-            if (options.AnchorBlock > 0)
-            {
-                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, levelSpanYr(lvl), fine);
-            }
-
-            BuildEdgeInflow(currentPatch, currentOut, levelSpanYr(lvl), fine);
-            BuildRainHistory(currentPatch, currentOut, levelSpanYr(lvl), fine);
-
-            if (options.EdgeFollow)
-            {
-                BuildEdgeHistory(currentPatch, currentOut, levelSpanYr(lvl), fine);
-            }
-
-            currentPatch = std::move(fine);
-            PrepareOceanFloor(currentPatch, options.ShelfWidthKm, false);
-            levelOpts.DtYr = levelSpanYr(lvl) / static_cast<double>(options.Steps);
-            levelOpts.PerturbM = options.FinePerturbM / static_cast<double>(lvl);
-            levelOpts.BaseDiffusivity = options.FineDiffusivity;
-            levelOpts.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(lvl)) : 0.0;
-            levelOpts.GpuAmplify = false;
+            out_options.DtYr = LevelSpanYr(options, level) / static_cast<double>(options.Steps);
+            out_options.PerturbM = options.FinePerturbM / static_cast<double>(underPatch);
+            out_options.BaseDiffusivity = options.FineDiffusivity;
+            out_options.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(underPatch)) : 0.0;
         }
 
-        if (lvl < options.GlacialFirstLevel)
+        // The amplification keeps the mean of U over 25 km, so the plain U of a parent is the mean of its child's.
+        out_options.GpuAmplify = options.GpuAmplify && (underPatch == 0);
+
+        if (underPatch < options.GlacialFirstLevel)
         {
-            levelOpts.GlacialStrength = 0.0;
+            out_options.GlacialStrength = 0.0;
         }
 
-        const double sigmaPx = (lvl == 0) ? 2.0 : 1.5;
-        const int32_t octaves = (lvl == 0) ? 1 : 4;
+        out_options.RecordFrames = level + 1 < options.CascadeLevels;
+        out_options.RecordFromStep = 0;
 
-        if (lvl + 1 < options.CascadeLevels)
+        if (out_options.RecordFrames && (underPatch >= 0))
         {
             // The next level starts from this level's state after this step.
-            const int32_t replaySteps = static_cast<int32_t>(std::lround(levelSpanYr(lvl + 1) / levelOpts.DtYr));
-            levelOpts.RecordFromStep = options.Steps - replaySteps;
+            const double nextSpanYr = LevelSpanYr(options, level + 1);
+            const int32_t replaySteps = static_cast<int32_t>(std::lround(nextSpanYr / out_options.DtYr));
+            out_options.RecordFromStep = options.Steps - replaySteps;
 
-            if (levelOpts.RecordFromStep < 1)
+            if (out_options.RecordFromStep < 1)
             {
                 std::cerr << std::format("PlanetErosionPatch: level {} spans {:.0f} yr, shorter than the {:.0f} yr that level {} replays\n",
-                                         lvl, levelSpanYr(lvl), levelSpanYr(lvl + 1), lvl + 1);
-                return 1;
+                                         level, LevelSpanYr(options, level), nextSpanYr, level + 1);
+                return false;
             }
         }
 
-        std::cout << std::format(
-            "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
-            lvl,
-            currentPatch.Width,
-            currentPatch.Height,
-            currentPatch.DxM,
-            levelOpts.DtYr,
-            levelOpts.MaxDevM);
-
-        if (!RunSingleLevel(boot, levelOpts, currentPatch, levelDir, sigmaPx, octaves, currentOut))
-        {
-            return 1;
-        }
+        return true;
     }
 
-    return 0;
+    bool RunCascade(HeadlessBoot& boot, const RunOptions& options)
+    {
+        PatchData node{};
+        LevelOutputs state{};
+
+        for (int32_t level = 0; level < options.CascadeLevels; ++level)
+        {
+            const int32_t underPatch = LevelUnderPatch(options, level);
+            RunOptions levelOptions{};
+            PatchData next{};
+
+            if (!MakeLevelOptions(options, level, levelOptions) || !MakeNode(boot, options, level, node, state, next))
+            {
+                return false;
+            }
+
+            PrepareOceanFloor(next, options.ShelfWidthKm, underPatch <= 0);
+
+            if (level > 0)
+            {
+                const ParentLink link
+                {
+                    .SpanYr = LevelSpanYr(options, level),
+                    .AnchorBlock = (underPatch == 0) ? options.ParentAnchorBlock : options.AnchorBlock,
+                    .EdgeFollow = options.EdgeFollow,
+                };
+
+                if (!ConnectToParent(node, state, link, next))
+                {
+                    return false;
+                }
+            }
+
+            node = std::move(next);
+            std::cout << std::format(
+                "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
+                level,
+                node.Width,
+                node.Height,
+                node.DxM,
+                levelOptions.DtYr,
+                levelOptions.MaxDevM);
+
+            const double sigmaPx = (underPatch <= 0) ? 2.0 : 1.5;
+            const int32_t octaves = (underPatch <= 0) ? 1 : 4;
+
+            if (!RunSingleLevel(boot, levelOptions, node, options.OutputDir / std::format("level_{}", level), sigmaPx, octaves, state))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

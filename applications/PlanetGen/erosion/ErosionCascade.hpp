@@ -15,6 +15,9 @@ namespace planet::erosion
         std::vector<float> BedrockH;
         std::vector<float> SedimentH;
         std::vector<float> WearH;
+        std::vector<float> RockRise;
+        // Zero on a level without glaciers.
+        std::vector<float> IceH;
         // 1 where the cell was ocean, else 0. The next level takes its coastline from it.
         std::vector<float> Ocean;
         // Effective precipitation after orographic FFT when enabled; empty when disabled.
@@ -30,17 +33,24 @@ namespace planet::erosion
         std::vector<uint32_t> RockLayer;
         // The state after step RunOptions.RecordFromStep.
         LevelStart NextStart;
+        // The time since this level started where the next level starts.
+        double NextStartYr;
         // Ground (bed + sediment) from RunOptions.RecordFromStep to the end of the run, with the time of each frame since
-        // the level started. The next level's border follows it (BuildEdgeHistory).
+        // the level started. ConnectToParent gives these frames to the next level.
         std::vector<double> GroundFrameYr;
         std::vector<std::vector<float>> GroundFrames;
-        // Drainage area, sediment flux and packed MFD weights (Common.slang, UnpackMfdByte) at the same times. The next
-        // level's border takes its water and sediment from them (BuildEdgeInflow).
+        // Drainage area, sediment flux and packed MFD weights (Common.slang, UnpackMfdByte) at the same times.
         std::vector<std::vector<float>> WaterFrames;
         std::vector<std::vector<float>> SedFluxFrames;
         std::vector<std::vector<std::array<uint32_t, 2>>> RouteFrames;
-        // Effective rain at the same times; empty without orographic rain (BuildRainHistory).
+        // Effective rain at the same times; empty without orographic rain.
         std::vector<std::vector<float>> RainFrames;
+        // Isostatic rise and removed rock since the first level started, at the same times; empty without rebound.
+        std::vector<std::vector<float>> ReboundFrames;
+        std::vector<std::vector<float>> RemovedFrames;
+        // LargeLakeLevels and the top of the rock at the same times; empty when the level solves no lakes.
+        std::vector<std::vector<float>> LakeFrames;
+        std::vector<std::vector<float>> BedrockFrames;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

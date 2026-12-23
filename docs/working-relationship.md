@@ -222,5 +222,11 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   lands better than a plan. She wants her "aha" moments written down verbatim in the planning docs, so ideas survive
   compaction. When she says "don't look" at her WIP code, don't read it; wait for her ping.
 
+- **Ask whether a fault matters before you chase it** (2026-12-22). I chased a cell size error in the river law for an hour while the map already looked right to her: "You might be overthinking this a bit". Show the map, say
+  the size of the fault in one line, and ask. Report idle ideas only after they are tested: she liked one that turned out wrong.
+
+- **Physics needs an art dial** (2026-12-22). She asked for one number for the strength of the isostatic rebound, for "planetary art direction of orogeny". Give each new physical process such a number, with 1 = physical, and
+  show her a sheet of three or four values side by side. When she cannot choose between two, take the one she leans to, say so, and keep the other one switch away.
+
 - **Her doubt about a premise is data** (2026-12-22). She asked why rock strength needs a value per level and called it "brittle and prone to failure". She was right: the
   factors hid two faults. Do not defend the premise. Test it the same turn, show the numbers, and say plainly when she was right and when an earlier answer was wrong.
