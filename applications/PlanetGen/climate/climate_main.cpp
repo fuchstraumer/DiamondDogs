@@ -33,7 +33,7 @@ struct CliOptions
     double WaterScale{ 1.0 };
     double RainReach{ 1.0 };
     double LandRecycling{ 0.65 };
-    double RecycleElevKm{ 4.0 };
+    double RecycleElevKm{ 4.5 };
     double GreenhouseA{ 203.3 };
     int32_t BiomeK{ 0 };
     double BiomeGamma{ 1.0 };
@@ -81,7 +81,7 @@ int main(int argc, char** argv)
         .Value("land-recycling", opts.LandRecycling, foundation::cli::ValueRange<double>{ 0.0, 0.95 }, "r",
                "Max land evapotranspiration recycling fraction (default 0.65).")
         .Value("recycle-elev-km", opts.RecycleElevKm, foundation::cli::ValueRange<double>{ 0.25, 50.0 }, "km",
-               "Elevation e-folding scale height for land recycling in km (default 4.0).")
+               "Elevation e-folding scale height for land recycling in km (default 4.5).")
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 120.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3).")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",

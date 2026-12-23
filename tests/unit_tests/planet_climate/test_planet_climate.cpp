@@ -83,6 +83,7 @@ Block2LinearSystem BuildComplexHarmonicBlock2(const SphereMeshFV& mesh,
     sys.Order = mesh.Order;
     sys.CellCount = mesh.CellCount;
     sys.StencilSize = 8;
+    sys.SharedOffDiagonal = true;
     sys.D00.assign(n, sink_b);
     sys.D01.assign(n, -omega_c);
     sys.D10.assign(n, omega_c);
@@ -93,15 +94,11 @@ Block2LinearSystem BuildComplexHarmonicBlock2(const SphereMeshFV& mesh,
         const size_t eIdx = static_cast<size_t>(e);
         sys.Nbr[eIdx] = mesh.LapNbr[eIdx];
         sys.Off00[eIdx].resize(n);
-        sys.Off01[eIdx].assign(n, 0.0f);
-        sys.Off10[eIdx].assign(n, 0.0f);
-        sys.Off11[eIdx].resize(n);
 
         for (size_t i = 0; i < n; ++i)
         {
             const float w = diffusivity_k * mesh.LapGeom[eIdx][i];
             sys.Off00[eIdx][i] = -w;
-            sys.Off11[eIdx][i] = -w;
             sys.D00[i] += w;
             sys.D11[i] += w;
         }
@@ -1264,6 +1261,44 @@ TEST(PlanetClimateM3, F5b_UpwellingCoastAndMonsoonRain)
     EXPECT_GT(eqMean, subMean * 1.5);
 }
 
+TEST(PlanetClimateM3, RainReachAndRecyclingDials)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::MoistureState;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SolveMoistureLfpm;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams baseParams{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    ClimateResult<ClimateStateM2> baseRes = SolveGlobalClimateM2(mesh, mask, baseParams, sp);
+    ASSERT_TRUE(baseRes.has_value());
+
+    GenotypeParams shortReach = baseParams;
+    shortReach.RainReachScale = 0.5;
+    shortReach.RecycleScaleHeightKm = 2.0;
+    ClimateResult<MoistureState> shortMoist = SolveMoistureLfpm(mesh, mask, *baseRes, shortReach, sp);
+    ASSERT_TRUE(shortMoist.has_value());
+
+    GenotypeParams longReach = baseParams;
+    longReach.RainReachScale = 1.5;
+    longReach.RecycleScaleHeightKm = 6.0;
+    ClimateResult<MoistureState> longMoist = SolveMoistureLfpm(mesh, mask, *baseRes, longReach, sp);
+    ASSERT_TRUE(longMoist.has_value());
+
+    EXPECT_LT(shortMoist->WaterBalanceRelErr, 1e-3);
+    EXPECT_LT(longMoist->WaterBalanceRelErr, 1e-3);
+    EXPECT_GT(longMoist->PrecipLandMeanMYr, shortMoist->PrecipLandMeanMYr);
+}
+
 TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
 {
     using planet::climate::BuildGnomonicTileGrid;
@@ -1649,4 +1684,39 @@ TEST(PlanetClimateM4, ContentCompilerClimateKindsRun)
     {
         scheduler.Tick();
     }
+}
+
+TEST(PlanetClimateM2, ZeroObliquityConverges)
+{
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    planet::climate::ClimateMask mask{};
+    mask.ElevKm.assign(n, -3.0f);
+    mask.ConnectedOcean.assign(n, 1u);
+    mask.FloodedLake.assign(n, 0u);
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double x = static_cast<double>(mesh.DirX[i]);
+        const double z = static_cast<double>(mesh.DirZ[i]);
+
+        if (std::abs(z) < 0.5 && std::abs(x) > 0.7)
+        {
+            mask.ElevKm[i] = 1.0f;
+            mask.ConnectedOcean[i] = 0u;
+        }
+    }
+
+    GenotypeParams params{};
+    params.ObliquityDeg = 0.0;
+    params.Eccentricity = 0.0;
+
+    SolverParams solver{};
+    ClimateResult<planet::climate::ClimateStateM2> res =
+        planet::climate::SolveGlobalClimateM2(mesh, mask, params, solver);
+    ASSERT_TRUE(res.has_value()) << planet::climate::ToString(res.error());
+    ASSERT_EQ(res->TempMeanC.size(), n);
+    EXPECT_TRUE(std::isfinite(res->TempMeanC[0]));
 }

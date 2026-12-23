@@ -50,10 +50,10 @@ struct GenotypeParams
     double WaterInventoryScale{ 1.0 };
     double CondensationLengthKm{ 25.0 };
     double FalloutLengthKm{ 25.0 };
-    double ContinentalityLengthKm{ 500.0 };
+    double ContinentalityLengthKm{ 800.0 };
     double RainReachScale{ 1.0 };
     double LandRecyclingMax{ 0.65 };
-    double RecycleScaleHeightKm{ 4.0 };
+    double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
 };
 
