@@ -31,6 +31,7 @@ namespace
         bool UseL0ConnectedOcean{ true };
         bool KeepEnclosedOcean{ false };
         bool EmitStrata{ true };
+        double MinTerraneKm2{ 6500.0 };
     };
 
     void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
@@ -63,6 +64,8 @@ int main(int argc, char** argv)
                "Explicit margin in pixels (overrides --margin).")
         .Value("inflow-context", opts.InflowContext, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
                "Context grid width multiple for edge inflow (default 2.5; 0 disables).")
+        .Value("min-terrane-km2", opts.MinTerraneKm2, foundation::cli::ValueRange<double>{ 0.0, 1.0e6 }, "km2",
+               "Smaller pieces of a terrane join their neighbour (default 6500; 0 disables).")
         .Toggle("l0-connected-ocean", opts.UseL0ConnectedOcean,
                 "Run global L0 connected-ocean flood before sampling (default on).")
         .Toggle("keep-enclosed-ocean", opts.KeepEnclosedOcean,
@@ -116,6 +119,7 @@ int main(int argc, char** argv)
     spec.UseL0ConnectedOcean = opts.UseL0ConnectedOcean;
     spec.KeepEnclosedOcean = opts.KeepEnclosedOcean;
     spec.EmitStrata = opts.EmitStrata;
+    spec.MinTerraneKm2 = opts.MinTerraneKm2;
 
     const int32_t frameIndex = opts.FrameIndex.value_or(-1);
     const double targetTimeMy = opts.TargetTimeMy.value_or(-1.0);
@@ -171,6 +175,11 @@ int main(int argc, char** argv)
         *minH, *maxH, *minU * 1000.0f, *maxU * 1000.0f, inflowKm2, inflowPx,
         patch.L0OceanStats.EnclosedBasinCells, patch.PatchOceanStats.EnclosedBasinCells,
         opts.OutDir.string(), elapsedMs);
+    std::cout << std::format("PlanetPatchExtract: terranes on the planet: {} -> {} pieces, {} cells changed; basin rims: {} pixels raised\n",
+                             patch.TerraneStats.PiecesBefore,
+                             patch.TerraneStats.PiecesAfter,
+                             patch.TerraneStats.ChangedCells,
+                             patch.RimPixels);
     return 0;
 }
 

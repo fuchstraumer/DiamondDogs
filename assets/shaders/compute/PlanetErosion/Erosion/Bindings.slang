@@ -60,6 +60,16 @@ struct ErosionUniforms
     float FrostDiffBoost;
     float FrostTalusCut;
     float LakeTrap;
+
+    float IceBalanceGradient;
+    float IceMaxAccumulationMYr;
+    float IceMaxAblationMYr;
+    float IceSlidingFraction;
+
+    float IceClimbFadeStart;
+    float IceClimbMax;
+    float HeadwaterM;
+    float Pad0;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.

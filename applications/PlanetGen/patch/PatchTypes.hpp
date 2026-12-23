@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
+#include "TerraneWeld.hpp"
 #include "geo/Strata.hpp"
 #include <cstdint>
 #include <expected>
@@ -59,6 +60,8 @@ namespace planet::patch
         std::vector<float> BasinFillKm;
         std::vector<float> ExhumationKm;
         std::vector<float> TerraneId;
+        // How far a cell lies below the lowest way to the ocean
+        std::vector<float> DepressionDepthKm;
     };
 
     struct PatchGridSpec
@@ -72,6 +75,8 @@ namespace planet::patch
         bool UseL0ConnectedOcean{ true };
         bool KeepEnclosedOcean{ false };
         bool EmitStrata{ true };
+        // smaller pieces of a terrane join their neighbour (0 = off)
+        double MinTerraneKm2{ 6500.0 };
     };
 
     struct ConnectedOceanStats
@@ -137,6 +142,8 @@ namespace planet::patch
         std::vector<float> RockFamilyWeights;
 
         ConnectedOceanStats L0OceanStats{};
+        TerraneWeldStats TerraneStats{};
+        int32_t RimPixels{ 0 };
         ConnectedOceanStats PatchOceanStats{};
         PatchStrataModel Strata{};
     };

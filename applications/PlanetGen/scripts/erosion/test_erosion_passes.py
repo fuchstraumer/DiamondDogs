@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T24) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T26) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -210,6 +210,9 @@ def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float
             f"--deposition-g={deposition_g}",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
+            # the analytic law has no headwaters inside a cell, and no frost that weakens high ground
+            "--headwater-m=0",
+            "--frost-k=0",
             f"--base-k={base_k}",
             "--steps=400",
             "--dt-yr=15000",
@@ -254,13 +257,13 @@ def test_t3_stream_power() -> tuple[TestResult, float]:
 
 def test_t11_sediment_steady_state() -> TestResult:
     """S1 (Yuan et al. 2019) on the T3 patch with G = 1. At steady state E - D = U and D = G Qs / Q = G U, so the river
-    must cut (1 + G) U. Each step leaves G U dt = 15 m of deposit in the channels, so they cut sediment, which the
-    stream power solve erodes at 4 K (fastscape's separate sediment erodibility): ksn = (1 + G) U / (4 K) = 250.
+    must cut (1 + G) U. The river cuts more than it drops, so it runs on bare rock and cuts at K, not at the 4 K of loose
+    sediment: ksn = (1 + G) U / K = 1000. Before the rock refill it was 250: each step turned rock into sediment.
     The Transport ledger must close (deposit <= fluvial and lateral cut, each step)."""
     t0 = time.perf_counter()
     g = 1.0
     ksn_mean, theta, total_breaks, n_chan, out_dir = _run_t3_steady_state("t11_sediment", g)
-    target_ksn = 500.0 * (1.0 + g) / 4.0
+    target_ksn = 500.0 * (1.0 + g)
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     transport_breaks = audit_pass_breaks(load_audit(out_dir), "Transport")
     passed = total_breaks == 0 and transport_breaks == 0 and rel_err <= 0.15 and 0.35 <= theta <= 0.65
@@ -268,7 +271,7 @@ def test_t11_sediment_steady_state() -> TestResult:
         name="T11 Sediment S1 (G=1)",
         passed=passed,
         measured=f"ksn={ksn_mean:.1f} ({rel_err*100:.1f}%) theta={theta:.3f} breaks={total_breaks} n={int(n_chan)}",
-        target="ksn=(1+G)U/4K=250+-15%, theta ok, breaks=0",
+        target="ksn=(1+G)U/K=1000+-15%, theta ok, breaks=0",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -840,7 +843,7 @@ def test_t22_closed_basin_sediment() -> TestResult:
     patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, k_mult=k_mult.astype(np.float32))
     out_dir = run_patch(
         "T22",
-        ["--layers=uplift,fluvial", "--steps=40", "--dt-yr=1000", "--base-k=1e-6", "--perturb-m=0", "--lake-evap-m=20",
+        ["--layers=uplift,fluvial", "--steps=40", "--dt-yr=1000", "--base-k=1e-6", "--headwater-m=0", "--perturb-m=0", "--lake-evap-m=20",
          "--lake-seep-scale=0", "--sea-level-temp-c=25", "--audit"],
         patch_dir,
         base / "out",
@@ -946,6 +949,82 @@ def test_t24_glacier_overdeepening() -> TestResult:
         passed=breaks == 0 and too_deep <= 50.0 and 50.0 <= pit <= 700.0 and cut >= 50.0,
         measured=f"{too_deep:.1f} m deeper than 20 m per km from the rim, pit {pit:.0f} m, valley cut by {cut:.0f} m, breaks={breaks}",
         target="<= 50 m over the limit, pit 50 to 700 m, cut >= 50 m, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _wall_terrain(tilt: float) -> np.ndarray:
+    """A wall 3 km high in front of a plateau, 80 km wide, at 312.5 m cells. The plateau falls away from the wall (tilt < 0) or
+    toward it. The relief on it is longer than 6 km, so every cell size of the test holds the same terrain."""
+    n, dx = 256, 312.5
+    rng = np.random.default_rng(7)
+    freq = np.fft.fftfreq(n, dx)
+    wave = np.hypot(*np.meshgrid(freq, freq))
+    band = np.where((wave > 1.0 / 24000.0) & (wave < 1.0 / 6000.0), np.maximum(wave, 1.0e-9) ** -1.5, 0.0)
+    relief = np.fft.ifft2(np.fft.fft2(rng.normal(size=(n, n))) * band).real
+    relief *= 40.0 / relief.std()
+    x = (np.arange(n) + 0.5) * dx
+    ramp = np.clip((x - 20000.0) / 5000.0, 0.0, 1.0)
+    plateau = 3000.0 + (tilt * np.maximum(x - 25000.0, 0.0)) + relief
+    return (ramp * plateau) + ((1.0 - ramp) * (20.0 + (0.2 * relief)))
+
+
+def test_t25_wall_wear_at_two_cell_sizes() -> TestResult:
+    # A wall must wear back by the same distance at every cell size, or a fine level leaves its parent. Two faults made it
+    # 3 times faster on 1250 m cells than on 312 m: rock that turned into loose sediment, and headwaters that a large cell
+    # skipped.
+    t0 = time.perf_counter()
+    base = OUT_ROOT / "t25_wall"
+    ratios = []
+
+    for name, tilt in (("away", -0.004), ("over", 0.004)):
+        wear_km = []
+
+        for factor in (4, 1):
+            n, dx = 256 // factor, 312.5 * factor
+            start_m = _wall_terrain(tilt).reshape(n, factor, n, factor).mean(axis=(1, 3)).astype(np.float32)
+            folder = base / f"{name}_{factor}"
+            patch_dir = sp.write_patch(folder / "patch", start_m, dx_m=dx)
+            run_patch("T25", ["--layers=uplift,fluvial,diffuse,talus", "--base-k=3e-6", "--diffusivity=0.002", "--steps=100",
+                              "--dt-yr=5000", "--perturb-m=0"], patch_dir, folder / "out")
+            height = np.load(folder / "out" / "height_m.npy").astype(np.float64)
+            behind = (np.arange(n) + 0.5) * dx > 17500.0
+            lost_m3 = float((start_m - height)[:, behind].sum()) * dx * dx
+            wear_km.append(lost_m3 / (3000.0 * 80000.0) / 1000.0)
+
+        ratios.append(wear_km[0] / wear_km[1])
+
+    return TestResult(
+        name="T25 Wall wear, 1250 / 312 m cells",
+        passed=all(0.7 <= r <= 1.35 for r in ratios) and wear_km[1] > 1.0,
+        measured=f"plateau falls away {ratios[0]:.2f}, falls to the wall {ratios[1]:.2f}, wear {wear_km[1]:.1f} km",
+        target="ratios 0.7 to 1.35, wear > 1 km",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t26_child_follows_parent_rain() -> TestResult:
+    # A range wears down, so the rain behind it changes. The fine level kept the rain of its start, and took the big mountains
+    # into account twice. Its rain must match its parent's at the end, in the mean and in the pattern.
+    t0 = time.perf_counter()
+    n, dx = 256, 1250.0
+    base = OUT_ROOT / "t26_rain"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    ridge = 4000.0 * np.exp(-(((xx - 110.0) / 10.0) ** 2)) * (1.0 + (0.3 * np.sin(yy / 9.0)))
+    start_m = (300.0 + ridge + (30.0 * np.sin(xx / 7.0) * np.cos(yy / 11.0))).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx)
+    out_dir = run_patch("T26", ["--layers=uplift,fluvial,diffuse,talus,orographic", "--cascade-levels=2", "--steps=200", "--dt-yr=30000",
+                                "--base-k=6e-6", "--fine-response-times=24", "--orographic-strength=1", "--wind-x=1", "--wind-y=0",
+                                "--lakes=0", "--perturb-m=0", "--fine-perturb-m=0"], patch_dir, base / "out")
+    parent = np.load(out_dir / "level_0" / "precip_eff.npy").astype(np.float64)[64:192, 64:192]
+    child = np.load(out_dir / "level_1" / "precip_eff.npy").astype(np.float64).reshape(128, 4, 128, 4).mean(axis=(1, 3))
+    ratio = float(child.mean() / parent.mean())
+    match = float(np.corrcoef(parent.ravel(), child.ravel())[0, 1])
+    return TestResult(
+        name="T26 Rain of a fine level",
+        passed=abs(ratio - 1.0) <= 0.05 and match >= 0.9,
+        measured=f"mean {ratio:.3f} of the parent's ({parent.mean():.2f}), correlation {match:.3f}",
+        target="mean within 5 %, correlation >= 0.9",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -1171,6 +1250,7 @@ def _t10_case(subdir: str, layers: str, kd: float, d8: bool) -> dict:
         [
             f"--layers={layers}",
             "--deposition-g=0",
+            "--headwater-m=0",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
             f"--base-k={k}",
@@ -1272,6 +1352,8 @@ def main() -> int:
         test_t22_closed_basin_sediment,
         test_t23_river_under_ice,
         test_t24_glacier_overdeepening,
+        test_t25_wall_wear_at_two_cell_sizes,
+        test_t26_child_follows_parent_rain,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

@@ -39,6 +39,8 @@ namespace planet::erosion
         std::vector<std::vector<float>> WaterFrames;
         std::vector<std::vector<float>> SedFluxFrames;
         std::vector<std::vector<std::array<uint32_t, 2>>> RouteFrames;
+        // Effective rain at the same times; empty without orographic rain (BuildRainHistory).
+        std::vector<std::vector<float>> RainFrames;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

@@ -221,3 +221,6 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   could grow. A quick demo on data we already have (the slice, the ocean-order layers, rias from a sea-level knob)
   lands better than a plan. She wants her "aha" moments written down verbatim in the planning docs, so ideas survive
   compaction. When she says "don't look" at her WIP code, don't read it; wait for her ping.
+
+- **Her doubt about a premise is data** (2026-12-22). She asked why rock strength needs a value per level and called it "brittle and prone to failure". She was right: the
+  factors hid two faults. Do not defend the premise. Test it the same turn, show the numbers, and say plainly when she was right and when an earlier answer was wrong.

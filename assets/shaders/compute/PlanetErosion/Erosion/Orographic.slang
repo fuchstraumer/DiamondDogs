@@ -89,7 +89,8 @@ void ErosionOrographicTransferCS(uint3 tid : SV_DispatchThreadID,
                                  uniform float WindMsY,
                                  uniform float TauS,
                                  uniform float Nm,
-                                 uniform float HwM)
+                                 uniform float HwM,
+                                 uniform float ParentM)
 {
     if (tid.x >= FftSize || tid.y >= FftSize)
     {
@@ -134,7 +135,10 @@ void ErosionOrographicTransferCS(uint3 tid : SV_DispatchThreadID,
     const float2 denom = FftComplexMul(FftComplexMul(tWave, tDelay), tDelay);
 
     // Numerator = C_w * i * sigma * H_hat.
-    const float2 hHat = FftDataRW[outIdx];
+    // The base rain of a fine level comes from the level above, which already rained on the mountains that it resolves. So
+    // only the ground that a blur of one parent cell removes makes rain here (ParentM = 0 on the first level: all of it).
+    const float ownShare = (ParentM > 0.0) ? (1.0 - exp(-0.5 * k2 * ParentM * ParentM)) : 1.0;
+    const float2 hHat = FftDataRW[outIdx] * ownShare;
     const float2 num = FftComplexMul(float2(0.0, k_OroCw * sigma), hHat);
     FftDataRW[outIdx] = OroComplexDiv(num, denom);
 }

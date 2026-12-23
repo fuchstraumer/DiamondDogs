@@ -66,6 +66,7 @@ add_subdirectory(planet_geo)
 add_subdirectory(planet_view)
 add_subdirectory(planet_patch)
 add_subdirectory(planet_climate)
+add_subdirectory(planet_erosion)
 
 if(NOT EMSCRIPTEN)
     add_subdirectory(rhi_system)

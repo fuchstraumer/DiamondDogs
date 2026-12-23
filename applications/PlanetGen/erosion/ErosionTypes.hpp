@@ -87,9 +87,19 @@ namespace planet::erosion
         float FrostTalusCut;
         // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them.
         float LakeTrap;
+
+        float IceBalanceGradient;
+        float IceMaxAccumulationMYr;
+        float IceMaxAblationMYr;
+        float IceSlidingFraction;
+
+        float IceClimbFadeStart;
+        float IceClimbMax;
+        float HeadwaterM;
+        float Pad0;
     };
 
-    static_assert(sizeof(UniformsHost) == 176u);
+    static_assert(sizeof(UniformsHost) == 208u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -160,9 +170,6 @@ namespace planet::erosion
         double MfdExponent;
         double PerturbM;
         double BaseK;
-        // Option A cascade calibration: level l runs with BaseK x LevelKScale[l] (calibrate_coarse.py fits it). A
-        // missing entry is 1. The cascade time windows use the unscaled BaseK.
-        std::vector<double> LevelKScale;
         double StreamM;
         double StreamN;
         double BaseDiffusivity;
@@ -183,6 +190,19 @@ namespace planet::erosion
         // First cascade level that runs glaciers. Late glaciation: the levels before it build river valleys, and the
         // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
         int32_t GlacialFirstLevel;
+        // Tuning (README, "Tuning knobs"): ice gain per metre above the snow line, its two limits, the sliding share of the
+        // flow, and the bed slopes toward the outlet where the cut starts to fade and where it ends.
+        double IceBalanceGradient;
+        double IceMaxAccumulationMYr;
+        double IceMaxAblationMYr;
+        double IceSlidingFraction;
+        double IceClimbFadeStart;
+        double IceClimbMax;
+        // The length of slope above a stream's start (README, "Headwaters inside a cell"). 0 = off.
+        double HeadwaterM;
+        double FrostKBoost;
+        double FrostDiffBoost;
+        double FrostTalusCut;
         double SeaLevelTempC;
         bool HasTempOverride;
         double LateralStrength;
@@ -199,6 +219,8 @@ namespace planet::erosion
         double MaxDevM;
         // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
         int32_t AnchorBlock;
+        // The fastest correction of a block or a cell.
+        double AnchorMaxMmYr;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
         bool Lakes;
         bool LakeTrap;
@@ -302,6 +324,12 @@ namespace planet::erosion
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
+        // The rain of the coarse level on the fine grid, with the time of each frame since the fine level started. The fine
+        // level's base rain follows it. Empty = the rain does not change.
+        std::vector<double> RainFrameYr;
+        std::vector<std::vector<float>> RainFrames;
+        // Cell size of the level above, 0 on the first level. Its rain already holds the mountains that it resolves.
+        double ParentDxM;
         std::vector<float> OctaveWave;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
@@ -372,6 +400,8 @@ namespace planet::erosion
         float OroStrength{ 0.0f };
         float OroMinPrecip{ 0.15f };
         float OroPadRefH{ 0.0f };
+        // Standard width of the ground that the level above resolves; only finer ground makes rain here. 0 = all of it.
+        float OroParentM{ 0.0f };
         bool EnableAudit{ false };
         // Ledger rows: the amplify pre-pass (row 0) and one row per step.
         int32_t AuditRows{ 0 };

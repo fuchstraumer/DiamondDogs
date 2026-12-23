@@ -5,39 +5,29 @@ implementing ErosionPatch;
 // sets the thickness that carries that flux by shallow-ice deformation and sliding. Then basal abrasion and terminus
 // till. Runs in pairs (2x AddIterated) so BedrockH, SedimentH, and IceH ping-pong A -> B -> A.
 
-// Mass balance b = min(p_max, beta (z_s - ELA)) in m of ice per year (Cordonnier et al. 2023, eq. 2). The ELA is the
-// 0 C level of the lapse-rate temperature. Precipitation scales the snowfall side only.
-static const float k_IceBalanceGradient = 0.007;
-static const float k_IceMaxAccumulationMYr = 2.0;
-static const float k_IceMaxAblationMYr = 10.0;
-
 // Shallow-ice deformation flux q_d = c S^3 H^5, c = 2 A (rho g)^3 / (n + 2) with A = 7.57e-17 Pa^-3 yr^-1, n = 3.
 static const float k_IceDeformC = 2.2e-5;
-static const float k_IceSlidingFraction = 0.5;
 static const float k_IceMinSurfaceSlope = 0.005;
 // Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
 static const float k_IceStressCapM = 22.2;
 static const float k_IceMaxM = 2000.0;
 static const float k_IceAbrasionK = 5.0e-5;
-// Meltwater carries the debris away from under a glacier. Where the bed climbs toward its outlet 1.2 to 1.7 times as steeply as
-// the ice surface falls, the water freezes on its way up, the debris stays as a cover, and abrasion ends (Alley et al.
-// 2003). We use one surface slope of about 0.012 for every glacier, so the cut fades out between these bed slopes.
-static const float k_IceClimbFadeStart = 0.014;
-static const float k_IceClimbMax = 0.02;
 
+// Mass balance b = min(p_max, beta (z_s - ELA)) in m of ice per year (Cordonnier et al. 2023, eq. 2). The ELA is the
+// 0 C level of the lapse-rate temperature. Precipitation scales the snowfall side only.
 internal float IceMassBalanceMYr(uint idx, float surface_m)
 {
     const float relH = max(surface_m - CurrentSeaLevelM(), 0.0);
     const float elaRelM = Uniforms.SeaLevelTempC / 0.0065;
-    const float b = k_IceBalanceGradient * (relH - elaRelM);
+    const float b = Uniforms.IceBalanceGradient * (relH - elaRelM);
 
     if (b <= 0.0)
     {
-        return max(b, -k_IceMaxAblationMYr);
+        return max(b, -Uniforms.IceMaxAblationMYr);
     }
 
     const float precip = clamp(PrecipIn[idx] * Uniforms.PrecipScale, 0.2, 2.0);
-    return min(b, k_IceMaxAccumulationMYr) * precip;
+    return min(b, Uniforms.IceMaxAccumulationMYr) * precip;
 }
 
 // Ice flux averaged over a 3x3 binomial window. A wider window spread valley flux onto narrow spurs. Per-cell MFD flux on an ice surface is noisy, and noise in the flux
@@ -198,7 +188,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
 
         if (fluxPerWidth > 0.0)
         {
-            const float deformQ = (1.0 - k_IceSlidingFraction) * fluxPerWidth;
+            const float deformQ = (1.0 - Uniforms.IceSlidingFraction) * fluxPerWidth;
             targetIce = pow(deformQ / (k_IceDeformC * slopeS * slopeS * slopeS), 0.2);
             targetIce = min(targetIce, min(k_IceStressCapM / slopeS, k_IceMaxM));
             // The same stress cap on the bed: ice cannot stay thick on a bed that drops steeply to a neighbour. Crests and
@@ -225,7 +215,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
 
         if (nextIce > 5.0 && hBed > (sea + 1.0))
         {
-            const float slideSpeed = k_IceSlidingFraction * fluxPerWidth / max(nextIce, 10.0);
+            const float slideSpeed = Uniforms.IceSlidingFraction * fluxPerWidth / max(nextIce, 10.0);
             const float rockRel = clamp(RockPropsIn[idx].x / max(Uniforms.BaseK, 1.0e-9), 0.30, 3.0);
             const float iceWeight = smoothstep(5.0, 50.0, nextIce);
             const float rate = Uniforms.GlacialStrength * k_IceAbrasionK * slideSpeed * rockRel * iceWeight;
@@ -236,9 +226,11 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             const float glacialCut = min(min(rate * halfDt, 0.125 * nextIce), max(hBed - (sea + 0.5), 0.0));
             const float fluvialCutHalf = 0.5 * max(FluvialCutIn[idx], 0.0);
             const float2 way = NextGroundOut(int(x), int(y));
-            const float climb = (way.y > 0.0) ? ((way.x - hBed) / way.y) : k_IceClimbMax;
-            const float fade = 1.0 - smoothstep(k_IceClimbFadeStart, k_IceClimbMax, climb);
-            const float deepestBed = (way.y > 0.0) ? (way.x - (k_IceClimbMax * way.y)) : hBed;
+            // Where the bed climbs steeply toward its outlet, meltwater freezes on its way up, and the debris that stays
+            // protects the bed (Alley et al. 2003). So the cut fades out between these two bed slopes.
+            const float climb = (way.y > 0.0) ? ((way.x - hBed) / way.y) : Uniforms.IceClimbMax;
+            const float fade = 1.0 - smoothstep(Uniforms.IceClimbFadeStart, Uniforms.IceClimbMax, climb);
+            const float deepestBed = (way.y > 0.0) ? (way.x - (Uniforms.IceClimbMax * way.y)) : hBed;
             const float cut = min(max(0.0, glacialCut - fluvialCutHalf) * fade, max(hBed - deepestBed, 0.0));
             dhBed -= cut;
         }

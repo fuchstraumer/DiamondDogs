@@ -249,6 +249,51 @@ TEST(MathDoubleSimd, ConstructionAndAccess)
     EXPECT_EQ(f.w, 4.0f);
 }
 
+TEST(MathDoubleSimd, LoadAndStore)
+{
+    // An odd start and a guard element on each side: no alignment, and no write outside the four lanes.
+    constexpr double k_Guard = -77.0;
+    Random random{ 41u };
+
+    for (int trial = 0; trial < k_Trials; ++trial)
+    {
+        const Lanes lanes = random.WideLanes();
+        const std::array<double, 6> doubles{ k_Guard, lanes[0], lanes[1], lanes[2], lanes[3], k_Guard };
+        std::array<float, 6> floats{};
+        Lanes widened{};
+
+        for (size_t i = 0u; i < doubles.size(); ++i)
+        {
+            floats[i] = static_cast<float>(doubles[i]);
+        }
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            widened[lane] = static_cast<double>(floats[lane + 1u]);
+        }
+
+        ExpectLanesEqual(Read(DoubleVector::Load(doubles.data() + 1)), lanes, "Load");
+        ExpectLanesEqual(Read(DoubleVector::LoadFloat(floats.data() + 1)), widened, "LoadFloat");
+
+        std::array<double, 6> storedDoubles{};
+        std::array<float, 6> storedFloats{};
+        std::array<int32_t, 6> storedInts{};
+        storedDoubles.fill(k_Guard);
+        storedFloats.fill(static_cast<float>(k_Guard));
+        storedInts.fill(static_cast<int32_t>(k_Guard));
+        Make(lanes).Store(storedDoubles.data() + 1);
+        Make(lanes).StoreFloat(storedFloats.data() + 1);
+        Make(lanes).StoreInt32(storedInts.data() + 1);
+
+        for (size_t i = 0u; i < doubles.size(); ++i)
+        {
+            EXPECT_EQ(storedDoubles[i], doubles[i]);
+            EXPECT_EQ(storedFloats[i], floats[i]);
+            EXPECT_EQ(storedInts[i], static_cast<int32_t>(doubles[i]));
+        }
+    }
+}
+
 TEST(MathDoubleSimd, LaneArithmetic)
 {
     Random random{ 0x5EED0001u };

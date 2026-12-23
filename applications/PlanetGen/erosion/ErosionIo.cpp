@@ -287,6 +287,9 @@ namespace planet::erosion
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
             "  \"glacial_strength\": {:.4f},\n"
+            "  \"ice\": {{ \"balance_gradient\": {}, \"max_gain_m_yr\": {}, \"max_melt_m_yr\": {}, \"sliding\": {}, \"climb_fade\": {}, \"climb_max\": {} }},\n"
+            "  \"frost\": {{ \"k\": {}, \"creep\": {}, \"talus\": {} }},\n"
+            "  \"anchor_max_mm_yr\": {},\n"
             "  \"channel_head_km2\": {:.4f},\n"
             "  \"channel_head_c_m2\": {:.1f},\n"
             "  \"sea_level_temp_c\": {:.4f},\n"
@@ -346,6 +349,16 @@ namespace planet::erosion
             options.PrecipScale,
             options.MaxDevM,
             options.GlacialStrength,
+            options.IceBalanceGradient,
+            options.IceMaxAccumulationMYr,
+            options.IceMaxAblationMYr,
+            options.IceSlidingFraction,
+            options.IceClimbFadeStart,
+            options.IceClimbMax,
+            options.FrostKBoost,
+            options.FrostDiffBoost,
+            options.FrostTalusCut,
+            options.AnchorMaxMmYr,
             options.ChannelHeadKm2,
             options.ChannelHeadCM2,
             options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,

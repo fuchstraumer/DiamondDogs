@@ -193,6 +193,7 @@ namespace planet::erosion
         fine.WindX = coarse_patch.WindX;
         fine.WindY = coarse_patch.WindY;
         fine.SeaLevelTempC = coarse_patch.SeaLevelTempC;
+        fine.ParentDxM = coarse_patch.DxM;
         fine.HasStrata = coarse_patch.HasStrata;
         fine.StrataGpu = coarse_patch.StrataGpu;
         fine.StartH.resize(fineCount, 0.0f);
@@ -437,6 +438,72 @@ namespace planet::erosion
                 fine.EdgeFrameH.push_back(std::max(h, k_MinLandGroundM));
             }
         }
+    }
+
+    void BuildRainHistory(const PatchData& coarse_patch,
+                          const LevelOutputs& coarse_final,
+                          double fine_span_yr,
+                          PatchData& fine)
+    {
+        const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
+        fine.RainFrameYr.clear();
+        fine.RainFrames.clear();
+
+        if (coarseYr.empty() || coarse_final.RainFrames.size() != coarseYr.size())
+        {
+            return;
+        }
+
+        // The same bilinear weights serve every frame: one column table and one row table.
+        struct Lerp
+        {
+            int32_t First;
+            float T;
+        };
+
+        const auto lerpTable = [&fine, &coarse_patch](int32_t count, int32_t coarse_count, double origin) -> std::vector<Lerp>
+        {
+            const double cellRatio = fine.DxM / coarse_patch.DxM;
+            std::vector<Lerp> table(static_cast<size_t>(count));
+
+            for (int32_t i = 0; i < count; ++i)
+            {
+                const double s = std::clamp(origin + ((static_cast<double>(i) + 0.5) * cellRatio) - 0.5, 0.0, static_cast<double>(coarse_count - 1));
+                const int32_t first = std::min(static_cast<int32_t>(s), coarse_count - 2);
+                table[static_cast<size_t>(i)] = Lerp{ .First = first, .T = static_cast<float>(s - static_cast<double>(first)) };
+            }
+
+            return table;
+        };
+
+        const std::vector<Lerp> columns = lerpTable(fine.Width, coarse_patch.Width, (fine.OriginXM - coarse_patch.OriginXM) / coarse_patch.DxM);
+        const std::vector<Lerp> rows = lerpTable(fine.Height, coarse_patch.Height, (fine.OriginYM - coarse_patch.OriginYM) / coarse_patch.DxM);
+        const double replayYr = std::max(coarseYr.back() - coarseYr.front(), 1.0);
+
+        for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
+        {
+            fine.RainFrameYr.push_back((coarseYr[frame] - coarseYr.front()) / replayYr * fine_span_yr);
+            const std::vector<float>& rain = coarse_final.RainFrames[frame];
+            std::vector<float>& out = fine.RainFrames.emplace_back(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
+
+            for (int32_t y = 0; y < fine.Height; ++y)
+            {
+                const Lerp row = rows[static_cast<size_t>(y)];
+                const float* above = rain.data() + (static_cast<size_t>(row.First) * static_cast<size_t>(coarse_patch.Width));
+                const float* below = above + coarse_patch.Width;
+                float* outRow = out.data() + (static_cast<size_t>(y) * static_cast<size_t>(fine.Width));
+
+                for (int32_t x = 0; x < fine.Width; ++x)
+                {
+                    const Lerp column = columns[static_cast<size_t>(x)];
+                    const float top = std::lerp(above[column.First], above[column.First + 1], column.T);
+                    const float bottom = std::lerp(below[column.First], below[column.First + 1], column.T);
+                    outRow[x] = std::lerp(top, bottom, row.T);
+                }
+            }
+        }
+
+        fine.Precip = fine.RainFrames.front();
     }
 
     void BuildEdgeInflow(const PatchData& coarse_patch,

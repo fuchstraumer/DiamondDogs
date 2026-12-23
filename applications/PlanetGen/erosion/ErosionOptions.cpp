@@ -1,5 +1,7 @@
 #include "ErosionOptions.hpp"
 #include "ErosionTypes.hpp"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +18,31 @@ namespace
     [[nodiscard]] bool ParseDouble(std::string_view text, double& out_value) noexcept;
     [[nodiscard]] bool ParseInt32(std::string_view text, int32_t& out_value) noexcept;
     [[nodiscard]] bool ParseLayerMask(std::string_view text, uint32_t& out_mask) noexcept;
+
+    // Switches that only store a number (README, "Tuning knobs")
+    struct TuningKnob
+    {
+        std::string_view Key;
+        double planet::erosion::RunOptions::* Value;
+        double Min;
+        double Max;
+        std::string_view Help;
+    };
+
+    constexpr std::array<TuningKnob, 11> k_TuningKnobs
+    {
+        TuningKnob{ "--ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "ice gain per year per metre above the snow line" },
+        TuningKnob{ "--ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "most ice a cell gains, m/yr" },
+        TuningKnob{ "--ice-max-melt", &planet::erosion::RunOptions::IceMaxAblationMYr, 0.0, 50.0, "most ice a cell melts, m/yr" },
+        TuningKnob{ "--ice-sliding", &planet::erosion::RunOptions::IceSlidingFraction, 0.0, 0.95, "share of the ice flow that slides and cuts" },
+        TuningKnob{ "--ice-climb-fade", &planet::erosion::RunOptions::IceClimbFadeStart, 0.0, 1.0, "bed slope toward the outlet where the cut starts to fade" },
+        TuningKnob{ "--ice-climb-max", &planet::erosion::RunOptions::IceClimbMax, 0.0, 1.0, "bed slope toward the outlet where the cut ends" },
+        TuningKnob{ "--headwater-m", &planet::erosion::RunOptions::HeadwaterM, 0.0, 5000.0, "length of slope above the start of a stream, m; 0 = off" },
+        TuningKnob{ "--frost-k", &planet::erosion::RunOptions::FrostKBoost, 0.0, 10.0, "extra rock weakness at -2 C" },
+        TuningKnob{ "--frost-creep", &planet::erosion::RunOptions::FrostDiffBoost, 0.0, 10.0, "extra soil creep at -2 C" },
+        TuningKnob{ "--frost-talus", &planet::erosion::RunOptions::FrostTalusCut, 0.0, 0.9, "how much gentler scree gets at -2 C" },
+        TuningKnob{ "--anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "fastest anchor correction, mm/yr" },
+    };
     void PrintUsage();
 }
 
@@ -39,8 +66,7 @@ namespace planet::erosion
             .TalusPasses = 8,
             .MfdExponent = 1.1,
             .PerturbM = 5.0,
-            .BaseK = 1.0e-6,
-            .LevelKScale = {},
+            .BaseK = 4.5e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
             .BaseDiffusivity = 0.3,
@@ -59,6 +85,16 @@ namespace planet::erosion
             .HasWindOverride = false,
             .GlacialStrength = 1.0,
             .GlacialFirstLevel = 1,
+            .IceBalanceGradient = 0.007,
+            .IceMaxAccumulationMYr = 2.0,
+            .IceMaxAblationMYr = 10.0,
+            .IceSlidingFraction = 0.5,
+            .IceClimbFadeStart = 0.014,
+            .IceClimbMax = 0.02,
+            .HeadwaterM = 156.25,
+            .FrostKBoost = 1.25,
+            .FrostDiffBoost = 0.60,
+            .FrostTalusCut = 0.15,
             .SeaLevelTempC = 15.0,
             .HasTempOverride = false,
             .LateralStrength = 1.0,
@@ -74,6 +110,7 @@ namespace planet::erosion
             .PrecipScale = 1.0,
             .MaxDevM = 0.0,
             .AnchorBlock = 0,
+            .AnchorMaxMmYr = 2.0,
             .Lakes = true,
             .LakeTrap = true,
             .LakeEvery = 1,
@@ -86,7 +123,7 @@ namespace planet::erosion
             .RoiCenterY = 0.5,
             .FinePerturbM = 40.0,
             .FineUOctave = 0.0,
-            .FineResponseTimes = 3.0,
+            .FineResponseTimes = 9.0,
             .FineDiffusivity = 0.002,
             .ChannelHeadCM2 = 4500.0,
             .ChannelHeadKm2 = 1.0,
@@ -231,26 +268,6 @@ namespace planet::erosion
                     return false;
                 }
             }
-            else if (key == "--level-k-scale")
-            {
-                out_options.LevelKScale.clear();
-                std::string_view rest = val;
-
-                while (!rest.empty())
-                {
-                    const size_t comma = rest.find(',');
-                    double scale = 0.0;
-
-                    if (!ParseDouble(rest.substr(0, comma), scale) || scale <= 0.0)
-                    {
-                        std::cerr << std::format("PlanetErosionPatch: invalid --level-k-scale '{}'\n", val);
-                        return false;
-                    }
-
-                    out_options.LevelKScale.push_back(scale);
-                    rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 1);
-                }
-            }
             else if (key == "--stream-m")
             {
                 if (!ParseDouble(val, out_options.StreamM))
@@ -381,6 +398,16 @@ namespace planet::erosion
                 if (!ParseDouble(val, out_options.GlacialStrength) || out_options.GlacialStrength < 0.0)
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --glacial-strength '{}'\n", val);
+                    return false;
+                }
+            }
+            else if (const auto knob = std::ranges::find(k_TuningKnobs, key, &TuningKnob::Key); knob != k_TuningKnobs.end())
+            {
+                double& target = out_options.*(knob->Value);
+
+                if (!ParseDouble(val, target) || target < knob->Min || target > knob->Max)
+                {
+                    std::cerr << std::format("PlanetErosionPatch: {} must be in [{}, {}], got '{}'\n", key, knob->Min, knob->Max, val);
                     return false;
                 }
             }
@@ -741,6 +768,12 @@ namespace planet::erosion
             }
         }
 
+        if (out_options.IceClimbFadeStart >= out_options.IceClimbMax)
+        {
+            std::cerr << "PlanetErosionPatch: --ice-climb-fade must be smaller than --ice-climb-max\n";
+            return false;
+        }
+
         if (out_options.FftSelftestDir.has_value())
         {
             return true;
@@ -888,8 +921,7 @@ namespace
             "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
             "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
-            "  --base-k=F               Base stream-power erodibility (default 1e-6)\n"
-            "  --level-k-scale=F,F,...  per cascade level K scale from calibrate_coarse.py (default 1 for every level)\n"
+            "  --base-k=F               Base stream-power erodibility, one value for every level (default 4.5e-6)\n"
             "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
             "  --stream-n=F             Stream-power slope exponent n, only 1 (default 1.0)\n"
             "  --diffusivity=F          Level-0 hillslope diffusivity in m^2/yr (default 0.3)\n"
@@ -918,7 +950,7 @@ namespace
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"
-            "  --fine-response-times=F  Fine-level run time in fluvial response times 1/base-k (default 3)\n"
+            "  --fine-response-times=F  Fine-level run time in fluvial response times 1/base-k (default 9)\n"
             "  --fine-diffusivity=F     Fine-level hillslope diffusivity in m^2/yr (default 0.002)\n"
             "  --channel-head-c-m2=F    Channel head A*S^2 constant in m^2, 0=area only (default 4500)\n"
             "  --channel-head-km2=F     Area that always cuts, km^2; both 0 = no channel head (default 1)\n"
@@ -941,5 +973,13 @@ namespace
             "  --validation-full        Enable Vulkan ValidationLayers::Full\n"
             "  --audit                  Run the mass ledger per pass and write audit.json (slower)\n"
             "  --layers=LIST            Comma-separated active layers (uplift,fluvial,diffuse,talus,lateral,coastal,glacial,orographic,amplify,all,none)\n";
+
+        const planet::erosion::RunOptions defaults = planet::erosion::DefaultOptions();
+        std::cerr << "Tuning knobs:\n";
+
+        for (const TuningKnob& knob : k_TuningKnobs)
+        {
+            std::cerr << std::format("  {:<24} {} (default {})\n", std::format("{}=F", knob.Key), knob.Help, defaults.*(knob.Value));
+        }
     }
 }
