@@ -60,9 +60,11 @@ namespace planet::erosion
         SupplyExpected = 26,
         // sediment that enters across the patch border (SedSourceM3Yr)
         ImportExpected = 27,
+        // new lava, part of UpliftExpected
+        LavaExpected = 28,
     };
 
-    constexpr uint32_t k_AuditFieldCount = 28u;
+    constexpr uint32_t k_AuditFieldCount = 29u;
 
     [[nodiscard]] std::string_view AuditSlotName(AuditSlot slot);
 

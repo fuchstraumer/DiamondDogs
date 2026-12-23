@@ -14,6 +14,7 @@ Each step is a stateless function in `PatchTransforms.hpp` and composes into `Ex
 5. **`ComputeEdgeInflow`**: Runs Barnes (2014) Priority-Flood + steepest-descent D8 routing + Kahn's topological area accumulation on a wider context grid (`context * full_km` at `0.5 * cell_km`), mapping external land catchments crossing into the patch onto ring-1 `edge_inflow_m2`.
 6. **`DeriveFoldFields`**: Derives `band_strength` and `fold_wavelength_km`.
 7. **`DeriveTerraneRock`**: One stack of rock layers for each terrane (`strata_model.json`), the thickness of the cover (`cover_m`), and soft seams (into `KMult`). See "Rock of a terrane".
+8. **`PlacePatchEruptions`**: The volcanoes that erupt in or near the patch during the erosion run (`eruptions.json`). See "Volcanoes".
 
 ## Rock of a terrane (`TerraneStrata.*`)
 
@@ -47,6 +48,25 @@ curved range that is wrong by 30 degrees in the middle case and by up to 79, and
 - `fault_m.npy`: metres to the nearest place where a second noise changes its sign. `layer_lift_m.npy`: how far folds and faults lift the layers.
   The dip follows the planet's shortening at the place. Wide folds stay flat (a spread of 700 m at most): without that limit, quiet terranes got rings of layers 8 km high beside a range.
 - The patch takes 3.5 s now (0.9 s before), nearly all of it here. Tests: `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`.
+
+## Volcanoes (`VolcanoSites.*`, `eruptions.json`)
+
+The planet says where volcanoes erupt (`volc_source`: arc, hot spot, rift, flood basalt; `last_eruption_my`). `PlanEruptions` turns that into a list of single eruptions
+for the next 25 My, on the whole sphere, so a parent and its patch get the same volcanoes. The erosion lets them grow (erosion README, "Volcanoes").
+
+- **Sites:** cells that erupted in the last 2.5 My, taken in a random but fixed order, each at a least distance from those before it.
+- **Rounds:** a site erupts, rests, and erupts again up to 14 km away (35 km at hot spots). The sites are out of step, so at any time some cones are fresh and others are old.
+- **All numbers are our choice** (`SiteRule`), after volcanoes on Earth:
+
+| Source | Kind | Spacing | Active | Rest | Volume |
+|---|---|---|---|---|---|
+| Arc | stratovolcano | 65 km | 0.4 to 1.1 My | 0.2 to 1.6 My | 70 to 380 km3 |
+| Hot spot, crust over 30 km | ash flow with a caldera, then a dome | 130 km | 0.06 My | 2 to 6 My | 400 to 1,800 km3 |
+| Hot spot, thin crust | shield | 120 km | 0.8 to 1.8 My | 0.5 to 2 My | 4,000 to 25,000 km3 |
+| Rift | small basalt cones | 45 km | 0.2 to 0.6 My | 0.4 to 1.6 My | 8 to 60 km3 |
+
+- Old flood basalt has no eruption here: it is in the rock layers (`lip_km`). Lava is no longer in the basement either, because it lies on top.
+- On the test planet 59 % of the active arc is under water (island arcs). At the coast the arc runs along the shore, so a quarter of its cones start in the sea.
 
 ## Lasting uplift (`KeepLastingUplift`)
 

@@ -195,6 +195,66 @@ namespace
         EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::Traps);
     }
 
+    // An arc on a meridian, a hot spot under thick crust, one under thin crust, and an arc that went out long ago.
+    TEST(PlanetPatchTests, EachKindOfVolcanoComesFromItsSource)
+    {
+        ContinuumFrameData frame{};
+        frame.Order = 6u;
+        frame.CellCount = static_cast<int32_t>(geo::HealpixPixelCount(frame.Order));
+        frame.TimeMy = 425.0;
+        frame.VolcSource.assign(static_cast<size_t>(frame.CellCount), 0.0f);
+        frame.LastEruptionMy.assign(static_cast<size_t>(frame.CellCount), -1.0f);
+        frame.ThicknessKm.assign(static_cast<size_t>(frame.CellCount), 36.0f);
+        const math::Double3 thick = math::Double3{ -1.0, 0.0, 0.3 }.Normalized();
+        const math::Double3 thin = math::Double3{ -1.0, 0.0, -0.3 }.Normalized();
+
+        for (int32_t cell = 0; cell < frame.CellCount; ++cell)
+        {
+            const size_t i = static_cast<size_t>(cell);
+            const math::Double3 place = geo::HealpixPixelCenter(static_cast<uint64_t>(cell), frame.Order);
+            const bool onArc = place.x > 0.3 && std::abs(place.y) < 0.012;
+            const bool onOldArc = place.y > 0.3 && std::abs(place.x) < 0.012;
+            const bool onThick = place.Dot(thick) > 0.999;
+            const bool onThin = place.Dot(thin) > 0.999;
+            frame.VolcSource[i] = (onArc || onOldArc) ? 1.0f : ((onThick || onThin) ? 2.0f : 0.0f);
+            frame.LastEruptionMy[i] = onOldArc ? 380.0f : ((onArc || onThick || onThin) ? 425.0f : -1.0f);
+            frame.ThicknessKm[i] = onThin ? 9.0f : 36.0f;
+        }
+
+        const std::vector<Eruption> eruptions = PlanEruptions(frame, 25.0);
+        std::vector<math::Double3> arcSites;
+        int32_t cones = 0;
+        int32_t calderas = 0;
+        int32_t shields = 0;
+
+        for (const Eruption& eruption : eruptions)
+        {
+            EXPECT_GT(eruption.EndMy, 0.0);
+            EXPECT_GT(eruption.VolumeKm3, 0.0);
+            EXPECT_LT(std::abs(eruption.Direction.x) < 0.25 ? 1.0 : 0.0, 0.5) << "the old arc must stay quiet";
+
+            if (eruption.Kind == EruptionKind::Stratovolcano)
+            {
+                ++cones;
+                EXPECT_LT(std::abs(eruption.Direction.y), 0.03);
+            }
+
+            calderas += (eruption.Kind == EruptionKind::AshFlow) ? 1 : 0;
+            shields += (eruption.Kind == EruptionKind::Shield) ? 1 : 0;
+            EXPECT_EQ(eruption.SinkM > 0.0, eruption.Kind == EruptionKind::AshFlow);
+        }
+
+        EXPECT_GT(calderas, 0);
+        EXPECT_GT(shields, 0);
+        // 145 degrees of arc hold about 160 sites, 65 to 130 km apart, with many eruptions in 25 My
+        EXPECT_GT(cones, 1000);
+
+        const std::vector<Eruption> again = PlanEruptions(frame, 25.0);
+        ASSERT_EQ(again.size(), eruptions.size());
+        EXPECT_EQ(again.back().StartMy, eruptions.back().StartMy);
+        EXPECT_EQ(again.back().VolumeKm3, eruptions.back().VolumeKm3);
+    }
+
     TEST(PlanetPatchTests, ThePastCountsShallowSeaAndDesert)
     {
         constexpr uint32_t k_Order = 3u;

@@ -1315,6 +1315,50 @@ def test_t32_a_stack_for_each_terrane() -> TestResult:
     )
 
 
+def test_t33_a_volcano_grows() -> TestResult:
+    # One cone on a granite plain erupts from 0.3 to 1.0 My; the run lasts 2 My and the fine level starts at 0.71 My, in the middle. The ledger
+    # must book the volume of the eruption, the surface of the cone must be andesite, granite must show where the lava is gone, and the fine
+    # level must take over the lava that is there and add the rest. The uplift varies, because an even one rounds the same way in every cell.
+    t0 = time.perf_counter()
+    n, dx, volume_km3 = 192, 1250.0, 200.0
+    base = OUT_ROOT / "t33_volcano"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (300.0 + (4.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=(1.0e-4 * (1.0 + (0.3 * np.sin(xx / 7.0) * np.sin(yy / 9.0)))).astype(np.float32))
+    np.save(patch_dir / "terrane_id.npy", np.full((n, n), 7.0, np.float32))
+    np.save(patch_dir / "cover_m.npy", np.zeros((n, n), np.float32))
+    cake = json.loads(_layer_cake(patch_dir).read_text())
+    stack = {**cake, "terrane": 7, "basement": {**cake["basement"], "family": "granitic", "erodibility": 0.25}}
+    (patch_dir / "strata_model.json").write_text(json.dumps({"terranes": [stack]}))
+    meta = json.loads((patch_dir / "patch_meta.json").read_text()) if (patch_dir / "patch_meta.json").exists() else {}
+    centre = [float(meta.get(key, 0.0)) + (0.5 * n * dx) for key in ("origin_x_m", "origin_y_m")]
+    eruption = {"kind": "stratovolcano", "x_m": centre[0], "y_m": centre[1], "start_my": 0.3, "end_my": 1.0, "volume_km3": volume_km3}
+    (patch_dir / "eruptions.json").write_text(json.dumps({"eruptions": [eruption]}))
+    out_dir = run_patch("T33", ["--perturb-m=5", "--layers=uplift,fluvial,diffuse,talus", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit", "--cascade-levels=2",
+                                "--anchor-block=8", f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / "out")
+    coarse, fine = out_dir / "level_0", out_dir / "level_1"
+
+    def booked(folder: Path) -> float:
+        return next(p for p in load_audit(folder)["passes"] if p["pass"] == "Uplift")["totals_m3"]["lava"] * 1.0e-9
+
+    lava, family, height = (np.load(coarse / name) for name in ("lava_m.npy", "rock_family.npy", "height_m.npy"))
+    andesite = float((family[lava > 200.0] == 1).mean())
+    granite = float((family[4:-4, 4:-4][lava[4:-4, 4:-4] <= 0.0] == 2).mean())
+    left = [float(np.load(folder / "lava_m.npy").sum()) * cell * cell * 1.0e-9 for folder, cell in ((coarse, dx), (fine, dx / 4.0))]
+    late = booked(fine)
+    breaks = sum(int(load_audit(folder).get("total_breaks", -1)) for folder in (coarse, fine))
+    want_late = volume_km3 * (1.0 - (2.0 - 9.0 / 7.0)) / 0.7
+    return TestResult(
+        name="T33 A volcano grows",
+        passed=abs(booked(coarse) - volume_km3) <= 0.5 and abs(late - want_late) <= 0.03 * want_late and andesite >= 0.99 and granite >= 0.99
+        and abs(left[1] - left[0]) <= 0.15 * left[0] and height.max() > 1500.0 and breaks == 0,
+        measured=f"{booked(coarse):.1f} km3 of lava booked, {late:.1f} on the fine level; {left[0]:.0f} and {left[1]:.0f} km3 left; peak {height.max():.0f} m; "
+        f"andesite on {andesite:.2f} of the cone, granite on {granite:.2f} around it, breaks={breaks}",
+        target=f"{volume_km3:.0f}, {want_late:.0f} +- 3 %, within 15 %, > 1500 m, >= 0.99",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1646,6 +1690,7 @@ def main() -> int:
         test_t30_inherited_lakes,
         test_t31_layers_travel_with_the_rock,
         test_t32_a_stack_for_each_terrane,
+        test_t33_a_volcano_grows,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

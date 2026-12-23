@@ -70,6 +70,9 @@ struct ErosionUniforms
     float IceClimbMax;
     float HeadwaterM;
     float Pad0;
+
+    // (K multiplier, D multiplier, talus tangent, scree tangent) of each kind of lava; 0 is unused
+    float4 LavaRock[5];
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
@@ -178,6 +181,15 @@ StructuredBuffer<float> RockRiseIn;
 [ls_resource_tags("SameAs:RockRise")]
 RWStructuredBuffer<float> RockRiseRW;
 
+// Volcanoes (README): what the host pours on each cell, as metres per year and the kind of lava.
+[ls_resource_tags("SameAs:LavaFlux")]
+StructuredBuffer<float2> LavaFluxIn;
+// Lava on top of the old rock: metres left, WearH when this was last brought up to date, metres worn off so far, kind.
+[ls_resource_tags("SameAs:Lava")]
+StructuredBuffer<float4> LavaIn;
+[ls_resource_tags("SameAs:Lava")]
+RWStructuredBuffer<float4> LavaRW;
+
 [ls_resource_tags("SameAs:OceanBase")]
 RWStructuredBuffer<float> OceanBaseRW;
 
@@ -268,7 +280,7 @@ RWStructuredBuffer<uint> RockLayerRW;
 struct ErosionAmpUniforms
 {
     uint Seed;
-    uint VolcanoCount;
+    uint AmpPad0;
     uint BlurRadiusPx;
     uint AmpFlags;
 
@@ -291,24 +303,6 @@ struct ErosionAmpUniforms
     float PlainsURel;
     float PlainsURefMYr;
     float BlurSigmaPx;
-
-    float VolcanoKMult;
-    float AmpPad0;
-    float AmpPad1;
-    float AmpPad2;
-};
-
-struct VolcanoSiteGpu
-{
-    float PosXM;
-    float PosYM;
-    float HeightM;
-    float RadiusM;
-
-    float CraterRadiusM;
-    float CraterDepthM;
-    uint IsStrato;
-    uint Pad;
 };
 
 ConstantBuffer<ErosionAmpUniforms> AmpUniforms;
@@ -333,9 +327,6 @@ StructuredBuffer<float> AmpExhumationIn;
 
 [ls_resource_tags("SameAs:AmpBasinFill")]
 StructuredBuffer<float> AmpBasinFillIn;
-
-[ls_resource_tags("SameAs:AmpVolcanoSites")]
-StructuredBuffer<VolcanoSiteGpu> AmpVolcanoSitesIn;
 
 // ==== [perturb] Optional one-shot GPU initial relief perturbation ====
 [ls_resource_tags("SameAs:PerturbAccum")]

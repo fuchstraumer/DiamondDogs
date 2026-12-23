@@ -69,6 +69,10 @@ namespace
 
     // The rock model of each cell of the fine level. The edges between terranes get the bends that only this level resolves.
     [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine);
+    // The kind of lava of each fine cell: that of its coarse cell, or of the nearest one with lava beside it. 0 = none.
+    [[nodiscard]] std::vector<float> RefineLavaKind(const planet::erosion::PatchData& coarse_patch,
+                                                    std::span<const planet::erosion::LavaCell> lava,
+                                                    const planet::erosion::PatchData& fine);
 
     // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
     // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
@@ -272,6 +276,7 @@ namespace planet::erosion
         fine.HasStrata = coarse_patch.HasStrata;
         fine.StrataModels = coarse_patch.StrataModels;
         fine.StrataIndex = RefineStrataIndex(coarse_patch, fine);
+        fine.Eruptions = coarse_patch.Eruptions;
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
         fine.CoarseRefH.resize(fineCount, 0.0f);
@@ -288,7 +293,21 @@ namespace planet::erosion
         std::vector<float> strikeEFine;
         std::vector<float> strikeNFine;
 
+        std::vector<float> lavaLeft(coarse_start.Lava.size());
+        std::vector<float> lavaWorn(coarse_start.Lava.size());
+
+        for (size_t i = 0u; i < lavaLeft.size(); ++i)
+        {
+            lavaLeft[i] = coarse_start.Lava[i].LeftM;
+            lavaWorn[i] = coarse_start.Lava[i].WornM;
+        }
+
+        std::vector<float> lavaLeftFine;
+        std::vector<float> lavaWornFine;
+
         const bool upOk =
+            upsample(lavaLeft, 0.0f, true, false, lavaLeftFine) &&
+            upsample(lavaWorn, 0.0f, true, false, lavaWornFine) &&
             upsample(coarseSdf, 0.0f, false, false, sdfFine) &&
             upsample(coarse_start.BedrockH, 0.0f, false, true, bedFine) &&
             upsample(coarse_start.SedimentH, 0.0f, true, false, sedFine) &&
@@ -311,6 +330,20 @@ namespace planet::erosion
         if (!upOk)
         {
             return false;
+        }
+
+        const std::vector<float> lavaKind = RefineLavaKind(coarse_patch, coarse_start.Lava, fine);
+        fine.InitialLava.resize(fineCount);
+
+        for (size_t i = 0u; i < fineCount; ++i)
+        {
+            fine.InitialLava[i] = LavaCell
+            {
+                .LeftM = (lavaKind[i] > 0.5f) ? lavaLeftFine[i] : 0.0f,
+                .WearMarkM = fine.InitialWear[i],
+                .WornM = lavaWornFine[i],
+                .Kind = lavaKind[i],
+            };
         }
 
         const double fineScale = std::pow(2.0, level);
@@ -464,6 +497,45 @@ namespace
         }
 
         return index;
+    }
+
+    std::vector<float> RefineLavaKind(const planet::erosion::PatchData& coarse_patch,
+                                      std::span<const planet::erosion::LavaCell> lava,
+                                      const planet::erosion::PatchData& fine)
+    {
+        std::vector<float> kinds(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height), 0.0f);
+
+        for (int32_t y = 0; y < fine.Height; ++y)
+        {
+            for (int32_t x = 0; x < fine.Width; ++x)
+            {
+                const double column = (fine.OriginXM + (static_cast<double>(x) * fine.DxM) - coarse_patch.OriginXM) / coarse_patch.DxM;
+                const double row = (fine.OriginYM + (static_cast<double>(y) * fine.DxM) - coarse_patch.OriginYM) / coarse_patch.DxM;
+                const int32_t nearX = static_cast<int32_t>(std::lround(column));
+                const int32_t nearY = static_cast<int32_t>(std::lround(row));
+                double nearest = std::numeric_limits<double>::infinity();
+                float kind = 0.0f;
+
+                for (int32_t cy = std::max(nearY - 1, 0); cy <= std::min(nearY + 1, coarse_patch.Height - 1); ++cy)
+                {
+                    for (int32_t cx = std::max(nearX - 1, 0); cx <= std::min(nearX + 1, coarse_patch.Width - 1); ++cx)
+                    {
+                        const planet::erosion::LavaCell& cell = lava[(static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx)];
+                        const double distance = std::hypot(static_cast<double>(cx) - column, static_cast<double>(cy) - row);
+
+                        if (cell.LeftM > 0.0f && distance < nearest)
+                        {
+                            nearest = distance;
+                            kind = cell.Kind;
+                        }
+                    }
+                }
+
+                kinds[(static_cast<size_t>(y) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(x)] = kind;
+            }
+        }
+
+        return kinds;
     }
 
     bool FindNodePlace(const PatchData& parent, const PatchData& node, NodePlace& out_place)

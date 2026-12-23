@@ -240,6 +240,42 @@ namespace planet::patch
         return file.good() ? PatchError::Success : PatchError::IoError;
     }
 
+    PatchError WriteEruptionsJson(const std::filesystem::path& file_path,
+                                  std::span<const PatchEruption> eruptions)
+    {
+        nlohmann::json list = nlohmann::json::array();
+
+        for (const PatchEruption& eruption : eruptions)
+        {
+            const Eruption& event = eruption.Event;
+            nlohmann::json j;
+            j["site"] = event.SiteId;
+            j["kind"] = ToString(event.Kind);
+            j["source"] = static_cast<int32_t>(event.Source);
+            j["x_m"] = eruption.XM;
+            j["y_m"] = eruption.YM;
+            j["start_my"] = event.StartMy;
+            j["end_my"] = event.EndMy;
+            j["volume_km3"] = event.VolumeKm3;
+            j["sink_m"] = event.SinkM;
+            j["sink_radius_km"] = event.SinkRadiusKm;
+            list.push_back(std::move(j));
+        }
+
+        nlohmann::json root;
+        root["eruptions"] = std::move(list);
+        const std::string text = root.dump(1) + "\n";
+        std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };
+
+        if (!file.is_open())
+        {
+            return PatchError::IoError;
+        }
+
+        file.write(text.data(), static_cast<std::streamsize>(text.size()));
+        return file.good() ? PatchError::Success : PatchError::IoError;
+    }
+
     PatchError WritePatchDirectory(const std::filesystem::path& out_dir,
                                    const PatchGrid2D& patch,
                                    const std::filesystem::path& source_run,
@@ -303,6 +339,13 @@ namespace planet::patch
         if (metaErr != PatchError::Success)
         {
             return metaErr;
+        }
+
+        const PatchError eruptionErr = WriteEruptionsJson(out_dir / "eruptions.json", patch.Eruptions);
+
+        if (eruptionErr != PatchError::Success)
+        {
+            return eruptionErr;
         }
 
         if (write_strata && !patch.Strata.empty())

@@ -41,6 +41,7 @@ namespace planet::erosion
         BlocksY = (Height + BlockCells - 1) / BlockCells;
         UpliftScale = uplift_scale;
         PrevMean.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
+        PrevPlanned.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
         Rate.assign(static_cast<size_t>(BlocksX * BlocksY), 0.0);
         CellU.assign(static_cast<size_t>(Width) * static_cast<size_t>(Height), 0.0f);
     }
@@ -63,6 +64,7 @@ namespace planet::erosion
         };
         const size_t blockCount = static_cast<size_t>(BlocksX * BlocksY);
         std::vector<double> sum(blockCount, 0.0);
+        std::vector<double> planned(blockCount, 0.0);
         std::vector<double> targetNow(blockCount, 0.0);
         std::vector<double> targetEnd(blockCount, 0.0);
         std::vector<int32_t> count(blockCount, 0);
@@ -82,6 +84,7 @@ namespace planet::erosion
                 const size_t b = (static_cast<size_t>(y / BlockCells) * static_cast<size_t>(BlocksX)) + static_cast<size_t>(x / BlockCells);
                 const double hCell = static_cast<double>(bed[i] + sed[i]);
                 sum[b] += hCell;
+                planned[b] += target.PlannedM.empty() ? 0.0 : static_cast<double>(target.PlannedM[i]);
                 targetNow[b] += targetAt(nowT, i);
                 targetEnd[b] += targetAt(endT, i);
                 ++count[b];
@@ -101,14 +104,17 @@ namespace planet::erosion
             {
                 Rate[b] = 0.0;
                 PrevMean[b] = 0.0;
+                PrevPlanned[b] = 0.0;
                 continue;
             }
 
             const double cells = static_cast<double>(count[b]);
             const double mean = sum[b] / cells;
             const double e = mean - (targetNow[b] / cells);
-            const double drift = HavePrevious ? (((mean - PrevMean[b]) / (now_yr - PrevYr)) - Rate[b]) : 0.0;
-            Rate[b] = std::clamp((((targetEnd[b] / cells) - mean) / (end_yr - now_yr)) - drift, -target.MaxRateMYr, target.MaxRateMYr);
+            const double drift = HavePrevious ? (((mean - PrevMean[b] - PrevPlanned[b]) / (now_yr - PrevYr)) - Rate[b]) : 0.0;
+            const double plannedMean = planned[b] / cells;
+            Rate[b] = std::clamp((((targetEnd[b] / cells) - mean - plannedMean) / (end_yr - now_yr)) - drift, -target.MaxRateMYr, target.MaxRateMYr);
+            PrevPlanned[b] = plannedMean;
             PrevMean[b] = mean;
             MaxAbsRate = std::max(MaxAbsRate, std::abs(Rate[b]));
             errSum += e;

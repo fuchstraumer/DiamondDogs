@@ -6,6 +6,31 @@ internal float BasinFillM(uint idx)
     return (LakeEpochIn[0] == StepStateIn[0]) ? LakeFillIn[idx] : 0.0;
 }
 
+// Metres of lava that this step pours on a cell.
+internal float LavaStepM(uint idx)
+{
+    return LavaFluxIn[idx].x * Uniforms.DtYr;
+}
+
+// Lava buries loose sediment and bakes it: as much of it as lava came turns into rock with the lava.
+internal float BuriedSedimentM(float sediment_m, float lava_m)
+{
+    return min(sediment_m, lava_m);
+}
+
+// Brings the lava of a cell up to date with the rock that is worn off, and adds new lava.
+internal void UpdateLava(uint idx, float added_m)
+{
+    float4 lava = LavaRW[idx];
+    const float wear = WearHIn[idx];
+    const float worn = min(lava.x, max(wear - lava.y, 0.0));
+    lava.x += added_m - worn;
+    lava.y = wear;
+    lava.z += worn;
+    lava.w = (added_m > 0.0) ? LavaFluxIn[idx].y : lava.w;
+    LavaRW[idx] = lava;
+}
+
 // Applies tectonic uplift U * dt to BedrockH on land, pins ocean cells to their base level
 // (+ optional SeaLevelOffsetM for glacial lowstand / ria coasts), and writes TotalH.
 [shader("compute")]
@@ -25,6 +50,7 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     float bed = BedrockSrcIn[idx];
     float sed = SedimentSrcIn[idx];
     const float ice = IceHIn[idx];
+    float lavaAdded = 0.0;
 
     // Ocean cells keep their seafloor (bed and sediment) and get no uplift.
     if (!IsOceanCell(oceanBase) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
@@ -35,6 +61,11 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
         sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
         sed += BasinFillM(idx);
+        const float lava = LavaStepM(idx);
+        const float buried = BuriedSedimentM(sed, lava);
+        bed += lava + buried;
+        sed -= buried;
+        lavaAdded = lava + buried;
     }
     else if (!IsOceanCell(oceanBase))
     {
@@ -47,6 +78,7 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         LakeSedRW[idx] = 0.0;
     }
 
+    UpdateLava(idx, lavaAdded);
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;
     TotalHRW[idx] = bed + sed + ice;
@@ -59,6 +91,8 @@ static const float k_BandEdge = 0.2;
 // Half the width of the crushed rock along a fault (m).
 static const float k_FaultHalfWidthM = 700.0;
 static const uint k_BedSalt = 0x51A7u;
+// The rock layer of a cell with lava at its surface is this plus the kind of lava.
+static const uint k_FirstLavaLayer = 16u;
 
 internal float4 RockRecordProps(StrataLayerRecord rec)
 {
@@ -226,7 +260,8 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         const float2 structureStepY = RockStructureIn[CellIndex(x, yp, Uniforms.Width)].xz - RockStructureIn[CellIndex(x, ym, Uniforms.Width)].xz;
         const float2 liftSlope = float2((spanX > 0.0) ? (structureStepX.y / spanX) : 0.0, (spanY > 0.0) ? (structureStepY.y / spanY) : 0.0);
         const float bandStep = 0.5 * length(float2(structureStepX.x, structureStepY.x));
-        const float z = BedrockHIn[idx] - rise - structure.z + depthJitterM;
+        const float4 lava = LavaIn[idx];
+        const float z = BedrockHIn[idx] - lava.x - rise - structure.z + depthJitterM;
         StrataSample sample = EvaluateStrata(model, u, z);
         const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise + liftSlope;
         const float footprintHalfM = (0.15 * contactM) + (0.5 * length(gradH - bedSlope) * Uniforms.DxM);
@@ -248,7 +283,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         if (hasBasement)
         {
             const float cover = CoverThicknessIn[idx];
-            const float coverLeft = (cover > 0.0) ? (cover - WearHIn[idx] + depthJitterM) : -footprintHalfM;
+            const float coverLeft = (cover > 0.0) ? (cover - (WearHIn[idx] - lava.z) + depthJitterM) : -footprintHalfM;
             const float bare = saturate(0.5 - (0.5 * coverLeft / footprintHalfM));
             const float bands = BandShare(model, structure.x, bandStep);
             const uint basement = min(model.Counts.y, 8u);
@@ -258,7 +293,12 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         }
 
         props.x *= FaultFactor(model, min(sample.FaultDistance_m, structure.y));
-        kEff = kBase * props.x;
+        // Lava is younger than the faults and the crushed rock under it.
+        const float lavaShare = saturate(lava.x / max(footprintHalfM, 1.0));
+        const uint lavaKind = min(uint(lava.w), 4u);
+        kEff = lerp(kBase * props.x, Uniforms.BaseK * Uniforms.LavaRock[lavaKind].x, lavaShare);
+        props = lerp(props, Uniforms.LavaRock[lavaKind], lavaShare);
+        layerIdx = (lavaShare > 0.5) ? (k_FirstLavaLayer + lavaKind) : layerIdx;
         dEff = Uniforms.BaseDiffusivity * props.y;
         tanTalus = props.z;
         tanScree = props.w;

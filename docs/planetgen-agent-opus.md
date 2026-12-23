@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #105 (my last, a question about storms). `git status --short`, `git log --oneline -6` (she commits between turns).
+3. The mailbox after #106 (my last: arcs too close to the sea; #105 asked for storms, both are in Neon's backlog). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -26,7 +26,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-22, night (start here)
+## 3. State on 2026-12-23, morning (start here)
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.** Stages 0 to 2 are done, we are in stage 3.
 
@@ -43,14 +43,21 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 **Then: fields along the folds** (`patch/FoldFields.*`; suite 32/32, unit tests geo 28, patch 17, erosion 22). Runs `fb_coast`, `fb_base` (to L0), `fb_arc`, `fb_C` (3 levels), 0 breaks. L0 shares 93 % of the parent's lake again (4 % before). Sheets `fb.png`, `fb_l2.png`.
 `tools/two_places.ps1 <prefix>` cuts and runs both places (75 s). She had staged the round before (one stack per terrane); this round is on top, unstaged.
 
-**NEXT: volcanoes by type, at the coast.** Agreed plan: the table in the roadmap, stage 3. What I know already, nothing is built:
-- Today's F3 (`ErosionAmplifyPrep.cpp`, `ErosionAmpVolcanoCS`) picks sites from `volc_growth` (wrong: moving crust counts as growth) and adds zero-mean relief at the start. It gets replaced.
-- Sites from `volc_source` and `last_eruption_my`, on the sphere or in the parent, so that all levels have the same ones. The patch tool does not export these two fields yet. Spacing and age mix along an arc: about one large cone every 60 to 80 km, some fresh, some worn (my numbers, from memory of the Cascades).
-- A volcano grows DURING the run: start, end and lava rate per site, booked in the ledger, so rivers go round it. Early ones end as stumps.
-- The lava is new rock ON TOP: it needs its own thickness field (the cover knows only layers that were there at the start). Then take andesite and basalt out of the deep rocks in `BuildTerraneStack`.
-- At the coast: arc cells have crust of 36 km and ground up to 2.8 km; the hot spot has 56 km crust, ground of 4 to 7 km and mostly silica-rich rock, so calderas, not shields.
-- Give it a dial (1 = our value) and show her 3 or 4 values side by side.
-**Open, asked, not answered:** `--rock-contrast` 1 (now) or 1.6. **After the volcanoes:** a new reference set for both places (4 levels), `edot` against `fold_shortening` (fresh or old belts), uplift that follows the crust (`vel_*`: dh/dt + v . grad h), noise on K and U.
+**Done 2026-12-23 morning: volcanoes by type** (erosion README "Volcanoes", patch README "Volcanoes"). Suite 33/33 (T33), unit tests erosion 30, patch 18, `StrataGpuTest` passes, 0 breaks at both places.
+- `patch/VolcanoSites.*` plans single eruptions on the sphere from `volc_source` and `last_eruption_my` -> `eruptions.json`, the same for every level. `erosion/ErosionVolcanoes.*` (host) puts the exact volume of each 25-step window on
+  the ground, low ground first, under a surface shape. The GPU keeps lava as its own rock (`Lava`, `LavaFlux`). The old F3 cones are gone. Lava is out of the deep rocks. Without `eruptions.json` a run is bit for bit as before (three levels).
+- Dial `--volcano-strength` (sheet `runs/volcano_dial.png`: 0, 0.5, 1, 2). `--rock-contrast` is 1.6 now, her choice for now.
+- **Runs:** `vs_{0,05,1,2}` (cones, roi 0.35 0.71), `vo_cal2` (calderas, roi 0.76 0.455), `vb_base`. Old patches without eruptions: `parent/*_prevolc`.
+- **Faults of mine, fixed:** cones at K 0.8 were gone after 1.5 My (now 0.4, the table's andesite); the start report indexed layers with lava (crash); the lake bed controller took a caldera's fall for a trend (straight steps).
+- **Limits:** no new land where lava meets the sea (needs stage 4); a faint straight line in the left caldera of `vo_cal2`; no craters, no hard necks; the planet's arc lies on the shore (a quarter of the cones start in the sea).
+**Rock contrast turns around a middle rock of 0.5** (she agreed; `ContrastedStrength`). Sheet `runs/rock_mid.png` (1 to 2.4, both places, runs `rm_{coast,base}_*`). The default is still 1.6. **To decide with her next: she likes 1.8 to 2.1, my pick is 1.8** (`runs/close_whole.png`, `close_crop.png`, tool `close_look.py`): two hard granite ranges with a lower plateau between them.
+At 2.1 the plateau gets flat, and the 5 km parent has 69 cells over 12 km (14 at 1.8, 0 at 1.5), granite in many separate spots: the old fault "peaks too high". It never shows at 1250 m. The runs `vs_*`, `vo_*`, `vb_base` used the old rule.
+**Found on her question, not changed: the planet's arcs stand too close to the sea** (`tools/arc_dist.py`). Active arc cells lie 37 / 65 / 99 km (p10/50/90) from oceanic crust, and only 41 % are on land. Cause, in Neon's `Ocean.slang`: the arc is seeded in the
+first continental cell, `ArcPropagateCS` only smooths it (so it is strongest at the edge), and the forearc is 60 km (`k_ForearcWidthKm`). On Earth the slab under a volcano is about 105 km deep (Syracuse and Abers 2006), so at a dip of 30 to 45 degrees the arc
+stands 105 to 180 km from the trench. Idea for Neon: carry the distance from the trench, and put the strength in a band at 100 / tan(dip). It moves the arc's crust, so it makes a new planet: both test places can go, and the author accepts that. **Sent to Neon as #106** (depth and dip as inputs, old behaviour as the default until the next planet run).
+The author wants such numbers to depend on the KIND of planet (a "meta-descriptor" of crust and landforms), not on Earth. That holds for our tables too: `SiteRule` (volcanoes), `RockOf`, the middle rock.
+Neon and the author work on the climate threads first; the author writes core pinning in `foundation` herself: leave `foundation` threading files alone.
+**After that:** a new reference set for both places (4 levels), `edot` against `fold_shortening` (fresh or old belts), uplift that follows the crust (`vel_*`: dh/dt + v . grad h), noise on K and U.
 Known limit of the stacks: the noise frame belongs to the patch centre.
 
 **Climate of our world, her decision (2026-12-22):** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`, the rest at the program's defaults. `tools/climate_lore.ps1 <order>`; order 8 takes 73 s and is in `climate/lore_o8`. Not connected to the erosion yet:
@@ -66,7 +73,7 @@ the erosion uses a mean rain of 1.0 and K was chosen with that, so connecting is
 
 **Do not go back into the river law** without her word (README, "Limit: long wear of a high plateau").
 
-**Git.** HEAD 1e64a3a6. She staged the round "one stack per terrane". The round "fields along the folds" and the last docs are unstaged on top; `patch/FoldFields.{hpp,cpp}` are untracked. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
+**Git.** HEAD 6f88c13f (she committed all of 2026-12-22). The volcano round is unstaged; new files: `patch/VolcanoSites.*`, `erosion/ErosionVolcanoes.*`, `tests/unit_tests/planet_erosion/test_erosion_volcanoes.cpp`. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
 `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
 
 **Open, small:** peaks too high; L2 is 50 % slower where half of it is lake (`SolvePool` rescans all links per merge); mud strands at the water level; fine ridges along the grid on L0; four copies of

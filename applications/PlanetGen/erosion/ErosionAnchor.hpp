@@ -29,6 +29,8 @@ namespace planet::erosion
         std::span<const float> OceanBase;
         // no correction of a block or of a cell is faster than this
         double MaxRateMYr;
+        // Metres that lava will add to each cell until end_yr. Empty = none.
+        std::span<const float> PlannedM;
     };
 
     // Block-mean anchoring (erosion README, "Block-mean anchoring"). At the end of each window the host reads the terrain,
@@ -46,6 +48,8 @@ namespace planet::erosion
         double UpliftScale{ 0.0 };
         bool HavePrevious{ false };
         std::vector<double> PrevMean;
+        // the block mean of PlannedM of the last update
+        std::vector<double> PrevPlanned;
         std::vector<double> Rate;
         // the correction of each cell, in the units of UpliftRate
         std::vector<float> CellU;

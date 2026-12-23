@@ -16,6 +16,7 @@ namespace planet::erosion
         std::vector<float> SedimentH;
         std::vector<float> WearH;
         std::vector<float> RockRise;
+        std::vector<LavaCell> Lava;
         // Zero on a level without glaciers.
         std::vector<float> IceH;
         // 1 where the cell was ocean, else 0. The next level takes its coastline from it.

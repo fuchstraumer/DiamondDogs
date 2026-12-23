@@ -114,7 +114,6 @@ namespace
                      int32_t step,
                      double cell_count,
                      double cell_m3,
-                     bool has_volcanoes,
                      double initial_land_u_sum,
                      double feed_removed,
                      double iterations,
@@ -189,9 +188,9 @@ namespace
                                          100.0 * rel, initial_land_u_sum, uSum));
                 }
 
-                if (!has_volcanoes && rec.Get(AuditField::AbsMoved) > noise)
+                if (rec.Get(AuditField::AbsMoved) > noise)
                 {
-                    AddBreak(summary, step, "bedrock unchanged without volcanoes",
+                    AddBreak(summary, step, "ground unchanged",
                              std::format("ground moved {:.4g} m3", rec.Get(AuditField::AbsMoved) * cell_m3));
                 }
 
@@ -206,8 +205,8 @@ namespace
 
                 if (std::abs(got - expected) > (noise + (1.0e-5 * std::abs(expected))))
                 {
-                    AddBreak(summary, step, "bedrock gain = U dt",
-                             std::format("land and border bedrock gained {:.6g} m3, U dt gives {:.6g} m3", got * cell_m3, expected * cell_m3));
+                    AddBreak(summary, step, "bedrock gain = U dt + lava",
+                             std::format("land and border bedrock gained {:.6g} m3, U dt and lava give {:.6g} m3", got * cell_m3, expected * cell_m3));
                 }
 
                 // Basin fill supply is the one import: land sediment gains supply x dt (0 outside filled basins).
@@ -477,7 +476,7 @@ namespace planet::erosion
                     iterations = static_cast<double>(std::max(cfg.GlacialPasses, 1));
                 }
 
-                CheckRecord(summary, rec, row, cellCount, cellM3, cfg.VolcanoSiteCount > 0, initial_land_u_sum, feedRemoved,
+                CheckRecord(summary, rec, row, cellCount, cellM3, initial_land_u_sum, feedRemoved,
                             iterations, cellFloorM);
             }
 
@@ -531,6 +530,11 @@ namespace planet::erosion
                                          (feed - net) * toKm3);
             }
 
+            if (sm.Slot == AuditSlot::Uplift && total(AuditField::LavaExpected) > 0.0)
+            {
+                std::cout << std::format("           lava: {:.3f}\n", total(AuditField::LavaExpected) * toKm3);
+            }
+
             if (sm.FirstBreak.has_value())
             {
                 std::cout << std::format("           first break: step {}, {}: {}\n",
@@ -559,13 +563,13 @@ namespace planet::erosion
             json += std::format(
                 "      \"totals_m3\": {{ \"bed_land\": {:.6g}, \"sed_land\": {:.6g}, \"ice_land\": {:.6g}, "
                 "\"bed_ocean\": {:.6g}, \"sed_ocean\": {:.6g}, \"bed_border\": {:.6g}, \"sed_border\": {:.6g}, "
-                "\"created_land\": {:.6g}, \"removed_land\": {:.6g}, \"abs_moved\": {:.6g}, \"uplift_expected\": {:.6g}, "
+                "\"created_land\": {:.6g}, \"removed_land\": {:.6g}, \"abs_moved\": {:.6g}, \"uplift_expected\": {:.6g}, \"lava\": {:.6g}, "
                 "\"ground_border_ring\": {:.6g}, \"ground_ocean_ring\": {:.6g} }},\n",
                 total(AuditField::DBedLand) * cellM3, total(AuditField::DSedLand) * cellM3, total(AuditField::DIceLand) * cellM3,
                 total(AuditField::DBedOcean) * cellM3, total(AuditField::DSedOcean) * cellM3,
                 total(AuditField::DBedBorder) * cellM3, total(AuditField::DSedBorder) * cellM3,
                 total(AuditField::CreatedLand) * cellM3, total(AuditField::RemovedLand) * cellM3,
-                total(AuditField::AbsMoved) * cellM3, total(AuditField::UpliftExpected) * cellM3,
+                total(AuditField::AbsMoved) * cellM3, total(AuditField::UpliftExpected) * cellM3, total(AuditField::LavaExpected) * cellM3,
                 total(AuditField::DGroundBorderRing) * cellM3, total(AuditField::DGroundOceanRing) * cellM3);
             json += std::format("      \"max_raise_m\": {:.6g}, \"max_lower_m\": {:.6g}, \"max_bed_raise_m\": {:.6g},\n",
                                 total(AuditField::MaxRaise), total(AuditField::MaxLower), total(AuditField::MaxBedRaise));

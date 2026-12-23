@@ -1,6 +1,7 @@
 #include "ErosionLakes.hpp"
 #include "ErosionFlood.hpp"
 #include "ErosionTimers.hpp"
+#include "ErosionVolcanoes.hpp"
 #include "geo/Strata.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
@@ -1951,8 +1952,7 @@ namespace
         if (!in.Strata.empty())
         {
             const geo::StrataGpuModel& model = in.Strata[in.StrataIndex[i]];
-            const uint32_t layer = std::min(in.RockLayer[i], geo::k_StrataMaxLayers);
-            const uint32_t family = std::min(model.Layers[layer].Info[0], static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
+            const uint32_t family = std::min(planet::erosion::SurfaceFamily(model, in.RockLayer[i]), static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
             rate = k_FamilySeepMYr[family];
         }
 

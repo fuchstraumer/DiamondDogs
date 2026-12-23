@@ -4,6 +4,7 @@
 #include "FoldFields.hpp"
 #include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
+#include "VolcanoSites.hpp"
 #include <cstdint>
 #include <expected>
 #include <string>
@@ -57,6 +58,9 @@ namespace planet::patch
         std::vector<float> EdotPerMy;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
+        // VolcanoSource of each cell, and the time of its last eruption
+        std::vector<float> VolcSource;
+        std::vector<float> LastEruptionMy;
         std::vector<float> LipKm;
         std::vector<float> BasinFillKm;
         std::vector<float> ExhumationKm;
@@ -146,6 +150,8 @@ namespace planet::patch
         // sorted by terrane id
         std::vector<TerraneStack> Strata;
         FoldFields Folds;
+        // those whose lava can reach the patch
+        std::vector<PatchEruption> Eruptions;
     };
 }
 

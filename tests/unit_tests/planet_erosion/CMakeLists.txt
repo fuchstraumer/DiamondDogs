@@ -8,6 +8,7 @@ set(PLANET_EROSION_TEST_SOURCES
     test_erosion_inherited_lakes.cpp
     test_erosion_lakes.cpp
     test_erosion_rebound.cpp
+    test_erosion_volcanoes.cpp
 )
 
 add_unit_test_target(planet_erosion_tests

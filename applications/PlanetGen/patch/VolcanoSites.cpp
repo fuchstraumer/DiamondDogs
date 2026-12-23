@@ -1,0 +1,445 @@
+#include "VolcanoSites.hpp"
+#include "PatchTypes.hpp"
+#include "geo/Healpix.hpp"
+#include "geo/Strata.hpp"
+#include "math/MathDouble.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <string_view>
+#include <vector>
+
+namespace
+{
+    using planet::patch::Eruption;
+    using planet::patch::EruptionKind;
+    using planet::patch::VolcanoSource;
+
+    // todo-ship BEEWOO BEEWOO BEEWOO BAD CONSTANT ALERT!!
+    // The Earth radius is hard-coded here, which is a terrible practice for a general-purpose planetary generator.
+    // Ideally, this should be configurable per planet, not a fixed constant.
+    constexpr double k_EarthRadiusKm{ 6371.0 };
+    // A cell counts as active when it erupted less than half a frame step ago.
+    constexpr double k_ActiveMy{ 2.5 };
+    // Under thicker crust the magma of a hot spot melts the crust and turns rich in silica.
+    constexpr double k_ThickCrustKm{ 30.0 }; // same deal: thick crust scales based on planet traits!
+
+    // How one kind of volcanic area behaves. All numbers are our choice, after volcanoes on Earth.
+    struct SiteRule
+    {
+        EruptionKind Kind;
+        double SpacingKm;
+        // how far the vent of a new volcano lies from the middle of its site
+        double WanderKm;
+        std::array<double, 2> LifeMy;
+        std::array<double, 2> RestMy;
+        std::array<double, 2> VolumeKm3;
+    };
+
+    // todo-ship: These could be made data-driven, instead of compiled in, so that users could adjust these as
+    // they see fit for visdev reasons ^^
+    constexpr SiteRule k_ArcRule
+    {
+        EruptionKind::Stratovolcano,
+        65.0,
+        14.0,
+        { 0.4, 1.1 },
+        { 0.2, 1.6 },
+        { 70.0, 380.0 }
+    };
+    
+    constexpr SiteRule k_ShieldRule
+    {
+        EruptionKind::Shield,
+        120.0,
+        35.0,
+        { 0.8, 1.8 },
+        { 0.5, 2.0 },
+        { 4000.0, 25000.0 }
+    };
+
+    constexpr SiteRule k_CalderaRule
+    {
+        EruptionKind::AshFlow,
+        130.0,
+        35.0,
+        { 0.06, 0.06 },
+        { 2.0, 6.0 },
+        { 400.0, 1800.0 }
+    };
+
+    constexpr SiteRule k_RiftRule
+    {
+        EruptionKind::Fissure,
+        45.0,
+        15.0,
+        { 0.2, 0.6 },
+        { 0.4, 1.6 },
+        { 8.0, 60.0 }
+    };
+
+    struct Site
+    {
+        int32_t Cell;
+        VolcanoSource Source;
+        math::Double3 Direction;
+        const SiteRule* Rule;
+    };
+
+    struct Candidate
+    {
+        double Order;
+        int32_t Cell;
+    };
+
+    struct KeptChunk
+    {
+        math::DoubleVector3x4 Directions;
+        math::DoubleVector CosSpacing;
+    };
+
+    [[nodiscard]] const SiteRule* RuleOf(VolcanoSource source, double crust_km) noexcept;
+    // A number in [0, 1) from a cell and a salt
+    [[nodiscard]] double Pick(int32_t cell, uint32_t salt) noexcept;
+    [[nodiscard]] double Between(const std::array<double, 2>& range, double pick) noexcept;
+    // Many small ones, few large ones
+    [[nodiscard]] double VolumeBetween(const std::array<double, 2>& range, double pick) noexcept;
+    [[nodiscard]] math::Double3 MoveOnSphere(const math::Double3& from, double distance_km, double angle) noexcept;
+    [[nodiscard]] std::array<math::Double3, 4> HealpixPixelCenters4(
+        const std::array<uint64_t, 4>& indices,
+        uint32_t order) noexcept;
+    [[nodiscard]] bool IsCloseToKept(
+        const std::vector<KeptChunk>& chunks,
+        const KeptChunk& tail,
+        int32_t tail_count,
+        const math::Double3& direction,
+        double cos_spacing) noexcept;
+    [[nodiscard]] std::vector<Site> PickSites(const planet::patch::ContinuumFrameData& frame);
+    void AppendEruptions(const Site& site, double span_my, std::vector<Eruption>& io_eruptions);
+}
+
+namespace planet::patch
+{
+    std::string_view ToString(EruptionKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case EruptionKind::Stratovolcano:
+            return "stratovolcano";
+        case EruptionKind::Shield:
+            return "shield";
+        case EruptionKind::AshFlow:
+            return "ash_flow";
+        case EruptionKind::Dome:
+            return "dome";
+        case EruptionKind::Fissure:
+            return "fissure";
+        default:
+            return "invalid";
+        }
+    }
+
+    std::vector<Eruption> PlanEruptions(const ContinuumFrameData& frame, double span_my)
+    {
+        std::vector<Eruption> eruptions;
+
+        for (const Site& site : PickSites(frame))
+        {
+            AppendEruptions(site, span_my, eruptions);
+        }
+
+        return eruptions;
+    }
+}
+
+namespace
+{
+    const SiteRule* RuleOf(VolcanoSource source, double crust_km) noexcept
+    {
+        switch (source)
+        {
+        case VolcanoSource::Arc:
+            return &k_ArcRule;
+        case VolcanoSource::HotSpot:
+            return (crust_km > k_ThickCrustKm) ? &k_CalderaRule : &k_ShieldRule;
+        case VolcanoSource::Rift:
+            return &k_RiftRule;
+        default:
+            return nullptr;
+        }
+    }
+
+    double Pick(int32_t cell, uint32_t salt) noexcept
+    {
+        constexpr uint32_t k_Salt{ 0x9E3779B9u };
+        const uint32_t hash = geo::StrataHash(geo::StrataHash(static_cast<uint32_t>(cell) + 1u) + (salt * k_Salt));
+        return static_cast<double>(hash) / 4294967296.0;
+    }
+
+    double Between(const std::array<double, 2>& range, double pick) noexcept
+    {
+        return std::lerp(range[0], range[1], pick);
+    }
+
+    double VolumeBetween(const std::array<double, 2>& range, double pick) noexcept
+    {
+        return range[0] * std::pow(range[1] / range[0], pick);
+    }
+
+    math::Double3 MoveOnSphere(const math::Double3& from, double distance_km, double angle) noexcept
+    {
+        using math::DoubleVector;
+
+        const DoubleVector fromVec = math::ToDoubleVector(from);
+        const DoubleVector axis = (std::abs(from.z) < 0.9)
+            ? DoubleVector{ 0.0, 0.0, 1.0, 0.0 }
+            : DoubleVector{ 1.0, 0.0, 0.0, 0.0 };
+        const DoubleVector side = axis.Cross(fromVec).Normalize<3>();
+        const DoubleVector up = fromVec.Cross(side);
+
+        const double arc = distance_km / k_EarthRadiusKm;
+        const math::DoubleSinCosResult trig = math::SinCos(DoubleVector{ arc, angle, 0.0, 0.0 });
+        const DoubleVector sinArc = trig.Sin.SplatX();
+        const DoubleVector keep = trig.Cos.SplatX();
+        const DoubleVector alongSide = sinArc * trig.Cos.SplatY();
+        const DoubleVector alongUp = sinArc * trig.Sin.SplatY();
+
+        const DoubleVector moved = keep.MultiplyAdd(fromVec, alongSide.MultiplyAdd(side, alongUp * up));
+        return math::FromDoubleVector<math::Double3>(moved.Normalize<3>());
+    }
+
+    std::array<math::Double3, 4> HealpixPixelCenters4(
+        const std::array<uint64_t, 4>& indices,
+        uint32_t order) noexcept
+    {
+        const double invNside = 1.0 / static_cast<double>(uint64_t{ 1 } << order);
+        std::array<uint32_t, 4> faces{};
+        std::array<double, 4> x{};
+        std::array<double, 4> y{};
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(indices[lane], order);
+            faces[lane] = pixel.Face;
+            x[lane] = (static_cast<double>(pixel.X) + 0.5) * invNside;
+            y[lane] = (static_cast<double>(pixel.Y) + 0.5) * invNside;
+        }
+
+        const math::DoubleVector3x4 dirs = geo::HealpixFaceToDirection4(
+            faces,
+            math::DoubleVector::Load(x.data()),
+            math::DoubleVector::Load(y.data()));
+
+        std::array<double, 4> outX{};
+        std::array<double, 4> outY{};
+        std::array<double, 4> outZ{};
+        dirs.x.Store(outX.data());
+        dirs.y.Store(outY.data());
+        dirs.z.Store(outZ.data());
+
+        return std::array<math::Double3, 4>
+        {
+            math::Double3{ outX[0], outY[0], outZ[0] },
+            math::Double3{ outX[1], outY[1], outZ[1] },
+            math::Double3{ outX[2], outY[2], outZ[2] },
+            math::Double3{ outX[3], outY[3], outZ[3] },
+        };
+    }
+
+    bool IsCloseToKept(
+        const std::vector<KeptChunk>& chunks,
+        const KeptChunk& tail,
+        int32_t tail_count,
+        const math::Double3& direction,
+        double cos_spacing) noexcept
+    {
+        const math::DoubleVector3x4 dir4 = math::DoubleVector3x4::Replicate(direction);
+        const math::DoubleVector cos4 = math::DoubleVector::Replicate(cos_spacing);
+
+        // Because cos is strictly decreasing on [0, pi], cos(min(a, b) / R) == max(cos(a / R), cos(b / R)).
+        for (const KeptChunk& chunk : chunks)
+        {
+            const math::DoubleVector threshold = chunk.CosSpacing.Max(cos4);
+
+            if (chunk.Directions.Dot(dir4).CompareGreater(threshold).AnyTrue<4>())
+            {
+                return true;
+            }
+        }
+
+        if (tail_count > 0)
+        {
+            const math::DoubleVector tailThreshold = tail.CosSpacing.Max(cos4);
+
+            if (tail.Directions.Dot(dir4).CompareGreater(tailThreshold).AnyTrue<4>())
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Takes the active cells in a random but fixed order, and keeps each one that is far enough from those kept before.
+    std::vector<Site> PickSites(const planet::patch::ContinuumFrameData& frame)
+    {
+        std::vector<Site> kept;
+
+        if (frame.VolcSource.empty() || frame.LastEruptionMy.empty())
+        {
+            return kept;
+        }
+
+        std::vector<Candidate> candidates;
+
+        for (int32_t cell = 0; cell < frame.CellCount; ++cell)
+        {
+            const size_t i = static_cast<size_t>(cell);
+            const VolcanoSource source = static_cast<VolcanoSource>(std::lround(frame.VolcSource[i]));
+            const double age = frame.TimeMy - static_cast<double>(frame.LastEruptionMy[i]);
+
+            if (RuleOf(source, frame.ThicknessKm[i]) != nullptr && age <= k_ActiveMy)
+            {
+                candidates.push_back(Candidate{ .Order = Pick(cell, 1u), .Cell = cell });
+            }
+        }
+
+        const auto comesFirst = [](const Candidate& a, const Candidate& b) -> bool
+        {
+            return (a.Order != b.Order) ? (a.Order < b.Order) : (a.Cell < b.Cell);
+        };
+        std::ranges::sort(candidates, comesFirst);
+
+        const int32_t candidateCount = static_cast<int32_t>(std::ssize(candidates));
+        std::vector<math::Double3> directions(static_cast<size_t>(candidateCount));
+
+        for (int32_t base = 0; base < candidateCount; base += 4)
+        {
+            std::array<uint64_t, 4> batch{};
+            const int32_t count = std::min(4, candidateCount - base);
+
+            for (int32_t lane = 0; lane < count; ++lane)
+            {
+                batch[static_cast<size_t>(lane)] = static_cast<uint64_t>(candidates[static_cast<size_t>(base + lane)].Cell);
+            }
+
+            const std::array<math::Double3, 4> batchDirs = HealpixPixelCenters4(batch, frame.Order);
+
+            for (int32_t lane = 0; lane < count; ++lane)
+            {
+                directions[static_cast<size_t>(base + lane)] = batchDirs[static_cast<size_t>(lane)];
+            }
+        }
+
+        std::vector<KeptChunk> keptChunks;
+        std::array<math::Double3, 4> tailDirs{};
+        std::array<double, 4> tailCos{ 2.0, 2.0, 2.0, 2.0 };
+        KeptChunk tail
+        {
+            .Directions = math::DoubleVector3x4{},
+            .CosSpacing = math::DoubleVector::Replicate(2.0),
+        };
+        int32_t tailCount = 0;
+
+        for (int32_t idx = 0; idx < candidateCount; ++idx)
+        {
+            const Candidate& candidate = candidates[static_cast<size_t>(idx)];
+            const size_t i = static_cast<size_t>(candidate.Cell);
+            const VolcanoSource source = static_cast<VolcanoSource>(std::lround(frame.VolcSource[i]));
+            const SiteRule* rule = RuleOf(source, frame.ThicknessKm[i]);
+            const math::Double3& direction = directions[static_cast<size_t>(idx)];
+            const double cosSpacing = std::cos(rule->SpacingKm / k_EarthRadiusKm);
+
+            if (!IsCloseToKept(keptChunks, tail, tailCount, direction, cosSpacing))
+            {
+                kept.push_back(Site{ .Cell = candidate.Cell, .Source = source, .Direction = direction, .Rule = rule });
+
+                const size_t lane = static_cast<size_t>(tailCount);
+                tailDirs[lane] = direction;
+                tailCos[lane] = cosSpacing;
+                ++tailCount;
+
+                tail.Directions = math::DoubleVector3x4::Load4(
+                    tailDirs[0],
+                    tailDirs[1],
+                    tailDirs[2],
+                    tailDirs[3]);
+                tail.CosSpacing = math::DoubleVector::Load(tailCos.data());
+
+                if (tailCount == 4)
+                {
+                    keptChunks.push_back(tail);
+                    tailDirs = {};
+                    tailCos = { 2.0, 2.0, 2.0, 2.0 };
+                    tail.Directions = math::DoubleVector3x4{};
+                    tail.CosSpacing = math::DoubleVector::Replicate(2.0);
+                    tailCount = 0;
+                }
+            }
+        }
+
+        return kept;
+    }
+
+    void AppendEruptions(const Site& site, double span_my, std::vector<Eruption>& io_eruptions)
+    {
+        constexpr uint32_t k_SaltsPerRound{ 8u };
+        const SiteRule& rule = *site.Rule;
+        // starts inside a round, so that the sites are out of step
+        double timeMy = -Pick(site.Cell, 2u) * (rule.LifeMy[1] + rule.RestMy[1]);
+
+        for (uint32_t round = 1u; timeMy < span_my; ++round)
+        {
+            const uint32_t salt = round * k_SaltsPerRound;
+            const double lifeMy = Between(rule.LifeMy, Pick(site.Cell, salt));
+            const double pick = Pick(site.Cell, salt + 1u);
+            const double wanderKm = rule.WanderKm * std::sqrt(Pick(site.Cell, salt + 2u));
+            const double angle = 2.0 * std::numbers::pi * Pick(site.Cell, salt + 3u);
+            const double restMy = Between(rule.RestMy, Pick(site.Cell, salt + 4u));
+            Eruption eruption
+            {
+                .SiteId = site.Cell,
+                .Kind = rule.Kind,
+                .Source = site.Source,
+                .Direction = MoveOnSphere(site.Direction, wanderKm, angle),
+                .StartMy = timeMy,
+                .EndMy = timeMy + lifeMy,
+                .VolumeKm3 = VolumeBetween(rule.VolumeKm3, pick),
+                .SinkM = 0.0,
+                .SinkRadiusKm = 0.0,
+            };
+
+            if (rule.Kind == EruptionKind::AshFlow)
+            {
+                eruption.SinkRadiusKm = std::lerp(11.0, 26.0, pick);
+                const double areaKm2 = std::numbers::pi * eruption.SinkRadiusKm * eruption.SinkRadiusKm;
+                eruption.SinkM = 1000.0 * eruption.VolumeKm3 / areaKm2;
+
+                // later, smaller flows of rhyolite fill part of the hole
+                Eruption dome = eruption;
+                dome.Kind = EruptionKind::Dome;
+                dome.StartMy = eruption.EndMy + 0.1;
+                dome.EndMy = dome.StartMy + std::lerp(0.4, 1.0, Pick(site.Cell, salt + 5u));
+                dome.VolumeKm3 = eruption.VolumeKm3 * std::lerp(0.08, 0.25, Pick(site.Cell, salt + 6u));
+                dome.Direction = MoveOnSphere(eruption.Direction, 0.4 * eruption.SinkRadiusKm, 2.0 * std::numbers::pi * Pick(site.Cell, salt + 7u));
+                dome.SinkM = 0.0;
+                dome.SinkRadiusKm = 0.0;
+
+                if (dome.EndMy > 0.0)
+                {
+                    io_eruptions.push_back(dome);
+                }
+            }
+
+            if (eruption.EndMy > 0.0)
+            {
+                io_eruptions.push_back(eruption);
+            }
+
+            timeMy += lifeMy + restMy;
+        }
+    }
+}

@@ -2,8 +2,10 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
 #include "ErosionInheritedLakes.hpp"
+#include "ErosionVolcanoes.hpp"
 #include "LoomKeys.hpp"
 #include "geo/Strata.hpp"
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -99,15 +101,17 @@ namespace planet::erosion
         float IceClimbMax;
         float HeadwaterM;
         float Pad0;
+
+        std::array<std::array<float, 4>, k_LavaKindCount> LavaRock;
     };
 
-    static_assert(sizeof(UniformsHost) == 208u);
+    static_assert(sizeof(UniformsHost) == 288u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
     {
         uint32_t Seed;
-        uint32_t VolcanoCount;
+        uint32_t AmpPad0;
         uint32_t BlurRadiusPx;
         uint32_t AmpFlags;
 
@@ -130,30 +134,9 @@ namespace planet::erosion
         float PlainsURel;
         float PlainsURefMYr;
         float BlurSigmaPx;
-
-        float VolcanoKMult;
-        float AmpPad0;
-        float AmpPad1;
-        float AmpPad2;
     };
 
-    static_assert(sizeof(AmpUniformsHost) == 96u);
-
-    // Exact std430 layout matching VolcanoSiteGpu in Erosion/Bindings.slang.
-    struct VolcanoSiteHost
-    {
-        float PosXM;
-        float PosYM;
-        float HeightM;
-        float RadiusM;
-
-        float CraterRadiusM;
-        float CraterDepthM;
-        uint32_t IsStrato;
-        uint32_t Pad;
-    };
-
-    static_assert(sizeof(VolcanoSiteHost) == 32u);
+    static_assert(sizeof(AmpUniformsHost) == 80u);
 
     struct RunOptions
     {
@@ -245,6 +228,8 @@ namespace planet::erosion
         double RockContrast;
         // The extra softness of rock at a fault: 1 = default, 0 = off.
         double FaultSoftness;
+        // Scales the volume of every eruption: 1 = our choice, 0 = no volcanoes (README, "Volcanoes").
+        double VolcanoStrength;
         // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
         bool EdgeFollow;
         // Keeps the ground, water, sediment and rain at every anchor window for the level below.
@@ -274,8 +259,6 @@ namespace planet::erosion
         double AmpOldBeltExhumLo;
         double AmpOldBeltExhumHi;
         double AmpPlainsURel;
-        bool AmpVolcanoes;
-        double AmpVolcanoKMult;
         int32_t AmpSeed;
         bool ValidationFull;
         // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
@@ -303,6 +286,11 @@ namespace planet::erosion
         std::vector<float> InitialIce;
         // How far the rock rose since the first level started.
         std::vector<float> InitialRise;
+        // the lava on the old rock
+        std::vector<LavaCell> InitialLava;
+        std::vector<Eruption> Eruptions;
+        // The time between the start of the first level and the start of this one.
+        double StartYr{ 0.0 };
         // The layered cover on the basement when the first level started (m).
         std::vector<float> CoverM;
         std::vector<float> CoarseRefH;
@@ -348,8 +336,6 @@ namespace planet::erosion
         std::vector<float> EdotPerMy;
         std::vector<float> ExhumationKm;
         std::vector<float> BasinFillKm;
-        std::vector<float> VolcKm;
-        std::vector<float> VolcGrowthKmMy;
         // The rain of the coarse level on the fine grid, with the time of each frame since the fine level started. The fine
         // level's base rain follows it. Empty = the rain does not change.
         std::vector<double> RainFrameYr;
@@ -419,7 +405,6 @@ namespace planet::erosion
         int32_t CoastalPasses;
         int32_t GlacialPasses;
         bool EnableAmplify;
-        int32_t VolcanoSiteCount;
         int32_t StrataModelCount{ 1 };
         bool EnableFluvial{ true };
         bool EnableDiffuse{ true };
@@ -481,6 +466,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> WearH{ "Erosion.WearH" };
         constexpr loom::ResourceKey<loom::Buffer> RockRise{ "Erosion.RockRise" };
         constexpr loom::ResourceKey<loom::Buffer> CoverThickness{ "Erosion.CoverThickness" };
+        constexpr loom::ResourceKey<loom::Buffer> LavaFlux{ "Erosion.LavaFlux" };
+        constexpr loom::ResourceKey<loom::Buffer> Lava{ "Erosion.Lava" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };
         constexpr loom::ResourceKey<loom::Buffer> TransportDist{ "Erosion.TransportDist" };
 
@@ -516,7 +503,6 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> AmpEdot{ "Erosion.AmpEdot" };
         constexpr loom::ResourceKey<loom::Buffer> AmpExhumation{ "Erosion.AmpExhumation" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBasinFill{ "Erosion.AmpBasinFill" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpVolcanoSites{ "Erosion.AmpVolcanoSites" };
         constexpr loom::ResourceKey<loom::Buffer> AmpRaw{ "Erosion.AmpRaw" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };
         constexpr loom::ResourceKey<loom::Buffer> AmpMaskA{ "Erosion.AmpMaskA" };

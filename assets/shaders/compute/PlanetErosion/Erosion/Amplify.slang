@@ -1,6 +1,6 @@
 implementing ErosionPatch;
 
-// One-shot GPU amplification pre-passes (A1-A3 fold fabric, F2 rolling plains, F3 volcanoes, LD9 zero-mean).
+// One-shot GPU amplification pre-passes (A1-A3 fold fabric, F2 rolling plains, LD9 zero-mean).
 // Runs once before step 0 on Level 0 in world coordinates so fields are seamless across global tiles.
 
 internal uint AmpCellIndex(int2 p)
@@ -431,102 +431,4 @@ void ErosionAmpUpliftApplyCS(uint3 tid : SV_DispatchThreadID,
 
     const float meanDelta = (totalCnt > 0.0f) ? (totalSum / totalCnt) : 0.0f;
     UpliftRateRW[idx] += BedrockSrcIn[idx] - meanDelta;
-}
-
-// F3: evaluate host-selected stratovolcanoes and scoria cones into scratch height buffer + flank K.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void ErosionAmpVolcanoCS(uint3 tid : SV_DispatchThreadID)
-{
-    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
-    {
-        return;
-    }
-
-    int2 p = int2(tid.xy);
-    uint idx = AmpCellIndex(p);
-
-    if (AmpIsOcean(idx) || AmpUniforms.VolcanoCount == 0u)
-    {
-        ScalarDstRW[idx] = 0.0f;
-        return;
-    }
-
-    float2 worldPosM = float2(Uniforms.OriginXM + float(p.x) * Uniforms.DxM,
-                              Uniforms.OriginYM + float(p.y) * Uniforms.DxM);
-    float hAdd = 0.0f;
-    float stratoFootprint = 0.0f;
-
-    for (uint i = 0u; i < AmpUniforms.VolcanoCount; ++i)
-    {
-        VolcanoSiteGpu s = AmpVolcanoSitesIn[i];
-        float2 d = worldPosM - float2(s.PosXM, s.PosYM);
-        float dist2 = dot(d, d);
-        float r2 = s.RadiusM * s.RadiusM;
-
-        if (dist2 < r2)
-        {
-            float dist = sqrt(dist2);
-            float t = saturate(1.0f - dist / s.RadiusM);
-            float cone = t * sqrt(t);
-            hAdd += s.HeightM * cone;
-
-            if (s.IsStrato != 0u)
-            {
-                stratoFootprint += 4.0f * cone;
-                if (s.CraterRadiusM > 0.0f && dist < s.CraterRadiusM)
-                {
-                    float cr = dist / s.CraterRadiusM;
-                    hAdd -= s.CraterDepthM * (1.0f - cr * cr);
-                }
-            }
-        }
-    }
-
-    ScalarDstRW[idx] = hAdd;
-
-    if (stratoFootprint > 0.0f && AmpUniforms.VolcanoKMult != 1.0f)
-    {
-        float fp = saturate(stratoFootprint);
-        KMultRW[idx] *= (1.0f - (1.0f - AmpUniforms.VolcanoKMult) * fp);
-    }
-}
-
-// Separable vertical Gaussian blur + subtract local mean -> add zero-mean volcano relief to BedrockHRW.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void ErosionAmpBlurVBedrockCS(uint3 tid : SV_DispatchThreadID)
-{
-    if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
-    {
-        return;
-    }
-
-    int2 p = int2(tid.xy);
-    uint idx = AmpCellIndex(p);
-
-    if (AmpIsOcean(idx))
-    {
-        return;
-    }
-
-    int r = int(AmpUniforms.BlurRadiusPx);
-    float inv2Sig2 = 0.5f / max(AmpUniforms.BlurSigmaPx * AmpUniforms.BlurSigmaPx, 1.0f);
-
-    float sumF = 0.0f;
-    float sumM = 0.0f;
-
-    for (int dy = -r; dy <= r; ++dy)
-    {
-        int ny = clamp(p.y + dy, 0, int(Uniforms.Height) - 1);
-        uint nIdx = AmpCellIndex(int2(p.x, ny));
-        float w = exp(-float(dy * dy) * inv2Sig2);
-        sumF += ScalarSrcIn[nIdx] * w;
-        sumM += SedimentSrcIn[nIdx] * w;
-    }
-
-    float localMean = sumF / max(sumM, 1.0e-6f);
-    // Clamped at 0: a negative remainder is a closed moat around the cone, which became a ring lake.
-    float zeroMean = max(BedrockSrcIn[idx] - localMean, 0.0f);
-    BedrockHRW[idx] = max(BedrockHRW[idx] + zeroMean, 0.5f);
 }

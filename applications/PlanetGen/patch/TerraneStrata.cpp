@@ -272,8 +272,8 @@ namespace planet::patch
             .SteepDipDeg = 25.0,
         };
 
-        // The basement: the planet's most common deep rock, and the next one in bands along the folds.
-        constexpr std::array<RockFamily, 5> k_DeepRocks{ RockFamily::Granitic, RockFamily::Metamorphic, RockFamily::ShaleSlate, RockFamily::MaficVolcanic, RockFamily::FelsicVolcanic };
+        // The basement: the planet's most common deep rock, and the next one in bands along the folds. Lava lies on top, so it is not in the list.
+        constexpr std::array<RockFamily, 3> k_DeepRocks{ RockFamily::Granitic, RockFamily::Metamorphic, RockFamily::ShaleSlate };
         RockFamily first = RockFamily::Granitic;
         RockFamily second = RockFamily::Metamorphic;
         double firstShare = -1.0;

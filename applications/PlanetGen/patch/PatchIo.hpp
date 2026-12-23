@@ -26,6 +26,9 @@ namespace planet::patch
     [[nodiscard]] PatchError WriteStrataModelJson(const std::filesystem::path& file_path,
                                                   std::span<const TerraneStack> stacks);
 
+    [[nodiscard]] PatchError WriteEruptionsJson(const std::filesystem::path& file_path,
+                                                std::span<const PatchEruption> eruptions);
+
     // Writes the complete uncompressed .npy + patch_meta.json + optional strata_model.json directory
     // directly consumable by PlanetErosionPatch.
     [[nodiscard]] PatchError WritePatchDirectory(const std::filesystem::path& out_dir,

@@ -63,7 +63,10 @@ namespace planet::patch
     // Transform 6: the rock of each terrane in the patch, the thickness of its cover, and the soft seams (into KMult).
     void DeriveTerraneRock(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
 
-    // Convenience composition of transforms 1..6 into a complete erosion-ready PatchGrid2D.
+    // Transform 7: the volcanoes that erupt in or near the patch during the erosion run.
+    void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
+
+    // Convenience composition of transforms 1..7 into a complete erosion-ready PatchGrid2D.
     [[nodiscard]] PatchResult<PatchGrid2D> ExtractPatchPipeline(const std::filesystem::path& run_dir,
                                                                 int32_t frame_index,
                                                                 double target_t_my,

@@ -74,6 +74,8 @@ namespace
         GraphicsResource WearH;
         GraphicsResource RockRise;
         GraphicsResource CoverThickness;
+        planet::erosion::MappedBuffer LavaFlux;
+        GraphicsResource Lava;
         GraphicsResource SedProvenance;
         GraphicsResource TransportDist;
         GraphicsResource WaterH;
@@ -101,7 +103,6 @@ namespace
         GraphicsResource AmpEdot;
         GraphicsResource AmpExhumation;
         GraphicsResource AmpBasinFill;
-        GraphicsResource AmpVolcanoSites;
         GraphicsResource Readback;
         GraphicsResource AuditPrev;
         GraphicsResource AuditPartial;
@@ -362,6 +363,7 @@ namespace
         start.SedimentH.assign(sed.begin(), sed.end());
         start.WearH.assign(bed.size(), 0.0f);
         start.RockRise.assign(bed.size(), 0.0f);
+        start.Lava.assign(bed.size(), LavaCell{ 0.0f, 0.0f, 0.0f, 0.0f });
         start.IceH.assign(bed.size(), 0.0f);
         start.Ocean.assign(bed.size(), 0.0f);
         start.PrecipEff.assign(read_precip ? bed.size() : 0u, 0.0f);
@@ -370,6 +372,7 @@ namespace
         const bool readOk =
             ReadbackBytes(resources, graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ start.WearH })) &&
             ReadbackBytes(resources, graph, bufs.RockRise, bufs.Readback, std::as_writable_bytes(std::span{ start.RockRise })) &&
+            ReadbackBytes(resources, graph, bufs.Lava, bufs.Readback, std::as_writable_bytes(std::span{ start.Lava })) &&
             ReadbackBytes(resources, graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ start.IceH })) &&
             ReadbackBytes(resources, graph, bufs.OceanBase, bufs.Readback, std::as_writable_bytes(std::span{ oceanBase })) &&
             (!read_precip || ReadbackBytes(resources, graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ start.PrecipEff })));
@@ -378,6 +381,8 @@ namespace
         {
             return false;
         }
+
+        SettleLava(start.WearH, start.Lava);
 
         for (size_t i = 0u; i < oceanBase.size(); ++i)
         {
@@ -618,6 +623,12 @@ namespace planet::erosion
             }
         }
 
+        for (const std::array<float, 4>& lava : LavaRockProps(options.RockContrast))
+        {
+            const double rockD = patch.Eruptions.empty() ? 0.0 : static_cast<double>(lava[1]);
+            maxDiffusivity = std::max(maxDiffusivity, (1.0 + options.FrostDiffBoost) * options.BaseDiffusivity * rockD);
+        }
+
         // Roering creep is stiff near S_c: the explicit limit follows the flux Jacobian dq/dS = D (1 + r^2) / (1 - r^2)^2,
         // not D / (1 - r^2). The shader caps r = S / S_c at 0.95 (k_RoeringMaxR), so the bound uses r = 0.95 (x 200).
         constexpr double k_RoeringMaxR = 0.95;
@@ -642,9 +653,6 @@ namespace planet::erosion
         }
 
         AmpUniformsHost ampUniforms{};
-        std::vector<VolcanoSiteHost> volcanoSites;
-        int32_t stratoCount = 0;
-        int32_t scoriaCount = 0;
 
         const bool layerUplift = (options.LayerMask & k_LayerUplift) != 0u;
         const bool layerFluvial = (options.LayerMask & k_LayerFluvial) != 0u;
@@ -662,7 +670,7 @@ namespace planet::erosion
 
         if (enableAmplify)
         {
-            PrepareAmplifyInputs(options, patch, ampUniforms, volcanoSites, stratoCount, scoriaCount);
+            PrepareAmplifyInputs(options, patch, ampUniforms);
         }
         const int32_t oroFftSize = 1024;
         const float windRawX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX);
@@ -727,7 +735,6 @@ namespace planet::erosion
             .CoastalPasses = (layerCoastal && options.CoastalStrength > 0.0) ? 2 : 0,
             .GlacialPasses = (layerGlacial && options.GlacialStrength > 0.0) ? 2 : 0,
             .EnableAmplify = enableAmplify,
-            .VolcanoSiteCount = static_cast<int32_t>(volcanoSites.size()),
             .StrataModelCount = static_cast<int32_t>(patch.StrataModels.size()),
             .EnableFluvial = layerFluvial,
             .EnableDiffuse = layerDiffuse && (options.BaseDiffusivity > 0.0),
@@ -824,6 +831,7 @@ namespace planet::erosion
             .IceClimbMax = static_cast<float>(options.IceClimbMax),
             .HeadwaterM = static_cast<float>(options.HeadwaterM),
             .Pad0 = 0.0f,
+            .LavaRock = LavaRockProps(options.RockContrast),
         };
 
         if (options.PerturbM > 0.0 &&
@@ -934,6 +942,7 @@ namespace planet::erosion
 
         SimBuffers bufs{};
         const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
+        const std::vector<LavaFlux> noLava(static_cast<size_t>(cellCount), LavaFlux{ .RateMYr = 0.0f, .Kind = 0.0f });
         const std::vector<int32_t> noLakeRecv(static_cast<size_t>(cellCount), -1);
         const std::vector<std::array<uint32_t, 2>> noRoute(static_cast<size_t>(cellCount), std::array<uint32_t, 2>{ 0u, 0u });
         const std::array<uint32_t, 1> k_NoLakeEpoch{ 0xFFFFFFFFu };
@@ -1017,6 +1026,12 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::CoverThickness,
                                        std::as_bytes(std::span{ patch.CoverM }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoverThickness", bufs.CoverThickness) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::LavaFlux,
+                                        std::as_bytes(std::span{ noLava }),
+                                        "Erosion.LavaFlux", bufs.LavaFlux) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::Lava,
+                                       std::as_bytes(std::span{ patch.InitialLava }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.Lava", bufs.Lava) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::SedProvenance,
                                        std::as_bytes(std::span{ zeroProv }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedProvenance", bufs.SedProvenance) &&
@@ -1044,7 +1059,7 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::StepState,
                                        std::as_bytes(std::span{ zeroStep }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StepState", bufs.StepState) &&
-            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(std::array<uint32_t, 2>), "Erosion.Readback", bufs.Readback) &&
+            CreateReadbackBuffer(resources, static_cast<uint64_t>(cellCount) * sizeof(LavaCell), "Erosion.Readback", bufs.Readback) &&
             CreateMappedReadback(resources, sizeof(zeroStep), "Erosion.StepStateOut", bufs.StepStateOut) &&
             CreateMappedReadback(resources, fieldBytes, "Erosion.BedrockOut", bufs.BedrockOut) &&
             CreateMappedReadback(resources, fieldBytes, "Erosion.SedimentOut", bufs.SedimentOut) &&
@@ -1059,11 +1074,6 @@ namespace planet::erosion
 
         if (uploaded && enableAmplify)
         {
-            const VolcanoSiteHost dummySite{};
-            const std::span<const VolcanoSiteHost> siteSpan = volcanoSites.empty()
-                ? std::span<const VolcanoSiteHost>{ &dummySite, 1u }
-                : std::span<const VolcanoSiteHost>{ volcanoSites };
-
             ampUploaded =
                 CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpUniforms,
                                            std::as_bytes(std::span{ &ampUniforms, 1u }),
@@ -1088,10 +1098,7 @@ namespace planet::erosion
                                            k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpExhumation", bufs.AmpExhumation) &&
                 CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpBasinFill,
                                            std::as_bytes(std::span{ patch.BasinFillKm }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpBasinFill", bufs.AmpBasinFill) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpVolcanoSites,
-                                           std::as_bytes(siteSpan),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpVolcanoSites", bufs.AmpVolcanoSites);
+                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpBasinFill", bufs.AmpBasinFill);
         }
 
         bool oroUploaded = true;
@@ -1174,11 +1181,7 @@ namespace planet::erosion
             }
 
             const double ampMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tAmp0).count();
-            std::cout << std::format(
-                "PlanetErosionPatch: GPU amplify ({} strato, {} scoria) submitted in {:.2f} ms\n",
-                stratoCount,
-                scoriaCount,
-                ampMs);
+            std::cout << std::format("PlanetErosionPatch: GPU amplify submitted in {:.2f} ms\n", ampMs);
         }
 
         const bool anchoring = !patch.AnchorFrameYr.empty() && (uniforms.UpliftScale > 0.0f);
@@ -1204,6 +1207,26 @@ namespace planet::erosion
             lakeBeds.Init(patch.Width, patch.Height, patch.ParentLakes, options.AnchorMaxMmYr * 1.0e-3);
         }
 
+        const bool erupting = !patch.Eruptions.empty() && (options.VolcanoStrength > 0.0) && (uniforms.UpliftScale > 0.0f);
+        VolcanoController volcanoes{};
+        double lavaPlannedYr = 0.0;
+        // Lava and sinking ground of the next window, in metres, and all that the uplift pass adds, for the lakes.
+        std::vector<float> plannedM(erupting ? static_cast<size_t>(cellCount) : 0u, 0.0f);
+        std::vector<float> stepU(erupting ? static_cast<size_t>(cellCount) : 0u, 0.0f);
+
+        if (erupting)
+        {
+            const VolcanoGrid grid
+            {
+                .Width = patch.Width,
+                .Height = patch.Height,
+                .DxM = patch.DxM,
+                .OriginXM = patch.OriginXM,
+                .OriginYM = patch.OriginYM,
+            };
+            volcanoes.Init(grid, patch.Eruptions, options.VolcanoStrength);
+        }
+
         // What the AnchorU buffer holds: the anchor's correction, the rebound and the lake beds inside, the edge path on the
         // border.
         std::vector<float> hostU(static_cast<size_t>(cellCount), 0.0f);
@@ -1218,6 +1241,7 @@ namespace planet::erosion
             .FrameH = patch.AnchorFrameH,
             .OceanBase = anchorBase,
             .MaxRateMYr = options.AnchorMaxMmYr * 1.0e-3,
+            .PlannedM = plannedM,
         };
         AnchorController anchor{};
         std::vector<float> baseRain(patch.RainFrames.empty() ? 0u : static_cast<size_t>(cellCount), 0.0f);
@@ -1290,7 +1314,7 @@ namespace planet::erosion
 
             const bool windowEnd = (step + 1 < options.Steps) && ((step == 0) || (((step + 1) % k_AnchorWindowSteps) == 0));
             const bool anchorNow = anchoring && windowEnd;
-            const bool hostUNow = (anchoring || edgeFollowing || rebounding || holdingLakes) && windowEnd;
+            const bool hostUNow = (anchoring || edgeFollowing || rebounding || holdingLakes || erupting) && windowEnd;
 
             const bool recordNow = options.RecordFrames && (step + 1 < options.Steps) &&
                                    ((step + 1 == options.RecordFromStep) || (windowEnd && (step + 1 > options.RecordFromStep)));
@@ -1311,7 +1335,7 @@ namespace planet::erosion
                 copies.push_back(StartReadback(resources, *graph, bufs.BedrockH, bufs.BedrockOut));
                 copies.push_back(StartReadback(resources, *graph, bufs.SedimentH, bufs.SedimentOut));
 
-                if (lakesNow || reboundNow)
+                if (lakesNow || reboundNow || erupting)
                 {
                     copies.push_back(StartReadback(resources, *graph, bufs.OceanBase, bufs.OceanBaseOut));
 
@@ -1413,9 +1437,28 @@ namespace planet::erosion
             const double nowYr = static_cast<double>(step + 1) * options.DtYr;
             const double windowEndYr = static_cast<double>(nextWindow) * options.DtYr;
 
+            if (erupting && windowEnd)
+            {
+                const VolcanoGround ground
+                {
+                    .BedrockH = bedNow,
+                    .SedimentH = sedNow,
+                    .OceanBase = bufs.OceanBaseOut.As<float>(),
+                    .SeaLevelM = SeaLevelAtStep(options, step),
+                };
+                volcanoes.PlanWindow(ground, patch.StartYr + lavaPlannedYr, patch.StartYr + windowEndYr, windowEndYr - nowYr);
+                lavaPlannedYr = windowEndYr;
+                WriteMapped(bufs.LavaFlux, std::as_bytes(std::span{ volcanoes.Flux }));
+
+                for (size_t i = 0u; i < plannedM.size(); ++i)
+                {
+                    plannedM[i] = (volcanoes.Flux[i].RateMYr - volcanoes.SinkRate[i]) * static_cast<float>(windowEndYr - nowYr);
+                }
+            }
+
             if (holdingLakes && windowEnd)
             {
-                lakeBeds.Update(patch.ParentLakes, bedNow, nowYr, windowEndYr);
+                lakeBeds.Update(patch.ParentLakes, bedNow, plannedM, nowYr, windowEndYr);
                 LeaveOutLakeBlocks(patch, lakeBeds.Share, anchorBase);
             }
 
@@ -1438,11 +1481,17 @@ namespace planet::erosion
                     const float reboundRate = rebounding ? rebound.Rate[i] : 0.0f;
                     const float lakeRate = holdingLakes ? lakeBeds.Rate[i] : 0.0f;
                     const float anchorShare = holdingLakes ? (1.0f - lakeBeds.Share[i]) : 1.0f;
-                    hostU[i] = (anchoring ? (anchor.CellU[i] * anchorShare) : 0.0f) + ((reboundRate + lakeRate) * perScale);
+                    const float sinkRate = erupting ? volcanoes.SinkRate[i] : 0.0f;
+                    hostU[i] = (anchoring ? (anchor.CellU[i] * anchorShare) : 0.0f) + ((reboundRate + lakeRate - sinkRate) * perScale);
                 }
 
                 SetEdgeUplift(patch, bedNow, sedNow, nowYr, windowEndYr, static_cast<double>(uniforms.UpliftScale), hostU);
                 WriteMapped(bufs.AnchorU, std::as_bytes(std::span{ hostU }));
+
+                for (size_t i = 0u; i < stepU.size(); ++i)
+                {
+                    stepU[i] = hostU[i] + (volcanoes.Flux[i].RateMYr * perScale);
+                }
             }
 
             if (inflowNow)
@@ -1463,7 +1512,7 @@ namespace planet::erosion
             // After the anchor, so the lakes see the uplift that the next step applies.
             if (lakesNow)
             {
-                lakes.Update(bufs, patch, options, uniforms, hostU, stageTimes);
+                lakes.Update(bufs, patch, options, uniforms, erupting ? stepU : hostU, stageTimes);
             }
 
             if (recordNow && options.Lakes)
@@ -1506,6 +1555,12 @@ namespace planet::erosion
                 anchor.MaxAbsRate * 1.0e3);
         }
 
+        if (erupting)
+        {
+            std::cout << std::format("PlanetErosionPatch: volcanoes: {} eruptions, {:.0f} km3 of lava and ash on land\n",
+                                     volcanoes.Eruptions, volcanoes.VolumeM3 * 1.0e-9);
+        }
+
         out_state.BedrockH.assign(static_cast<size_t>(cellCount), 0.0f);
         out_state.SedimentH.assign(static_cast<size_t>(cellCount), 0.0f);
         out_state.DrainArea.assign(static_cast<size_t>(cellCount), 0.0f);
@@ -1515,6 +1570,8 @@ namespace planet::erosion
         std::vector<float> iceOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> iceFluxOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> riseOut(static_cast<size_t>(cellCount), 0.0f);
+        std::vector<LavaCell> lavaOut(static_cast<size_t>(cellCount), LavaCell{ 0.0f, 0.0f, 0.0f, 0.0f });
+        std::vector<float> lavaLeftOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> waterOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> oceanBaseOut(static_cast<size_t>(cellCount), 0.0f);
         std::vector<float> precipOut(static_cast<size_t>(cellCount), 0.0f);
@@ -1534,6 +1591,7 @@ namespace planet::erosion
             ReadbackBytes(resources, *graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ out_state.DrainArea })) &&
             ReadbackBytes(resources, *graph, bufs.WearH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.WearH })) &&
             ReadbackBytes(resources, *graph, bufs.RockRise, bufs.Readback, std::as_writable_bytes(std::span{ riseOut })) &&
+            ReadbackBytes(resources, *graph, bufs.Lava, bufs.Readback, std::as_writable_bytes(std::span{ lavaOut })) &&
             ReadbackBytes(resources, *graph, bufs.RockLayer, bufs.Readback, std::as_writable_bytes(std::span{ out_state.RockLayer })) &&
             (!enableOrographic || ReadbackBytes(resources, *graph, bufs.Precip, bufs.Readback, std::as_writable_bytes(std::span{ precipOut }))) &&
             (!graphCfg.EnableTransport ||
@@ -1677,6 +1735,13 @@ namespace planet::erosion
             }
         }
 
+        SettleLava(out_state.WearH, lavaOut);
+
+        for (size_t i = 0u; i < lavaOut.size(); ++i)
+        {
+            lavaLeftOut[i] = lavaOut[i].LeftM;
+        }
+
         std::error_code ec;
         std::filesystem::create_directories(output_dir, ec);
 
@@ -1714,6 +1779,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "wear_m.npy", patch.Height, patch.Width, out_state.WearH) &&
             WriteNpyFloat2D(output_dir / "rock_rise_m.npy", patch.Height, patch.Width, riseOut) &&
             WriteNpyFloat2D(output_dir / "cover_m.npy", patch.Height, patch.Width, patch.CoverM) &&
+            WriteNpyFloat2D(output_dir / "lava_m.npy", patch.Height, patch.Width, lavaLeftOut) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
             (!patch.HasStrata || (WriteNpyUint2D(output_dir / "rock_family.npy", patch.Height, patch.Width, RockFamilies(patch, out_state.RockLayer)) &&
                                   WriteNpyUint2D(output_dir / "strata_index.npy", patch.Height, patch.Width, patch.StrataIndex))) &&
@@ -1793,6 +1859,8 @@ namespace
             bufs.WearH,
             bufs.RockRise,
             bufs.CoverThickness,
+            bufs.LavaFlux.Handle,
+            bufs.Lava,
             bufs.SedProvenance,
             bufs.TransportDist,
             bufs.WaterH,
@@ -1819,7 +1887,6 @@ namespace
             bufs.AmpEdot,
             bufs.AmpExhumation,
             bufs.AmpBasinFill,
-            bufs.AmpVolcanoSites,
             bufs.Readback,
             bufs.AuditPrev,
             bufs.AuditPartial,

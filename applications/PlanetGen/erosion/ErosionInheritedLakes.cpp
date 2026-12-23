@@ -116,10 +116,15 @@ namespace planet::erosion
         Share.assign(Rate.size(), 0.0f);
     }
 
-    void LakeBedController::Update(const InheritedLakes& lakes, std::span<const float> bed, double now_yr, double end_yr)
+    void LakeBedController::Update(const InheritedLakes& lakes,
+                                   std::span<const float> bed,
+                                   std::span<const float> planned_m,
+                                   double now_yr,
+                                   double end_yr)
     {
         const FrameBlend at = BlendAt(lakes.FrameYr, end_yr);
         const std::vector<double> mean = BlockMeans(lakes, Width, Height, bed);
+        const std::vector<double> planned = planned_m.empty() ? std::vector<double>(mean.size(), 0.0) : BlockMeans(lakes, Width, Height, planned_m);
         std::vector<double> blockRate(mean.size(), 0.0);
         std::vector<double> blockShare(mean.size(), 0.0);
 
@@ -136,12 +141,18 @@ namespace planet::erosion
             const double target = (static_cast<double>(lakes.BedrockM[at.Before][b]) * (1.0 - at.T)) + (static_cast<double>(lakes.BedrockM[at.Next][b]) * at.T);
             // What the rock does without the controller goes on as in the last window.
             const double drift = HavePrevious ? (((mean[b] - PrevMean[b]) / (now_yr - PrevYr)) - AppliedMean[b]) : 0.0;
-            blockRate[b] = std::clamp(((target - mean[b]) / (end_yr - now_yr)) - drift, -MaxRateMYr, MaxRateMYr);
+            blockRate[b] = std::clamp(((target - mean[b] - planned[b]) / (end_yr - now_yr)) - drift, -MaxRateMYr, MaxRateMYr);
         }
 
         SpreadBlocks(lakes, Width, Height, blockRate, Rate);
         SpreadBlocks(lakes, Width, Height, blockShare, Share);
         AppliedMean = BlockMeans(lakes, Width, Height, Rate);
+
+        for (size_t b = 0u; b < AppliedMean.size(); ++b)
+        {
+            AppliedMean[b] += planned[b] / (end_yr - now_yr);
+        }
+
         PrevMean = mean;
         PrevYr = now_yr;
         HavePrevious = true;

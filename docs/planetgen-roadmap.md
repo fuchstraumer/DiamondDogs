@@ -10,7 +10,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 | 0 | Baseline: planet run, new patches, reference runs, erosion knobs | author decides, Neon runs, Opus cuts | the author's choice | six sites have a reference set | **done** |
 | 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
 | 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
-| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31) and **one rock stack per terrane (T32) done**; volcanoes by type are next |
+| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31) and **one rock stack per terrane (T32)** and **volcanoes by type (T33) done**; fresh against old belts is next |
 | 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
 | 5 | Whole planet as the root, on HEALPix | Opus | 1 to 4, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
 | 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
@@ -70,7 +70,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 ## Stage 3. Breakup and amplification
 
 - **Done 2026-12-22 night: one rock stack per terrane** (patch README, "Rock of a terrane"; T32). The past of each terrane picks its rock and its cover, the layers alone carry the strength, faults come from `peak_damage`, seams are soft and bent.
-  L0 high ground 5.6 -> 4.7 km. Left in this stage: volcanoes by type, fresh against old belts, uplift that follows the crust, noise on K and U, coast breakup, folds split by level.
+  L0 high ground 5.6 -> 4.7 km. Left in this stage: fresh against old belts, uplift that follows the crust, noise on K and U, coast breakup, folds split by level.
 - **Done 2026-12-22: the layers move with the rock, and the cover has a bottom** (erosion README). 
 - **Done 2026-12-22 night: rock bands, faults and cover folds follow the local folds** (patch README, "Fields along the folds"). Found at the coast by her question about the wavy lines (`runs/wavy.png`): one direction per terrane was off by up to 79 degrees.
   Left from that look: andesite counts as deep rock in volcanic terranes, but lava belongs on top (do it with the volcanoes); the parent has a cross-hatch at 45 degrees even with all rock alike; at the coast the planet's own folds meet the shore
@@ -93,7 +93,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
   - IDs are hashes, so two terranes can share one. The planet has 1,238 IDs at frame 85; the label change leaves 1,023 values. Harmless for rock layers unless the two touch.
 - Noise on K and U per level, only the wavelengths that the level is the first to resolve. Never on the height.
 - Split the folds of today's amplification: over 25 km in the parent, the rest one level down.
-- **Volcanoes by type (the author's idea, 2026-12-22; replaces amplification step F3).** What the planet knows picks the type:
+- **Volcanoes by type (the author's idea; built 2026-12-23, erosion README "Volcanoes", T33).** Left: craters, necks and cinder cones on the finest level, tuyas under ice, new land where lava meets the sea (stage 4), flood basalt that erupts in the run. The plan was:
   | Type | Planet data | Shape | First level that sees it |
   |---|---|---|---|
   | Shield (Hawaii) | hot spot, basalt, thin crust | 50 to 100 km wide, flanks 3 to 10 degrees | parent |
@@ -151,6 +151,9 @@ Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment do
 - L0 leftovers: thrust direction and stretch direction in the export (they allow one-sided ranges and tilted blocks in stage 3).
 
 ## Small work for gaps
+
+**Backlog, planet descriptor (her idea, 2026-12-23):** numbers fitted to Earth (distance of an arc from the trench, eruption volumes and spacing, rock strengths) should follow from the kind of planet. Arc distance = plate depth / tan(dip), sent to Neon as #106, behind an option until the
+next planet run. That run makes a new planet, so both test places may go. Volcanoes on the shore are not her favourite; the look as a whole is.
 
 **Backlog, seasonal wind and rain (her idea, 2026-12-22):** the erosion rain pass knows one wind. At the coast the wind turns round between January and July. Do the rain pass once per quarter, each with its own wind and its share of the yearly rain, and add the four up.
 The climate model writes monthly rain, but winds only for January, July and the year: ask Neon for all months first. It belongs with connecting the climate.

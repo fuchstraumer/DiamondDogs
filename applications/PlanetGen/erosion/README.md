@@ -14,7 +14,8 @@ This file holds the rules that the code does not show.
 | `ErosionRebound.cpp` | The isostatic rebound: the plate solver and the controller that turns erosion into uplift. |
 | `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
 | `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
-| `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
+| `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (reference scales). |
+| `ErosionVolcanoes.cpp` | Volcanoes that grow during the run: where the lava of each window goes. |
 | `ErosionIo.cpp`, `ErosionOptions.cpp` | Patch load, `.npy` and `run.json` output; the command line. |
 
 ## Ocean: a sea-level test, not a mask (2026-12-19)
@@ -369,8 +370,6 @@ the glacial till. The glacial cut already used `dt`.
   sediment per step from nowhere. 65 % of the bank it cuts goes into the S1 flux.
 - **Diffuse border.** No flux crosses the patch border (2026-12-20). Border cells never uplift or erode, so as fixed
   walls they fed mass into the interior every step (cand1 L0: +7,938 km3). Ocean neighbours stay sinks at sea level.
-- **Amplification volcanoes.** The zero-mean step is clamped at 0 for volcano relief. A negative remainder was a
-  closed moat around each cone.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
 
@@ -444,8 +443,31 @@ stood still, and a range that had lost 13 km of rock still showed the same sands
 - **The layers alone say how hard the rock is** (the author's decision, 2026-12-22). `KMult` is damage: crushed rock and seams. Before that, granite counted as hard twice.
 - **Thick groups, thin beds.** The layers are 200 to 800 m thick, so L0 can show them. Beds of 40 to 90 m inside them make a layer up to 1.7 times harder or softer.
   They fade out where a cell spans more depth than one bed. That depth counts the slope of the ground against the dip of the layers.
-- `--rock-contrast` is an exponent on the strength of every rock (0 = all rock alike), `--fault-softness` scales the old faults. 1 is the default of both.
+- `--rock-contrast` sets how much the rocks differ in strength: 0 = all rock alike, 1 = our rock table as it stands, 1.8 = the default (the author's choice, for now). It turns around a
+  middle rock of 0.5 that keeps its strength (`ContrastedStrength`; the rock at the surface of the two test places has a geometric mean of 0.47 and 0.55). So `--base-k` alone sets how high the land stands.
+  A plain exponent made all land harder too: from 1 to 2.3 the mean height of the coast rose by 30 %. Now it falls by 13 % from 1 to 2.1, and at the first patch by 5 %.
+  Above 1.8 single granite peaks of the 5 km level pass 14 km. `--fault-softness` scales the old faults (default 1).
 - Outputs `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy`, `rock_family.npy`, `strata_index.npy`. Tests T31, T32. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
+
+## Volcanoes (`eruptions.json`, `--volcano-strength`, 2026-12-23)
+
+The patch tool lists the eruptions of the planet (patch README, "Volcanoes"): place, kind, start, end, volume. Every level reads the same list. They grow DURING
+the run, so rivers go round a young cone, and an old one ends as a stump.
+
+- **Where the lava goes** (`VolcanoController`, on the host, once per window of 25 steps). Each kind has a surface shape: how far the ground falls from the
+  summit with distance. Lava fills the ground under that surface, low ground first, and only where it can flow to from the vent. The summit height that holds
+  exactly the volume of the window is found by sorting. So a cone has the same volume at every cell size, fills the valleys beside it, and heals its own gullies while it is active.
+- **Kinds:** stratovolcano (31 degrees at the top, 4 at the foot), shield (6 to 3), ash flow (under 2), dome, small cones on rifts. Slopes and reach are our numbers.
+- **Calderas:** the ash spreads first, then the ground over the magma chamber sinks by about the depth of the lost volume. Later domes fill part of the hole.
+  Sinking ground is booked as uplift below zero, and the rock layers sink with it.
+- **Lava is its own rock on top** (`Lava`, four floats per cell: metres left, a mark of `WearH`, metres worn, kind). The layers below keep their place. Lava also
+  turns the loose sediment that it buries into rock, one metre per metre of lava.
+- **Strength** comes from the rock table (`LavaRockProps`). A cone of ash and rubble at 0.8 was gone 1.5 My after its last eruption, so a cone has the 0.4 of andesite.
+- `rock_layer.npy` has 16 + kind on lava, `lava_m.npy` the metres left. The ledger books lava with the uplift and prints it.
+- The weight of lava pushes the crust down (rebound). The anchor and the lake bed controller know the lava and the sinking of the next window. Without that they took a
+  caldera's fall for a trend and pushed back, inside the blocks of their masks: straight steps of 80 m in the floor.
+- **Limits.** Lava that runs into the sea is lost: no new land (the ocean mask only grows). A faint straight step can stay where the mask of a parent's lake ends. No craters yet, and no hard necks in old stumps.
+- Tests: T33, `test_erosion_volcanoes.cpp`.
 
 ## Mud under lakes (`--lake-mud`, 2026-12-22)
 
@@ -496,7 +518,8 @@ These were constants in the code. They are options now, and the shaders read the
 | `--rebound`, `--plate-km` | 1, 40 | 1 is physical, 40 km is the planet's plate. See "Isostatic rebound". |
 | `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
-| `--rock-contrast`, `--fault-softness` | 1, 1 | Our tables. See "Rock layers move with the rock". |
+| `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
+| `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |
 | `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 
 Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the
@@ -520,7 +543,7 @@ compiler makes a power of 4 cheap only when it knows the 4.
   U dt, nothing else changes. Fluvial: no ground rises. Transport: the deposit is at most what fluvial and lateral
   removed in the same step. Diffuse,
   talus, lateral, coastal, glacial: the ground volume never grows. Diffuse, talus, glacial: bedrock never rises.
-  Amplify: the sum of U over land is kept to 0.1 %; bedrock is unchanged unless volcanoes are on.
+  Amplify: the sum of U over land is kept to 0.1 %; the ground is unchanged.
 - Limit: the passes never write ocean or border cells, so mass that leaves the land is gone, not moved. The ledger
   cannot tell export from a sink; it sees only the net change. The ring fields show where a gain enters.
 - The step ends with a copy back to the persistent buffers (`ErosionCopyScalarCS`) when an odd count of ping-pong

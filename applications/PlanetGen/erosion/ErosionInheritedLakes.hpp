@@ -53,7 +53,7 @@ namespace planet::erosion
         double PrevYr{ 0.0 };
         bool HavePrevious{ false };
         std::vector<double> PrevMean;
-        // the mean of Rate over each block in the last window
+        // the mean over each block of Rate and of what lava and sinking ground added in the last window (m/yr)
         std::vector<double> AppliedMean;
         // the correction of each cell (m/yr)
         std::vector<float> Rate;
@@ -62,7 +62,8 @@ namespace planet::erosion
         std::vector<float> Share;
 
         void Init(int32_t width, int32_t height, const InheritedLakes& lakes, double max_rate_m_yr);
-        void Update(const InheritedLakes& lakes, std::span<const float> bed, double now_yr, double end_yr);
+        // planned_m is what lava and sinking ground will add to each cell until end_yr. Empty = nothing.
+        void Update(const InheritedLakes& lakes, std::span<const float> bed, std::span<const float> planned_m, double now_yr, double end_yr);
     };
 }
 

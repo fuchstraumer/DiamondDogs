@@ -73,7 +73,9 @@ add_library(planet_erosion_host STATIC
     "erosion/ErosionRebound.cpp"
     "erosion/ErosionRebound.hpp"
     "erosion/ErosionTimers.cpp"
-    "erosion/ErosionTimers.hpp")
+    "erosion/ErosionTimers.hpp"
+    "erosion/ErosionVolcanoes.cpp"
+    "erosion/ErosionVolcanoes.hpp")
 target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")
 target_link_libraries(planet_erosion_host PUBLIC foundation planet_geo)
 target_compile_definitions(planet_erosion_host PRIVATE "NOMINMAX")
@@ -137,7 +139,9 @@ add_library(planet_patch STATIC
     "patch/TerraneStrata.cpp"
     "patch/TerraneStrata.hpp"
     "patch/TerraneWeld.cpp"
-    "patch/TerraneWeld.hpp")
+    "patch/TerraneWeld.hpp"
+    "patch/VolcanoSites.cpp"
+    "patch/VolcanoSites.hpp")
 target_include_directories(planet_patch PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/patch")
 target_include_directories(planet_patch PRIVATE

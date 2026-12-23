@@ -40,6 +40,10 @@ namespace
     constexpr float k_DefaultSeaBasinThickKm{ 20.0f };
     // reads every second frame of the planet's past (10 My apart)
     constexpr int32_t k_PastFrameStep{ 2 };
+    // eruptions are planned this far ahead, longer than any erosion run so far (7.5 My)
+    constexpr double k_EruptionSpanMy{ 25.0 };
+    // lava and ash reach at most this far from their vent
+    constexpr double k_EruptionReachKm{ 90.0 };
     // an edge detail needs this many cells
     constexpr double k_BendCells{ 2.5 };
 
@@ -467,6 +471,12 @@ namespace planet::patch
         if (archive.has_value() && archive->FindChannel("peak_damage").has_value())
         {
             ReadChannelFrame(archive, run_dir, "peak_damage", "peak_damage_frames.f32", chosenFrame, out.CellCount, 1, out.PeakDamage);
+        }
+
+        if (archive.has_value() && archive->FindChannel("volc_source").has_value() && archive->FindChannel("last_eruption_my").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "volc_source", "volc_source_frames.f32", chosenFrame, out.CellCount, 1, out.VolcSource);
+            ReadChannelFrame(archive, run_dir, "last_eruption_my", "last_eruption_my_frames.f32", chosenFrame, out.CellCount, 1, out.LastEruptionMy);
         }
 
         if (!out.TerraneId.empty())
@@ -1465,6 +1475,32 @@ namespace planet::patch
         }
     }
 
+    void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch)
+    {
+        const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
+        const double halfM = (0.5 * static_cast<double>(io_patch.Width) * io_patch.DxM) + (1000.0 * k_EruptionReachKm);
+        io_patch.Eruptions.clear();
+
+        for (const Eruption& eruption : PlanEruptions(frame, k_EruptionSpanMy))
+        {
+            const double depth = eruption.Direction.Dot(basis.Center);
+
+            if (depth <= 0.0)
+            {
+                continue;
+            }
+
+            const double toM = 1000.0 * k_EarthRadiusKm / depth;
+            const double x = eruption.Direction.Dot(basis.East) * toM;
+            const double y = -eruption.Direction.Dot(basis.North) * toM;
+
+            if (std::abs(x) <= halfM && std::abs(y) <= halfM)
+            {
+                io_patch.Eruptions.push_back(PatchEruption{ .Event = eruption, .XM = x, .YM = y });
+            }
+        }
+    }
+
     PatchResult<PatchGrid2D> ExtractPatchPipeline(const std::filesystem::path& run_dir,
                                                   int32_t frame_index,
                                                   double target_t_my,
@@ -1536,6 +1572,7 @@ namespace planet::patch
             DeriveTerraneRock(frame, spec, patch);
         }
 
+        PlacePatchEruptions(frame, spec, patch);
         return patch;
     }
 }

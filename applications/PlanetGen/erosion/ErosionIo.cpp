@@ -46,6 +46,8 @@ namespace
     [[nodiscard]] bool ParseNumberField(std::string_view json, std::string_view key, double& out_val);
     [[nodiscard]] geo::RockFamily ParseRockFamily(std::string_view name) noexcept;
     [[nodiscard]] geo::StrataLayer ReadLayer(const nlohmann::json& layer);
+    // A patch without the file has no volcanoes.
+    [[nodiscard]] bool LoadEruptions(const std::filesystem::path& path, std::vector<planet::erosion::Eruption>& out_eruptions);
     // False when the model has no layers, or more than the shader takes.
     [[nodiscard]] bool ReadStrataModel(const nlohmann::json& model, geo::StrataGpuModel& out_model);
     // Reads one model, or a list of them under "terranes" with the terrane id of each.
@@ -174,9 +176,7 @@ namespace planet::erosion
             !loadOptionalField("fold_wavelength_km.npy", 18.0f, out_patch.FoldWavelengthKm) ||
             !loadOptionalField("edot_per_my.npy", 0.0f, out_patch.EdotPerMy) ||
             !loadOptionalField("exhumation_km.npy", 0.0f, out_patch.ExhumationKm) ||
-            !loadOptionalField("basin_fill_km.npy", 0.0f, out_patch.BasinFillKm) ||
-            !loadOptionalField("volc_km.npy", 0.0f, out_patch.VolcKm) ||
-            !loadOptionalField("volc_growth_km_my.npy", 0.0f, out_patch.VolcGrowthKmMy))
+            !loadOptionalField("basin_fill_km.npy", 0.0f, out_patch.BasinFillKm))
         {
             return false;
         }
@@ -198,6 +198,13 @@ namespace planet::erosion
         out_patch.InitialWear.assign(cellCount, 0.0f);
         out_patch.InitialIce.assign(cellCount, 0.0f);
         out_patch.InitialRise.assign(cellCount, 0.0f);
+        out_patch.InitialLava.assign(cellCount, LavaCell{ 0.0f, 0.0f, 0.0f, 0.0f });
+
+        if (!LoadEruptions(patch_dir / "eruptions.json", out_patch.Eruptions))
+        {
+            std::cerr << std::format("PlanetErosionPatch: failed to load {}\n", (patch_dir / "eruptions.json").string());
+            return false;
+        }
 
         if (!loadOptionalField("cover_m.npy", k_FullCoverM, out_patch.CoverM) ||
             !loadOptionalField("band_noise.npy", 0.0f, out_patch.BandNoise) ||
@@ -259,7 +266,7 @@ namespace planet::erosion
 
             for (geo::StrataGpuLayer& layer : model.Layers)
             {
-                layer.Rock[1] = static_cast<float>(std::pow(static_cast<double>(layer.Rock[1]), options.RockContrast));
+                layer.Rock[1] = static_cast<float>(ContrastedStrength(static_cast<double>(layer.Rock[1]), options.RockContrast));
                 layer.Beds[1] *= static_cast<float>(options.RockContrast);
             }
         }
@@ -271,7 +278,7 @@ namespace planet::erosion
 
         for (size_t i = 0u; i < rock_layer.size(); ++i)
         {
-            families[i] = patch.StrataModels[patch.StrataIndex[i]].Layers[rock_layer[i]].Info[0];
+            families[i] = SurfaceFamily(patch.StrataModels[patch.StrataIndex[i]], rock_layer[i]);
         }
 
         return families;
@@ -347,6 +354,9 @@ namespace planet::erosion
             "  \"plate_km\": {},\n"
             "  \"lake_min_depth_m\": {},\n"
             "  \"lake_mud\": {},\n"
+            "  \"rock_contrast\": {},\n"
+            "  \"volcano_strength\": {},\n"
+            "  \"start_my\": {:.6f},\n"
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
             "  \"glacial_strength\": {:.4f},\n"
@@ -413,6 +423,9 @@ namespace planet::erosion
             options.PlateKm,
             options.LakeMinDepthM,
             options.LakeMud,
+            options.RockContrast,
+            options.VolcanoStrength,
+            patch.StartYr * 1.0e-6,
             options.PrecipScale,
             options.MaxDevM,
             options.GlacialStrength,
@@ -466,6 +479,7 @@ namespace planet::erosion
                         std::span<const uint32_t> rock_layer,
                         int32_t diffuse_substeps)
     {
+        const std::array<std::array<float, 4>, k_LavaKindCount> lavaRock = LavaRockProps(options.RockContrast);
         const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
         const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
         const double elaM = (seaTempC / 0.0065) + options.SeaLevelOffsetM;
@@ -528,11 +542,22 @@ namespace planet::erosion
 
                 if (patch.HasStrata)
                 {
-                    const geo::StrataGpuLayer& layer = patch.StrataModels[patch.StrataIndex[i]].Layers[rock_layer[i]];
-                    // Rock = (Thickness_m, Erodibility, TalusAngle_deg, Diffusivity).
-                    kLayer = static_cast<double>(layer.Rock[1]);
-                    dLayer = static_cast<double>(layer.Rock[3]);
-                    ++familyCounts[layer.Info[0]];
+                    const geo::StrataGpuModel& model = patch.StrataModels[patch.StrataIndex[i]];
+                    ++familyCounts[SurfaceFamily(model, rock_layer[i])];
+
+                    if (rock_layer[i] >= k_FirstLavaLayer)
+                    {
+                        const std::array<float, 4>& lava = lavaRock[rock_layer[i] - k_FirstLavaLayer];
+                        kLayer = static_cast<double>(lava[0]);
+                        dLayer = static_cast<double>(lava[1]);
+                    }
+                    else
+                    {
+                        // Rock = (Thickness_m, Erodibility, TalusAngle_deg, Diffusivity).
+                        const geo::StrataGpuLayer& layer = model.Layers[rock_layer[i]];
+                        kLayer = static_cast<double>(layer.Rock[1]);
+                        dLayer = static_cast<double>(layer.Rock[3]);
+                    }
                 }
 
                 const double kVal = std::max(options.BaseK * static_cast<double>(k_mult_eff[i]) * kLayer, 1.0e-12);
@@ -1041,6 +1066,56 @@ namespace
         }
 
         return geo::RockFamily::Sandstone;
+    }
+
+    bool LoadEruptions(const std::filesystem::path& path, std::vector<planet::erosion::Eruption>& out_eruptions)
+    {
+        out_eruptions.clear();
+
+        if (!std::filesystem::exists(path))
+        {
+            return true;
+        }
+
+        std::vector<char> bytes;
+
+        if (!ReadFileBytes(path, bytes))
+        {
+            return false;
+        }
+
+        const nlohmann::json root = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr, false);
+
+        if (root.is_discarded() || !root.contains("eruptions") || !root["eruptions"].is_array())
+        {
+            return false;
+        }
+
+        for (const nlohmann::json& item : root["eruptions"])
+        {
+            const std::string kindName = item.value("kind", std::string{});
+            const std::optional<planet::erosion::EruptionKind> kind = planet::erosion::ParseEruptionKind(kindName);
+
+            if (!kind.has_value())
+            {
+                std::cerr << std::format("PlanetErosionPatch: unknown kind of eruption '{}'\n", kindName);
+                return false;
+            }
+
+            out_eruptions.push_back(planet::erosion::Eruption
+            {
+                .Kind = *kind,
+                .XM = item.value("x_m", 0.0),
+                .YM = item.value("y_m", 0.0),
+                .StartYr = 1.0e6 * item.value("start_my", 0.0),
+                .EndYr = 1.0e6 * item.value("end_my", 0.0),
+                .VolumeM3 = 1.0e9 * item.value("volume_km3", 0.0),
+                .SinkM = item.value("sink_m", 0.0),
+                .SinkRadiusM = 1000.0 * item.value("sink_radius_km", 0.0),
+            });
+        }
+
+        return true;
     }
 
     geo::StrataLayer ReadLayer(const nlohmann::json& layer)

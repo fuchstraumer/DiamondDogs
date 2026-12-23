@@ -222,6 +222,7 @@ namespace
 
             if (level > 0)
             {
+                next.StartYr = (underPatch > 0) ? (node.StartYr + state.NextStartYr) : 0.0;
                 const ParentLink link
                 {
                     .SpanYr = LevelSpanYr(options, level),
