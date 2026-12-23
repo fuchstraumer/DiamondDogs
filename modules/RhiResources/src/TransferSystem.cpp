@@ -150,7 +150,7 @@ ResourceTransferSystem::~ResourceTransferSystem()
 }
 
 ResourceContextError ResourceTransferSystem::Initialize(
-    const rhi::Device* _device,
+    const rhi::Device* device,
     VkInstance instance,
     uint32_t vulkan_api_version,
     mwsrQueue<ResourceMessagePayloadType>* context_queue,
@@ -162,30 +162,30 @@ ResourceContextError ResourceTransferSystem::Initialize(
         return ResourceContextError::AlreadyInitialized;
     }
 
-    device = _device;
+    this->device = device;
     contextQueue = context_queue;
     futures = future_table;
 
     // a dedicated transfer queue when the device has one. otherwise the second graphics queue, and the general queue
     // only as the last resort: that queue is shared with the application, which then races our submits
-    if (device->GetTransferQueueCount() > 0u)
+    if (this->device->GetTransferQueueCount() > 0u)
     {
-        transferQueue = device->GetTransferQueue(0).As<VkQueue>();
-        transferQueueFamily = device->GetQueueFamilyIndices().Transfer;
+        transferQueue = this->device->GetTransferQueue(0).As<VkQueue>();
+        transferQueueFamily = this->device->GetQueueFamilyIndices().Transfer;
     }
     else
     {
         // todo-ship: a device with one queue needs our submits serialized with the application's
-        const uint32_t queueIndex = device->GetGraphicsQueueCount() > 1u ? 1u : 0u;
-        transferQueue = device->GetGraphicsQueue(queueIndex).As<VkQueue>();
-        transferQueueFamily = device->GetQueueFamilyIndices().Graphics;
+        const uint32_t queueIndex = this->device->GetGraphicsQueueCount() > 1u ? 1u : 0u;
+        transferQueue = this->device->GetGraphicsQueue(queueIndex).As<VkQueue>();
+        transferQueueFamily = this->device->GetQueueFamilyIndices().Graphics;
     }
 
     // we run this on a single thread, so we don't need to have the library sync for us!
     VmaAllocatorCreateInfo createInfo = {};
     createInfo.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
-    createInfo.physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
-    createInfo.device = device->Handle().As<VkDevice>();
+    createInfo.physicalDevice = this->device->GetPhysicalDevice().As<VkPhysicalDevice>();
+    createInfo.device = this->device->Handle().As<VkDevice>();
     createInfo.instance = instance;
     createInfo.vulkanApiVersion = vulkan_api_version;
 
@@ -193,7 +193,7 @@ ResourceContextError ResourceTransferSystem::Initialize(
     if (result != VK_SUCCESS)
     {
         allocatorHandle = VK_NULL_HANDLE;
-        device = nullptr;
+        this->device = nullptr;
         return ResourceContextError::AllocatorCreationFailed;
     }
 
@@ -218,7 +218,7 @@ ResourceContextError ResourceTransferSystem::Initialize(
         0u
     };
 
-    result = vkCreateSemaphore(device->Handle().As<VkDevice>(), &timelineInfo, nullptr, &timeline);
+    result = vkCreateSemaphore(this->device->Handle().As<VkDevice>(), &timelineInfo, nullptr, &timeline);
     if (result != VK_SUCCESS)
     {
         timeline = VK_NULL_HANDLE;
@@ -226,14 +226,14 @@ ResourceContextError ResourceTransferSystem::Initialize(
         return ResourceContextError::TransferSetupFailed;
     }
 
-    (void)device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
+    (void)this->device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
 
     freeBatches.reserve(k_BatchCount);
     inflightBatches.reserve(k_BatchCount);
     for (int32_t i = 0; i < k_BatchCount; ++i)
     {
         TransferBatch& batch = freeBatches.emplace_back();
-        batch.Pool = std::make_unique<rhi::CommandPool>(device->Handle(), rhi::CommandPool::Type::Transfer, transferQueueFamily);
+        batch.Pool = std::make_unique<rhi::CommandPool>(this->device->Handle(), rhi::CommandPool::Type::Transfer, transferQueueFamily);
         if (batch.Pool->Handle().As<VkCommandPool>() == VK_NULL_HANDLE || !batch.Pool->AllocateCommandBuffers(1).IsSuccess())
         {
             destroy();

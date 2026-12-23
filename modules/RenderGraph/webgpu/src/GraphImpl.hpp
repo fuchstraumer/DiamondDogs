@@ -80,7 +80,7 @@ namespace loom
 
     struct GraphImpl
     {
-        GraphImpl(CompiledGraph&& _compiled, const RealizeInputs& inputs);
+        GraphImpl(CompiledGraph&& compiled, const RealizeInputs& inputs);
         ~GraphImpl();
 
         CompiledGraph Compiled;

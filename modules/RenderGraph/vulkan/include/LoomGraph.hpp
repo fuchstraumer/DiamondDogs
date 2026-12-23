@@ -237,7 +237,7 @@ namespace loom
         [[nodiscard]] bool RunsAsyncCompute() const noexcept;
 
     private:
-        explicit Graph(std::unique_ptr<GraphImpl> _impl) noexcept;
+        explicit Graph(std::unique_ptr<GraphImpl> impl) noexcept;
         void setParams(KeyRef params, std::span<const std::byte> bytes, uint32_t alignment, std::source_location where);
 
         std::unique_ptr<GraphImpl> impl;

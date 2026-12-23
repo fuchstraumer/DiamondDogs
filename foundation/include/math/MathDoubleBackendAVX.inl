@@ -495,7 +495,7 @@ DD_MATH_FORCEINLINE __m256d Fnmadd(__m256d a, __m256d b, __m256d c) noexcept
 #endif
 }
 
-} // namespace detail
+}
 
 // trying to make this as high-precision as possible: it governs the HEALPix grid in it's polar regions,
 // and is used by a few systems involved with that. the more precise, the better (for once, it actually counts!)

@@ -145,7 +145,7 @@ private:
 [[nodiscard]] FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept;
 [[nodiscard]] IntVector8 Select(VectorMask8 mask, IntVector8 when_clear, IntVector8 when_set) noexcept;
 
-} // namespace math
+}
 
 #if DD_MATH_WIDE_BACKEND_AVX2
     #include "math/MathWideBackendAVX.inl"

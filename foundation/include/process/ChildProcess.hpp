@@ -90,8 +90,8 @@ namespace foundation::process
 
         ChildProcess(const ChildProcess&) = delete;
         ChildProcess& operator=(const ChildProcess&) = delete;
-        ChildProcess(ChildProcess&& _other) noexcept;
-        ChildProcess& operator=(ChildProcess&& _other) noexcept;
+        ChildProcess(ChildProcess&& other) noexcept;
+        ChildProcess& operator=(ChildProcess&& other) noexcept;
         ~ChildProcess();
 
         [[nodiscard]] uint32_t ProcessId() const noexcept;
@@ -109,7 +109,7 @@ namespace foundation::process
     private:
         struct State;
 
-        explicit ChildProcess(std::unique_ptr<State> _state) noexcept;
+        explicit ChildProcess(std::unique_ptr<State> state) noexcept;
 
         void waitAndDiscard() noexcept;
 

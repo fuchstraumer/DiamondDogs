@@ -87,4 +87,4 @@ namespace foundation
         );
     }
 
-} // namespace foundation
+}

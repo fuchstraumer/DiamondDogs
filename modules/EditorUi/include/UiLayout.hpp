@@ -108,8 +108,8 @@ namespace dd::ui
     class VBox
     {
     public:
-        explicit VBox(const BoxStyle& _style);
-        VBox(const Rect& _bounds, const BoxStyle& _style);
+        explicit VBox(const BoxStyle& style);
+        VBox(const Rect& bounds, const BoxStyle& style);
         ~VBox();
 
         VBox(const VBox&) = delete;
@@ -124,7 +124,7 @@ namespace dd::ui
         [[nodiscard]] float CursorY() const noexcept;
 
     private:
-        void initFromBounds(const Rect& _bounds, const BoxStyle& _style);
+        void initFromBounds(const Rect& bounds, const BoxStyle& style);
         void releasePushedSlot() noexcept;
 
         Rect bounds{};
@@ -141,8 +141,8 @@ namespace dd::ui
     class HBox
     {
     public:
-        HBox(float _height, std::span<const SizeSpec> _columns, const BoxStyle& _style);
-        HBox(const Rect& _bounds, std::span<const SizeSpec> _columns, const BoxStyle& _style);
+        HBox(float height, std::span<const SizeSpec> columns, const BoxStyle& style);
+        HBox(const Rect& bounds, std::span<const SizeSpec> columns, const BoxStyle& style);
         ~HBox();
 
         HBox(const HBox&) = delete;
@@ -153,9 +153,9 @@ namespace dd::ui
         [[nodiscard]] int32_t ColumnCount() const noexcept;
 
     private:
-        void initFromBounds(const Rect& _bounds,
-                            std::span<const SizeSpec> _columns,
-                            const BoxStyle& _style);
+        void initFromBounds(const Rect& bounds,
+                            std::span<const SizeSpec> columns,
+                            const BoxStyle& style);
         void releasePushedColumn() noexcept;
 
         Rect bounds{};
@@ -169,8 +169,8 @@ namespace dd::ui
     class Grid
     {
     public:
-        Grid(int32_t _columns, float _row_height, float _gap_x, float _gap_y);
-        Grid(const Rect& _bounds, int32_t _columns, float _row_height, float _gap_x, float _gap_y);
+        Grid(int32_t columns, float _row_height, float _gap_x, float _gap_y);
+        Grid(const Rect& bounds, int32_t columns, float _row_height, float _gap_x, float _gap_y);
         ~Grid();
 
         Grid(const Grid&) = delete;
@@ -180,7 +180,7 @@ namespace dd::ui
         [[nodiscard]] Rect NextCell();
 
     private:
-        void initFromBounds(const Rect& _bounds);
+        void initFromBounds(const Rect& bounds);
         void releasePushedCell() noexcept;
 
         Rect bounds{};
@@ -197,7 +197,7 @@ namespace dd::ui
     class Card
     {
     public:
-        Card(std::string_view _title, const UiTheme& _theme, AccentTone _tone);
+        Card(std::string_view title, const UiTheme& theme, AccentTone tone);
         ~Card();
 
         Card(const Card&) = delete;
@@ -217,8 +217,8 @@ namespace dd::ui
     class PropertyRow
     {
     public:
-        PropertyRow(std::string_view _label, const UiTheme& _theme, float _height);
-        PropertyRow(std::string_view _label, const UiTheme& _theme, const ImGuiFontSet& _fonts, float _height);
+        PropertyRow(std::string_view label, const UiTheme& theme, float height);
+        PropertyRow(std::string_view label, const UiTheme& theme, const ImGuiFontSet& fonts, float height);
         ~PropertyRow();
 
         PropertyRow(const PropertyRow&) = delete;
@@ -227,10 +227,10 @@ namespace dd::ui
         [[nodiscard]] const Rect& ValueRect() const noexcept;
 
     private:
-        void initRow(std::string_view _label,
-                     const UiTheme& _theme,
-                     const ImGuiFontSet* _fonts,
-                     float _height);
+        void initRow(std::string_view label,
+                     const UiTheme& theme,
+                     const ImGuiFontSet* fonts,
+                     float height);
 
         Rect rowBounds{};
         Rect valueRect{};

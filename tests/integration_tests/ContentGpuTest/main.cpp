@@ -180,9 +180,9 @@ namespace
     class ContentLoop
     {
     public:
-        ContentLoop(ResourceContext& _resources, cc::GpuBatch& _batch, cc::KindRegistry& _registry)
-            : resources{ &_resources }, batch{ &_batch }, registry{ &_registry },
-              executor{ scheduler, _registry, recipes, cc::GpuSeam{ .Batch = &_batch, .Owner = &_batch } }
+        ContentLoop(ResourceContext& resources, cc::GpuBatch& batch, cc::KindRegistry& registry)
+            : resources{ &resources }, batch{ &batch }, registry{ &registry },
+              executor{ scheduler, registry, recipes, cc::GpuSeam{ .Batch = &batch, .Owner = &batch } }
         {
         }
 

@@ -75,4 +75,4 @@ std::optional<FrozenGraph> Freeze(const GraphRecord& record, DiagnosticSink& sin
     return std::move(context.Graph);
 }
 
-} // namespace loom
+}

@@ -60,9 +60,9 @@ ContinuumArchiveWriter::~ContinuumArchiveWriter() noexcept
     Close();
 }
 
-ContinuumArchiveWriter::ContinuumArchiveWriter(ContinuumArchiveWriter&& _other) noexcept = default;
+ContinuumArchiveWriter::ContinuumArchiveWriter(ContinuumArchiveWriter&& other) noexcept = default;
 
-ContinuumArchiveWriter& ContinuumArchiveWriter::operator=(ContinuumArchiveWriter&& _other) noexcept = default;
+ContinuumArchiveWriter& ContinuumArchiveWriter::operator=(ContinuumArchiveWriter&& other) noexcept = default;
 
 std::expected<ContinuumArchiveWriter, PconError> ContinuumArchiveWriter::Create(
     const std::filesystem::path& path,
@@ -265,9 +265,9 @@ ContinuumArchiveReader::~ContinuumArchiveReader() noexcept
     Close();
 }
 
-ContinuumArchiveReader::ContinuumArchiveReader(ContinuumArchiveReader&& _other) noexcept = default;
+ContinuumArchiveReader::ContinuumArchiveReader(ContinuumArchiveReader&& other) noexcept = default;
 
-ContinuumArchiveReader& ContinuumArchiveReader::operator=(ContinuumArchiveReader&& _other) noexcept = default;
+ContinuumArchiveReader& ContinuumArchiveReader::operator=(ContinuumArchiveReader&& other) noexcept = default;
 
 std::expected<ContinuumArchiveReader, PconError> ContinuumArchiveReader::Open(const std::filesystem::path& path)
 {

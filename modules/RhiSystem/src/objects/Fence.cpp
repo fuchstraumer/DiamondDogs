@@ -8,15 +8,15 @@
 namespace rhi
 {
 #ifdef RHI_SYSTEM_USE_VULKAN
-    Fence::Fence(const DeviceHandle& _device, CreateFenceSignaled signaled) 
-        : device{ _device },
+    Fence::Fence(const DeviceHandle& device, CreateFenceSignaled signaled) 
+        : device{ device },
           handle{ FenceHandle{0} }
     {
         VkFenceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         createInfo.flags = signaled ? VK_FENCE_CREATE_SIGNALED_BIT : 0;
         VkFence vkFence = VK_NULL_HANDLE;
-        VkResult result = vkCreateFence(device.As<VkDevice>(), &createInfo, nullptr, &vkFence);
+        VkResult result = vkCreateFence(this->device.As<VkDevice>(), &createInfo, nullptr, &vkFence);
         if (result == VK_SUCCESS)
         {
             handle.Set<VkFence>(vkFence);

@@ -68,7 +68,7 @@ namespace bootstrap
 
     LaunchStage::~LaunchStage() = default;
 
-    BootResult LaunchStage::Start(std::span<char* const> _arguments,
+    BootResult LaunchStage::Start(std::span<char* const> arguments,
                                   std::span<const ModuleDescriptor> linked_modules,
                                   Stage last_stage)
     {
@@ -76,7 +76,7 @@ namespace bootstrap
 
         const ScopedBootSpan stageSpan(timings, Stage::Launch, BootSpanKind::Stage, ToString(Stage::Launch));
 
-        arguments.assign(_arguments.begin(), _arguments.end());
+        this->arguments.assign(arguments.begin(), arguments.end());
         configArgument = std::string_view{};
         profileName = std::string_view{};
         config = ConfigDocument{};

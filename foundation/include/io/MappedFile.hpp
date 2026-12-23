@@ -37,8 +37,8 @@ class MappedFile final
 public:
     MappedFile() noexcept;
     ~MappedFile() noexcept;
-    MappedFile(MappedFile&& _other) noexcept;
-    MappedFile& operator=(MappedFile&& _other) noexcept;
+    MappedFile(MappedFile&& other) noexcept;
+    MappedFile& operator=(MappedFile&& other) noexcept;
     MappedFile(const MappedFile&) = delete;
     MappedFile& operator=(const MappedFile&) = delete;
 

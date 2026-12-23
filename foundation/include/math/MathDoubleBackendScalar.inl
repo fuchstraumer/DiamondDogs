@@ -287,7 +287,7 @@ DD_MATH_FORCEINLINE uint64_t BoolToMask64(bool cond) noexcept
     return cond ? ~uint64_t{ 0u } : uint64_t{ 0u };
 }
 
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE DoubleVector DoubleVector::Sqrt() const noexcept
 {
@@ -884,4 +884,4 @@ DD_MATH_FORCEINLINE void WriteRows(Rows& rows, const Double4x4& matrix) noexcept
     }
 }
 
-} // namespace math
+}

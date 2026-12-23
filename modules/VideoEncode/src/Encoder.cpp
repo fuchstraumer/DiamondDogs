@@ -452,8 +452,8 @@ namespace video
         return impl->Statistics;
     }
 
-    Encoder::Encoder(std::unique_ptr<EncoderImpl>&& _impl) noexcept :
-        impl{ std::move(_impl) }
+    Encoder::Encoder(std::unique_ptr<EncoderImpl>&& impl) noexcept :
+        impl{ std::move(impl) }
     {}
 
     namespace

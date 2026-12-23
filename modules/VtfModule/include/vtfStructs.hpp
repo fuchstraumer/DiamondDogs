@@ -267,7 +267,7 @@ struct objRenderStateData
 
 struct QueryPool
 {
-	QueryPool(VkDevice _device, uint32_t nanoseconds_period) : device(_device), devicePeriod(nanoseconds_period)
+	QueryPool(VkDevice device, uint32_t nanoseconds_period) : device(device), devicePeriod(nanoseconds_period)
 	{
 		data.fill(0u);
 
@@ -280,7 +280,7 @@ struct QueryPool
 			0
 		};
 
-		vkCreateQueryPool(device, &create_info, nullptr, &pool);
+		vkCreateQueryPool(this->device, &create_info, nullptr, &pool);
 	}
 
 	~QueryPool()
@@ -350,11 +350,11 @@ private:
 struct ScopedRenderSection
 {
 
-	ScopedRenderSection(QueryPool& _pool, VkCommandBuffer _cmd, VkPipelineStageFlagBits start, VkPipelineStageFlagBits _end, std::string name) : pool(_pool), cmd(_cmd), end(_end)
+	ScopedRenderSection(QueryPool& pool, VkCommandBuffer cmd, VkPipelineStageFlagBits start, VkPipelineStageFlagBits end, std::string name) : pool(pool), cmd(cmd), end(end)
 	{
-		pool.timeStampNames[pool.lastQueryIdx / 2u] = std::move(name);
-		vkCmdWriteTimestamp(cmd, start, pool.pool, pool.lastQueryIdx);
-		++pool.lastQueryIdx;
+		this->pool.timeStampNames[this->pool.lastQueryIdx / 2u] = std::move(name);
+		vkCmdWriteTimestamp(this->cmd, start, this->pool.pool, this->pool.lastQueryIdx);
+		++this->pool.lastQueryIdx;
 	}
 
 	~ScopedRenderSection()

@@ -89,8 +89,8 @@ class ContinuumArchiveWriter final
 public:
     ContinuumArchiveWriter() noexcept;
     ~ContinuumArchiveWriter() noexcept;
-    ContinuumArchiveWriter(ContinuumArchiveWriter&& _other) noexcept;
-    ContinuumArchiveWriter& operator=(ContinuumArchiveWriter&& _other) noexcept;
+    ContinuumArchiveWriter(ContinuumArchiveWriter&& other) noexcept;
+    ContinuumArchiveWriter& operator=(ContinuumArchiveWriter&& other) noexcept;
     ContinuumArchiveWriter(const ContinuumArchiveWriter&) = delete;
     ContinuumArchiveWriter& operator=(const ContinuumArchiveWriter&) = delete;
 
@@ -121,8 +121,8 @@ class ContinuumArchiveReader final
 public:
     ContinuumArchiveReader() noexcept;
     ~ContinuumArchiveReader() noexcept;
-    ContinuumArchiveReader(ContinuumArchiveReader&& _other) noexcept;
-    ContinuumArchiveReader& operator=(ContinuumArchiveReader&& _other) noexcept;
+    ContinuumArchiveReader(ContinuumArchiveReader&& other) noexcept;
+    ContinuumArchiveReader& operator=(ContinuumArchiveReader&& other) noexcept;
     ContinuumArchiveReader(const ContinuumArchiveReader&) = delete;
     ContinuumArchiveReader& operator=(const ContinuumArchiveReader&) = delete;
 

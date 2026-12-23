@@ -244,7 +244,7 @@ namespace rhi
         return apiVersion;
     }
 
-} // namespace rhi
+}
 
 namespace
 {

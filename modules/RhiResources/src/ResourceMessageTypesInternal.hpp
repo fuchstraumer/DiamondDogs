@@ -119,7 +119,7 @@ struct InternalResourceDataContainer
     struct BufferData
     {
         BufferData() noexcept;
-        BufferData(const RhiBufferResourceData& _data);
+        BufferData(const RhiBufferResourceData& data);
         ~BufferData() = default;
 
         BufferData(const BufferData&) = delete;
@@ -140,7 +140,7 @@ struct InternalResourceDataContainer
     struct ImageData
     {
         ImageData() noexcept;
-        ImageData(const RhiImageResourceData& _data);
+        ImageData(const RhiImageResourceData& data);
         ~ImageData() = default;
 
         ImageData(const ImageData&) = delete;
@@ -270,9 +270,9 @@ struct CreateImageViewMessage
 struct SetBufferDataMessage
 {
     SetBufferDataMessage() noexcept = default;
-    SetBufferDataMessage(GraphicsResource _destBuffer, std::span<const RhiBufferResourceData> data) noexcept;
-    SetBufferDataMessage(GraphicsResource _destBuffer,
-                         InternalResourceDataContainer&& _data,
+    SetBufferDataMessage(GraphicsResource dest_buffer, std::span<const RhiBufferResourceData> data) noexcept;
+    SetBufferDataMessage(GraphicsResource dest_buffer,
+                         InternalResourceDataContainer&& data,
                          int32_t future_slot) noexcept;
     SetBufferDataMessage(const SetBufferDataMessage&) = delete;
     SetBufferDataMessage& operator=(const SetBufferDataMessage&) = delete;
@@ -288,10 +288,10 @@ struct SetBufferDataMessage
 struct SetImageDataMessage
 {
     SetImageDataMessage() noexcept = default;
-    SetImageDataMessage(GraphicsResource _destImage, std::span<const RhiImageResourceData> data) noexcept;
+    SetImageDataMessage(GraphicsResource dest_image, std::span<const RhiImageResourceData> data) noexcept;
     // for use when transferring rest of work to the transfer system
-    SetImageDataMessage(GraphicsResource _destImage,
-                        InternalResourceDataContainer&& _data,
+    SetImageDataMessage(GraphicsResource dest_image,
+                        InternalResourceDataContainer&& data,
                         int32_t future_slot) noexcept;
     SetImageDataMessage(const SetImageDataMessage&) = delete;
     SetImageDataMessage& operator=(const SetImageDataMessage&) = delete;

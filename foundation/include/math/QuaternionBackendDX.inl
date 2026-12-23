@@ -138,4 +138,4 @@ inline Quaternion Quaternion::FromMatrix(const Matrix& mat) noexcept
     return Quaternion{ DirectX::XMQuaternionRotationMatrix(mat.Data()) };
 }
 
-} // namespace velox::math
+}

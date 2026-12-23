@@ -212,16 +212,16 @@ namespace dd::ui
         return Rect{ minX, minY, minX + cellWidth, minY + clampedRowHeight };
     }
 
-    VBox::VBox(const BoxStyle& _style) :
+    VBox::VBox(const BoxStyle& style) :
         hasExplicitBounds{ false }
     {
-        initFromBounds(CurrentAvailableRect(), _style);
+        initFromBounds(CurrentAvailableRect(), style);
     }
 
-    VBox::VBox(const Rect& _bounds, const BoxStyle& _style) :
+    VBox::VBox(const Rect& bounds, const BoxStyle& style) :
         hasExplicitBounds{ true }
     {
-        initFromBounds(_bounds, _style);
+        initFromBounds(bounds, style);
     }
 
     VBox::~VBox()
@@ -332,11 +332,11 @@ namespace dd::ui
         return cursorY;
     }
 
-    void VBox::initFromBounds(const Rect& _bounds, const BoxStyle& _style)
+    void VBox::initFromBounds(const Rect& bounds, const BoxStyle& style)
     {
-        bounds = _bounds;
-        style = _style;
-        const Rect inner = bounds.Inset(style.PaddingX, style.PaddingY);
+        this->bounds = bounds;
+        this->style = style;
+        const Rect inner = this->bounds.Inset(this->style.PaddingX, this->style.PaddingY);
         cursorY = inner.MinY;
         maxReachedY = inner.MinY;
         slotCount = 0;
@@ -345,7 +345,7 @@ namespace dd::ui
 
         if (hasExplicitBounds)
         {
-            DrawBoxDecoration(bounds, style);
+            DrawBoxDecoration(this->bounds, this->style);
         }
     }
 
@@ -368,21 +368,21 @@ namespace dd::ui
         }
     }
 
-    HBox::HBox(float _height, std::span<const SizeSpec> _columns, const BoxStyle& _style)
+    HBox::HBox(float height, std::span<const SizeSpec> columns, const BoxStyle& style)
     {
         Rect available = CurrentAvailableRect();
 
-        if (_height > 0.0f)
+        if (height > 0.0f)
         {
-            available.MaxY = available.MinY + _height;
+            available.MaxY = available.MinY + height;
         }
 
-        initFromBounds(available, _columns, _style);
+        initFromBounds(available, columns, style);
     }
 
-    HBox::HBox(const Rect& _bounds, std::span<const SizeSpec> _columns, const BoxStyle& _style)
+    HBox::HBox(const Rect& bounds, std::span<const SizeSpec> columns, const BoxStyle& style)
     {
-        initFromBounds(_bounds, _columns, _style);
+        initFromBounds(bounds, columns, style);
     }
 
     HBox::~HBox()
@@ -426,19 +426,19 @@ namespace dd::ui
         return static_cast<int32_t>(std::ssize(columnRects));
     }
 
-    void HBox::initFromBounds(const Rect& _bounds,
-                              std::span<const SizeSpec> _columns,
-                              const BoxStyle& _style)
+    void HBox::initFromBounds(const Rect& bounds,
+                              std::span<const SizeSpec> columns,
+                              const BoxStyle& style)
     {
         static_assert(decltype(columnRects)::k_UseFixedInlineCopy);
 
-        bounds = _bounds;
+        this->bounds = bounds;
         nextIndex = 0;
         hasPushedItemWidth = false;
         hasPushedSlotScope = false;
-        columnRects.resize(_columns.size());
-        SolveHorizontalRects(bounds, _columns, _style, columnRects);
-        DrawBoxDecoration(bounds, _style);
+        columnRects.resize(columns.size());
+        SolveHorizontalRects(this->bounds, columns, style, columnRects);
+        DrawBoxDecoration(this->bounds, style);
     }
 
     void HBox::releasePushedColumn() noexcept
@@ -460,8 +460,8 @@ namespace dd::ui
         }
     }
 
-    Grid::Grid(int32_t _columns, float _row_height, float _gap_x, float _gap_y) :
-        columns{ std::max(_columns, 1) },
+    Grid::Grid(int32_t columns, float _row_height, float _gap_x, float _gap_y) :
+        columns{ std::max(columns, 1) },
         rowHeight{ std::max(_row_height, 0.0f) },
         gapX{ std::max(_gap_x, 0.0f) },
         gapY{ std::max(_gap_y, 0.0f) }
@@ -469,13 +469,13 @@ namespace dd::ui
         initFromBounds(CurrentAvailableRect());
     }
 
-    Grid::Grid(const Rect& _bounds, int32_t _columns, float _row_height, float _gap_x, float _gap_y) :
-        columns{ std::max(_columns, 1) },
+    Grid::Grid(const Rect& bounds, int32_t columns, float _row_height, float _gap_x, float _gap_y) :
+        columns{ std::max(columns, 1) },
         rowHeight{ std::max(_row_height, 0.0f) },
         gapX{ std::max(_gap_x, 0.0f) },
         gapY{ std::max(_gap_y, 0.0f) }
     {
-        initFromBounds(_bounds);
+        initFromBounds(bounds);
     }
 
     Grid::~Grid()
@@ -512,9 +512,9 @@ namespace dd::ui
         return cellRect;
     }
 
-    void Grid::initFromBounds(const Rect& _bounds)
+    void Grid::initFromBounds(const Rect& bounds)
     {
-        bounds = _bounds;
+        this->bounds = bounds;
         cellCount = 0;
         hasPushedItemWidth = false;
         hasPushedSlotScope = false;
@@ -539,14 +539,14 @@ namespace dd::ui
         }
     }
 
-    Card::Card(std::string_view _title, const UiTheme& _theme, AccentTone _tone) :
+    Card::Card(std::string_view title, const UiTheme& theme, AccentTone tone) :
         outerBounds{ CurrentAvailableRect() },
-        borderColor{ _theme.ToneColor(_tone) },
-        backgroundColor{ _theme.Colors.SurfaceTop },
-        rounding{ _theme.Spacing.CardRounding },
-        paddingY{ _theme.Spacing.Space3 }
+        borderColor{ theme.ToneColor(tone) },
+        backgroundColor{ theme.Colors.SurfaceTop },
+        rounding{ theme.Spacing.CardRounding },
+        paddingY{ theme.Spacing.Space3 }
     {
-        const float paddingX = _theme.Spacing.Space3;
+        const float paddingX = theme.Spacing.Space3;
         float headerHeight = 0.0f;
 
         if (HasActiveImGuiWindow())
@@ -554,20 +554,20 @@ namespace dd::ui
             ImDrawList* drawList = ImGui::GetWindowDrawList();
             BeginCardSplitter(drawList);
 
-            if (!_title.empty())
+            if (!title.empty())
             {
                 const float lineHeight = ImGui::GetTextLineHeight();
                 const uint32_t titleColor =
-                    _tone == AccentTone::Neutral ? _theme.Colors.TextLabel : borderColor;
+                    tone == AccentTone::Neutral ? theme.Colors.TextLabel : borderColor;
                 const ImVec2 titlePos{ outerBounds.MinX + paddingX, outerBounds.MinY + paddingY };
                 drawList->AddText(
                     ImGui::GetFont(),
                     ImGui::GetFontSize(),
                     titlePos,
                     titleColor,
-                    _title.data(),
-                    _title.data() + _title.size());
-                headerHeight = lineHeight + _theme.Spacing.Space2;
+                    title.data(),
+                    title.data() + title.size());
+                headerHeight = lineHeight + theme.Spacing.Space2;
             }
         }
 
@@ -609,17 +609,17 @@ namespace dd::ui
         }
     }
 
-    PropertyRow::PropertyRow(std::string_view _label, const UiTheme& _theme, float _height)
+    PropertyRow::PropertyRow(std::string_view label, const UiTheme& theme, float height)
     {
-        initRow(_label, _theme, nullptr, _height);
+        initRow(label, theme, nullptr, height);
     }
 
-    PropertyRow::PropertyRow(std::string_view _label,
-                             const UiTheme& _theme,
-                             const ImGuiFontSet& _fonts,
-                             float _height)
+    PropertyRow::PropertyRow(std::string_view label,
+                             const UiTheme& theme,
+                             const ImGuiFontSet& fonts,
+                             float height)
     {
-        initRow(_label, _theme, &_fonts, _height);
+        initRow(label, theme, &fonts, height);
     }
 
     PropertyRow::~PropertyRow()
@@ -651,20 +651,20 @@ namespace dd::ui
         return valueRect;
     }
 
-    void PropertyRow::initRow(std::string_view _label,
-                              const UiTheme& _theme,
-                              const ImGuiFontSet* _fonts,
-                              float _height)
+    void PropertyRow::initRow(std::string_view label,
+                              const UiTheme& theme,
+                              const ImGuiFontSet* fonts,
+                              float height)
     {
         rowBounds = CurrentAvailableRect();
         const float defaultHeight =
-            HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : _theme.Spacing.OptionHeight;
-        const float resolvedHeight = _height > 0.0f ? _height : defaultHeight;
+            HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : theme.Spacing.OptionHeight;
+        const float resolvedHeight = height > 0.0f ? height : defaultHeight;
         rowBounds.MaxY = rowBounds.MinY + resolvedHeight;
 
         foundation::SmallVector<SizeSpec, 2> columns;
         static_assert(decltype(columns)::k_UseFixedInlineCopy);
-        columns.push_back(SizeSpec::Fixed(_theme.Spacing.LabelColumnWidth));
+        columns.push_back(SizeSpec::Fixed(theme.Spacing.LabelColumnWidth));
         columns.push_back(SizeSpec::FillEqual());
 
         foundation::SmallVector<Rect, 2> rects;
@@ -672,19 +672,19 @@ namespace dd::ui
         rects.resize(2);
 
         BoxStyle rowStyle{};
-        rowStyle.Gap = _theme.Spacing.Space2;
+        rowStyle.Gap = theme.Spacing.Space2;
         SolveHorizontalRects(rowBounds, columns, rowStyle, rects);
 
         const Rect labelRect = rects[0];
         valueRect = rects[1];
 
-        if (HasActiveImGuiWindow() && !_label.empty())
+        if (HasActiveImGuiWindow() && !label.empty())
         {
             bool pushedFont = false;
 
-            if (_fonts != nullptr)
+            if (fonts != nullptr)
             {
-                const ResolvedFont resolved = ResolveFont(*_fonts, _theme, TextRole::Body);
+                const ResolvedFont resolved = ResolveFont(*fonts, theme, TextRole::Body);
                 ImGui::PushFont(resolved.Font, resolved.Size);
                 pushedFont = true;
             }
@@ -695,9 +695,9 @@ namespace dd::ui
                 ImGui::GetFont(),
                 ImGui::GetFontSize(),
                 ImVec2{ labelRect.MinX, textY },
-                _theme.Colors.TextLabel,
-                _label.data(),
-                _label.data() + _label.size());
+                theme.Colors.TextLabel,
+                label.data(),
+                label.data() + label.size());
 
             if (pushedFont)
             {

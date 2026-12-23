@@ -19,9 +19,9 @@ namespace cc
         return frozen;
     }
 
-    std::optional<KindId> KindRegistry::Find(std::string_view _name) const
+    std::optional<KindId> KindRegistry::Find(std::string_view name) const
     {
-        const auto found = std::ranges::find(kinds, _name, &KindOps::Name);
+        const auto found = std::ranges::find(kinds, name, &KindOps::Name);
 
         if (found == kinds.end())
         {
@@ -33,11 +33,11 @@ namespace cc
         return KindId{ static_cast<uint32_t>(index) + 1 };
     }
 
-    const KindOps& KindRegistry::Ops(KindId _id) const
+    const KindOps& KindRegistry::Ops(KindId id) const
     {
-        assert(_id.Value >= 1 && _id.Value <= kinds.size() && "the id was not made by this registry");
+        assert(id.Value >= 1 && id.Value <= kinds.size() && "the id was not made by this registry");
 
-        return kinds[_id.Value - 1];
+        return kinds[id.Value - 1];
     }
 
     size_t KindRegistry::Count() const noexcept
@@ -45,21 +45,21 @@ namespace cc
         return kinds.size();
     }
 
-    std::expected<KindId, Diagnostic> KindRegistry::addKind(KindOps _ops)
+    std::expected<KindId, Diagnostic> KindRegistry::addKind(KindOps ops)
     {
         assert(!frozen && "Register after Freeze");
 
-        if (Find(_ops.Name).has_value())
+        if (Find(ops.Name).has_value())
         {
             return std::unexpected(Diagnostic
             {
                 .Level = Severity::Error,
                 .Code = DiagnosticCode::DuplicateKindName,
-                .Message = std::format("a kind named \"{}\" is registered already", _ops.Name),
+                .Message = std::format("a kind named \"{}\" is registered already", ops.Name),
             });
         }
 
-        kinds.push_back(std::move(_ops));
+        kinds.push_back(std::move(ops));
 
         return KindId{ static_cast<uint32_t>(kinds.size()) };
     }

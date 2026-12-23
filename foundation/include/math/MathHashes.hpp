@@ -25,7 +25,7 @@ namespace math::detail
         return std::hash<float>{}(value);
     }
 
-} // namespace math::detail
+}
 
 namespace std
 {
@@ -61,6 +61,6 @@ namespace std
             return HashCombine(seed, HashFloat(vec.w));
         }
     };
-} // namespace std
+}
 
 #endif // !DIAMONDDOGS_MATH_HASHES_HPP

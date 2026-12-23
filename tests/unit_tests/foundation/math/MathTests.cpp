@@ -916,4 +916,4 @@ TEST(MathTests, Slerp)
              "Slerp between identical endpoints is a no-op");
 }
 
-} // namespace
+}

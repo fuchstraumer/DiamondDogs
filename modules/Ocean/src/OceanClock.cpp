@@ -3,9 +3,9 @@
 namespace ocean
 {
 
-    void OceanClock::SetPaused(bool _paused) noexcept
+    void OceanClock::SetPaused(bool paused) noexcept
     {
-        paused = _paused;
+        this->paused = paused;
     }
 
     void OceanClock::SetTime(double seconds) noexcept

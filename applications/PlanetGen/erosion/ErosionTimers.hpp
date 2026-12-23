@@ -53,12 +53,12 @@ namespace planet::erosion
     {
     public:
 
-        StageTimer(StageTimes& _times, HostStage _stage) noexcept;
+        StageTimer(StageTimes& times, HostStage stage) noexcept;
         ~StageTimer();
         StageTimer(const StageTimer&) = delete;
         StageTimer& operator=(const StageTimer&) = delete;
 
-        void Begin(HostStage _stage) noexcept;
+        void Begin(HostStage stage) noexcept;
         // Ends the current stage. The time until the next Begin belongs to no stage of this timer.
         void Pause() noexcept;
 

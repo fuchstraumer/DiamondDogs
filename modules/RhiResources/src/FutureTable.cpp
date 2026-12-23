@@ -117,8 +117,8 @@ namespace rhi
 
     OperationFuture::OperationFuture() noexcept = default;
 
-    OperationFuture::OperationFuture(FutureTable* _table, int32_t slot_index) noexcept :
-        table{ _table },
+    OperationFuture::OperationFuture(FutureTable* table, int32_t slot_index) noexcept :
+        table{ table },
         slotIndex{ slot_index }
     {}
 
@@ -191,8 +191,8 @@ namespace rhi
     ResourceFuture<T>::ResourceFuture() noexcept = default;
 
     template<typename T>
-    ResourceFuture<T>::ResourceFuture(FutureTable* _table, int32_t slot_index) noexcept :
-        OperationFuture(_table, slot_index)
+    ResourceFuture<T>::ResourceFuture(FutureTable* table, int32_t slot_index) noexcept :
+        OperationFuture(table, slot_index)
     {}
 
     template<>
@@ -220,18 +220,18 @@ namespace rhi
 
     FutureTable::~FutureTable() = default;
 
-    void FutureTable::Initialize(int32_t _capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device)
+    void FutureTable::Initialize(int32_t capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device)
     {
-        capacity = _capacity;
+        this->capacity = capacity;
         waitDevice = wait_device;
         transferTimeline = transfer_timeline;
-        slots = std::make_unique<FutureSlot[]>(static_cast<size_t>(capacity));
-        descriptions = std::make_unique<ResourceDescription[]>(static_cast<size_t>(capacity));
+        slots = std::make_unique<FutureSlot[]>(static_cast<size_t>(this->capacity));
+        descriptions = std::make_unique<ResourceDescription[]>(static_cast<size_t>(this->capacity));
         slots[k_FullTableSlot].Word.store(PackStateAndError(FutureState::Failed, ResourceError::FutureTableFull), std::memory_order_relaxed);
         freeHead.store(PackFreeHead(0u, k_NoFreeSlot), std::memory_order_relaxed);
 
         // pushed from the top down, so that the first allocations take the lowest slots
-        for (int32_t index = capacity - 1; index > k_FullTableSlot; --index)
+        for (int32_t index = this->capacity - 1; index > k_FullTableSlot; --index)
         {
             pushFreeSlot(index);
         }

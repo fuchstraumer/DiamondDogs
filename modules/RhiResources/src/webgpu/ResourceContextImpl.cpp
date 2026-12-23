@@ -99,7 +99,7 @@ using ImagePieceVector = InternalResourceDataContainer::ImageDataVector;
                                                 ResourceType type,
                                                 ImageUsageBits initial_usage) noexcept;
 
-} // namespace
+}
 
 ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateInfo& create_info)
 {
@@ -1786,7 +1786,7 @@ wgpu::Sampler UnwrapWebGpuSampler(const GraphicsResource& resource) noexcept
     return wgpu::Sampler{ reinterpret_cast<WGPUSampler>(static_cast<uintptr_t>(resource.VkSamplerHandle)) };
 }
 
-} // namespace rhi
+}
 
 namespace
 {
@@ -2435,4 +2435,4 @@ uint64_t TotalCopyBytes(std::span<const BufferCopyRegion> regions) noexcept
     return totalBytes;
 }
 
-} // namespace
+}

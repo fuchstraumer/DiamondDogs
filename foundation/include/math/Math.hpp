@@ -825,7 +825,7 @@ float HalfToFloat(uint16_t value) noexcept;
  */
 std::array<Float4, 6> ExtractFrustumPlanes(const Float4x4& view_proj, bool reverse_z = true) noexcept;
 
-} // namespace velox::math
+}
 
 #include "math/Math.inl"
 

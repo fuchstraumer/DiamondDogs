@@ -30,7 +30,7 @@ namespace bootstrap
 
         /** @brief Creates the window, with no surface and no swapchain, and records the window's device needs. Fails
          *  with WindowCreateFailed when GLFW or the window does not start. `content` must outlive this stage. */
-        [[nodiscard]] BootResult Start(const ContentStage& _content, const PlatformWindowCreateInfo& create_info);
+        [[nodiscard]] BootResult Start(const ContentStage& content, const PlatformWindowCreateInfo& create_info);
         /** @brief Destroys the window. Stop the device stage first: it destroys the surface. */
         void Stop() noexcept;
 

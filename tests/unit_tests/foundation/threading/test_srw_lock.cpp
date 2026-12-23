@@ -212,4 +212,4 @@ TEST_F(SRWLockTest, PerformanceComparison)
     std::cout << "Shared/Exclusive ratio: " << (static_cast<double>(durationShared.count()) / durationExclusive.count()) << "\n";
 }
 
-} // namespace threading
+}

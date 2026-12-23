@@ -26,6 +26,6 @@ struct Terrain
 // of a float ulp (near ties), a dry climate, ice, walls on the border, and the grid size.
 [[nodiscard]] Terrain MakeTerrain(uint32_t seed);
 
-} // namespace test_terrain
+}
 
 #endif // !DIAMOND_DOGS_TESTS_PLANET_EROSION_TEST_TERRAIN_HPP

@@ -85,8 +85,8 @@ void HeightNode::SampleFromParent() {
 
 }
 
-void HeightNode::SetSamples(std::vector<HeightSample> _samples) {
-    samples = std::move(_samples);
+void HeightNode::SetSamples(std::vector<HeightSample> samples) {
+    this->samples = std::move(samples);
 }
 
 float HeightNode::GetHeight(const glm::vec2 world_pos) const {

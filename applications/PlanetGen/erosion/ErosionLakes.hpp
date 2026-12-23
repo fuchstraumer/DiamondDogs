@@ -148,7 +148,7 @@ namespace planet::erosion
     {
     public:
 
-        LakeSolver(int32_t _width, int32_t _height);
+        LakeSolver(int32_t width, int32_t height);
         ~LakeSolver();
         LakeSolver(LakeSolver&& other) noexcept;
         LakeSolver& operator=(LakeSolver&& other) noexcept;

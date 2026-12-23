@@ -182,15 +182,15 @@ namespace cc
         void Freeze() noexcept;
         [[nodiscard]] bool IsFrozen() const noexcept;
 
-        [[nodiscard]] std::optional<KindId> Find(std::string_view _name) const;
+        [[nodiscard]] std::optional<KindId> Find(std::string_view name) const;
 
         // The reference stays valid until the next Register.
-        [[nodiscard]] const KindOps& Ops(KindId _id) const;
+        [[nodiscard]] const KindOps& Ops(KindId id) const;
 
         [[nodiscard]] size_t Count() const noexcept;
 
     private:
-        std::expected<KindId, Diagnostic> addKind(KindOps _ops);
+        std::expected<KindId, Diagnostic> addKind(KindOps ops);
 
         std::vector<KindOps> kinds;
         bool frozen{ false };

@@ -158,7 +158,7 @@ namespace rhi
 
     protected:
         friend class FutureTable;
-        OperationFuture(FutureTable* _table, int32_t slot_index) noexcept;
+        OperationFuture(FutureTable* table, int32_t slot_index) noexcept;
 
         FutureTable* table{ nullptr };
         int32_t slotIndex{ -1 };
@@ -181,7 +181,7 @@ namespace rhi
 
     private:
         friend class FutureTable;
-        ResourceFuture(FutureTable* _table, int32_t slot_index) noexcept;
+        ResourceFuture(FutureTable* table, int32_t slot_index) noexcept;
     };
 
     template<>

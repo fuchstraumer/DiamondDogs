@@ -60,7 +60,7 @@ public:
     /** @brief `context_queue` receives a TransferProgressMessage each time the completed ticket moves. The transfer
      *  thread writes the final state of each transfer's future into `future_table`. */
     [[nodiscard]] ResourceContextError Initialize(
-        const rhi::Device* _device,
+        const rhi::Device* device,
         VkInstance instance,
         uint32_t vulkan_api_version,
         mwsrQueue<ResourceMessagePayloadType>* context_queue,

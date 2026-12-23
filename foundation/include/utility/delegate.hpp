@@ -25,7 +25,7 @@ protected:
     struct InvocationElement
     {
         InvocationElement() = default;
-        InvocationElement(void* this_ptr, FuncStubType _stub) : object(this_ptr), stub(_stub) {}
+        InvocationElement(void* this_ptr, FuncStubType stub) : object(this_ptr), stub(stub) {}
 
         void CopyTo(InvocationElement& destination) const noexcept
         {
@@ -275,10 +275,10 @@ private:
         this->invocation.stub = stub;
     }
 
-    void Assign(void* object_ptr, typename BaseDelegate<Result(Args...)>::FuncStubType _stub)
+    void Assign(void* object_ptr, typename BaseDelegate<Result(Args...)>::FuncStubType stub)
     {
         this->invocation.object = object_ptr;
-        this->invocation.stub = _stub;
+        this->invocation.stub = stub;
     }
 
     typename BaseDelegate<Result(Args...)>::InvocationElement invocation;

@@ -17,7 +17,7 @@ namespace loom
     class CompiledGraph
     {
     public:
-        explicit CompiledGraph(std::unique_ptr<CompiledData> _data) noexcept;
+        explicit CompiledGraph(std::unique_ptr<CompiledData> data) noexcept;
         ~CompiledGraph();
         CompiledGraph(const CompiledGraph&) = delete;
         CompiledGraph& operator=(const CompiledGraph&) = delete;

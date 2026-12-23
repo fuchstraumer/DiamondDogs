@@ -42,11 +42,11 @@ namespace cc
     {
     public:
         // CPU kinds only: a run gets no GPU batch, and a GPU artifact asserts.
-        Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes);
-        // GPU kinds too. Both members of _gpu must be set and must outlive the executor (the module README, section
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes);
+        // GPU kinds too. Both members of gpu must be set and must outlive the executor (the module README, section
         // "GPU kinds").
-        Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes,
-                 GpuSeam _gpu);
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
+                 GpuSeam gpu);
         // Asserts Idle(): call Shutdown and tick the scheduler until Idle() first.
         ~Executor();
         // rows and roots hold the address of the executor
@@ -64,46 +64,46 @@ namespace cc
         [[nodiscard]] uint64_t RunsStarted() const noexcept;
 
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
-        [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId _failure) const;
+        [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
     private:
         friend class Root;
 
-        void addRoot(Root& _root);
-        void removeRoot(Root& _root);
+        void addRoot(Root& root);
+        void removeRoot(Root& root);
 
         // The four parts that decide correctness. Each walk is iterative, never recursive.
         // Adds one to the row's Wanted; on 0 to 1 it starts an Idle row and its unfinished inputs.
-        void want(RecipeId _recipe, Transience _transience);
+        void want(RecipeId recipe, Transience transience);
         // Takes one from the row's Wanted; at 0 it cancels a Waiting row and releases its inputs.
-        void unwant(RecipeId _recipe);
-        // Returns a Waiting or Ready row with Wanted 0 to Idle. Its inputs go on _unwants for the caller to drain.
-        void cancel(RecipeId _recipe, RecipeList& _unwants);
+        void unwant(RecipeId recipe);
+        // Returns a Waiting or Ready row with Wanted 0 to Idle. Its inputs go on unwants for the caller to drain.
+        void cancel(RecipeId recipe, RecipeList& unwants);
         // Stores the result of a run, tells the dependents, releases the inputs, and tells the roots.
-        void complete(RecipeId _recipe, KindResult _result, Context& _context);
+        void complete(RecipeId recipe, KindResult result, Context& context);
 
         // The steps of want. addWant adds one to the row's Wanted, and on 0 to 1 it makes an Idle row Waiting and
-        // puts it on _starting. startRow wants each input of a row from _starting, or fails it on a Failed input.
-        void addWant(RecipeId _recipe, NodeRow& _row, Transience _transience, RecipeList& _starting);
-        void startRow(RecipeId _recipe, Transience _transience, RecipeList& _starting,
-                      RecipeList& _unwants, RecipeList& _finished);
+        // puts it on starting. startRow wants each input of a row from starting, or fails it on a Failed input.
+        void addWant(RecipeId recipe, NodeRow& row, Transience transience, RecipeList& starting);
+        void startRow(RecipeId recipe, Transience transience, RecipeList& starting,
+                      RecipeList& unwants, RecipeList& finished);
 
         // Shared by the four parts.
         // Takes one from the Wanted of each row on the list, and cancels each Waiting row that reaches 0. Iterative:
         // a cancel adds its inputs to the list. The list is empty when it returns.
-        void drainUnwants(RecipeList& _unwants);
+        void drainUnwants(RecipeList& unwants);
         // The row no longer needs its inputs: it leaves the Dependents of each input that has not finished, and each
-        // input goes on _unwants. Call it once for each row that leaves Waiting, Ready or Running.
-        void releaseInputs(RecipeId _recipe, RecipeList& _unwants);
+        // input goes on unwants. Call it once for each row that leaves Waiting, Ready or Running.
+        void releaseInputs(RecipeId recipe, RecipeList& unwants);
         // The row is Failed already, with its Error set. Every row that waits on it, through Dependents, fails with
         // InputFailed and the same Origin and Failure, and releases its inputs. Each failed row, this one included,
-        // goes on _finished.
-        void failDependents(RecipeId _failed, RecipeList& _unwants, RecipeList& _finished);
+        // goes on finished.
+        void failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished);
 
-        [[nodiscard]] NodeRow& rowOf(RecipeId _recipe);
-        void spawnRun(RecipeId _recipe);
-        foundation::Task<void> runNode(RecipeId _recipe);
-        void notifyRoots(RecipeId _recipe);
+        [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
+        void spawnRun(RecipeId recipe);
+        foundation::Task<void> runNode(RecipeId recipe);
+        void notifyRoots(RecipeId recipe);
 
         foundation::Scheduler* scheduler{ nullptr };
         const KindRegistry* registry{ nullptr };
@@ -138,7 +138,7 @@ namespace cc
     class Root
     {
     public:
-        explicit Root(Executor& _executor);
+        explicit Root(Executor& executor);
         ~Root();
         // the executor holds the address of each root
         Root(const Root&) = delete;
@@ -147,7 +147,7 @@ namespace cc
         Root& operator=(Root&&) = delete;
 
         // Wants the new target, then releases the old one, so rows that both share are not cancelled in between.
-        void Retarget(RecipeId _recipe, Transience _transience);
+        void Retarget(RecipeId recipe, Transience transience);
         // Releases the target. The last good outputs stay until the next success or the destructor.
         void Clear();
 
@@ -156,7 +156,7 @@ namespace cc
     private:
         friend class Executor;
 
-        void onFinished(const NodeRow& _row);
+        void onFinished(const NodeRow& row);
         void releaseShown();
 
         Executor* executor{ nullptr };

@@ -12,8 +12,8 @@
 namespace loom
 {
 
-    GraphImpl::GraphImpl(CompiledGraph&& _compiled, const RealizeInputs& inputs) :
-        Compiled{ std::move(_compiled) },
+    GraphImpl::GraphImpl(CompiledGraph&& compiled, const RealizeInputs& inputs) :
+        Compiled{ std::move(compiled) },
         Resources{ inputs.Resources },
         Sink{ inputs.Sink }
     {

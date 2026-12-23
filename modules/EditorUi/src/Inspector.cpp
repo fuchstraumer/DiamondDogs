@@ -314,12 +314,12 @@ namespace dd::ui
         return nullptr;
     }
 
-    Inspector::Inspector(const WidgetRegistry& _registry,
-                         const UiTheme& _theme,
-                         const ImGuiFontSet& _fonts) :
-        registry{ _registry },
-        theme{ _theme },
-        fonts{ _fonts }
+    Inspector::Inspector(const WidgetRegistry& registry,
+                         const UiTheme& theme,
+                         const ImGuiFontSet& fonts) :
+        registry{ registry },
+        theme{ theme },
+        fonts{ fonts }
     {}
 
     const WidgetRegistry& Inspector::Registry() const noexcept

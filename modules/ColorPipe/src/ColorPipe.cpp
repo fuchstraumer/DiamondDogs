@@ -298,7 +298,7 @@ namespace color
         return std::make_unique<ColorPipe>(std::move(impl));
     }
 
-    ColorPipe::ColorPipe(std::unique_ptr<ColorPipeImpl>&& _impl) noexcept : impl{ std::move(_impl) } {}
+    ColorPipe::ColorPipe(std::unique_ptr<ColorPipeImpl>&& impl) noexcept : impl{ std::move(impl) } {}
     ColorPipe::~ColorPipe() = default;
 
     const DisplayTarget& ColorPipe::Target() const noexcept

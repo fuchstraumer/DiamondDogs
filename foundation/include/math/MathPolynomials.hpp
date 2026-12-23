@@ -81,6 +81,6 @@ constexpr float k_Log10Of2 = 0.301029996f;
 // modified NR corrections: Walczyk, Moroz & Cieslinski, Entropy 23(1), 2021
 constexpr uint32_t k_ReciprocalSqrtSeed = 0x5F375A86u;
 
-} // namespace math::detail
+}
 
 #endif // !DIAMONDDOGS_MATH_POLYNOMIALS_HPP

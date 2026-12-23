@@ -25,7 +25,7 @@ template<typename T>
 struct BitmaskTrueType
 {
     T value;
-    constexpr BitmaskTrueType(T _value) : value(_value) {}
+    constexpr BitmaskTrueType(T value) : value(value) {}
     constexpr operator T() const { return value; }
     constexpr explicit operator bool() const noexcept { return ToUnderlying(value) != 0; }
 };

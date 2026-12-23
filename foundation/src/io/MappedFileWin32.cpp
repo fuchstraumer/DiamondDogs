@@ -71,25 +71,25 @@ MappedFile::~MappedFile() noexcept
     Close();
 }
 
-MappedFile::MappedFile(MappedFile&& _other) noexcept :
-    fileHandle{ std::exchange(_other.fileHandle, 0u) },
-    mappingHandle{ std::exchange(_other.mappingHandle, 0u) },
-    viewBase{ std::exchange(_other.viewBase, nullptr) },
-    byteSize{ std::exchange(_other.byteSize, 0u) },
-    access{ std::exchange(_other.access, MappedFileAccess::Invalid) }
+MappedFile::MappedFile(MappedFile&& other) noexcept :
+    fileHandle{ std::exchange(other.fileHandle, 0u) },
+    mappingHandle{ std::exchange(other.mappingHandle, 0u) },
+    viewBase{ std::exchange(other.viewBase, nullptr) },
+    byteSize{ std::exchange(other.byteSize, 0u) },
+    access{ std::exchange(other.access, MappedFileAccess::Invalid) }
 {
 }
 
-MappedFile& MappedFile::operator=(MappedFile&& _other) noexcept
+MappedFile& MappedFile::operator=(MappedFile&& other) noexcept
 {
-    if (this != &_other)
+    if (this != &other)
     {
         Close();
-        fileHandle = std::exchange(_other.fileHandle, 0u);
-        mappingHandle = std::exchange(_other.mappingHandle, 0u);
-        viewBase = std::exchange(_other.viewBase, nullptr);
-        byteSize = std::exchange(_other.byteSize, 0u);
-        access = std::exchange(_other.access, MappedFileAccess::Invalid);
+        fileHandle = std::exchange(other.fileHandle, 0u);
+        mappingHandle = std::exchange(other.mappingHandle, 0u);
+        viewBase = std::exchange(other.viewBase, nullptr);
+        byteSize = std::exchange(other.byteSize, 0u);
+        access = std::exchange(other.access, MappedFileAccess::Invalid);
     }
 
     return *this;
