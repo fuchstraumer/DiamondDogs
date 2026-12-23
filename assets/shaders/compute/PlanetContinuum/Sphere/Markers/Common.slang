@@ -185,14 +185,21 @@ internal uint UnpackVolcSource(uint terraneVolc)
     return (terraneVolc >> k_VolcSourceShift) & k_VolcSourceMask;
 }
 
-internal uint PackVolcHalfs(float lastEruptionTimeMy)
+internal uint PackVolcHalfs(float lastEruptionTimeMy, float volcIntensity)
 {
-    return f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f)) & 0xFFFFu;
+    const uint lo = f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f));
+    const uint hi = f32tof16(clamp(volcIntensity, 0.0f, 1.0f));
+    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
 }
 
 internal float UnpackLastEruptionTimeMy(uint volcHalfs)
 {
     return f16tof32(volcHalfs & 0xFFFFu);
+}
+
+internal float UnpackVolcIntensity(uint volcHalfs)
+{
+    return f16tof32((volcHalfs >> 16u) & 0xFFFFu);
 }
 
 internal uint PackMarkerMetaFull(uint rockFamily,
