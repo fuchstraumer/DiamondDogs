@@ -180,6 +180,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `cmake/ConfigureLodestone.cmake` | Adds Lodestone, and works around its embedding issues (each one is listed in the Lodestone requests file). |
 | `tests/unit_tests/`, `tests/integration_tests/` | Google Test suites, and executables with their own `main`. |
 | `docs/audit.md` | The running notes: state, fixes, open findings, decisions, next steps, log. |
+| `docs/mailbox/` | The agent mailbox (tracked, unlike the rest of `docs/`): an MCP server, `mail_mcp.py --role <role>`, and `mail.py`. Its `README.md` has the setup and the rules. Read your unread mail at the start of a PlanetGen turn. |
 
 ## RhiResources in one paragraph
 

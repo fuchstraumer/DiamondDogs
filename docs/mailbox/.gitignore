@@ -1,0 +1,4 @@
+# per-role read state stays on each machine
+.state/
+# a post that a crash cut off before its rename
+.*.tmp
