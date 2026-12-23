@@ -71,6 +71,10 @@ namespace loom
                               "A draw's form does not fit its shaders: MeshShaders takes a DrawMeshTasks form and no vertex or index buffer, and Shaders takes the other forms." },
             CatalogEntry{ LM124, "LM124", k_Error,
                               "An AsyncCompute pass does graphics work: it is a Draw pass, or a Record pass with a target, a vertex or index buffer use, or a frame target. Give it QueueAffinity::Graphics." },
+            CatalogEntry{ LM125, "LM125", k_Error,
+                              "A key made with FromName has a name that is not Module.Name: it needs text on both sides of a '.'." },
+            CatalogEntry{ LM126, "LM126", k_Error,
+                              "A CpuAccess::Upload buffer has a HistoryDepth above 0 or a NoHistoryAction. The CPU writes it with Graph::Write, and it keeps its contents, so it has no history." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },
@@ -133,6 +137,8 @@ namespace loom
                                "BindFrameStart reads a resource that has no contents at frame start: it needs an import, an upload, a writer that is not EveryFrame, or a NoHistoryAction (Clear or Skip), and not a Frame lifetime." },
             CatalogEntry{ LM507, "LM507", k_Error,
                                "A RunIf pass writes a resource with history. When the GPU skips the pass, the history ring still advances, and the copy for this frame keeps stale contents." },
+            CatalogEntry{ LM508, "LM508", k_Error,
+                               "A pass writes a CpuAccess::Upload buffer. Only Graph::Write writes it: each frame slot has its own object, so a GPU write would reach one of them." },
 
             CatalogEntry{ LM601, "LM601", k_Error,
                                "A device limit is exceeded." },
@@ -157,6 +163,8 @@ namespace loom
                                "Trigger names no compiled pass, AddIterated family, sequence or pass group. Nothing runs." },
             CatalogEntry{ LM707, "LM707", k_Warning,
                                "Trigger names a family, sequence or pass group that has no OnTrigger pass. Nothing runs." },
+            CatalogEntry{ LM708, "LM708", k_Error,
+                               "Write names no declared buffer with CpuAccess::Upload, or gives more bytes than the buffer has. The write is dropped." },
         };
 
         consteval bool CatalogIsSorted()

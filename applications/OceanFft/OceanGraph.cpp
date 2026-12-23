@@ -96,13 +96,10 @@ namespace ocean_loom
 
         constexpr int32_t k_IfftSize = 512;
         constexpr int32_t k_PatchGridQuads = 64;
-        constexpr int64_t k_ResourceTimeoutNs = 5'000'000'000;
 
         [[nodiscard]] CascadeParameters MakeCascadeParameters() noexcept;
         [[nodiscard]] std::string_view TonemapperTypeName(color::TonemapperKind kind) noexcept;
         [[nodiscard]] std::string_view EncodingCaseName(color::DisplayEncoding encoding) noexcept;
-        [[nodiscard]] GraphicsResource WaitForFuture(ResourceContext& rsrc_context,
-                                                     const rhi::ResourceFuture<GraphicsResource>& future);
         [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateUniform(ResourceContext& rsrc_context,
                                                                           std::span<const std::byte> data_bytes,
                                                                           size_t size,
@@ -118,6 +115,8 @@ namespace ocean_loom
                                                                                ImageUsageBits usage_after_upload,
                                                                                const char* name);
         void DestroyIfValid(ResourceContext& rsrc_context, GraphicsResource& resource);
+        // A buffer that the CPU writes with Graph::Write
+        [[nodiscard]] BufferDeclaration HostWrittenBuffer(ResourceKey<Buffer> key, size_t byte_size) noexcept;
     }
 
     GraphImports::GraphImports() noexcept = default;
@@ -141,45 +140,16 @@ namespace ocean_loom
 
         rhi::ResourceFuture<GraphicsResource> cascadeFuture =
             CreateUniform(resource_context, std::as_bytes(std::span{ &cascade, 1 }), sizeof(cascade), "Ocean.CascadeParams");
-        rhi::ResourceFuture<GraphicsResource> spectrumFuture =
-            CreateUniform(resource_context, std::as_bytes(std::span{ &spectrum, 1 }), sizeof(spectrum), "Ocean.SpectrumParams");
-        rhi::ResourceFuture<GraphicsResource> atmosphereFuture =
-            CreateUniform(resource_context, std::as_bytes(std::span{ &atmosphere, 1 }), sizeof(atmosphere), "Ocean.AtmosphereParams");
         rhi::ResourceFuture<GraphicsResource> lutFuture = CreateNormalizationLut(resource_context);
 
-        imports.CascadeParams = WaitForFuture(resource_context, cascadeFuture);
-        imports.SpectrumParams = WaitForFuture(resource_context, spectrumFuture);
-        imports.AtmosphereParams = WaitForFuture(resource_context, atmosphereFuture);
-        imports.NormalizationLut = WaitForFuture(resource_context, lutFuture);
-
         graph.Supply(CascadeParams, std::move(cascadeFuture));
-        graph.Supply(SpectrumParams, std::move(spectrumFuture));
-        graph.Supply(AtmosphereParams, std::move(atmosphereFuture));
         graph.Supply(NormalizationLut, std::move(lutFuture), ImageUsageBits::ComputeShaderSRV);
 
-        for (int32_t slot = 0; slot < k_FrameUploadSlots; ++slot)
-        {
-            rhi::ResourceFuture<GraphicsResource> viewFuture =
-                CreateUniform(resource_context, std::as_bytes(std::span{ &initialView, 1 }), sizeof(initialView), "Ocean.ViewParams");
-            rhi::ResourceFuture<GraphicsResource> frameFuture =
-                CreateUniform(resource_context, std::as_bytes(std::span{ &initialFrame, 1 }), sizeof(initialFrame), "Ocean.FrameConstants");
-            rhi::ResourceFuture<GraphicsResource> quadtreeFuture =
-                CreateUniform(resource_context, std::as_bytes(std::span{ &initialQuadtree, 1 }), sizeof(initialQuadtree), "Ocean.QuadtreeParams");
-            rhi::ResourceFuture<GraphicsResource> spectrumSlotFuture =
-                CreateUniform(resource_context, std::as_bytes(std::span{ &spectrum, 1 }), sizeof(spectrum), "Ocean.SpectrumParamsRing");
-            rhi::ResourceFuture<GraphicsResource> atmosphereSlotFuture =
-                CreateUniform(resource_context, std::as_bytes(std::span{ &atmosphere, 1 }), sizeof(atmosphere), "Ocean.AtmosphereParamsRing");
-
-            imports.ViewParamsRing[slot] = WaitForFuture(resource_context, viewFuture);
-            imports.FrameConstantsRing[slot] = WaitForFuture(resource_context, frameFuture);
-            imports.QuadtreeParamsRing[slot] = WaitForFuture(resource_context, quadtreeFuture);
-            imports.SpectrumParamsRing[slot] = WaitForFuture(resource_context, spectrumSlotFuture);
-            imports.AtmosphereParamsRing[slot] = WaitForFuture(resource_context, atmosphereSlotFuture);
-        }
-
-        graph.Supply(OceanViewParams, resource_context.ReferenceResource(imports.ViewParamsRing[0]));
-        graph.Supply(OceanFrameConstants, resource_context.ReferenceResource(imports.FrameConstantsRing[0]));
-        graph.Supply(QuadtreeParams, resource_context.ReferenceResource(imports.QuadtreeParamsRing[0]));
+        graph.Write(SpectrumParams, std::as_bytes(std::span{ &spectrum, 1 }));
+        graph.Write(AtmosphereParams, std::as_bytes(std::span{ &atmosphere, 1 }));
+        graph.Write(OceanViewParams, std::as_bytes(std::span{ &initialView, 1 }));
+        graph.Write(OceanFrameConstants, std::as_bytes(std::span{ &initialFrame, 1 }));
+        graph.Write(QuadtreeParams, std::as_bytes(std::span{ &initialQuadtree, 1 }));
 
         if (graph.Compiled().IsChosen(ocean::OceanSurfaceGraph::PathListKey(), ocean::OceanSurfaceGraph::VertexPathKey()))
         {
@@ -230,9 +200,6 @@ namespace ocean_loom
                                 BufferUsageBits::IndexInput,
                                 "Ocean.PatchIndices");
 
-            imports.PatchVertices = WaitForFuture(resource_context, vbFuture);
-            imports.PatchIndices = WaitForFuture(resource_context, ibFuture);
-
             graph.Supply(ocean::OceanSurfaceGraph::PatchVerticesKey(), std::move(vbFuture));
             graph.Supply(ocean::OceanSurfaceGraph::PatchIndicesKey(), std::move(ibFuture));
         }
@@ -245,7 +212,6 @@ namespace ocean_loom
                                 std::as_bytes(std::span{ zeroState }),
                                 BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource,
                                 "Ocean.Temporal.ExposureState");
-            imports.ExposureState = WaitForFuture(resource_context, stateFuture);
             graph.Supply(ocean::OceanTemporalGraph::ExposureStateKey(), std::move(stateFuture));
         }
 
@@ -257,7 +223,6 @@ namespace ocean_loom
                                 std::as_bytes(std::span{ &manualEv, 1 }),
                                 BufferUsageBits::FragmentShaderSRV,
                                 "Ocean.ManualExposureEv");
-            imports.ManualExposureEv = WaitForFuture(resource_context, exposureFuture);
             graph.Supply(ManualExposureEv, std::move(exposureFuture));
         }
 
@@ -292,9 +257,6 @@ namespace ocean_loom
                                    ImageUsageBits::FragmentShaderSRV,
                                    "Ocean.FallbackFoamNormal");
 
-            imports.FallbackFoamSurface = WaitForFuture(resource_context, surfFuture);
-            imports.FallbackFoamNormal = WaitForFuture(resource_context, normFuture);
-
             graph.Supply(FoamSurfaceTexture, std::move(surfFuture), ImageUsageBits::FragmentShaderSRV);
             graph.Supply(FoamNormalTexture, std::move(normFuture), ImageUsageBits::FragmentShaderSRV);
         }
@@ -321,10 +283,6 @@ namespace ocean_loom
                                ImageUsageBits::FragmentShaderSRV,
                                "Ocean.BloomPlaceholder");
 
-        imports.SkyDome = WaitForFuture(resource_context, skyDomeFuture);
-        imports.UiPlaceholder = WaitForFuture(resource_context, uiFuture);
-        imports.BloomPlaceholder = WaitForFuture(resource_context, bloomFuture);
-
         graph.Supply(SkyDomeTexture, std::move(skyDomeFuture), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(UiPlaceholder, std::move(uiFuture), ImageUsageBits::FragmentShaderSRV);
         graph.Supply(BloomPlaceholder, std::move(bloomFuture), ImageUsageBits::FragmentShaderSRV);
@@ -337,11 +295,31 @@ namespace ocean_loom
                                    std::as_bytes(std::span{ zeroRgba16 }),
                                    ImageUsageBits::ComputeShaderSRV,
                                    "Ocean.HistoryColorPlaceholder");
-            imports.HistoryColorPlaceholder = WaitForFuture(resource_context, historyFuture);
             graph.Supply(HistoryColorPlaceholder, std::move(historyFuture), ImageUsageBits::ComputeShaderSRV);
         }
 
         return imports;
+    }
+
+    void ReclaimGraphImports(const loom::Graph& graph, GraphImports& imports) noexcept
+    {
+        imports.CascadeParams = graph.BufferOf(CascadeParams);
+        imports.ExposureState = graph.BufferOf(ocean::OceanTemporalGraph::ExposureStateKey());
+        imports.ManualExposureEv = graph.BufferOf(ManualExposureEv);
+        imports.PatchVertices = graph.BufferOf(ocean::OceanSurfaceGraph::PatchVerticesKey());
+        imports.PatchIndices = graph.BufferOf(ocean::OceanSurfaceGraph::PatchIndicesKey());
+        imports.NormalizationLut = graph.ImageOf(NormalizationLut);
+        imports.SkyDome = graph.ImageOf(SkyDomeTexture);
+        imports.UiPlaceholder = graph.ImageOf(UiPlaceholder);
+        imports.BloomPlaceholder = graph.ImageOf(BloomPlaceholder);
+        imports.HistoryColorPlaceholder = graph.ImageOf(HistoryColorPlaceholder);
+
+        // with a foam material, these two keys name the material's images, and the material frees them
+        if (!imports.FoamMaterial)
+        {
+            imports.FallbackFoamSurface = graph.ImageOf(FoamSurfaceTexture);
+            imports.FallbackFoamNormal = graph.ImageOf(FoamNormalTexture);
+        }
     }
 
     void DestroyGraphImports(ResourceContext& resource_context, GraphImports& imports)
@@ -349,8 +327,6 @@ namespace ocean_loom
         imports.FoamMaterial.reset();
 
         DestroyIfValid(resource_context, imports.CascadeParams);
-        DestroyIfValid(resource_context, imports.SpectrumParams);
-        DestroyIfValid(resource_context, imports.AtmosphereParams);
         DestroyIfValid(resource_context, imports.ExposureState);
         DestroyIfValid(resource_context, imports.ManualExposureEv);
         DestroyIfValid(resource_context, imports.PatchVertices);
@@ -362,96 +338,29 @@ namespace ocean_loom
         DestroyIfValid(resource_context, imports.UiPlaceholder);
         DestroyIfValid(resource_context, imports.BloomPlaceholder);
         DestroyIfValid(resource_context, imports.HistoryColorPlaceholder);
-
-        for (int32_t slot = 0; slot < k_FrameUploadSlots; ++slot)
-        {
-            DestroyIfValid(resource_context, imports.ViewParamsRing[slot]);
-            DestroyIfValid(resource_context, imports.FrameConstantsRing[slot]);
-            DestroyIfValid(resource_context, imports.QuadtreeParamsRing[slot]);
-            DestroyIfValid(resource_context, imports.SpectrumParamsRing[slot]);
-            DestroyIfValid(resource_context, imports.AtmosphereParamsRing[slot]);
-        }
     }
 
     void UpdateFrameUniforms(loom::Graph& graph,
-                             ResourceContext& resource_context,
-                             const GraphImports& imports,
-                             int32_t slot_index,
                              const ocean::HostViewParameters& view_params,
                              const ocean::HostFrameConstants& frame_constants,
                              const HostQuadtreeParams& quadtree_params)
     {
-        const int32_t slot = slot_index % k_FrameUploadSlots;
-
-        const RhiBufferResourceData viewData
-        {
-            .Data = std::as_bytes(std::span{ &view_params, 1 }),
-            .DestinationOffset = 0u,
-        };
-        const RhiBufferResourceData frameData
-        {
-            .Data = std::as_bytes(std::span{ &frame_constants, 1 }),
-            .DestinationOffset = 0u,
-        };
-        const RhiBufferResourceData quadtreeData
-        {
-            .Data = std::as_bytes(std::span{ &quadtree_params, 1 }),
-            .DestinationOffset = 0u,
-        };
-
-        const rhi::OperationFuture viewWrite =
-            resource_context.SetBufferData(imports.ViewParamsRing[slot], std::span{ &viewData, 1 }, {});
-        const rhi::OperationFuture frameWrite =
-            resource_context.SetBufferData(imports.FrameConstantsRing[slot], std::span{ &frameData, 1 }, {});
-        const rhi::OperationFuture quadtreeWrite =
-            resource_context.SetBufferData(imports.QuadtreeParamsRing[slot], std::span{ &quadtreeData, 1 }, {});
-
-        (void)resource_context.Wait(viewWrite, k_ResourceTimeoutNs);
-        (void)resource_context.Wait(frameWrite, k_ResourceTimeoutNs);
-        (void)resource_context.Wait(quadtreeWrite, k_ResourceTimeoutNs);
-
-        graph.Supply(OceanViewParams, resource_context.ReferenceResource(imports.ViewParamsRing[slot]));
-        graph.Supply(OceanFrameConstants, resource_context.ReferenceResource(imports.FrameConstantsRing[slot]));
-        graph.Supply(QuadtreeParams, resource_context.ReferenceResource(imports.QuadtreeParamsRing[slot]));
+        graph.Write(OceanViewParams, std::as_bytes(std::span{ &view_params, 1 }));
+        graph.Write(OceanFrameConstants, std::as_bytes(std::span{ &frame_constants, 1 }));
+        graph.Write(QuadtreeParams, std::as_bytes(std::span{ &quadtree_params, 1 }));
     }
 
-    void UpdateSpectrumParams(loom::Graph& graph,
-                              ResourceContext& resource_context,
-                              const GraphImports& imports,
-                              int32_t slot_index,
-                              const ocean::SeaSettings& sea_settings)
+    void UpdateSpectrumParams(loom::Graph& graph, const ocean::SeaSettings& sea_settings)
     {
-        const int32_t slot = slot_index % k_FrameUploadSlots;
         const ocean::SeaStateResult resolved = ocean::ApplySeaState(sea_settings.State, sea_settings.SpectrumBase);
         const SpectrumParameters hostSpectrum = std::bit_cast<SpectrumParameters>(resolved.Spectrum);
-        const RhiBufferResourceData spectrumData
-        {
-            .Data = std::as_bytes(std::span{ &hostSpectrum, 1 }),
-            .DestinationOffset = 0u,
-        };
-        const rhi::OperationFuture spectrumWrite =
-            resource_context.SetBufferData(imports.SpectrumParamsRing[slot], std::span{ &spectrumData, 1 }, {});
-        (void)resource_context.Wait(spectrumWrite, k_ResourceTimeoutNs);
-        graph.Supply(SpectrumParams, resource_context.ReferenceResource(imports.SpectrumParamsRing[slot]));
+        graph.Write(SpectrumParams, std::as_bytes(std::span{ &hostSpectrum, 1 }));
     }
 
-    void UpdateAtmosphereParams(loom::Graph& graph,
-                                ResourceContext& resource_context,
-                                const GraphImports& imports,
-                                int32_t slot_index,
-                                const ocean::AtmosphereSettings& atmosphere_settings)
+    void UpdateAtmosphereParams(loom::Graph& graph, const ocean::AtmosphereSettings& atmosphere_settings)
     {
-        const int32_t slot = slot_index % k_FrameUploadSlots;
         const AtmosphereParametersType hostAtmo = ocean::BuildHillaireAtmosphereParams(atmosphere_settings);
-        const RhiBufferResourceData atmoData
-        {
-            .Data = std::as_bytes(std::span{ &hostAtmo, 1 }),
-            .DestinationOffset = 0u,
-        };
-        const rhi::OperationFuture atmoWrite =
-            resource_context.SetBufferData(imports.AtmosphereParamsRing[slot], std::span{ &atmoData, 1 }, {});
-        (void)resource_context.Wait(atmoWrite, k_ResourceTimeoutNs);
-        graph.Supply(AtmosphereParams, resource_context.ReferenceResource(imports.AtmosphereParamsRing[slot]));
+        graph.Write(AtmosphereParams, std::as_bytes(std::span{ &hostAtmo, 1 }));
     }
 
     HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
@@ -532,10 +441,10 @@ namespace ocean_loom
     void InitializeGraph(loom::GraphBuilder& graph)
     {
         graph.Import(BufferImportDeclaration{ .Key = CascadeParams, .ByteSize = sizeof(CascadeParameters) });
-        graph.Import(BufferImportDeclaration{ .Key = SpectrumParams, .ByteSize = sizeof(SpectrumParameters) });
-        graph.Import(BufferImportDeclaration{ .Key = OceanViewParams, .ByteSize = sizeof(OceanViewParameters) });
-        graph.Import(BufferImportDeclaration{ .Key = OceanFrameConstants, .ByteSize = sizeof(FrameConstantsType) });
-        graph.Import(BufferImportDeclaration{ .Key = AtmosphereParams, .ByteSize = sizeof(AtmosphereParametersType) });
+        graph.Declare(HostWrittenBuffer(SpectrumParams, sizeof(SpectrumParameters)));
+        graph.Declare(HostWrittenBuffer(OceanViewParams, sizeof(OceanViewParameters)));
+        graph.Declare(HostWrittenBuffer(OceanFrameConstants, sizeof(FrameConstantsType)));
+        graph.Declare(HostWrittenBuffer(AtmosphereParams, sizeof(AtmosphereParametersType)));
 
         // The LUT size comes with the content (DonelanBannerNormLUTWidth x Height in the old code)
         const ImageExpectation lutExpectation = ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1);
@@ -640,11 +549,7 @@ namespace ocean_loom
                          ocean::SurfaceMeshShaderMode mesh_shaders,
                          ocean::SurfaceWireframeMode wireframe)
     {
-        graph.Import(loom::BufferImportDeclaration
-        {
-            .Key = QuadtreeParams,
-            .ByteSize = static_cast<int64_t>(sizeof(HostQuadtreeParams)),
-        });
+        graph.Declare(HostWrittenBuffer(QuadtreeParams, sizeof(HostQuadtreeParams)));
 
         const ocean::CdlodSettings cdlodSettings{};
         const int64_t selectedPatchesBytes =
@@ -927,15 +832,17 @@ namespace ocean_loom
             }
         }
 
-        GraphicsResource WaitForFuture(ResourceContext& rsrc_context,
-                                       const rhi::ResourceFuture<GraphicsResource>& future)
+        BufferDeclaration HostWrittenBuffer(ResourceKey<Buffer> key, size_t byte_size) noexcept
         {
-            if (rsrc_context.Wait(future, k_ResourceTimeoutNs) != rhi::FutureState::Complete)
+            return BufferDeclaration
             {
-                return GraphicsResource::Null();
-            }
-
-            return future.Get();
+                .Key = key,
+                .Lifetime = ResourceLifetime::Persistent,
+                .Size = SizeSource::Bytes(static_cast<int64_t>(byte_size)),
+                .Cpu = CpuAccess::Upload,
+                .HistoryDepth = 0,
+                .NoHistoryAction = OnNoHistory::Invalid,
+            };
         }
 
         rhi::ResourceFuture<GraphicsResource> CreateUniform(ResourceContext& rsrc_context,

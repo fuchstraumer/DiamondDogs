@@ -1,6 +1,12 @@
 #include "timing/FramePacer.hpp"
+#include "cli/CommandLine.hpp"
 #include <chrono>
+#include <cmath>
+#include <expected>
+#include <format>
 #include <ratio>
+#include <string>
+#include <string_view>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
@@ -24,6 +30,47 @@ namespace
 
 namespace foundation
 {
+
+std::expected<PacingChoice, std::string> ConvertPacing(std::string_view text)
+{
+    if (text == "uncapped")
+    {
+        return PacingChoice{ .Mode = PacingMode::Uncapped, .CadenceHz = 0.0 };
+    }
+
+    if (text == "vrr")
+    {
+        return PacingChoice{ .Mode = PacingMode::VrrCeiling, .CadenceHz = 0.0 };
+    }
+
+    constexpr std::string_view k_CadencePrefix = "cadence:";
+
+    if (text.starts_with(k_CadencePrefix))
+    {
+        const std::string_view hzText = text.substr(k_CadencePrefix.size());
+        const std::expected<double, std::string> parsedHz = cli::ConvertStrict<double>(hzText);
+
+        if (!parsedHz.has_value())
+        {
+            return std::unexpected(
+                std::format("Invalid pacing cadence \"{}\": expected a positive finite number in Hz.",
+                            hzText));
+        }
+
+        if (!std::isfinite(*parsedHz) || *parsedHz <= 0.0)
+        {
+            return std::unexpected(
+                std::format("Invalid pacing cadence \"{}\": expected a positive finite number in Hz.",
+                            hzText));
+        }
+
+        return PacingChoice{ .Mode = PacingMode::FixedCadence, .CadenceHz = *parsedHz };
+    }
+
+    return std::unexpected(
+        std::format(R"(Invalid pacing mode "{}": expected "uncapped", "vrr", or "cadence:<hz>".)",
+                    text));
+}
 
 SystemPacerClock::SystemPacerClock(std::chrono::microseconds spin_margin) noexcept : spinMargin{ spin_margin }
 {

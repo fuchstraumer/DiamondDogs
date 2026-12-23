@@ -84,6 +84,46 @@ DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double x_val, double y_val, doubl
 
 DD_MATH_FORCEINLINE DoubleVector::DoubleVector(double scalar) noexcept : data{ scalar, scalar, scalar, scalar } {}
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const double* ptr) noexcept
+{
+    return DoubleVector{ ptr[0], ptr[1], ptr[2], ptr[3] };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
+{
+    ptr[0] = data[0];
+    ptr[1] = data[1];
+    ptr[2] = data[2];
+    ptr[3] = data[3];
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::LoadFloat(const float* ptr) noexcept
+{
+    return DoubleVector
+    {
+        static_cast<double>(ptr[0]),
+        static_cast<double>(ptr[1]),
+        static_cast<double>(ptr[2]),
+        static_cast<double>(ptr[3]),
+    };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::StoreFloat(float* ptr) const noexcept
+{
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        ptr[lane] = static_cast<float>(data[lane]);
+    }
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::StoreInt32(int32_t* ptr) const noexcept
+{
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        ptr[lane] = static_cast<int32_t>(data[lane]);
+    }
+}
+
 DD_MATH_FORCEINLINE double DoubleVector::x() const noexcept
 {
     return data[0];

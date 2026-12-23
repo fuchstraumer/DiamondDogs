@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
+#include "ErosionInheritedLakes.hpp"
 #include "LoomKeys.hpp"
 #include "geo/Strata.hpp"
 #include <cstdint>
@@ -12,16 +13,21 @@
 namespace planet::erosion
 {
     constexpr uint32_t k_FlagUseStrata = 1u;
-    constexpr uint32_t k_FlagExactArea = 2u;
+    constexpr uint32_t k_LayerUplift = 1u << 0u;
+    constexpr uint32_t k_LayerFluvial = 1u << 1u;
+    constexpr uint32_t k_LayerDiffuse = 1u << 2u;
+    constexpr uint32_t k_LayerTalus = 1u << 3u;
+    constexpr uint32_t k_LayerLateral = 1u << 4u;
+    constexpr uint32_t k_LayerCoastal = 1u << 5u;
+    constexpr uint32_t k_LayerGlacial = 1u << 6u;
+    constexpr uint32_t k_LayerOrographic = 1u << 7u;
+    constexpr uint32_t k_LayerAmplify = 1u << 8u;
+    constexpr uint32_t k_LayerRebound = 1u << 9u;
+    constexpr uint32_t k_LayerAll = 0x3FFu;
     constexpr float k_LandSentinel = -1.0e30f;
+    // Water surface of a border cell that lets no water out (Drainage.slang has the same value).
+    constexpr float k_BorderWallM = 1.0e5f;
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
-
-    enum class AreaMode : uint8_t
-    {
-        Invalid = 0,
-        Jacobi = 1,
-        Exact = 2,
-    };
 
     // Exact std140 layout matching ErosionUniforms in Erosion/Bindings.slang.
     struct UniformsHost
@@ -58,26 +64,113 @@ namespace planet::erosion
 
         float MfdExponent;
         uint32_t StreamLdsIters;
-        uint32_t Pad0;
-        uint32_t Pad1;
+        float DiffuseDtYr;
+        float MaxDevM;
+
+        float CoastalStrength;
+        float WindX;
+        float WindY;
+        float ChannelHeadCM2;
+
+        float SeaSwingM;
+        float SeaPeriodYr;
+        float StepDtYr;
+        float ChannelHeadAreaM2;
+
+        float GlacialStrength;
+        float SeaLevelTempC;
+        float LateralStrength;
+        float SedimentKFactor;
+
+        // Periglacial frost: at the -2 C peak, K, D and the talus tangent scale by 1 + KBoost, 1 + DiffBoost and
+        // 1 - TalusCut. The host diffusion CFL reads DiffBoost too.
+        float FrostKBoost;
+        float FrostDiffBoost;
+        float FrostTalusCut;
+        // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them.
+        float LakeTrap;
+
+        float IceBalanceGradient;
+        float IceMaxAccumulationMYr;
+        float IceMaxAblationMYr;
+        float IceSlidingFraction;
+
+        float IceClimbFadeStart;
+        float IceClimbMax;
+        float HeadwaterM;
+        float Pad0;
     };
 
-    static_assert(sizeof(UniformsHost) == 112u);
+    static_assert(sizeof(UniformsHost) == 208u);
+
+    // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
+    struct AmpUniformsHost
+    {
+        uint32_t Seed;
+        uint32_t VolcanoCount;
+        uint32_t BlurRadiusPx;
+        uint32_t AmpFlags;
+
+        float Aspect;
+        float WarpKm;
+        float WarpWavelengthKm;
+        float KContrast;
+
+        float UContrast;
+        float FoldURel;
+        float FoldURefMYr;
+        float SegmentKm;
+
+        float OldBeltKBoost;
+        float OldBeltExhumLo;
+        float OldBeltExhumHi;
+        float EdotP50;
+
+        float EdotP90;
+        float PlainsURel;
+        float PlainsURefMYr;
+        float BlurSigmaPx;
+
+        float VolcanoKMult;
+        float AmpPad0;
+        float AmpPad1;
+        float AmpPad2;
+    };
+
+    static_assert(sizeof(AmpUniformsHost) == 96u);
+
+    // Exact std430 layout matching VolcanoSiteGpu in Erosion/Bindings.slang.
+    struct VolcanoSiteHost
+    {
+        float PosXM;
+        float PosYM;
+        float HeightM;
+        float RadiusM;
+
+        float CraterRadiusM;
+        float CraterDepthM;
+        uint32_t IsStrato;
+        uint32_t Pad;
+    };
+
+    static_assert(sizeof(VolcanoSiteHost) == 32u);
 
     struct RunOptions
     {
         std::filesystem::path PatchDir;
+        // The patch around PatchDir's patch, with larger cells. Empty = the first level has no parent.
+        std::filesystem::path ParentDir;
         std::filesystem::path OutputDir;
         std::optional<std::filesystem::path> StrataModelPath;
         int32_t Steps;
         double DtYr;
-        AreaMode AreaSolver;
         int32_t FillPasses;
         int32_t FillLdsIters;
         int32_t AreaPasses;
         int32_t AreaLdsIters;
         int32_t StreamPasses;
         int32_t StreamLdsIters;
+        int32_t TalusPasses;
         double MfdExponent;
         double PerturbM;
         double BaseK;
@@ -88,11 +181,106 @@ namespace planet::erosion
         double DefaultScreeDeg;
         double TalusRelax;
         double DepositionG;
+        double SedimentKFactor;
         double FillEpsM;
         double SeaLevelOffsetM;
+        double SeaSwingM;
+        double SeaPeriodYr;
+        double CoastalStrength;
+        double WindX;
+        double WindY;
+        bool HasWindOverride;
+        double GlacialStrength;
+        // First cascade level that runs glaciers, counted from the patch of PatchDir (0). Late glaciation: the levels before it build river valleys, and the
+        // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
+        int32_t GlacialFirstLevel;
+        // Tuning (README, "Tuning knobs"): ice gain per metre above the snow line, its two limits, the sliding share of the
+        // flow, and the bed slopes toward the outlet where the cut starts to fade and where it ends.
+        double IceBalanceGradient;
+        double IceMaxAccumulationMYr;
+        double IceMaxAblationMYr;
+        double IceSlidingFraction;
+        double IceClimbFadeStart;
+        double IceClimbMax;
+        // The length of slope above a stream's start (README, "Headwaters inside a cell"). 0 = off.
+        double HeadwaterM;
+        double FrostKBoost;
+        double FrostDiffBoost;
+        double FrostTalusCut;
+        double SeaLevelTempC;
+        bool HasTempOverride;
+        double LateralStrength;
+        double OrographicStrength;
+        int32_t OrographicPeriod;
+        double OrographicWindMs;
+        double OrographicTauS;
+        double OrographicNm;
+        double OrographicHwM;
+        double OrographicMinPrecip;
+        double ShelfWidthKm;
         double UpliftScale;
+        // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README, "Isostatic rebound").
+        double ReboundStrength;
+        double PlateKm;
         double PrecipScale;
+        double MaxDevM;
+        // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
+        int32_t AnchorBlock;
+        // The same for the patch under ParentDir's.
+        int32_t ParentAnchorBlock;
+        // The fastest correction of a block or a cell.
+        double AnchorMaxMmYr;
+        // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
+        bool Lakes;
+        bool LakeTrap;
+        // steps between lake updates
+        int32_t LakeEvery;
+        double LakeEvapM;
+        double LakeSeepScale;
+        // A lake whose deepest point is at least this deep stays a lake on the level below (README, "Inherited lakes").
+        double LakeMinDepthM;
+        // How fast mud levels out under lakes: 1 = our choice, 0 = off (README, "Mud under lakes").
+        double LakeMud;
+        // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
+        bool EdgeFollow;
+        // Keeps the ground, water, sediment and rain at every anchor window for the level below.
+        bool RecordFrames;
+        // The step where the level below starts, from this level's state. 0 = it has its own start and covers the whole run.
+        int32_t RecordFromStep;
+        int32_t CascadeLevels;
+        double RoiCenterX;
+        double RoiCenterY;
+        double FinePerturbM;
+        double FineUOctave;
+        // A fine level runs FineResponseTimes / BaseK years in total. A knickpoint crosses one coarse cell (width L,
+        // A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a few 1 / K grow the fine valleys inside each
+        // coarse cell; more time rebuilds the coarse relief the level above already made.
+        double FineResponseTimes;
+        // Hillslope diffusivity on fine levels, in m2/yr. The level-0 value stands in for relief that 1 km cells do not
+        // resolve; fine levels resolve it, so they use a small physical value.
+        double FineDiffusivity;
+        // Channel head: a cell cuts where A S^2 passes ChannelHeadCM2 (steep ground starts channels at a small area), or
+        // where A passes ChannelHeadKm2 (a large river cuts on any slope). Without it, every fine cell cuts a channel.
+        double ChannelHeadCM2;
+        double ChannelHeadKm2;
+        bool GpuAmplify;
+        double AmpFoldURel;
+        double AmpSegmentKm;
+        double AmpOldBeltKBoost;
+        double AmpOldBeltExhumLo;
+        double AmpOldBeltExhumHi;
+        double AmpPlainsURel;
+        bool AmpVolcanoes;
+        double AmpVolcanoKMult;
+        int32_t AmpSeed;
         bool ValidationFull;
+        // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
+        // contracts on the host, into audit.json. See the erosion README, "Audit ledger".
+        bool Audit;
+        // Bitmask of k_Layer* flags (--layers=uplift,fluvial,...), defaulting to k_LayerAll.
+        uint32_t LayerMask;
+        // When set, the program runs the FFT self-test into this folder and exits. See ErosionFft.hpp.
+        std::optional<std::filesystem::path> FftSelftestDir;
     };
 
     struct PatchData
@@ -102,15 +290,109 @@ namespace planet::erosion
         double DxM;
         double OriginXM;
         double OriginYM;
+        double WindX;
+        double WindY;
+        double SeaLevelTempC;
         std::vector<float> StartH;
+        std::vector<float> InitialSediment;
+        std::vector<float> InitialWear;
+        std::vector<float> InitialIce;
+        // How far the rock rose since the first level started.
+        std::vector<float> InitialRise;
+        // The layered cover on the basement when the first level started (m).
+        std::vector<float> CoverM;
+        std::vector<float> CoarseRefH;
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
+        std::vector<float> SedSupply;
+        // The coarse level's ground on the fine grid, constant over each coarse cell: frames x cells heights, with the
+        // time of each frame since the fine level started. The last frame is the coarse level's end. Empty = no anchoring.
+        std::vector<double> AnchorFrameYr;
+        std::vector<std::vector<float>> AnchorFrameH;
+        // Fine cells per anchor block side.
+        int32_t AnchorBlockCells;
+        // The path of the border ground on a fine level: border cell indices, frame times since the level started, and
+        // frames x cells heights. Empty = the border does not move.
+        std::vector<int32_t> EdgeCells;
+        std::vector<double> EdgeFrameYr;
+        std::vector<float> EdgeFrameH;
         std::vector<float> KMult;
         std::vector<float> Precip;
         std::vector<float> OceanBase;
+        // Lowest sea level that floods each cell from the open ocean (PrepareOceanFloor). The GPU reads it as OceanBase.
+        std::vector<float> MarineSpillH;
+        // Water that enters across the patch border (m2 of drainage area). On a fine level: the first inflow frame.
         std::vector<float> EdgeInflow;
+        // The water and sediment (m3/yr) that the coarse level sends across the border of a fine level (ConnectToParent):
+        // the cells one in from the border, frame times since the level started, and frames x cells values. Empty =
+        // EdgeInflow does not change and no sediment enters.
+        std::vector<int32_t> InflowCells;
+        std::vector<double> InflowFrameYr;
+        std::vector<float> InflowFrameM2;
+        std::vector<float> InflowFrameSedM3Yr;
+        // The land border cells, and frames x cells values: the water that the coarse level sends out there, less the most
+        // that comes in nearby. A border cell is an outlet only while this is positive.
+        std::vector<int32_t> OutletCells;
+        std::vector<float> OutletFrameM2;
+        // The water level of a large lake of the coarse level that stands at an outlet cell, or k_NoLakeM: frames x cells.
+        std::vector<float> OutletFrameLakeM;
+        InheritedLakes ParentLakes;
+        std::vector<float> FoldStrikeEast;
+        std::vector<float> FoldStrikeNorth;
+        std::vector<float> BandStrength;
+        std::vector<float> FoldWavelengthKm;
+        std::vector<float> EdotPerMy;
+        std::vector<float> ExhumationKm;
+        std::vector<float> BasinFillKm;
+        std::vector<float> VolcKm;
+        std::vector<float> VolcGrowthKmMy;
+        // The rain of the coarse level on the fine grid, with the time of each frame since the fine level started. The fine
+        // level's base rain follows it. Empty = the rain does not change.
+        std::vector<double> RainFrameYr;
+        std::vector<std::vector<float>> RainFrames;
+        // The isostatic rise of the coarse level, and the rock that erosion took off it, in metres, with the time of each
+        // frame since the fine level started. Empty on the first level.
+        std::vector<double> ReboundFrameYr;
+        std::vector<std::vector<float>> ReboundFrames;
+        std::vector<std::vector<float>> RemovedFrames;
+        // Cell size of the level above, 0 on the first level. Its rain already holds the mountains that it resolves.
+        double ParentDxM;
+        std::vector<float> OctaveWave;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
+    };
+
+    struct PerturbGraphConfig
+    {
+        int32_t Width;
+        int32_t Height;
+        int32_t CellCount;
+        double PerturbM;
+        double SeaLevelOffsetM;
+        double DxM;
+        double SigmaPerturbPx;
+        int32_t PerturbOctaves;
+    };
+
+    struct CascadeSdfConfig
+    {
+        int32_t Width;
+        int32_t Height;
+    };
+
+    struct CascadeUpsampleConfig
+    {
+        int32_t CoarseWidth;
+        int32_t CoarseHeight;
+        int32_t FineWidth;
+        int32_t FineHeight;
+        double X0;
+        double Y0;
+        double InvZoom;
+        float ClampMin;
+        bool HasClampMin;
+        // Catmull-Rom instead of the B-spline. For heights, where the B-spline's blur costs relief.
+        bool Interpolate;
     };
 
     struct GraphConfig
@@ -118,10 +400,38 @@ namespace planet::erosion
         int32_t Width;
         int32_t Height;
         int32_t CellCount;
-        AreaMode AreaSolver;
         int32_t FillPasses;
         int32_t AreaPasses;
         int32_t StreamPasses;
+        int32_t DiffuseSubsteps;
+        int32_t TalusPasses;
+        int32_t LateralPasses;
+        int32_t CoastalPasses;
+        int32_t GlacialPasses;
+        bool EnableAmplify;
+        int32_t VolcanoSiteCount;
+        bool EnableFluvial{ true };
+        bool EnableDiffuse{ true };
+        bool EnableTalus{ true };
+        // S1 sediment transport: on when fluvial runs and DepositionG > 0.
+        bool EnableTransport{ false };
+        bool EnableOrographic{ false };
+        int32_t OroFftSize{ 1024 };
+        float OroDxEffXM{ 1000.0f };
+        float OroDxEffYM{ 1000.0f };
+        float OroWindMsX{ 12.0f };
+        float OroWindMsY{ 0.0f };
+        float OroTauS{ 1000.0f };
+        float OroNm{ 0.005f };
+        float OroHwM{ 2500.0f };
+        float OroStrength{ 0.0f };
+        float OroMinPrecip{ 0.15f };
+        float OroPadRefH{ 0.0f };
+        // Standard width of the ground that the level above resolves; only finer ground makes rain here. 0 = all of it.
+        float OroParentM{ 0.0f };
+        bool EnableAudit{ false };
+        // Ledger rows: the amplify pre-pass (row 0) and one row per step.
+        int32_t AuditRows{ 0 };
     };
 
     namespace Keys
@@ -129,17 +439,35 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Uniforms{ "Erosion.Uniforms" };
         constexpr loom::ResourceKey<loom::Buffer> StrataModel{ "Erosion.StrataModel" };
         constexpr loom::ResourceKey<loom::Buffer> UpliftRate{ "Erosion.UpliftRate" };
+        constexpr loom::ResourceKey<loom::Buffer> SedSupply{ "Erosion.SedSupply" };
+        constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeWater{ "Erosion.LakeWater" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeState{ "Erosion.LakeState" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeRecv{ "Erosion.LakeRecv" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeLoss{ "Erosion.LakeLoss" };
+        constexpr loom::ResourceKey<loom::Buffer> BareWater{ "Erosion.BareWater" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeSed{ "Erosion.LakeSed" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeFill{ "Erosion.LakeFill" };
+        constexpr loom::ResourceKey<loom::Buffer> LakeEpoch{ "Erosion.LakeEpoch" };
         constexpr loom::ResourceKey<loom::Buffer> KMult{ "Erosion.KMult" };
         constexpr loom::ResourceKey<loom::Buffer> Precip{ "Erosion.Precip" };
+        constexpr loom::ResourceKey<loom::Buffer> PrecipBase{ "Erosion.PrecipBase" };
+        constexpr loom::ResourceKey<loom::Buffer> OroFftData{ "Erosion.OroFftData" };
+        constexpr loom::ResourceKey<loom::Buffer> OroRawP{ "Erosion.OroRawP" };
+        constexpr loom::ResourceKey<loom::Buffer> OroNormTile{ "Erosion.OroNormTile" };
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
+        constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
 
         constexpr loom::ResourceKey<loom::Buffer> BedrockH{ "Erosion.BedrockH" };
         constexpr loom::ResourceKey<loom::Buffer> BedrockB{ "Erosion.BedrockB" };
         constexpr loom::ResourceKey<loom::Buffer> SedimentH{ "Erosion.SedimentH" };
         constexpr loom::ResourceKey<loom::Buffer> SedimentB{ "Erosion.SedimentB" };
         constexpr loom::ResourceKey<loom::Buffer> IceH{ "Erosion.IceH" };
+        constexpr loom::ResourceKey<loom::Buffer> IceB{ "Erosion.IceB" };
         constexpr loom::ResourceKey<loom::Buffer> WearH{ "Erosion.WearH" };
+        constexpr loom::ResourceKey<loom::Buffer> RockRise{ "Erosion.RockRise" };
+        constexpr loom::ResourceKey<loom::Buffer> CoverThickness{ "Erosion.CoverThickness" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };
         constexpr loom::ResourceKey<loom::Buffer> TransportDist{ "Erosion.TransportDist" };
 
@@ -147,17 +475,64 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> WaterB{ "Erosion.WaterB" };
         constexpr loom::ResourceKey<loom::Buffer> DrainArea{ "Erosion.DrainArea" };
         constexpr loom::ResourceKey<loom::Buffer> DrainAreaB{ "Erosion.DrainAreaB" };
-        constexpr loom::ResourceKey<loom::Buffer> Ready{ "Erosion.Ready" };
+        constexpr loom::ResourceKey<loom::Buffer> IceFlux{ "Erosion.IceFlux" };
+        constexpr loom::ResourceKey<loom::Buffer> IceFluxB{ "Erosion.IceFluxB" };
+        constexpr loom::ResourceKey<loom::Buffer> IceReceiver{ "Erosion.IceReceiver" };
+        constexpr loom::ResourceKey<loom::Buffer> IceMfdWeights{ "Erosion.IceMfdWeights" };
 
         constexpr loom::ResourceKey<loom::Buffer> TotalH{ "Erosion.TotalH" };
         constexpr loom::ResourceKey<loom::Buffer> Receiver{ "Erosion.Receiver" };
         constexpr loom::ResourceKey<loom::Buffer> MfdWeights{ "Erosion.MfdWeights" };
         constexpr loom::ResourceKey<loom::Buffer> StreamH{ "Erosion.StreamH" };
+        constexpr loom::ResourceKey<loom::Buffer> FluvialCut{ "Erosion.FluvialCut" };
+        constexpr loom::ResourceKey<loom::Buffer> LateralCut{ "Erosion.LateralCut" };
+        constexpr loom::ResourceKey<loom::Buffer> SedFlux{ "Erosion.SedFlux" };
+        constexpr loom::ResourceKey<loom::Buffer> SedFluxB{ "Erosion.SedFluxB" };
         constexpr loom::ResourceKey<loom::Buffer> RockProps{ "Erosion.RockProps" };
         constexpr loom::ResourceKey<loom::Buffer> RockLayer{ "Erosion.RockLayer" };
+        constexpr loom::ResourceKey<loom::Buffer> StepState{ "Erosion.StepState" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditPrev{ "Erosion.AuditPrev" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditPartial{ "Erosion.AuditPartial" };
+        constexpr loom::ResourceKey<loom::Buffer> AuditLedger{ "Erosion.AuditLedger" };
+
+        constexpr loom::ResourceKey<loom::Buffer> AmpUniforms{ "Erosion.AmpUniforms" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeE{ "Erosion.AmpStrikeE" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeN{ "Erosion.AmpStrikeN" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBandStrength{ "Erosion.AmpBandStrength" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpWavelengthKm{ "Erosion.AmpWavelengthKm" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpEdot{ "Erosion.AmpEdot" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpExhumation{ "Erosion.AmpExhumation" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBasinFill{ "Erosion.AmpBasinFill" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpVolcanoSites{ "Erosion.AmpVolcanoSites" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpRaw{ "Erosion.AmpRaw" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpMaskA{ "Erosion.AmpMaskA" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpDelta{ "Erosion.AmpDelta" };
+
+        constexpr loom::ResourceKey<loom::Buffer> PerturbAccum{ "Erosion.PerturbAccum" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbStats{ "Erosion.PerturbStats" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbMaxBits{ "Erosion.PerturbMaxBits" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbTmp{ "Erosion.PerturbTmp" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbOctave{ "Erosion.PerturbOctave" };
+        constexpr loom::ResourceKey<loom::Buffer> PerturbPartial{ "Erosion.PerturbPartial" };
+
+        constexpr loom::ResourceKey<loom::Buffer> CascadeEdtV{ "Erosion.CascadeEdtV" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeEdtZ{ "Erosion.CascadeEdtZ" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeDistA{ "Erosion.CascadeDistA" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeDistB{ "Erosion.CascadeDistB" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeMaskIn{ "Erosion.CascadeMaskIn" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeTmp{ "Erosion.CascadeTmp" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeSdfOut{ "Erosion.CascadeSdfOut" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeCoarseIn{ "Erosion.CascadeCoarseIn" };
+        constexpr loom::ResourceKey<loom::Buffer> CascadeFineOut{ "Erosion.CascadeFineOut" };
 
         constexpr loom::SequenceKey MainSequence{ "Erosion.MainSequence" };
+        constexpr loom::PassGroupKey AmplifyGroup{ "Erosion.AmplifyGroup" };
+        constexpr loom::PassGroupKey OrographicGroup{ "Erosion.OrographicGroup" };
         constexpr loom::PassGroupKey StepGroup{ "Erosion.StepGroup" };
+        constexpr loom::PassGroupKey PerturbGroup{ "Erosion.PerturbGroup" };
+        constexpr loom::PassGroupKey CascadeSdfGroup{ "Erosion.CascadeSdfGroup" };
+        constexpr loom::PassGroupKey CascadeUpsampleGroup{ "Erosion.CascadeUpsampleGroup" };
     }
 }
 

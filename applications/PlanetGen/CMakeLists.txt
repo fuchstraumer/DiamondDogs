@@ -17,6 +17,13 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereGpu.hpp"
     "continuum/sphere/SphereGraph.cpp"
     "continuum/sphere/SphereGraph.hpp"
+    "continuum/sphere/SphereGraphCommon.hpp"
+    "continuum/sphere/SphereMgBicg.cpp"
+    "continuum/sphere/SphereMgBicg.hpp"
+    "continuum/sphere/SphereMgCycle.cpp"
+    "continuum/sphere/SphereMgSetup.cpp"
+    "continuum/sphere/SphereSimPasses.cpp"
+    "continuum/sphere/SphereTransportPasses.cpp"
     "continuum/sphere/SphereMesh.cpp"
     "continuum/sphere/SphereMesh.hpp"
     "continuum/sphere/SphereOptions.cpp"
@@ -24,6 +31,7 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereRunner.cpp"
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"
+    "continuum/sphere/SphereRifts.cpp"
     "continuum/sphere/SphereScene.hpp"
     "continuum/sphere/SphereTypes.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"
@@ -33,7 +41,7 @@ add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo)
+target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo planet_patch)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
@@ -52,12 +60,46 @@ lodestone_add_shader_cook(planet_erosion_shaders
     MODULES "${PLANET_EROSION_SHADER_DIR}/ErosionPatch.slang")
 set_target_properties(planet_erosion_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
+# The host math of the erosion program that needs no GPU, so that planet_erosion_tests can link it.
+add_library(planet_erosion_host STATIC
+    "erosion/ErosionAnchor.cpp"
+    "erosion/ErosionAnchor.hpp"
+    "erosion/ErosionFlood.cpp"
+    "erosion/ErosionFlood.hpp"
+    "erosion/ErosionInheritedLakes.cpp"
+    "erosion/ErosionInheritedLakes.hpp"
+    "erosion/ErosionLakes.cpp"
+    "erosion/ErosionLakes.hpp"
+    "erosion/ErosionRebound.cpp"
+    "erosion/ErosionRebound.hpp"
+    "erosion/ErosionTimers.cpp"
+    "erosion/ErosionTimers.hpp")
+target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")
+target_link_libraries(planet_erosion_host PUBLIC foundation planet_geo)
+target_compile_definitions(planet_erosion_host PRIVATE "NOMINMAX")
+set_target_properties(planet_erosion_host PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_erosion_host LIBRARY)
+
 add_executable(PlanetErosionPatch
     "erosion/erosion_main.cpp"
+    "erosion/ErosionAmplifyPrep.cpp"
+    "erosion/ErosionAmplifyPrep.hpp"
+    "erosion/ErosionCascade.cpp"
+    "erosion/ErosionCascade.hpp"
+    "erosion/ErosionCascadeGpu.cpp"
+    "erosion/ErosionCascadeGpu.hpp"
+    "erosion/ErosionFft.cpp"
+    "erosion/ErosionFft.hpp"
+    "erosion/ErosionGpu.cpp"
+    "erosion/ErosionGpu.hpp"
     "erosion/ErosionGraph.cpp"
     "erosion/ErosionGraph.hpp"
     "erosion/ErosionIo.cpp"
     "erosion/ErosionIo.hpp"
+    "erosion/ErosionLedger.cpp"
+    "erosion/ErosionLedger.hpp"
+    "erosion/ErosionLevel.cpp"
+    "erosion/ErosionLevel.hpp"
     "erosion/ErosionOptions.cpp"
     "erosion/ErosionOptions.hpp"
     "erosion/ErosionTypes.hpp"
@@ -68,9 +110,86 @@ add_dependencies(PlanetErosionPatch planet_erosion_shaders)
 target_include_directories(PlanetErosionPatch PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetErosionPatch PRIVATE bootstrap_vulkan loom_vulkan planet_geo)
+target_link_libraries(PlanetErosionPatch PRIVATE planet_erosion_host bootstrap_vulkan loom_vulkan planet_geo)
 target_compile_definitions(PlanetErosionPatch PRIVATE
     "NOMINMAX"
     "PLANET_EROSION_MANIFEST=\"$<TARGET_PROPERTY:planet_erosion_shaders,LODESTONE_MANIFEST>\"")
 set_target_properties(PlanetErosionPatch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
+
+# Pure-CPU L0 -> L1 patch extraction transforms and ContentCompiler kinds (no RHI, no Vulkan).
+add_library(planet_patch STATIC
+    "patch/BasinRim.cpp"
+    "patch/BasinRim.hpp"
+    "patch/ContinuumArchive.cpp"
+    "patch/ContinuumArchive.hpp"
+    "patch/PatchIo.cpp"
+    "patch/PatchIo.hpp"
+    "patch/PatchKinds.cpp"
+    "patch/PatchKinds.hpp"
+    "patch/PatchTransforms.cpp"
+    "patch/PatchTransforms.hpp"
+    "patch/PatchTypes.cpp"
+    "patch/PatchTypes.hpp"
+    "patch/TerraneWeld.cpp"
+    "patch/TerraneWeld.hpp")
+target_include_directories(planet_patch PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/patch")
+target_include_directories(planet_patch PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/json/include")
+target_link_libraries(planet_patch PUBLIC foundation planet_geo content_compiler)
+target_compile_definitions(planet_patch PRIVATE "NOMINMAX")
+set_target_properties(planet_patch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_patch LIBRARY)
+
+add_executable(PlanetPatchExtract
+    "patch/patch_main.cpp")
+target_link_libraries(PlanetPatchExtract PRIVATE planet_patch)
+target_compile_definitions(PlanetPatchExtract PRIVATE "NOMINMAX")
+set_target_properties(PlanetPatchExtract PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
+
+# Pure-CPU spherical climate library (no RHI, no Vulkan).
+add_library(planet_climate STATIC
+    "climate/AtmosphereWinds.cpp"
+    "climate/AtmosphereWinds.hpp"
+    "climate/BiomeCohesion.cpp"
+    "climate/BiomeCohesion.hpp"
+    "climate/ClimateIo.cpp"
+    "climate/ClimateIo.hpp"
+    "climate/ClimateKinds.cpp"
+    "climate/ClimateKinds.hpp"
+    "climate/ClimateMath.cpp"
+    "climate/ClimateMath.hpp"
+    "climate/ClimateTypes.cpp"
+    "climate/ClimateTypes.hpp"
+    "climate/Insolation.cpp"
+    "climate/Insolation.hpp"
+    "climate/MoistureLfpm.cpp"
+    "climate/MoistureLfpm.hpp"
+    "climate/OceanCirculation.cpp"
+    "climate/OceanCirculation.hpp"
+    "climate/SeasonalEbm.cpp"
+    "climate/SeasonalEbm.hpp"
+    "climate/SphereMeshFV.cpp"
+    "climate/SphereMeshFV.hpp"
+    "climate/SphereSolver.cpp"
+    "climate/SphereSolver.hpp"
+    "climate/TileDownscale.cpp"
+    "climate/TileDownscale.hpp")
+target_include_directories(planet_climate PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/climate")
+target_link_libraries(planet_climate PUBLIC foundation planet_geo planet_patch content_compiler)
+target_compile_definitions(planet_climate PRIVATE "NOMINMAX")
+if(MSVC)
+    target_compile_options(planet_climate PRIVATE "/arch:AVX2")
+endif()
+set_target_properties(planet_climate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_climate LIBRARY)
+
+add_executable(PlanetClimate
+    "climate/climate_main.cpp")
+target_link_libraries(PlanetClimate PRIVATE planet_climate)
+target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
+set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetClimate LIBRARY)

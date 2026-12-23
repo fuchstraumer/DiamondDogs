@@ -26,7 +26,8 @@ namespace planet_view
 
     inline constexpr loom::FrameTargetKey k_Screen{ "Planet.Screen" };
 
-    // The imports that the graph needs besides the terrain's. Destroy after the graph.
+    // The imports that the graph needs besides the terrain's. The app owns them: read them from the graph before it goes,
+    // and destroy them after it.
     struct GraphImports
     {
         GraphicsResource AtmosphereParams{};
@@ -37,7 +38,10 @@ namespace planet_view
 
     void DeclarePlanetGraph(loom::GraphBuilder& graph, color::TonemapperKind tonemapper, color::DisplayEncoding encoding);
 
-    [[nodiscard]] GraphImports SupplyGraphImports(loom::Graph& graph, ResourceContext& resource_context);
+    // Does not wait: the graph skips the passes that read an import until the import exists
+    void SupplyGraphImports(loom::Graph& graph, ResourceContext& resource_context);
+    // An import that does not exist yet is null here, and the ResourceContext frees it at its shutdown
+    [[nodiscard]] GraphImports GraphImportsOf(const loom::Graph& graph) noexcept;
     void DestroyGraphImports(ResourceContext& resource_context, GraphImports& imports);
 
     // What the per-frame pass constants need

@@ -110,6 +110,16 @@ DD_MATH_FORCEINLINE Vector::Vector(float x, float y, float z) noexcept
 {
 }
 
+DD_MATH_FORCEINLINE Vector Vector::Load(const float* ptr) noexcept
+{
+    return Vector{ DirectX::XMLoadFloat4(reinterpret_cast<const DirectX::XMFLOAT4*>(ptr)) };
+}
+
+DD_MATH_FORCEINLINE void Vector::Store(float* ptr) const noexcept
+{
+    DirectX::XMStoreFloat4(reinterpret_cast<DirectX::XMFLOAT4*>(ptr), data);
+}
+
 DD_MATH_FORCEINLINE Vector::Vector(float x, float y) noexcept
     : data{ DirectX::XMVectorSet(x, y, 0.0f, 0.0f) }
 {

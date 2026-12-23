@@ -1,0 +1,1049 @@
+#include "SeasonalEbm.hpp"
+#include "AtmosphereWinds.hpp"
+#include "ClimateMath.hpp"
+#include "ClimateTypes.hpp"
+#include "Insolation.hpp"
+#include "OceanCirculation.hpp"
+#include "SphereSolver.hpp"
+#include "math/MathWide.hpp"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <numbers>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace planet::climate
+{
+    namespace
+    {
+    constexpr double k_EarthOmega = 7.292115e-5;
+    constexpr double k_EarthPressurePa = 101325.0;
+    constexpr double k_EarthRadiusKm = 6371.0;
+    constexpr double k_SecondsPerYear = 365.25 * 86400.0;
+    constexpr double k_OmegaYear = (2.0 * std::numbers::pi) / k_SecondsPerYear;
+    constexpr double k_RhoWater = 1025.0;
+    constexpr double k_CpWater = 3990.0;
+    constexpr double k_CpAir = 1004.0;
+    constexpr double k_Gravity = 9.81;
+    constexpr double k_Lv = 2.5e6;
+    constexpr double k_LapseRateKPerKm = 6.5;
+    constexpr double k_AlphaAdv = 0.2;
+    constexpr double k_AlphaGyre = 0.5;
+    constexpr double k_UpwellDeltaT = 5.5;
+    constexpr double k_MaxUpwellEffMS = 5.0 / 86400.0;
+    constexpr double k_MaxUpwellCoolWM2 = 150.0;
+    constexpr double k_AlbedoOcean = 0.24;
+    constexpr double k_AlbedoLand = 0.30;
+    constexpr double k_AlbedoIce = 0.58;
+    constexpr double k_LandFreezeC = 0.0;
+    constexpr double k_SeaIceFreezeC = -1.8;
+    constexpr double k_AlbedoRelax = 0.5;
+    constexpr double k_IceDeltaTol = 0.005;
+    constexpr double k_InitialTempC = 15.0;
+    constexpr int32_t k_MaxPicardIters = 6;
+    constexpr int32_t k_MonthCount = 12;
+    constexpr int32_t k_LapStencil = 8;
+    constexpr int32_t k_EdgeCount = 4;
+    constexpr int32_t k_FloatLanes = 8;
+
+    struct EbmContext
+    {
+        const SphereMeshFV& Mesh;
+        const ClimateMask& Mask;
+        const OceanState& Ocean;
+        const WindState& Winds;
+        std::span<const float> SeaIceFrac;
+        std::span<const float> CellDiffusivityD;
+        double AtmosphericHeatCap;
+        double RhoCpOcean;
+        double InvArea;
+        bool HasOcean;
+        bool HasWinds;
+    };
+
+    struct DiffusivityLimits
+    {
+        double Scale;
+        double Cap;
+    };
+
+    struct MonthPhase
+    {
+        float Cos1;
+        float Sin1;
+        float Cos2;
+        float Sin2;
+    };
+
+    DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept;
+    double EffectiveDiffusivity(const GenotypeParams& params,
+                                const DiffusivityLimits& limits,
+                                double t0_c) noexcept;
+    void UpdateCellDiffusivity(const GenotypeParams& params,
+                               std::span<const float> t0_c,
+                               std::vector<float>& out_cell_d,
+                               double& out_mean_d);
+    math::VectorMask8 ByteLanes(std::span<const uint8_t> bytes, size_t first) noexcept;
+    double SumLanes(math::FloatVector8 value) noexcept;
+    MonthPhase BuildMonthPhase(int32_t month) noexcept;
+    bool IsIceFreeOcean(const ClimateMask& mask, std::span<const float> sea_ice_frac, size_t cell) noexcept;
+    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params);
+    void BuildHeatCapacity(const SphereMeshFV& mesh,
+                           const ClimateMask& mask,
+                           std::span<const float> sea_ice_frac,
+                           const GenotypeParams& params,
+                           std::vector<float>& out_c);
+    void BuildUpwellingRhs(const EbmContext& ctx, std::vector<float>& out_upwell_rhs);
+    double AddDiffusionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept;
+    double EdgeAdvectionFluxWPerK(const EbmContext& ctx, size_t cell, size_t edge) noexcept;
+    double AddAdvectionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept;
+    void BuildHarmonicBlock(const ScalarLinearSystem& k0,
+                            std::span<const float> heat_cap,
+                            double harmonic,
+                            Block2LinearSystem& out_block);
+    void BuildEbmOperators(const SphereMeshFV& mesh,
+                           const ClimateMask& mask,
+                           const OceanState& ocean,
+                           const WindState& winds,
+                           std::span<const float> sea_ice_frac,
+                           std::span<const float> heat_cap,
+                           std::span<const float> cell_diffusivity_d,
+                           const GenotypeParams& params,
+                           ScalarLinearSystem& out_k0,
+                           std::vector<float>& out_upwell_rhs,
+                           Block2LinearSystem& out_k1,
+                           Block2LinearSystem& out_k2);
+    void BuildScalarRhs(std::span<const float> forcing,
+                        std::span<const float> upwell_rhs,
+                        double greenhouse_a,
+                        std::vector<float>& out_rhs);
+    ClimateError SolveHarmonicPair(const Block2LinearSystem& sys,
+                                   std::span<const float> f_re,
+                                   std::span<const float> f_im,
+                                   const SolverParams& solver_params,
+                                   Block2SolverWorkspace& workspace,
+                                   std::vector<double>& io_x_re,
+                                   std::vector<double>& io_x_im,
+                                   std::vector<float>& out_re,
+                                   std::vector<float>& out_im);
+    void ReconstructMonthlyTemp(int32_t cell_count,
+                                std::span<const float> t0,
+                                std::span<const float> t1_re,
+                                std::span<const float> t1_im,
+                                std::span<const float> t2_re,
+                                std::span<const float> t2_im,
+                                std::vector<float>& out_monthly);
+    void SubtractLapseRate(std::span<const float> sea_level_c,
+                           std::span<const float> elev_km,
+                           std::span<float> out_surface_c) noexcept;
+    void UpdateAlbedoAndIce(const SphereMeshFV& mesh,
+                            const ClimateMask& mask,
+                            std::span<const float> temp_monthly_c,
+                            double relax,
+                            std::vector<float>& io_albedo_monthly,
+                            std::vector<float>& out_sea_ice_frac,
+                            double& out_mean_ice_frac);
+    void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state);
+    }
+
+double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept
+{
+    return EffectiveDiffusivity(params, ComputeDiffusivityLimits(params), t0_mean_c);
+}
+
+ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
+                                      const GenotypeParams& params,
+                                      const SolverParams& solver_params,
+                                      double diffusivity_d,
+                                      std::span<const float> heat_cap_j_m2_k,
+                                      std::span<const float> f0,
+                                      std::span<const float> f1_re,
+                                      std::span<const float> f1_im,
+                                      std::span<const float> f2_re,
+                                      std::span<const float> f2_im,
+                                      std::vector<float>& out_t0_c,
+                                      std::vector<float>& out_t1_re,
+                                      std::vector<float>& out_t1_im,
+                                      std::vector<float>& out_t2_re,
+                                      std::vector<float>& out_t2_im)
+{
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    if (mesh.CellCount <= 0 || heat_cap_j_m2_k.size() != n || f0.size() != n)
+    {
+        return ClimateError::InvalidDimensions;
+    }
+
+    const ClimateMask emptyMask
+    {
+        std::vector<float>(n, 0.0f),
+        std::vector<uint8_t>(n, 0u),
+        std::vector<uint8_t>(n, 0u),
+    };
+    const OceanState emptyOcean{};
+    const WindState emptyWinds{};
+    const std::vector<float> zeroIce(n, 0.0f);
+    const std::vector<float> cellD(n, static_cast<float>(diffusivity_d));
+
+    ScalarLinearSystem sys0{};
+    Block2LinearSystem sys1{};
+    Block2LinearSystem sys2{};
+    std::vector<float> upwellRhs;
+    BuildEbmOperators(mesh,
+                      emptyMask,
+                      emptyOcean,
+                      emptyWinds,
+                      zeroIce,
+                      heat_cap_j_m2_k,
+                      cellD,
+                      params,
+                      sys0,
+                      upwellRhs,
+                      sys1,
+                      sys2);
+
+    std::vector<float> rhs0;
+    BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
+
+    std::vector<double> x0(n, 0.0);
+    const SolveStats st0 = SolveScalar(sys0, rhs0, x0, solver_params);
+
+    if (st0.Status != ClimateError::Success)
+    {
+        return st0.Status;
+    }
+
+    out_t0_c.resize(n);
+    NarrowToFloat(x0, out_t0_c);
+    out_t1_re.assign(n, 0.0f);
+    out_t1_im.assign(n, 0.0f);
+    out_t2_re.assign(n, 0.0f);
+    out_t2_im.assign(n, 0.0f);
+
+    if (params.TidalLock)
+    {
+        return ClimateError::Success;
+    }
+
+    std::vector<double> x1Re(n, 0.0);
+    std::vector<double> x1Im(n, 0.0);
+    std::vector<double> x2Re(n, 0.0);
+    std::vector<double> x2Im(n, 0.0);
+    Block2SolverWorkspace ws1{};
+    Block2SolverWorkspace ws2{};
+    std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
+
+    const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
+    {
+        if (task_idx == 0)
+        {
+            harmErrs[0] = SolveHarmonicPair(sys1, f1_re, f1_im, solver_params, ws1, x1Re, x1Im, out_t1_re, out_t1_im);
+        }
+        else
+        {
+            harmErrs[1] = SolveHarmonicPair(sys2, f2_re, f2_im, solver_params, ws2, x2Re, x2Im, out_t2_re, out_t2_im);
+        }
+    };
+
+    ParallelFor(2, 2, solveHarm);
+
+    if (harmErrs[0] != ClimateError::Success)
+    {
+        return harmErrs[0];
+    }
+
+    return harmErrs[1];
+}
+
+ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
+                                                   const ClimateMask& mask,
+                                                   const GenotypeParams& params,
+                                                   const SolverParams& solver_params)
+{
+    const auto tStart = std::chrono::steady_clock::now();
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    const size_t monthStride = n * static_cast<size_t>(k_MonthCount);
+
+    if (mesh.CellCount <= 0
+        || mask.ElevKm.size() != n
+        || mask.ConnectedOcean.size() != n
+        || mask.FloodedLake.size() != n)
+    {
+        return std::unexpected(ClimateError::InvalidDimensions);
+    }
+
+    // A1: exact daily-mean insolation harmonics.
+    ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
+
+    if (!harmRes.has_value())
+    {
+        return std::unexpected(harmRes.error());
+    }
+
+    const InsolationHarmonics& harm = *harmRes;
+
+    // A2: initial annual-mean wind guess.
+    ClimateResult<WindState> initWindRes = ComputeInitialAnnualWinds(mesh, mask, params);
+
+    if (!initWindRes.has_value())
+    {
+        return std::unexpected(initWindRes.error());
+    }
+
+    // A3: initial ocean circulation (build cached Stommel hierarchy + island basis once).
+    StommelOceanCache oceanCache{};
+    ClimateResult<OceanState> oceanRes = SolveOceanCirculationWithCache(mesh,
+                                                                        mask,
+                                                                        initWindRes->AnnualWindEast,
+                                                                        initWindRes->AnnualWindNorth,
+                                                                        params,
+                                                                        solver_params,
+                                                                        true,
+                                                                        oceanCache);
+
+    if (!oceanRes.has_value())
+    {
+        return std::unexpected(oceanRes.error());
+    }
+
+    ClimateStateM2 state{};
+    state.Order = mesh.Order;
+    state.CellCount = mesh.CellCount;
+    state.DxKm = mesh.DxM * 0.001;
+    state.Ocean = std::move(*oceanRes);
+    state.Winds = std::move(*initWindRes);
+
+    const std::vector<float> initialAlbedo = BuildInitialAlbedo(mask, params);
+    state.AlbedoMonthly.resize(monthStride);
+
+    for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+    {
+        std::ranges::copy(initialAlbedo, state.AlbedoMonthly.begin() + static_cast<std::ptrdiff_t>(m * n));
+    }
+
+    state.SeaIceFrac.assign(n, params.IceStartCold ? 1.0f : 0.0f);
+    state.T0C.assign(n, static_cast<float>(k_InitialTempC));
+    state.T1Re.assign(n, 0.0f);
+    state.T1Im.assign(n, 0.0f);
+    state.T2Re.assign(n, 0.0f);
+    state.T2Im.assign(n, 0.0f);
+    state.TempMonthlyC.assign(monthStride, static_cast<float>(k_InitialTempC));
+
+    std::vector<float> f0(n, 0.0f);
+    std::vector<float> f1Re(n, 0.0f);
+    std::vector<float> f1Im(n, 0.0f);
+    std::vector<float> f2Re(n, 0.0f);
+    std::vector<float> f2Im(n, 0.0f);
+    std::vector<float> heatCap(n, 0.0f);
+    std::vector<float> cellD(n, 0.0f);
+    std::vector<float> rhs0;
+    std::vector<float> tSlMonthly(monthStride, static_cast<float>(k_InitialTempC));
+    std::vector<double> x0(n, k_InitialTempC);
+    std::vector<double> x1Re(n, 0.0);
+    std::vector<double> x1Im(n, 0.0);
+    std::vector<double> x2Re(n, 0.0);
+    std::vector<double> x2Im(n, 0.0);
+    ScalarSolverWorkspace ws0{};
+    Block2SolverWorkspace ws1{};
+    Block2SolverWorkspace ws2{};
+
+    double prevMeanIce = params.IceStartCold ? 1.0 : 0.0;
+
+    // A4-A5: under-relaxed Picard loop on albedo and per-cell moist diffusivity.
+    for (int32_t pass = 0; pass < k_MaxPicardIters; ++pass)
+    {
+        state.PicardIterations = pass + 1;
+        UpdateCellDiffusivity(params, state.T0C, cellD, state.EffectiveDiffusivityD);
+
+        const ClimateError projErr =
+            ProjectSeasonalForcing(mesh, harm, state.AlbedoMonthly, f0, f1Re, f1Im, f2Re, f2Im);
+
+        if (projErr != ClimateError::Success)
+        {
+            return std::unexpected(projErr);
+        }
+
+        BuildHeatCapacity(mesh, mask, state.SeaIceFrac, params, heatCap);
+
+        ScalarLinearSystem sys0{};
+        Block2LinearSystem sys1{};
+        Block2LinearSystem sys2{};
+        std::vector<float> upwellRhs;
+        BuildEbmOperators(mesh,
+                          mask,
+                          state.Ocean,
+                          state.Winds,
+                          state.SeaIceFrac,
+                          heatCap,
+                          cellD,
+                          params,
+                          sys0,
+                          upwellRhs,
+                          sys1,
+                          sys2);
+
+        BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
+
+        const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, solver_params);
+        const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, solver_params, ws0);
+
+        if (st0.Status != ClimateError::Success)
+        {
+            return std::unexpected(st0.Status);
+        }
+
+        NarrowToFloat(x0, state.T0C);
+
+        if (!params.TidalLock)
+        {
+            std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
+
+            const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
+            {
+                if (task_idx == 0)
+                {
+                    harmErrs[0] = SolveHarmonicPair(sys1,
+                                                    f1Re,
+                                                    f1Im,
+                                                    solver_params,
+                                                    ws1,
+                                                    x1Re,
+                                                    x1Im,
+                                                    state.T1Re,
+                                                    state.T1Im);
+                }
+                else
+                {
+                    harmErrs[1] = SolveHarmonicPair(sys2,
+                                                    f2Re,
+                                                    f2Im,
+                                                    solver_params,
+                                                    ws2,
+                                                    x2Re,
+                                                    x2Im,
+                                                    state.T2Re,
+                                                    state.T2Im);
+                }
+            };
+
+            ParallelFor(2, 2, solveHarm);
+
+            if (harmErrs[0] != ClimateError::Success)
+            {
+                return std::unexpected(harmErrs[0]);
+            }
+
+            if (harmErrs[1] != ClimateError::Success)
+            {
+                return std::unexpected(harmErrs[1]);
+            }
+        }
+
+        // Harmonic reconstruction yields sea-level temperature T_sl; subtract lapse rate once for surface T.
+        ReconstructMonthlyTemp(mesh.CellCount,
+                               state.T0C,
+                               state.T1Re,
+                               state.T1Im,
+                               state.T2Re,
+                               state.T2Im,
+                               tSlMonthly);
+        state.TempMonthlyC.resize(monthStride);
+
+        for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+        {
+            const std::span<const float> seaLevel(tSlMonthly.data() + m * n, n);
+            const std::span<float> surface(state.TempMonthlyC.data() + m * n, n);
+            SubtractLapseRate(seaLevel, mask.ElevKm, surface);
+        }
+
+        double curMeanIce = 0.0;
+        const double relax = (pass == 0) ? 1.0 : k_AlbedoRelax;
+        UpdateAlbedoAndIce(mesh,
+                           mask,
+                           state.TempMonthlyC,
+                           relax,
+                           state.AlbedoMonthly,
+                           state.SeaIceFrac,
+                           curMeanIce);
+
+        if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        {
+            break;
+        }
+
+        prevMeanIce = curMeanIce;
+    }
+
+    // A7: 12 monthly ITCZ, pressure, and frictional-geostrophic winds (driven by sea-level T_sl).
+    ClimateResult<WindState> monthlyWindRes = ComputeMonthlyWinds(mesh, mask, tSlMonthly, params);
+
+    if (!monthlyWindRes.has_value())
+    {
+        return std::unexpected(monthlyWindRes.error());
+    }
+
+    state.Winds = std::move(*monthlyWindRes);
+
+    // A9: one outer refresh of Stommel/Ekman reusing cached MG hierarchy and island basis.
+    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculationWithCache(mesh,
+                                                                            mask,
+                                                                            state.Winds.AnnualWindEast,
+                                                                            state.Winds.AnnualWindNorth,
+                                                                            params,
+                                                                            solver_params,
+                                                                            true,
+                                                                            oceanCache);
+
+    if (oceanRefresh.has_value())
+    {
+        state.Ocean = std::move(*oceanRefresh);
+    }
+
+    SummarizeTemperatures(mask, state);
+
+    const auto tEnd = std::chrono::steady_clock::now();
+    state.SolveTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+
+    return state;
+}
+
+    namespace
+    {
+    DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept
+    {
+        // Vladilo et al. (2015) genotype scaling: (p/p0)^0.4 * (Omega/Omega0)^-0.8 * (R/R0)^-1.2.
+        const double pRatio = std::max(params.SurfacePressurePa, 100.0) / k_EarthPressurePa;
+        const double oRatio = std::max(std::abs(params.RotationRateRadS), 1.0e-12) / k_EarthOmega;
+        const double rRatio = std::max(params.RadiusKm, 100.0) / k_EarthRadiusKm;
+        const double scale = std::pow(pRatio, 0.4) * std::pow(oRatio, -0.8) * std::pow(rRatio, -1.2);
+
+        // Cap so diffusion length R * sqrt(D / B) <= 1.2 * R.
+        return DiffusivityLimits{ scale, 1.44 * std::max(params.OlrB, 0.1) };
+    }
+
+    double EffectiveDiffusivity(const GenotypeParams& params,
+                                const DiffusivityLimits& limits,
+                                double t0_c) noexcept
+    {
+        double dVal = params.UseMoistD ? params.DryDiffusivityForMoistWPerM2K : params.BaseDiffusivityWPerM2K;
+
+        if (params.UseMoistD)
+        {
+            const double tempK = std::clamp(t0_c + 273.15, 200.0, 360.0);
+            const double moistFactor = (k_Lv * params.RelHumidity / k_CpAir) * DqStarDT(tempK);
+            dVal *= (1.0 + std::max(0.0, moistFactor));
+        }
+
+        return std::clamp(dVal * limits.Scale, 0.05, limits.Cap);
+    }
+
+    void UpdateCellDiffusivity(const GenotypeParams& params,
+                               std::span<const float> t0_c,
+                               std::vector<float>& out_cell_d,
+                               double& out_mean_d)
+    {
+        const DiffusivityLimits limits = ComputeDiffusivityLimits(params);
+        double sumD = 0.0;
+
+        for (size_t i = 0; i < t0_c.size(); ++i)
+        {
+            const double cellD = EffectiveDiffusivity(params, limits, static_cast<double>(t0_c[i]));
+            out_cell_d[i] = static_cast<float>(cellD);
+            sumD += cellD;
+        }
+
+        out_mean_d = sumD / static_cast<double>(t0_c.size());
+    }
+
+    math::VectorMask8 ByteLanes(std::span<const uint8_t> bytes, size_t first) noexcept
+    {
+        return math::VectorMask8::LoadBytes(bytes.data() + first);
+    }
+
+    double SumLanes(math::FloatVector8 value) noexcept
+    {
+        std::array<float, k_FloatLanes> lanes{};
+        value.Store(lanes.data());
+        double sum = 0.0;
+
+        for (float lane : lanes)
+        {
+            sum += static_cast<double>(lane);
+        }
+
+        return sum;
+    }
+
+    MonthPhase BuildMonthPhase(int32_t month) noexcept
+    {
+        const double phase = (2.0 * std::numbers::pi * static_cast<double>(month)) / k_MonthCount;
+
+        return MonthPhase{ static_cast<float>(std::cos(phase)),
+                           static_cast<float>(std::sin(phase)),
+                           static_cast<float>(std::cos(2.0 * phase)),
+                           static_cast<float>(std::sin(2.0 * phase)) };
+    }
+
+    bool IsIceFreeOcean(const ClimateMask& mask, std::span<const float> sea_ice_frac, size_t cell) noexcept
+    {
+        return mask.ConnectedOcean[cell] != 0u && sea_ice_frac[cell] < 0.5f;
+    }
+
+    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params)
+    {
+        std::vector<float> albedo(mask.ConnectedOcean.size());
+
+        for (size_t i = 0; i < albedo.size(); ++i)
+        {
+            const bool isOcean = (mask.ConnectedOcean[i] != 0u);
+            albedo[i] = static_cast<float>(params.IceStartCold ? k_AlbedoIce
+                                                               : (isOcean ? k_AlbedoOcean : k_AlbedoLand));
+        }
+
+        return albedo;
+    }
+
+    void BuildHeatCapacity(const SphereMeshFV& mesh,
+                           const ClimateMask& mask,
+                           std::span<const float> sea_ice_frac,
+                           const GenotypeParams& params,
+                           std::vector<float>& out_c)
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        out_c.resize(n);
+
+        const float cLand = static_cast<float>(params.LandHeatCapJPerM2K);
+        const float cOcean = static_cast<float>(k_RhoWater * k_CpWater * params.OceanMixedLayerM);
+        const float cLake = static_cast<float>(k_RhoWater * k_CpWater * params.ShallowLakeM);
+        const math::FloatVector8 vOcean = math::FloatVector8::Replicate(cOcean);
+        const math::FloatVector8 vLake = math::FloatVector8::Replicate(cLake);
+        const math::FloatVector8 vLand = math::FloatVector8::Replicate(cLand);
+        const math::FloatVector8 vIce = math::FloatVector8::Replicate(2.0f * cLand);
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 iceF = math::FloatVector8::Load(sea_ice_frac.data() + i);
+            const math::FloatVector8 oceanC = (one - iceF).MultiplyAdd(vOcean, iceF * vIce);
+            const math::FloatVector8 landC = math::Select(ByteLanes(mask.FloodedLake, i), vLand, vLake);
+
+            math::Select(ByteLanes(mask.ConnectedOcean, i), landC, oceanC).Store(out_c.data() + i);
+        }
+    }
+
+    void BuildUpwellingRhs(const EbmContext& ctx, std::vector<float>& out_upwell_rhs)
+    {
+        // Strictly energy-conserving ocean upwelling redistribution (sum_{ocean} out_upwell_rhs == 0).
+        // Prevents the Picard thermal ratchet where uncompensated -5.5 K cooling drains global heat.
+        const size_t n = ctx.SeaIceFrac.size();
+        double totalCoolW = 0.0;
+        double totalReturnWeight = 0.0;
+        std::vector<double> returnWeight(n, 0.0);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (!IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, i))
+            {
+                continue;
+            }
+
+            const double wE = static_cast<double>(ctx.Ocean.UpwellingMS[i]);
+
+            if (wE > 0.0)
+            {
+                const double wEff = std::min(wE, k_MaxUpwellEffMS);
+                const double coolWM2 = std::min(ctx.RhoCpOcean * wEff * k_UpwellDeltaT, k_MaxUpwellCoolWM2);
+                out_upwell_rhs[i] = static_cast<float>(-coolWM2);
+                totalCoolW += coolWM2;
+            }
+            else
+            {
+                const double wDown = std::min(-wE, k_MaxUpwellEffMS) + 1.0e-7;
+                returnWeight[i] = wDown;
+                totalReturnWeight += wDown;
+            }
+        }
+
+        if (totalCoolW <= 0.0 || totalReturnWeight <= 0.0)
+        {
+            return;
+        }
+
+        const double scale = totalCoolW / totalReturnWeight;
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (returnWeight[i] > 0.0)
+            {
+                out_upwell_rhs[i] = static_cast<float>(returnWeight[i] * scale);
+            }
+        }
+    }
+
+    double AddDiffusionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept
+    {
+        const double radiusSq = ctx.Mesh.RadiusM * ctx.Mesh.RadiusM;
+        const double kI = static_cast<double>(ctx.CellDiffusivityD[cell]) * radiusSq;
+        double diagSum = 0.0;
+
+        for (size_t e = 0; e < k_LapStencil; ++e)
+        {
+            const size_t nb = static_cast<size_t>(ctx.Mesh.LapNbr[e][cell]);
+            const double kNb = static_cast<double>(ctx.CellDiffusivityD[nb]) * radiusSq;
+            const double kEdge = (kI + kNb > 0.0) ? ((2.0 * kI * kNb) / (kI + kNb)) : 0.0;
+            const double w = kEdge * static_cast<double>(ctx.Mesh.LapGeom[e][cell]);
+            io_k0.Off[e][cell] = static_cast<float>(-w);
+            diagSum += w;
+        }
+
+        return diagSum;
+    }
+
+    double EdgeAdvectionFluxWPerK(const EbmContext& ctx, size_t cell, size_t edge) noexcept
+    {
+        const int32_t nb = ctx.Mesh.EdgeNbr[edge][cell];
+        const size_t snb = static_cast<size_t>(nb);
+        const EdgeOutwardUnit unit = ComputeEdgeOutwardUnit(ctx.Mesh, static_cast<int32_t>(cell), nb);
+        const double edgeScale = static_cast<double>(ctx.Mesh.EdgeLenM[edge][cell]) * ctx.InvArea;
+        double fluxWPerK = 0.0;
+
+        if (ctx.HasWinds)
+        {
+            const double ue = 0.5 * (static_cast<double>(ctx.Winds.AnnualWindEast[cell])
+                + static_cast<double>(ctx.Winds.AnnualWindEast[snb]));
+            const double un = 0.5 * (static_cast<double>(ctx.Winds.AnnualWindNorth[cell])
+                + static_cast<double>(ctx.Winds.AnnualWindNorth[snb]));
+            fluxWPerK += ctx.AtmosphericHeatCap * (ue * unit.East + un * unit.North) * edgeScale;
+        }
+
+        const bool oceanLink = IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, cell)
+            && IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, snb);
+
+        if (ctx.HasOcean && oceanLink)
+        {
+            const OceanState& ocean = ctx.Ocean;
+            const double ve = 0.5 * (static_cast<double>(ocean.GyreVelEast[cell])
+                + static_cast<double>(ocean.GyreVelEast[snb])) * k_AlphaGyre
+                + 0.5 * (static_cast<double>(ocean.EkmanEast[cell])
+                         + static_cast<double>(ocean.EkmanEast[snb]));
+            const double vn = 0.5 * (static_cast<double>(ocean.GyreVelNorth[cell])
+                + static_cast<double>(ocean.GyreVelNorth[snb])) * k_AlphaGyre
+                + 0.5 * (static_cast<double>(ocean.EkmanNorth[cell])
+                         + static_cast<double>(ocean.EkmanNorth[snb]));
+            fluxWPerK += ctx.RhoCpOcean * (ve * unit.East + vn * unit.North) * edgeScale;
+        }
+
+        return fluxWPerK;
+    }
+
+    double AddAdvectionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept
+    {
+        // Upwind atmospheric and ocean advection over the 4 cardinal edges.
+        const bool oceanActive = ctx.HasOcean && IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, cell);
+        double inflowSum = 0.0;
+
+        if (!ctx.HasWinds && !oceanActive)
+        {
+            return inflowSum;
+        }
+
+        for (size_t e = 0; e < k_EdgeCount; ++e)
+        {
+            const double fluxWPerK = EdgeAdvectionFluxWPerK(ctx, cell, e);
+
+            // Upwind advective form u . grad(T): only inflow edges (flux < 0) contribute.
+            // Keeps row sum of diffusion + advection == 0 (M-matrix, zero fake divergence heating).
+            if (fluxWPerK >= 0.0)
+            {
+                continue;
+            }
+
+            for (size_t s = 0; s < k_LapStencil; ++s)
+            {
+                if (io_k0.Nbr[s][cell] == ctx.Mesh.EdgeNbr[e][cell])
+                {
+                    io_k0.Off[s][cell] += static_cast<float>(fluxWPerK);
+                    inflowSum += fluxWPerK;
+                    break;
+                }
+            }
+        }
+
+        return inflowSum;
+    }
+
+    void BuildHarmonicBlock(const ScalarLinearSystem& k0,
+                            std::span<const float> heat_cap,
+                            double harmonic,
+                            Block2LinearSystem& out_block)
+    {
+        const size_t n = heat_cap.size();
+        out_block.Order = k0.Order;
+        out_block.CellCount = k0.CellCount;
+        out_block.StencilSize = k_LapStencil;
+        out_block.SharedOffDiagonal = true;
+        out_block.D00 = k0.Diag;
+        out_block.D11 = k0.Diag;
+        out_block.D01.resize(n);
+        out_block.D10.resize(n);
+
+        const float rateF = static_cast<float>(harmonic * k_OmegaYear);
+        const math::FloatVector8 rate = math::FloatVector8::Replicate(rateF);
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 wC = rate * math::FloatVector8::Load(heat_cap.data() + i);
+
+            (math::FloatVector8::Zero() - wC).Store(out_block.D01.data() + i);
+            wC.Store(out_block.D10.data() + i);
+        }
+
+        for (size_t e = 0; e < k_LapStencil; ++e)
+        {
+            out_block.Nbr[e] = k0.Nbr[e];
+            out_block.Off00[e] = k0.Off[e];
+        }
+    }
+
+    void BuildEbmOperators(const SphereMeshFV& mesh,
+                           const ClimateMask& mask,
+                           const OceanState& ocean,
+                           const WindState& winds,
+                           std::span<const float> sea_ice_frac,
+                           std::span<const float> heat_cap,
+                           std::span<const float> cell_diffusivity_d,
+                           const GenotypeParams& params,
+                           ScalarLinearSystem& out_k0,
+                           std::vector<float>& out_upwell_rhs,
+                           Block2LinearSystem& out_k1,
+                           Block2LinearSystem& out_k2)
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        const EbmContext ctx{ mesh,
+                              mask,
+                              ocean,
+                              winds,
+                              sea_ice_frac,
+                              cell_diffusivity_d,
+                              k_AlphaAdv * (params.SurfacePressurePa / k_Gravity) * k_CpAir,
+                              k_RhoWater * k_CpWater,
+                              1.0 / mesh.CellAreaM2,
+                              !ocean.GyreVelEast.empty(),
+                              !winds.AnnualWindEast.empty() };
+
+        out_k0.Order = mesh.Order;
+        out_k0.CellCount = mesh.CellCount;
+        out_k0.StencilSize = k_LapStencil;
+        out_k0.Diag.assign(n, static_cast<float>(params.OlrB));
+        out_upwell_rhs.assign(n, 0.0f);
+
+        for (size_t e = 0; e < k_LapStencil; ++e)
+        {
+            out_k0.Nbr[e] = mesh.LapNbr[e];
+            out_k0.Off[e].assign(n, 0.0f);
+        }
+
+        if (ctx.HasOcean)
+        {
+            BuildUpwellingRhs(ctx, out_upwell_rhs);
+        }
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double diffusion = AddDiffusionRow(ctx, i, out_k0);
+            const double inflow = AddAdvectionRow(ctx, i, out_k0);
+
+            out_k0.Diag[i] = static_cast<float>(params.OlrB + diffusion - inflow);
+        }
+
+        // k=1 and k=2 complex harmonic block2 operators share the same real part.
+        BuildHarmonicBlock(out_k0, heat_cap, 1.0, out_k1);
+        BuildHarmonicBlock(out_k0, heat_cap, 2.0, out_k2);
+    }
+
+    void BuildScalarRhs(std::span<const float> forcing,
+                        std::span<const float> upwell_rhs,
+                        double greenhouse_a,
+                        std::vector<float>& out_rhs)
+    {
+        const size_t n = forcing.size();
+        out_rhs.resize(n);
+
+        const math::FloatVector8 vA = math::FloatVector8::Replicate(static_cast<float>(greenhouse_a));
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 net = math::FloatVector8::Load(forcing.data() + i) - vA;
+
+            (net + math::FloatVector8::Load(upwell_rhs.data() + i)).Store(out_rhs.data() + i);
+        }
+    }
+
+    ClimateError SolveHarmonicPair(const Block2LinearSystem& sys,
+                                   std::span<const float> f_re,
+                                   std::span<const float> f_im,
+                                   const SolverParams& solver_params,
+                                   Block2SolverWorkspace& workspace,
+                                   std::vector<double>& io_x_re,
+                                   std::vector<double>& io_x_im,
+                                   std::vector<float>& out_re,
+                                   std::vector<float>& out_im)
+    {
+        float maxAbs = 0.0f;
+
+        for (size_t i = 0u; i < f_re.size(); ++i)
+        {
+            maxAbs = std::max(maxAbs, std::abs(f_re[i]));
+            maxAbs = std::max(maxAbs, std::abs(f_im[i]));
+        }
+
+        if (maxAbs <= 1e-6f)
+        {
+            std::ranges::fill(io_x_re, 0.0);
+            std::ranges::fill(io_x_im, 0.0);
+            std::ranges::fill(out_re, 0.0f);
+            std::ranges::fill(out_im, 0.0f);
+            return ClimateError::Success;
+        }
+
+        const Block2MgHierarchy hierarchy = BuildBlock2MgHierarchy(sys, solver_params);
+        const SolveStats stats =
+            SolveBlock2WithHierarchy(hierarchy, f_re, f_im, io_x_re, io_x_im, solver_params, workspace);
+
+        if (stats.Status != ClimateError::Success)
+        {
+            return stats.Status;
+        }
+
+        NarrowToFloat(io_x_re, out_re);
+        NarrowToFloat(io_x_im, out_im);
+
+        return ClimateError::Success;
+    }
+
+    void ReconstructMonthlyTemp(int32_t cell_count,
+                                std::span<const float> t0,
+                                std::span<const float> t1_re,
+                                std::span<const float> t1_im,
+                                std::span<const float> t2_re,
+                                std::span<const float> t2_im,
+                                std::vector<float>& out_monthly)
+    {
+        const size_t n = static_cast<size_t>(cell_count);
+        out_monthly.resize(n * static_cast<size_t>(k_MonthCount));
+
+        for (int32_t m = 0; m < k_MonthCount; ++m)
+        {
+            const MonthPhase phase = BuildMonthPhase(m);
+            const math::FloatVector8 c1 = math::FloatVector8::Replicate(phase.Cos1);
+            const math::FloatVector8 s1 = math::FloatVector8::Replicate(phase.Sin1);
+            const math::FloatVector8 c2 = math::FloatVector8::Replicate(phase.Cos2);
+            const math::FloatVector8 s2 = math::FloatVector8::Replicate(phase.Sin2);
+            float* out = out_monthly.data() + static_cast<size_t>(m) * n;
+
+            for (size_t i = 0; i < n; i += k_FloatLanes)
+            {
+                const math::FloatVector8 first = math::FloatVector8::Load(t1_re.data() + i) * c1
+                    - math::FloatVector8::Load(t1_im.data() + i) * s1;
+                const math::FloatVector8 second = math::FloatVector8::Load(t2_re.data() + i) * c2
+                    - math::FloatVector8::Load(t2_im.data() + i) * s2;
+
+                (math::FloatVector8::Load(t0.data() + i) + first + second).Store(out + i);
+            }
+        }
+    }
+
+    void SubtractLapseRate(std::span<const float> sea_level_c,
+                           std::span<const float> elev_km,
+                           std::span<float> out_surface_c) noexcept
+    {
+        const math::FloatVector8 lapse = math::FloatVector8::Replicate(static_cast<float>(k_LapseRateKPerKm));
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+
+        for (size_t i = 0; i < sea_level_c.size(); i += k_FloatLanes)
+        {
+            const math::FloatVector8 elevPos = math::FloatVector8::Load(elev_km.data() + i).Max(zero);
+
+            const math::FloatVector8 seaLevel = math::FloatVector8::Load(sea_level_c.data() + i);
+            (seaLevel - lapse * elevPos).Store(out_surface_c.data() + i);
+        }
+    }
+
+    void UpdateAlbedoAndIce(const SphereMeshFV& mesh,
+                            const ClimateMask& mask,
+                            std::span<const float> temp_monthly_c,
+                            double relax,
+                            std::vector<float>& io_albedo_monthly,
+                            std::vector<float>& out_sea_ice_frac,
+                            double& out_mean_ice_frac)
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        out_sea_ice_frac.assign(n, 0.0f);
+
+        const math::FloatVector8 vRelax = math::FloatVector8::Replicate(static_cast<float>(relax));
+        const math::FloatVector8 seaFreeze =
+            math::FloatVector8::Replicate(static_cast<float>(k_SeaIceFreezeC));
+        const math::FloatVector8 landFreeze =
+            math::FloatVector8::Replicate(static_cast<float>(k_LandFreezeC));
+        const math::FloatVector8 oceanAlbedo =
+            math::FloatVector8::Replicate(static_cast<float>(k_AlbedoOcean));
+        const math::FloatVector8 landAlbedo = math::FloatVector8::Replicate(static_cast<float>(k_AlbedoLand));
+        const math::FloatVector8 iceAlbedo = math::FloatVector8::Replicate(static_cast<float>(k_AlbedoIce));
+        const math::FloatVector8 monthCount = math::FloatVector8::Replicate(static_cast<float>(k_MonthCount));
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+        double totalIceMonths = 0.0;
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::VectorMask8 ocean = ByteLanes(mask.ConnectedOcean, i);
+            const math::FloatVector8 threshold = math::Select(ocean, landFreeze, seaFreeze);
+            const math::FloatVector8 iceFreeAlbedo = math::Select(ocean, landAlbedo, oceanAlbedo);
+            math::FloatVector8 iceMonths = zero;
+
+            for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+            {
+                const size_t idx = m * n + i;
+                const math::VectorMask8 frozen = math::FloatVector8::Load(temp_monthly_c.data() + idx)
+                                                     .CompareLess(threshold);
+                const math::FloatVector8 target = math::Select(frozen, iceFreeAlbedo, iceAlbedo);
+                const math::FloatVector8 cur = math::FloatVector8::Load(io_albedo_monthly.data() + idx);
+
+                vRelax.MultiplyAdd(target - cur, cur).Store(io_albedo_monthly.data() + idx);
+                iceMonths = iceMonths + math::Select(frozen, zero, one);
+            }
+
+            math::Select(ocean, zero, iceMonths / monthCount).Store(out_sea_ice_frac.data() + i);
+            totalIceMonths += SumLanes(iceMonths);
+        }
+
+        out_mean_ice_frac = totalIceMonths / (static_cast<double>(k_MonthCount) * static_cast<double>(n));
+    }
+
+    void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state)
+    {
+        // T0C is sea-level reduced; subtract lapse rate once for surface TempMeanC.
+        const size_t n = state.T0C.size();
+        state.TempSeaLevelC = state.T0C;
+        state.TempMeanC.resize(n);
+        state.TempAmpC.resize(n);
+        SubtractLapseRate(state.T0C, mask.ElevKm, state.TempMeanC);
+
+        const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 re = math::FloatVector8::Load(state.T1Re.data() + i);
+            const math::FloatVector8 im = math::FloatVector8::Load(state.T1Im.data() + i);
+
+            (two * re.MultiplyAdd(re, im * im).Sqrt()).Store(state.TempAmpC.data() + i);
+        }
+    }
+    }
+}

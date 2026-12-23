@@ -2,24 +2,33 @@
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
+#include "DeviceCapability.hpp"
+#include "DeviceRequirements.hpp"
 #include "DeviceStage.hpp"
 #include "GraphBuilder.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
+#include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "PathListBuilder.hpp"
 #include "PassStatements.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceFlags.hpp"
+#include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderProgram.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace

@@ -338,6 +338,14 @@ public:
     DoubleVector& operator=(const DoubleVector&) noexcept = default;
     DoubleVector& operator=(DoubleVector&&) noexcept = default;
 
+    // Four consecutive elements, with no alignment requirement. The float and int32 forms convert.
+    [[nodiscard]] static DoubleVector Load(const double* ptr) noexcept;
+    [[nodiscard]] static DoubleVector LoadFloat(const float* ptr) noexcept;
+    void Store(double* ptr) const noexcept;
+    void StoreFloat(float* ptr) const noexcept;
+    // Truncates toward zero, as static_cast does. Each lane must fit in an int32_t.
+    void StoreInt32(int32_t* ptr) const noexcept;
+
     [[nodiscard]] double x() const noexcept;
     [[nodiscard]] double y() const noexcept;
     [[nodiscard]] double z() const noexcept;

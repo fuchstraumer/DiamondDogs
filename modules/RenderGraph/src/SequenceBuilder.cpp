@@ -189,15 +189,8 @@ namespace loom
     PassKey SequenceBuilder::iterationKey(PassKey family, uint32_t index)
     {
         const std::string name = std::format("{}.{}", family.Name, index);
-        const std::optional<PassKey> key = PassKey::FromName(*graph, name);
-
         // The family's own key is Module.Name, so the iteration key is too
-        if (!key.has_value())
-        {
-            return family;
-        }
-
-        return *key;
+        return PassKey::FromName(*graph, name);
     }
 
     std::unique_ptr<SequenceRecord> SequenceBuilder::takeRecord() noexcept

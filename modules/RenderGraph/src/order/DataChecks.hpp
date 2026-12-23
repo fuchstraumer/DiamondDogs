@@ -48,6 +48,8 @@ namespace loom::order
     // LM507: a RunIf pass that writes a resource with history. A skipped pass would leave the ring's copy for this
     // frame stale, while the ring still advances.
     void CheckPredicatedHistoryWrites(OrderContext& context);
+    // LM508: a pass that writes a CpuAccess::Upload buffer
+    void CheckHostRowWrites(OrderContext& context);
     // The ring depth of a declared buffer or image; 0 for an import, a sampler and a frame target
     int32_t HistoryDepthOfSlot(const OrderContext& context, ResourceSlot slot);
     // A writer whose run policy is not EveryFrame keeps its contents across frames, so they exist at frame start.

@@ -51,6 +51,58 @@ layer (bare hard rock makes little soil and creeps slowly; clay-rich beds creep 
 29 degrees (55 with uniform kd 0.05), flows p99 51, bole exposure 4 % to 13 %. The bole widens into ledges between
 the flow cliffs: the stair steps of a trap landscape. The C++ and Slang strata copies do not carry `diffusivity` yet.
 
+## Running and looking at runs (2026-12-20)
+
+All commands run in PowerShell from `applications\PlanetGen\scripts\erosion`. `$R` is the run folder.
+
+Build (one build per tree; never stop one):
+
+```powershell
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build C:\SoftwareDev\DiamondDogs\build\ninja-clang-cl --config Release --target PlanetErosionPatch'
+```
+
+Run cand1 through the cascade (about 3 minutes). The base flags are in `run_cand1.ps1`; the second argument adds
+flags. The current best set:
+
+```powershell
+.\run_cand1.ps1 mytry '--fine-diffusivity=0.25 --anchor-block=8 --audit'
+```
+
+Knobs worth trying: `--anchor-block=0|8|16`, `--lakes=0|1`, `--lake-evap-m=F` (0 = every hollow full, 3+ = a dry
+world), `--lake-seep-scale=F`, `--fine-diffusivity=F`, `--orographic-strength=F`, `--sea-level-temp-c=F`. The log
+`<name>.log` has the ledger table (`--audit`; every row must end in `breaks 0`), and the `lakes (last update)` and
+`anchor` lines per level.
+
+Check it:
+
+```powershell
+$R = "..\..\..\..\build\planetgen_captures\runs\mytry"
+py -3.13 drift_check.py $R
+py -3.13 test_erosion_passes.py
+```
+
+DEM comparison sheet and metrics (levels go last; the tools assume 3 levels):
+
+```powershell
+$B = "..\..\..\..\build\planetgen_captures\2026-12-19\dem_baselines"
+py -3.13 ..\dem_baseline\tint_dem.py sheet --out "$R\sheet.png" --tile-size 384 "$B\nz_southern_alps" "$B\sierra_nevada" $R --levels 0 1 2
+py -3.13 ..\dem_baseline\measure_dem.py "$B\nz_southern_alps" "$B\sierra_nevada" $R --md-out "$R\metrics.md" --levels 1 2
+```
+
+Native tint images (one per level; dx 1250, 312.5, 156.25 m):
+
+```powershell
+py -3.13 ..\dem_baseline\tint_dem.py tile --input "$R\level_1\height_m.npy" --dx 312.5 --size 512 --out "$R\L1.png"
+```
+
+Lake maps (topographic, lakes by depth; `--scale 2` doubles the size):
+
+```powershell
+py -3.13 lake_map.py "$R\level_0" --out "$R\L0_lakes.png" --contour-m 200
+py -3.13 lake_map.py "$R\level_1" --out "$R\L1_lakes.png" --contour-m 100
+py -3.13 lake_map.py "$R\level_2" --out "$R\L2_lakes.png" --contour-m 50
+```
+
 ## Known limits
 
 - **Margin:** `--margin` cuts the patch larger and crops the results, so the fixed patch edges (and the rim they

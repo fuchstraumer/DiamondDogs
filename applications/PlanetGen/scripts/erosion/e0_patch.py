@@ -89,6 +89,9 @@ def read_frame(run_dir, index, name, frame, stride=1):
 
 
 def elevation_km(run_dir, index, frame):
+    if "elevation_file" in index:
+        return read_frame(run_dir, index, index["elevation_file"], frame) - index["frames"][frame]["sea_level_km"]
+
     law = index["elevation"]
     t = read_frame(run_dir, index, "T_frames.f32", frame)
     airy = (t - law["t0_km"]) * law["elev_per_t"]
@@ -308,6 +311,23 @@ def main() -> int:
     ):
         if key in index:
             patch[out_key] = sample(read_frame(args.run, index, index[key], frame)).astype(np.float32)
+
+    edot = read_frame(args.run, index, "edot_frames.f32", frame)
+    volc = read_frame(args.run, index, "volc_frames.f32", frame)
+    lip = read_frame(args.run, index, "lip_frames.f32", frame)
+    basin_fill = read_frame(args.run, index, index["basin_fill_file"], frame)
+    peak_burial = read_frame(args.run, index, index["peak_burial_file"], frame)
+    terrane_cells = read_frame(args.run, index, index["terrane_id_file"], frame)
+    patch["edot_per_my"] = sample(edot).astype(np.float32)
+    volc_before = read_frame(args.run, index, "volc_frames.f32", frame - 1)
+    patch["volc_frac"] = np.clip(sample(volc / np.maximum(t, 1.0)), 0.0, 1.0).astype(np.float32)
+    patch["volc_km"] = sample(volc).astype(np.float32)
+    patch["volc_growth_km_my"] = sample((volc - volc_before) / (times[frame] - times[frame - 1])).astype(np.float32)
+    patch["lip_km"] = sample(lip).astype(np.float32)
+    patch["basin_fill_km"] = sample(basin_fill).astype(np.float32)
+    patch["exhumation_km"] = sample(np.maximum(peak_burial - t, 0.0)).astype(np.float32)
+    # Terrane is a category: take the nearest cell, so that sampling does not blend two terranes.
+    patch["terrane_id"] = terrane_cells[hp.lonlat_to_healpix(lon_q, lat_q)].astype(np.float32)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     np.savez_compressed(args.out, **patch)
     up = patch["uplift_mm_yr"]

@@ -22,6 +22,108 @@ internal void AccumStreamNbr(float h_self, float h_nbr, uint w_byte, float rate_
     }
 }
 
+// Channel head (Montgomery and Dietrich): a channel starts where A S^2 passes C, so steep ground starts channels at a
+// small area and gentle ground needs a large one. Large rivers cut on any slope, so a cell past the area limit always
+// cuts. S is the steepest D8 descent of the step's start height, so the implicit solve stays linear. Below the head,
+// diffusion and talus shape the hillslope. Smooth ramps, so the head makes no grid lines.
+internal float ChannelHeadWeight(uint x, uint y, uint idx, float area)
+{
+    const float headC = Uniforms.ChannelHeadCM2;
+    const float headA = Uniforms.ChannelHeadAreaM2;
+
+    if (headC <= 0.0 && headA <= 0.0)
+    {
+        return 1.0;
+    }
+
+    const float hSelf = TotalHIn[idx];
+    float slope = 0.0;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const int nx = int(x) + k_D8Offset[k].x;
+        const int ny = int(y) + k_D8Offset[k].y;
+
+        if (nx >= 0 && ny >= 0 && nx < int(Uniforms.Width) && ny < int(Uniforms.Height))
+        {
+            const float drop = hSelf - TotalHIn[CellIndex(uint(nx), uint(ny), Uniforms.Width)];
+            slope = max(slope, drop * Uniforms.InvDxM / k_D8DistScale[k]);
+        }
+    }
+
+    const float bySlope = (headC > 0.0) ? smoothstep(0.5, 2.0, (area * slope * slope) / headC) : 0.0;
+    const float byArea = (headA > 0.0) ? smoothstep(0.5 * headA, 1.5 * headA, area) : 0.0;
+    return max(bySlope, byArea);
+}
+
+// The square root of the drainage area that a cut meets on its way through the cell. A cut moves up a stream at K sqrt(A),
+// so it needs the integral of ds / (K sqrt(A)) to cross the cell, and the cell gets the constant value with the same
+// crossing time. With the area at the outlet in its place, a large cell crossed its small headwaters at the speed of the
+// stream below them, and walls wore back faster on a coarse level (README, "Headwaters inside a cell").
+//
+// Two cases, mixed by what the two cells beside the way of the water carry:
+// - A river: the cells beside it carry little. Its area grows with the distance s from the divide as areaIn + s^2.
+// - Lanes: the cells beside it carry as much. Down a wall the water runs in lanes that are one cell wide at every cell
+//   size, so a large cell stands for several streams. One of them has the width laneM and the area areaIn / n + laneM s.
+// Slopes shorter than HeadwaterM have no stream and count as one step at that length.
+internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
+{
+    const float headM = Uniforms.HeadwaterM;
+    const float dx = Uniforms.DxM;
+
+    if (headM <= 0.0 || dx <= headM || area <= 0.0)
+    {
+        return sqrt(area);
+    }
+
+    const float hSelf = TotalHIn[idx];
+    float steepest = 0.0;
+    int way = 0;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const int2 next = clamp(int2(int(x), int(y)) + k_D8Offset[k], int2(0, 0), int2(int(Uniforms.Width) - 1, int(Uniforms.Height) - 1));
+        const float drop = hSelf - TotalHIn[CellIndex(uint(next.x), uint(next.y), Uniforms.Width)];
+        const float slope = drop * Uniforms.InvDxM / k_D8DistScale[k];
+
+        if (slope > steepest)
+        {
+            steepest = slope;
+            way = k;
+        }
+    }
+
+    float beside = 0.0;
+
+    [unroll]
+    for (int side = 2; side <= 6; side += 4)
+    {
+        const int2 cell = int2(int(x), int(y)) + k_D8Offset[(way + side) & 7];
+
+        if (cell.x >= 0 && cell.y >= 0 && cell.x < int(Uniforms.Width) && cell.y < int(Uniforms.Height))
+        {
+            beside += 0.5 * min(DrainAreaIn[CellIndex(uint(cell.x), uint(cell.y), Uniforms.Width)] / area, 1.0);
+        }
+    }
+
+    const float areaIn = max(area - Uniforms.CellAreaM2, 0.0);
+    // asinh(dx / r) - asinh(headM / r) with r = sqrt(areaIn), written so that areaIn = 0 is allowed
+    const float riverGrowth = log((dx + sqrt((dx * dx) + areaIn)) / (headM + sqrt((headM * headM) + areaIn)));
+    const float riverTime = riverGrowth + (headM / sqrt(areaIn + (headM * headM)));
+    // Gentle ground needs a larger area to start a stream, so its streams are further apart. ChannelHeadWeight starts one at
+    // ChannelHeadAreaM2 on any slope, which limits the distance.
+    const bool byArea = Uniforms.ChannelHeadAreaM2 > 0.0;
+    const float slopeM = (Uniforms.ChannelHeadCM2 > 0.0 || !byArea) ? (sqrt(max(Uniforms.ChannelHeadCM2, 0.0)) / max(steepest, 1.0e-4)) : dx;
+    const float startM = byArea ? min(slopeM, sqrt(Uniforms.ChannelHeadAreaM2)) : slopeM;
+    const float laneM = clamp(startM, headM, dx);
+    const float laneIn = areaIn * laneM / dx;
+    const float laneStart = sqrt(laneIn + (laneM * headM));
+    const float laneTime = (2.0 * (sqrt(laneIn + (laneM * dx)) - laneStart) / laneM) + (headM / laneStart);
+    return dx / lerp(riverTime, laneTime, beside);
+}
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
@@ -37,7 +139,6 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     const int yBase = (int(group_id.y) * 8 + int(local_tid.y)) * 4;
     const int w = int(Uniforms.Width);
     const int h = int(Uniforms.Height);
-    const float depScale = 1.0 / (1.0 + max(Uniforms.DepositionG, 0.0));
     const float inv255 = 1.0 / 255.0;
 
     float hCur[4];
@@ -64,17 +165,24 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
             h0[r] = TotalHIn[idx];
             hCur[r] = ScalarSrcIn[idx];
 
-            if (fixedCell)
+            // No river current under standing water: a lake cell (host lake state, below its surface) does not incise.
+            const bool underLake = (LakeStateIn[idx] > 0.5) && (LakeStateIn[idx] < 2.5) && (WaterHIn[idx] > TotalHIn[idx]);
+
+            if (fixedCell || underLake)
             {
                 rate[r] = 0.0;
                 mfd[r] = uint2(0u, 0u);
             }
             else
             {
-                const float area = max(DrainAreaIn[idx], Uniforms.CellAreaM2);
+                const float area = max(DrainAreaIn[idx], 0.0);
                 const float kEff = RockPropsIn[idx].x;
-                const float kUse = (SedimentSrcIn[idx] > 0.01) ? (kEff * 2.0) : kEff;
-                rate[r] = kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * depScale * inv255;
+                const float sedFrac = saturate(SedimentSrcIn[idx]);
+                const float kUse = kEff * lerp(1.0, Uniforms.SedimentKFactor, sedFrac);
+                const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
+                rate[r] = (area > 0.0)
+                    ? (channel * kUse * pow(StreamAreaRoot(uint(gx), uint(gy), idx, area), 2.0 * Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
+                    : 0.0;
                 mfd[r] = MfdWeightsIn[idx];
             }
         }
@@ -163,8 +271,31 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     }
 }
 
+// The lowest ground (bed + sediment) that a cell sends water to, or own_ground when it sends none. A river cannot cut its
+// bed below that. The solve works on the surface with ice, and the ice refills a cut, so under ice nothing else stops it.
+internal float LowestReceiverGround(uint x, uint y, float own_ground)
+{
+    const uint2 weights = MfdWeightsIn[CellIndex(x, y, Uniforms.Width)];
+    float lowest = own_ground;
+    bool found = false;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        if (UnpackMfdByte(weights, uint(k)) != 0u)
+        {
+            const uint next = CellIndex(uint(int(x) + k_D8Offset[k].x), uint(int(y) + k_D8Offset[k].y), Uniforms.Width);
+            const float ground = BedrockSrcIn[next] + SedimentSrcIn[next];
+            lowest = found ? min(lowest, ground) : ground;
+            found = true;
+        }
+    }
+
+    return lowest;
+}
+
 // Applies the solved implicit stream-power incision dh = max(0, TotalHIn - ScalarSrcIn):
-// strips Sediment first, then erodes Bedrock and accumulates WearH.
+// strips Sediment first, then erodes Bedrock and accumulates WearH. Deposition is ErosionSedDepositCS (S1).
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
@@ -182,30 +313,119 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     float sed = SedimentSrcIn[idx];
     float wear = WearHRW[idx];
     const float ice = IceHIn[idx];
+    float appliedCut = 0.0;
+    float rockCut = 0.0;
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const float landFloor = 0.5 + Uniforms.SeaLevelOffsetM;
-        const float targetH = max(landFloor, ScalarSrcIn[idx]);
-        const float dh = max(0.0, TotalHIn[idx] - targetH);
-        const float sedCut = min(sed, dh);
-        sed -= sedCut;
-        const float bedCut = dh - sedCut;
-        bed -= bedCut;
-        wear += bedCut;
+        const float hTot = TotalHIn[idx];
+        const float landFloor = 0.5 + CurrentSeaLevelM();
+
+        if (hTot > landFloor)
+        {
+            float targetH = max(landFloor, ScalarSrcIn[idx]);
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
+            }
+
+            // Fluvial incision stays active under ice, so glaciers do not shield the bed on thin upland ice.
+            // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
+            const float cutFloor = (ice > 0.0) ? max(landFloor, LowestReceiverGround(x, y, bed + sed)) : landFloor;
+            const float maxGroundCut = max(0.0, (bed + sed) - cutFloor);
+            const float dh = min(max(0.0, hTot - targetH), maxGroundCut);
+            appliedCut = dh;
+            const float sedCut = min(sed, dh);
+            sed -= sedCut;
+            const float bedCut = dh - sedCut;
+            bed -= bedCut;
+            wear += bedCut;
+            rockCut = bedCut;
+        }
     }
 
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;
     WearHRW[idx] = wear;
+    FluvialCutRW[idx] = appliedCut;
+    // The deposit pass of this step reads it, then puts its own check value there.
+    TransportDistRW[idx] = rockCut;
     TotalHRW[idx] = bed + sed + ice;
+}
+
+internal float DiffuseNeighbourH(uint idxN, uint xN, uint yN, float hC, float sea)
+{
+    if (IsBorderCell(xN, yN, Uniforms.Width, Uniforms.Height))
+    {
+        return hC;
+    }
+
+    return IsOceanCell(OceanBaseIn[idxN]) ? min(hC, sea) : SourceGroundH(idxN);
+}
+
+// A height for the tangential part of a face gradient. A border or ocean cell gives the face mean (capped at the sea),
+// so the two cells of the face compute the same gradient and the flux stays conservative.
+internal float TangentH(uint xN, uint yN, float face_mean, float sea)
+{
+    const uint idxN = CellIndex(xN, yN, Uniforms.Width);
+
+    if (IsBorderCell(xN, yN, Uniforms.Width, Uniforms.Height))
+    {
+        return face_mean;
+    }
+
+    return IsOceanCell(OceanBaseIn[idxN]) ? min(face_mean, sea) : SourceGroundH(idxN);
+}
+
+// Roering et al. 1999 factor 1 / (1 - (S / S_c)^2) for one face. normal_dh is the height step across the face,
+// tangent_dh the mean step along it over two cells. r is capped at k_RoeringMaxR (the host substep bound uses the same
+// value): steeper faces take a linear flux at 10.3 D, and the talus pass moves what is steeper than S_c.
+static const float k_RoeringMaxR = 0.95;
+
+// value + delta with stochastic rounding. A change far below one ulp of a large height rounds to no change: a tiny loss
+// from tall bedrock or thick sediment vanished while the matching gain landed exactly in a thin layer, and with many
+// diffuse substeps that made mass (+1.4e6 m3 per step at 156 m cells, D = 1). A small change is applied in whole ulps,
+// the last one with probability equal to the remainder, so the rounding has no bias. A change of 64 ulps or more uses
+// plain rounding (its relative bias is small, and its noise is lower). The hash mixes the cell index, the step, the
+// value, the change, a salt and the substep. The substep must be in it: where a cell and its neighbours all move less
+// than an ulp, nothing changes from one substep to the next, so without it the cell drew the same number every time and
+// stayed stuck. Tall ground lost too little that way, and the thin sediment beside it still gained.
+internal float AddUnbiased(float value, float delta, uint idx, float salt, uint substep)
+{
+    const float mag = abs(delta);
+    const float ulp = asfloat(asuint(abs(value)) + 1u) - abs(value);
+    // Near zero the ulp is denormal (flushed to 0 on the GPU).
+    if ((mag <= 0.0) || (mag >= ulp * 64.0))
+    {
+        return value + delta;
+    }
+    const float steps = mag / ulp;
+    const float whole = floor(steps);
+    uint h = (idx * 747796405u) ^ (asuint(value) * 2891336453u) ^ (asuint(salt) * 1103515245u)
+           ^ (asuint(delta) * 2246822519u) ^ (((StepStateIn[0] * 4096u) + substep) * 3266489917u);
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    h = h * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    const float u = float(h >> 8u) * (1.0 / 16777216.0);
+    const float n = whole + ((u < (steps - whole)) ? 1.0 : 0.0);
+    return value + (sign(delta) * n * ulp);
+}
+
+internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
+{
+    const float slope = sqrt((normal_dh * normal_dh) + (tangent_dh * tangent_dh)) * Uniforms.InvDxM;
+    const float r = min(slope / max(sc, 1.0e-3), k_RoeringMaxR);
+    return 1.0 / (1.0 - (r * r));
 }
 
 // Explicit 2D hillslope diffusion (CFL-clamped) using per-layer diffusivity from RockProps.y.
 // Diffusion lowers convex crests (stripping sediment first, then bedrock) and fills concave hollows (into sediment).
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
+void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID, uniform uint substep)
 {
     const uint x = tid.x;
     const uint y = tid.y;
@@ -223,30 +443,154 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        const float hC = TotalHIn[idx];
-        const float hL = TotalHIn[CellIndex(x - 1u, y, Uniforms.Width)];
-        const float hR = TotalHIn[CellIndex(x + 1u, y, Uniforms.Width)];
-        const float hD = TotalHIn[CellIndex(x, y - 1u, Uniforms.Width)];
-        const float hU = TotalHIn[CellIndex(x, y + 1u, Uniforms.Width)];
+        const float hC = bed + sed;
+        const float sea = CurrentSeaLevelM();
+        const uint idxL = CellIndex(x - 1u, y, Uniforms.Width);
+        const uint idxR = CellIndex(x + 1u, y, Uniforms.Width);
+        const uint idxD = CellIndex(x, y - 1u, Uniforms.Width);
+        const uint idxU = CellIndex(x, y + 1u, Uniforms.Width);
+        // Zero flux across the patch border: border cells never uplift or erode, so as fixed walls they fed mass into
+        // the interior every step. Ocean neighbours stay sinks at sea level.
+        const float hL = DiffuseNeighbourH(idxL, x - 1u, y, hC, sea);
+        const float hR = DiffuseNeighbourH(idxR, x + 1u, y, hC, sea);
+        const float hD = DiffuseNeighbourH(idxD, x, y - 1u, hC, sea);
+        const float hU = DiffuseNeighbourH(idxU, x, y + 1u, hC, sea);
 
-        const float dEff = RockPropsIn[idx].y;
-        const float cfl = min(dEff * Uniforms.DtYr * Uniforms.InvDxM * Uniforms.InvDxM, 0.20);
-        const float dh = cfl * ((hL + hR + hD + hU) - (4.0 * hC));
+        // Flux form with face diffusivities: the flux from i to j uses 0.5 (D_i + D_j), so the two cells see the same
+        // flux and no mass leaks where D changes (strata, frost). With the cell's own D only, a contact lost or made
+        // (D_i - D_j)(h_j - h_i) each step.
+        const float dSelf = RockPropsIn[idx].y;
+        const float dFaceL = 0.5 * (dSelf + RockPropsIn[idxL].y);
+        const float dFaceR = 0.5 * (dSelf + RockPropsIn[idxR].y);
+        const float dFaceD = 0.5 * (dSelf + RockPropsIn[idxD].y);
+        const float dFaceU = 0.5 * (dSelf + RockPropsIn[idxU].y);
+        // Nonlinear creep (Roering et al. 1999): q = D S / (1 - (S / S_c)^2). S_c of a face is the lower talus tangent
+        // of its two cells. The tangential step uses the four diagonal cells.
+        const float scSelf = RockPropsIn[idx].z;
+        const float hUL = TangentH(x - 1u, y + 1u, 0.5 * (hC + hU), sea);
+        const float hUR = TangentH(x + 1u, y + 1u, 0.5 * (hC + hU), sea);
+        const float hDL = TangentH(x - 1u, y - 1u, 0.5 * (hC + hD), sea);
+        const float hDR = TangentH(x + 1u, y - 1u, 0.5 * (hC + hD), sea);
+        const float hLTu = TangentH(x - 1u, y, 0.5 * (hC + hU), sea);
+        const float hRTu = TangentH(x + 1u, y, 0.5 * (hC + hU), sea);
+        const float hLTd = TangentH(x - 1u, y, 0.5 * (hC + hD), sea);
+        const float hRTd = TangentH(x + 1u, y, 0.5 * (hC + hD), sea);
+        const float hULr = TangentH(x - 1u, y + 1u, 0.5 * (hC + hL), sea);
+        const float hDLr = TangentH(x - 1u, y - 1u, 0.5 * (hC + hL), sea);
+        const float hURr = TangentH(x + 1u, y + 1u, 0.5 * (hC + hR), sea);
+        const float hDRr = TangentH(x + 1u, y - 1u, 0.5 * (hC + hR), sea);
+        const float hUTl = TangentH(x, y + 1u, 0.5 * (hC + hL), sea);
+        const float hDTl = TangentH(x, y - 1u, 0.5 * (hC + hL), sea);
+        const float hUTr = TangentH(x, y + 1u, 0.5 * (hC + hR), sea);
+        const float hDTr = TangentH(x, y - 1u, 0.5 * (hC + hR), sea);
+        const float fL = RoeringFactor(hL - hC, 0.25 * ((hUTl - hDTl) + (hULr - hDLr)), min(scSelf, RockPropsIn[idxL].z));
+        const float fR = RoeringFactor(hR - hC, 0.25 * ((hUTr - hDTr) + (hURr - hDRr)), min(scSelf, RockPropsIn[idxR].z));
+        const float fD = RoeringFactor(hD - hC, 0.25 * ((hRTd - hLTd) + (hDR - hDL)), min(scSelf, RockPropsIn[idxD].z));
+        const float fU = RoeringFactor(hU - hC, 0.25 * ((hRTu - hLTu) + (hUR - hUL)), min(scSelf, RockPropsIn[idxU].z));
+        const float dtOverDx2 = Uniforms.DiffuseDtYr * Uniforms.InvDxM * Uniforms.InvDxM;
+        // The clamp is per face: 0.20 keeps the explicit step stable (below 0.25) on every face. A clamped face moves
+        // less than the law asks; the talus pass then moves the rest.
+        const float cL = min(dFaceL * fL * dtOverDx2, 0.20);
+        const float cR = min(dFaceR * fR * dtOverDx2, 0.20);
+        const float cD = min(dFaceD * fD * dtOverDx2, 0.20);
+        const float cU = min(dFaceU * fU * dtOverDx2, 0.20);
+        const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
 
         if (dh >= 0.0)
         {
-            sed += dh;
+            float addSed = dh;
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
+                addSed = max(0.0, min(addSed, maxH - hC));
+            }
+
+            sed = AddUnbiased(sed, addSed, idx, bed, substep);
         }
         else
         {
-            const float loss = -dh;
+            float loss = -dh;
+
+            if (Uniforms.MaxDevM > 0.0)
+            {
+                const float minH = max(0.5 + CurrentSeaLevelM(), CoarseRefHIn[idx] - Uniforms.MaxDevM);
+                loss = max(0.0, min(loss, hC - minH));
+            }
+
             const float sedLoss = min(sed, loss);
-            sed -= sedLoss;
+            const float sedBefore = sed;
+            sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed, substep);
             const float bedLoss = loss - sedLoss;
-            bed -= bedLoss;
-            wear += bedLoss;
+            const float bedBefore = bed;
+            bed = AddUnbiased(bed, -bedLoss, idx, sedBefore, substep);
+            wear += bedBefore - bed;
         }
     }
+
+    BedrockDstRW[idx] = bed;
+    SedimentDstRW[idx] = sed;
+    WearHRW[idx] = wear;
+    TotalHRW[idx] = bed + sed + ice;
+}
+
+// S1 deposition (Yuan et al. 2019): D a = (Qs_in + E a) G a / (Q + G a), with Qs_in gathered from the stored flux of
+// the upstream cells. D is never negative. A conservative form, D a = Qs_in + E a - Qs_out, closes the mass exactly but
+// goes negative wherever the gather lags (a route that changed this step), and on cand1 that dug holes hundreds of km
+// deep. The convergence check: TransportDistRW holds |Qs_out - (Qs_in + E a) keep| (m3/yr) of the last step; the host
+// reports it against Qs at the end of the run.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint x = tid.x;
+    const uint y = tid.y;
+
+    if (x >= Uniforms.Width || y >= Uniforms.Height)
+    {
+        return;
+    }
+
+    const uint idx = CellIndex(x, y, Uniforms.Width);
+    float bed = BedrockSrcIn[idx];
+    float sed = SedimentSrcIn[idx];
+    float wear = WearHRW[idx];
+    const float ice = IceHIn[idx];
+    float residual = 0.0;
+
+    if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
+    {
+        const uint2 inW = GatherIncomingMfdWeights(int(x), int(y), int(Uniforms.Width), int(Uniforms.Height));
+        float qsIn = 0.0;
+
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+        {
+            const uint wByte = (k < 4) ? ((inW.x >> (uint(k) * 8u)) & 0xFFu) : ((inW.y >> (uint(k - 4) * 8u)) & 0xFFu);
+
+            if (wByte != 0u)
+            {
+                const uint nIdx = CellIndex(uint(int(x) + k_D8Offset[k].x), uint(int(y) + k_D8Offset[k].y), Uniforms.Width);
+                qsIn += float(wByte) * SedFluxIn[nIdx];
+            }
+        }
+
+        qsIn *= (1.0 / 255.0);
+        const float supply = qsIn + SedSourceM3Yr(idx);
+        const float outflow = SedOutflowM3Yr(idx, supply, bed + sed + ice);
+        const float basin = supply * BasinKeepShare(idx);
+        const float deposit = (supply - basin - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        // A river that cuts more than it drops leaves bare rock. With the full cut and the full deposit booked apart, each
+        // step turned rock into loose sediment, which erodes at SedimentKFactor times K, so rock strength hardly counted.
+        const float refill = clamp(min(TransportDistRW[idx], FluvialCutIn[idx]), 0.0, max(deposit, 0.0));
+        bed += refill;
+        wear -= refill;
+        sed += deposit - refill;
+        LakeSedRW[idx] += basin * Uniforms.DtYr / Uniforms.CellAreaM2;
+        residual = abs(SedFluxIn[idx] - outflow);
+    }
+
+    TransportDistRW[idx] = residual;
 
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;

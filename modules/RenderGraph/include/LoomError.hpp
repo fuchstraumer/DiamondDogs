@@ -57,6 +57,8 @@ namespace loom
         LM122 = 122, // A Record pass has a RunIf predicate (from a predicated group scope)
         LM123 = 123, // A draw's form does not fit its shaders (mesh and vertex), or a mesh draw has vertex or index buffers
         LM124 = 124, // An AsyncCompute pass does graphics work (a Draw pass, or a Record pass with a graphics use)
+        LM125 = 125, // A key made with FromName has a name that is not Module.Name
+        LM126 = 126, // A CpuAccess::Upload buffer has history or a NoHistoryAction
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -94,6 +96,7 @@ namespace loom
         LM505 = 505, // Orphan pass
         LM506 = 506, // A BindFrameStart read of a resource with no contents at frame start
         LM507 = 507, // A RunIf pass writes a resource with history
+        LM508 = 508, // A pass writes a CpuAccess::Upload buffer
 
         // Layout
         LM601 = 601, // A device limit is exceeded
@@ -109,6 +112,7 @@ namespace loom
         LM705 = 705, // A pipeline failed to compile
         LM706 = 706, // Warning: Trigger names no compiled pass, family, sequence or group
         LM707 = 707, // Warning: Trigger names a family, sequence or group with no OnTrigger pass
+        LM708 = 708, // Write names no CpuAccess::Upload buffer, or gives more bytes than the buffer has
     };
 
     [[nodiscard]] constexpr DiagnosticStage StageOf(DiagnosticCode code) noexcept

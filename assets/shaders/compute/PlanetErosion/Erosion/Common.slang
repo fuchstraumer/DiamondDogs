@@ -28,9 +28,18 @@ static const float k_D8InvDistScale[8] =
     1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2, 1.0, k_InvSqrt2,
 };
 
+// Sea level of the current step: the base offset plus a sine swing, written once per step by ErosionStepAdvanceCS.
+internal float CurrentSeaLevelM()
+{
+    return asfloat(StepStateIn[1]);
+}
+
+// OceanBaseIn holds the marine spill height: the lowest sea level that floods the cell through cells connected to the
+// open ocean (host Priority-Flood at load). A cell is ocean while the current sea level is above it, so the shore moves
+// with the sea-level swing. Cells that the ocean never reaches hold a very large value.
 internal bool IsOceanCell(float ocean_base)
 {
-    return ocean_base > k_LandSentinel;
+    return ocean_base < CurrentSeaLevelM();
 }
 
 internal bool IsBorderCell(uint x, uint y, uint width, uint height)
@@ -52,6 +61,19 @@ internal uint HashCell2D(uint x, uint y)
     h *= 0x846CA68Bu;
     h ^= h >> 16u;
     return h;
+}
+
+// Height from the pass's source buffers. Diffuse and Talus write TotalH, so they must not read neighbours from it.
+internal float SourceTotalH(uint idx)
+{
+    return BedrockSrcIn[idx] + SedimentSrcIn[idx] + IceHIn[idx];
+}
+
+// Ground height (bed + sediment) from the pass's source buffers. Hillslope creep and talus act on the ground: under a
+// glacier the ice surface must not move bed material, or the ice pattern prints into the bed.
+internal float SourceGroundH(uint idx)
+{
+    return BedrockSrcIn[idx] + SedimentSrcIn[idx];
 }
 
 internal uint UnpackMfdByte(uint2 packed, uint dir)

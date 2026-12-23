@@ -1,0 +1,152 @@
+# PlanetGen roadmap (Opus, 2026-12-22, 20:00)
+
+One list of all queued and parked work, in the order that the dependencies ask for. The author agreed to the order on 2026-12-22.
+Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `planetgen-agent-opus.md`. Research notes: `../../docparse-storage/notes/`.
+
+## The order in one view
+
+| Stage | What | Who | Needs | Done when | State |
+|---|---|---|---|---|---|
+| 0 | Baseline: planet run, new patches, reference runs, erosion knobs | author decides, Neon runs, Opus cuts | the author's choice | six sites have a reference set | **done** |
+| 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
+| 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
+| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter done; rest planned |
+| 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
+| 5 | Whole planet as the root, on HEALPix | Opus | 1 to 4, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
+| 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
+| 7 | Two grain sizes, waves, wind | Opus | 6, C2 | sand and mud separate; sand seas form | research ready |
+| 8 | On screen: PlanetView tiles, live preview, artist controls | author designs streaming | 6 | she can fly over an eroded planet | open |
+| C1, C2 | Climate (Neon's lane, runs beside 0 to 5) | Neon | - | C1: yearly rain in m/yr and temperature on the sphere. C2: monthly, and per tile | **written by Neon, pulled 2026-12-22, not connected; order 7 is enough for now, order 8 does not converge** |
+
+## Stage 0. Baseline (done 2026-12-22)
+
+- **Planet:** `build/planetgen_captures/2026-12-22/cells600_5my_o8_s804129517_base`, frame 85 (425 My), old rifts, connected ocean, metamorphic label. Made on BARKBOX in 664 s. At frame 85 every height is bit for bit the
+  height of the old laptop run, so the sites stay valid. Terrane IDs have new numbers. Rifts v2 comes at stage 5; use a rifts v2 patch as a second test area from stage 3 on.
+- **Patches:** `parent/base_l0` and `parent/base_p5km` (`tools/cut_base.py <run> 85`). `$env:PG_PATCH` picks the patch for `tools/fast.ps1`.
+- **What changed for erosion:** the exposed metamorphic rock covers 26.5 % of the crust (was 5.6 %), so K in the L0 window falls by 16 % on average, in the mountain belts by up to 60 %. The foredeep is a closed basin
+  below sea level now, not a sea arm: rivers fill it, and a lake stays in the west.
+- **Coast teeth fixed:** the patch took the ocean mask of the planet cell by cell, so the coast had 25 km steps at 45 degrees (`GrowOceanToShore`).
+- **Knobs:** ice, frost and anchor constants are options now (erosion README, "Tuning knobs"). With the old shader constants the runs are bit-equal. With uniforms, two cells differ by 1e-6 m after one step (the compiler folds
+  constants), and the details drift apart from there.
+- **Noise floor, from that pair of runs:** means stay within 2 m, but lake cover at D L2 moved from 12.9 to 19.9 %. One run does not prove a change of that size.
+- **Reference runs:** `base_{A,B,C,D,F,G}`: 0 ledger breaks, 0 stuck cells, 0 messages. Sheets `baseline_L0`, `baseline_six`, `baseline_inputs` (.png).
+- The runs `base_*` are replaced by `new_*` (stage 1, point 1).
+
+## Stage 1. Parent drives L0
+
+1. **Done 2026-12-22 night: one K for every cell size, and rain that follows the parent** (erosion README, two sections). K 4.5e-6, chosen by the author by eye; look again after the rebound. Runs `new_{A,B,C,D,F,G}` are the
+   new reference (`new_L0`, `new_six`, `one_k`, `rim` .png). Suite 26/26. Error of level 1 against level 0: C +102 -> +9 m, A +5, B +2, F +8, G 0, D +3 -> +23 (level 2 there +33).
+   - The author asked why K needs a calibration per level. It does not: the factors hid two faults of the river law. The cloud agents' climate note pointed at the rain (C5: right, large mountains counted twice; C6: harmless).
+   - The trough's rim (195 m on the planet) was lost in the resampling: `RestoreBasinRims` in the patch tool. The plain in the trough is real now, not luck.
+   - Open: D (+23 m). The anchor still compares block means, not rivers. In T22 some sediment leaves a closed basin once its floor has silted up to the rim (6 to 17 %, the old program too). Fine ridge
+     texture along the grid on level 0. The headwater law is 24 % too high in steady terrain at large K.
+2. **Done 2026-12-22 night: the parent drives L0** (`--parent-dir`, erosion README "A level is its own inputs plus a parent"). A level = its own inputs (folder or upsample) + `ConnectToParent`. Without a parent every file is bit for bit
+   the same as before. Test T27, suite 27/27. Map `runs/in_parent.png`, fine levels `runs/par_levels.png`.
+   - The trough's river: 0.71 -> 1.97 M km2 (parent 2.06). Rain correlation with the parent 0.52 -> 0.90. Border against the parent: 1,122 -> 341 m rms (5 km blocks; the border cells themselves match). 0 breaks, 0 stuck cells on four levels at A, C, D.
+   - **Known limit, closed on the author's word** ("you might be overthinking this"): the 5 km parent wears a high plateau faster than L0, so L0 stands 215 m above it on average. One K is not exact there at any cell size (README).
+     The high range in the north of L0 is mostly gone in the connected run, because the border comes down with the parent. Look again after the rebound, which lifts it.
+   - Open fork: tie L0's block means to the parent (`--parent-anchor-block=8`)? With it: +7 m, 23 m rms over 40 km. Without: +215 m, 474 m. The parent is the less exact one on high ground, so the pick stays: off.
+   - Open: the rock layers of parent and patch have different datums (`strata_model.json` per folder); one shared model takes the gap from 215 to 157 m. Solve it with the terrane layers (stage 3).
+   - **Lakes between levels** (the author asked, `runs/lake_levels_ice.png`, tool `tools/lake_levels.py`): the ice was not handed to the next level; fixed, test T29. Ponds on plains do not repeat between
+     two runs of one level either (README). For tiles that a viewer zooms into, that is a jump. **Decided by the author: hand the parent's larger lakes down, after the rebound**, as a mask, with a threshold that drops shallow ponds (a 4 m pond is "hardly worth it", many are seasonal). Pick for the threshold: a lake counts when its deepest point is at least 10 m (`tools/pond_cut.py`: D at 312 m goes from 127 to 37 lakes and keeps 99 % of the water; D at 156 m from 136 to 16, 73 %).
+     The smaller ones stay in the water routing and get the label "seasonal"; the monthly rain of the climate can decide it later. **Built 2026-12-22 night** (README, "Inherited lakes"): border at the parent's lake level, the rock under the lake follows the parent, 93 % of the lake cells shared. With it: mud levels out under lakes (`--lake-mud`). The sea floor of stage 4 can start from the same routine. C at the 156 m
+     level shows one ledger break by rounding in the diffusion (6e-5 of the volume moved).
+   - New sites on the new range and a new reference set: `ref_{C,M,P}`, sheet `ref_sheet.png` (stage 2).
+
+## Stage 2. Isostatic rebound
+
+- **Built 2026-12-22** (erosion README, "Isostatic rebound"): `ErosionRebound.*`, stiff plate of 40 km, `--rebound` (0 to 1.1, the author asked for this dial) and `--plate-km`. Suite 29/29, unit tests 15/15. With `--rebound=0` 80 files are bit for bit as before.
+  In the parent 0.82 of what we take comes back (the plate loses some at the coast). Airy (each cell alone) runs away: peaks of 34 km.
+- **Found: the exported uplift is mostly motion.** U is the height change in a FIXED cell. Where U is over 0.8 mm/yr, the ground went from 0.8 to 6.5 km in the last 5 My and rises 0.5 km in the next 5 My: the range moved there. Our run
+  keeps that rate for 7.5 My. Without rebound erosion hid it; with rebound L0 reaches p95 11 km. **Decided by the author: the lasting uplift is the new baseline.** `KeepLastingUplift` in the patch tool takes what the last and the next frame share.
+  `parent/base_l0` and `parent/base_p5km` are cut again (only U changed; the old ones: `base_*_moving`). L0 p95 6.2 km, parent 4.6 km. The clean answer is uplift that follows the moving crust, from the planet (Neon, later).
+- **K after the rebound: 7e-6 is the default** (the author leans to it by eye; L0 p95 5.1 km). 4.5e-6 gives 6.2 km and stays a choice for planets with low gravity. Sheets `local_k7`, `rebound_dial`, `own_levels` (.png). New sites on the new range (roi x, y): C 0.80 0.34 (north side), M 0.45 0.55 (south side), P 0.62 0.74 (foothills). `tools/local_sheet.py` draws them.
+
+- **Answer to "does the uplift hold it already": no.** The exported U is the height change between two frames, so it is net of the planet's own wear and the rebound of that wear (#94).
+  That wear is small: it lowers the parent patch by 34 m on average in 7.5 My. Our erosion lowers it by 1,099 m, and nothing answers that.
+- A level rises for its own erosion: its parent's rise, plus the plate's answer to the difference between the two. With the parent's rise alone L0 stood 2,080 m above the parent on high ground.
+- Optional, small: add back the planet's own 34 m of wear.
+
+## Stage 3. Breakup and amplification
+
+- **Terranes first, noise second (Neon's and the author's idea, checked 2026-12-22, `runs/parent_terranes.png`).** A terrane is a piece of crust with one origin. The parent patch has 101 of them on land, the
+  L0 window 17. In the mountains they are long strips along the ranges, on the plains blocks of 500 to 1,500 km. So the mask gives variation with a geological reason:
+  - Each terrane gets its own rock layers: the rock family picks the kind of stack, a hash of the ID picks thickness, tilt and hardness contrast. Mean K stays 1.
+  - The edges are old collision seams: soft rock, so rivers follow them.
+  - Noise then has two smaller jobs: bend the edges (they are 25 km stair steps) and vary the rock inside a terrane.
+  - `terrane_id.npy` is in the patch now. Missing: erosion knows one layer model per patch (`StrataModelIn[0]`), it needs an array and an index per cell.
+  - **Filter: built** (`patch/TerraneWeld.*`, README "Small terranes"; `runs/terrane_weld_fixed.png`). A piece under 10 cells (6,500 km2) joins the neighbour with the longest shared border. Islands stay. Two cells belong to one piece
+    also when they touch at a corner or have a gap of one cell. Without that rule a strip one cell wide falls apart (the author saw it). Frame 85: 2,049 pieces -> 661, 0.9 % of the crust changes.
+    About half of the small pieces are volcanic rock, against 14 % in the large ones: hot spots and arcs give new crust its own ID. The volcano stays in `volc_km` and `rock_family`; only the ID goes.
+    (An earlier note said "not volcanoes". That was wrong: the script had read the rock table in the wrong order.) The filter works on the whole sphere where we READ the planet, before the patch is cut. The
+    simulation is not touched: the author wants Neon to work on the climate in peace.
+  - **The long strip in the west of the parent** (ID 795): 1,300 km long, all shale, between a granite plain at 1 km and an old metamorphic belt. It is the crushed margin of an old continent. With its own
+    layers it should become a long valley with sharp ridges beside it, as at the foot of the Appalachians. A good test place for stage 3.
+  - IDs are hashes, so two terranes can share one. The planet has 1,238 IDs at frame 85; the label change leaves 1,023 values. Harmless for rock layers unless the two touch.
+- Noise on K and U per level, only the wavelengths that the level is the first to resolve. Never on the height.
+- Split the folds of today's amplification: over 25 km in the parent, the rest one level down.
+- **Volcanoes by type (the author's idea, 2026-12-22; replaces amplification step F3).** What the planet knows picks the type:
+  | Type | Planet data | Shape | First level that sees it |
+  |---|---|---|---|
+  | Shield (Hawaii) | hot spot, basalt, thin crust | 50 to 100 km wide, flanks 3 to 10 degrees | parent |
+  | Stratovolcano (Rainier) | arc, silica-rich, thick crust | 15 to 30 km wide, steep near the top, 2 to 4 km high | L0 / L1 |
+  | Iceland: fissure rows, table mountains | basalt on a rift; the table form where it erupts under ice | rows along the rift, flat tops with steep sides | L1 |
+  | Caldera (Yellowstone) | hot spot, silica-rich, thick crust | 20 to 60 km ring with a flat floor, often a lake | L0 |
+  | Lava plateau | `lip_km` | flat sheets: strata, not a cone | parent |
+  | Cinder cones | rifts, flanks of the types above | 0.5 to 2 km | L2 |
+  - A volcano builds height, so it is the one exception to "never on the height". It grows DURING the run: a start time, an end time and a lava rate per site, added as rock in the uplift pass and booked
+    in the ledger. Rivers go round it as it grows. Early ones end as worn stumps, late ones stand fresh: hero peaks and old ruins from one rule.
+  - Today's F3 picks sites from `volc_growth`, the change of `volc_km` in a FIXED cell. Crust that moves through the cell counts as growth, so sites land where nothing erupts. Use young volcanic ground
+    (`resurface_age` and `rock_family`) in its place. In the parent: one field of about 90 cells on the high western range (`runs/volcano_ground.png`), none in the L0 window.
+  - Missing: the planet does not say arc or hot spot. The rock family and the crust thickness give a first guess. Ask Neon for a source label after her climate work.
+  - The site list (place, type, vent, age, activity) goes to the renderer later: Pretorius et al. 2024, "Volcanic Skies" (brief in docparse-storage), needs a vent place, ash and water content.
+  - The terrane filter keeps this information: it changes only the terrane ID, and `--min-terrane-km2=0` gives the raw IDs.
+- Coast breakup between 25 km and 6 km: it should also hide the 45 degree coast edges (stair steps of the planet's ocean mask; cause not proven).
+- Look at the ridge maze along the grid axes here. Run E, H, I, J again.
+
+## Stage 4. Sea floor sediment, one grain size (S3a)
+
+Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment down the sea floor, fill to a shelf surface that slopes 0.1 m per km, then spread it (diffusion, RKL2 solver).
+- **Bug that it needs fixed first:** `OceanBase` only goes down. A delta cell that fills to sea level stays ocean for ever.
+- It comes before the root, because in the root all sediment of all continents arrives at a coast. Today it leaves the model there.
+- The spread reaches 14 to 46 km. That fits the parent and L0. It is wider than half of an L1 window, so fine levels must get it from their parent.
+- Also here: the rock that waves cut goes into the same budget. Today it is deleted.
+
+## Stage 5. The whole planet as root
+
+- Order 10, 6.4 km cells, 12.6 M cells. About 6 minutes and 2.5 GB are estimates. Measure one pass on one face first.
+- Cell metric in every pass that uses a distance; face edges; the 8 corners with 7 neighbours; the lake solver and the flood.
+- The FFT rain needs a flat patch, so the root needs C1.
+- New baseline here: rifts v2, new sites, new references.
+
+## Stage 6. Nested tiles and climate per level
+
+- Shared edges: 4-color order (pick). Climate contract sent to Neon (#93): the mean of a coarse cell stays, and shared edges agree.
+- The climate note found two faults in our rain. The double count (C5) is fixed. The factor per patch (C6) is close to 1 now, but two neighbour tiles can still differ a little at the seam: remove it here.
+
+## Stage 7. Two grain sizes, waves, wind
+
+- S3b: sand and mud, from river to sea. The sand share of each rock also feeds the wind.
+- Waves: straighten coasts, shape deltas. No spits or barriers.
+- Wind (`2026-12-22-planetgen-wind-aeolian.md`): sand routing, wind over terrain, loess, abrasion in dry basins, a dune map for the renderer. It needs the wind directions of the year (C2) and the
+  sand share (S3b), so it cannot come earlier.
+
+## Stage 8. On screen
+
+- `PlanetSurface`: one height function for terrain and ocean (LD9). Erosion tiles in PlanetView (T5). PlanetView must add `dynamic_topo`.
+- Live preview (E6), artist controls (`planetgen-art-knobs.md` and the erosion README, "Tuning knobs"), content graph and NoiseGraph as input. The author designs streaming, bindless and the content graph.
+
+## Neon's lane
+
+- Climate: C1 and C2 written on 2026-12-22 (#97): `applications/PlanetGen/climate/`. Next: the author commits it; Opus connects it (base rain, temperature, flood share).
+- Beside it: one Priority-Flood in place of four (after stage 1, when mine stops changing); one packed file for a planet run; DEM ladder and process metrics.
+- L0 leftovers: thrust direction and stretch direction in the export (they allow one-sided ranges and tilted blocks in stage 3).
+
+## Small work for gaps
+
+Rest of the SIMD round (`planetgen-simd-audit.md`; each under 1 % of a run). Branches in the lake flood (bound 1.45 times faster). Threads: ask the author first. Relief depends on the time step.
+
+## Parked on purpose
+
+Glacial cycles. Spits, capes and barriers. Deep-sea aprons (Shobe). A close-up dune simulation (Nilles). Sediment provenance for textures (S4; layout is ready). Glacier rubble into the
+sediment flux (S5; today it is not deposited). GPU LOD trees. Several planets.

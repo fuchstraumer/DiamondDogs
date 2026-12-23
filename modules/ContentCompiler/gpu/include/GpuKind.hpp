@@ -59,16 +59,7 @@ namespace cc
         bool DeclareKindParams(loom::DispatchBuilder& pass, loom::GraphBuilder& graph, std::string_view key_name)
         {
             using ShaderParams = typename K::ShaderParams;
-            const std::optional<loom::ParamsKey<ShaderParams>> key = loom::ParamsKey<ShaderParams>::FromName(graph,
-                                                                                                           key_name);
-
-            if (!key.has_value())
-            {
-                return false;
-            }
-
-            pass.Params(*key);
-
+            pass.Params(loom::ParamsKey<ShaderParams>::FromName(graph, key_name));
             return true;
         }
 
@@ -78,11 +69,8 @@ namespace cc
         {
             using ShaderParams = typename K::ShaderParams;
             // the program declared this name, so the builder finds it again
-            const std::optional<loom::ParamsKey<ShaderParams>> key = loom::ParamsKey<ShaderParams>::FromName(builder,
-                                                                                                           key_name);
-            assert(key.has_value() && "the program declared the params key of each node");
-
-            graph.Set(*key, *static_cast<const ShaderParams*>(shader_params));
+            const loom::ParamsKey<ShaderParams> key = loom::ParamsKey<ShaderParams>::FromName(builder, key_name);
+            graph.Set(key, *static_cast<const ShaderParams*>(shader_params));
         }
 
         template<typename K>

@@ -69,15 +69,36 @@ struct SphereUniforms
     float ErosionWMax;
     float ErosionSeaKm;
     float ArcReturnRatio;
+    // Land denudation sink (Ocean.slang, DenudeSinkCS): crust removed per step per km of freeboard (km/km).
+    float DenudeFrac;
+    // Share of the removed volume put back on submerged margin crust (DenudeDepositCS); the rest leaves the crust.
+    float DenudeMarginShare;
+    // Depth below the sea that margin deposits fill up to (km).
+    float DenudeShelfKm;
+    // Height above the sea that the sink relaxes land toward (km), so plains stay clear of dynamic topography dips.
+    float DenudeFloorKm;
+    // Share of the removed volume put into closed inland basins (DenudeDepositCS), up to each basin's fill target.
+    float DenudeBasinShare;
+
+    // Hotspot pulses (MantleDepositCS): share of large pulses on thin crust (ocean, islands), and the size of large
+    // pulses on continent relative to the ocean ones.
+    float EruptionOceanShare;
+    float EruptionLandScale;
+    float EruptionPad0;
+    float EruptionPad1;
 };
 
-// Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
+// Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
 struct MarkerRecord
 {
     float4 F;
     float2 OctPos;
-    uint PackedHalfs;
-    uint Meta;
+    uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
+    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage
+    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP), bits 19..31 reserved
+    uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = reserved
+    uint Extra0;
+    uint Extra1;
 };
 
 // ==== [static] Mesh geometry: uploaded once, read by every step ====
@@ -134,6 +155,13 @@ StructuredBuffer<float> LipIn;
 [ls_resource_tags("SameAs:LipDeposit")]
 StructuredBuffer<float> LipDepositIn;
 
+// Basin infill record (km of thickness put into closed inland basins by the denudation sink), carried with the crust
+// like Volc; the sink strips it first when it denudes a cell. Markers read it to stamp clastic families.
+[ls_resource_tags("SameAs:BasinFill")]
+RWStructuredBuffer<float> BasinFillRW;
+[ls_resource_tags("SameAs:BasinFill")]
+StructuredBuffer<float> BasinFillIn;
+
 [ls_resource_tags("SameAs:Edot")]
 RWStructuredBuffer<float> EdotRW;
 [ls_resource_tags("SameAs:Edot")]
@@ -158,9 +186,9 @@ StructuredBuffer<float> ArcIn;
 
 // Per-step arc deposition & forearc crust sink reduction (float2: x = sumT, y = sumForearcW)
 [ls_resource_tags("SameAs:ArcPartial Access:WriteOnly")]
-RWStructuredBuffer<float2> ArcPartialOut;
+RWStructuredBuffer<float4> ArcPartialOut;
 [ls_resource_tags("SameAs:ArcPartial")]
-StructuredBuffer<float2> ArcPartialIn;
+StructuredBuffer<float4> ArcPartialIn;
 
 // Persistent 1-element arc/forearc budget (x = stepArcT, y = stepForearcW, z/w = Kahan hi/lo cumulative removed T)
 [ls_resource_tags("SameAs:ArcBudget")]
@@ -188,6 +216,21 @@ StructuredBuffer<float> FlexureOffsetIn;
 RWStructuredBuffer<float> DynamicTopoOut;
 [ls_resource_tags("SameAs:DynamicTopo")]
 StructuredBuffer<float> DynamicTopoIn;
+
+// x = the sea level of the last capture's solve (km), y = the sphere mean of dynamic topography then (km; the sea
+// solve and the atlas remove it). The CPU writes both after each solve. The sink measures against them.
+[ls_resource_tags("SameAs:SeaState")]
+StructuredBuffer<float4> SeaStateIn;
+
+// Partial-infill target per cell of a closed inland basin, in DenudeHeight's measure (km); -1e9 elsewhere. The CPU
+// writes it after each capture's depression solve.
+[ls_resource_tags("SameAs:BasinTarget")]
+StructuredBuffer<float> BasinTargetIn;
+
+// Connected ocean mask at capture time (1.0 = below-sea cell connected to ocean, 0.0 = land or enclosed below-sea
+// continental basin). Written by CPU FloodConnectedOceanSphere before RenderSheetCS.
+[ls_resource_tags("SameAs:ConnectedOcean")]
+StructuredBuffer<float> ConnectedOceanIn;
 
 // Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
 [ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
@@ -291,6 +334,9 @@ RWStructuredBuffer<float> DamageOut;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> LipOut;
 
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> BasinFillOut;
+
 // Stage-0 backup for SSP-RK2 Heun blend
 StructuredBuffer<float> ThicknessBaseIn;
 StructuredBuffer<float> VolcBaseIn;
@@ -298,6 +344,7 @@ StructuredBuffer<float> TraitBaseIn;
 [ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageBaseIn;
 StructuredBuffer<float> LipBaseIn;
+StructuredBuffer<float> BasinFillBaseIn;
 
 // ==== [frame] Capture output: written when a capture frame is due ====
 // GPU map sheet output (RGBA8_UNORM) for FrameCapture
@@ -499,6 +546,8 @@ RWStructuredBuffer<float> ResurfaceAgeOut;
 RWStructuredBuffer<float4> FoldFieldOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]
 RWStructuredBuffer<float4> MarkerHistoryOut;
+[ls_resource_tags("Access:WriteOnly SameAs:VolcHistory")]
+RWStructuredBuffer<float2> VolcHistoryOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

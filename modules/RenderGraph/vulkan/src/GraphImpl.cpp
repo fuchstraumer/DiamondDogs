@@ -8,6 +8,7 @@
 #include "compile/CompiledData.hpp"
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -19,6 +20,30 @@ namespace
 
     // Teardown waits this long for the GPU and for the context. A device that takes longer is lost.
     constexpr uint64_t k_TeardownTimeoutNs = 10'000'000'000ull;
+
+    // The index in GraphImpl::HostCopies of the row's object for that frame's slot
+    size_t HostCopyIndex(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept;
+
+    // Both FutureOfCopy overloads: the future is const exactly when the graph is
+    template<typename GraphType>
+    auto& FindFutureOfCopy(GraphType& graph, int32_t copy) noexcept
+    {
+        const int32_t rowCount = graph.Compiled.RowCount();
+
+        if (copy >= rowCount)
+        {
+            return graph.ExtraCopies[copy - rowCount];
+        }
+
+        const int32_t hostRow = graph.Host.IndexOf(copy);
+
+        if (hostRow >= 0)
+        {
+            return graph.HostCopies[HostCopyIndex(graph, hostRow, graph.FrameIndex)].Future;
+        }
+
+        return graph.Rows[copy].Future;
+    }
 
 }
 
@@ -161,6 +186,11 @@ namespace
             destroyMade(copy);
         }
 
+        for (const HostCopy& copy : HostCopies)
+        {
+            destroyMade(copy.Future);
+        }
+
         // step 7: the images of a resize that did not swap in, the old images, and the LoomFrame buffer
         for (const NextImage& next : NextImages)
         {
@@ -186,16 +216,19 @@ namespace
         }
     }
 
+    const HostCopy& HostCopyOf(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept
+    {
+        return graph.HostCopies[HostCopyIndex(graph, host_row, frame_index)];
+    }
+
     const rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(const GraphImpl& graph, int32_t copy) noexcept
     {
-        const int32_t rowCount = graph.Compiled.RowCount();
-        return copy < rowCount ? graph.Rows[copy].Future : graph.ExtraCopies[copy - rowCount];
+        return FindFutureOfCopy(graph, copy);
     }
 
     rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(GraphImpl& graph, int32_t copy) noexcept
     {
-        const int32_t rowCount = graph.Compiled.RowCount();
-        return copy < rowCount ? graph.Rows[copy].Future : graph.ExtraCopies[copy - rowCount];
+        return FindFutureOfCopy(graph, copy);
     }
 
     VkImage ImageOfCopy(const GraphImpl& graph, int32_t copy) noexcept
@@ -232,5 +265,16 @@ namespace
         }
         return (frame_slot * pass.Phases) + static_cast<int32_t>(frame_index % pass.Phases);
     }
+
+namespace
+{
+
+    size_t HostCopyIndex(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept
+    {
+        const size_t slotCount = graph.FrameSlots.size();
+        return static_cast<size_t>(host_row) * slotCount + static_cast<size_t>(frame_index) % slotCount;
+    }
+
+}
 
 }

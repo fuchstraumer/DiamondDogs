@@ -251,14 +251,11 @@ namespace cc
             for (size_t output = 0; output < kindOps.Outputs.size(); ++output)
             {
                 const std::string name = std::format("Cc{}.Node{}Out{}", program->Id, index, output);
-                const std::optional<loom::ResourceKey<loom::Image>> key = loom::ResourceKey<loom::Image>::FromName(builder,
-                                                                                                                 name);
-                assert(key.has_value() && "the image name is Module.Name");
-
-                node.Rows.push_back(ImportRow{ .Key = *key });
+                const loom::ResourceKey<loom::Image> key = loom::ResourceKey<loom::Image>::FromName(builder, name);
+                node.Rows.push_back(ImportRow{ .Key = key });
                 builder.Import(loom::ImportDeclaration
                 {
-                    .Key = *key,
+                    .Key = key,
                     .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1),
                 });
             }

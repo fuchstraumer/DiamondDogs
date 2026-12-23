@@ -25,7 +25,18 @@ namespace planet::erosion
     [[nodiscard]] bool WriteRunJson(const std::filesystem::path& file_path,
                                     const RunOptions& options,
                                     const PatchData& patch,
+                                    int32_t diffuse_substeps,
                                     double wall_seconds);
+
+    // Prints a one-page derived-input distribution summary with band warnings and writes input_card.json.
+    [[nodiscard]] bool WriteInputCard(const std::filesystem::path& file_path,
+                                      const RunOptions& options,
+                                      const PatchData& patch,
+                                      std::span<const float> uplift_eff,
+                                      std::span<const float> k_mult_eff,
+                                      std::span<const float> precip_eff,
+                                      std::span<const uint32_t> rock_layer,
+                                      int32_t diffuse_substeps);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_EROSION_IO_HPP

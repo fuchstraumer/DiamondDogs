@@ -27,6 +27,7 @@ namespace continuum::sphere
     using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
     using ArcBudgetFinishParams = shaders::ContinuumSphere::ArcBudgetFinishCS::Params<shaders::CookProfile::Spirv>;
     using ForearcSinkFinishParams = shaders::ContinuumSphere::ForearcSinkFinishCS::Params<shaders::CookProfile::Spirv>;
+    using DenudeSinkFinishParams = shaders::ContinuumSphere::DenudeSinkFinishCS::Params<shaders::CookProfile::Spirv>;
 
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 2;
@@ -40,7 +41,7 @@ namespace continuum::sphere
     constexpr int32_t k_MarkerTileShift = 6;
     constexpr int32_t k_MarkerTileCells = 64;
     constexpr int32_t k_MarkerTileCapacity = 512;
-    constexpr int32_t k_MarkerRecordBytes = 32;
+    constexpr int32_t k_MarkerRecordBytes = 48;
     constexpr int32_t k_MarkerFamilyCount = 10;
     constexpr int32_t k_MarkerAllocHeaderInts = 4;
 
@@ -105,6 +106,10 @@ namespace continuum::sphere
     constexpr double k_ErosionSeaKm = -0.5;
     // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
     constexpr double k_SeaBasinThickKm = 20.0;
+    // Depressions shallower than this are not recorded (km); it hides flat-cell noise in the capture-time solve
+    constexpr double k_DepressionMinDepthKm = 0.02;
+    // Basin fill target of a cell outside every depression (km): far below any surface, so it gives no room
+    constexpr float k_NoBasinTargetKm = -1.0e9f;
     // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
     constexpr double k_ForearcWidthKm = 60.0;
     constexpr double k_ArcReachKm = 160.0;
@@ -208,7 +213,11 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillKey{ "Sphere.BasinFill" };
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
+    constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
+    constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
@@ -231,8 +240,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
     constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
-    constexpr loom::ResourceKey<loom::Buffer> SmoothAKey{ "Sphere.SmoothA" };
-    constexpr loom::ResourceKey<loom::Buffer> SmoothBKey{ "Sphere.SmoothB" };
+    // ping-pong: members "Sphere.Smooth.0" and ".1"
+    constexpr loom::ResourceKey<loom::Buffer> SmoothKey{ "Sphere.Smooth" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectRangeKey{ "Sphere.AdvectRange" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeFluxKey{ "Sphere.EdgeFlux" };
@@ -242,19 +251,23 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
     constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillStage1Key{ "Sphere.BasinFillStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
-    constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchBKey{ "Sphere.OceanStateScratchB" };
+    // the forearc dilation's two outputs; OceanStateScratch keeps OceanStepCS's undilated margin flag
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateAKey{ "Sphere.OceanStateDilateA" };
+    constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateBKey{ "Sphere.OceanStateDilateB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcAKey{ "Sphere.ArcA" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBKey{ "Sphere.ArcB" };
     constexpr loom::ResourceKey<loom::Buffer> ArcPartialKey{ "Sphere.ArcPartial" };
     constexpr loom::ResourceKey<loom::Buffer> ArcBudgetKey{ "Sphere.ArcBudget" };
-    constexpr loom::ResourceKey<loom::Buffer> FlexStateAKey{ "Sphere.FlexStateA" };
-    constexpr loom::ResourceKey<loom::Buffer> FlexStateBKey{ "Sphere.FlexStateB" };
+    // ping-pong: members "Sphere.FlexState.0" and ".1"
+    constexpr loom::ResourceKey<loom::Buffer> FlexStateKey{ "Sphere.FlexState" };
     constexpr loom::ResourceKey<loom::Buffer> FlexBaseKey{ "Sphere.FlexBase" };
 
     constexpr loom::ResourceKey<loom::Buffer> MarkerPoolKey{ "Sphere.MarkerPool" };
@@ -269,6 +282,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
@@ -295,6 +309,107 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };
     constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
     constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
+
+    // Static pass keys (level- and index-variant passes use loom::PassKey::FromName at graph build time).
+    constexpr loom::PassKey MantleDrivePassKey{ "Sphere.MantleDrive" };
+    constexpr loom::PassKey PrepCellsPassKey{ "Sphere.PrepCells" };
+    constexpr loom::PassKey PrepCellLandPassKey{ "Sphere.PrepCellLand" };
+    constexpr loom::PassKey PrepForcePassKey{ "Sphere.PrepForce" };
+    constexpr loom::PassKey RhsNormPassKey{ "Sphere.RhsNorm" };
+    constexpr loom::PassKey RhsNormFinishPassKey{ "Sphere.RhsNormFinish" };
+
+    constexpr loom::PassKey PtIterPassKey{ "Sphere.PtIter" };
+    constexpr loom::PassKey PtGradFinalPassKey{ "Sphere.PtGradFinal" };
+    constexpr loom::PassKey PtTractionFinalPassKey{ "Sphere.PtTractionFinal" };
+    constexpr loom::PassKey PtResidNormPassKey{ "Sphere.PtResidNorm" };
+    constexpr loom::PassKey PtResidFinishPassKey{ "Sphere.PtResidFinish" };
+
+    constexpr loom::PassKey MgSetupProbePassKey{ "Sphere.MgSetupProbe" };
+    constexpr loom::PassKey MgSetupAssembleL0PassKey{ "Sphere.MgSetupAssembleL0" };
+    constexpr loom::PassKey MgSetupInvertPassKey{ "Sphere.MgSetupInvert" };
+
+    constexpr loom::PassKey BicgInitVelGradPassKey{ "Sphere.BicgInitVelGrad" };
+    constexpr loom::PassKey BicgInitVelTractionPassKey{ "Sphere.BicgInitVelTraction" };
+    constexpr loom::PassKey BicgInitResidualPassKey{ "Sphere.BicgInitResidual" };
+    constexpr loom::PassKey BicgInitR0PassKey{ "Sphere.BicgInitR0" };
+    constexpr loom::PassKey BicgInitZeroPPassKey{ "Sphere.BicgInitZeroP" };
+    constexpr loom::PassKey BicgInitZeroVPassKey{ "Sphere.BicgInitZeroV" };
+    constexpr loom::PassKey BicgInitScalarsPassKey{ "Sphere.BicgInitScalars" };
+    constexpr loom::PassKey BicgInitDotFFPartialPassKey{ "Sphere.BicgInitDotFFPartial" };
+    constexpr loom::PassKey BicgInitDotFFFinishPassKey{ "Sphere.BicgInitDotFFFinish" };
+    constexpr loom::PassKey BicgInitDotRRPartialPassKey{ "Sphere.BicgInitDotRRPartial" };
+    constexpr loom::PassKey BicgInitDotRRFinishPassKey{ "Sphere.BicgInitDotRRFinish" };
+
+    constexpr loom::PassKey BicgDotR0RPartialPassKey{ "Sphere.BicgDotR0RPartial" };
+    constexpr loom::PassKey BicgDotR0RFinishPassKey{ "Sphere.BicgDotR0RFinish" };
+    constexpr loom::PassKey BicgBetaPassKey{ "Sphere.BicgBeta" };
+    constexpr loom::PassKey BicgUpdatePPassKey{ "Sphere.BicgUpdateP" };
+    constexpr loom::PassKey BicgCopyPToBPassKey{ "Sphere.BicgCopyPToB" };
+    constexpr loom::PassKey BicgCopyXToPhPassKey{ "Sphere.BicgCopyXToPh" };
+    constexpr loom::PassKey BicgApplyPhGradPassKey{ "Sphere.BicgApplyPhGrad" };
+    constexpr loom::PassKey BicgApplyPhTractionPassKey{ "Sphere.BicgApplyPhTraction" };
+    constexpr loom::PassKey BicgApplyPhApplyPassKey{ "Sphere.BicgApplyPhApply" };
+    constexpr loom::PassKey BicgDotR0VPartialPassKey{ "Sphere.BicgDotR0VPartial" };
+    constexpr loom::PassKey BicgDotR0VFinishPassKey{ "Sphere.BicgDotR0VFinish" };
+    constexpr loom::PassKey BicgAlphaPassKey{ "Sphere.BicgAlpha" };
+    constexpr loom::PassKey BicgUpdateSPassKey{ "Sphere.BicgUpdateS" };
+    constexpr loom::PassKey BicgCopySToBPassKey{ "Sphere.BicgCopySToB" };
+    constexpr loom::PassKey BicgCopyXToShPassKey{ "Sphere.BicgCopyXToSh" };
+    constexpr loom::PassKey BicgApplyShGradPassKey{ "Sphere.BicgApplyShGrad" };
+    constexpr loom::PassKey BicgApplyShTractionPassKey{ "Sphere.BicgApplyShTraction" };
+    constexpr loom::PassKey BicgApplyShApplyPassKey{ "Sphere.BicgApplyShApply" };
+    constexpr loom::PassKey BicgDotTSPartialPassKey{ "Sphere.BicgDotTSPartial" };
+    constexpr loom::PassKey BicgDotTSFinishPassKey{ "Sphere.BicgDotTSFinish" };
+    constexpr loom::PassKey BicgDotTTPartialPassKey{ "Sphere.BicgDotTTPartial" };
+    constexpr loom::PassKey BicgDotTTFinishPassKey{ "Sphere.BicgDotTTFinish" };
+    constexpr loom::PassKey BicgOmegaPassKey{ "Sphere.BicgOmega" };
+    constexpr loom::PassKey BicgUpdateXRPassKey{ "Sphere.BicgUpdateXR" };
+    constexpr loom::PassKey BicgDotRRPartialPassKey{ "Sphere.BicgDotRRPartial" };
+    constexpr loom::PassKey BicgDotRRFinishPassKey{ "Sphere.BicgDotRRFinish" };
+
+    constexpr loom::PassKey SolveFinalGradPassKey{ "Sphere.SolveFinalGrad" };
+
+    constexpr loom::PassKey PostSolveStrainPassKey{ "Sphere.PostSolveStrain" };
+    constexpr loom::PassKey SmoothEdotPassKey{ "Sphere.SmoothEdot" };
+    constexpr loom::PassKey UpdateEdotPassKey{ "Sphere.UpdateEdot" };
+
+    constexpr loom::PassKey AdvectGradS1PassKey{ "Sphere.AdvectGrad_S1" };
+    constexpr loom::PassKey AdvectFluxS1PassKey{ "Sphere.AdvectFlux_S1" };
+    constexpr loom::PassKey AdvectPosS1PassKey{ "Sphere.AdvectPos_S1" };
+    constexpr loom::PassKey AdvectApplyS1PassKey{ "Sphere.AdvectApply_S1" };
+    constexpr loom::PassKey AdvectGradS2PassKey{ "Sphere.AdvectGrad_S2" };
+    constexpr loom::PassKey AdvectFluxS2PassKey{ "Sphere.AdvectFlux_S2" };
+    constexpr loom::PassKey AdvectPosS2PassKey{ "Sphere.AdvectPos_S2" };
+    constexpr loom::PassKey AdvectApplyS2PassKey{ "Sphere.AdvectApply_S2" };
+    constexpr loom::PassKey ChannelPassKey{ "Sphere.Channel" };
+    constexpr loom::PassKey CopyStatePassKey{ "Sphere.CopyState" };
+    constexpr loom::PassKey MantleDepositPassKey{ "Sphere.MantleDeposit" };
+    constexpr loom::PassKey OceanStepPassKey{ "Sphere.OceanStep" };
+    constexpr loom::PassKey ForearcDilatePassKey{ "Sphere.ForearcDilate" };
+    constexpr loom::PassKey ArcDepositPassKey{ "Sphere.ArcDeposit" };
+    constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };
+    constexpr loom::PassKey ForearcSinkPassKey{ "Sphere.ForearcSink" };
+    constexpr loom::PassKey ForearcSinkFinishPassKey{ "Sphere.ForearcSinkFinish" };
+    constexpr loom::PassKey DenudeSinkPassKey{ "Sphere.DenudeSink" };
+    constexpr loom::PassKey DenudeSinkFinishPassKey{ "Sphere.DenudeSinkFinish" };
+    constexpr loom::PassKey DenudeDepositPassKey{ "Sphere.DenudeDeposit" };
+
+    constexpr loom::PassKey MarkerInitPoolPassKey{ "Sphere.MarkerInitPool" };
+    constexpr loom::PassKey MarkerSeedTilesPassKey{ "Sphere.MarkerSeedTiles" };
+    constexpr loom::PassKey MarkerInitSmoothTraitPassKey{ "Sphere.MarkerInitSmoothTrait" };
+    constexpr loom::PassKey MarkerClearFramePassKey{ "Sphere.MarkerClearFrame" };
+    constexpr loom::PassKey MarkerAdvectPassKey{ "Sphere.MarkerAdvect" };
+    constexpr loom::PassKey MarkerAllocTilesPassKey{ "Sphere.MarkerAllocTiles" };
+    constexpr loom::PassKey MarkerMigratePassKey{ "Sphere.MarkerMigrate" };
+    constexpr loom::PassKey MarkerTileSortAndP2GPassKey{ "Sphere.MarkerTileSortAndP2G" };
+    constexpr loom::PassKey MarkerSmoothTraitPassKey{ "Sphere.MarkerSmoothTrait" };
+    constexpr loom::PassKey MarkerReleaseEmptyPassKey{ "Sphere.MarkerReleaseEmpty" };
+
+    constexpr loom::PassKey FlexureInitPassKey{ "Sphere.FlexureInit" };
+    constexpr loom::PassKey FlexureStepPassKey{ "Sphere.FlexureStep" };
+    constexpr loom::PassKey FlexureCommitPassKey{ "Sphere.FlexureCommit" };
+
+    constexpr loom::PassKey RenderSheetPassKey{ "Sphere.RenderSheet" };
 
     constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
     constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };

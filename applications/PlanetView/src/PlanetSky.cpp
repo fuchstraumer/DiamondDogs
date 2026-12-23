@@ -3,14 +3,26 @@
 #include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
+#include "PlanetCamera.hpp"
 #include "PlanetView.host.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
 #include "SceneDeferredLoom.hpp"
 #include "SequenceBuilder.hpp"
+#include "gli/format.hpp"
+#include "gli/load.hpp"
+#include "gli/texture_cube.hpp"
+#include "gli/type.hpp"
+#include "math/MathStorage.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <gli/gli.hpp>
 #include <array>
 #include <bit>
@@ -18,7 +30,10 @@
 #include <cstddef>
 #include <format>
 #include <numbers>
+#include <optional>
 #include <span>
+#include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -37,7 +52,6 @@ namespace planet_view
         constexpr loom::ParamsKey<HostStarsParams> k_StarsParams{ "Planet.Stars.Params" };
 
         constexpr ImageFormat k_Bc6hUfloat{ ImageComponentFormats::BC6H, ImageDataType::UFloat };
-        constexpr int64_t k_ResourceTimeoutNs = 30'000'000'000;
         constexpr uint32_t k_CubeFaces = 6u;
         // the black stand-in: one BC6H block per face; an all-zero block decodes to black
         constexpr int32_t k_BlackFaceSize = 4;
@@ -52,10 +66,10 @@ namespace planet_view
             int32_t Size;
         };
 
-        [[nodiscard]] GraphicsResource CreateCube(ResourceContext& resource_context,
-                                                  int32_t face_size,
-                                                  int32_t levels,
-                                                  std::span<const FaceLevelData> data)
+        [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateCube(ResourceContext& resource_context,
+                                                                       int32_t face_size,
+                                                                       int32_t levels,
+                                                                       std::span<const FaceLevelData> data)
         {
             std::vector<RhiImageResourceData> uploads;
             uploads.reserve(data.size());
@@ -104,15 +118,7 @@ namespace planet_view
                 .Name = "Planet.Stars.Cube",
             };
 
-            rhi::ResourceFuture<GraphicsResource> future =
-                resource_context.CreateImage(info, std::span{ uploads }, ImageUsageBits::ComputeShaderSRV);
-
-            if (resource_context.Wait(future, k_ResourceTimeoutNs) != rhi::FutureState::Complete)
-            {
-                return GraphicsResource::Null();
-            }
-
-            return future.Get();
+            return resource_context.CreateImage(info, std::span{ uploads }, ImageUsageBits::ComputeShaderSRV);
         }
 
         [[nodiscard]] std::expected<gli::texture_cube, std::string> ReadKtx(const std::filesystem::path& path)
@@ -177,14 +183,7 @@ namespace planet_view
                 faces[face] = FaceLevelData{ .Bytes = blackBlock, .Face = static_cast<int32_t>(face), .Level = 0, .Size = k_BlackFaceSize };
             }
 
-            const GraphicsResource black = CreateCube(resource_context, k_BlackFaceSize, 1, faces);
-
-            if (!static_cast<bool>(black))
-            {
-                return std::unexpected(std::string{ "creating the black star cube failed" });
-            }
-
-            return StarCube{ resource_context, black, k_BlackFaceSize };
+            return StarCube{ resource_context, CreateCube(resource_context, k_BlackFaceSize, 1, faces), k_BlackFaceSize };
         }
 
         std::expected<gli::texture_cube, std::string> ktx = ReadKtx(*path);
@@ -214,24 +213,20 @@ namespace planet_view
             }
         }
 
-        const GraphicsResource cube = CreateCube(resource_context, faceSize, levels, data);
-
-        if (!static_cast<bool>(cube))
-        {
-            return std::unexpected(std::format("--sky: creating the GPU cube for {} failed", path->string()));
-        }
-
-        return StarCube{ resource_context, cube, faceSize };
+        return StarCube{ resource_context, CreateCube(resource_context, faceSize, levels, data), faceSize };
     }
 
-    StarCube::StarCube(ResourceContext& resource_context, GraphicsResource cube, int32_t face_size) noexcept :
+    StarCube::StarCube(ResourceContext& resource_context,
+                       rhi::ResourceFuture<GraphicsResource>&& cube,
+                       int32_t face_size) noexcept :
         resources{ &resource_context },
-        image{ cube },
+        creation{ std::move(cube) },
         faceSize{ face_size }
     {}
 
     StarCube::StarCube(StarCube&& other) noexcept :
         resources{ other.resources },
+        creation{ std::move(other.creation) },
         image{ std::exchange(other.image, GraphicsResource::Null()) },
         faceSize{ other.faceSize }
     {}
@@ -242,6 +237,7 @@ namespace planet_view
         {
             Destroy();
             resources = other.resources;
+            creation = std::move(other.creation);
             image = std::exchange(other.image, GraphicsResource::Null());
             faceSize = other.faceSize;
         }
@@ -256,11 +252,18 @@ namespace planet_view
 
     void StarCube::Supply(loom::Graph& graph)
     {
-        graph.Supply(k_StarCube, resources->ReferenceResource(image), ImageUsageBits::ComputeShaderSRV);
+        graph.Supply(k_StarCube, std::move(creation), ImageUsageBits::ComputeShaderSRV);
+    }
+
+    void StarCube::ReclaimFrom(const loom::Graph& graph) noexcept
+    {
+        image = graph.ImageOf(k_StarCube);
     }
 
     void StarCube::Destroy()
     {
+        creation = rhi::ResourceFuture<GraphicsResource>{};
+
         if (static_cast<bool>(image))
         {
             (void)resources->DestroyResource(image);

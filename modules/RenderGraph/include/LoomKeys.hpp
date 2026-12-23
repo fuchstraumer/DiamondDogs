@@ -3,7 +3,6 @@
 #define DIAMOND_DOGS_LOOM_KEYS_HPP
 #include <cstdint>
 #include <bit>
-#include <optional>
 #include <string_view>
 
 namespace loom
@@ -94,8 +93,8 @@ namespace loom
 
     namespace detail
     {
-        // GraphBuilder.cpp: a copy of `name` that the graph owns, and its hash. Nothing when `name` is not Module.Name.
-        [[nodiscard]] std::optional<KeyRef> KeepKeyName(GraphBuilder& graph, std::string_view name);
+        // GraphBuilder.cpp: a copy of `name` that the graph owns, and its hash. Freeze checks that it is Module.Name (LM125).
+        [[nodiscard]] KeyRef KeepKeyName(GraphBuilder& graph, std::string_view name);
         // GraphBuilder.cpp: a new Iteration::Family value for one AddIterated call
         [[nodiscard]] uint32_t NextFamilyId(GraphBuilder& graph);
     }
@@ -119,17 +118,12 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
-        [[nodiscard]] static std::optional<ResourceKey> FromName(GraphBuilder& graph, std::string_view name)
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
+        [[nodiscard]] static ResourceKey FromName(GraphBuilder& graph, std::string_view name)
         {
-            const std::optional<KeyRef> kept = detail::KeepKeyName(graph, name);
-
-            if (!kept.has_value())
-            {
-                return std::nullopt;
-            }
-
-            return ResourceKey{ *kept };
+            const KeyRef kept = detail::KeepKeyName(graph, name);
+            return ResourceKey{ kept };
         }
 
         [[nodiscard]] constexpr KeyRef ToRef() const noexcept
@@ -170,17 +164,12 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
-        [[nodiscard]] static std::optional<BaseKey> FromName(GraphBuilder& graph, std::string_view name)
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
+        [[nodiscard]] static BaseKey FromName(GraphBuilder& graph, std::string_view name)
         {
-            const std::optional<KeyRef> kept = detail::KeepKeyName(graph, name);
-
-            if (!kept.has_value())
-            {
-                return std::nullopt;
-            }
-
-            return BaseKey{ *kept };
+            const KeyRef kept = detail::KeepKeyName(graph, name);
+            return BaseKey{ kept };
         }
 
         [[nodiscard]] constexpr KeyRef ToRef() const noexcept
@@ -231,17 +220,12 @@ namespace loom
         }
 
         // A key from a name known only at run time (CC-R5). The graph keeps the name, so the key stays valid for as
-        // long as the graph and every CompiledGraph and Graph made from it. Nothing when the name is not Module.Name.
-        [[nodiscard]] static std::optional<ParamsKey> FromName(GraphBuilder& graph, std::string_view name)
+        // long as the graph and every CompiledGraph and Graph made from it. Freeze refuses a name that is not
+        // Module.Name (LM125).
+        [[nodiscard]] static ParamsKey FromName(GraphBuilder& graph, std::string_view name)
         {
-            const std::optional<KeyRef> kept = detail::KeepKeyName(graph, name);
-
-            if (!kept.has_value())
-            {
-                return std::nullopt;
-            }
-
-            return ParamsKey{ *kept };
+            const KeyRef kept = detail::KeepKeyName(graph, name);
+            return ParamsKey{ kept };
         }
 
         [[nodiscard]] constexpr KeyRef ToRef() const noexcept

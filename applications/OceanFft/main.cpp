@@ -38,6 +38,7 @@
 #include "PassStatements.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
+#include "process/CrashReport.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiFlags.hpp"
@@ -793,7 +794,6 @@ namespace
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint64_t frameNumber = 0u;
-        int32_t uploadSlot = 0;
 
         while (!platform.ShouldWindowClose() &&
                !tools.QuitRequested() &&
@@ -829,14 +829,14 @@ namespace
 
             if (seaStateDirty)
             {
-                ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea);
+                ocean_loom::UpdateSpectrumParams(graph, settings.Sea);
                 const ocean::SeaStateResult resolved = ocean::ApplySeaState(settings.Sea.State, settings.Sea.SpectrumBase);
                 unresolvedSlopeVariance = ocean::UnresolvedSlopeVariance(resolved.Spectrum, rippleCutoff);
             }
 
             if (tools.ConsumeAtmosphereDirty() || panelChanges.Atmosphere)
             {
-                ocean_loom::UpdateAtmosphereParams(graph, resources, imports, uploadSlot, settings.Atmosphere);
+                ocean_loom::UpdateAtmosphereParams(graph, settings.Atmosphere);
             }
 
             if (panelChanges.FoamRebuild)
@@ -926,13 +926,7 @@ namespace
                 frozenFrustumPlanes.reset();
             }
 
-            ocean_loom::UpdateFrameUniforms(graph,
-                                            resources,
-                                            imports,
-                                            uploadSlot,
-                                            viewParams,
-                                            frameConstants,
-                                            quadtreeParams);
+            ocean_loom::UpdateFrameUniforms(graph, viewParams, frameConstants, quadtreeParams);
             ocean_loom::SetSimulationParams(graph, static_cast<float>(clockTick.Time), settings.Sea.Choppiness);
             ocean_loom::ApplyFoamStep(graph, foamStep);
             ocean::OceanAtmosphereGraph::SetFrameParams(graph,
@@ -964,7 +958,6 @@ namespace
                 tools.OnFrameSubmitted(graph.LastSubmit().Value);
                 ++submitted;
                 ++frameNumber;
-                uploadSlot = (uploadSlot + 1) % ocean_loom::k_FrameUploadSlots;
                 viewHistory = viewFrame.Next;
                 break;
             case loom::TickStatus::NoFrameSlot:
@@ -1119,6 +1112,7 @@ namespace
 
         if (!tools.StartServer())
         {
+            ocean_loom::ReclaimGraphImports(*graph, imports);
             graph.reset();
             ocean_loom::DestroyGraphImports(resources, imports);
             return 1;
@@ -1127,6 +1121,7 @@ namespace
         const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
 
         // the graph waits for its own work before captures flush and imports, ImGui, mipChains and the target go
+        ocean_loom::ReclaimGraphImports(*graph, imports);
         graph.reset();
         tools.FlushCaptures();
         tools.StopServer();
@@ -1153,6 +1148,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    foundation::process::InstallCrashReport();
     const AppCommandLine cli = ParseCommandLine(argc, argv);
 
     const PlatformWindowCreateInfo windowInfo

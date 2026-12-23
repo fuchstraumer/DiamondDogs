@@ -35,6 +35,11 @@ else()
     list(APPEND foundation_async_source_files "src/async/FrameHeap.cpp")
 endif()
 
+set(foundation_cli_source_files
+    "include/cli/CommandLine.hpp"
+    "include/cli/ReflectedFlags.hpp"
+    "src/cli/CommandLine.cpp")
+
 set(foundation_content_source_files
     "include/content/ByteStreamSink.hpp"
     "include/content/BytesSink.hpp"
@@ -70,12 +75,16 @@ endif()
 
 # only a Win32 source exists today; another platform adds one source file beside it
 if(WIN32)
+    set(foundation_io_source_files
+        "include/io/MappedFile.hpp"
+        "src/io/MappedFileWin32.cpp")
     set(foundation_process_source_files
         "include/process/ChildProcess.hpp"
         "src/process/ChildProcessWin32.cpp"
         "include/process/CrashReport.hpp"
         "src/process/CrashReportWin32.cpp")
 else()
+    set(foundation_io_source_files)
     set(foundation_process_source_files)
 endif()
 
@@ -160,13 +169,15 @@ if(NOT EMSCRIPTEN)
         "include/math/MathBackendDX.inl"
         "include/math/QuaternionBackendDX.inl"
         "include/math/TranscendentalBackendDX.inl"
-        "include/math/MathDoubleBackendAVX.inl")
+        "include/math/MathDoubleBackendAVX.inl"
+        "include/math/MathWideBackendAVX.inl")
 elseif(EMSCRIPTEN)
     set(math_backend_source_files
         "include/math/MathBackendWASM.inl"
         "include/math/QuaternionBackendWASM.inl"
         "include/math/TranscendentalBackendWASM.inl"
-        "include/math/MathDoubleBackendScalar.inl")
+        "include/math/MathDoubleBackendScalar.inl"
+        "include/math/MathWideBackendScalar.inl")
 else()
     message(FATAL_ERROR "Unsupported platform for math backend source files")
 endif()
@@ -177,11 +188,14 @@ set(maths_source_files
     "include/math/MathHashes.hpp"
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
+    "include/math/MathWide.hpp"
     ${math_backend_source_files})
 
 source_group("foundation" FILES ${foundation_source_files})
 source_group("async" FILES ${foundation_async_source_files})
+source_group("cli" FILES ${foundation_cli_source_files})
 source_group("content" FILES ${foundation_content_source_files})
+source_group("io" FILES ${foundation_io_source_files})
 source_group("net" FILES ${foundation_net_source_files})
 source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
@@ -195,7 +209,9 @@ source_group("events" FILES ${event_source_files})
 
 add_library(foundation STATIC
     ${foundation_async_source_files}
+    ${foundation_cli_source_files}
     ${foundation_content_source_files}
+    ${foundation_io_source_files}
     ${foundation_net_source_files}
     ${foundation_process_source_files}
     ${foundation_reflect_source_files}

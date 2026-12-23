@@ -6,6 +6,7 @@
 #include "SequenceBuilder.hpp"
 #include "Iteration.hpp"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -117,19 +118,12 @@ namespace
         for (uint32_t index = 0u; index < memberCount; ++index)
         {
             const std::string name = std::format("{}.{}", declaration.Key.Name, index);
-            const std::optional<ResourceKey<Kind>> key = ResourceKey<Kind>::FromName(graph, name);
-
-            // The ring's own key is Module.Name, so each member key is too
-            if (!key.has_value())
-            {
-                continue;
-            }
-
+            const ResourceKey<Kind> key = ResourceKey<Kind>::FromName(graph, name);
             Declaration member = declaration;
-            member.Key = *key;
+            member.Key = key;
             declarations.push_back(DeclarationRecord<Declaration>{ .Value = member, .Where = where });
-            rotation.Members.push_back(key->ToRef());
-            members.push_back(*key);
+            rotation.Members.push_back(key.ToRef());
+            members.push_back(key);
         }
 
         rotations.push_back(std::move(rotation));
@@ -182,13 +176,9 @@ namespace
     namespace detail
     {
 
-        std::optional<KeyRef> KeepKeyName(GraphBuilder& graph, std::string_view name)
+        KeyRef KeepKeyName(GraphBuilder& graph, std::string_view name)
         {
-            if (!IsModuleDotName(name))
-            {
-                return std::nullopt;
-            }
-
+            // a name that is not Module.Name is kept too: Freeze reports it (LM125)
             // The builder's record is mutable only through the builder; Record() is const for Freeze and the tests
             KeyNames& names = *graph.Record().RuntimeNames;
             const uint64_t hash = HashArxSv(name);

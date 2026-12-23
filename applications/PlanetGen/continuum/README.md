@@ -140,6 +140,55 @@ al. (2007, EPSL 261), where mantle convection alternates between degree 1 and de
 A point upwelling under the supercontinent was tried first: it stretched the supercontinent radially into a ring of
 thin crust. A rift arc splits it into two blocks that drift apart.
 
+**Segmented drive (2026-12-18).** `--drive-segment-deg=D` (default 15 since 2026-12-18 evening; 0 = the straight arcs) cuts each drive arc of the
+supercontinent cycle into segments about D degrees long (`SegmentDriveArcs`, host only; the shader is unchanged).
+The segments follow a bent path (`--drive-bend`, offset as a fraction of the arc length, default 0.15; two sine waves
+with seeded phases), leave small gaps (up to 8 % of a segment at each end), and each has its own strength
+(`--drive-strength-jitter`, default +-45 %) and on/off times (`--drive-time-jitter`, default +-35 % of the fade).
+Each segment keeps the whole arc's kernel scale, so the segments together give about the arc's field. Deposit
+sources (LIPs, hotspots) are not cut.
+
+o8 `s41` Swiss f4 settings, 400 My, segments 15 deg (`seg15_o8_swiss_f4_b20_f50`) against straight arcs
+(`nometa_o8_swiss_f4_b20_f50`): 77 sources (27); peak drive 68.5 km/My (57.5, from the strength jitter); land 40.5 %
+(43.5 %); Tmax 84.8 km (75.1); ledger 6.9e-8. The arcs bend and break, the belts and coasts change, but the ocean that
+opens at the breakup rift is still an oval: one smooth upwelling opens a smooth hole whatever the source line looks
+like. The rift must follow weak crust (heating-driven rifting, the next step) to break the oval.
+
+**Irregular LIPs and island shapes (2026-12-18).** Flood basalts already pond on the terrain (priority flood from the
+vent in `BuildLobateLipFootprint`), but the lava's slope cost was the same in every direction, so on flat interiors
+they were discs. The cost and the reach limit now carry a seeded lobe factor, `exp(0.45 sin 2t + 0.30 sin 3t + 0.20
+sin 5t)` around the vent, so flows run out as tongues. Hotspot deposits (`MantleDepositCS`) give each LFO pulse its own
+island shape: a seeded long axis, a stretch of 1.2 to 2.5 (area kept), a bend that makes crescents, and 3- and 5-fold
+lobes on the outline. On continent, the deposit rate is `1 - 0.7 trait` (0.3 to 1.7): melt rises through weak crust. Large pulses erupt 2.5 to 5 times the
+base rate. Where the crust is at most 34 km thick (ocean and growing islands: Airy puts 34 km at -0.3 km, above the
+sea), `--eruption-ocean-share` of the pulses are large (default 0.6). On thicker crust 30 % are, with their excess size
+scaled by `--eruption-land-scale` (default 1.0): hero stratovolcanoes on land. A magma-head height limit
+(`1 - smoothstep(4, 6, freeboard_km)`) tapers the deposit, so volcanic piles spread rather than spire above 6 km. o7
+at 430 My, volcanic island cells above the sea: 62 before large pulses, 1782 with every ocean pulse large and 15 % on
+land, 1370 at the defaults (`islands2_o7`).
+
+**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for the old rift).** `SphereRifts.cpp`. Continents insulate
+the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental
+fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.72) on continent, and
+`--rift-cooldown-my` (80) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
+headings, then a walk in 100 km steps both ways that turns up to 30 degrees toward the weakest crust 400 km ahead,
+until ocean or 2000 km. The line becomes source segments of 500 km (`--rift-radius-km` 260), scaled so the chain peaks
+at `--rift-speed` (35 km/My), switched on over `--rift-ramp-my` (40) and off after 160 My; a breakup flood basalt
+erupts over the hot spot 5 My later. The heat within 3000 km resets. The scheduled breakup rift and its basalt are off
+in this mode; sources go into 96 reserved slots of `Sphere.MantleSources` (now host-written). `summary.json` lists
+`heat_rifts`.
+
+o7 `s41`, Voronoi 500 km, segments 15 deg, 500 My (`vor500_heat2_o7` against `vor500_sched_o7`): rifts at 120, 210,
+290, 370 and 460 My, each 4000 km (the walk reached its limit both ways every time). The rifts start where the
+continents are big and the timing comes out of the run. But the openings are still ovals: the upwelling kernel pushes
+crust away from the line in all directions whatever the line's path, so the shape of the opening is the kernel's.
+CFL 0.54 (scheduled 0.35): dt comes from the scene's peak drive, which does not include rifts placed later.
+
+Swell is shared, not stacked: the dynamic-topography kernel is at least 1800 km wide, wider than a segment, so every
+segment carrying the full swell summed it to the 2.5 km clamp over the whole rift (+2.2 km at 490 My), and the rift
+floor stood above the sea inside a flooded ring. Each segment now has swell / count (rift segments and the segmented
+drive arcs alike). `vor500_heat3_o7`: rift swell 1.1 to 1.2 km at most, the raised floors are gone, ledger 1.1e-9.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
@@ -176,6 +225,171 @@ roughness p90 1.07 -> 0.52 -> 0.32 km). Diffusion cannot lower flat high ground,
 The ledger error also rose from 5e-9 to about 2e-6, and pt_max from 24 to 29-39.
 
 The cause of the lost plains is the sea level (next section).
+
+## Denudation sink (sphere, prototype, 2026-12-18; off by default)
+
+`--denude-tau-my=tau` removes crust from every land cell in proportion to its Airy freeboard above the reference sea
+level (`DenudeSinkCS`, after the forearc sink), so freeboard relaxes as exp(-t / tau). One km of freeboard needs
+3300 / 500 = 6.6 km of crust removed, because the column rises back as it thins. Diffusion (`--erosion-d`) cannot
+lower flat high ground; this can.
+
+**Ledger split.** Each step's removed volume splits three ways, an art knob that keeps the ledger exact at any
+setting: `--denude-margin` (default 0.7) goes back as crust on submerged margin crust (T > 20 km, freeboard <= 0,
+weighted toward the shallowest cells; `DenudeDepositCS`), `--denude-trench` (default 0.2) leaves the model, and the
+rest is "deep fill": it leaves the crust and adds to the water volume in the capture-time sea level solve. A step with
+no margin cell sends all its volume out. `ArcBudget[1].zw` holds the volume that left; `summary.json` has
+`denuded_lost_vol_km3` and `deep_fill_vol_km3`. Deep fill changes only the capture sea level, never the simulation.
+
+Results: o8 `s41` 400 My with the standard flags (`--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
+--channel-scale=0 --trait-span=2.5 --rheology-n=3.0 --arc-rate=0.6 --flexure-te=40 --flexure-gain=1.25`, as Neon's
+`u54_o8_s41_400my`), land at the last raw frame (390 My, `--dump-raw-window=380,400`), BARKBOX:
+
+| Run (tau My / margin / trench) | Land | < 0.5 km | > 2 km | > 3 km | Mean / p50 / p90 / max (km) | Sea (km) |
+|---|---|---|---|---|---|---|
+| off | 43.3 % | 8.3 % | 43.4 % | 25.0 % | 2.14 / 1.75 / 4.39 / 8.63 | -0.66 |
+| 300 / 0.7 / 0.2 | 29.7 % | 34.5 % | 24.6 % | 11.7 % | 1.31 / 0.84 / 3.19 / 6.81 | -0.01 |
+| 300 / 0.7 / 0.3 (no deep fill) | 49.5 % | 32.0 % | 22.6 % | 11.9 % | 1.32 / 0.88 / 3.24 / 7.47 | -0.68 |
+| 100 / 0.9 / 0.05 | 20.1 % | 45.2 % | 16.9 % | 6.2 % | 1.00 / 0.62 / 2.59 / 5.38 | -0.03 |
+| 100 / 0.9 / 0.1 (no deep fill) | 55.0 % | 53.9 % | 10.3 % | 4.7 % | 0.80 / 0.44 / 2.04 / 6.05 | -0.69 |
+
+The sink brings the plateau down (median land 1.75 -> 0.84 km at tau 300, land above 3 km 25 -> 12 %) and the margin
+deposit grows crust area (66 % -> 67-70 %). Deep fill as written over-sizes the sea level effect: 2.1e8 km^3 over
+about 1.7e8 km^2 of ocean raises the sea about 0.65 km and drowns a third of the land. Real deep-sea sediment compacts
+and much of it subducts. Until that is modelled, use no deep fill (margin + trench = 1). Cost: wall 142 s off, 146-154 s
+with the sink. Ledger 4e-9 to 1e-7. An earlier A/B on the code defaults (land fraction 0.30) is superseded by this one.
+
+**Margin pile-up, fixed (2026-12-18).** The first deposit favoured the shallowest margin cells, and the sink shaved
+anything above the reference sea, so 10-12 % of all crust locked onto one flat level (freeboard 0, elevation
+-0.5 km). Flexure and dynamic topography then flipped that plain between land and sea pixel by pixel in the atlas.
+Now each margin cell has room, the crust it can take before its top reaches `--denude-shelf-km` (default 0.15)
+below the reference sea; a step places min(margin share x removed, total room) in proportion to room (deeper cells
+take more), and the rest leaves with the trench share. Crust within 20 m of the reference: 12.3 % -> 1.3 %; 2.5 %
+now sits at the shelf target. That target (-0.65 km) is about 20 m from the capture sea in these runs, so some
+speckle can remain; try `--denude-shelf-km=0.3`. The real fix is to measure against the actual sea level per step.
+
+o8 `s41` 400 My, standard flags, tau 300 / margin 0.7 / trench 0.3 with the fix: fbm land 45.4 %, median 1.00 km,
+> 3 km 13.1 %; cratons with wide belts (`--belt-freq=2 --belt-width=0.18`) 45.9 %, 0.98 km, 12.3 %. Wall 145-148 s.
+
+**Inland lakes from the deposit, fixed (2026-12-18).** The deposit treated every submerged cell with T > 20 km as
+margin, inland foreland basins and rifts included, and filled them to the shelf target, a few metres from the capture
+sea; a -50 m dynamic topography dip then flooded them as flat lakes (flooded continental cells, T > 30 km: 3.8 % with
+the sink off, 11.4 % with it on). Now:
+
+- Margin room needs an edge neighbour of oceanic crust (T <= 20 km). Inland basins keep their depth: they are lakes,
+  for the planned lake solve (spill height), not shelves.
+- The sink and the room measure land height against the sea of the last capture's solve (`Sphere.SeaState`, written
+  by the CPU after each solve), plus dynamic topography, not against the fixed -0.5 km.
+- The sink relaxes land toward `--denude-floor-km` (default 0.2) above that sea, not to the sea itself, so plains stay
+  clear of dynamic topography dips.
+
+Swiss f4, tau 300 / margin 0.7 / trench 0.3, 390 My: flooded continental 11.4 % -> 4.5 % (off: 3.8 %); the rest sit
+in dynamic topography lows (median -0.17 km). Sea -0.81 km (was -0.66: less crust fills the basins), land 43.3 %,
+median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t300`.
+
+## Depressions (sphere, 2026-12-18)
+
+At each capture the CPU runs a priority-flood (Barnes, Lehman and Mulla 2014) on the atlas surface, seeded from the
+true ocean (crust <= 20 km below the sea): each cell gets its spill height, the lowest level at which its water reaches
+the ocean. Cells more than 20 m below a spill height above the sea, and below-sea basins with no path to the ocean, are
+closed depressions; `depression_depth_frames.f32` (raw frames, `depression_depth_file` in `raw_frames.json`) holds the
+depth below the spill height, and `summary.json` has `depressions` (count, cell share, max depth, spill range).
+
+L0 does not draw these as lakes. Filling every closed depression floods the smooth L0 surface (o8 `s41` Swiss f4,
+400 My: 562 basins, 5.2 % of all cells), and a breach depth for the river cuts L0 cannot resolve (Lindsay 2016) is a
+fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the result of river incision, sediment infill
+and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
+their depth to L1.
+
+**Partial basin infill (2026-12-18, `--denude-basin`, `--basin-fill`).** A share of the denuded volume
+(`--denude-basin`, default 0: off) goes into closed inland basins. At each capture the depression solve writes a fill
+target per basin cell to `Sphere.BasinTarget`: a flat floor `--basin-fill` (default 0.5) of the basin's depth up from
+its deepest point, so the basin keeps the rest of its depth and stays a basin (Baikal: about 7 km of sediment under
+1.6 km of water). The sink fills basin cells by room up to that target, and never denudes a basin cell (so the room it
+counts is the room the deposit pass sees; the ledger closes). Sink partials are now float4 (removed, margin room,
+basin room); `ArcBudget[2]` holds the basin placement and the cumulative infill (`basin_infill_vol_km3`).
+
+The infill is crust (2800 kg/m3) in the Airy measure: raising a floor by dh takes 6.6 dh of thickness. Sediment
+(about 2400) replacing water would take about 2.6 dh, so L0 overstates the infill thickness about 2.5x; the floor
+height is right.
+
+**Infill record.** `BasinFill` (km per cell) holds the infill thickness and moves with the crust like `Volc` (upwind
+tracer in the advection and channel passes, `BasinFillStage1`/`Scratch`, copy-back). The deposit pass adds to it; the
+sink strips it first when it denudes a cell (infill is on top). Raw frames: `basin_fill_frames.f32`
+(`basin_fill_file`). The record does not set the marker family: the family sets the stiffness (Trait) of the whole
+crustal column, and a stamp of sandstone/shale on 0.5 km of cover made 20 % of continental area soft (stiff fraction 60 %
+-> 39 % at 390 My, pixel noise in orogens). Read the cover from `BasinFill` over the basement family.
+
+**No metamorphic relabel.** Markers once became metamorphic (stiffness 0.10) when unroofed by 15 km. Because the family
+sets the stiffness of the whole column, that made exhumed granitic cratons weak (stiff continental fraction at 280 My
+0.594 without the guard, 0.628 with granitic spared) and made collapsing orogen belts stiff (shale -0.70 -> +0.10,
+about 4000 cells at 120 My), against the Wilson cycle (old sutures stay weak and rift again). The relabel is off; the
+board has the surface-only label.
+
+o8 `s41` Swiss f4, tau 300, margin 0.5 / basin 0.2 / trench 0.3, fill 0.5, 390 My (`basin_o8_swiss_f4_b20_f50`)
+against the same run without basins (`floor_o8_swiss_f4_t300`, margin 0.7):
+
+| Basins with max depth | No infill | Infill |
+|---|---|---|
+| > 0.25 km | 124 (20.7 Mkm2) | 71 (6.7 Mkm2) |
+| > 0.5 km | 59 (13.5 Mkm2) | 24 (1.9 Mkm2) |
+| > 1.0 km | 16 (7.4 Mkm2) | 3 (0.4 Mkm2) |
+| deepest | 2.70 km | 1.66 km |
+
+Infill 2.8e8 km3 over 400 My, ledger 1.4e-9, land 43.7 %, median 1.31 km. More small shallow basins (1124 against
+567): partial fills split some large basins.
+
+## Drive coupling: basal drag (sphere, 2026-12-18)
+
+The drive is a basal drag, not a force on a stiff plate and not a set velocity. Per land cell the solve balances
+`a (v - U) = div(tau) - grad(GPE)`: `U` is the mantle velocity (`DriveIn`), `a = th + AFloor` the drag, and the
+sheet stiffness `C ~ LC^2 th 2^(span trait)` smooths the drive over `L = sqrt(C / a)`. Both scale with `th`, so `L`
+does not depend on thickness: at Argand 1.2, about 1440 km for a craton, 660 km for normal crust and 290 km for a belt.
+A rift upwelling pulls each cell over it outward, so an opening takes the shape of the drive (ovals), whatever the
+strength. Run `vor500_heat3_o7`: within 500 km of a rift, crust of all strengths opened; at 460 My the opened crust
+was stiffer than its surroundings (trait +0.40 against +0.14).
+
+Lower drag is the same as a lower Argand number: dividing the balance by `f` turns drag x 1/f into `C` x f and GPE x f,
+and `--argand` scales only `C`, so it lowers drag without faster orogen collapse. The default is now 0.2 (the lowest
+the parser and the `LC` formula allow): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
+stiff crust 500 to 1000 km from the rift stays closed. Cost: about 2x solver iterations. The 500 km core of a rift
+still opens whatever the crust.
+
+Rejected: flank pull (downwellings on both sides of the rift, no upwelling under it). Under drag, each downwelling pulls
+all crust within reach toward it, so continents gathered into one blob (land 13 to 31 %, CFL up to 87) and no rift
+opened. The code was removed.
+
+## Trait field (sphere, 2026-12-18)
+
+`--trait-field=voronoi` is the default since 2026-12-18 (below). `--trait-field=fbm` is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
+sharpened with tanh, so half the land is stiff and half weak, with narrow interleaved bands. `--trait-field=cratons`
+uses round cratons (one unwarped octave, `--craton-freq`, default 2) crossed by long sinuous weak belts (the zero
+line of a warped two-octave field, `--belt-width`, default 0.10). At t = 0 on `s41` (land fraction 0.65): fbm 49 %
+stiff / 42 % weak; cratons 62 / 25 % at belt width 0.06, 38 / 43 % at 0.15.
+
+`--trait-field=swiss` uses the same cratons, crossed by a branching network of weak belts: the crests of Swiss
+turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012; the `Swiss` rule in the noise library's
+`NoiseRules.slang`, on value noise with a central-difference gradient, four octaves, `--belt-freq` base frequency).
+Each octave samples at a position moved along the accumulated gradient, so crests branch and the gaps between them stay
+smooth. The weak share is set by rank, not by a noise threshold: `--swiss-share` (default 0.25) of the land is weak,
+with a soft edge of 5 % in rank.
+
+`--trait-field=voronoi` (2026-12-18) makes convex cratons: the cells of a spherical Voronoi diagram on noise-warped
+positions (`--voronoi-cratons`, default 28 seeds on the whole sphere). Weak belts run along the cell edges, with a
+half-width of `--voronoi-belt-km` (default 500 km) times a noise factor of 0.7 to 1.3 (`--belt-freq`), so no belt is
+thinner than about 350 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
++0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Swiss crests made long, thin, folded ribbons, the same failure
+as the folded ocean plates.
+
+Per-edge belts (2026-12-18): each cell edge (seed pair) decides for itself. `--voronoi-belt-share` (default 0.7) of the
+edges have a belt; on the others craton meets craton, which gives craton-craton collisions and narrow, high ranges.
+Each belt's width is `--voronoi-belt-km` (default 700) times `2^(spread * u)`, u uniform in -1..1,
+`--voronoi-belt-spread` default 1.0 (350 to 1400 km). With a belt on every edge, all convergence went into the belts
+and the continents moved as cubes in a bowl; the author judged `edge_s70_l55_o7` (share 0.7, land 0.55, Argand 0.2)
+more varied: less uniform interior plateaus, and more relief between ranges and plains.
+
+o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off: median land 1.75 km fbm, 1.70 km
+cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the
+height distribution; judge it by eye (`crat_o8_*` against `den3_o8_*` in `build/planetgen_captures/2026-12-18`).
 
 ## Sea level (sphere, 2026-12-16)
 
@@ -271,7 +485,7 @@ per step. Every heavy pass is DRAM-bound (long-scoreboard stalls 85-97 %, DRAM 8
 | `MgSetupProbe` (26 colours x 2 axes x 5 passes; now `--gal-assemble=probe` only, "Direct assembly") | 260 | 34.5 |
 | `MgSetupRapL1`-`L7` and the rest of the setup | 36 | 13.4 |
 | BiCGStab iterations (two V-cycles each) | 208 per iteration | 9.3-9.9 per iteration |
-| `SmoothEdot_*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
+| `SmoothEdot.*` (`SmoothSweeps` = 162 at o8) | 162 | 18.3 |
 | Rest of the velocity group, transport, markers, prep | about 50 | 4.3 |
 
 `SmoothSweeps` grows as `(Lw/dx)^2`, so it is 4 times larger at each order; the probing count does not depend on the
@@ -340,6 +554,12 @@ N iterations per submit, each under Loom's RunIf). Results matched the host loop
 136.6-138.0 ms/step against 130.5, o7 24.7-27.0 against 20.2. Each predicated pass that ran cost more (+14 % on the
 solve at o7, +72 % at o8). The trace later showed that the host round trips are only about 8 ms per step, so the trial
 had little to gain. The trial code was removed; these numbers are its record.
+
+**The round trip, measured (2026-12-17, closed).** Each BiCGStab iteration is one submit (about 5 ms at o8) and a gap
+of about 0.94 ms before the next. The host spends 0.27 ms of it in Tick (record and submit); the rest, about 0.67 ms,
+is driver and OS latency from `vkQueueSubmit` to the GPU start. A readback from mapped host memory (no transfer copy)
+changed nothing: o8 400 My 140.4 / 136.2 s against 137.4 / 136.5 s. Only fewer round trips would help (speculative
+submits, or a GPU stop); the author closed the item at about 7 ms per step, as good enough.
 
 Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.

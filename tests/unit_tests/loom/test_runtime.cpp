@@ -7,6 +7,7 @@
 #include "Declarations.hpp"
 #include "FramePlan.hpp"
 #include "GraphBuilder.hpp"
+#include "HostRows.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomKeys.hpp"
@@ -1691,10 +1692,10 @@ namespace
         names.shrink_to_fit();
 
         graph->Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
-        graph->Import(loom::BufferImportDeclaration{ .Key = *output, .ByteSize = k_Bytes });
+        graph->Import(loom::BufferImportDeclaration{ .Key = output, .ByteSize = k_Bytes });
         graph->Declare(loom::BufferDeclaration
         {
-            .Key = *output2,
+            .Key = output2,
             .Lifetime = loom::ResourceLifetime::Frame,
             .Size = loom::SizeSource::Bytes(k_Bytes),
             .Cpu = loom::CpuAccess::Readback,
@@ -1705,22 +1706,22 @@ namespace
         const auto fillBody = [&output, &fillParams](loom::DispatchBuilder& pass)
         {
             pass.Shader("LoomHashFill", "HashFillCS");
-            pass.Bind("Output", *output, loom::AccessModifier::WriteOnly);
-            pass.Params(*fillParams);
+            pass.Bind("Output", output, loom::AccessModifier::WriteOnly);
+            pass.Params(fillParams);
             pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
         };
 
         const auto againBody = [&output, &output2, &againParams](loom::DispatchBuilder& pass)
         {
             pass.Shader("LoomHashFill", "HashAgainCS");
-            pass.Bind("Hashed", *output);
-            pass.Bind("Output2", *output2, loom::AccessModifier::WriteOnly);
-            pass.Params(*againParams);
+            pass.Bind("Hashed", output);
+            pass.Bind("Output2", output2, loom::AccessModifier::WriteOnly);
+            pass.Params(againParams);
             pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
         };
 
-        graph->AddDispatch(*fill, k_EveryFrame, k_Graphics, fillBody);
-        graph->AddDispatch(*again, k_EveryFrame, k_Graphics, againBody);
+        graph->AddDispatch(fill, k_EveryFrame, k_Graphics, fillBody);
+        graph->AddDispatch(again, k_EveryFrame, k_Graphics, againBody);
 
         std::optional<loom::CompiledGraph> compiled = loom::Compile(*graph, Inputs(), sink);
         graph.reset();
@@ -1736,29 +1737,65 @@ TEST(RuntimeKeys, TheRuntimeHashIsTheLiteralHash)
     EXPECT_EQ(loom::detail::HashArxSv(name), k_Output.Hash);
 
     loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
-    const std::optional<loom::ResourceKey<loom::Buffer>> key = loom::ResourceKey<loom::Buffer>::FromName(graph, name);
-    ASSERT_TRUE(key.has_value());
-    EXPECT_EQ(*key, k_Output);
-    EXPECT_EQ(key->Name, "Runtime.Output");
-    EXPECT_NE(key->Name.data(), name.data());
+    const loom::ResourceKey<loom::Buffer> key = loom::ResourceKey<loom::Buffer>::FromName(graph, name);
+    EXPECT_EQ(key, k_Output);
+    EXPECT_EQ(key.Name, "Runtime.Output");
+    EXPECT_NE(key.Name.data(), name.data());
 
-    const std::optional<loom::PassKey> pass = loom::PassKey::FromName(graph, "Runtime.Fill");
-    ASSERT_TRUE(pass.has_value());
-    EXPECT_EQ(*pass, k_Fill);
+    const loom::PassKey pass = loom::PassKey::FromName(graph, "Runtime.Fill");
+    EXPECT_EQ(pass, k_Fill);
 }
 
-TEST(RuntimeKeys, ANameThatIsNotModuleDotNameIsRefused)
+TEST(RuntimeKeys, ANameThatIsNotModuleDotNameIsLM125)
 {
-    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
-
     for (const std::string_view name : { "", "NoDot", ".Lead", "Trail." })
     {
-        EXPECT_FALSE(loom::ResourceKey<loom::Image>::FromName(graph, name).has_value()) << name;
-        EXPECT_FALSE(loom::PassKey::FromName(graph, name).has_value()) << name;
-        EXPECT_FALSE(loom::ParamsKey<float>::FromName(graph, name).has_value()) << name;
-    }
+        loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+        BuildHashGraph(graph, k_EveryFrame, k_EveryFrame);
+        const loom::ResourceKey<loom::Image> bad = loom::ResourceKey<loom::Image>::FromName(graph, name);
+        EXPECT_EQ(bad.Name, name);
 
-    EXPECT_TRUE(graph.Record().RuntimeNames->Names.empty());
+        loom::CollectingSink sink;
+        EXPECT_FALSE(loom::Compile(graph, Inputs(), sink).has_value()) << name;
+        ASSERT_EQ(sink.Diagnostics().size(), 1u) << name;
+        EXPECT_EQ(sink.Diagnostics()[0].Code, loom::DiagnosticCode::LM125);
+        EXPECT_EQ(sink.Diagnostics()[0].Resource.Name, name);
+    }
+}
+
+// A declared resource that no pass uses gets no object (an object with no usage is invalid): Compile marks it.
+// A CpuAccess copy, a used row and an import are not marked.
+TEST(RuntimeKeys, ADeclaredRowThatNoPassUsesIsMarkedUnused)
+{
+    constexpr loom::ResourceKey<loom::Buffer> k_Unused{ "Runtime.Unused" };
+    constexpr loom::ResourceKey<loom::Buffer> k_UnusedReadback{ "Runtime.UnusedReadback" };
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    BuildHashGraph(graph, k_EveryFrame, k_EveryFrame);
+
+    const auto declare = [&graph](loom::ResourceKey<loom::Buffer> key, loom::CpuAccess cpu)
+    {
+        graph.Declare(loom::BufferDeclaration
+        {
+            .Key = key,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(k_Bytes),
+            .Cpu = cpu,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        });
+    };
+
+    declare(k_Unused, loom::CpuAccess::None);
+    declare(k_UnusedReadback, loom::CpuAccess::Readback);
+
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = loom::Compile(graph, Inputs(), sink);
+    ASSERT_TRUE(compiled.has_value()) << sink.ErrorCount();
+    const std::vector<uint8_t>& unused = compiled->Data().UnusedRows;
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Unused.ToRef())], 1u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_UnusedReadback.ToRef())], 0u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Output.ToRef())], 0u);
+    EXPECT_EQ(unused[compiled->ResourceIndexOf(k_Output2.ToRef())], 0u);
 }
 
 TEST(RuntimeKeys, ANameIsKeptOnce)
@@ -1766,9 +1803,7 @@ TEST(RuntimeKeys, ANameIsKeptOnce)
     loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
     const auto first = loom::ResourceKey<loom::Image>::FromName(graph, "Runtime.Shared");
     const auto second = loom::PassKey::FromName(graph, std::string{ "Runtime.Shared" });
-    ASSERT_TRUE(first.has_value());
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(first->Name.data(), second->Name.data());
+    EXPECT_EQ(first.Name.data(), second.Name.data());
     EXPECT_EQ(graph.Record().RuntimeNames->Names.size(), 1u);
 }
 
@@ -1793,4 +1828,205 @@ TEST(RuntimeKeys, TheCompiledGraphKeepsTheNamesAfterTheBuilderIsGone)
     // the views point into the graph's copies, which outlived the builder and the overwritten source strings
     EXPECT_EQ(loom::KeyOfRow(data, outputRow).Name, "Runtime.Output");
     EXPECT_EQ(loom::KeyOfRow(data, output2Row).Name, "Runtime.Output2");
+}
+
+// Host-written rows (HostRows.hpp): a CpuAccess::Upload buffer that Again reads. Upload is row 0, Output2 row 1.
+namespace
+{
+    constexpr loom::ResourceKey<loom::Buffer> k_Upload{ "Runtime.Upload" };
+    constexpr loom::ResourceKey<loom::Buffer> k_NotAnUpload{ "Runtime.NotAnUpload" };
+    constexpr int32_t k_UploadRow = 0;
+    constexpr int32_t k_HostSlots = 2;
+
+    loom::BufferDeclaration UploadDeclaration(int64_t bytes)
+    {
+        return loom::BufferDeclaration
+        {
+            .Key = k_Upload,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Size = loom::SizeSource::Bytes(bytes),
+            .Cpu = loom::CpuAccess::Upload,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        };
+    }
+
+    std::optional<loom::CompiledGraph> CompileUploadGraph(const loom::BufferDeclaration& upload, loom::CollectingSink& sink)
+    {
+        loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Declare(upload);
+
+        loom::BufferDeclaration output = UploadDeclaration(k_Bytes);
+        output.Key = k_Output2;
+        output.Cpu = loom::CpuAccess::Readback;
+        graph.Declare(output);
+
+        const auto again = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.Bind("Hashed", k_Upload);
+            pass.Bind("Output2", k_Output2, loom::AccessModifier::WriteOnly);
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        graph.AddDispatch(k_Again, k_EveryFrame, k_Graphics, again);
+        return loom::Compile(graph, Inputs(), sink);
+    }
+
+    std::vector<std::byte> Filled(size_t bytes, uint8_t value)
+    {
+        return std::vector<std::byte>(bytes, std::byte{ value });
+    }
+
+    int32_t WriteUpload(loom::HostRows& host, std::span<const std::byte> bytes, loom::CollectingSink& sink)
+    {
+        return host.Write(k_Upload.ToRef(), bytes, std::source_location::current(), sink);
+    }
+
+    bool HasErrorCode(const loom::CollectingSink& sink, loom::DiagnosticCode code)
+    {
+        const auto sameCode = [code](const loom::Diagnostic& diagnostic)
+        {
+            return diagnostic.Code == code;
+        };
+
+        return std::ranges::any_of(sink.Diagnostics(), sameCode);
+    }
+}
+
+// Only the Upload buffer is a host row, and it has no contents until the first Write, even one with no bytes.
+TEST(HostRows, AnUploadBufferWaitsForItsFirstWrite)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileUploadGraph(UploadDeclaration(k_Bytes), sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::HostRows host;
+    host.Prepare(*compiled, k_HostSlots);
+    ASSERT_EQ(host.Count(), 1);
+    EXPECT_EQ(host.IndexOf(k_UploadRow), 0);
+    EXPECT_EQ(host.IndexOf(1), -1);
+    EXPECT_EQ(host.RowOf(0), k_UploadRow);
+    EXPECT_FALSE(host.IsWritten(0));
+    EXPECT_TRUE(host.PendingBytes(0, 0).empty());
+
+    EXPECT_EQ(WriteUpload(host, {}, sink), k_UploadRow);
+    EXPECT_TRUE(host.IsWritten(0));
+
+    // the first write sends the whole row
+    EXPECT_EQ(host.PendingBytes(0, 0).size(), static_cast<size_t>(k_Bytes));
+    EXPECT_TRUE(sink.Diagnostics().empty());
+}
+
+// Each slot gets the writes that it has not seen, however many frames pass before its turn.
+TEST(HostRows, EachSlotGetsEveryWriteItHasNotSeen)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileUploadGraph(UploadDeclaration(k_Bytes), sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::HostRows host;
+    host.Prepare(*compiled, k_HostSlots);
+    EXPECT_EQ(WriteUpload(host, Filled(k_Bytes, 1u), sink), k_UploadRow);
+    host.MarkFlushed(0, 0);
+    EXPECT_TRUE(host.PendingBytes(0, 0).empty());
+    EXPECT_EQ(host.PendingBytes(0, 1).size(), static_cast<size_t>(k_Bytes));
+    host.MarkFlushed(0, 1);
+
+    // two writes before the slot's turn: the longer one sets the size, and the newest bytes win
+    EXPECT_EQ(WriteUpload(host, Filled(16u, 2u), sink), k_UploadRow);
+    EXPECT_EQ(WriteUpload(host, Filled(6u, 3u), sink), k_UploadRow);
+
+    for (int32_t slot = 0; slot < k_HostSlots; ++slot)
+    {
+        const std::span<const std::byte> pending = host.PendingBytes(0, slot);
+        ASSERT_EQ(pending.size(), 16u) << "slot " << slot;
+        EXPECT_EQ(pending[5], std::byte{ 3u });
+        EXPECT_EQ(pending[6], std::byte{ 2u });
+    }
+}
+
+// The same bytes are no change, so a WhenInputsChange reader does not run for them. A short write ends on a word.
+TEST(HostRows, TheSameBytesAreNoChange)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileUploadGraph(UploadDeclaration(k_Bytes), sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::HostRows host;
+    host.Prepare(*compiled, 1);
+    EXPECT_EQ(WriteUpload(host, Filled(64u, 1u), sink), k_UploadRow);
+    host.MarkFlushed(0, 0);
+    EXPECT_EQ(WriteUpload(host, Filled(64u, 1u), sink), -1);
+    EXPECT_TRUE(host.PendingBytes(0, 0).empty());
+    EXPECT_EQ(WriteUpload(host, Filled(5u, 2u), sink), k_UploadRow);
+    EXPECT_EQ(host.PendingBytes(0, 0).size(), 8u);
+}
+
+// LM708: a key that is not an Upload buffer, and too many bytes. Each key is reported once, and nothing is written.
+TEST(HostRows, ABadWriteIsLM708Once)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileUploadGraph(UploadDeclaration(k_Bytes), sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::HostRows host;
+    host.Prepare(*compiled, 1);
+    const std::vector<std::byte> tooLong = Filled(k_Bytes + 1, 1u);
+
+    for (int32_t repeat = 0; repeat < 2; ++repeat)
+    {
+        EXPECT_EQ(WriteUpload(host, tooLong, sink), -1);
+        EXPECT_EQ(host.Write(k_NotAnUpload.ToRef(), Filled(4u, 1u), std::source_location::current(), sink), -1);
+    }
+
+    ASSERT_EQ(sink.Diagnostics().size(), 2u);
+    EXPECT_EQ(sink.Diagnostics()[0].Code, loom::DiagnosticCode::LM708);
+    EXPECT_EQ(sink.Diagnostics()[0].Resource.Hash, k_Upload.Hash);
+    EXPECT_EQ(sink.Diagnostics()[0].Expected.Integer, k_Bytes);
+    EXPECT_EQ(sink.Diagnostics()[0].Actual.Integer, k_Bytes + 1);
+    EXPECT_EQ(sink.Diagnostics()[1].Resource.Hash, k_NotAnUpload.Hash);
+    EXPECT_FALSE(host.IsWritten(0));
+}
+
+// Each frame slot has its own object, so a GPU write would reach one of them: LM508.
+TEST(HostRows, APassThatWritesAnUploadBufferIsLM508)
+{
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+    graph.Declare(UploadDeclaration(k_Bytes));
+
+    const auto fill = [](loom::DispatchBuilder& pass)
+    {
+        pass.Shader("LoomHashFill", "HashFillCS");
+        pass.Bind("Output", k_Upload, loom::AccessModifier::WriteOnly);
+        pass.Params(k_FillParams);
+        pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+    };
+
+    graph.AddDispatch(k_Fill, k_EveryFrame, k_Graphics, fill);
+
+    loom::CollectingSink sink;
+    EXPECT_FALSE(loom::Compile(graph, Inputs(), sink).has_value());
+    EXPECT_TRUE(HasErrorCode(sink, loom::DiagnosticCode::LM508));
+}
+
+// An Upload buffer keeps its contents, so history and a no-history action have no meaning: LM126.
+TEST(HostRows, AnUploadBufferWithHistoryIsLM126)
+{
+    loom::BufferDeclaration withHistory = UploadDeclaration(k_Bytes);
+    withHistory.HistoryDepth = 1;
+    withHistory.NoHistoryAction = loom::OnNoHistory::Clear;
+
+    loom::BufferDeclaration withAction = UploadDeclaration(k_Bytes);
+    withAction.NoHistoryAction = loom::OnNoHistory::Clear;
+
+    for (const loom::BufferDeclaration& declaration : { withHistory, withAction })
+    {
+        loom::CollectingSink sink;
+        EXPECT_FALSE(CompileUploadGraph(declaration, sink).has_value());
+        EXPECT_TRUE(HasErrorCode(sink, loom::DiagnosticCode::LM126));
+    }
 }

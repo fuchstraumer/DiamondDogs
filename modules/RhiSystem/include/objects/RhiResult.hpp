@@ -5,10 +5,19 @@
 #include <cstdint>
 #include <string_view>
 
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmicrosoft-enum-forward-reference"
+#endif
+
 #ifdef RHI_SYSTEM_USE_VULKAN
     typedef enum VkResult VkResult;
 #elif defined(RHI_SYSTEM_USE_DX12)
     typedef long HRESULT;
+#endif
+
+#ifdef __clang__
+#pragma clang diagnostic pop
 #endif
 
 namespace rhi

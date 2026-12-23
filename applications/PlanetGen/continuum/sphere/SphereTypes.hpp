@@ -33,12 +33,47 @@ namespace continuum::sphere
         Steppes = 1,
     };
 
+    struct DepressionStats
+    {
+        int32_t Count;
+        double CellFrac;
+        double MaxDepthKm;
+        double HighestSurfaceKm;
+        double LowestSurfaceKm;
+    };
+
+    // Initial trait (stiffness) field of noise_earth. Fbm: rank-equalized warped fBm (the original). Cratons: round
+    // one-octave blobs crossed by long sinuous weak belts (ridged noise). Swiss: the same cratons, crossed by a
+    // branching network of weak belts (the crests of Swiss turbulence; SwissShare of the land is weak).
+    enum class TraitFieldKind : uint8_t
+    {
+        Invalid = 0,
+        Fbm = 1,
+        Cratons = 2,
+        Swiss = 3,
+        Voronoi = 4,
+    };
+
+    struct TraitFieldSpec
+    {
+        TraitFieldKind Kind;
+        double CratonFreq;
+        double BeltFreq;
+        double BeltWidth;
+        double SwissShare;
+        int32_t VoronoiCount;      // Voronoi: craton seeds on the whole sphere
+        double VoronoiBeltKm;      // Voronoi: half-width of the weak belt along each cell edge
+        double VoronoiBeltShare;   // Voronoi: share of cell edges that have a belt (the rest: craton meets craton)
+        double VoronoiBeltSpread;  // Voronoi: per-edge width factor 2^(spread * u), u uniform in -1..1
+    };
+
     enum class CycleStyleKind : uint8_t
     {
         Invalid = 0,
         Legacy = 1,
         Dispersed = 2,
         Ribbon = 3,
+        Cells = 4,
     };
 
     // How the capture-time sea level is found (continuum README, "Sea level").
@@ -75,6 +110,45 @@ namespace continuum::sphere
 
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
     // ("Mantle sources") has the law.
+    // Shape of the supercontinent-cycle drive arcs. SegmentDeg > 0 cuts each drive arc into segments about that long,
+    // bent off the great circle by Bend (a fraction of the arc length), each with its own strength and on/off times.
+    // SegmentDeg = 0 keeps the straight arcs.
+    struct DriveShapeSpec
+    {
+        double SegmentDeg;
+        double Bend;
+        double StrengthJitter;
+        double TimeJitter;
+    };
+
+    // Heat-driven rifting. Continents insulate the mantle: a heat field relaxes toward the smoothed continental
+    // fraction with time constant TauMy. Where it passes Threshold, a rift source is placed along the weakest line
+    // through the hot continent, and it starts slowly (RampMy). Off: the scheduled breakup rift of the cycle.
+    struct HeatRiftSpec
+    {
+        bool Enabled;
+        bool Legacy;
+        double TauMy;
+        double Threshold;
+        double SpeedKmPerMy;
+        double RadiusKm;
+        double RampMy;
+        double LifeMy;
+        double CooldownMy;
+        int32_t Reserve;
+    };
+
+    // A heat-driven rift placed during the run (SphereRifts).
+    struct RiftEvent
+    {
+        double TimeMy;
+        Vec3d Center;
+        double HeatPeak;
+        double LengthKm;
+        int32_t Segments;
+        double MeanStiffness;
+    };
+
     struct MantleSourceSpec
     {
         Vec3d Start;
@@ -133,10 +207,22 @@ namespace continuum::sphere
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
+        double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
+        double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double ErosionDKm2PerMy;
+        double DenudeTauMy;
+        double DenudeMarginShare;
+        double DenudeTrenchShare;
+        double DenudeShelfKm;
+        double DenudeFloorKm;
+        double DenudeBasinShare;
+        double BasinFillFraction;
         double EdotTauMy;
         int32_t BicgRestartIters;
         double CratonInteriorKm;
+        TraitFieldSpec TraitField;
+        DriveShapeSpec DriveShape;
+        HeatRiftSpec HeatRift;
         CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
@@ -195,6 +281,7 @@ namespace continuum::sphere
         std::vector<float> DriveB; // 4 floats/cell
         std::vector<MantleSourceSpec> MantleSources;
         std::vector<float> MantleSourceRecords; // k_MantleSourceStride float4s per source (Mantle.slang layout)
+        int32_t MantleSourceReserve;            // empty slots after the sources, for rifts placed during the run
         double PeakDriveKmPerMy;
     };
 
@@ -224,6 +311,7 @@ namespace continuum::sphere
         int32_t ChannelSubsteps;
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
+        bool Denude;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -244,6 +332,7 @@ namespace continuum::sphere
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
         bool DebugLevelCopies;
+        int32_t LevelCount;
     };
 
     // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.
@@ -299,6 +388,10 @@ namespace continuum::sphere
         GraphicsResource Damage;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
+        GraphicsResource BasinFill;
+        GraphicsResource SeaState;
+        GraphicsResource BasinTarget;
+        GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
@@ -320,6 +413,8 @@ namespace continuum::sphere
         GraphicsResource ResurfaceAge;
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
+        GraphicsResource VolcHistory;
+        GraphicsResource VolcHistoryReadback;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;
@@ -338,6 +433,7 @@ namespace continuum::sphere
         double MeanLandThickKm;
         double FilmFrac;
         double MaxCfl;
+        int32_t EnclosedBasinCells;
     };
 
     struct StepTimings
@@ -374,6 +470,9 @@ namespace continuum::sphere
         double FinalVolKm3;
         double FinalPlumeVolKm3;
         double FinalSubductedVolKm3;
+        double FinalDenudedVolKm3;
+        double FinalBasinInfillVolKm3;
+        double FinalDeepFillVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
         double FinalLandFrac;
@@ -393,25 +492,14 @@ namespace continuum::sphere
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;
-        std::vector<float> CapturedT;
-        std::vector<float> CapturedVolc;
-        std::vector<float> CapturedTrait;
-        std::vector<float> CapturedDamage;
-        std::vector<float> CapturedLip;
+        DepressionStats FinalDepressions;
+        std::vector<RiftEvent> HeatRiftEvents;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
-        std::vector<float> CapturedEdot;
-        std::vector<float> CapturedOceanElev;
-        std::vector<float> CapturedFlexureOffset;
-        std::vector<float> CapturedDynamicTopo;
-        std::vector<float> CapturedRockFamily;
-        std::vector<float> CapturedResurfaceAge;
-        std::vector<float> CapturedFoldStrike;
-        std::vector<float> CapturedFoldShortening;
-        std::vector<float> CapturedTerraneId;
-        std::vector<float> CapturedPeakBurial;
-        std::vector<float> CapturedPaleoLat;
-        std::vector<float> CapturedPeakDamage;
+        bool RawArchiveWritten;
+        bool RawMarkersWritten;
+        int32_t FinalEnclosedBasinCells;
+        int32_t PeakEnclosedBasinCells;
         int32_t MarkerActiveTilesFinal;
         int32_t MarkerOverflowCount;
         int32_t MarkerLostCount;

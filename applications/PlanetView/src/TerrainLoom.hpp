@@ -7,7 +7,6 @@
 #include "ResourceTypes.hpp"
 #include "TerrainLod.hpp"
 #include "math/MathDouble.hpp"
-#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -38,7 +37,6 @@ namespace planet_view
         Depressions = 3u,
     };
 
-    inline constexpr int32_t k_TerrainUploadSlots = 3;
     // the most patches one frame draws; the selection is cut there and the panel says so
     inline constexpr uint32_t k_TerrainMaxPatches = 16384u;
 
@@ -74,7 +72,8 @@ namespace planet_view
         bool Truncated;
     };
 
-    // Owns the terrain's imported resources. Destroy after the graph, so every submit has finished.
+    // Owns the terrain's imported resources. Before the graph goes, call ReclaimFrom; after it, Destroy, so every submit
+    // has finished.
     class TerrainResources
     {
     public:
@@ -86,10 +85,11 @@ namespace planet_view
         TerrainResources(const TerrainResources&) = delete;
         TerrainResources& operator=(const TerrainResources&) = delete;
 
-        // Hands the heights and the first ring slot to the graph
+        // Hands the face images' creation futures to the graph, so call it once
         void Supply(loom::Graph& graph);
-        // Selects the patches, writes this frame's constants and patch records into the slot, and hands it to the graph
-        void Update(loom::Graph& graph, int32_t slot, const TerrainFrameInputs& inputs);
+        void ReclaimFrom(const loom::Graph& graph) noexcept;
+        // Selects the patches, and writes this frame's constants and patch records (Graph::Write)
+        void Update(loom::Graph& graph, const TerrainFrameInputs& inputs);
         [[nodiscard]] const TerrainLodReport& Report() const noexcept;
         void Destroy();
 
@@ -104,15 +104,14 @@ namespace planet_view
         // the patch records of one frame, in the shader's PlanetTerrainPatch layout
         std::vector<std::byte> patchScratch;
         TerrainLodReport report{};
+        // null until ReclaimFrom
         GraphicsResource heights{};
         GraphicsResource drainageImage{};
         GraphicsResource basaltImage{};
-        // the creation futures, until the first Supply hands them to the graph (their transfer tickets)
+        // the creation futures, until Supply hands them to the graph with their transfer tickets
         rhi::ResourceFuture<GraphicsResource> heightsCreation{};
         rhi::ResourceFuture<GraphicsResource> drainageCreation{};
         rhi::ResourceFuture<GraphicsResource> basaltCreation{};
-        std::array<GraphicsResource, k_TerrainUploadSlots> frameRing{};
-        std::array<GraphicsResource, k_TerrainUploadSlots> patchRing{};
     };
 
     // Declares the imports and the GBuffer draw, after SceneDeferredGraph::GBufferOpenAnchor. The GBuffer images come

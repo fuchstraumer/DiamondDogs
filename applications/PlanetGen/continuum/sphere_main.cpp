@@ -39,8 +39,14 @@ int main(int argc, char** argv)
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
     RunOptions options = DefaultRunOptions();
+    const ParseOptionsResult parseRes = ParseOptions(arguments, options);
 
-    if (!ParseOptions(arguments, options))
+    if (parseRes == ParseOptionsResult::HelpRequested)
+    {
+        return 0;
+    }
+
+    if (parseRes != ParseOptionsResult::Success)
     {
         return 1;
     }
@@ -63,7 +69,10 @@ int main(int argc, char** argv)
                                                    options.LandFraction,
                                                    options.CycleStyle,
                                                    options.CratonInteriorKm,
-                                                   options.TerraneCount);
+                                                   options.TerraneCount,
+                                                   options.TraitField,
+                                                   options.DriveShape,
+                                                   options.HeatRift);
 
     if (mesh.Order < k_MgCoarsestOrder)
     {
@@ -207,6 +216,7 @@ int main(int argc, char** argv)
 
     if (!CreateSimResources(resources, *graph, mesh, scene, mg, graphCfg, options, levelKeys, uniforms, sim))
     {
+        PrintDiagnostics(sink);
         return 1;
     }
 

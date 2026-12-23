@@ -21,10 +21,12 @@ namespace bootstrap
         ConditionalRendering,
         // draws whose geometry a mesh stage (and an optional task stage) makes, with no vertex input
         MeshShader,
+        // filtering of texture samples by min/max
+        SamplerFilterMinmax,
     };
 
     // the last value, so that a loop or a test can visit every capability
-    inline constexpr DeviceCapability k_LastDeviceCapability{ DeviceCapability::MeshShader };
+    inline constexpr DeviceCapability k_LastDeviceCapability{ DeviceCapability::SamplerFilterMinmax };
 
     /** @brief The name of the capability, as a need, a boot failure and DeviceConfig::Declined spell it. Not the name
      *  of any API's extension, feature or shader capability. */
@@ -38,6 +40,8 @@ namespace bootstrap
             return "ConditionalRendering";
         case DeviceCapability::MeshShader:
             return "MeshShader";
+        case DeviceCapability::SamplerFilterMinmax:
+            return "SamplerFilterMinmax";
         default:
             return "Invalid";
         }
@@ -61,6 +65,11 @@ namespace bootstrap
             return DeviceCapability::MeshShader;
         }
 
+        if (name == ToString(DeviceCapability::SamplerFilterMinmax))
+        {
+            return DeviceCapability::SamplerFilterMinmax;
+        }
+
         return DeviceCapability::Invalid;
     }
 
@@ -69,6 +78,7 @@ namespace bootstrap
     {
         return std::ranges::binary_search(enabled, capability);
     }
+    
 }
 
 #endif // !DIAMOND_DOGS_BOOTSTRAP_DEVICE_CAPABILITY_HPP

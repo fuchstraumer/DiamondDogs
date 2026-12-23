@@ -8,6 +8,9 @@ set(FOUNDATION_TEST_SOURCES
     async/test_post_and_yield.cpp
     async/test_task_scheduler.cpp
 
+    # CLI tests
+    cli/test_command_line.cpp
+
     # Content key tests
     content/test_bytes_sink.cpp
     content/test_encode.cpp
@@ -46,12 +49,14 @@ set(FOUNDATION_TEST_SOURCES
     math/MathTests.cpp
     math/MathStorageTests.cpp
     math/MathDoubleSimdTests.cpp
+    math/MathWideTests.cpp
 )
 
 if(NOT EMSCRIPTEN)
     list(APPEND FOUNDATION_TEST_SOURCES
         async/test_frame_heap.cpp
         containers/test_mwsr_queue.cpp
+        io/test_mapped_file.cpp
         net/test_socket.cpp
         process/test_child_process.cpp
         threading/test_atomic128.cpp
@@ -75,10 +80,10 @@ add_unit_test_target(foundation_tests
 # The same differential test with the scalar backend of MathDouble forced, so both backends meet one reference. No
 # foundation source uses MathDouble (it is header-only), so linking foundation here breaks no ODR rule.
 add_unit_test_target(math_double_scalar_tests
-    "test_main.cpp;math/MathDoubleSimdTests.cpp"
+    "test_main.cpp;math/MathDoubleSimdTests.cpp;math/MathWideTests.cpp"
     "foundation")
 target_include_directories(math_double_scalar_tests PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
-target_compile_definitions(math_double_scalar_tests PRIVATE "DD_MATH_DOUBLE_FORCE_SCALAR")
+target_compile_definitions(math_double_scalar_tests PRIVATE "DD_MATH_DOUBLE_FORCE_SCALAR" "DD_MATH_WIDE_FORCE_SCALAR")
 
 # Set include directories for foundation tests
 target_include_directories(foundation_tests PRIVATE

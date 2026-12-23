@@ -110,6 +110,11 @@ namespace planet_view
             index.LawFromCapture = true;
         }
 
+        if (json.contains("elevation_file"))
+        {
+            index.ElevationFile = std::filesystem::path(json["elevation_file"].get<std::string>());
+        }
+
         if (json.contains("ocean_elev_file"))
         {
             if (!json.contains("ocean_blend_km"))
@@ -138,6 +143,11 @@ namespace planet_view
                 .TeKm = json["flexure_te_km"].get<double>(),
                 .Gain = json["flexure_gain"].get<double>(),
             };
+        }
+
+        if (json.contains("dynamic_topo_file"))
+        {
+            index.DynamicTopoFile = std::filesystem::path(json["dynamic_topo_file"].get<std::string>());
         }
 
         if (json.contains("lip_file"))
@@ -208,6 +218,39 @@ namespace planet_view
 
     std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame)
     {
+        const double seaLevelKm = index.Frames[frame].SeaLevelKm;
+        HeightField field{ .Order = index.Order, .Elevation_m = std::vector<float>(index.CellCount), .FloodBasalt_km = {} };
+
+        if (index.Basalt.has_value())
+        {
+            std::expected<std::vector<float>, std::string> basalt = ReadFrame(index, index.Dir / index.Basalt->File, frame);
+
+            if (!basalt.has_value())
+            {
+                return std::unexpected(basalt.error());
+            }
+
+            field.FloodBasalt_km = std::move(*basalt);
+        }
+
+        if (index.ElevationFile.has_value())
+        {
+            const std::expected<std::vector<float>, std::string> elevKm =
+                ReadFrame(index, index.Dir / *index.ElevationFile, frame);
+
+            if (!elevKm.has_value())
+            {
+                return std::unexpected(elevKm.error());
+            }
+
+            for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
+            {
+                field.Elevation_m[cell] = static_cast<float>((static_cast<double>((*elevKm)[cell]) - seaLevelKm) * k_MetresPerKm);
+            }
+
+            return field;
+        }
+
         const std::expected<std::vector<float>, std::string> thickness_km =
             ReadFrame(index, index.Dir / "T_frames.f32", frame);
 
@@ -245,19 +288,19 @@ namespace planet_view
             flexure_km = std::move(*flexure);
         }
 
-        const double seaLevelKm = index.Frames[frame].SeaLevelKm;
-        HeightField field{ .Order = index.Order, .Elevation_m = std::vector<float>(index.CellCount), .FloodBasalt_km = {} };
+        std::vector<float> dyn_topo_km;
 
-        if (index.Basalt.has_value())
+        if (index.DynamicTopoFile.has_value())
         {
-            std::expected<std::vector<float>, std::string> basalt = ReadFrame(index, index.Dir / index.Basalt->File, frame);
+            std::expected<std::vector<float>, std::string> dynTopo =
+                ReadFrame(index, index.Dir / *index.DynamicTopoFile, frame);
 
-            if (!basalt.has_value())
+            if (!dynTopo.has_value())
             {
-                return std::unexpected(basalt.error());
+                return std::unexpected(dynTopo.error());
             }
 
-            field.FloodBasalt_km = std::move(*basalt);
+            dyn_topo_km = std::move(*dynTopo);
         }
 
         for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
@@ -266,9 +309,15 @@ namespace planet_view
             const double isostaticKm = ocean_km.empty()
                 ? ElevationKm(index.Law, t)
                 : BlendedElevationKm(index.Law, t, static_cast<double>(ocean_km[cell]), index.Ocean->BlendKm);
-            const double elevationKm = flexure_km.empty()
+            double elevationKm = flexure_km.empty()
                 ? isostaticKm
                 : isostaticKm + static_cast<double>(flexure_km[cell]);
+
+            if (!dyn_topo_km.empty())
+            {
+                elevationKm += static_cast<double>(dyn_topo_km[cell]);
+            }
+
             field.Elevation_m[cell] = static_cast<float>((elevationKm - seaLevelKm) * k_MetresPerKm);
         }
 
