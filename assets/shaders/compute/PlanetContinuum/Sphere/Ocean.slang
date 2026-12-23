@@ -40,6 +40,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         // Active-margin volcanic arc seeding at the continental slope (T > 20 km bordering thin shelf/ocean),
         // where rigid continental velocity contrasts sharply with incoming oceanic mantle drive.
         float maxVSub = 0.0f;
+        float minOceanDist = k_ArcNoDistKm;
         bool hasOceanNb = false;
 
         [unroll]
@@ -53,6 +54,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             if (ThicknessIn[nb] <= k_OceanMarginKm)
             {
                 hasOceanNb = true;
+                minOceanDist = min(minOceanDist, EdgeMidDistIn[eIdx].w);
                 const float3 nOut = EdgeNormalLenIn[eIdx].xyz * sgn;
                 const float3 vOcean = DriveIn[nb].xyz;
                 const float vSub = dot(vSelf - vOcean, nOut);
@@ -64,8 +66,9 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         // forearc (OceanStateOut.y = 1, .x = maxVSub) so volcanic deposition occurs inland and
         // the forearc crust sink can erode active margins in proportion to (v_sub - 12).
         const float arcSeed = saturate((maxVSub - k_SubductionMinSpeedKmPerMy) / 30.0f);
+        const float initDist = hasOceanNb ? (0.5f * minOceanDist) : k_ArcNoDistKm;
         OceanStateOut[idx] = float2(maxVSub, hasOceanNb ? 1.0f : 0.0f);
-        ArcOut[idx] = arcSeed;
+        ArcOut[idx] = float2(arcSeed, initDist);
         return;
     }
 
@@ -132,7 +135,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
     const float trenchNext = lerp(trenchPrev, targetTrench, trenchBlend);
 
     OceanStateOut[idx] = float2(ageNext, trenchNext);
-    ArcOut[idx] = 0.0f;
+    ArcOut[idx] = float2(0.0f, k_ArcNoDistKm);
 }
 
 [shader("compute")]
@@ -191,27 +194,93 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
 
     if (ThicknessIn[idx] <= k_OceanMarginKm)
     {
-        ArcOut[idx] = 0.0f;
+        ArcOut[idx] = float2(0.0f, k_ArcNoDistKm);
         return;
     }
 
-    const uint4 nbrs = CellNbrsIn[idx];
-    float sum = ArcIn[idx];
-    float wSum = 1.0f;
+    if (Uniforms.ArcBandWidthKm <= 0.0f)
+    {
+        const uint4 nbrs = CellNbrsIn[idx];
+        float sum = ArcIn[idx].x;
+        float wSum = 1.0f;
+
+        [unroll]
+        for (uint k = 0u; k < 4u; ++k)
+        {
+            const uint nb = nbrs[k];
+
+            if (ThicknessIn[nb] > k_OceanMarginKm)
+            {
+                sum += 0.85f * ArcIn[nb].x;
+                wSum += 0.85f;
+            }
+        }
+
+        ArcOut[idx] = float2(sum / wSum, 0.0f);
+        return;
+    }
+
+    const float2 selfArc = ArcIn[idx];
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float minDist = selfArc.y;
+    float candDists[4];
+    float candStrengths[4];
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint nb = nbrs[k];
+        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        float cDist = k_ArcNoDistKm;
+        float cStr = 0.0f;
 
         if (ThicknessIn[nb] > k_OceanMarginKm)
         {
-            sum += 0.85f * ArcIn[nb];
-            wSum += 0.85f;
+            const float2 nbArc = ArcIn[nb];
+
+            if (nbArc.y < k_ArcNoDistKm * 0.5f)
+            {
+                cDist = nbArc.y + EdgeMidDistIn[eIdx].w;
+                cStr = nbArc.x;
+            }
+        }
+
+        candDists[k] = cDist;
+        candStrengths[k] = cStr;
+        minDist = min(minDist, cDist);
+    }
+
+    if (minDist >= k_ArcNoDistKm * 0.5f)
+    {
+        ArcOut[idx] = float2(0.0f, k_ArcNoDistKm);
+        return;
+    }
+
+    const float blendScale = max(0.35f * Uniforms.DxKm, 1.0f);
+    const float cutoff = minDist + 0.75f * Uniforms.DxKm;
+    float strSum = 0.0f;
+    float wSum = 0.0f;
+
+    if (selfArc.y <= cutoff)
+    {
+        const float w = exp(-max(selfArc.y - minDist, 0.0f) / blendScale);
+        strSum += w * selfArc.x;
+        wSum += w;
+    }
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        if (candDists[k] <= cutoff)
+        {
+            const float w = exp(-max(candDists[k] - minDist, 0.0f) / blendScale);
+            strSum += w * candStrengths[k];
+            wSum += w;
         }
     }
 
-    ArcOut[idx] = sum / wSum;
+    const float outStrength = (wSum > k_TinyEps) ? (strSum / wSum) : 0.0f;
+    ArcOut[idx] = float2(outStrength, minDist);
 }
 
 [shader("compute")]
@@ -246,7 +315,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             }
             else if (Uniforms.ArcDepositRate > 0.0f)
             {
-                const float arcStrength = ArcIn[idx];
+                const float arcStrength = EvaluateArcStrength(ArcIn[idx]);
 
                 if (arcStrength > 0.01f)
                 {

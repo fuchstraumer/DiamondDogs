@@ -84,8 +84,10 @@ struct SphereUniforms
     // pulses on continent relative to the ocean ones.
     float EruptionOceanShare;
     float EruptionLandScale;
-    float EruptionPad0;
-    float EruptionPad1;
+    // Slab-geometry volcanic arc band (--arc-v2): peak inland distance from margin (depth / tan(dip), km) and
+    // Gaussian band half-width (km). ArcBandWidthKm <= 0 keeps the legacy coastal-blur arc propagation.
+    float ArcPeakDistKm;
+    float ArcBandWidthKm;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -181,8 +183,8 @@ RWStructuredBuffer<float> OceanElevOut;
 StructuredBuffer<float> OceanElevIn;
 
 [ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float> ArcOut;
-StructuredBuffer<float> ArcIn;
+RWStructuredBuffer<float2> ArcOut;
+StructuredBuffer<float2> ArcIn;
 
 // Per-step arc deposition & forearc crust sink reduction (float2: x = sumT, y = sumForearcW)
 [ls_resource_tags("SameAs:ArcPartial Access:WriteOnly")]

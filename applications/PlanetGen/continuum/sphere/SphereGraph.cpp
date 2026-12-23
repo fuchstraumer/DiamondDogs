@@ -85,7 +85,7 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
             // Arc and hotspot keys
-            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF1, cfg);
+            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
         }
 
@@ -125,7 +125,7 @@ namespace continuum::sphere
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
             }
 
-            DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF1);
+            DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF2);
             DeclarePerFrameBuffer(graph, ArcPartialKey, sizes.Partial * 4);
             return smoothRing;
         }
@@ -309,7 +309,18 @@ namespace continuum::sphere
 
         const int32_t forearcCells = std::max(1, static_cast<int32_t>(std::round(k_ForearcWidthKm / mesh.DxKm)));
         const int32_t forearcDilatePasses = forearcCells - 1;
-        const int32_t arcPropPasses = std::clamp(static_cast<int32_t>(std::round(k_ArcReachKm / mesh.DxKm)), 1, 8);
+        int32_t arcPropPasses = std::clamp(static_cast<int32_t>(std::round(k_ArcReachKm / mesh.DxKm)), 1, 8);
+
+        if (options.ArcV2)
+        {
+            const double dipRad = options.SlabDipDeg * (std::numbers::pi / 180.0);
+            const double peakDistKm = options.SlabDepthKm / std::tan(dipRad);
+            const double reachKm = peakDistKm + (2.5 * options.ArcBandWidthKm);
+            arcPropPasses = std::clamp(
+                static_cast<int32_t>(std::ceil((1.42 * reachKm) / mesh.DxKm)),
+                2,
+                48);
+        }
 
         // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys. The
         // pseudo-transient solve has no levels.

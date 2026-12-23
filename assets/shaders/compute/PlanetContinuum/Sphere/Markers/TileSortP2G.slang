@@ -454,7 +454,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // Arcs update the surface clock across the arc belt and replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
-            ? ArcIn[cell]
+            ? EvaluateArcStrength(ArcIn[cell])
             : 0.0f;
 
         if (arcVal > 0.05f)

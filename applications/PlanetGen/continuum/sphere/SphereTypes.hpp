@@ -201,6 +201,10 @@ namespace continuum::sphere
         double CollisionStallKm;
         double ArcDepositRate;
         double ArcReturnRatio;
+        bool ArcV2;
+        double SlabDepthKm;
+        double SlabDipDeg;
+        double ArcBandWidthKm;
         int32_t TerraneCount;
         double FlexureTeKm;
         double FlexureGain;

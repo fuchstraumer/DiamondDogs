@@ -762,8 +762,18 @@ namespace continuum::sphere
         u.HotspotScale = static_cast<float>(options.HotspotScale);
         u.EruptionOceanShare = static_cast<float>(options.EruptionOceanShare);
         u.EruptionLandScale = static_cast<float>(options.EruptionLandScale);
-        u.EruptionPad0 = 0.0f;
-        u.EruptionPad1 = 0.0f;
+
+        if (options.ArcV2)
+        {
+            const double dipRad = options.SlabDipDeg * (std::numbers::pi / 180.0);
+            u.ArcPeakDistKm = static_cast<float>(options.SlabDepthKm / std::tan(dipRad));
+            u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
+        }
+        else
+        {
+            u.ArcPeakDistKm = 0.0f;
+            u.ArcBandWidthKm = 0.0f;
+        }
 
         u.ErosionKSub = static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
         u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);

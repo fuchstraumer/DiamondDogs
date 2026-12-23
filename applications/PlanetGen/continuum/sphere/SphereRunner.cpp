@@ -1607,6 +1607,10 @@ namespace continuum::sphere
             json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
             json += std::format("  \"final_land_frac\": {:.4f},\n", result.FinalLandFrac);
             json += std::format("  \"arc_return\": {:.3f},\n", options.ArcReturnRatio);
+            json += std::format("  \"arc_v2\": {},\n", options.ArcV2 ? "true" : "false");
+            json += std::format("  \"slab_depth_km\": {:.1f},\n", options.SlabDepthKm);
+            json += std::format("  \"slab_dip_deg\": {:.1f},\n", options.SlabDipDeg);
+            json += std::format("  \"arc_band_width_km\": {:.1f},\n", options.ArcBandWidthKm);
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
             json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
             json += std::format("  \"denude_tau_my\": {:.1f},\n", options.DenudeTauMy);

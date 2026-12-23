@@ -51,6 +51,10 @@ namespace continuum::sphere
             .CollisionStallKm = 0.0,
             .ArcDepositRate = 0.0,
             .ArcReturnRatio = 1.0,
+            .ArcV2 = false,
+            .SlabDepthKm = 105.0,
+            .SlabDipDeg = 35.0,
+            .ArcBandWidthKm = 45.0,
             .TerraneCount = 6,
             .FlexureTeKm = 0.0,
             .FlexureGain = 1.0,
@@ -204,6 +208,10 @@ namespace continuum::sphere
             .Value("collision-stall-km", out_options.CollisionStallKm, ValueRange<double>{ 0.0, 1.0e6 }, "km", "Downwelling stall thickness.")
             .Value("arc-rate", out_options.ArcDepositRate, ValueRange<double>{ 0.0, 5.0 }, "R", "Subduction arc crust deposit rate.")
             .Value("arc-return", out_options.ArcReturnRatio, ValueRange<double>{ 0.0, 3.0 }, "R", "Arc-to-subduction return ratio.")
+            .Toggle("arc-v2", out_options.ArcV2, "Enable slab-geometry volcanic arc band (depth / tan(dip)).")
+            .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Subducting slab dehydration depth beneath volcanic arcs.")
+            .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Subducting slab dip angle in degrees.")
+            .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Gaussian half-width of the volcanic arc band.")
             .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 16 }, "N", "Initial accreting micro-terranes.")
             .Value("flexure-te", out_options.FlexureTeKm, ValueRange<double>{ 0.0, 120.0 }, "km", "Elastic thickness Te for flexure.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "Flexure amplitude gain.")
