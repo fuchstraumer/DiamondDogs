@@ -55,7 +55,8 @@ namespace planet::patch
         int32_t RockFamilyCount{ 0 };
         std::vector<std::string> RockFamilyNames;
         std::vector<float> RockFamilyWeights;
-        std::vector<float> EdotPerMy;
+        // the divergence of the crust velocity: below zero the crust is squeezed
+        std::vector<float> VelDivPerMy;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
         // VolcanoSource of each cell, and the time of its last eruption
@@ -128,7 +129,8 @@ namespace planet::patch
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;
         std::vector<float> FoldWavelengthKm;
-        std::vector<float> EdotPerMy;
+        // how fast the crust is squeezed together, 0 where it stretches
+        std::vector<float> SqueezePerMy;
         std::vector<float> ExhumationKm;
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;

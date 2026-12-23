@@ -96,12 +96,8 @@ namespace
         planet::erosion::MappedBuffer RockLayerOut;
         planet::erosion::MappedBuffer UpliftOut;
         GraphicsResource AmpUniforms;
-        GraphicsResource AmpStrikeE;
-        GraphicsResource AmpStrikeN;
         GraphicsResource AmpBandStrength;
-        GraphicsResource AmpWavelengthKm;
-        GraphicsResource AmpEdot;
-        GraphicsResource AmpExhumation;
+        GraphicsResource AmpFoldGrowth;
         GraphicsResource AmpBasinFill;
         GraphicsResource Readback;
         GraphicsResource AuditPrev;
@@ -1078,24 +1074,12 @@ namespace planet::erosion
                 CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpUniforms,
                                            std::as_bytes(std::span{ &ampUniforms, 1u }),
                                            BufferUsageBits::ComputeShaderUBO, ResourceDomain::CPUToGPU, "Erosion.AmpUniforms", bufs.AmpUniforms) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpStrikeE,
-                                           std::as_bytes(std::span{ patch.FoldStrikeEast }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpStrikeE", bufs.AmpStrikeE) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpStrikeN,
-                                           std::as_bytes(std::span{ patch.FoldStrikeNorth }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpStrikeN", bufs.AmpStrikeN) &&
                 CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpBandStrength,
                                            std::as_bytes(std::span{ patch.BandStrength }),
                                            k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpBandStrength", bufs.AmpBandStrength) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpWavelengthKm,
-                                           std::as_bytes(std::span{ patch.FoldWavelengthKm }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpWavelengthKm", bufs.AmpWavelengthKm) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpEdot,
-                                           std::as_bytes(std::span{ patch.EdotPerMy }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpEdot", bufs.AmpEdot) &&
-                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpExhumation,
-                                           std::as_bytes(std::span{ patch.ExhumationKm }),
-                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpExhumation", bufs.AmpExhumation) &&
+                CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpFoldGrowth,
+                                           std::as_bytes(std::span{ patch.FoldGrowthMPerYr }),
+                                           k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpFoldGrowth", bufs.AmpFoldGrowth) &&
                 CreateAndSupplyBufferBytes(resources, *graph, Keys::AmpBasinFill,
                                            std::as_bytes(std::span{ patch.BasinFillKm }),
                                            k_GpuUav, ResourceDomain::GPUOnly, "Erosion.AmpBasinFill", bufs.AmpBasinFill);
@@ -1880,12 +1864,8 @@ namespace
             bufs.RockLayerOut.Handle,
             bufs.UpliftOut.Handle,
             bufs.AmpUniforms,
-            bufs.AmpStrikeE,
-            bufs.AmpStrikeN,
             bufs.AmpBandStrength,
-            bufs.AmpWavelengthKm,
-            bufs.AmpEdot,
-            bufs.AmpExhumation,
+            bufs.AmpFoldGrowth,
             bufs.AmpBasinFill,
             bufs.Readback,
             bufs.AuditPrev,

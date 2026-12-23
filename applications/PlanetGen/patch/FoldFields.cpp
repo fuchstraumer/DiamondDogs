@@ -18,6 +18,10 @@ namespace
     constexpr double k_MostAlongM{ 30000.0 };
     // wide folds stay flat: they bend by at most this much, as a spread
     constexpr double k_MostFoldSpreadM{ 700.0 };
+    // the wavelength of tight folds
+    constexpr double k_GrowingFoldWaveM{ 22000.0 };
+    // A bent layer of spread s and wavelength w is shorter by 2 pi^2 s^2 / w^2, so a tight fold grows by this many times the squeeze.
+    constexpr double k_FoldGain{ (k_GrowingFoldWaveM * k_GrowingFoldWaveM) / (4.0 * std::numbers::pi * std::numbers::pi * k_MostFoldSpreadM * k_MostFoldSpreadM) };
     constexpr int32_t k_ProbeCount{ 2048 };
     constexpr double k_RoughestWaveM{ 7500.0 };
     constexpr double k_BendCells{ 2.5 };
@@ -103,6 +107,7 @@ namespace planet::patch
 
     FoldFields BuildFoldFields(const FoldDirections& directions,
                                std::span<const float> fold_shortening,
+                               std::span<const float> squeeze_per_my,
                                std::span<const float> terrane_id,
                                std::span<TerraneStack> io_stacks)
     {
@@ -128,6 +133,7 @@ namespace planet::patch
             .Band = std::vector<float>(cellCount),
             .FaultM = std::vector<float>(cellCount),
             .LiftM = std::vector<float>(cellCount),
+            .GrowthMPerYr = std::vector<float>(cellCount),
         };
         std::vector<float> fault(cellCount);
         std::vector<uint32_t> slotOf(cellCount);
@@ -155,7 +161,10 @@ namespace planet::patch
             const double dipDeg = std::lerp(structure.QuietDipDeg, structure.SteepDipDeg, 1.0 - SmoothRange(0.35, 0.85, shortening));
             // a sine wave of this steepest dip and wavelength has this spread
             const double spreadM = std::min(std::tan(dipDeg * k_DegToRad) * structure.FoldWavelengthM / (2.0 * std::numbers::pi * std::numbers::sqrt2), k_MostFoldSpreadM);
-            fields.LiftM[i] = static_cast<float>(spreadM * AveragePath(noise.Fold, path));
+            const double liftM = spreadM * AveragePath(noise.Fold, path);
+            fields.LiftM[i] = static_cast<float>(liftM);
+            const double squeezePerYr = squeeze_per_my.empty() ? 0.0 : (1.0e-6 * static_cast<double>(squeeze_per_my[i]));
+            fields.GrowthMPerYr[i] = static_cast<float>(k_FoldGain * squeezePerYr * liftM);
         }
 
         for (size_t i = 0u; i < cellCount; ++i)

@@ -28,7 +28,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 18> k_TuningKnobs
+    constexpr std::array<TuningKnob, 19> k_TuningKnobs
     {
         TuningKnob{ "ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "Ice gain per year per metre above the snow line." },
         TuningKnob{ "ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "Most ice a cell gains, m/yr." },
@@ -47,6 +47,7 @@ namespace
         TuningKnob{ "rock-contrast", &planet::erosion::RunOptions::RockContrast, 0.0, 3.0, "How much the rocks differ in strength, around a middle rock that stays; 1.8 = default, 1 = our rock table as it stands, 0 = all rock alike." },
         TuningKnob{ "fault-softness", &planet::erosion::RunOptions::FaultSoftness, 0.0, 10.0, "How much softer rock is at old faults; 1 = default, 0 = off." },
         TuningKnob{ "volcano-strength", &planet::erosion::RunOptions::VolcanoStrength, 0.0, 10.0, "Scales the volume of every eruption; 1 = default, 0 = no volcanoes." },
+        TuningKnob{ "fold-growth", &planet::erosion::RunOptions::FoldGrowth, 0.0, 3.0, "Share of the squeeze of the crust that goes into growing folds (with --gpu-amplify); 0.6 = default, 0 = off." },
         TuningKnob{ "anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "Fastest anchor correction, mm/yr." },
     };
 }
@@ -144,11 +145,7 @@ RunOptions DefaultOptions() noexcept
         .ChannelHeadCM2 = 4500.0,
         .ChannelHeadKm2 = 1.0,
         .GpuAmplify = false,
-        .AmpFoldURel = 30.0,
-        .AmpSegmentKm = 70.0,
-        .AmpOldBeltKBoost = 4.0,
-        .AmpOldBeltExhumLo = 3.0,
-        .AmpOldBeltExhumHi = 9.0,
+        .FoldGrowth = 0.6,
         .AmpPlainsURel = 2.0,
         .AmpSeed = 41,
         .ValidationFull = false,
@@ -267,11 +264,6 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
     FlagSet ampFlags("GPU Amplify");
     ampFlags
         .Switch("gpu-amplify", out_options.GpuAmplify, "Run GPU amplification pre-pass before step 0 on level 0.")
-        .Value("amp-fold-u-rel", out_options.AmpFoldURel, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "GPU amp fold uplift multiplier (default 30).")
-        .Value("amp-segment-km", out_options.AmpSegmentKm, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "GPU amp along-strike segment length in km (default 70).")
-        .Value("amp-old-belt-k-boost", out_options.AmpOldBeltKBoost, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "GPU amp old-belt K contrast boost (default 4).")
-        .Value("amp-old-belt-exhum-lo", out_options.AmpOldBeltExhumLo, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "GPU amp old-belt exhumation lower bound (default 3).")
-        .Value("amp-old-belt-exhum-hi", out_options.AmpOldBeltExhumHi, "F", "GPU amp old-belt exhumation upper bound, > 0 (default 9).")
         .Value("amp-plains-u-rel", out_options.AmpPlainsURel, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "GPU amp rolling plains uplift multiplier (default 2).")
         .Value("amp-seed", out_options.AmpSeed, "N", "GPU amp random seed (default 41).");
 
@@ -379,12 +371,6 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
     if (out_options.FineResponseTimes <= 0.0)
     {
         std::cerr << std::format("PlanetErosionPatch: invalid --fine-response-times '{}'\n", out_options.FineResponseTimes);
-        return ParseOptionsResult::Error;
-    }
-
-    if (out_options.AmpOldBeltExhumHi <= 0.0)
-    {
-        std::cerr << std::format("PlanetErosionPatch: invalid --amp-old-belt-exhum-hi '{}'\n", out_options.AmpOldBeltExhumHi);
         return ParseOptionsResult::Error;
     }
 

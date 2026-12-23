@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #106 (my last: arcs too close to the sea; #105 asked for storms, both are in Neon's backlog). `git status --short`, `git log --oneline -6` (she commits between turns).
+3. The mailbox after #111 (my review of the new markers). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -29,6 +29,18 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 ## 3. State on 2026-12-23, morning (start here)
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.** Stages 0 to 2 are done, we are in stage 3.
+
+**2026-12-23, midday. Rock contrast default is 1.8 (her choice).** New reference set `rf_{C,M,P,arc,inlet}`, 4 levels, sheet `runs/rf_sheet.png` (tool `ref_set.py`). 0 breaks, except 146 on C at 156 m: rounding in the diffusion, 8.7 mm of ground in the whole run. Suite 33/33.
+**Growing folds are in the program** (`--fold-growth` 0.6, her choice; erosion README "Growing folds and plains swells", patch README "Growing folds"). Suite 34/34 (T34), unit tests erosion 31, patch 19. Runs `gf_{base,coast,old}`, 4 levels, 0 breaks, sheet
+`runs/gf_levels.png`. Unstaged, on top of her commit 8ce3d6a0. The drawn folds, the rock stripes and five `--amp-*` options are gone; patches need a new cut (`fold_growth_m_per_yr.npy`; all three places have it). Before, "activity" came from percentiles of the
+patch and from `edot`, which does not mean squeezing.
+**My mistake, fixed the same hour:** I kept the old rule "basin fill buries folds". It switched the folds off at the coast (2 to 4 km of fill), and I had already sent a sheet. Tool `fold_check.py` found it; T34 has a filled basin now. Always compare the program with the approved prototype.
+The program's ridges at 0.6 are 146 m, the prototype's were 197 m (no fault steps, smoother squeeze). She knows. At the coast 20 % of the land goes under the sea in 7.5 My, 22 % without folds: troughs cannot fill up again (stage 4).
+- A belt that is squeezed slowly is not dead: the strip in the west of `base` (terrane 795) still gets 0.4 % per My and stands at 5.5 km. Dead belts (150 My) have worn down on the planet from 3.4 to 1.8 km.
+- **Third place `old`** (33.7 N 75.2 E, `cut_base.py ... old`): dead belt, 12 km worn off. It shows the grid fault best: straight valleys at 45 degrees.
+**SIMD** (`docs/simd-audit-2026-12-23.md`, new policy on origin in the style file): she will apply it at a good stopping point. `VolcanoSites.cpp` in SIMD (not mine) plans the same eruptions (places within 2 nm). My advice to her: the bit-equal rows any time; the rows that change bits together with the new planet, so there is one new reference set, not two.
+**I read her code and sent #111** (half floats lose shelf time, shelf down to -3.5 km, arcs clear the collision count); the table of fields and stages is in the roadmap, stage 3. A dry merge of origin is clean and touches none of my files; she has not said "pull" yet.
+**Neon #107 to #110** (on origin, not pulled): `--arc-v2`, storm tracks, `volc_intensity`, rift volcanoes, shelf history, `meta_grade`, `orogeny_count`, `last_orogeny_my`, `peak_extension`. They need a new planet run. No overlap with the files of the patch tool or the erosion.
 
 **Done tonight: one rock stack per terrane** (patch README "Rock of a terrane", erosion README "Rock layers move with the rock"). Suite 32/32, unit tests: geo 29, patch 15, erosion 22, `StrataGpuTest` passes.
 - `patch/TerraneStrata.*`: facts of each terrane over the whole sphere, its past (time under a warm or cold shallow sea, time as desert, every second frame back to 0; the ids stay the same through a run, Neon's #104), hash of its id for the rest.
@@ -73,7 +85,7 @@ the erosion uses a mean rain of 1.0 and K was chosen with that, so connecting is
 
 **Do not go back into the river law** without her word (README, "Limit: long wear of a high plateau").
 
-**Git.** HEAD 6f88c13f (she committed all of 2026-12-22). The volcano round is unstaged; new files: `patch/VolcanoSites.*`, `erosion/ErosionVolcanoes.*`, `tests/unit_tests/planet_erosion/test_erosion_volcanoes.cpp`. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
+**Git.** HEAD 8ce3d6a0 (she committed the volcano round). The growing folds are unstaged, no new files. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
 `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
 
 **Open, small:** peaks too high; L2 is 50 % slower where half of it is lake (`SolvePool` rescans all links per merge); mud strands at the water level; fine ridges along the grid on L0; four copies of
@@ -128,6 +140,7 @@ ridge distance. Leftovers are on the board.
 - `U` and `volc_growth` were height changes in a FIXED cell: moving crust looks like growth. Check any rate from the planet against the next frame.
 - What a level hands down must be complete. Ice was missing, and it showed as lakes. Rebound was borrowed whole, and it lifted L0 for rock that it never lost.
 - Look at every level of a new thing, on a site that has it. The lake was right on L0 and a sponge on L2, because two controllers held one floor (2026-12-22).
+- Straight valleys at 45 degrees (grid fault) show best at the place `old`, L0 and level 1. Next thing to fix.
 - Do not drop a part because it hurts one site: without the anchor the shore was better and the mountains drifted. Check all sites, then find the narrow fault.
 - A buffer that a later pass writes needs `BindFrameStart` in the reader. The full run hid it; the suite's small layer sets showed the cycle. Run the suite before showing results.
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.

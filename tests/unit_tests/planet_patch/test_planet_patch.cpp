@@ -343,7 +343,7 @@ namespace
     TEST(PlanetPatchTests, BandsCurveWithTheFolds)
     {
         CurvedRange range{ 192, 2500.0 };
-        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, range.TerraneId, range.Stacks);
+        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, {}, range.TerraneId, range.Stacks);
         const size_t width = 192u;
         double along = 0.0;
         double across = 0.0;
@@ -378,8 +378,8 @@ namespace
     {
         CurvedRange coarse{ 96, 5000.0 };
         CurvedRange fine{ 192, 2500.0 };
-        const FoldFields parent = BuildFoldFields(coarse.Directions, coarse.Shortening, coarse.TerraneId, coarse.Stacks);
-        const FoldFields patch = BuildFoldFields(fine.Directions, fine.Shortening, fine.TerraneId, fine.Stacks);
+        const FoldFields parent = BuildFoldFields(coarse.Directions, coarse.Shortening, {}, coarse.TerraneId, coarse.Stacks);
+        const FoldFields patch = BuildFoldFields(fine.Directions, fine.Shortening, {}, fine.TerraneId, fine.Stacks);
         double both = 0.0;
         double parentSquares = 0.0;
         double patchSquares = 0.0;
@@ -399,6 +399,42 @@ namespace
 
         EXPECT_EQ(coarse.Stacks[0].Stack.Bands.Threshold, fine.Stacks[0].Stack.Bands.Threshold);
         EXPECT_GT(both / std::sqrt(parentSquares * patchSquares), 0.95);
+    }
+
+    TEST(PlanetPatchTests, FoldsGrowOnlyWhereTheCrustIsSqueezed)
+    {
+        CurvedRange range{ 96, 5000.0 };
+        const size_t width = 96u;
+        std::vector<float> squeeze(range.TerraneId.size(), 0.0f);
+
+        // the right half is squeezed by 1 % per My
+        for (size_t i = 0u; i < squeeze.size(); ++i)
+        {
+            squeeze[i] = ((i % width) >= (width / 2u)) ? 0.01f : 0.0f;
+        }
+
+        // no faults, so the lift is the folds alone
+        range.Stacks[0].Structure.FaultThrowM = 0.0;
+        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, squeeze, range.TerraneId, range.Stacks);
+        double sumSquares = 0.0;
+        double cells = 0.0;
+
+        for (size_t i = 0u; i < squeeze.size(); ++i)
+        {
+            if (squeeze[i] == 0.0f)
+            {
+                EXPECT_EQ(fields.GrowthMPerYr[i], 0.0f);
+                continue;
+            }
+
+            // an arch in the rock rises and a trough sinks, both by 25 times the squeeze
+            const double want = 1.0e-8 * 25.02 * static_cast<double>(fields.LiftM[i]);
+            EXPECT_NEAR(static_cast<double>(fields.GrowthMPerYr[i]), want, (0.002 * std::abs(want)) + 1.0e-12);
+            sumSquares += static_cast<double>(fields.GrowthMPerYr[i]) * static_cast<double>(fields.GrowthMPerYr[i]);
+            cells += 1.0;
+        }
+
+        EXPECT_GT(1000.0 * std::sqrt(sumSquares / cells), 0.05);
     }
 
     TEST(PlanetPatchTests, ASeamKeepsItsTotalOnACoarseGrid)

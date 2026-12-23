@@ -414,7 +414,10 @@ namespace planet::patch
             ReadChannelFrame(archive, run_dir, "fold_strike", fstFile, chosenFrame, out.CellCount, 3, out.FoldStrikeXyz);
         }
 
-        ReadChannelFrame(archive, run_dir, "edot", "edot_frames.f32", chosenFrame, out.CellCount, 1, out.EdotPerMy);
+        if (archive.has_value() && archive->FindChannel("vel_div").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "vel_div", "vel_div_frames.f32", chosenFrame, out.CellCount, 1, out.VelDivPerMy);
+        }
 
         std::vector<float> volcPrev;
 
@@ -1071,9 +1074,14 @@ namespace planet::patch
             }
         }
 
-        if (!frame.EdotPerMy.empty())
+        if (!frame.VelDivPerMy.empty())
         {
-            patch.EdotPerMy = SampleScalarField(frame.EdotPerMy, stencils, fullPx, fullPx, sigmaPx);
+            patch.SqueezePerMy = SampleScalarField(frame.VelDivPerMy, stencils, fullPx, fullPx, sigmaPx);
+
+            for (float& value : patch.SqueezePerMy)
+            {
+                value = std::max(-value, 0.0f);
+            }
         }
 
         if (!frame.ExhumationKm.empty())
@@ -1461,7 +1469,7 @@ namespace planet::patch
             }
         }
 
-        io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.TerraneId, io_patch.Strata);
+        io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
         io_patch.CoverM.resize(cellCount);
 
         for (size_t i = 0u; i < cellCount; ++i)

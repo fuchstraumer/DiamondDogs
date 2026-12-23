@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T29) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T34) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -1359,6 +1359,39 @@ def test_t33_a_volcano_grows() -> TestResult:
     )
 
 
+def test_t34_folds_grow_where_the_crust_is_squeezed() -> TestResult:
+    # Nothing wears here: only uplift and the amplification run, for 1 My. The right half has folds that grow by 0.2 mm/yr at the crest, the left
+    # half is a dead belt with none. With a share of 0.5 a crest must rise by 100 m and a trough sink by 100 m, the mean of the land must stay,
+    # and the dead half must not move. The squeezed half lies under 3 km of basin fill, which must fold too. With a share of 0 nothing may move. The last pass takes the mean of the whole land off, and these waves
+    # do not add up to zero, so every cell of the dead half moves by the same 0.86 m: the limit is 1 % of a crest.
+    t0 = time.perf_counter()
+    n, dx, rate, share, span_yr = 192, 1250.0, 2.0e-4, 0.5, 1.0e6
+    base = OUT_ROOT / "t34_folds"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (300.0 + (4.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx)
+    squeezed = xx >= n // 2
+    np.save(patch_dir / "fold_growth_m_per_yr.npy", np.where(squeezed, rate * np.sin(2.0 * np.pi * yy * dx / 22000.0), 0.0).astype(np.float32))
+    np.save(patch_dir / "basin_fill_km.npy", np.where(squeezed, 3.0, 0.0).astype(np.float32))
+    flags = ["--perturb-m=0", "--layers=uplift,amplify", "--gpu-amplify", "--amp-plains-u-rel=0", "--steps=100", "--dt-yr=10000", "--audit"]
+    grown_dir = run_patch("T34", [*flags, f"--fold-growth={share}"], patch_dir, base / "grown")
+    still_dir = run_patch("T34 off", [*flags, "--fold-growth=0"], patch_dir, base / "still")
+    grown, still = (np.load(folder / "height_m.npy") - start_m for folder in (grown_dir, still_dir))
+    # away from the border and from the line between the halves, by more than the filter reaches
+    fold = grown[40:-40, (n // 2) + 25 : -25]
+    dead = grown[2:-2, 2 : (n // 2) - 25]
+    want = share * rate * span_yr
+    breaks = sum(int(load_audit(folder).get("total_breaks", -1)) for folder in (grown_dir, still_dir))
+    return TestResult(
+        name="T34 Growing folds",
+        passed=abs(fold.max() - want) <= 0.03 * want and abs(fold.min() + want) <= 0.03 * want and abs(grown.mean()) <= 0.1 and abs(dead).max() <= 0.01 * want
+        and abs(still).max() <= 0.01 and breaks == 0,
+        measured=f"crest {fold.max():+.1f} m, trough {fold.min():+.1f} m, mean {grown.mean():+.3f} m, dead half {abs(dead).max():.2f} m, share 0: {abs(still).max():.3f} m, breaks={breaks}",
+        target=f"+-{want:.0f} m +- 3 %, <= 0.1, <= {0.01 * want:.0f}, <= 0.01, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1691,6 +1724,7 @@ def main() -> int:
         test_t31_layers_travel_with_the_rock,
         test_t32_a_stack_for_each_terrane,
         test_t33_a_volcano_grows,
+        test_t34_folds_grow_where_the_crust_is_squeezed,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

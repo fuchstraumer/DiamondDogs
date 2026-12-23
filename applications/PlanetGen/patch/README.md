@@ -49,6 +49,15 @@ curved range that is wrong by 30 degrees in the middle case and by up to 79, and
   The dip follows the planet's shortening at the place. Wide folds stay flat (a spread of 700 m at most): without that limit, quiet terranes got rings of layers 8 km high beside a range.
 - The patch takes 3.5 s now (0.9 s before), nearly all of it here. Tests: `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`.
 
+## Growing folds (`fold_growth_m_per_yr.npy`)
+
+A layer that is bent into waves of spread s and wavelength w is shorter by 2 pi^2 s^2 / w^2. So if the crust is squeezed at a rate e, and all of it goes into folds, the spread grows by
+e w^2 / (4 pi^2 s). For tight folds (w = 22 km, s = 700 m) that is 25 times the squeeze: 1 % of squeeze lifts an arch by a quarter of its height. `BuildFoldFields` writes this rate for every
+cell, as 25 x squeeze x the lift of the folds (without the faults).
+
+- The squeeze is the negative part of `vel_div`. A capture without that channel gets no growing folds.
+- The erosion takes a share of it (`--fold-growth`).
+
 ## Volcanoes (`VolcanoSites.*`, `eruptions.json`)
 
 The planet says where volcanoes erupt (`volc_source`: arc, hot spot, rift, flood basalt; `last_eruption_my`). `PlanEruptions` turns that into a list of single eruptions

@@ -5,7 +5,7 @@
 
 namespace planet::erosion
 {
-    // Computes the land percentiles and the RMS uplift scales for the GPU AmplifyGroup pre-pass.
+    // Computes the uniforms of the GPU AmplifyGroup pre-pass, with the RMS uplift of the plains.
     void PrepareAmplifyInputs(const RunOptions& options,
                               const PatchData& patch,
                               AmpUniformsHost& out_uniforms);

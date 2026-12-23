@@ -10,7 +10,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 | 0 | Baseline: planet run, new patches, reference runs, erosion knobs | author decides, Neon runs, Opus cuts | the author's choice | six sites have a reference set | **done** |
 | 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
 | 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
-| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31) and **one rock stack per terrane (T32)** and **volcanoes by type (T33) done**; fresh against old belts is next |
+| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31), **one rock stack per terrane (T32)**, **volcanoes by type (T33)** and **growing folds (T34) done**; next: Neon's new markers (needs a new planet run) |
 | 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
 | 5 | Whole planet as the root, on HEALPix | Opus | 1 to 4, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
 | 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
@@ -91,6 +91,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
   - **The long strip in the west of the parent** (ID 795): 1,300 km long, all shale, between a granite plain at 1 km and an old metamorphic belt. It is the crushed margin of an old continent. With its own
     layers it should become a long valley with sharp ridges beside it, as at the foot of the Appalachians. A good test place for stage 3.
   - IDs are hashes, so two terranes can share one. The planet has 1,238 IDs at frame 85; the label change leaves 1,023 values. Harmless for rock layers unless the two touch.
+- **Done 2026-12-23: folds grow where the crust is squeezed** (`--fold-growth` 0.6, erosion README "Growing folds and plains swells"; T34). `vel_div`, not `edot`, along the folds of the rock layers. It replaced the drawn folds and the rock stripes.
 - Noise on K and U per level, only the wavelengths that the level is the first to resolve. Never on the height.
 - Split the folds of today's amplification: over 25 km in the parent, the rest one level down.
 - **Volcanoes by type (the author's idea; built 2026-12-23, erosion README "Volcanoes", T33).** Left: craters, necks and cinder cones on the finest level, tuyas under ice, new land where lava meets the sea (stage 4), flood basalt that erupts in the run. The plan was:
@@ -111,6 +112,29 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
   - The terrane filter keeps this information: it changes only the terrane ID, and `--min-terrane-km2=0` gives the raw IDs.
 - Coast breakup between 25 km and 6 km: it should also hide the 45 degree coast edges (stair steps of the planet's ocean mask; cause not proven).
 - Look at the ridge maze along the grid axes here. Run E, H, I, J again.
+
+### Neon's markers of 2026-12-23 (#107 to #110): where each one goes
+
+They need a new planet run. Without `--arc-v2` the tectonics are the same bit for bit (Neon's check), so one more run of the old planet can give both test places the new fields.
+
+| Field | What we do with it | Stage |
+|---|---|---|
+| `last_orogeny_my`, `orogeny_count` | age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
+| `meta_grade` | the basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
+| `warm_carbonate_my`, `cool_clastic_my` | thickness and kind of the cover per cell, in place of my mean per terrane (`TerranePast`, every second frame). First fix the rounding and the depth limit (below) | 3 |
+| `volc_intensity` | how often and how much a volcano erupts, always together with its source and the crust under it | 3 |
+| `volc_source` = 3 on land | rift cones: the site planner reads it already, no change | 3 |
+| `peak_extension` | failed rifts and stretched margins: tilted blocks and soft, thick fill, so large rivers follow them | 3 (rock), 4 (fill) |
+| `volc_source` = 4, still active | flood basalt that erupts during the run | 3, small |
+| `--arc-v2` | volcanoes inland; a new planet, so with the planet of stage 5 | 5 |
+| storm tracks | with the climate connection | C1 |
+
+Faults that I found in her code (read on origin, not run):
+- **Half floats lose the shelf time.** One step is 0.104 My at order 8. From 256 My on, half the distance between two half floats is 0.125 My, so the sum stands still. With half of the shelf share it stops at 128, with a quarter
+  at 64. Wear of cover at 1 km height never changes a value of 60. Fix: add up every tenth step with ten times the step.
+- **The shelf reaches down to -3.5 km.** Half of the flooded crust of our planet lies deeper than 0.6 km, where no carbonate grows. Mine uses -0.6 km.
+- An active arc clears the collision count (`Meta` is packed again) but keeps the collision time, so the count stays 0 while both go on, and `last_orogeny_my` says "never". It concerns 2 % of the cells that collide now.
+- Slab dip from ocean age is good for variety, but Earth does not show it clearly: several studies find no correlation.
 
 ## Stage 4. Sea floor sediment, one grain size (S3a)
 

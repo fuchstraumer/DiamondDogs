@@ -111,32 +111,16 @@ namespace planet::erosion
     struct AmpUniformsHost
     {
         uint32_t Seed;
-        uint32_t AmpPad0;
         uint32_t BlurRadiusPx;
-        uint32_t AmpFlags;
-
-        float Aspect;
-        float WarpKm;
-        float WarpWavelengthKm;
-        float KContrast;
-
-        float UContrast;
-        float FoldURel;
-        float FoldURefMYr;
-        float SegmentKm;
-
-        float OldBeltKBoost;
-        float OldBeltExhumLo;
-        float OldBeltExhumHi;
-        float EdotP50;
-
-        float EdotP90;
+        float BlurSigmaPx;
+        float FoldShare;
         float PlainsURel;
         float PlainsURefMYr;
-        float BlurSigmaPx;
+        float Pad0;
+        float Pad1;
     };
 
-    static_assert(sizeof(AmpUniformsHost) == 80u);
+    static_assert(sizeof(AmpUniformsHost) == 32u);
 
     struct RunOptions
     {
@@ -253,11 +237,7 @@ namespace planet::erosion
         double ChannelHeadCM2;
         double ChannelHeadKm2;
         bool GpuAmplify;
-        double AmpFoldURel;
-        double AmpSegmentKm;
-        double AmpOldBeltKBoost;
-        double AmpOldBeltExhumLo;
-        double AmpOldBeltExhumHi;
+        double FoldGrowth;
         double AmpPlainsURel;
         int32_t AmpSeed;
         bool ValidationFull;
@@ -333,8 +313,8 @@ namespace planet::erosion
         std::vector<float> FoldStrikeNorth;
         std::vector<float> BandStrength;
         std::vector<float> FoldWavelengthKm;
-        std::vector<float> EdotPerMy;
-        std::vector<float> ExhumationKm;
+        // how fast the folds of the rock layers rise and sink, if all of the squeeze of the crust went into folds
+        std::vector<float> FoldGrowthMPerYr;
         std::vector<float> BasinFillKm;
         // The rain of the coarse level on the fine grid, with the time of each frame since the fine level started. The fine
         // level's base rain follows it. Empty = the rain does not change.
@@ -496,12 +476,8 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> AuditLedger{ "Erosion.AuditLedger" };
 
         constexpr loom::ResourceKey<loom::Buffer> AmpUniforms{ "Erosion.AmpUniforms" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeE{ "Erosion.AmpStrikeE" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpStrikeN{ "Erosion.AmpStrikeN" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBandStrength{ "Erosion.AmpBandStrength" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpWavelengthKm{ "Erosion.AmpWavelengthKm" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpEdot{ "Erosion.AmpEdot" };
-        constexpr loom::ResourceKey<loom::Buffer> AmpExhumation{ "Erosion.AmpExhumation" };
+        constexpr loom::ResourceKey<loom::Buffer> AmpFoldGrowth{ "Erosion.AmpFoldGrowth" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBasinFill{ "Erosion.AmpBasinFill" };
         constexpr loom::ResourceKey<loom::Buffer> AmpRaw{ "Erosion.AmpRaw" };
         constexpr loom::ResourceKey<loom::Buffer> AmpBlurA{ "Erosion.AmpBlurA" };

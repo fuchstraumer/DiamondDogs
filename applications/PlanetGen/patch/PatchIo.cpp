@@ -311,7 +311,7 @@ namespace planet::patch
             std::pair{ "fold_strike_north.npy", std::span<const float>{ patch.FoldStrikeNorth } },
             std::pair{ "band_strength.npy", std::span<const float>{ patch.BandStrength } },
             std::pair{ "fold_wavelength_km.npy", std::span<const float>{ patch.FoldWavelengthKm } },
-            std::pair{ "edot_per_my.npy", std::span<const float>{ patch.EdotPerMy } },
+            std::pair{ "fold_growth_m_per_yr.npy", std::span<const float>{ patch.Folds.GrowthMPerYr } },
             std::pair{ "exhumation_km.npy", std::span<const float>{ patch.ExhumationKm } },
             std::pair{ "basin_fill_km.npy", std::span<const float>{ patch.BasinFillKm } },
             std::pair{ "volc_km.npy", std::span<const float>{ patch.VolcKm } },

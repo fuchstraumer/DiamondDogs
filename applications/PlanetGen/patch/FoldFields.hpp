@@ -36,11 +36,14 @@ namespace planet::patch
         std::vector<float> FaultM;
         // how far folds and faults lift the layers of the cover, in metres
         std::vector<float> LiftM;
+        // how fast the folds rise and sink while the crust is squeezed, if all of the squeeze went into folds
+        std::vector<float> GrowthMPerYr;
     };
 
     // Also sets the band threshold of every stack, from its share. terrane_id must hold only ids that stacks has (sorted by id).
     [[nodiscard]] FoldFields BuildFoldFields(const FoldDirections& directions,
                                              std::span<const float> fold_shortening,
+                                             std::span<const float> squeeze_per_my,
                                              std::span<const float> terrane_id,
                                              std::span<TerraneStack> io_stacks);
 }

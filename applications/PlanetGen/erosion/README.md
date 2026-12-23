@@ -180,29 +180,28 @@ about 1e2) confirmed the cause.
 
 On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved, in every step. It can pass the ledger's limit (1 to 24 breaks at site C). Over a run it adds 1 to 3 cm.
 
-## Amplification bands (2026-12-20)
+## Growing folds and plains swells (`--gpu-amplify`, 2026-12-23)
 
-The L0 strike stripes and the pitted plains came from amplification (`scripts/erosion/band_check.py`, cand1 L0, 2-20 km
-band on crops). Not from the old-belt K boost (no change with it at 0), and not from the sub-grid octave (power above
-0.4 cycles per cell is 0.3 % with amplification on or off). Fixes in `Amplify.slang`:
+`Amplify.slang` runs once before the first step, on the first level below the parent. It changes the uplift only, and it keeps the mean uplift.
 
-- **Folds come in segments.** The segment mask is `smoothstep(-0.05, 0.25, n)`, so about half the belt has no fold
-  fabric. The old `0.5 + 0.5 tanh(2 n)` stayed near 0.5 everywhere. The mask now gates the fold U, the U contrast and
-  the K contrast together.
-- **Basin fill buries folds.** The fold gate, the U contrast and the K contrast fall to 0 as basin fill goes from 0.2
-  to 1, as the plains already did.
-- **Plains swells are broad rises.** The local zero-mean blur is a high-pass near 25 km. It ran on the plains field
-  too, and turned its 25 km + 60 km noise into 12 km pits. The plains pass now runs after the blur, with the positive
-  part of 60 km + 140 km noise at amplitude 0.4 and a soft gate on roughness and band strength. Two-sided swells sank
-  plains with no uplift of their own by up to 700 m and drowned their coasts. The exact global land mean of U is
-  still removed after it.
-- **Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets (70 on
-  cand1, median 1 m high) that nothing removed. Below the sea a cell is cut only with at least two open-ocean
-  neighbours, so closed below-sea basins are not deepened. Islets, bars and shoals made of sediment need marine
-  transport (S2).
+- **Folds grow where the crust is squeezed** (`--fold-growth`, 0.6). The planet gives the squeeze (`vel_div` below zero). The arches and troughs are those of the rock layers, so
+  a ridge that rises has an arch in the rock below it. A belt that is dead gets nothing: its ridges come from hard and soft layers alone. The patch tool writes the rate
+  (`fold_growth_m_per_yr.npy`, patch README "Growing folds").
+- `--fold-growth` is the share of the squeeze that goes into folds. 1 is the upper limit, because crust that is squeezed also gets thicker. At the squeezed test coast a ridge stands
+  83 m above its troughs at 0, 112 m at 0.3, 146 m at 0.6, 160 m at 0.8 and 190 m at 1 (mean of four). Troughs near the shore go under the sea, and the arches stay as long islands.
+- **Why not `edot`:** the strain rate does not say if the crust is squeezed or stretched. The old rule used it with percentiles of the patch, so parent and patch disagreed about the same ground.
+- **What this replaced:** fold waves of its own (Gabor noise) in the uplift and in the rock strength, with a boost for old belts. The rock layers already do that. Without it the maps were
+  nearly the same.
+- **Basin fill folds too.** The old drawn folds faded out under basin fill. Growing folds must not: the crust under the fill and the fill itself are squeezed together, as in the Zagros.
+  The squeezed test coast lies on 2 to 4 km of fill, and with the old rule it had no folds at all (T34 has such a basin). The plains swells still fade out there.
+- **Zero mean:** a local mean over 25 km is taken off the folds, then the exact mean of the whole land. The second step moves all ground a little (3.5 m in 7.5 My at the test coast), and it
+  depends on the patch. Neighbour tiles need one agreed value.
+- **Plains swells** are broad rises: the positive part of 60 km + 140 km noise, after the local mean, with a soft gate on roughness and band strength. Swells with two signs sank plains by up to
+  700 m and drowned their coasts. Their size still follows the uplift of the patch's own plains.
+- Tests: T34, `FoldsGrowOnlyWhereTheCrustIsSqueezed`.
 
-Basin crop, band rms / coherence: before 245 m / 0.51, amplification off 126 m / 0.15, now 158 m / 0.25. NW plain band
-rms: 76, 28, 46 m. Small land pieces: 0 (amplification off: 4).
+**Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets that nothing removed. Below the sea a cell is cut only with at least two open-ocean
+neighbours, so closed basins below the sea are not deepened. Islets, bars and shoals made of sediment need marine transport (S2).
 
 ## Block-mean anchoring (`--anchor-block=N`, 2026-12-20)
 
@@ -519,6 +518,7 @@ These were constants in the code. They are options now, and the shaders read the
 | `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
+| `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
 | `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |
 | `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 

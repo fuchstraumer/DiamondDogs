@@ -280,50 +280,23 @@ RWStructuredBuffer<uint> RockLayerRW;
 struct ErosionAmpUniforms
 {
     uint Seed;
-    uint AmpPad0;
     uint BlurRadiusPx;
-    uint AmpFlags;
-
-    float Aspect;
-    float WarpKm;
-    float WarpWavelengthKm;
-    float KContrast;
-
-    float UContrast;
-    float FoldURel;
-    float FoldURefMYr;
-    float SegmentKm;
-
-    float OldBeltKBoost;
-    float OldBeltExhumLo;
-    float OldBeltExhumHi;
-    float EdotP50;
-
-    float EdotP90;
+    float BlurSigmaPx;
+    float FoldShare;
     float PlainsURel;
     float PlainsURefMYr;
-    float BlurSigmaPx;
+    float Pad0;
+    float Pad1;
 };
 
 ConstantBuffer<ErosionAmpUniforms> AmpUniforms;
 
-[ls_resource_tags("SameAs:AmpStrikeE")]
-StructuredBuffer<float> AmpStrikeEIn;
-
-[ls_resource_tags("SameAs:AmpStrikeN")]
-StructuredBuffer<float> AmpStrikeNIn;
-
 [ls_resource_tags("SameAs:AmpBandStrength")]
 StructuredBuffer<float> AmpBandStrengthIn;
 
-[ls_resource_tags("SameAs:AmpWavelengthKm")]
-StructuredBuffer<float> AmpWavelengthKmIn;
-
-[ls_resource_tags("SameAs:AmpEdot")]
-StructuredBuffer<float> AmpEdotIn;
-
-[ls_resource_tags("SameAs:AmpExhumation")]
-StructuredBuffer<float> AmpExhumationIn;
+// how fast the folds of the rock layers rise and sink, if all of the squeeze of the crust went into folds, m/yr
+[ls_resource_tags("SameAs:AmpFoldGrowth")]
+StructuredBuffer<float> AmpFoldGrowthIn;
 
 [ls_resource_tags("SameAs:AmpBasinFill")]
 StructuredBuffer<float> AmpBasinFillIn;
@@ -364,5 +337,3 @@ RWStructuredBuffer<float> CascadeDistBRW;
 [ls_resource_tags("SameAs:UpliftRate")]
 RWStructuredBuffer<float> UpliftRateRW;
 
-[ls_resource_tags("SameAs:KMult")]
-RWStructuredBuffer<float> KMultRW;

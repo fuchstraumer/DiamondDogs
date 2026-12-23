@@ -174,8 +174,7 @@ namespace planet::erosion
             !loadOptionalField("fold_strike_north.npy", 0.0f, out_patch.FoldStrikeNorth) ||
             !loadOptionalField("band_strength.npy", 0.0f, out_patch.BandStrength) ||
             !loadOptionalField("fold_wavelength_km.npy", 18.0f, out_patch.FoldWavelengthKm) ||
-            !loadOptionalField("edot_per_my.npy", 0.0f, out_patch.EdotPerMy) ||
-            !loadOptionalField("exhumation_km.npy", 0.0f, out_patch.ExhumationKm) ||
+            !loadOptionalField("fold_growth_m_per_yr.npy", 0.0f, out_patch.FoldGrowthMPerYr) ||
             !loadOptionalField("basin_fill_km.npy", 0.0f, out_patch.BasinFillKm))
         {
             return false;

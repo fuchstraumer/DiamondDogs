@@ -10,6 +10,6 @@ $o = "$root\build\planetgen_captures\runs\$name"
 $env:DISABLE_VULKAN_OBS_CAPTURE = 1
 New-Item -ItemType Directory -Force $o | Out-Null
 $a = @("--patch-dir=$p", "--strata-model=$p\strata_model.json", "--out=$o", "--steps=500", "--cascade-levels=3",
-       "--gpu-amplify", "--base-k=6e-6", "--amp-fold-u-rel=1.5", "--orographic-strength=1") + ($extra -split ' ' | Where-Object { $_ })
+       "--gpu-amplify", "--base-k=6e-6", "--orographic-strength=1") + ($extra -split ' ' | Where-Object { $_ })
 & $exe @a *> "$o.log"
 "$name exit=$LASTEXITCODE msgs=" + (Select-String -Path "$o.log" -Pattern 'Validation Error|VUID|LM5' | Measure-Object).Count

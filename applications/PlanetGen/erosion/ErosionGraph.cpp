@@ -250,12 +250,11 @@ namespace
 
         loom::PassGroupScope ampScope = ctx.Seq.OpenGroup(Keys::AmplifyGroup);
 
-        AddErosionDispatch(ctx, "Erosion.PrePass.AmpGabor", "ErosionAmpGaborCS", ep::ErosionAmpGaborCS::Bindings, w, h,
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpFolds", "ErosionAmpFoldsCS", ep::ErosionAmpFoldsCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.BindFrameStart("UpliftRateIn", Keys::UpliftRate);
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
             });
 
@@ -889,12 +888,8 @@ namespace planet::erosion
         if (cfg.EnableAmplify)
         {
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpUniforms, .ByteSize = static_cast<int64_t>(sizeof(AmpUniformsHost)) });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeE, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeN, .ByteSize = cellF1Bytes });
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBandStrength, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpWavelengthKm, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpEdot, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpExhumation, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpFoldGrowth, .ByteSize = cellF1Bytes });
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBasinFill, .ByteSize = cellF1Bytes });
         }
 
