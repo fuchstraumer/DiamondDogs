@@ -248,6 +248,7 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
         MoistureScratch scratch{};
         scratch.Sys.Order = mesh.Order;
         scratch.Sys.CellCount = mesh.CellCount;
+        scratch.Sys.CoarseOffScale = 1.0f;
         scratch.Sys.StencilSize = k_LapStencil;
         scratch.Sys.D00.resize(n);
         scratch.Sys.D01.resize(n);

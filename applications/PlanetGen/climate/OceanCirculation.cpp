@@ -305,13 +305,14 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
     ScalarLinearSystem sys{};
     BuildStommelSystem(mesh, state.StommelOcean, frictionR, params.RotationRateRadS, sys);
 
+    const double rowScale = mesh.CellAreaM2 / frictionR;
     std::vector<float> rhs0(n, 0.0f);
 
     for (size_t i = 0; i < n; ++i)
     {
         if (state.StommelOcean[i] != 0u)
         {
-            rhs0[i] = static_cast<float>(static_cast<double>(curlTau[i]) / k_RhoOcean);
+            rhs0[i] = static_cast<float>((static_cast<double>(curlTau[i]) / k_RhoOcean) * rowScale);
         }
     }
 
@@ -323,6 +324,9 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
 
     SolverParams sp = solver_params;
     sp.RelativeTolerance = std::min(sp.RelativeTolerance, 1e-6);
+    sp.UseWCycle = true;
+    sp.CoarsestOrder = 1;
+    sp.CoarseSweeps = 40;
 
     std::vector<double> psi0(n, 0.0);
     const SolveStats st0 = SolveScalar(sys, rhs0, psi0, sp);
@@ -626,6 +630,7 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
         out_sys.Order = mesh.Order;
         out_sys.CellCount = cellCount;
         out_sys.StencilSize = k_StommelStencil;
+        out_sys.CoarseOffScale = 1.0f;
         out_sys.Diag.assign(n, 1.0f);
 
         for (size_t e = 0; e < k_StommelStencil; ++e)
@@ -635,6 +640,7 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
         }
 
         const double twoOmegaOverR = 2.0 * rotation_rate / std::max(mesh.RadiusM, 1.0);
+        const double rowScale = mesh.CellAreaM2 / friction_r;
 
         for (int32_t i = 0; i < cellCount; ++i)
         {
@@ -654,7 +660,8 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
 
             for (size_t e = 0; e < k_StommelStencil; ++e)
             {
-                const float wLap = static_cast<float>(friction_r * static_cast<double>(mesh.LapGeom[e][si]));
+                const float wLap =
+                    static_cast<float>(friction_r * static_cast<double>(mesh.LapGeom[e][si]) * rowScale);
                 out_sys.Nbr[e][si] = mesh.LapNbr[e][si];
                 out_sys.Off[e][si] = -wLap;
                 diag += static_cast<double>(wLap);
@@ -685,20 +692,28 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
 
             const double det = a00 * a11 - a01 * a01;
 
+            // Upwind beta * dpsi/dx mapped onto matching LapNbr slots so every MG level stays an M-matrix.
             if (det > 1e-18)
             {
                 for (size_t e = 0; e < k_EdgeCount; ++e)
                 {
                     const int32_t nb = mesh.EdgeNbr[e][si];
                     const double gradCoeff = (a11 * dxArr[e] - a01 * dyArr[e]) * wArr[e] / det;
-                    const double c = beta * gradCoeff;
+                    const double c = beta * gradCoeff * rowScale;
+
+                    if (c >= 0.0)
+                    {
+                        continue;
+                    }
+
+                    const double upwindC = 2.0 * c;
 
                     for (size_t s = 0; s < k_StommelStencil; ++s)
                     {
                         if (out_sys.Nbr[s][si] == nb)
                         {
-                            out_sys.Off[s][si] += static_cast<float>(c);
-                            diag -= c;
+                            out_sys.Off[s][si] += static_cast<float>(upwindC);
+                            diag -= upwindC;
                             break;
                         }
                     }

@@ -798,6 +798,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         coarse.Order = fine.Order - 1u;
         coarse.CellCount = coarseCount;
         coarse.StencilSize = stencil;
+        coarse.CoarseOffScale = fine.CoarseOffScale;
         coarse.Diag.assign(cn, 0.0f);
 
         for (int32_t e = 0; e < stencil; ++e)
@@ -868,13 +869,30 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
                 }
             }
 
-            coarse.Diag[cs] = diagSum;
+            const float offScale = fine.CoarseOffScale;
+
+            if (offScale < 0.999f)
+            {
+                float offSum = 0.0f;
+
+                for (int32_t s = 0; s < stencil; ++s)
+                {
+                    offSum += parentOff[static_cast<size_t>(s)];
+                }
+
+                const float massPart = diagSum + offSum;
+                coarse.Diag[cs] = massPart - offScale * offSum;
+            }
+            else
+            {
+                coarse.Diag[cs] = diagSum;
+            }
 
             for (int32_t s = 0; s < stencil; ++s)
             {
                 const size_t ss = static_cast<size_t>(s);
                 coarse.Nbr[ss][cs] = (parentNbrs[ss] >= 0) ? parentNbrs[ss] : c;
-                coarse.Off[ss][cs] = parentOff[ss];
+                coarse.Off[ss][cs] = offScale * parentOff[ss];
             }
         }
 
@@ -891,6 +909,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         coarse.Order = fine.Order - 1u;
         coarse.CellCount = coarseCount;
         coarse.StencilSize = stencil;
+        coarse.CoarseOffScale = fine.CoarseOffScale;
         coarse.D00.assign(cn, 0.0f);
         coarse.D01.assign(cn, 0.0f);
         coarse.D10.assign(cn, 0.0f);
@@ -990,19 +1009,45 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
                 }
             }
 
-            coarse.D00[cs] = d00;
-            coarse.D01[cs] = d01;
-            coarse.D10[cs] = d10;
-            coarse.D11[cs] = d11;
+            const float offScale = fine.CoarseOffScale;
+
+            if (offScale < 0.999f)
+            {
+                float offSum00 = 0.0f;
+                float offSum01 = 0.0f;
+                float offSum10 = 0.0f;
+                float offSum11 = 0.0f;
+
+                for (int32_t s = 0; s < stencil; ++s)
+                {
+                    const size_t ss = static_cast<size_t>(s);
+                    offSum00 += pOff00[ss];
+                    offSum01 += pOff01[ss];
+                    offSum10 += pOff10[ss];
+                    offSum11 += pOff11[ss];
+                }
+
+                coarse.D00[cs] = (d00 + offSum00) - offScale * offSum00;
+                coarse.D01[cs] = (d01 + offSum01) - offScale * offSum01;
+                coarse.D10[cs] = (d10 + offSum10) - offScale * offSum10;
+                coarse.D11[cs] = (d11 + offSum11) - offScale * offSum11;
+            }
+            else
+            {
+                coarse.D00[cs] = d00;
+                coarse.D01[cs] = d01;
+                coarse.D10[cs] = d10;
+                coarse.D11[cs] = d11;
+            }
 
             for (int32_t s = 0; s < stencil; ++s)
             {
                 const size_t ss = static_cast<size_t>(s);
                 coarse.Nbr[ss][cs] = (parentNbrs[ss] >= 0) ? parentNbrs[ss] : c;
-                coarse.Off00[ss][cs] = pOff00[ss];
-                coarse.Off01[ss][cs] = pOff01[ss];
-                coarse.Off10[ss][cs] = pOff10[ss];
-                coarse.Off11[ss][cs] = pOff11[ss];
+                coarse.Off00[ss][cs] = offScale * pOff00[ss];
+                coarse.Off01[ss][cs] = offScale * pOff01[ss];
+                coarse.Off10[ss][cs] = offScale * pOff10[ss];
+                coarse.Off11[ss][cs] = offScale * pOff11[ss];
             }
         }
 
@@ -1132,6 +1177,16 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         VCycleScalar(levels, level_idx + 1, params);
 
         ProlongAdd(coarse.X, lv.X);
+
+        if (params.UseWCycle && level_idx > 0)
+        {
+            ResidualScalar(lv.Sys, lv.Rhs, lv.X, lv.Res);
+            Restrict(lv.Res, coarse.Rhs);
+            std::ranges::fill(coarse.X, 0.0f);
+            VCycleScalar(levels, level_idx + 1, params);
+            ProlongAdd(coarse.X, lv.X);
+        }
+
         DampedJacobiScalar(lv, params.PostSmoothSweeps, omega);
     }
 

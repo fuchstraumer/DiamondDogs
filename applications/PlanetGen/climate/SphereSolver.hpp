@@ -18,6 +18,7 @@ struct ScalarLinearSystem
     uint32_t Order{ 0u };
     int32_t CellCount{ 0 };
     int32_t StencilSize{ 4 };
+    float CoarseOffScale{ 0.5f };
     std::vector<float> Diag;
     std::array<std::vector<int32_t>, k_MaxStencilSize> Nbr;
     std::array<std::vector<float>, k_MaxStencilSize> Off;
@@ -31,6 +32,7 @@ struct Block2LinearSystem
     uint32_t Order{ 0u };
     int32_t CellCount{ 0 };
     int32_t StencilSize{ 4 };
+    float CoarseOffScale{ 0.5f };
     std::vector<float> D00;
     std::vector<float> D01;
     std::vector<float> D10;
