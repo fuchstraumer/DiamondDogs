@@ -77,9 +77,9 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
 
         if (Uniforms.ArcBandWidthKm > 0.0f && hasOceanNb)
         {
-            // Empirical oceanic lithosphere age -> slab dip curve anchored at ArcSlabDipDeg at 70 My:
-            // young buoyant slabs (~0-20 My) dip shallowly (~16-22 deg, broad inland arcs), while old cold
-            // dense slabs (~140-160+ My) dip steeply (~55-60 deg, tight near-coast arcs).
+            // Design choice for arc-distance variety (not an empirical Earth law; Jarrard 1986 and Cruciani et al.
+            // 2005 find no global dip-vs-age correlation on Earth). Anchored at ArcSlabDipDeg at 70 My: young slabs
+            // dip shallowly (~16-22 deg, broad inland arcs) and old slabs dip steeply (~55-60 deg, tight coastal arcs).
             const float tAge = saturate(subAgeMy / 160.0f);
             const float localDipDeg = clamp(Uniforms.ArcSlabDipDeg + (tAge - 0.4375f) * 44.0f, 15.0f, 70.0f);
             const float localDipRad = localDipDeg * (k_Pi / 180.0f);

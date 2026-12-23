@@ -30,6 +30,12 @@ static const uint k_MarkerMaxPerCell = 8u;
 static const uint k_MetaOrogenyCountShift = 5u;
 static const uint k_MetaOrogenyCountMask = 0x0Fu;
 static const uint k_MetaInOrogenyBit = 0x0200u;
+static const uint k_MetaOrogenyBitsMask = k_MetaInOrogenyBit | (k_MetaOrogenyCountMask << k_MetaOrogenyCountShift);
+static const float k_CoverFixedScale = 64.0f;
+static const float k_CoverInvFixedScale = 1.0f / 64.0f;
+static const float k_PeakExtFixedScale = 8192.0f;
+static const float k_PeakExtInvFixedScale = 1.0f / 8192.0f;
+static const float k_ShelfFloorKm = -0.6f;
 static const uint k_MetaTerraneMask = 0xFFFFu;
 static const uint k_VolcSourceShift = 16u;
 static const uint k_VolcSourceMask = 0x7u;
@@ -226,27 +232,52 @@ internal float UnpackVolcIntensity(uint volcHalfs)
     return f16tof32((volcHalfs >> 16u) & 0xFFFFu);
 }
 
-internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy)
+internal uint HashUint(uint x)
 {
-    const uint lo = f32tof16(clamp(warmCarbonateMy, 0.0f, 600.0f));
-    const uint hi = f32tof16(clamp(coolClasticMy, 0.0f, 600.0f));
+    x ^= x >> 16u;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15u;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+internal uint QuantizeFixedU16Stochastic(float val, float scale, uint seed)
+{
+    const float scaled = clamp(val * scale, 0.0f, 65535.0f);
+    const float base = floor(scaled);
+    const float frac = scaled - base;
+
+    if (frac <= 0.0f)
+    {
+        return uint(base);
+    }
+
+    const float u = float(HashUint(seed) & 0xFFFFu) * (1.0f / 65536.0f);
+    return min(uint(base) + ((u < frac) ? 1u : 0u), 65535u);
+}
+
+internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy, uint seed)
+{
+    const uint lo = QuantizeFixedU16Stochastic(warmCarbonateMy, k_CoverFixedScale, seed ^ 0x13579BDFu);
+    const uint hi = QuantizeFixedU16Stochastic(coolClasticMy, k_CoverFixedScale, seed ^ 0x2468ACE0u);
     return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
 }
 
 internal float UnpackWarmCarbonateMy(uint coverHalfs)
 {
-    return f16tof32(coverHalfs & 0xFFFFu);
+    return float(coverHalfs & 0xFFFFu) * k_CoverInvFixedScale;
 }
 
 internal float UnpackCoolClasticMy(uint coverHalfs)
 {
-    return f16tof32((coverHalfs >> 16u) & 0xFFFFu);
+    return float((coverHalfs >> 16u) & 0xFFFFu) * k_CoverInvFixedScale;
 }
 
-internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension)
+internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension, uint seed)
 {
     const uint lo = f32tof16(clamp(lastOrogenyTimeMy, -60000.0f, 60000.0f));
-    const uint hi = f32tof16(clamp(peakExtension, 0.0f, 8.0f));
+    const uint hi = QuantizeFixedU16Stochastic(peakExtension, k_PeakExtFixedScale, seed ^ 0x9E3779B9u);
     return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
 }
 
@@ -257,7 +288,7 @@ internal float UnpackLastOrogenyTimeMy(uint tectHalfs)
 
 internal float UnpackPeakExtension(uint tectHalfs)
 {
-    return f16tof32((tectHalfs >> 16u) & 0xFFFFu);
+    return float((tectHalfs >> 16u) & 0xFFFFu) * k_PeakExtInvFixedScale;
 }
 
 internal uint PackMarkerMetaFull(uint rockFamily,
@@ -287,16 +318,6 @@ internal uint CoarseProvinceOfCell(uint cellIdx)
 {
     const uint shift = (Uniforms.Order > 2u) ? (2u * (Uniforms.Order - 2u)) : 0u;
     return cellIdx >> shift;
-}
-
-internal uint HashUint(uint x)
-{
-    x ^= x >> 16u;
-    x *= 0x7FEB352Du;
-    x ^= x >> 15u;
-    x *= 0x846CA68Bu;
-    x ^= x >> 16u;
-    return x;
 }
 
 internal void HashOctPos(float2 octPos, out uint h1, out uint h2)

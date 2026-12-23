@@ -150,7 +150,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const uint meta = PackMarkerMetaFull(family, true, tSelf, r.z, 0.0f);
         const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone, k_MetaGradeNone);
         const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy, 0.0f);
-        const uint tectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f);
+        const uint tectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, 0u);
 
         [unroll]
         for (uint k = 0u; k < k_MarkerSeedPerCell; ++k)
