@@ -6,13 +6,47 @@ Pure-CPU C++23 data transforms that replace the Python `e0_patch.py` + `patch_np
 
 Each step is a stateless function in `PatchTransforms.hpp` and composes into `ExtractPatchPipeline`:
 
-1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f - 1`, `f` and `f + 1` from a continuum capture, computes `ElevationAboveSeaKm`, the lasting `UpliftMmYr` (see "Lasting uplift"), and `KMult` (from `rock_family` + `damage`), and loads optional tectonic/lithology layers.
+1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f - 1`, `f` and `f + 1` from a continuum capture, computes `ElevationAboveSeaKm`, the lasting `UpliftMmYr` (see "Lasting uplift"), and `KMult` (from `damage` only: the rock layers carry the strength of the rock), and loads optional tectonic/lithology layers. It also walks back through the frames for the past of each terrane.
 2. **`FloodConnectedOceanSphere`**: Global L0 connected-ocean BFS on nested HEALPix (`geo::HealpixNeighbors8`). Seeds from thin oceanic crust (`T <= 20 km` and `elev < 0`, or the global minimum if none exist) and floods across `elev < 0`. Enclosed below-sea continental rift basins are kept as land / inland basins instead of ocean.
 3. **`FloodConnectedOceanPatch`**: 2D border-seeded 4-connected BFS on a gnomonic patch (`start_m <= 0`), converting enclosed below-sea ponds to inland basins.
    - **`GrowOceanToShore`**: the planet's ocean mask has cells of 25 km that stand at 45 degrees to the patch in places. Without this step the coast copied them: slivers of ground below the sea counted as land. The mask grows over ground below the sea by at most one planet cell, so a closed basin behind a narrow neck stays a basin.
-4. **`SampleGnomonicPatch`**: Tangent-plane gnomonic resampling from nested HEALPix (`geo::Healpix`) using bilinear face interpolation (with seamless inverse-distance 8-neighbor cross-face seam fallback) + separable half-cell Gaussian smoothing, nematic double-angle `(cos 2θ, sin 2θ)` fold strike averaging, and nearest-neighbor `terrane_id`.
+4. **`SampleGnomonicPatch`**: Tangent-plane gnomonic resampling from nested HEALPix (`geo::Healpix`) using bilinear face interpolation (with seamless inverse-distance 8-neighbor cross-face seam fallback) + separable half-cell Gaussian smoothing, nematic double-angle `(cos 2θ, sin 2θ)` fold strike averaging, and `terrane_id` with bent edges.
 5. **`ComputeEdgeInflow`**: Runs Barnes (2014) Priority-Flood + steepest-descent D8 routing + Kahn's topological area accumulation on a wider context grid (`context * full_km` at `0.5 * cell_km`), mapping external land catchments crossing into the patch onto ring-1 `edge_inflow_m2`.
-6. **`DerivePatchFieldsAndStrata`**: Derives `band_strength`, `fold_wavelength_km`, and an L0-driven `geo::StrataParams` / `geo::StrataStack` (`strata_model.json`, cover geometric-mean `K = 1.0`, `D = 1.0`).
+6. **`DeriveFoldFields`**: Derives `band_strength` and `fold_wavelength_km`.
+7. **`DeriveTerraneRock`**: One stack of rock layers for each terrane (`strata_model.json`), the thickness of the cover (`cover_m`), and soft seams (into `KMult`). See "Rock of a terrane".
+
+## Rock of a terrane (`TerraneStrata.*`)
+
+A terrane is a piece of crust with one origin. Each one gets its own stack of layers from facts about the whole terrane on the sphere, and a hash
+of its id for the rest (thickness, tilt). So a parent and a patch agree with no tuning, and no patch has a model of its own.
+
+- **The past picks the kind of rock** (Neon's idea). The ids stay the same through a run, so the tool reads every second frame back to the start and adds up, for
+  each terrane, the time under a shallow sea (warm: under 35 degrees of latitude) and as dry lowland in the desert belt. Mostly basalt with lava on it: traps. Mostly
+  volcanic: a volcanic pile. More desert than sea: red beds (sandstone, shale). A warm sea: a limestone platform. A cold one: shale and sandstone.
+- **The cover** is 40 m of sediment for each My under a shallow sea and 3 m for each My of desert, at most 3.5 km (our numbers), plus the basin fill and the flood
+  basalt of the cell, minus the rock that the planet wore off. So some plains are bare shield, and others carry kilometres of layers.
+- **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
+  Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.
+- **Strength** comes from one table (`RockOf`): shale 1.4, sandstone 1, limestone and gneiss 0.55, felsic lava 0.4, basalt 0.3, granite 0.25.
+- **Old faults** from `peak_damage`: lines along the folds, 14 km apart in a shattered terrane and 70 km in a quiet one, up to 2.5 times softer.
+- **Seams** between terranes are crushed rock: twice as soft in the middle, 5 km wide (`--seam-softness`, 1 = default, 0 = off).
+- **Bent edges.** The planet's cells are 25 km wide. `geo::BendStrataEdge` moves the place where the id is read by noise, with the wavelengths that the grid can show.
+  Each finer level of the erosion adds only its own.
+- **Known limits.** The time under the sea does not know when the planet wore the cover off. Two patches with different centres have different frames, so their
+  noise differs: the HEALPix root (stage 5) needs noise on the sphere.
+
+## Fields along the folds (`FoldFields.*`)
+
+Bands, faults and the folds of the cover follow the planet's fold direction at each place. The first version used one direction for a whole terrane. In a
+curved range that is wrong by 30 degrees in the middle case and by up to 79, and the ridges ran straight into the sea.
+
+- **How.** From each cell a path of 60 km goes both ways along the local direction (`FollowFolds`), and noise is averaged along it (line integral
+  convolution, Cabral and Leedom 1993). The noise stays the same along the path and changes across it, so the stripes curve with the range. The direction is a doubled
+  angle weighted with the strength of the folds, because an axis has no sign. Where the planet has no folds, the terrane's own axis takes over.
+- `band_noise.npy`: spread 1. The second rock is where it is under the terrane's threshold, which comes from 2,048 straight test paths, so parent and patch get the same one.
+- `fault_m.npy`: metres to the nearest place where a second noise changes its sign. `layer_lift_m.npy`: how far folds and faults lift the layers.
+  The dip follows the planet's shortening at the place. Wide folds stay flat (a spread of 700 m at most): without that limit, quiet terranes got rings of layers 8 km high beside a range.
+- The patch takes 3.5 s now (0.9 s before), nearly all of it here. Tests: `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`.
 
 ## Lasting uplift (`KeepLastingUplift`)
 

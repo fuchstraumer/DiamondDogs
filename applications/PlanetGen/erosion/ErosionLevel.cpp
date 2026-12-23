@@ -49,6 +49,8 @@ namespace
     {
         GraphicsResource Uniforms;
         GraphicsResource StrataModel;
+        GraphicsResource StrataIndex;
+        GraphicsResource RockStructure;
         GraphicsResource UpliftRate;
         GraphicsResource SedSupply;
         planet::erosion::MappedBuffer AnchorU;
@@ -549,7 +551,8 @@ namespace
                 .IsSeed = IsSeed,
                 .WaterSource = Source,
                 .RockLayer = bufs.RockLayerOut.As<uint32_t>(),
-                .Strata = patch.HasStrata ? &patch.StrataGpu : nullptr,
+                .Strata = patch.HasStrata ? std::span<const geo::StrataGpuModel>{ patch.StrataModels } : std::span<const geo::StrataGpuModel>{},
+                .StrataIndex = patch.StrataIndex,
                 .PrevOutlet = PrevOutlet,
             };
             const LakeParams params
@@ -604,13 +607,14 @@ namespace planet::erosion
 
         if (patch.HasStrata)
         {
-            const uint32_t layerCount = std::min(patch.StrataGpu.Counts[1], geo::k_StrataMaxLayers);
-            const uint32_t totalLayers = layerCount + ((patch.StrataGpu.Counts[2] != 0u) ? 1u : 0u);
-
-            for (uint32_t i = 0u; i < totalLayers; ++i)
+            for (const geo::StrataGpuModel& model : patch.StrataModels)
             {
-                // Rock[3] multiplies the base diffusivity in ErosionStrataCS; frost multiplies it by up to 1 + DiffBoost.
-                maxDiffusivity = std::max(maxDiffusivity, (1.0 + static_cast<double>(static_cast<float>(options.FrostDiffBoost))) * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
+                for (const geo::StrataGpuLayer& layer : model.Layers)
+                {
+                    // Rock[3] multiplies the base diffusivity in ErosionStrataCS, with the thin beds on top; frost multiplies it by up to 1 + DiffBoost.
+                    const double rockD = static_cast<double>(layer.Rock[3]) * std::exp(static_cast<double>(layer.Beds[1]));
+                    maxDiffusivity = std::max(maxDiffusivity, (1.0 + static_cast<double>(static_cast<float>(options.FrostDiffBoost))) * options.BaseDiffusivity * rockD);
+                }
             }
         }
 
@@ -724,6 +728,7 @@ namespace planet::erosion
             .GlacialPasses = (layerGlacial && options.GlacialStrength > 0.0) ? 2 : 0,
             .EnableAmplify = enableAmplify,
             .VolcanoSiteCount = static_cast<int32_t>(volcanoSites.size()),
+            .StrataModelCount = static_cast<int32_t>(patch.StrataModels.size()),
             .EnableFluvial = layerFluvial,
             .EnableDiffuse = layerDiffuse && (options.BaseDiffusivity > 0.0),
             .EnableTalus = layerTalus && (options.TalusPasses > 0),
@@ -920,6 +925,13 @@ namespace planet::erosion
             }
         }
 
+        std::vector<std::array<float, 4>> rockStructure(static_cast<size_t>(cellCount));
+
+        for (size_t i = 0u; i < rockStructure.size(); ++i)
+        {
+            rockStructure[i] = { patch.BandNoise[i], patch.FaultM[i], patch.LayerLiftM[i], 0.0f };
+        }
+
         SimBuffers bufs{};
         const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<int32_t> noLakeRecv(static_cast<size_t>(cellCount), -1);
@@ -931,8 +943,14 @@ namespace planet::erosion
                                        std::as_bytes(std::span{ &uniforms, 1u }),
                                        BufferUsageBits::ComputeShaderUBO, ResourceDomain::CPUToGPU, "Erosion.Uniforms", bufs.Uniforms) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::StrataModel,
-                                       std::as_bytes(std::span{ &patch.StrataGpu, 1u }),
+                                       std::as_bytes(std::span{ patch.StrataModels }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataModel", bufs.StrataModel) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::StrataIndex,
+                                       std::as_bytes(std::span{ patch.StrataIndex }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataIndex", bufs.StrataIndex) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::RockStructure,
+                                       std::as_bytes(std::span{ rockStructure }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockStructure", bufs.RockStructure) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::UpliftRate,
                                        std::as_bytes(std::span{ patch.UpliftRate }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.UpliftRate", bufs.UpliftRate) &&
@@ -1697,6 +1715,8 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "rock_rise_m.npy", patch.Height, patch.Width, riseOut) &&
             WriteNpyFloat2D(output_dir / "cover_m.npy", patch.Height, patch.Width, patch.CoverM) &&
             WriteNpyUint2D(output_dir / "rock_layer.npy", patch.Height, patch.Width, out_state.RockLayer) &&
+            (!patch.HasStrata || (WriteNpyUint2D(output_dir / "rock_family.npy", patch.Height, patch.Width, RockFamilies(patch, out_state.RockLayer)) &&
+                                  WriteNpyUint2D(output_dir / "strata_index.npy", patch.Height, patch.Width, patch.StrataIndex))) &&
             (!enableOrographic || WriteNpyFloat2D(output_dir / "precip_eff.npy", patch.Height, patch.Width, precipOut)) &&
             (!graphCfg.EnableTransport || WriteNpyFloat2D(output_dir / "sed_flux_m3yr.npy", patch.Height, patch.Width, sedFluxOut)) &&
             (!rebounding ||
@@ -1748,6 +1768,8 @@ namespace
         {
             bufs.Uniforms,
             bufs.StrataModel,
+            bufs.StrataIndex,
+            bufs.RockStructure,
             bufs.UpliftRate,
             bufs.SedSupply,
             bufs.AnchorU.Handle,

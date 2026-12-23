@@ -31,6 +31,8 @@ namespace
     constexpr float k_MinLandGroundM = 0.5f;
     // A river that enters the patch closes the border on each side of its inlet, up to this many coarse cells away.
     constexpr int32_t k_InletReachCells = 4;
+    // An edge detail needs this many cells, as in the patch tool.
+    constexpr double k_BendCells = 2.5;
     // The D8 neighbours in the order of the packed MFD weights (k_D8Offset in Common.slang).
     constexpr std::array<std::array<int32_t, 2>, 8> k_FlowDirs
     {{
@@ -64,6 +66,9 @@ namespace
     };
 
     [[nodiscard]] bool FindNodePlace(const planet::erosion::PatchData& parent, const planet::erosion::PatchData& node, NodePlace& out_place);
+
+    // The rock model of each cell of the fine level. The edges between terranes get the bends that only this level resolves.
+    [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine);
 
     // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
     // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
@@ -265,7 +270,8 @@ namespace planet::erosion
         fine.WindY = coarse_patch.WindY;
         fine.SeaLevelTempC = coarse_patch.SeaLevelTempC;
         fine.HasStrata = coarse_patch.HasStrata;
-        fine.StrataGpu = coarse_patch.StrataGpu;
+        fine.StrataModels = coarse_patch.StrataModels;
+        fine.StrataIndex = RefineStrataIndex(coarse_patch, fine);
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
         fine.CoarseRefH.resize(fineCount, 0.0f);
@@ -289,6 +295,9 @@ namespace planet::erosion
             upsample(coarse_start.WearH, 0.0f, true, false, fine.InitialWear) &&
             upsample(coarse_start.RockRise, 0.0f, false, false, fine.InitialRise) &&
             upsample(coarse_patch.CoverM, 0.0f, true, false, fine.CoverM) &&
+            upsample(coarse_patch.BandNoise, 0.0f, false, true, fine.BandNoise) &&
+            upsample(coarse_patch.FaultM, 0.0f, true, true, fine.FaultM) &&
+            upsample(coarse_patch.LayerLiftM, 0.0f, false, true, fine.LayerLiftM) &&
             upsample(coarse_start.IceH, 0.0f, true, false, fine.InitialIce) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&
             upsample(coarse_patch.SedSupply, 0.0f, true, false, fine.SedSupply) &&
@@ -318,7 +327,8 @@ namespace planet::erosion
                 fine.FoldStrikeNorth[idx] = sN;
 
                 const double xM = fine.OriginXM + (static_cast<double>(fx) * fine.DxM);
-                const double acrossM = (-xM * static_cast<double>(sN)) + (yM * static_cast<double>(sE));
+                // y points south
+                const double acrossM = (xM * static_cast<double>(sN)) + (yM * static_cast<double>(sE));
                 const double fineWavelengthM = static_cast<double>(fine.FoldWavelengthKm[idx]) * 1000.0 / fineScale;
                 const float octaveWave = fine.BandStrength[idx] * static_cast<float>(std::cos(2.0 * std::numbers::pi * acrossM / fineWavelengthM));
                 fine.OctaveWave[idx] = octaveWave;
@@ -435,6 +445,26 @@ namespace
     }
 
     using namespace planet::erosion;
+
+    std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine)
+    {
+        std::vector<uint32_t> index(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
+
+        for (int32_t y = 0; y < fine.Height; ++y)
+        {
+            for (int32_t x = 0; x < fine.Width; ++x)
+            {
+                const std::array<double, 2> place{ fine.OriginXM + (static_cast<double>(x) * fine.DxM), fine.OriginYM + (static_cast<double>(y) * fine.DxM) };
+                const std::array<double, 2> bent = geo::BendStrataEdge(place, k_BendCells * coarse_patch.DxM, k_BendCells * fine.DxM);
+                const int32_t cx = std::clamp(static_cast<int32_t>(std::lround((bent[0] - coarse_patch.OriginXM) / coarse_patch.DxM)), 0, coarse_patch.Width - 1);
+                const int32_t cy = std::clamp(static_cast<int32_t>(std::lround((bent[1] - coarse_patch.OriginYM) / coarse_patch.DxM)), 0, coarse_patch.Height - 1);
+                index[(static_cast<size_t>(y) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(x)] =
+                    coarse_patch.StrataIndex[(static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width)) + static_cast<size_t>(cx)];
+            }
+        }
+
+        return index;
+    }
 
     bool FindNodePlace(const PatchData& parent, const PatchData& node, NodePlace& out_place)
     {

@@ -241,6 +241,10 @@ namespace planet::erosion
         double LakeMinDepthM;
         // How fast mud levels out under lakes: 1 = our choice, 0 = off (README, "Mud under lakes").
         double LakeMud;
+        // Exponent on the strength of every rock: 0 makes all rock alike, 1 = the measured contrast.
+        double RockContrast;
+        // The extra softness of rock at a fault: 1 = default, 0 = off.
+        double FaultSoftness;
         // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
         bool EdgeFollow;
         // Keeps the ground, water, sediment and rain at every anchor window for the level below.
@@ -359,7 +363,13 @@ namespace planet::erosion
         double ParentDxM;
         std::vector<float> OctaveWave;
         bool HasStrata;
-        geo::StrataGpuModel StrataGpu;
+        // one model for each terrane, and the model of each cell; one empty model without strata
+        std::vector<geo::StrataGpuModel> StrataModels;
+        std::vector<uint32_t> StrataIndex;
+        // band noise, metres to an old fault, lift of the cover's layers in metres (patch README, "Fields along the folds")
+        std::vector<float> BandNoise;
+        std::vector<float> FaultM;
+        std::vector<float> LayerLiftM;
     };
 
     struct PerturbGraphConfig
@@ -410,6 +420,7 @@ namespace planet::erosion
         int32_t GlacialPasses;
         bool EnableAmplify;
         int32_t VolcanoSiteCount;
+        int32_t StrataModelCount{ 1 };
         bool EnableFluvial{ true };
         bool EnableDiffuse{ true };
         bool EnableTalus{ true };
@@ -438,6 +449,8 @@ namespace planet::erosion
     {
         constexpr loom::ResourceKey<loom::Buffer> Uniforms{ "Erosion.Uniforms" };
         constexpr loom::ResourceKey<loom::Buffer> StrataModel{ "Erosion.StrataModel" };
+        constexpr loom::ResourceKey<loom::Buffer> StrataIndex{ "Erosion.StrataIndex" };
+        constexpr loom::ResourceKey<loom::Buffer> RockStructure{ "Erosion.RockStructure" };
         constexpr loom::ResourceKey<loom::Buffer> UpliftRate{ "Erosion.UpliftRate" };
         constexpr loom::ResourceKey<loom::Buffer> SedSupply{ "Erosion.SedSupply" };
         constexpr loom::ResourceKey<loom::Buffer> AnchorU{ "Erosion.AnchorU" };

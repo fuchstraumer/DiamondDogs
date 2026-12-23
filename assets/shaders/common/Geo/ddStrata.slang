@@ -14,6 +14,8 @@ public struct StrataLayerRecord
     public float4 Color;
     // family, unused x3
     public uint4 Info;
+    // bed thickness_m, bed contrast, unused x2
+    public float4 Beds;
 };
 
 public struct StrataModel
@@ -28,9 +30,11 @@ public struct StrataModel
     public float4 Faults;
     // plunge wavelength_m, basement depth_m, unused x2
     public float4 Plunge;
-    // seed, layer count, has basement, unused
+    // band threshold, unused x2, fault softness
+    public float4 Bands;
+    // seed, layer count, has basement, has bands
     public uint4 Counts;
-    // the repeating layers, then the basement at index layer count
+    // the repeating layers, then the basement at index layer count, then the rock of its bands
     public StrataLayerRecord Layers[9];
 };
 

@@ -28,7 +28,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 15> k_TuningKnobs
+    constexpr std::array<TuningKnob, 17> k_TuningKnobs
     {
         TuningKnob{ "ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "Ice gain per year per metre above the snow line." },
         TuningKnob{ "ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "Most ice a cell gains, m/yr." },
@@ -44,6 +44,8 @@ namespace
         TuningKnob{ "plate-km", &planet::erosion::RunOptions::PlateKm, 0.0, 120.0, "Elastic thickness of the plate that spreads rebound, km; 0 = each cell alone." },
         TuningKnob{ "lake-min-depth", &planet::erosion::RunOptions::LakeMinDepthM, 0.0, 1.0e6, "Minimum lake depth handed to the next level, m; smaller ones are seasonal ponds." },
         TuningKnob{ "lake-mud", &planet::erosion::RunOptions::LakeMud, 0.0, 1000.0, "How fast mud levels out under lakes; 1 = default, 0 = off." },
+        TuningKnob{ "rock-contrast", &planet::erosion::RunOptions::RockContrast, 0.0, 3.0, "Exponent on the strength of each rock; 1 = default, 0 = all rock alike." },
+        TuningKnob{ "fault-softness", &planet::erosion::RunOptions::FaultSoftness, 0.0, 10.0, "How much softer rock is at old faults; 1 = default, 0 = off." },
         TuningKnob{ "anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "Fastest anchor correction, mm/yr." },
     };
 }
@@ -125,6 +127,8 @@ RunOptions DefaultOptions() noexcept
         .LakeSeepScale = 1.0,
         .LakeMinDepthM = 10.0,
         .LakeMud = 1.0,
+        .RockContrast = 1.0,
+        .FaultSoftness = 1.0,
         .EdgeFollow = true,
         .RecordFrames = false,
         .RecordFromStep = 0,

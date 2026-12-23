@@ -94,6 +94,7 @@ int main(int argc, char** argv)
             return 1;
         }
 
+        ApplyRockDials(options, patch);
         PrepareOceanFloor(patch, options.ShelfWidthKm, true);
         LevelOutputs outState{};
         return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, 1, outState) ? 0 : 1;
@@ -134,12 +135,16 @@ namespace
             const std::optional<std::filesystem::path> strata = options.StrataModelPath.has_value()
                 ? std::optional<std::filesystem::path>{ options.ParentDir / "strata_model.json" }
                 : std::nullopt;
-            return LoadPatchDirectory(options.ParentDir, strata, out_node);
+            const bool loaded = LoadPatchDirectory(options.ParentDir, strata, out_node);
+            ApplyRockDials(options, out_node);
+            return loaded;
         }
 
         if (underPatch == 0)
         {
-            return LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+            const bool loaded = LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+            ApplyRockDials(options, out_node);
+            return loaded;
         }
 
         // Two levels under the patch: 1250 -> 312.5 -> 156.25 m (x4, then x2). Three: x2 at every step, with 625 m between,

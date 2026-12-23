@@ -1276,6 +1276,45 @@ def test_t31_layers_travel_with_the_rock() -> TestResult:
     )
 
 
+def test_t32_a_stack_for_each_terrane() -> TestResult:
+    # Two terranes side by side on one even slope, granite and shale. Each cell must take the rock of its own terrane, the shale
+    # must wear faster, and with --rock-contrast=0 the two must wear alike.
+    t0 = time.perf_counter()
+    n, dx = 128, 1250.0
+    base = OUT_ROOT / "t32_terranes"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=np.full((n, n), 2.0e-4, np.float32))
+    west = xx < n / 2
+    np.save(patch_dir / "terrane_id.npy", np.where(west, 40000.0, 7.0).astype(np.float32))
+    np.save(patch_dir / "cover_m.npy", np.zeros((n, n), np.float32))
+    cake = json.loads(_layer_cake(patch_dir).read_text())
+    rock = {"granitic": 0.25, "shale_slate": 1.4}
+    stacks = [{**cake, "terrane": tid, "basement": {**cake["basement"], "family": fam, "erodibility": rock[fam]}} for tid, fam in ((7, "shale_slate"), (40000, "granitic"))]
+    (patch_dir / "strata_model.json").write_text(json.dumps({"terranes": stacks}))
+    flags = ["--perturb-m=5", "--layers=uplift,fluvial,diffuse,talus", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit", f"--strata-model={patch_dir / 'strata_model.json'}"]
+    out_dir = run_patch("T32", flags, patch_dir, base / "out")
+    even_dir = run_patch("T32 even", [*flags, "--rock-contrast=0"], patch_dir, base / "even")
+    inner = (slice(4, -4), slice(4, -4))
+    family = np.load(out_dir / "rock_family.npy")[inner]
+    own = float((family == np.where(west, 2, 4)[inner]).mean())
+    away = np.abs(xx - (n / 2)) > 12
+
+    def ratio(folder: Path) -> float:
+        wear = np.load(folder / "wear_m.npy")
+        return float(wear[~west & away][...].mean() / max(wear[west & away].mean(), 1.0e-6))
+
+    contrast, even = ratio(out_dir), ratio(even_dir)
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    return TestResult(
+        name="T32 Rock of a terrane",
+        passed=own >= 0.999 and contrast >= 1.5 and abs(even - 1.0) <= 0.1 and breaks == 0,
+        measured=f"{own:.3f} of the cells have the rock of their terrane, shale wears {contrast:.2f} x granite, {even:.2f} x with no contrast, breaks={breaks}",
+        target="1.000, >= 1.5, 1.0 +- 0.1",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1606,6 +1645,7 @@ def main() -> int:
         test_t29_child_starts_with_ice,
         test_t30_inherited_lakes,
         test_t31_layers_travel_with_the_rock,
+        test_t32_a_stack_for_each_terrane,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

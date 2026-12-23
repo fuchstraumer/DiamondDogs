@@ -437,12 +437,15 @@ version took the height above the sea. In the test area a quarter of the land ri
 stood still, and a range that had lost 13 km of rock still showed the same sandstone.
 
 - `ErosionUpliftCS` adds the uplift, the rebound and the anchor to `RockRise`. A finer level gets it from its parent. Uneven uplift tilts the layers.
-- **The cover has a bottom.** `CoverThickness` is 3 km minus what the planet wore off already (`exhumation_km`). Where more rock is gone than that (`WearH`), the basement
-  shows. So worn ranges get a granite core with the cover on both flanks. The `basement_depth_m` of the model does not count here any more.
-- `KMult` is the strength of the rock at the surface at the start. Where the basement lay bare then (less than 500 m of cover), the basement's own factor is left out.
-- **Open:** a range that wears down to its basement after the start gets both factors, the planet's and the basement's (0.55 x 0.65). L0 got higher: p95 5.0 -> 5.6 km, highest peak 8.9 -> 11.4 km.
-- The layers are 45 to 95 m thick, so at 1250 m cells they are noise. L0 needs groups of layers of several hundred metres.
-- Outputs `rock_rise_m.npy`, `cover_m.npy`. Test T31. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
+- **The cover has a bottom.** `CoverThickness` comes from the patch (`cover_m.npy`; 3 km everywhere without that file). Where more rock is gone than that (`WearH`), the
+  basement shows. So worn ranges get a core of gneiss or granite with the cover on both flanks. The `basement_depth_m` of the model does not count here.
+- **One stack for each terrane** (patch README, "Rock of a terrane"): `StrataModel` is an array, `StrataIndex` says which one a cell has.
+- **Bands, faults and folds are fields** of the patch (`RockStructure`; patch README, "Fields along the folds"). Finer levels interpolate them. Without the files there are none.
+- **The layers alone say how hard the rock is** (the author's decision, 2026-12-22). `KMult` is damage: crushed rock and seams. Before that, granite counted as hard twice.
+- **Thick groups, thin beds.** The layers are 200 to 800 m thick, so L0 can show them. Beds of 40 to 90 m inside them make a layer up to 1.7 times harder or softer.
+  They fade out where a cell spans more depth than one bed. That depth counts the slope of the ground against the dip of the layers.
+- `--rock-contrast` is an exponent on the strength of every rock (0 = all rock alike), `--fault-softness` scales the old faults. 1 is the default of both.
+- Outputs `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy`, `rock_family.npy`, `strata_index.npy`. Tests T31, T32. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
 
 ## Mud under lakes (`--lake-mud`, 2026-12-22)
 
@@ -493,6 +496,7 @@ These were constants in the code. They are options now, and the shaders read the
 | `--rebound`, `--plate-km` | 1, 40 | 1 is physical, 40 km is the planet's plate. See "Isostatic rebound". |
 | `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
+| `--rock-contrast`, `--fault-softness` | 1, 1 | Our tables. See "Rock layers move with the rock". |
 | `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 
 Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the

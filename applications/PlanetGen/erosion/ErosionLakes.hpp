@@ -53,8 +53,9 @@ namespace planet::erosion
         // water source per cell (m3/yr): precipitation times cell area plus border inflow
         std::span<const float> WaterSource;
         std::span<const uint32_t> RockLayer;
-        // null when the patch has no strata
-        const geo::StrataGpuModel* Strata;
+        // empty when the patch has no strata; StrataIndex is the model of each cell
+        std::span<const geo::StrataGpuModel> Strata;
+        std::span<const uint32_t> StrataIndex;
         // 1 on the outlet cell (Saddle CellHere) of each open lake at the last update: the outlet hysteresis
         std::span<const uint8_t> PrevOutlet;
     };

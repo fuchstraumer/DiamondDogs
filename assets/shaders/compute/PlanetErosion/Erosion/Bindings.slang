@@ -80,6 +80,12 @@ ConstantBuffer<ErosionUniforms> Uniforms;
 
 [ls_resource_tags("SameAs:StrataModel")]
 StructuredBuffer<StrataModel> StrataModelIn;
+// The model of each cell: one for each terrane.
+[ls_resource_tags("SameAs:StrataIndex")]
+StructuredBuffer<uint> StrataIndexIn;
+// Band noise, metres to an old fault, lift of the cover's layers (m), 0.
+[ls_resource_tags("SameAs:RockStructure")]
+StructuredBuffer<float4> RockStructureIn;
 
 // The thickness of the layered cover on the basement when the first level started (m).
 [ls_resource_tags("SameAs:CoverThickness")]

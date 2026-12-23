@@ -1948,11 +1948,11 @@ namespace
     {
         double rate = k_NoStrataSeepMYr;
 
-        if (in.Strata != nullptr)
+        if (!in.Strata.empty())
         {
-            // Layers past the layer count are unused; the basement record sits at the layer count.
-            const uint32_t layer = std::min(in.RockLayer[i], in.Strata->Counts[1]);
-            const uint32_t family = std::min(in.Strata->Layers[layer].Info[0], static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
+            const geo::StrataGpuModel& model = in.Strata[in.StrataIndex[i]];
+            const uint32_t layer = std::min(in.RockLayer[i], geo::k_StrataMaxLayers);
+            const uint32_t family = std::min(model.Layers[layer].Info[0], static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
             rate = k_FamilySeepMYr[family];
         }
 

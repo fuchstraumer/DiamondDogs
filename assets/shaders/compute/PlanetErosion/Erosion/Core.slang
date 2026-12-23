@@ -52,36 +52,55 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     TotalHRW[idx] = bed + sed + ice;
 }
 
-// Under this much cover the start surface shows basement in places.
-static const float k_BareCoverM = 500.0;
+// The contact between two layers, and their jitter along strike, stay this thin under thick layers (m).
+static const float k_ContactThicknessM = 250.0;
+// The least width of the change from one basement rock to the other, in band noise (its spread is 1).
+static const float k_BandEdge = 0.2;
+// Half the width of the crushed rock along a fault (m).
+static const float k_FaultHalfWidthM = 700.0;
+static const uint k_BedSalt = 0x51A7u;
 
-// (K multiplier, D multiplier, talus tangent, scree tangent) of the strata at depth z. The model repeats its layer
-// sequence every period of depth; on its own that cut the same pair of benches every 270 m of relief, as concentric
-// rings. So each repeat gets its own contrast from a hash: some repeats make strong cliff bands, most are mild.
-internal float4 StrataRockProps(StrataModel model, float2 u, float z)
+internal float4 RockRecordProps(StrataLayerRecord rec)
 {
-    const StrataSample sample = EvaluateStrata(model, u, z);
-    const StrataLayerRecord rec = model.Layers[min(sample.Layer, 8u)];
-    float contrast = 1.0;
+    return float4(
+        max(rec.Rock.y, 1.0e-4),
+        max(rec.Rock.w, 1.0e-4),
+        tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad),
+        tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : (atan(Uniforms.DefaultScreeTan) / k_DegToRad), 5.0, 60.0) * k_DegToRad));
+}
 
-    if (sample.Layer < model.Counts.y)
+// (K multiplier, D multiplier, talus tangent, scree tangent) of the cover at a depth under the datum. The thin beds of a layer fade
+// out where a cell spans more depth than one of them.
+internal float4 StrataRockProps(StrataModel model, float depth_m, float footprint_half_m)
+{
+    float periodM = 0.0;
+
+    for (uint layer = 0u; layer < model.Counts.y; ++layer)
     {
-        const float periodM = max(StrataMeanThicknessM(model) * float(model.Counts.y), 1.0);
-        const int cycle = int(floor(sample.Depth_m / periodM));
-        const float h = AmpHashFloat(int2(cycle, 0), 0x51A7u);
-        contrast = 0.15 + (0.85 * h * h);
+        periodM += model.Layers[layer].Rock.x;
     }
 
-    // Weak repeats pull toward the run's default angles (--talus-deg, --scree-deg), not toward fixed literals.
-    const float defaultTalusDeg = atan(Uniforms.DefaultTalusTan) / k_DegToRad;
-    const float defaultScreeDeg = atan(Uniforms.DefaultScreeTan) / k_DegToRad;
-    const float talusDeg = lerp(defaultTalusDeg, clamp(rec.Rock.z, 5.0, 82.0), contrast);
-    const float screeDeg = lerp(defaultScreeDeg, clamp(rec.Color.w > 1.0 ? rec.Color.w : defaultScreeDeg, 5.0, 60.0), contrast);
-    return float4(
-        pow(max(rec.Rock.y, 1.0e-4), contrast),
-        pow(max(rec.Rock.w, 1.0e-4), contrast),
-        tan(talusDeg * k_DegToRad),
-        tan(screeDeg * k_DegToRad));
+    const float inPeriod = depth_m - (periodM * floor(depth_m / periodM));
+    uint at = 0u;
+    float bottom = model.Layers[0].Rock.x;
+
+    while (at + 1u < model.Counts.y && inPeriod >= bottom)
+    {
+        ++at;
+        bottom += model.Layers[at].Rock.x;
+    }
+
+    const StrataLayerRecord rec = model.Layers[at];
+    float4 props = RockRecordProps(rec);
+
+    if (rec.Beds.x > 0.0)
+    {
+        const float h = AmpHashFloat(int2(int(floor(depth_m / rec.Beds.x)), int(model.Counts.x & 0xFFFFu)), k_BedSalt);
+        const float resolved = saturate(rec.Beds.x / max(2.0 * footprint_half_m, 1.0));
+        props.xy *= exp((h < 0.5 ? -1.0 : 1.0) * resolved * rec.Beds.y);
+    }
+
+    return props;
 }
 
 internal float StrataMeanThicknessM(StrataModel model)
@@ -124,17 +143,24 @@ internal float RockRiseBeside(uint x, uint y, float own_rise)
     return isLand ? RockRiseIn[idx] : own_rise;
 }
 
-// The rock under the layered cover. KMult is the strength of the rock at the surface when the first level started, so where the
-// basement lay bare then, KMult is the basement's own strength already.
-internal float4 BasementRockProps(StrataModel model, float cover_m)
+// How much of a cell's basement is the second rock, whose bands follow the folds. noise_step is the change of the noise over a cell.
+internal float BandShare(StrataModel model, float noise, float noise_step)
 {
-    const StrataLayerRecord rec = model.Layers[min(model.Counts.y, 8u)];
-    const float wasCovered = saturate(cover_m / k_BareCoverM);
-    return float4(
-        lerp(1.0, max(rec.Rock.y, 1.0e-4), wasCovered),
-        lerp(1.0, max(rec.Rock.w, 1.0e-4), wasCovered),
-        tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad),
-        tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : (atan(Uniforms.DefaultScreeTan) / k_DegToRad), 5.0, 60.0) * k_DegToRad));
+    if (model.Counts.w == 0u)
+    {
+        return 0.0;
+    }
+
+    const float edge = max(k_BandEdge, 0.5 * noise_step);
+    return saturate(0.5 + ((model.Bands.x - noise) / (2.0 * edge)));
+}
+
+// Old faults are crushed rock. A zone thinner than a cell is spread over it, with the same total.
+internal float FaultFactor(StrataModel model, float fault_distance_m)
+{
+    const float halfWidthM = max(k_FaultHalfWidthM, 0.75 * Uniforms.DxM);
+    const float away = min(fault_distance_m / halfWidthM, 8.0);
+    return 1.0 + (model.Bands.w * (k_FaultHalfWidthM / halfWidthM) * exp(-away * away));
 }
 
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
@@ -161,7 +187,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
 
     if ((Uniforms.Flags & k_FlagUseStrata) != 0u)
     {
-        StrataModel model = StrataModelIn[0];
+        StrataModel model = StrataModelIn[StrataIndexIn[idx]];
         // The basement comes from the rock that is gone, below, not from a height.
         const bool hasBasement = model.Counts.z != 0u;
         model.Counts.z = 0u;
@@ -190,26 +216,30 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             (spanY > 0.0) ? ((RockRiseBeside(x, yp, rise) - RockRiseBeside(x, ym, rise)) / spanY) : 0.0);
 
         // Layers vary in thickness along strike, so the depth is jittered by world-space noise. A cell on a slope
-        // spans |grad h| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
+        // spans |grad h - grad datum| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
         // ramp): a layer thinner than the cell blurs out, and only benches the grid resolves stay. A single sample
         // per cell turned near-flat layers into a terrace every two or three cells along each contour.
-        const float meanThickM = StrataMeanThicknessM(model);
-        const float depthJitterM = 0.6 * meanThickM * StrataJitter(u, Uniforms.DxM);
-        const float footprintHalfM = (0.15 * meanThickM) + (0.5 * length(gradH - gradRise) * Uniforms.DxM);
-        const float z = BedrockHIn[idx] - rise + depthJitterM;
+        const float contactM = min(StrataMeanThicknessM(model), k_ContactThicknessM);
+        const float depthJitterM = 0.6 * contactM * StrataJitter(u, Uniforms.DxM);
+        const float4 structure = RockStructureIn[idx];
+        const float2 structureStepX = RockStructureIn[CellIndex(xp, y, Uniforms.Width)].xz - RockStructureIn[CellIndex(xm, y, Uniforms.Width)].xz;
+        const float2 structureStepY = RockStructureIn[CellIndex(x, yp, Uniforms.Width)].xz - RockStructureIn[CellIndex(x, ym, Uniforms.Width)].xz;
+        const float2 liftSlope = float2((spanX > 0.0) ? (structureStepX.y / spanX) : 0.0, (spanY > 0.0) ? (structureStepY.y / spanY) : 0.0);
+        const float bandStep = 0.5 * length(float2(structureStepX.x, structureStepY.x));
+        const float z = BedrockHIn[idx] - rise - structure.z + depthJitterM;
         StrataSample sample = EvaluateStrata(model, u, z);
-        const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise;
+        const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise + liftSlope;
+        const float footprintHalfM = (0.15 * contactM) + (0.5 * length(gradH - bedSlope) * Uniforms.DxM);
         sample.BeddingNormal = normalize(float3(-bedSlope, 1.0));
         layerIdx = sample.Layer;
 
-        float4 props = StrataRockProps(model, u, z);
+        float4 props = StrataRockProps(model, sample.Depth_m, footprintHalfM);
 
         for (int tap = -2; tap <= 2; ++tap)
         {
             if (tap != 0)
             {
-                const float zTap = z + (0.5 * float(tap) * footprintHalfM);
-                props += StrataRockProps(model, u, zTap);
+                props += StrataRockProps(model, sample.Depth_m - (0.5 * float(tap) * footprintHalfM), footprintHalfM);
             }
         }
 
@@ -220,10 +250,14 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             const float cover = CoverThicknessIn[idx];
             const float coverLeft = (cover > 0.0) ? (cover - WearHIn[idx] + depthJitterM) : -footprintHalfM;
             const float bare = saturate(0.5 - (0.5 * coverLeft / footprintHalfM));
-            props = lerp(props, BasementRockProps(model, cover), bare);
-            layerIdx = (bare > 0.5) ? model.Counts.y : layerIdx;
+            const float bands = BandShare(model, structure.x, bandStep);
+            const uint basement = min(model.Counts.y, 8u);
+            const float4 deepProps = lerp(RockRecordProps(model.Layers[basement]), RockRecordProps(model.Layers[min(basement + 1u, 8u)]), bands);
+            props = lerp(props, deepProps, bare);
+            layerIdx = (bare > 0.5) ? (basement + (bands > 0.5 ? 1u : 0u)) : layerIdx;
         }
 
+        props.x *= FaultFactor(model, min(sample.FaultDistance_m, structure.y));
         kEff = kBase * props.x;
         dEff = Uniforms.BaseDiffusivity * props.y;
         tanTalus = props.z;

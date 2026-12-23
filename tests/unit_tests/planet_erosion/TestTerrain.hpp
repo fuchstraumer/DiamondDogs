@@ -18,6 +18,7 @@ struct Terrain
     std::vector<uint8_t> IsSeed;
     std::vector<float> WaterSource;
     std::vector<uint32_t> RockLayer;
+    std::vector<uint32_t> StrataIndex;
     std::vector<uint8_t> PrevOutlet;
 };
 

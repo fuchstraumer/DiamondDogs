@@ -207,6 +207,21 @@ TEST(Strata, PackKeepsTheBasementAfterTheLayers)
     EXPECT_EQ(model.Layers[3].Info[0], static_cast<uint32_t>(geo::RockFamily::Granitic));
 }
 
+TEST(Strata, BendsOfTwoLevelsAddUpToTheWhole)
+{
+    const std::array<double, 2> u{ 123456.0, -654321.0 };
+    const std::array<double, 2> whole = geo::BendStrataEdge(u, 1.0e9, 800.0);
+    const std::array<double, 2> coarse = geo::BendStrataEdge(u, 1.0e9, 3125.0);
+    const std::array<double, 2> fine = geo::BendStrataEdge(u, 3125.0, 800.0);
+
+    for (size_t axis = 0u; axis < 2u; ++axis)
+    {
+        EXPECT_NEAR(whole[axis] - u[axis], (coarse[axis] - u[axis]) + (fine[axis] - u[axis]), 1.0e-6);
+    }
+
+    EXPECT_NE(coarse[0], whole[0]);
+}
+
 namespace
 {
     geo::StrataParams FlatParams()

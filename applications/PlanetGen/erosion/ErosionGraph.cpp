@@ -864,7 +864,9 @@ namespace planet::erosion
 
         // Imported persistent uniforms, static inputs, and terrain state
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Uniforms, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataModel, .ByteSize = static_cast<int64_t>(sizeof(geo::StrataGpuModel)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataModel, .ByteSize = static_cast<int64_t>(cfg.StrataModelCount) * static_cast<int64_t>(sizeof(geo::StrataGpuModel)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataIndex, .ByteSize = cellU1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockStructure, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::UpliftRate, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedSupply, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AnchorU, .ByteSize = cellF1Bytes });

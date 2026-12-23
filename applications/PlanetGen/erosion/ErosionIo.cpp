@@ -1,5 +1,6 @@
 #include "ErosionIo.hpp"
 #include "ErosionTypes.hpp"
+#include "containers/DenseHashMap.hpp"
 #include "geo/Strata.hpp"
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,16 +33,27 @@ namespace
 
     // The layered cover of a plain where nothing was worn off yet. Real platforms carry 1 to 5 km.
     constexpr float k_FullCoverM = 3000.0f;
+    constexpr float k_NoFaultM = 1.0e6f;
+    // in the order of geo::RockFamily
+    constexpr std::array<std::string_view, 10> k_RockFamilyNames
+    {
+        "mafic_volcanic", "felsic_volcanic", "granitic", "sandstone", "shale_slate",
+        "limestone", "metamorphic", "impact_breccia", "regolith", "ice_rich",
+    };
 
     [[nodiscard]] bool ReadFileBytes(const std::filesystem::path& path, std::vector<char>& out_bytes);
     [[nodiscard]] bool ReadNpyAsFloat(const std::filesystem::path& path, NpyArray& out_array);
     [[nodiscard]] bool ParseNumberField(std::string_view json, std::string_view key, double& out_val);
-    [[nodiscard]] bool ParseUintField(std::string_view json, std::string_view key, uint32_t& out_val);
-    [[nodiscard]] bool ParseBoolField(std::string_view json, std::string_view key, bool& out_val);
-    [[nodiscard]] bool ParseVec2Field(std::string_view json, std::string_view key, std::array<double, 2>& out_val);
-    [[nodiscard]] bool ParseStringField(std::string_view json, std::string_view key, std::string& out_val);
     [[nodiscard]] geo::RockFamily ParseRockFamily(std::string_view name) noexcept;
-    [[nodiscard]] bool LoadStrataJson(const std::filesystem::path& path, geo::StrataGpuModel& out_model);
+    [[nodiscard]] geo::StrataLayer ReadLayer(const nlohmann::json& layer);
+    // False when the model has no layers, or more than the shader takes.
+    [[nodiscard]] bool ReadStrataModel(const nlohmann::json& model, geo::StrataGpuModel& out_model);
+    // Reads one model, or a list of them under "terranes" with the terrane id of each.
+    [[nodiscard]] bool LoadStrataJson(const std::filesystem::path& path,
+                                      std::vector<geo::StrataGpuModel>& out_models,
+                                      std::vector<int32_t>& out_terranes);
+    // The model of each cell. False when a cell's terrane has no model.
+    [[nodiscard]] bool IndexStrataModels(std::span<const float> terrane_id, std::span<const int32_t> terranes, std::vector<uint32_t>& out_index);
     [[nodiscard]] bool WriteNpyRaw(const std::filesystem::path& file_path,
                                    std::string_view descr,
                                    int32_t height,
@@ -185,12 +198,13 @@ namespace planet::erosion
         out_patch.InitialWear.assign(cellCount, 0.0f);
         out_patch.InitialIce.assign(cellCount, 0.0f);
         out_patch.InitialRise.assign(cellCount, 0.0f);
-        out_patch.CoverM.resize(cellCount, 0.0f);
 
-        // The planet's own wear took the cover first.
-        for (size_t i = 0u; i < cellCount; ++i)
+        if (!loadOptionalField("cover_m.npy", k_FullCoverM, out_patch.CoverM) ||
+            !loadOptionalField("band_noise.npy", 0.0f, out_patch.BandNoise) ||
+            !loadOptionalField("fault_m.npy", k_NoFaultM, out_patch.FaultM) ||
+            !loadOptionalField("layer_lift_m.npy", 0.0f, out_patch.LayerLiftM))
         {
-            out_patch.CoverM[i] = std::max(k_FullCoverM - (1000.0f * out_patch.ExhumationKm[i]), 0.0f);
+            return false;
         }
 
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
@@ -214,7 +228,12 @@ namespace planet::erosion
 
         if (strata_path.has_value())
         {
-            if (!LoadStrataJson(*strata_path, out_patch.StrataGpu))
+            std::vector<int32_t> terranes;
+            std::vector<float> terraneId;
+
+            if (!LoadStrataJson(*strata_path, out_patch.StrataModels, terranes) ||
+                !loadOptionalField("terrane_id.npy", 0.0f, terraneId) ||
+                !IndexStrataModels(terraneId, terranes, out_patch.StrataIndex))
             {
                 std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strata_path->string());
                 return false;
@@ -225,10 +244,37 @@ namespace planet::erosion
         else
         {
             out_patch.HasStrata = false;
-            out_patch.StrataGpu = geo::StrataGpuModel{};
+            out_patch.StrataModels.assign(1u, geo::StrataGpuModel{});
+            out_patch.StrataIndex.assign(cellCount, 0u);
         }
 
         return true;
+    }
+
+    void ApplyRockDials(const RunOptions& options, PatchData& io_patch)
+    {
+        for (geo::StrataGpuModel& model : io_patch.StrataModels)
+        {
+            model.Bands[3] *= static_cast<float>(options.FaultSoftness);
+
+            for (geo::StrataGpuLayer& layer : model.Layers)
+            {
+                layer.Rock[1] = static_cast<float>(std::pow(static_cast<double>(layer.Rock[1]), options.RockContrast));
+                layer.Beds[1] *= static_cast<float>(options.RockContrast);
+            }
+        }
+    }
+
+    std::vector<uint32_t> RockFamilies(const PatchData& patch, std::span<const uint32_t> rock_layer)
+    {
+        std::vector<uint32_t> families(rock_layer.size());
+
+        for (size_t i = 0u; i < rock_layer.size(); ++i)
+        {
+            families[i] = patch.StrataModels[patch.StrataIndex[i]].Layers[rock_layer[i]].Info[0];
+        }
+
+        return families;
     }
 
     bool WriteNpyFloat2D(const std::filesystem::path& file_path,
@@ -423,16 +469,12 @@ namespace planet::erosion
         const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
         const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
         const double elaM = (seaTempC / 0.0065) + options.SeaLevelOffsetM;
-        const uint32_t coverLayers = patch.HasStrata ? std::min(patch.StrataGpu.Counts[1], geo::k_StrataMaxLayers) : 0u;
-        const bool hasBasement = patch.HasStrata && (patch.StrataGpu.Counts[2] != 0u);
-        const uint32_t totalLayers = coverLayers + (hasBasement ? 1u : 0u);
-
         std::vector<double> startH;
         std::vector<double> uMmYr;
         std::vector<double> kEff;
         std::vector<double> dEff;
         std::vector<double> precipVals;
-        std::vector<int64_t> layerCounts(static_cast<size_t>(std::max(totalLayers, 1u)), 0);
+        std::vector<int64_t> familyCounts(k_RockFamilyNames.size(), 0);
 
         const size_t approxLand = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
         startH.reserve(approxLand);
@@ -481,20 +523,16 @@ namespace planet::erosion
                 sumUPreSq += uPre * uPre;
                 sumUFabSq += uFab * uFab;
 
-                const uint32_t lyr = rock_layer[i];
                 double kLayer = 1.0;
                 double dLayer = 1.0;
 
-                if (patch.HasStrata && lyr < totalLayers)
+                if (patch.HasStrata)
                 {
+                    const geo::StrataGpuLayer& layer = patch.StrataModels[patch.StrataIndex[i]].Layers[rock_layer[i]];
                     // Rock = (Thickness_m, Erodibility, TalusAngle_deg, Diffusivity).
-                    kLayer = static_cast<double>(patch.StrataGpu.Layers[lyr].Rock[1]);
-                    dLayer = static_cast<double>(patch.StrataGpu.Layers[lyr].Rock[3]);
-                    ++layerCounts[static_cast<size_t>(lyr)];
-                }
-                else
-                {
-                    ++layerCounts[0];
+                    kLayer = static_cast<double>(layer.Rock[1]);
+                    dLayer = static_cast<double>(layer.Rock[3]);
+                    ++familyCounts[layer.Info[0]];
                 }
 
                 const double kVal = std::max(options.BaseK * static_cast<double>(k_mult_eff[i]) * kLayer, 1.0e-12);
@@ -560,16 +598,6 @@ namespace planet::erosion
         const double aboveElaFrac = static_cast<double>(aboveEla) * invLand;
 
         std::vector<std::string> warnings;
-
-        if (hasBasement && landCells > 0)
-        {
-            const double baseFrac = static_cast<double>(layerCounts[static_cast<size_t>(coverLayers)]) * invLand;
-
-            if (baseFrac > 0.60)
-            {
-                warnings.push_back(std::format("basement exposure {:.1f}% > 60%", baseFrac * 100.0));
-            }
-        }
 
         if (options.BaseK > 0.0 && landCells > 0)
         {
@@ -645,15 +673,16 @@ namespace planet::erosion
             elaM,
             aboveElaFrac * 100.0);
 
-        if (patch.HasStrata && totalLayers > 0u)
+        if (patch.HasStrata)
         {
-            std::cout << "  strata:    ";
+            std::cout << std::format("  rock ({} models):", patch.StrataModels.size());
 
-            for (uint32_t lyr = 0u; lyr < totalLayers; ++lyr)
+            for (size_t family = 0u; family < familyCounts.size(); ++family)
             {
-                const double frac = static_cast<double>(layerCounts[static_cast<size_t>(lyr)]) * invLand * 100.0;
-                const char* const label = (hasBasement && lyr == coverLayers) ? "base" : "L";
-                std::cout << std::format(" {}{}={:.1f}%", label, (hasBasement && lyr == coverLayers) ? "" : std::to_string(lyr), frac);
+                if (familyCounts[family] > 0)
+                {
+                    std::cout << std::format(" {}={:.1f}%", k_RockFamilyNames[family], static_cast<double>(familyCounts[family]) * invLand * 100.0);
+                }
             }
 
             std::cout << "\n";
@@ -664,19 +693,14 @@ namespace planet::erosion
             std::cout << std::format("  WARNING: {}\n", warn);
         }
 
-        std::string layersJson = "[";
+        std::string familiesJson = "{";
 
-        for (uint32_t lyr = 0u; lyr < totalLayers; ++lyr)
+        for (size_t family = 0u; family < familyCounts.size(); ++family)
         {
-            if (lyr > 0u)
-            {
-                layersJson += ", ";
-            }
-
-            layersJson += std::format("{:.5f}", static_cast<double>(layerCounts[static_cast<size_t>(lyr)]) * invLand);
+            familiesJson += std::format("{}\"{}\": {:.5f}", (family > 0u) ? ", " : "", k_RockFamilyNames[family], static_cast<double>(familyCounts[family]) * invLand);
         }
 
-        layersJson += "]";
+        familiesJson += "}";
 
         std::string warnsJson = "[";
 
@@ -706,7 +730,7 @@ namespace planet::erosion
             "  \"d_eff\": {{ \"p05\": {:.6g}, \"p50\": {:.6g}, \"p95\": {:.6g}, \"mean\": {:.6g} }},\n"
             "  \"precip\": {{ \"min\": {:.4f}, \"p50\": {:.4f}, \"max\": {:.4f}, \"mean\": {:.4f}, \"base_mean\": {:.4f}, \"mean_ratio\": {:.5f} }},\n"
             "  \"climate\": {{ \"sea_level_temp_c\": {:.2f}, \"ela_m\": {:.1f}, \"above_ela_frac\": {:.5f} }},\n"
-            "  \"strata_layer_fracs\": {},\n"
+            "  \"rock_family_fracs\": {},\n"
             "  \"warnings\": {}\n"
             "}}\n",
             patch.Width,
@@ -744,7 +768,7 @@ namespace planet::erosion
             seaTempC,
             elaM,
             aboveElaFrac,
-            layersJson,
+            familiesJson,
             warnsJson);
 
         std::ofstream out{ file_path, std::ios::binary | std::ios::trunc };
@@ -964,122 +988,6 @@ namespace
         return r.ec == std::errc{};
     }
 
-    bool ParseUintField(std::string_view json, std::string_view key, uint32_t& out_val)
-    {
-        double v = 0.0;
-
-        if (!ParseNumberField(json, key, v) || v < 0.0)
-        {
-            return false;
-        }
-
-        out_val = static_cast<uint32_t>(v);
-        return true;
-    }
-
-    bool ParseBoolField(std::string_view json, std::string_view key, bool& out_val)
-    {
-        const std::string needle = std::format("\"{}\"", key);
-        const size_t pos = json.find(needle);
-
-        if (pos == std::string_view::npos)
-        {
-            return false;
-        }
-
-        const size_t colon = json.find(':', pos + needle.size());
-
-        if (colon == std::string_view::npos)
-        {
-            return false;
-        }
-
-        size_t start = colon + 1u;
-
-        while (start < json.size() && (json[start] == ' ' || json[start] == '\t' || json[start] == '\r' || json[start] == '\n'))
-        {
-            ++start;
-        }
-
-        if (json.substr(start).starts_with("true"))
-        {
-            out_val = true;
-            return true;
-        }
-
-        if (json.substr(start).starts_with("false"))
-        {
-            out_val = false;
-            return true;
-        }
-
-        return false;
-    }
-
-    bool ParseVec2Field(std::string_view json, std::string_view key, std::array<double, 2>& out_val)
-    {
-        const std::string needle = std::format("\"{}\"", key);
-        const size_t pos = json.find(needle);
-
-        if (pos == std::string_view::npos)
-        {
-            return false;
-        }
-
-        const size_t openBr = json.find('[', pos + needle.size());
-        const size_t closeBr = json.find(']', openBr);
-
-        if (openBr == std::string_view::npos || closeBr == std::string_view::npos)
-        {
-            return false;
-        }
-
-        const std::string_view inside = json.substr(openBr + 1u, closeBr - openBr - 1u);
-        size_t cur = 0u;
-
-        for (size_t idx = 0u; idx < 2u; ++idx)
-        {
-            while (cur < inside.size() && (inside[cur] == ' ' || inside[cur] == ',' || inside[cur] == '\r' || inside[cur] == '\n'))
-            {
-                ++cur;
-            }
-
-            const std::from_chars_result r = std::from_chars(inside.data() + cur, inside.data() + inside.size(), out_val[idx]);
-
-            if (r.ec != std::errc{})
-            {
-                return false;
-            }
-
-            cur = static_cast<size_t>(r.ptr - inside.data());
-        }
-
-        return true;
-    }
-
-    bool ParseStringField(std::string_view json, std::string_view key, std::string& out_val)
-    {
-        const std::string needle = std::format("\"{}\"", key);
-        const size_t pos = json.find(needle);
-
-        if (pos == std::string_view::npos)
-        {
-            return false;
-        }
-
-        const size_t colon = json.find(':', pos + needle.size());
-        const size_t q1 = json.find('"', colon + 1u);
-        const size_t q2 = json.find('"', q1 + 1u);
-
-        if (colon == std::string_view::npos || q1 == std::string_view::npos || q2 == std::string_view::npos)
-        {
-            return false;
-        }
-
-        out_val = std::string{ json.substr(q1 + 1u, q2 - q1 - 1u) };
-        return true;
-    }
-
     geo::RockFamily ParseRockFamily(std::string_view name) noexcept
     {
         if (name == "mafic_volcanic")
@@ -1107,7 +1015,7 @@ namespace
             return geo::RockFamily::ShaleSlate;
         }
 
-        if (name == "limestone")
+        if (name == "limestone" || name == "carbonate")
         {
             return geo::RockFamily::Limestone;
         }
@@ -1135,133 +1043,138 @@ namespace
         return geo::RockFamily::Sandstone;
     }
 
-    bool LoadStrataJson(const std::filesystem::path& path, geo::StrataGpuModel& out_model)
+    geo::StrataLayer ReadLayer(const nlohmann::json& layer)
     {
-        std::vector<char> bytes;
+        return geo::StrataLayer
+        {
+            .Thickness_m = layer.value("thickness_m", 50.0),
+            .Erodibility = layer.value("erodibility", 1.0),
+            .TalusAngle_deg = layer.value("talus_deg", 38.0),
+            .Family = ParseRockFamily(layer.value("family", std::string{ "sandstone" })),
+            .Color = layer.value("color", std::array<float, 3>{ 0.5f, 0.5f, 0.5f }),
+            .Diffusivity = layer.value("diffusivity", 1.0),
+            .ScreeAngle_deg = layer.value("scree_deg", 35.0),
+            .BedThickness_m = layer.value("bed_m", 0.0),
+            .BedContrast = layer.value("bed_contrast", 0.0),
+        };
+    }
 
-        if (!ReadFileBytes(path, bytes))
+    bool ReadStrataModel(const nlohmann::json& model, geo::StrataGpuModel& out_model)
+    {
+        const nlohmann::json layers = model.value("layers", nlohmann::json::array());
+        const bool hasBands = model.contains("bands");
+        const size_t mostLayers = geo::k_StrataMaxLayers - (hasBands ? 1u : 0u);
+
+        if (layers.empty() || layers.size() > mostLayers)
         {
             return false;
         }
 
-        const std::string_view json{ bytes.data(), bytes.size() };
-        geo::StrataParams params
+        const geo::StrataParams params
         {
-            .FoldAxis = { 1.0, 0.0 },
-            .Dip = { 0.0, 0.0 },
-            .Datum_m = 0.0,
-            .Shortening = 1.0,
-            .Wavelength_m = 10000.0,
-            .Sharpness = 0.0,
-            .Phase_rad = 0.0,
-            .WarpAmplitude_m = 0.0,
-            .WarpWavelength_m = 10000.0,
-            .PlungeVariation = 0.0,
-            .PlungeWavelength_m = 20000.0,
-            .FaultNormal = { 1.0, 0.0 },
-            .FaultSpacing_m = 0.0,
-            .FaultThrow_m = 0.0,
-            .Seed = 41u,
+            .FoldAxis = model.value("fold_axis", std::array<double, 2>{ 1.0, 0.0 }),
+            .Dip = model.value("dip", std::array<double, 2>{ 0.0, 0.0 }),
+            .Datum_m = model.value("datum_m", 0.0),
+            .Shortening = model.value("shortening", 1.0),
+            .Wavelength_m = model.value("wavelength_m", 10000.0),
+            .Sharpness = model.value("sharpness", 0.0),
+            .Phase_rad = model.value("phase_rad", 0.0),
+            .WarpAmplitude_m = model.value("warp_amplitude_m", 0.0),
+            .WarpWavelength_m = model.value("warp_wavelength_m", 10000.0),
+            .PlungeVariation = model.value("plunge_variation", 0.0),
+            .PlungeWavelength_m = model.value("plunge_wavelength_m", 20000.0),
+            .FaultNormal = model.value("fault_normal", std::array<double, 2>{ 1.0, 0.0 }),
+            .FaultSpacing_m = model.value("fault_spacing_m", 0.0),
+            .FaultThrow_m = model.value("fault_throw_m", 0.0),
+            .Seed = model.value("seed", 41u),
+            .FaultSoftness = model.value("fault_softness", 0.0),
         };
-
-        (void)ParseVec2Field(json, "fold_axis", params.FoldAxis);
-        (void)ParseVec2Field(json, "dip", params.Dip);
-        (void)ParseNumberField(json, "datum_m", params.Datum_m);
-        (void)ParseNumberField(json, "shortening", params.Shortening);
-        (void)ParseNumberField(json, "wavelength_m", params.Wavelength_m);
-        (void)ParseNumberField(json, "sharpness", params.Sharpness);
-        (void)ParseNumberField(json, "phase_rad", params.Phase_rad);
-        (void)ParseNumberField(json, "warp_amplitude_m", params.WarpAmplitude_m);
-        (void)ParseNumberField(json, "warp_wavelength_m", params.WarpWavelength_m);
-        (void)ParseNumberField(json, "plunge_variation", params.PlungeVariation);
-        (void)ParseNumberField(json, "plunge_wavelength_m", params.PlungeWavelength_m);
-        (void)ParseVec2Field(json, "fault_normal", params.FaultNormal);
-        (void)ParseNumberField(json, "fault_spacing_m", params.FaultSpacing_m);
-        (void)ParseNumberField(json, "fault_throw_m", params.FaultThrow_m);
-        (void)ParseUintField(json, "seed", params.Seed);
 
         geo::StrataStack stack{};
-        stack.LayerCount = 0u;
-        stack.HasBasement = false;
-        stack.BasementDepth_m = 3000.0;
-        (void)ParseBoolField(json, "has_basement", stack.HasBasement);
-        (void)ParseNumberField(json, "basement_depth_m", stack.BasementDepth_m);
+        stack.HasBasement = model.value("has_basement", false);
+        stack.BasementDepth_m = model.value("basement_depth_m", 3000.0);
 
-        auto parseLayerObject = [](std::string_view obj) -> geo::StrataLayer
+        for (const nlohmann::json& layer : layers)
         {
-            geo::StrataLayer layer
-            {
-                .Thickness_m = 50.0,
-                .Erodibility = 1.0,
-                .TalusAngle_deg = 38.0,
-                .Family = geo::RockFamily::Sandstone,
-                .Color = { 0.5f, 0.5f, 0.5f },
-                .Diffusivity = 1.0,
-                .ScreeAngle_deg = 35.0,
-            };
-            (void)ParseNumberField(obj, "thickness_m", layer.Thickness_m);
-            (void)ParseNumberField(obj, "erodibility", layer.Erodibility);
-            (void)ParseNumberField(obj, "talus_deg", layer.TalusAngle_deg);
-            (void)ParseNumberField(obj, "diffusivity", layer.Diffusivity);
-            (void)ParseNumberField(obj, "scree_deg", layer.ScreeAngle_deg);
-            std::string fam;
-
-            if (ParseStringField(obj, "family", fam))
-            {
-                layer.Family = ParseRockFamily(fam);
-            }
-
-            return layer;
-        };
-
-        const size_t layersKey = json.find("\"layers\"");
-
-        if (layersKey != std::string_view::npos)
-        {
-            const size_t arrStart = json.find('[', layersKey);
-            size_t cur = (arrStart != std::string_view::npos) ? (arrStart + 1u) : json.size();
-
-            while (cur < json.size() && stack.LayerCount < geo::k_StrataMaxLayers)
-            {
-                const size_t objStart = json.find('{', cur);
-                const size_t arrEnd = json.find(']', cur);
-
-                if (objStart == std::string_view::npos || (arrEnd != std::string_view::npos && arrEnd < objStart))
-                {
-                    break;
-                }
-
-                const size_t objEnd = json.find('}', objStart);
-
-                if (objEnd == std::string_view::npos)
-                {
-                    break;
-                }
-
-                stack.Layers[stack.LayerCount++] = parseLayerObject(json.substr(objStart, objEnd - objStart + 1u));
-                cur = objEnd + 1u;
-            }
+            stack.Layers[stack.LayerCount] = ReadLayer(layer);
+            ++stack.LayerCount;
         }
 
-        const size_t baseKey = json.find("\"basement\"");
-
-        if (baseKey != std::string_view::npos)
+        if (model.contains("basement"))
         {
-            const size_t objStart = json.find('{', baseKey);
-            const size_t objEnd = (objStart != std::string_view::npos) ? json.find('}', objStart) : std::string_view::npos;
-
-            if (objStart != std::string_view::npos && objEnd != std::string_view::npos)
-            {
-                stack.Basement = parseLayerObject(json.substr(objStart, objEnd - objStart + 1u));
-            }
+            stack.Basement = ReadLayer(model["basement"]);
         }
 
-        if (stack.LayerCount == 0u)
+        if (hasBands)
         {
-            return false;
+            const nlohmann::json& bands = model["bands"];
+            stack.Bands.IsPresent = true;
+            stack.Bands.Threshold = bands.value("threshold", 0.0);
+            stack.Bands.Rock = ReadLayer(bands);
         }
 
         out_model = geo::PackStrataGpu(params, stack);
+        return true;
+    }
+
+    bool LoadStrataJson(const std::filesystem::path& path,
+                        std::vector<geo::StrataGpuModel>& out_models,
+                        std::vector<int32_t>& out_terranes)
+    {
+        out_models.clear();
+        out_terranes.clear();
+        std::ifstream file{ path };
+        const nlohmann::json root = nlohmann::json::parse(file, nullptr, false);
+
+        if (!root.is_object())
+        {
+            return false;
+        }
+
+        const nlohmann::json single = nlohmann::json::array({ root });
+        const nlohmann::json& models = root.contains("terranes") ? root["terranes"] : single;
+
+        for (const nlohmann::json& model : models)
+        {
+            out_terranes.push_back(model.value("terrane", 0));
+
+            if (!ReadStrataModel(model, out_models.emplace_back()))
+            {
+                return false;
+            }
+        }
+
+        return !out_models.empty();
+    }
+
+    bool IndexStrataModels(std::span<const float> terrane_id, std::span<const int32_t> terranes, std::vector<uint32_t>& out_index)
+    {
+        out_index.assign(terrane_id.size(), 0u);
+
+        if (terranes.size() < 2u)
+        {
+            return true;
+        }
+
+        foundation::DenseHashMap<int32_t, uint32_t> indexOf;
+
+        for (size_t i = 0u; i < terranes.size(); ++i)
+        {
+            indexOf.emplace(terranes[i], static_cast<uint32_t>(i));
+        }
+
+        for (size_t i = 0u; i < terrane_id.size(); ++i)
+        {
+            const auto place = indexOf.find(static_cast<int32_t>(terrane_id[i]));
+
+            if (place == indexOf.end())
+            {
+                return false;
+            }
+
+            out_index[i] = place->second;
+        }
+
         return true;
     }
 

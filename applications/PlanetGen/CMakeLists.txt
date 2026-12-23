@@ -109,7 +109,8 @@ add_executable(PlanetErosionPatch
 add_dependencies(PlanetErosionPatch planet_erosion_shaders)
 target_include_directories(PlanetErosionPatch PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
-    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures"
+    "${PROJECT_SOURCE_DIR}/third_party/json/include")
 target_link_libraries(PlanetErosionPatch PRIVATE planet_erosion_host bootstrap_vulkan loom_vulkan planet_geo)
 target_compile_definitions(PlanetErosionPatch PRIVATE
     "NOMINMAX"
@@ -123,6 +124,8 @@ add_library(planet_patch STATIC
     "patch/BasinRim.hpp"
     "patch/ContinuumArchive.cpp"
     "patch/ContinuumArchive.hpp"
+    "patch/FoldFields.cpp"
+    "patch/FoldFields.hpp"
     "patch/PatchIo.cpp"
     "patch/PatchIo.hpp"
     "patch/PatchKinds.cpp"
@@ -131,6 +134,8 @@ add_library(planet_patch STATIC
     "patch/PatchTransforms.hpp"
     "patch/PatchTypes.cpp"
     "patch/PatchTypes.hpp"
+    "patch/TerraneStrata.cpp"
+    "patch/TerraneStrata.hpp"
     "patch/TerraneWeld.cpp"
     "patch/TerraneWeld.hpp")
 target_include_directories(planet_patch PUBLIC

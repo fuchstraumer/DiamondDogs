@@ -1,8 +1,9 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
+#include "FoldFields.hpp"
+#include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
-#include "geo/Strata.hpp"
 #include <cstdint>
 #include <expected>
 #include <string>
@@ -59,7 +60,10 @@ namespace planet::patch
         std::vector<float> LipKm;
         std::vector<float> BasinFillKm;
         std::vector<float> ExhumationKm;
+        std::vector<float> PeakDamage;
         std::vector<float> TerraneId;
+        // by terrane id; empty when the run has no ids
+        std::vector<TerranePast> TerranePasts;
         // How far a cell lies below the lowest way to the ocean
         std::vector<float> DepressionDepthKm;
     };
@@ -77,6 +81,8 @@ namespace planet::patch
         bool EmitStrata{ true };
         // smaller pieces of a terrane join their neighbour (0 = off)
         double MinTerraneKm2{ 6500.0 };
+        // how much softer the crushed rock of a seam between two terranes is (0 = off)
+        double SeamSoftness{ 1.0 };
     };
 
     struct ConnectedOceanStats
@@ -84,16 +90,6 @@ namespace planet::patch
         int32_t TotalBelowSeaCells{ 0 };
         int32_t ConnectedOceanCells{ 0 };
         int32_t EnclosedBasinCells{ 0 };
-    };
-
-    struct PatchStrataModel
-    {
-        bool Valid{ false };
-        int32_t DominantFamily{ 2 };
-        geo::StrataParams Params{};
-        geo::StrataStack Stack{};
-        std::vector<std::string> LayerNames;
-        std::string BasementName;
     };
 
     struct PatchGrid2D
@@ -135,6 +131,8 @@ namespace planet::patch
         std::vector<float> VolcGrowthKmMy;
         std::vector<float> LipKm;
         std::vector<float> TerraneId;
+        // the layered cover on the basement at the start, in metres
+        std::vector<float> CoverM;
 
         // Sampled rock family weights (Width * Height * RockFamilyCount)
         int32_t RockFamilyCount{ 0 };
@@ -145,7 +143,9 @@ namespace planet::patch
         TerraneWeldStats TerraneStats{};
         int32_t RimPixels{ 0 };
         ConnectedOceanStats PatchOceanStats{};
-        PatchStrataModel Strata{};
+        // sorted by terrane id
+        std::vector<TerraneStack> Strata;
+        FoldFields Folds;
     };
 }
 

@@ -12,6 +12,12 @@ namespace planet::erosion
                                           const std::optional<std::filesystem::path>& strata_path,
                                           PatchData& out_patch);
 
+    // Scales the strength of every rock and the softness of the faults (README, "Rock of a terrane").
+    void ApplyRockDials(const RunOptions& options, PatchData& io_patch);
+
+    // The rock family at the surface of each cell, from its layer.
+    [[nodiscard]] std::vector<uint32_t> RockFamilies(const PatchData& patch, std::span<const uint32_t> rock_layer);
+
     [[nodiscard]] bool WriteNpyFloat2D(const std::filesystem::path& file_path,
                                        int32_t height,
                                        int32_t width,

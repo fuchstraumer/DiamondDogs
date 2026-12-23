@@ -138,15 +138,19 @@ minus the uplift so far), so the layers move with the rock.
 **The layer.** `Depth = datum - z`. Layers `0 .. LayerCount - 1` repeat with depth (their thicknesses sum to the
 period), above the datum too; below `BasementDepth_m`, with `HasBasement`, the point is the basement (index
 `LayerCount`). Each layer has a thickness, an erodibility (the stream-power K multiplier), a talus angle, a rock
-family and a colour. `ContactDistance_m` is the depth distance to the nearest contact, for blends.
+family and a colour. Thin beds inside a layer (`BedThickness_m`, `BedContrast`) are data for the caller. `ContactDistance_m` is the depth distance to the nearest contact, for blends.
+
+**Bands of the basement** (`StrataBands`): a second rock where a noise of the caller is under a threshold. `EvaluateStrata` does not know the bands.
+
+**Bent edges.** `BendStrataEdge` moves a point by noise from 60 km down, in octaves. Use it to read a map with coarse cells, so that its straight edges become natural lines.
 
 **The bedding normal** (the Megascans selector's request, 2026-12-14): the unit normal of the layer plane, up,
 `normalize(-d datum / du, 1)`. It is exact: the derivatives of the noise, the warp (its Jacobian), the folds, the
 plunge and the dip. Faults move blocks and do not tilt them. At a chevron hinge the slope jumps; the hinge takes 0.
 Banded textures align to this normal, so bands follow the folds and do not cut flat across them.
 
-**GPU layout.** `geo::PackStrataGpu` writes `geo::StrataGpuModel`, the `StrataModel` struct of ddStrata: five
-float4, one uint4, then nine layer records (the layers, then the basement). Only float4 and uint4 members, so the
+**GPU layout.** `geo::PackStrataGpu` writes `geo::StrataGpuModel`, the `StrataModel` struct of ddStrata: six
+float4, one uint4, then nine layer records (the layers, the basement, the rock of its bands). Only float4 and uint4 members, so the
 std430 layout is the C++ layout (a `static_assert` checks the size).
 
 **Checks.**

@@ -161,45 +161,213 @@ namespace
         EXPECT_NEAR(static_cast<double>(patch.StartM[static_cast<size_t>(c)]), exactM, 20.0);
     }
 
-    TEST(PlanetPatchTests, DeriveStrataNormalizesCoverGeometricMeanToOne)
+    TEST(PlanetPatchTests, AStackFollowsThePastOfItsTerrane)
     {
-        PatchGrid2D patch{};
-        patch.Width = 16;
-        patch.Height = 16;
-        patch.StartM.assign(256u, 1500.0f);
-        patch.Ocean.assign(256u, 0.0f);
-        patch.FoldShortening.assign(256u, 0.85f);
-        patch.FoldCoherence.assign(256u, 0.6f);
-        patch.FoldStrikeEast.assign(256u, 0.6f);
-        patch.FoldStrikeNorth.assign(256u, 0.8f);
+        TerraneFacts facts{};
+        facts.Id = 4711;
+        facts.Cells = 500;
+        facts.FoldShortening = 0.4;
+        facts.PeakDamage = 1.5;
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.6;
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.4;
+        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 45.0, .DesertMy = 10.0 };
+        const TerraneStack warm = BuildTerraneStack(facts);
 
-        PatchGridSpec spec{};
-        spec.EmitStrata = true;
+        EXPECT_EQ(warm.Kind, StackKind::CarbonatePlatform);
+        EXPECT_NEAR(warm.DepositedM, (50.0 * 40.0) + (10.0 * 3.0), 1.0e-9);
+        EXPECT_EQ(warm.Stack.Basement.Family, geo::RockFamily::Metamorphic);
+        EXPECT_EQ(warm.Stack.Bands.Rock.Family, geo::RockFamily::ShaleSlate);
+        EXPECT_NEAR(warm.Structure.BandShare, 0.4, 1.0e-9);
+        EXPECT_LT(warm.Stack.LayerCount, geo::k_StrataMaxLayers);
 
-        EXPECT_EQ(DerivePatchFieldsAndStrata(spec, patch), PatchError::Success);
-        ASSERT_TRUE(patch.Strata.Valid);
+        // the same terrane gives the same rock in every patch
+        const TerraneStack again = BuildTerraneStack(facts);
+        EXPECT_EQ(warm.Params.Seed, again.Params.Seed);
+        EXPECT_EQ(warm.Params.Datum_m, again.Params.Datum_m);
 
-        double totalThick = 0.0;
-        double logK = 0.0;
-        double logD = 0.0;
+        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 5.0, .DesertMy = 0.0 };
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::ColdShelf);
+        facts.Past = TerranePast{ .ShelfMy = 5.0, .WarmShelfMy = 5.0, .DesertMy = 40.0 };
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::RedBeds);
+        facts.FamilyShare = {};
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::MaficVolcanic)] = 0.9;
+        facts.LipKm = 8.0;
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::Traps);
+    }
 
-        for (uint32_t i = 0u; i < patch.Strata.Stack.LayerCount; ++i)
+    TEST(PlanetPatchTests, ThePastCountsShallowSeaAndDesert)
+    {
+        constexpr uint32_t k_Order = 3u;
+        const size_t cells = geo::HealpixPixelCount(k_Order);
+        std::vector<float> id(cells, 0.0f);
+        std::vector<float> thickness(cells, 35.0f);
+        std::vector<float> height(cells, 3.0f);
+        double warmCells = 0.0;
+        double desertCells = 0.0;
+        double crustCells = 0.0;
+
+        for (size_t cell = 0u; cell < cells; ++cell)
         {
-            const geo::StrataLayer& lyr = patch.Strata.Stack.Layers[i];
-            totalThick += lyr.Thickness_m;
+            const double latDeg = std::abs(std::asin(geo::HealpixPixelCenter(cell, k_Order).z)) * 180.0 / std::numbers::pi;
+            const bool isShelf = (cell % 2u) == 0u;
+            id[cell] = 5.0f;
+            // sea level stands at -0.5 km
+            height[cell] = isShelf ? -0.7f : -0.2f;
+            // thin crust is ocean floor and does not count
+            thickness[cell] = (cell % 5u == 0u) ? 7.0f : 35.0f;
+
+            if (thickness[cell] > 20.0f)
+            {
+                crustCells += 1.0;
+                warmCells += (isShelf && latDeg < 35.0) ? 1.0 : 0.0;
+                desertCells += (!isShelf && latDeg > 15.0 && latDeg < 35.0) ? 1.0 : 0.0;
+            }
         }
 
-        for (uint32_t i = 0u; i < patch.Strata.Stack.LayerCount; ++i)
+        TerranePastBuilder builder{ k_Order };
+        builder.AddFrame(id, thickness, height, -0.5, 10.0);
+        builder.AddFrame(id, thickness, height, -0.5, 6.0);
+        const std::vector<TerranePast> pasts = builder.Finish();
+
+        EXPECT_NEAR(pasts[5u].WarmShelfMy, 16.0 * warmCells / crustCells, 1.0e-9);
+        EXPECT_NEAR(pasts[5u].DesertMy, 16.0 * desertCells / crustCells, 1.0e-9);
+        EXPECT_GT(pasts[5u].ShelfMy, pasts[5u].WarmShelfMy);
+        EXPECT_EQ(pasts[6u].ShelfMy, 0.0);
+    }
+
+    // Folds that run in circles around a point outside the patch, as in a curved mountain range.
+    struct CurvedRange
+    {
+        FoldDirections Directions;
+        std::vector<float> Shortening;
+        std::vector<float> TerraneId;
+        std::vector<TerraneStack> Stacks;
+
+        CurvedRange(int32_t size, double dx_m)
         {
-            const geo::StrataLayer& lyr = patch.Strata.Stack.Layers[i];
-            const double w = lyr.Thickness_m / totalThick;
-            logK += w * std::log(lyr.Erodibility);
-            logD += w * std::log(lyr.Diffusivity);
+            const size_t cells = static_cast<size_t>(size) * static_cast<size_t>(size);
+            const double cornerM = -0.5 * dx_m * static_cast<double>(size);
+            Directions = FoldDirections{ .Width = size, .Height = size, .DxM = dx_m, .OriginM = { cornerM, cornerM }, .Cos2 = std::vector<float>(cells), .Sin2 = std::vector<float>(cells) };
+            Shortening.assign(cells, 0.4f);
+            TerraneId.assign(cells, 12.0f);
+
+            for (size_t i = 0u; i < cells; ++i)
+            {
+                const double angle = CircleAngle(PlaceOf(i));
+                Directions.Cos2[i] = static_cast<float>(0.6 * std::cos(2.0 * angle));
+                Directions.Sin2[i] = static_cast<float>(0.6 * std::sin(2.0 * angle));
+            }
+
+            TerraneFacts facts{};
+            facts.Id = 12;
+            facts.Cells = 300;
+            facts.FoldShortening = 0.4;
+            facts.PeakDamage = 1.5;
+            facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.7;
+            facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.3;
+            Stacks.push_back(BuildTerraneStack(facts));
         }
 
-        EXPECT_NEAR(std::exp(logK), 1.0, 1e-4);
-        EXPECT_NEAR(std::exp(logD), 1.0, 1e-4);
-        EXPECT_GE(patch.Strata.Stack.BasementDepth_m, 5000.0);
+        [[nodiscard]] std::array<double, 2> PlaceOf(size_t cell) const
+        {
+            const size_t width = static_cast<size_t>(Directions.Width);
+            return { Directions.OriginM[0] + (static_cast<double>(cell % width) * Directions.DxM), Directions.OriginM[1] + (static_cast<double>(cell / width) * Directions.DxM) };
+        }
+
+        [[nodiscard]] static double CircleAngle(std::array<double, 2> place)
+        {
+            return std::atan2(place[1] - 500000.0, place[0] - 300000.0) + (0.5 * std::numbers::pi);
+        }
+    };
+
+    TEST(PlanetPatchTests, BandsCurveWithTheFolds)
+    {
+        CurvedRange range{ 192, 2500.0 };
+        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, range.TerraneId, range.Stacks);
+        const size_t width = 192u;
+        double along = 0.0;
+        double across = 0.0;
+        double under = 0.0;
+        double nearFault = 0.0;
+        double cells = 0.0;
+
+        for (size_t y = 16u; y < width - 16u; ++y)
+        {
+            for (size_t x = 16u; x < width - 16u; ++x)
+            {
+                const size_t i = (y * width) + x;
+                const double slopeX = static_cast<double>(fields.Band[i + 1u] - fields.Band[i - 1u]);
+                const double slopeY = static_cast<double>(fields.Band[i + width] - fields.Band[i - width]);
+                const double angle = CurvedRange::CircleAngle(range.PlaceOf(i));
+                along += std::pow((slopeX * std::cos(angle)) + (slopeY * std::sin(angle)), 2.0);
+                across += std::pow((slopeY * std::cos(angle)) - (slopeX * std::sin(angle)), 2.0);
+                under += (static_cast<double>(fields.Band[i]) < range.Stacks[0].Stack.Bands.Threshold) ? 1.0 : 0.0;
+                nearFault += (fields.FaultM[i] < 1000.0f) ? 1.0 : 0.0;
+                cells += 1.0;
+            }
+        }
+
+        // the noise changes at least three times faster across the folds than along them, everywhere on the curve
+        EXPECT_GT(across / along, 9.0);
+        EXPECT_NEAR(under / cells, 0.3, 0.06);
+        EXPECT_GT(nearFault / cells, 0.05);
+        EXPECT_LT(nearFault / cells, 0.35);
+    }
+
+    TEST(PlanetPatchTests, ParentAndPatchDrawTheSameBands)
+    {
+        CurvedRange coarse{ 96, 5000.0 };
+        CurvedRange fine{ 192, 2500.0 };
+        const FoldFields parent = BuildFoldFields(coarse.Directions, coarse.Shortening, coarse.TerraneId, coarse.Stacks);
+        const FoldFields patch = BuildFoldFields(fine.Directions, fine.Shortening, fine.TerraneId, fine.Stacks);
+        double both = 0.0;
+        double parentSquares = 0.0;
+        double patchSquares = 0.0;
+
+        for (size_t y = 8u; y < 88u; ++y)
+        {
+            for (size_t x = 8u; x < 88u; ++x)
+            {
+                // the two grids share their corner, so every second cell of the patch lies on a cell of the parent
+                const double a = static_cast<double>(parent.Band[(y * 96u) + x]);
+                const double b = static_cast<double>(patch.Band[(2u * y * 192u) + (2u * x)]);
+                both += a * b;
+                parentSquares += a * a;
+                patchSquares += b * b;
+            }
+        }
+
+        EXPECT_EQ(coarse.Stacks[0].Stack.Bands.Threshold, fine.Stacks[0].Stack.Bands.Threshold);
+        EXPECT_GT(both / std::sqrt(parentSquares * patchSquares), 0.95);
+    }
+
+    TEST(PlanetPatchTests, ASeamKeepsItsTotalOnACoarseGrid)
+    {
+        // two terranes that meet at one straight line: the extra softness summed across it is the same for both cell sizes
+        const auto softnessAcross = [](int32_t size, double dx_m) -> double
+        {
+            std::vector<float> id(static_cast<size_t>(size * size), 1.0f);
+
+            for (size_t i = 0u; i < id.size(); ++i)
+            {
+                id[i] = (static_cast<int32_t>(i) % size < size / 2) ? 1.0f : 2.0f;
+            }
+
+            const std::vector<float> factors = SeamFactors(id, {}, size, size, dx_m, 1.0);
+            double sum = 0.0;
+
+            for (int32_t x = 0; x < size; ++x)
+            {
+                sum += dx_m * static_cast<double>(factors[static_cast<size_t>(((size / 2) * size) + x)] - 1.0f);
+            }
+
+            return sum;
+        };
+
+        const double fine = softnessAcross(64, 625.0);
+        EXPECT_GT(fine, 3000.0);
+        EXPECT_NEAR(softnessAcross(16, 5000.0) / fine, 1.0, 0.12);
+        EXPECT_NEAR(softnessAcross(32, 1250.0) / fine, 1.0, 0.05);
     }
 
     TEST(PlanetPatchTests, NpyRoundTripExact)

@@ -46,7 +46,7 @@ namespace
         }
     };
 
-    [[nodiscard]] LakeInputs InputsOf(const Terrain& terrain, const geo::StrataGpuModel* strata)
+    [[nodiscard]] LakeInputs InputsOf(const Terrain& terrain, std::span<const geo::StrataGpuModel> strata)
     {
         return LakeInputs
         {
@@ -59,6 +59,7 @@ namespace
             .WaterSource = terrain.WaterSource,
             .RockLayer = terrain.RockLayer,
             .Strata = strata,
+            .StrataIndex = terrain.StrataIndex,
             .PrevOutlet = terrain.PrevOutlet,
         };
     }
@@ -103,7 +104,7 @@ namespace
         {
             SCOPED_TRACE(seed);
             const Terrain terrain = test_terrain::MakeTerrain(seed);
-            const LakeInputs in = InputsOf(terrain, nullptr);
+            const LakeInputs in = InputsOf(terrain, {});
             Result fast{ terrain.GroundH.size() };
             Result plain{ terrain.GroundH.size() };
             StageTimes times{};
@@ -142,7 +143,7 @@ namespace
             Result result{ terrain.GroundH.size() };
             StageTimes times{};
             LakeSolver solver{ terrain.Width, terrain.Height };
-            result.Stats = solver.Solve(InputsOf(terrain, nullptr), params, result.Outputs(), times);
+            result.Stats = solver.Solve(InputsOf(terrain, {}), params, result.Outputs(), times);
 
             for (int32_t y = 1; y + 1 < terrain.Height; ++y)
             {
@@ -294,7 +295,8 @@ namespace
             .IsSeed = isSeed,
             .WaterSource = source,
             .RockLayer = rock,
-            .Strata = nullptr,
+            .Strata = {},
+            .StrataIndex = {},
             .PrevOutlet = noOutlet,
         };
         const LakeParams params
@@ -374,7 +376,7 @@ namespace
             Result result{ count };
             StageTimes times{};
             LakeSolver solver{ terrain.Width, terrain.Height };
-            result.Stats = solver.Solve(InputsOf(terrain, nullptr), params, result.Outputs(), times);
+            result.Stats = solver.Solve(InputsOf(terrain, {}), params, result.Outputs(), times);
             const std::vector<float> none(count, 0.0f);
             std::vector<float> kept(count, 0.0f);
             double given = 0.0;

@@ -15,6 +15,9 @@ namespace
     constexpr uint32_t k_WarpYSalt = 0x3C6EF372u;
     constexpr uint32_t k_PlungeSalt = 0xDAA66D2Bu;
     constexpr uint32_t k_FaultSalt = 0x78DDE6E4u;
+    constexpr uint32_t k_BendSeed = 0x2B7E1516u;
+    constexpr double k_LongestBend_m = 60000.0;
+    constexpr double k_BendShare = 0.3;
 
     constexpr std::array<std::array<double, 2>, 8> k_Gradients
     {{
@@ -221,7 +224,8 @@ namespace geo
         model.Warp = ToFloat4(params.Phase_rad, params.WarpAmplitude_m, params.WarpWavelength_m, params.PlungeVariation);
         model.Faults = ToFloat4(params.FaultNormal[0], params.FaultNormal[1], params.FaultSpacing_m, params.FaultThrow_m);
         model.Plunge = ToFloat4(params.PlungeWavelength_m, stack.BasementDepth_m, 0.0, 0.0);
-        model.Counts = { params.Seed, stack.LayerCount, stack.HasBasement ? 1u : 0u, 0u };
+        model.Counts = { params.Seed, stack.LayerCount, stack.HasBasement ? 1u : 0u, stack.Bands.IsPresent ? 1u : 0u };
+        model.Bands = ToFloat4(stack.Bands.Threshold, 0.0, 0.0, params.FaultSoftness);
 
         for (uint32_t layer = 0u; layer < stack.LayerCount; ++layer)
         {
@@ -229,7 +233,34 @@ namespace geo
         }
 
         model.Layers[stack.LayerCount] = PackLayer(stack.Basement);
+
+        if (stack.Bands.IsPresent)
+        {
+            model.Layers[stack.LayerCount + 1u] = PackLayer(stack.Bands.Rock);
+        }
+
         return model;
+    }
+
+    std::array<double, 2> BendStrataEdge(std::array<double, 2> u, double coarsest_m, double finest_m) noexcept
+    {
+        std::array<double, 2> bent = u;
+        uint32_t octave = 0u;
+
+        for (double wave_m = k_LongestBend_m; wave_m > std::max(finest_m, 1.0); wave_m *= 0.5)
+        {
+            if (wave_m <= coarsest_m)
+            {
+                const double x = u[0] / wave_m;
+                const double y = u[1] / wave_m;
+                bent[0] += k_BendShare * wave_m * StrataNoise(x, y, k_BendSeed + (2u * octave));
+                bent[1] += k_BendShare * wave_m * StrataNoise(x, y, k_BendSeed + (2u * octave) + 1u);
+            }
+
+            ++octave;
+        }
+
+        return bent;
     }
 }
 
@@ -275,6 +306,7 @@ namespace
             .Rock = ToFloat4(layer.Thickness_m, layer.Erodibility, layer.TalusAngle_deg, layer.Diffusivity),
             .Color = { layer.Color[0], layer.Color[1], layer.Color[2], static_cast<float>(layer.ScreeAngle_deg) },
             .Info = { static_cast<uint32_t>(layer.Family), 0u, 0u, 0u },
+            .Beds = ToFloat4(layer.BedThickness_m, layer.BedContrast, 0.0, 0.0),
         };
     }
 }
