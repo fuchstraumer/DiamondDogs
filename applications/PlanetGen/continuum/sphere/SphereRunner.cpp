@@ -1,5 +1,7 @@
 #include "SphereRunner.hpp"
 #include "ContinuumArchive.hpp"
+#include "GpuBicgStabRunner.hpp"
+#include "GpuSolverTypes.hpp"
 #include "PatchTransforms.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
@@ -44,6 +46,20 @@ namespace continuum::sphere
 {
     namespace
     {
+        struct ContinuumBicgRunContext
+        {
+            loom::Graph* Graph;
+            ResourceContext* Resources;
+            GpuTimeBook* GpuBook;
+            const SimResources* Sim;
+            const RunOptions* Options;
+            bool DumpGroups;
+        };
+
+        bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group);
+        bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst);
+        bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual);
+
         double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
         void BuildLobateLipFootprint(const SphereMeshData& mesh,
                                      std::span<const float> thickness_km,
@@ -351,8 +367,6 @@ namespace continuum::sphere
     {
         loom::Graph* const graph = &graph_ref;
         const SimBuffers& bufs = sim.Buffers;
-        const GraphicsResource bicgScalars = sim.BicgScalars;
-        const GraphicsResource bicgScalarsReadback = sim.BicgScalarsReadback;
 
     std::unique_ptr<capture::FrameCapture> frameCapture;
 
@@ -632,62 +646,61 @@ namespace continuum::sphere
         if (options.Solver == SolverKind::Multigrid)
         {
             const bool runSetup = (step % options.MgSetupEvery) == 0;
-
-            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, gpuBook)) || !TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-            {
-                return false;
-            }
-
             const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
+            ContinuumBicgRunContext runCtx
+            {
+                .Graph = graph,
+                .Resources = &resources,
+                .GpuBook = &gpuBook,
+                .Sim = &sim,
+                .Options = &options,
+                .DumpGroups = dumpGroups,
+            };
+            const planet::solver::GpuSolverConfig solverConfig
+            {
+                .LevelCount = 0,
+                .LevelCells = {},
+                .PreSweeps = static_cast<int32_t>(k_MgPreSweeps),
+                .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
+                .CycleKind = planet::solver::GpuCycleKind::VCycle,
+                .WCycleStartLevel = 0,
+                .BicgRestartIters = options.BicgRestartIters,
+                .MaxIterations = options.MgMaxIters,
+                .RelativeTolerance = static_cast<double>(solveTol),
+                .MaxRefinementPasses = 1,
+                .VerboseStats = false,
+            };
+            const planet::solver::GpuBicgGroupKeys solverGroups
+            {
+                .KeyPrefix = "Sphere.",
+                .InitGroup = BicgInitGroup,
+                .IterGroup = BicgIterGroup,
+                .RefineInitGroup = std::nullopt,
+                .RefineAccumGroup = std::nullopt,
+            };
+            const planet::solver::GpuSolverRunnerCallbacks runnerCallbacks
+            {
+                .UserData = &runCtx,
+                .TickGroup = &TickContinuumBicgGroup,
+                .ReadBicgScalars = &ReadContinuumBicgScalars,
+                .OnIterationComplete = &OnContinuumBicgIteration,
+            };
 
-            if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
+            planet::solver::GpuSolverStats solverStats{};
+
+            if (!planet::solver::RunGpuBicgStab(solverConfig,
+                                                solverGroups,
+                                                MgSetupGroup,
+                                                runSetup,
+                                                runnerCallbacks,
+                                                solverStats))
             {
                 return false;
             }
 
-            std::array<float, k_BicgScalarCount> scalars{};
-
-            if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-            {
-                return false;
-            }
-
-            const double fNorm = std::sqrt(std::max(static_cast<double>(scalars[k_SlotFF]), 1e-30));
-            relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            initResid = relResid;
-
-            while (!(relResid <= static_cast<double>(solveTol)) && iters < options.MgMaxIters)
-            {
-                // Restart from the true residual: in float32 the updated residual drifts from b - A x, and the
-                // iteration stalls just above the tolerance (order 8, Earth scene, 150 My)
-                if (iters > 0 && iters % options.BicgRestartIters == 0)
-                {
-                    if (!TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-                    {
-                        return false;
-                    }
-                }
-
-                if (!TickGroup(*graph, resources, BicgIterGroup, gpuBook))
-                {
-                    return false;
-                }
-
-                ++iters;
-
-                if (dumpGroups && iters <= k_DumpGroupIters
-                    && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / std::format("after_iter{}", iters)))
-                {
-                    return false;
-                }
-
-                if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-                {
-                    return false;
-                }
-
-                relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            }
+            iters = solverStats.Iterations;
+            initResid = solverStats.InitRelResidual;
+            relResid = solverStats.TrueRelResidual;
 
             if (!TickGroup(*graph, resources, SolveFinalGroup, gpuBook))
             {
@@ -2020,6 +2033,53 @@ namespace continuum::sphere
                     out_lip_km[c.Cell] = static_cast<float>(thickKm);
                 }
             }
+        }
+
+        bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group)
+        {
+            ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+            return TickGroup(*ctx->Graph, *ctx->Resources, group, *ctx->GpuBook);
+        }
+
+        bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst)
+        {
+            ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+            return ReadbackFloats(*ctx->Resources,
+                                  *ctx->Graph,
+                                  ctx->Sim->BicgScalars,
+                                  ctx->Sim->BicgScalarsReadback,
+                                  dst);
+        }
+
+        bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual)
+        {
+            ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+            (void)rel_residual;
+
+            if (!ctx->DumpGroups)
+            {
+                return true;
+            }
+
+            if (iteration == 0)
+            {
+                return DumpGraphBuffers(*ctx->Resources,
+                                        *ctx->Graph,
+                                        ctx->Sim->DumpBuffers,
+                                        ctx->Sim->DumpReadback,
+                                        ctx->Options->DumpGroupsDir / "after_init");
+            }
+
+            if (iteration <= k_DumpGroupIters)
+            {
+                return DumpGraphBuffers(*ctx->Resources,
+                                        *ctx->Graph,
+                                        ctx->Sim->DumpBuffers,
+                                        ctx->Sim->DumpReadback,
+                                        ctx->Options->DumpGroupsDir / std::format("after_iter{}", iteration));
+            }
+
+            return true;
         }
     }
 }

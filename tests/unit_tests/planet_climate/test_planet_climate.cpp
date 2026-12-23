@@ -701,9 +701,6 @@ TEST(PlanetClimateM2, F3_HarmonicVsTimeStepped)
         const double cPrev = std::cos(omegaYr * tPrev);
         const double cNext = std::cos(omegaYr * tNext);
 
-        planet::climate::ApplyScalar(fullOp, std::vector<float>(tCur.begin(), tCur.end()),
-                                     std::span<float>(rhs.data(), n));
-
         for (size_t i = 0; i < n; ++i)
         {
             const double fPrev = static_cast<double>(f0[i])

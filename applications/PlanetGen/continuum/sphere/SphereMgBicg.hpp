@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_MG_BICG_HPP
 #define DIAMOND_DOGS_PLANETGEN_SPHERE_MG_BICG_HPP
 
+#include "GpuSolverTypes.hpp"
 #include "SphereGraphCommon.hpp"
 #include "LoomKeys.hpp"
 #include <cstdint>
@@ -109,6 +110,8 @@ namespace continuum::sphere::detail
     void AddBicgScalars(const MgBuildContext& ctx,
                         loom::PassKey pass_key,
                         uint32_t mode);
+    [[nodiscard]] planet::solver::GpuSolverConfig MakeContinuumSolverConfig(const GraphConfig& cfg);
+    [[nodiscard]] planet::solver::GpuSolverHooks MakeContinuumSolverHooks(const MgBuildContext& ctx);
     void AddVCycle(const MgBuildContext& ctx, std::string_view tag);
 
     // BiCGStab orchestrator (SphereMgBicg.cpp)

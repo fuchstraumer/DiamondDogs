@@ -39,12 +39,6 @@ internal float ProlongWeight(uint fine_cell, uint slot)
     return FineProlongWIn[fine_cell][slot] / norm;
 }
 
-internal float SafeDivide(float num, float den)
-{
-    const float mag = max(abs(den), k_TinyEps);
-    return num / ((den < 0.0f) ? -mag : mag);
-}
-
 // Coarse coefficients from the 4 children (nested HEALPix: children of J are 4J..4J+3). A coarse cell is land when any
 // child is land, so no island or sliver is invisible to the coarse grid; its drag and viscosity are the means over its
 // land children.
@@ -253,8 +247,8 @@ void BicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float beta = BicgScalarsIn[9];
-    const float omega = BicgScalarsIn[2];
+    const float beta = BicgScalarsIn[k_BicgSlotBeta];
+    const float omega = BicgScalarsIn[k_BicgSlotOmega];
     BiP[idx] = float4(BiRIn[idx].xyz + beta * (BiP[idx].xyz - omega * BiVIn[idx].xyz), 0.0f);
 }
 
@@ -267,7 +261,7 @@ void BicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
 
     if (idx < Uniforms.CellCount)
     {
-        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[1] * BiVIn[idx].xyz, 0.0f);
+        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[k_BicgSlotAlpha] * BiVIn[idx].xyz, 0.0f);
     }
 }
 
@@ -283,8 +277,8 @@ void BicgUpdateXRCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float alpha = BicgScalarsIn[1];
-    const float omega = BicgScalarsIn[2];
+    const float alpha = BicgScalarsIn[k_BicgSlotAlpha];
+    const float omega = BicgScalarsIn[k_BicgSlotOmega];
 
     if (CellCoeffIn[idx].x > 0.0f)
     {
@@ -303,26 +297,14 @@ void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 
     if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
     {
-        acc = dot(DotAIn[idx].xyz, DotBIn[idx].xyz);
+        acc = SolverDot3(DotAIn[idx].xyz, DotBIn[idx].xyz);
     }
 
-    gs_Norm[gtid.x] = acc;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
-    {
-        if (gtid.x < stride)
-        {
-            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
+    const float total = SolverWorkgroupSumFloat(acc, gtid.x);
 
     if (gtid.x == 0u)
     {
-        PartialNormOut[gid.x] = gs_Norm[0];
+        PartialNormOut[gid.x] = total;
     }
 }
 
@@ -330,30 +312,11 @@ void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 [numthreads(256, 1, 1)]
 void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint slot)
 {
-    float acc = 0.0f;
-
-    for (uint idx = gtid.x; idx < partialCount; idx += 256u)
-    {
-        acc += PartialNormIn[idx];
-    }
-
-    gs_Norm[gtid.x] = acc;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
-    {
-        if (gtid.x < stride)
-        {
-            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
+    const float total = SolverFinishSumFloat(PartialNormIn, partialCount, gtid.x);
 
     if (gtid.x == 0u)
     {
-        BicgScalars[slot] = gs_Norm[0];
+        BicgScalars[slot] = total;
     }
 }
 
@@ -363,24 +326,6 @@ void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, unifo
 [numthreads(1, 1, 1)]
 void BicgScalarsCS(uniform uint mode)
 {
-    switch (mode)
-    {
-    case 0u:
-        BicgScalars[0] = 1.0f;
-        BicgScalars[1] = 1.0f;
-        BicgScalars[2] = 1.0f;
-        BicgScalars[9] = 0.0f;
-        break;
-    case 1u:
-        BicgScalars[9] = SafeDivide(BicgScalars[3], BicgScalars[0]) * SafeDivide(BicgScalars[1], BicgScalars[2]);
-        BicgScalars[0] = BicgScalars[3];
-        break;
-    case 2u:
-        BicgScalars[1] = SafeDivide(BicgScalars[0], BicgScalars[4]);
-        break;
-    default:
-        BicgScalars[2] = SafeDivide(BicgScalars[5], BicgScalars[6]);
-        break;
-    }
+    SolverUpdateBicgScalars(BicgScalars, mode);
 }
 

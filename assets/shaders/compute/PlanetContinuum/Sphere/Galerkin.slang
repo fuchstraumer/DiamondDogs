@@ -625,37 +625,22 @@ void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
 
 // Coarsest level (order 1, 48 cells, 96 unknowns). The setup inverts the matrix once (GalInvertCS); each V-cycle then
 // applies the inverse (GalDirectCS). Rows of ocean cells are the identity.
-static const uint k_GalDirectCells = 48u;
-static const uint k_GalDirectN = 2u * k_GalDirectCells;
-static const uint k_GalDirectThreads = 256u;
-groupshared float g_Dense[k_GalDirectN * k_GalDirectN];
-groupshared uint g_PivotRow[k_GalDirectN];
-groupshared float g_DirectB[k_GalDirectN];
-
-// Gauss-Jordan inversion in place with partial pivoting (one workgroup); the row swaps are undone as column swaps at
-// the end, in reverse order
+// Gauss-Jordan inversion in place with partial pivoting (one workgroup) via shared SolverDirectInvert.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalInvertCS(uint3 gtid : SV_GroupThreadID)
 {
     const uint lane = gtid.x;
-    const uint n = k_GalDirectN;
+    SolverDirectZero96(lane);
 
-    for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-    {
-        g_Dense[e] = 0.0f;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint cell = lane; cell < k_GalDirectCells; cell += k_GalDirectThreads)
+    for (uint cell = lane; cell < k_SolverDirectCells; cell += k_SolverDirectThreads)
     {
         const uint r0 = 2u * cell;
 
         if (CellCoeffIn[cell].x <= 0.0f)
         {
-            g_Dense[r0 * n + r0] = 1.0f;
-            g_Dense[(r0 + 1u) * n + r0 + 1u] = 1.0f;
+            SolverDirectSet96(r0, r0, 1.0f);
+            SolverDirectSet96(r0 + 1u, r0 + 1u, 1.0f);
             continue;
         }
 
@@ -663,110 +648,14 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
         {
             const uint c0 = 2u * GalColsIn[s];
             const float4 m = GalBlocksIn[s];
-            g_Dense[r0 * n + c0] += m.x;
-            g_Dense[r0 * n + c0 + 1u] += m.y;
-            g_Dense[(r0 + 1u) * n + c0] += m.z;
-            g_Dense[(r0 + 1u) * n + c0 + 1u] += m.w;
+            SolverDirectAdd96(r0, c0, m.x);
+            SolverDirectAdd96(r0, c0 + 1u, m.y);
+            SolverDirectAdd96(r0 + 1u, c0, m.z);
+            SolverDirectAdd96(r0 + 1u, c0 + 1u, m.w);
         }
     }
 
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint k = 0u; k < n; ++k)
-    {
-        if (lane == 0u)
-        {
-            uint best = k;
-            float bestAbs = abs(g_Dense[k * n + k]);
-
-            for (uint i = k + 1u; i < n; ++i)
-            {
-                const float v = abs(g_Dense[i * n + k]);
-
-                if (v > bestAbs)
-                {
-                    bestAbs = v;
-                    best = i;
-                }
-            }
-
-            g_PivotRow[k] = best;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-        const uint pivot = g_PivotRow[k];
-
-        if (pivot != k)
-        {
-            for (uint j = lane; j < n; j += k_GalDirectThreads)
-            {
-                const float t = g_Dense[k * n + j];
-                g_Dense[k * n + j] = g_Dense[pivot * n + j];
-                g_Dense[pivot * n + j] = t;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-        const float diag = g_Dense[k * n + k];
-        const float invDiag = (abs(diag) > k_TinyEps) ? 1.0f / diag : 0.0f;
-        GroupMemoryBarrierWithGroupSync();
-
-        // the pivot row: scaled, with the pivot replaced by its inverse
-        for (uint j = lane; j < n; j += k_GalDirectThreads)
-        {
-            g_Dense[k * n + j] = (j == k) ? invDiag : g_Dense[k * n + j] * invDiag;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        // the other rows, outside column k: a[i][j] -= a[i][k] a[k][j]
-        for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-        {
-            const uint i = e / n;
-            const uint j = e % n;
-
-            if (i != k && j != k)
-            {
-                g_Dense[e] -= g_Dense[i * n + k] * g_Dense[k * n + j];
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        // column k of the other rows: -a[i][k] / pivot
-        for (uint i = lane; i < n; i += k_GalDirectThreads)
-        {
-            if (i != k)
-            {
-                g_Dense[i * n + k] = -g_Dense[i * n + k] * invDiag;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
-
-    for (uint step = 0u; step < n; ++step)
-    {
-        const uint l = n - 1u - step;
-        const uint p = g_PivotRow[l];
-
-        if (p != l)
-        {
-            for (uint i = lane; i < n; i += k_GalDirectThreads)
-            {
-                const float t = g_Dense[i * n + l];
-                g_Dense[i * n + l] = g_Dense[i * n + p];
-                g_Dense[i * n + p] = t;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
-
-    for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-    {
-        GalInverseOut[e] = g_Dense[e];
-    }
+    SolverDirectInvertAndStore96(GalInverseOut, lane);
 }
 
 // x = A^-1 b on the coarsest level, in the cells' tangent frames
@@ -775,27 +664,20 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
 void GalDirectCS(uint3 gtid : SV_GroupThreadID)
 {
     const uint lane = gtid.x;
-    const uint n = k_GalDirectN;
 
-    if (lane < k_GalDirectCells)
+    if (lane < k_SolverDirectCells)
     {
         const float2 b = (CellCoeffIn[lane].x > 0.0f) ? ToFrame(CellPosIn[lane].xyz, MgBIn[lane].xyz) : float2(0.0f, 0.0f);
-        g_DirectB[2u * lane] = b.x;
-        g_DirectB[2u * lane + 1u] = b.y;
+        SolverDirectSetRhs96(2u * lane, b.x);
+        SolverDirectSetRhs96(2u * lane + 1u, b.y);
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (lane < k_GalDirectCells)
+    if (lane < k_SolverDirectCells)
     {
-        float2 x = float2(0.0f, 0.0f);
-
-        for (uint j = 0u; j < n; ++j)
-        {
-            x.x += GalInverseIn[(2u * lane) * n + j] * g_DirectB[j];
-            x.y += GalInverseIn[(2u * lane + 1u) * n + j] * g_DirectB[j];
-        }
-
+        const float2 x = float2(SolverDirectApplyRow96(GalInverseIn, 2u * lane),
+                                SolverDirectApplyRow96(GalInverseIn, 2u * lane + 1u));
         const float3 v = (CellCoeffIn[lane].x > 0.0f) ? FromFrame(CellPosIn[lane].xyz, x) : float3(0.0f, 0.0f, 0.0f);
         MgX[lane] = float4(v, 0.0f);
     }

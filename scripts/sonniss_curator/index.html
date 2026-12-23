@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DiamondDogs — SONNISS Audio Curator</title>
+<style>
+  :root {
+    --bg: #0d1017;
+    --panel: #151923;
+    --panel2: #1c2230;
+    --border: #262e40;
+    --text: #e6eaf2;
+    --muted: #8b95a7;
+    --accent: #6366f1;
+    --keep: #10b981;
+    --reject: #ef4444;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; font-size: 13px; overflow: hidden; }
+  button, input, select { font: inherit; color: inherit; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  /* Header */
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  header h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.2px; white-space: nowrap; }
+  header h1 span { color: var(--accent); }
+  .stats { display: flex; gap: 12px; margin-left: auto; font-size: 12px; color: var(--muted); align-items: center; }
+  .stat-pill { padding: 3px 8px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border); }
+  .stat-pill.keep { color: var(--keep); border-color: rgba(16,185,129,0.4); }
+  .stat-pill.reject { color: var(--reject); border-color: rgba(239,68,68,0.4); }
+
+  .btn { padding: 6px 11px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel2); cursor: pointer; transition: 0.12s; white-space: nowrap; }
+  .btn:hover { background: #262f42; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.keep { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.5); color: #34d399; }
+  .btn.reject { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.5); color: #f87171; }
+  .btn.sm { padding: 3px 7px; font-size: 11px; }
+
+  /* Filter toolbar */
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); align-items: center; flex-shrink: 0; }
+  .search { flex: 1; min-width: 220px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); outline: none; }
+  .search:focus { border-color: var(--accent); }
+  select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); outline: none; }
+
+  .tag-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px; background: #11151f; border-bottom: 1px solid var(--border); align-items: center; flex-shrink: 0; }
+  .pill { padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel2); cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; user-select: none; }
+  .pill:hover { border-color: #4b5563; }
+  .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .kbd { font-size: 10px; padding: 1px 4px; border-radius: 3px; background: rgba(255,255,255,0.08); color: var(--muted); font-family: ui-monospace, monospace; }
+
+  /* Track list */
+  .list-wrap { flex: 1; overflow-y: auto; position: relative; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  thead th { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--border); text-align: left; padding: 7px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+  tbody tr { border-bottom: 1px solid rgba(255,255,255,0.04); cursor: pointer; }
+  tbody tr:hover { background: rgba(255,255,255,0.03); }
+  tbody tr.selected { background: rgba(99,102,241,0.16); outline: 1px solid rgba(99,102,241,0.45); }
+  tbody tr.status-keep td:first-child { box-shadow: inset 3px 0 0 var(--keep); }
+  tbody tr.status-reject { opacity: 0.52; }
+  tbody tr.status-reject td:first-child { box-shadow: inset 3px 0 0 var(--reject); }
+  td { padding: 6px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+  .pack-sub { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  .tag-chip { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; margin-right: 4px; border: 1px solid transparent; }
+  .tag-chip.auto { opacity: 0.55; border-style: dashed; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+
+  /* Player bar */
+  .player { background: var(--panel); border-top: 1px solid var(--border); padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+  .player-top { display: flex; align-items: center; gap: 12px; }
+  .now-playing { flex: 1; min-width: 0; }
+  .now-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .now-meta { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .player-controls { display: flex; align-items: center; gap: 6px; }
+  .seek-row { display: flex; align-items: center; gap: 10px; }
+  .seek-row input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .player-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .shortcuts-hint { margin-left: auto; font-size: 11px; color: var(--muted); }
+
+  /* Modal */
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: none; align-items: center; justify-content: center; z-index: 50; }
+  .modal-backdrop.open { display: flex; }
+  .modal { width: 540px; max-width: 94vw; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
+  .modal h2 { margin: 0 0 12px 0; font-size: 16px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input[type="text"] { width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); }
+  .preview-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; margin: 10px 0; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1><span>DiamondDogs</span> · SONNISS Audio Curator</h1>
+    <div class="stats">
+      <span class="stat-pill" id="statShown">0 shown</span>
+      <span class="stat-pill keep" id="statKeep">0 kept (0 MB)</span>
+      <span class="stat-pill reject" id="statReject">0 rejected</span>
+      <button class="btn primary" id="btnOpenCollate">Collate &amp; Export…</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <input class="search" id="searchInput" type="text" placeholder="Search filename, pack, or keyword… (e.g. rain, ocean, footstep, whoosh, ui)" />
+    <select id="yearFilter"><option value="all">All Years</option></select>
+    <select id="statusFilter">
+      <option value="all">All Status</option>
+      <option value="unreviewed">Unreviewed</option>
+      <option value="keep">Kept</option>
+      <option value="reject">Rejected</option>
+    </select>
+    <select id="sortBy">
+      <option value="pack">Sort: Pack</option>
+      <option value="name">Sort: Filename</option>
+      <option value="duration">Sort: Duration</option>
+      <option value="size">Sort: Size</option>
+      <option value="year">Sort: Year</option>
+    </select>
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer;">
+      <input type="checkbox" id="includeAuto" checked /> Include auto-matched tags
+    </label>
+    <button class="btn sm" id="btnBulkKeep" title="Mark all currently filtered tracks as Keep">Keep Filtered</button>
+    <button class="btn sm" id="btnBulkReject" title="Mark all currently filtered tracks as Reject">Reject Filtered</button>
+  </div>
+
+  <div class="tag-bar" id="tagFilterBar"></div>
+
+  <div class="list-wrap" id="listWrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:42px;">Play</th>
+          <th style="width:36%;">Track / Pack</th>
+          <th style="width:62px;">Year</th>
+          <th style="width:74px;">Dur</th>
+          <th style="width:74px;">Size</th>
+          <th>Tags (solid = saved, dashed = auto)</th>
+          <th style="width:128px;">Decision</th>
+        </tr>
+      </thead>
+      <tbody id="trackBody"></tbody>
+    </table>
+  </div>
+
+  <div class="player">
+    <div class="player-top">
+      <div class="player-controls">
+        <button class="btn sm" id="btnPrev" title="Previous (K)">⏮</button>
+        <button class="btn primary sm" id="btnPlayPause" title="Play/Pause (Space)">▶ Play</button>
+        <button class="btn sm" id="btnNext" title="Next (J)">⏭</button>
+        <button class="btn sm" id="btnLoop" title="Toggle Loop">🔁 Off</button>
+      </div>
+      <div class="now-playing">
+        <div class="now-title" id="nowTitle">Select a track to preview</div>
+        <div class="now-meta" id="nowMeta">Use Space to play/pause, J/K or ↑/↓ to navigate, A to Keep, X to Reject, 1–6 to tag</div>
+      </div>
+      <div class="player-controls">
+        <span class="mono" style="font-size:11px;">Vol</span>
+        <input type="range" id="volSlider" min="0" max="1" step="0.02" value="0.85" style="width:80px;" />
+        <select id="rateSelect" style="padding:3px 6px;font-size:11px;">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1.0×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="seek-row">
+      <span class="mono" id="timeCur">0:00</span>
+      <input type="range" id="seekBar" min="0" max="1000" value="0" />
+      <span class="mono" id="timeDur">0:00</span>
+    </div>
+
+    <div class="player-tags">
+      <button class="btn sm keep" id="btnCurKeep">Keep <span class="kbd">A</span></button>
+      <button class="btn sm reject" id="btnCurReject">Reject <span class="kbd">X</span></button>
+      <button class="btn sm" id="btnCurClear">Reset <span class="kbd">U</span></button>
+      <span style="color:var(--border);">|</span>
+      <div id="curTagButtons" style="display:flex;gap:5px;flex-wrap:wrap;"></div>
+      <span class="shortcuts-hint">Keys: <span class="kbd">Space</span> Play · <span class="kbd">J</span>/<span class="kbd">K</span> Next/Prev · <span class="kbd">A</span> Keep · <span class="kbd">X</span> Reject · <span class="kbd">1-6</span> Tags</span>
+    </div>
+  </div>
+</div>
+
+<!-- Collate Modal -->
+<div class="modal-backdrop" id="collateModal">
+  <div class="modal">
+    <h2>Collate Kept Audio for Upload</h2>
+    <div class="field">
+      <label>Destination Folder</label>
+      <input type="text" id="exportDest" />
+    </div>
+    <div class="field" style="display:flex;gap:16px;align-items:center;">
+      <label style="margin:0;cursor:pointer;"><input type="radio" name="exportMode" value="copy" checked /> Copy files (keep originals)</label>
+      <label style="margin:0;cursor:pointer;"><input type="radio" name="exportMode" value="move" /> Move files</label>
+    </div>
+    <div class="field">
+      <label style="cursor:pointer;"><input type="checkbox" id="exportByTag" checked /> Organize into subfolders by primary tag (<code>water/</code>, <code>nature-env/</code>, etc.)</label>
+    </div>
+    <div class="preview-box" id="exportPreview">Calculating…</div>
+    <div class="modal-actions">
+      <button class="btn" id="btnCloseCollate">Cancel</button>
+      <button class="btn primary" id="btnRunCollate">Collate Kept Files</button>
+    </div>
+  </div>
+</div>
+
+<audio id="audioEl" preload="metadata"></audio>
+
+<script>
+const state = {
+  tracks: [],
+  filtered: [],
+  presetTags: [],
+  tagMap: {},
+  activeTagFilter: "all",
+  selectedId: null,
+  loop: false,
+  defaultExportDir: "",
+};
+
+const audio = document.getElementById("audioEl");
+const trackBody = document.getElementById("trackBody");
+const searchInput = document.getElementById("searchInput");
+const yearFilter = document.getElementById("yearFilter");
+const statusFilter = document.getElementById("statusFilter");
+const sortBy = document.getElementById("sortBy");
+const includeAuto = document.getElementById("includeAuto");
+const seekBar = document.getElementById("seekBar");
+
+function fmtSize(bytes) {
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(2) + " GB";
+  if (bytes >= 1e6) return (bytes / 1e6).toFixed(1) + " MB";
+  return Math.max(1, Math.round(bytes / 1e3)) + " KB";
+}
+
+function fmtDur(sec) {
+  if (sec == null || !isFinite(sec)) return "—";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  return r.json();
+}
+
+async function init() {
+  const data = await api("/api/library");
+  state.tracks = data.tracks;
+  state.presetTags = data.preset_tags;
+  state.defaultExportDir = data.default_export_dir;
+  state.tagMap = Object.fromEntries(state.presetTags.map(t => [t.id, t]));
+  document.getElementById("exportDest").value = state.defaultExportDir;
+
+  // Populate years
+  const years = [...new Set(state.tracks.map(t => t.year))].sort();
+  for (const y of years) {
+    const opt = document.createElement("option");
+    opt.value = y;
+    opt.textContent = "GDC " + y;
+    yearFilter.appendChild(opt);
+  }
+
+  renderTagFilterBar();
+  renderCurTagButtons();
+  applyFilters();
+}
+
+function renderTagFilterBar() {
+  const bar = document.getElementById("tagFilterBar");
+  bar.innerHTML = "";
+  const allPill = document.createElement("button");
+  allPill.className = "pill" + (state.activeTagFilter === "all" ? " active" : "");
+  allPill.textContent = "All Categories";
+  allPill.onclick = () => { state.activeTagFilter = "all"; renderTagFilterBar(); applyFilters(); };
+  bar.appendChild(allPill);
+
+  for (const t of state.presetTags) {
+    const p = document.createElement("button");
+    p.className = "pill" + (state.activeTagFilter === t.id ? " active" : "");
+    p.innerHTML = `<span class="dot" style="background:${t.color}"></span>${t.label} <span class="kbd">${t.key}</span>`;
+    p.onclick = () => {
+      state.activeTagFilter = (state.activeTagFilter === t.id ? "all" : t.id);
+      renderTagFilterBar();
+      applyFilters();
+    };
+    bar.appendChild(p);
+  }
+}
+
+function renderCurTagButtons() {
+  const wrap = document.getElementById("curTagButtons");
+  wrap.innerHTML = "";
+  const cur = getSelectedTrack();
+  for (const t of state.presetTags) {
+    const active = cur && cur.tags.includes(t.id);
+    const b = document.createElement("button");
+    b.className = "pill" + (active ? " active" : "");
+    if (active) { b.style.background = t.color; b.style.borderColor = t.color; }
+    b.innerHTML = `<span class="dot" style="background:${active ? "#fff" : t.color}"></span>${t.label} <span class="kbd">${t.key}</span>`;
+    b.onclick = () => toggleTagOnSelected(t.id);
+    wrap.appendChild(b);
+  }
+}
+
+function updateStats() {
+  let kept = 0, keptBytes = 0, rej = 0;
+  for (const t of state.tracks) {
+    if (t.status === "keep") { kept++; keptBytes += t.size; }
+    else if (t.status === "reject") rej++;
+  }
+  document.getElementById("statShown").textContent = `${state.filtered.length} / ${state.tracks.length} shown`;
+  document.getElementById("statKeep").textContent = `${kept} kept (${fmtSize(keptBytes)})`;
+  document.getElementById("statReject").textContent = `${rej} rejected`;
+}
+
+function applyFilters() {
+  const q = searchInput.value.trim().toLowerCase();
+  const yr = yearFilter.value;
+  const st = statusFilter.value;
+  const tagF = state.activeTagFilter;
+  const incAuto = includeAuto.checked;
+
+  let list = state.tracks.filter(t => {
+    if (yr !== "all" && t.year !== yr) return false;
+    if (st !== "all" && t.status !== st) return false;
+    if (tagF !== "all") {
+      const hasUser = t.tags.includes(tagF);
+      const hasAuto = incAuto && t.auto_tags.includes(tagF);
+      if (!hasUser && !hasAuto) return false;
+    }
+    if (q) {
+      const hay = (t.filename + " " + t.pack + " " + t.bundle + " " + t.tags.join(" ") + " " + t.auto_tags.join(" ")).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const s = sortBy.value;
+  list.sort((a, b) => {
+    if (s === "name") return a.filename.localeCompare(b.filename);
+    if (s === "duration") return (b.duration || 0) - (a.duration || 0);
+    if (s === "size") return b.size - a.size;
+    if (s === "year") return a.year.localeCompare(b.year) || a.pack.localeCompare(b.pack);
+    return a.pack.localeCompare(b.pack) || a.filename.localeCompare(b.filename);
+  });
+
+  state.filtered = list;
+  updateStats();
+  renderTable();
+}
+
+function renderTable() {
+  const frag = document.createDocumentFragment();
+  for (const t of state.filtered) {
+    const tr = document.createElement("tr");
+    tr.dataset.id = t.id;
+    tr.className = (t.id === state.selectedId ? "selected " : "") + "status-" + t.status;
+    tr.onclick = (e) => {
+      if (e.target.closest("button")) return;
+      selectTrack(t.id, true);
+    };
+
+    const tagsHtml = [];
+    const shown = new Set(t.tags);
+    for (const tid of t.tags) {
+      const meta = state.tagMap[tid];
+      const col = meta ? meta.color : "#6366f1";
+      const lbl = meta ? meta.label : tid;
+      tagsHtml.push(`<span class="tag-chip" style="background:${col}33;border-color:${col};color:#fff;">${lbl}</span>`);
+    }
+    for (const tid of t.auto_tags) {
+      if (shown.has(tid)) continue;
+      const meta = state.tagMap[tid];
+      const col = meta ? meta.color : "#6366f1";
+      const lbl = meta ? meta.label : tid;
+      tagsHtml.push(`<span class="tag-chip auto" style="border-color:${col};color:${col};">${lbl}</span>`);
+    }
+
+    tr.innerHTML = `
+      <td><button class="btn sm" data-act="play">▶</button></td>
+      <td title="${t.pack} / ${t.filename}">
+        <div>${t.filename}</div>
+        <span class="pack-sub">${t.pack}</span>
+      </td>
+      <td class="mono">${t.year}</td>
+      <td class="mono">${fmtDur(t.duration)}</td>
+      <td class="mono">${fmtSize(t.size)}</td>
+      <td>${tagsHtml.join("")}</td>
+      <td>
+        <button class="btn sm ${t.status === "keep" ? "keep" : ""}" data-act="keep">Keep</button>
+        <button class="btn sm ${t.status === "reject" ? "reject" : ""}" data-act="reject">No</button>
+      </td>
+    `;
+
+    tr.querySelector('[data-act="play"]').onclick = () => selectTrack(t.id, true);
+    tr.querySelector('[data-act="keep"]').onclick = () => setDecision(t.id, t.status === "keep" ? "unreviewed" : "keep");
+    tr.querySelector('[data-act="reject"]').onclick = () => setDecision(t.id, t.status === "reject" ? "unreviewed" : "reject");
+    frag.appendChild(tr);
+  }
+  trackBody.innerHTML = "";
+  trackBody.appendChild(frag);
+}
+
+function getSelectedTrack() {
+  return state.tracks.find(t => t.id === state.selectedId) || null;
+}
+
+function selectTrack(id, autoPlay = false) {
+  state.selectedId = id;
+  const t = getSelectedTrack();
+  if (!t) return;
+
+  document.querySelectorAll("#trackBody tr.selected").forEach(r => r.classList.remove("selected"));
+  const row = trackBody.querySelector(`tr[data-id="${id}"]`);
+  if (row) {
+    row.classList.add("selected");
+    row.scrollIntoView({ block: "nearest" });
+  }
+
+  document.getElementById("nowTitle").textContent = t.filename;
+  const specs = [
+    t.pack,
+    "GDC " + t.year,
+    fmtSize(t.size),
+    t.sample_rate ? (t.sample_rate / 1000).toFixed(1) + "kHz" : null,
+    t.channels ? (t.channels === 2 ? "Stereo" : t.channels === 1 ? "Mono" : t.channels + "ch") : null,
+    t.bits ? t.bits + "-bit" : null,
+  ].filter(Boolean).join(" · ");
+  document.getElementById("nowMeta").textContent = specs;
+
+  renderCurTagButtons();
+
+  const src = `/api/audio/${t.id}`;
+  if (!audio.src.endsWith(src)) {
+    audio.src = src;
+    audio.playbackRate = parseFloat(document.getElementById("rateSelect").value);
+  }
+  if (autoPlay) {
+    audio.play().catch(() => {});
+  }
+}
+
+async function setDecision(id, status) {
+  const t = state.tracks.find(x => x.id === id);
+  if (!t) return;
+  // When keeping a track with no manual tags yet, promote its auto_tags automatically!
+  let tags = t.tags;
+  if (status === "keep" && tags.length === 0 && t.auto_tags.length > 0) {
+    tags = [...t.auto_tags];
+  }
+  t.status = status;
+  t.tags = tags;
+  await api("/api/decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, status, tags }),
+  });
+  updateStats();
+  renderTable();
+  if (id === state.selectedId) renderCurTagButtons();
+}
+
+async function toggleTagOnSelected(tagId) {
+  const t = getSelectedTrack();
+  if (!t) return;
+  const set = new Set(t.tags);
+  if (set.has(tagId)) set.delete(tagId);
+  else set.add(tagId);
+  t.tags = [...set];
+  await api("/api/decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: t.id, tags: t.tags }),
+  });
+  renderTable();
+  renderCurTagButtons();
+}
+
+function stepSelection(delta) {
+  if (!state.filtered.length) return;
+  const idx = state.filtered.findIndex(t => t.id === state.selectedId);
+  const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.filtered.length - 1, idx + delta));
+  selectTrack(state.filtered[nextIdx].id, !audio.paused || idx < 0);
+}
+
+// Audio events
+audio.addEventListener("play", () => { document.getElementById("btnPlayPause").textContent = "⏸ Pause"; });
+audio.addEventListener("pause", () => { document.getElementById("btnPlayPause").textContent = "▶ Play"; });
+audio.addEventListener("timeupdate", () => {
+  document.getElementById("timeCur").textContent = fmtDur(audio.currentTime);
+  if (audio.duration && isFinite(audio.duration)) {
+    document.getElementById("timeDur").textContent = fmtDur(audio.duration);
+    seekBar.value = Math.round((audio.currentTime / audio.duration) * 1000);
+  }
+});
+seekBar.addEventListener("input", () => {
+  if (audio.duration && isFinite(audio.duration)) {
+    audio.currentTime = (seekBar.value / 1000) * audio.duration;
+  }
+});
+document.getElementById("volSlider").addEventListener("input", e => { audio.volume = parseFloat(e.target.value); });
+document.getElementById("rateSelect").addEventListener("change", e => { audio.playbackRate = parseFloat(e.target.value); });
+document.getElementById("btnPlayPause").onclick = () => { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); };
+document.getElementById("btnPrev").onclick = () => stepSelection(-1);
+document.getElementById("btnNext").onclick = () => stepSelection(1);
+document.getElementById("btnLoop").onclick = () => {
+  state.loop = !state.loop;
+  audio.loop = state.loop;
+  document.getElementById("btnLoop").textContent = state.loop ? "🔁 On" : "🔁 Off";
+};
+document.getElementById("btnCurKeep").onclick = () => { if (state.selectedId) { setDecision(state.selectedId, "keep"); stepSelection(1); } };
+document.getElementById("btnCurReject").onclick = () => { if (state.selectedId) { setDecision(state.selectedId, "reject"); stepSelection(1); } };
+document.getElementById("btnCurClear").onclick = () => { if (state.selectedId) setDecision(state.selectedId, "unreviewed"); };
+
+// Filters
+searchInput.addEventListener("input", applyFilters);
+yearFilter.addEventListener("change", applyFilters);
+statusFilter.addEventListener("change", applyFilters);
+sortBy.addEventListener("change", applyFilters);
+includeAuto.addEventListener("change", applyFilters);
+
+// Bulk actions
+document.getElementById("btnBulkKeep").onclick = async () => {
+  if (!state.filtered.length) return;
+  if (!confirm(`Mark all ${state.filtered.length} currently filtered tracks as KEEP?`)) return;
+  const ids = state.filtered.map(t => t.id);
+  await api("/api/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, status: "keep" }) });
+  for (const t of state.filtered) t.status = "keep";
+  updateStats(); renderTable();
+};
+document.getElementById("btnBulkReject").onclick = async () => {
+  if (!state.filtered.length) return;
+  if (!confirm(`Mark all ${state.filtered.length} currently filtered tracks as REJECT?`)) return;
+  const ids = state.filtered.map(t => t.id);
+  await api("/api/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, status: "reject" }) });
+  for (const t of state.filtered) t.status = "reject";
+  updateStats(); renderTable();
+};
+
+// Keyboard shortcuts
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+  else if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); stepSelection(1); }
+  else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); stepSelection(-1); }
+  else if (e.key === "a" || e.key === "Enter") { e.preventDefault(); if (state.selectedId) { setDecision(state.selectedId, "keep"); stepSelection(1); } }
+  else if (e.key === "x" || e.key === "Backspace") { e.preventDefault(); if (state.selectedId) { setDecision(state.selectedId, "reject"); stepSelection(1); } }
+  else if (e.key === "u") { e.preventDefault(); if (state.selectedId) setDecision(state.selectedId, "unreviewed"); }
+  else if (e.key >= "1" && e.key <= "6") {
+    const tag = state.presetTags[parseInt(e.key, 10) - 1];
+    if (tag) { e.preventDefault(); toggleTagOnSelected(tag.id); }
+  }
+});
+
+// Collate Modal
+const modal = document.getElementById("collateModal");
+async function refreshCollatePreview() {
+  const dest = document.getElementById("exportDest").value.trim();
+  const mode = document.querySelector('input[name="exportMode"]:checked').value;
+  const byTag = document.getElementById("exportByTag").checked;
+  const res = await api("/api/collate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dest_dir: dest, mode, organize_by_tag: byTag, dry_run: true }),
+  });
+  const tagLines = Object.entries(res.by_tag || {}).map(([k, v]) => `<code>${k}</code>: ${v}`).join(" · ");
+  document.getElementById("exportPreview").innerHTML =
+    `<strong>${res.count} files</strong> (${fmtSize(res.total_bytes)}) will be <strong>${mode === "move" ? "MOVED" : "COPIED"}</strong> to:<br/><code>${res.dest_dir}</code>` +
+    (tagLines ? `<br/><br/>By folder: ${tagLines}` : "");
+}
+
+document.getElementById("btnOpenCollate").onclick = () => { modal.classList.add("open"); refreshCollatePreview(); };
+document.getElementById("btnCloseCollate").onclick = () => { modal.classList.remove("open"); };
+document.getElementById("exportDest").addEventListener("change", refreshCollatePreview);
+document.getElementById("exportByTag").addEventListener("change", refreshCollatePreview);
+document.querySelectorAll('input[name="exportMode"]').forEach(el => el.addEventListener("change", refreshCollatePreview));
+
+document.getElementById("btnRunCollate").onclick = async () => {
+  const dest = document.getElementById("exportDest").value.trim();
+  const mode = document.querySelector('input[name="exportMode"]:checked').value;
+  const byTag = document.getElementById("exportByTag").checked;
+  const btn = document.getElementById("btnRunCollate");
+  btn.disabled = true;
+  btn.textContent = "Collating…";
+  try {
+    const res = await api("/api/collate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dest_dir: dest, mode, organize_by_tag: byTag, dry_run: false }),
+    });
+    alert(`Done! ${res.count} files collated to:\n${res.dest_dir}\n\nA manifest.csv and manifest.json were also written there.` + (res.errors?.length ? `\n\nErrors: ${res.errors.length}` : ""));
+    modal.classList.remove("open");
+    if (mode === "move") init();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Collate Kept Files";
+  }
+};
+
+init();
+</script>
+</body>
+</html>

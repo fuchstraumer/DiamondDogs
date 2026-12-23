@@ -1,16 +1,36 @@
 #include "Insolation.hpp"
+#include "ClimateMath.hpp"
+#include "ClimateTypes.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
     constexpr int32_t k_KeplerIterations = 8;
+    constexpr int32_t k_MonthCount = 12;
+    constexpr int32_t k_DoubleLanes = 4;
+    constexpr int32_t k_MonthVecCount = k_MonthCount / k_DoubleLanes;
+    constexpr int32_t k_CellsPerChunk = 2048;
+
+    struct RingProjectionTable
+    {
+        std::array<math::DoubleVector, k_MonthVecCount> W0;
+        std::array<math::DoubleVector, k_MonthVecCount> W1Re;
+        std::array<math::DoubleVector, k_MonthVecCount> W1Im;
+        std::array<math::DoubleVector, k_MonthVecCount> W2Re;
+        std::array<math::DoubleVector, k_MonthVecCount> W2Im;
+    };
 
     double SolveEccentricAnomaly(double mean_anomaly, double ecc) noexcept;
     double DailyMeanInsolation(double sin_lat,
@@ -19,7 +39,37 @@ namespace planet::climate
                                double cos_decl,
                                double inv_dist_sq,
                                double s0) noexcept;
-    }
+    double SumDoubleLanes(math::DoubleVector value) noexcept;
+    math::DoubleVector DotMonthBlocks(const std::array<math::DoubleVector, k_MonthVecCount>& weights,
+                                      const std::array<math::DoubleVector, k_MonthVecCount>& coalbedo) noexcept;
+    std::vector<RingProjectionTable> BuildRingProjectionTables(const InsolationHarmonics& harmonics,
+                                                               std::span<const double> cos1,
+                                                               std::span<const double> sin1,
+                                                               std::span<const double> cos2,
+                                                               std::span<const double> sin2,
+                                                               std::span<const int32_t> m0_idx,
+                                                               std::span<const int32_t> m1_idx,
+                                                               std::span<const double> m_frac);
+    void ProjectCellExactFallback(size_t cell,
+                                  size_t n_cells,
+                                  size_t row_base,
+                                  const InsolationHarmonics& harmonics,
+                                  std::span<const float> cell_albedo_12months,
+                                  std::span<const double> cos1,
+                                  std::span<const double> sin1,
+                                  std::span<const double> cos2,
+                                  std::span<const double> sin2,
+                                  std::span<const int32_t> m0_idx,
+                                  std::span<const int32_t> m1_idx,
+                                  std::span<const double> m_frac,
+                                  double inv_n,
+                                  double two_inv_n,
+                                  std::span<float> out_f0,
+                                  std::span<float> out_f1_re,
+                                  std::span<float> out_f1_im,
+                                  std::span<float> out_f2_re,
+                                  std::span<float> out_f2_im) noexcept;
+}
 
 ClimateResult<InsolationHarmonics> ComputeInsolationHarmonics(const SphereMeshFV& mesh,
                                                               const GenotypeParams& params,
@@ -263,47 +313,83 @@ ClimateError ProjectSeasonalForcing(const SphereMeshFV& mesh,
         mFrac[n] = mf - std::floor(mf);
     }
 
-    for (size_t i = 0; i < nCells; ++i)
+    const std::vector<RingProjectionTable> ringTables =
+        BuildRingProjectionTables(harmonics, cos1, sin1, cos2, sin2, m0Idx, m1Idx, mFrac);
+
+    const int32_t chunkCount = (cellCount + k_CellsPerChunk - 1) / k_CellsPerChunk;
+    const math::DoubleVector vZero = math::DoubleVector::Zero();
+    const math::DoubleVector vOne = math::DoubleVector::Replicate(1.0);
+
+    const auto projectChunk = [&](int32_t /*worker_idx*/, int32_t chunk_idx)
     {
-        const size_t ring = static_cast<size_t>(mesh.RingIndex[i]);
-        const size_t rowBase = ring * nSamples;
+        const size_t begin = static_cast<size_t>(chunk_idx) * static_cast<size_t>(k_CellsPerChunk);
+        const size_t end = std::min(begin + static_cast<size_t>(k_CellsPerChunk), nCells);
 
-        double sum0 = 0.0;
-        double sum1Re = 0.0;
-        double sum1Im = 0.0;
-        double sum2Re = 0.0;
-        double sum2Im = 0.0;
-
-        for (size_t n = 0; n < nSamples; ++n)
+        for (size_t i = begin; i < end; ++i)
         {
-            const size_t m0 = static_cast<size_t>(m0Idx[n]);
-            const size_t m1 = static_cast<size_t>(m1Idx[n]);
-            const double w = mFrac[n];
-            const double a0 = static_cast<double>(cell_albedo_12months[m0 * nCells + i]);
-            const double a1 = static_cast<double>(cell_albedo_12months[m1 * nCells + i]);
-            const double albedo = a0 + w * (a1 - a0);
-            const double coalbedo = std::clamp(1.0 - albedo, 0.0, 1.0);
-            const double absorbed = static_cast<double>(harmonics.DailyQ[rowBase + n]) * coalbedo;
+            std::array<math::DoubleVector, k_MonthVecCount> coalbedo{};
+            bool outOfRange = false;
 
-            sum0 += absorbed;
-            sum1Re += absorbed * cos1[n];
-            sum1Im -= absorbed * sin1[n];
-            sum2Re += absorbed * cos2[n];
-            sum2Im -= absorbed * sin2[n];
+            for (int32_t blk = 0; blk < k_MonthVecCount; ++blk)
+            {
+                const size_t mBase = static_cast<size_t>(blk * k_DoubleLanes);
+                const math::DoubleVector aVec(
+                    static_cast<double>(cell_albedo_12months[(mBase + 0u) * nCells + i]),
+                    static_cast<double>(cell_albedo_12months[(mBase + 1u) * nCells + i]),
+                    static_cast<double>(cell_albedo_12months[(mBase + 2u) * nCells + i]),
+                    static_cast<double>(cell_albedo_12months[(mBase + 3u) * nCells + i]));
+                const math::VectorMaskD badMask = aVec.CompareLess(vZero) | aVec.CompareGreater(vOne);
+
+                if (badMask.AnyTrue())
+                {
+                    outOfRange = true;
+                    break;
+                }
+
+                coalbedo[static_cast<size_t>(blk)] = vOne - aVec;
+            }
+
+            if (outOfRange)
+            {
+                const size_t rowBase = static_cast<size_t>(mesh.RingIndex[i]) * nSamples;
+                ProjectCellExactFallback(i,
+                                         nCells,
+                                         rowBase,
+                                         harmonics,
+                                         cell_albedo_12months,
+                                         cos1,
+                                         sin1,
+                                         cos2,
+                                         sin2,
+                                         m0Idx,
+                                         m1Idx,
+                                         mFrac,
+                                         invN,
+                                         twoInvN,
+                                         out_f0,
+                                         out_f1_re,
+                                         out_f1_im,
+                                         out_f2_re,
+                                         out_f2_im);
+                continue;
+            }
+
+            const RingProjectionTable& tbl = ringTables[static_cast<size_t>(mesh.RingIndex[i])];
+            out_f0[i] = static_cast<float>(SumDoubleLanes(DotMonthBlocks(tbl.W0, coalbedo)));
+            out_f1_re[i] = static_cast<float>(SumDoubleLanes(DotMonthBlocks(tbl.W1Re, coalbedo)));
+            out_f1_im[i] = static_cast<float>(SumDoubleLanes(DotMonthBlocks(tbl.W1Im, coalbedo)));
+            out_f2_re[i] = static_cast<float>(SumDoubleLanes(DotMonthBlocks(tbl.W2Re, coalbedo)));
+            out_f2_im[i] = static_cast<float>(SumDoubleLanes(DotMonthBlocks(tbl.W2Im, coalbedo)));
         }
+    };
 
-        out_f0[i] = static_cast<float>(sum0 * invN);
-        out_f1_re[i] = static_cast<float>(sum1Re * twoInvN);
-        out_f1_im[i] = static_cast<float>(sum1Im * twoInvN);
-        out_f2_re[i] = static_cast<float>(sum2Re * twoInvN);
-        out_f2_im[i] = static_cast<float>(sum2Im * twoInvN);
-    }
+    ParallelFor(chunkCount, 0, projectChunk);
 
     return ClimateError::Success;
 }
 
-    namespace
-    {
+namespace
+{
     double SolveEccentricAnomaly(double mean_anomaly, double ecc) noexcept
     {
         double eccAnomaly = mean_anomaly;
@@ -343,5 +429,139 @@ ClimateError ProjectSeasonalForcing(const SphereMeshFV& mesh,
             * (h0 * sin_lat * sin_decl + cos_lat * cos_decl * sinH0);
         return std::max(0.0, insol);
     }
+
+    double SumDoubleLanes(math::DoubleVector value) noexcept
+    {
+        std::array<double, k_DoubleLanes> lanes{};
+        value.Store(lanes.data());
+        return lanes[0] + lanes[1] + lanes[2] + lanes[3];
     }
+
+    math::DoubleVector DotMonthBlocks(const std::array<math::DoubleVector, k_MonthVecCount>& weights,
+                                      const std::array<math::DoubleVector, k_MonthVecCount>& coalbedo) noexcept
+    {
+        math::DoubleVector acc = weights[0] * coalbedo[0];
+        acc = weights[1].MultiplyAdd(coalbedo[1], acc);
+        return weights[2].MultiplyAdd(coalbedo[2], acc);
+    }
+
+    std::vector<RingProjectionTable> BuildRingProjectionTables(const InsolationHarmonics& harmonics,
+                                                               std::span<const double> cos1,
+                                                               std::span<const double> sin1,
+                                                               std::span<const double> cos2,
+                                                               std::span<const double> sin2,
+                                                               std::span<const int32_t> m0_idx,
+                                                               std::span<const int32_t> m1_idx,
+                                                               std::span<const double> m_frac)
+    {
+        const size_t ringCount = static_cast<size_t>(harmonics.RingCount);
+        const size_t nSamples = static_cast<size_t>(harmonics.SamplesPerYear);
+        const double invN = 1.0 / static_cast<double>(harmonics.SamplesPerYear);
+        const double twoInvN = 2.0 * invN;
+
+        std::vector<RingProjectionTable> tables(ringCount);
+
+        for (size_t r = 0u; r < ringCount; ++r)
+        {
+            const size_t rowBase = r * nSamples;
+            std::array<double, k_MonthCount> w0{};
+            std::array<double, k_MonthCount> w1Re{};
+            std::array<double, k_MonthCount> w1Im{};
+            std::array<double, k_MonthCount> w2Re{};
+            std::array<double, k_MonthCount> w2Im{};
+
+            for (size_t n = 0u; n < nSamples; ++n)
+            {
+                const double q = static_cast<double>(harmonics.DailyQ[rowBase + n]);
+                const size_t m0 = static_cast<size_t>(m0_idx[n]);
+                const size_t m1 = static_cast<size_t>(m1_idx[n]);
+                const double f1 = m_frac[n];
+                const double f0 = 1.0 - f1;
+                const double q0 = q * f0;
+                const double q1 = q * f1;
+
+                w0[m0] += q0 * invN;
+                w1Re[m0] += q0 * cos1[n] * twoInvN;
+                w1Im[m0] -= q0 * sin1[n] * twoInvN;
+                w2Re[m0] += q0 * cos2[n] * twoInvN;
+                w2Im[m0] -= q0 * sin2[n] * twoInvN;
+
+                w0[m1] += q1 * invN;
+                w1Re[m1] += q1 * cos1[n] * twoInvN;
+                w1Im[m1] -= q1 * sin1[n] * twoInvN;
+                w2Re[m1] += q1 * cos2[n] * twoInvN;
+                w2Im[m1] -= q1 * sin2[n] * twoInvN;
+            }
+
+            RingProjectionTable& tbl = tables[r];
+
+            for (int32_t blk = 0; blk < k_MonthVecCount; ++blk)
+            {
+                const size_t bs = static_cast<size_t>(blk);
+                const size_t mBase = bs * static_cast<size_t>(k_DoubleLanes);
+                tbl.W0[bs] = math::DoubleVector::Load(w0.data() + mBase);
+                tbl.W1Re[bs] = math::DoubleVector::Load(w1Re.data() + mBase);
+                tbl.W1Im[bs] = math::DoubleVector::Load(w1Im.data() + mBase);
+                tbl.W2Re[bs] = math::DoubleVector::Load(w2Re.data() + mBase);
+                tbl.W2Im[bs] = math::DoubleVector::Load(w2Im.data() + mBase);
+            }
+        }
+
+        return tables;
+    }
+
+    void ProjectCellExactFallback(size_t cell,
+                                  size_t n_cells,
+                                  size_t row_base,
+                                  const InsolationHarmonics& harmonics,
+                                  std::span<const float> cell_albedo_12months,
+                                  std::span<const double> cos1,
+                                  std::span<const double> sin1,
+                                  std::span<const double> cos2,
+                                  std::span<const double> sin2,
+                                  std::span<const int32_t> m0_idx,
+                                  std::span<const int32_t> m1_idx,
+                                  std::span<const double> m_frac,
+                                  double inv_n,
+                                  double two_inv_n,
+                                  std::span<float> out_f0,
+                                  std::span<float> out_f1_re,
+                                  std::span<float> out_f1_im,
+                                  std::span<float> out_f2_re,
+                                  std::span<float> out_f2_im) noexcept
+    {
+        const size_t nSamples = static_cast<size_t>(harmonics.SamplesPerYear);
+        double sum0 = 0.0;
+        double sum1Re = 0.0;
+        double sum1Im = 0.0;
+        double sum2Re = 0.0;
+        double sum2Im = 0.0;
+
+        for (size_t n = 0u; n < nSamples; ++n)
+        {
+            const size_t m0 = static_cast<size_t>(m0_idx[n]);
+            const size_t m1 = static_cast<size_t>(m1_idx[n]);
+            const double w = m_frac[n];
+            const double a0 = static_cast<double>(cell_albedo_12months[m0 * n_cells + cell]);
+            const double a1 = static_cast<double>(cell_albedo_12months[m1 * n_cells + cell]);
+            const double albedo = a0 + w * (a1 - a0);
+            const double coalbedo = std::clamp(1.0 - albedo, 0.0, 1.0);
+            const double absorbed = static_cast<double>(harmonics.DailyQ[row_base + n]) * coalbedo;
+
+            sum0 += absorbed;
+            sum1Re += absorbed * cos1[n];
+            sum1Im -= absorbed * sin1[n];
+            sum2Re += absorbed * cos2[n];
+            sum2Im -= absorbed * sin2[n];
+        }
+
+        out_f0[cell] = static_cast<float>(sum0 * inv_n);
+        out_f1_re[cell] = static_cast<float>(sum1Re * two_inv_n);
+        out_f1_im[cell] = static_cast<float>(sum1Im * two_inv_n);
+        out_f2_re[cell] = static_cast<float>(sum2Re * two_inv_n);
+        out_f2_im[cell] = static_cast<float>(sum2Im * two_inv_n);
+    }
+
+}
+
 }

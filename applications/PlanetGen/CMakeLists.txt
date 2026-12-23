@@ -1,3 +1,6 @@
+# Shared GPU multigrid + BiCGStab solver library and Slang primitives.
+add_subdirectory(solver)
+
 # PlanetGen: spherical nested-HEALPix thin-viscous-sheet continuum L0 (PlanetContinuumSphere).
 # continuum/README.md explains the model laws, solver, and captures.
 set(PLANET_CONTINUUM_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetContinuum")
@@ -6,6 +9,7 @@ lodestone_add_shader_cook(planet_continuum_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     HOST_TYPES "math/ShaderHostTypes.hpp"
     TARGETS spirv
+    INCLUDE_DIRS "${PLANET_SOLVER_SHADER_DIR}"
     OPTIONS --O3 --g3
     MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang")
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
@@ -41,7 +45,7 @@ add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo planet_patch)
+target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo planet_patch planet_gpu_solver)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
@@ -160,8 +164,10 @@ diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
 
 # Pure-CPU spherical climate library (no RHI, no Vulkan).
 add_library(planet_climate STATIC
+    "climate/AggregationHierarchy.cpp"
     "climate/AtmosphereWinds.cpp"
     "climate/AtmosphereWinds.hpp"
+    "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
     "climate/ClimateIo.cpp"
@@ -176,6 +182,7 @@ add_library(planet_climate STATIC
     "climate/Insolation.hpp"
     "climate/MoistureLfpm.cpp"
     "climate/MoistureLfpm.hpp"
+    "climate/MultigridCycle.cpp"
     "climate/OceanCirculation.cpp"
     "climate/OceanCirculation.hpp"
     "climate/SeasonalEbm.cpp"
@@ -184,6 +191,8 @@ add_library(planet_climate STATIC
     "climate/SphereMeshFV.hpp"
     "climate/SphereSolver.cpp"
     "climate/SphereSolver.hpp"
+    "climate/StencilKernels.cpp"
+    "climate/StencilSystem.hpp"
     "climate/TileDownscale.cpp"
     "climate/TileDownscale.hpp")
 target_include_directories(planet_climate PUBLIC
@@ -196,9 +205,51 @@ endif()
 set_target_properties(planet_climate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_climate LIBRARY)
 
+# GPU linear solver library for spherical climate (PlanetClimate --backend=gpu).
+set(PLANET_CLIMATE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetClimate")
+
+lodestone_add_shader_cook(planet_climate_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    TARGETS spirv
+    INCLUDE_DIRS "${PLANET_SOLVER_SHADER_DIR}"
+    OPTIONS --O3 --g3
+    MODULES "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang")
+set_target_properties(planet_climate_shaders PROPERTIES FOLDER "Applications/PlanetGen")
+
+add_library(planet_climate_gpu STATIC
+    "climate_gpu/ClimateGpuContext.cpp"
+    "climate_gpu/ClimateGpuContext.hpp"
+    "climate_gpu/ClimateGpuGraph.cpp"
+    "climate_gpu/ClimateGpuGraph.hpp"
+    "climate_gpu/ClimateGpuM2.cpp"
+    "climate_gpu/ClimateGpuM2.hpp"
+    "climate_gpu/ClimateGpuM3.cpp"
+    "climate_gpu/ClimateGpuM3.hpp"
+    "climate_gpu/ClimateGpuOps.cpp"
+    "climate_gpu/ClimateGpuOps.hpp"
+    "climate_gpu/ClimateGpuRunner.cpp"
+    "climate_gpu/ClimateGpuRunner.hpp"
+    "climate_gpu/ClimateGpuTypes.hpp"
+    "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
+add_dependencies(planet_climate_gpu planet_climate_shaders)
+target_include_directories(planet_climate_gpu PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/climate_gpu")
+target_include_directories(planet_climate_gpu PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+target_link_libraries(planet_climate_gpu PUBLIC planet_climate planet_gpu_solver bootstrap_vulkan loom_vulkan)
+target_compile_definitions(planet_climate_gpu PRIVATE
+    "NOMINMAX"
+    "PLANET_CLIMATE_MANIFEST=\"$<TARGET_PROPERTY:planet_climate_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(planet_climate_gpu PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_climate_gpu LIBRARY)
+
 add_executable(PlanetClimate
     "climate/climate_main.cpp")
-target_link_libraries(PlanetClimate PRIVATE planet_climate)
+target_link_libraries(PlanetClimate PRIVATE planet_climate planet_climate_gpu)
 target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
 set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetClimate LIBRARY)
