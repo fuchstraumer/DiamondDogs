@@ -62,6 +62,8 @@ set_target_properties(planet_erosion_shaders PROPERTIES FOLDER "Applications/Pla
 
 # The host math of the erosion program that needs no GPU, so that planet_erosion_tests can link it.
 add_library(planet_erosion_host STATIC
+    "erosion/ErosionAnchor.cpp"
+    "erosion/ErosionAnchor.hpp"
     "erosion/ErosionFlood.cpp"
     "erosion/ErosionFlood.hpp"
     "erosion/ErosionLakes.cpp"

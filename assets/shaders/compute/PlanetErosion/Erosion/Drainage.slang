@@ -429,11 +429,20 @@ internal float SedKeepFraction(uint idx)
     return 1.0 / (1.0 + (max(Uniforms.DepositionG, 0.0) * Uniforms.CellAreaM2 / q));
 }
 
+// The share of the sediment supply of a cell that stays in a closed basin: the share of the water that the basin takes off
+// there (LakeLoss, on its last cell before the outlet).
+internal float BasinKeepShare(uint idx)
+{
+    const float loss = LakeLossIn[idx];
+    return (loss > 0.0) ? (loss / (loss + max(DrainAreaIn[idx], 0.0))) : 0.0;
+}
+
 // Sediment that leaves a cell, from the volume that enters it (m3/yr). A lake cell traps everything until it is full
 // to its surface, then passes the rest on. Other cells keep the Yuan 2019 fraction. ground_h must be the same value in the flux gather and the deposit pass. The water surface was
 // filled before this step's cuts, so the cuts are added back: a river cut is not a lake.
-internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
+internal float SedOutflowM3Yr(uint idx, float total_supply, float ground_h)
 {
+    const float supply = total_supply * (1.0 - BasinKeepShare(idx));
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 

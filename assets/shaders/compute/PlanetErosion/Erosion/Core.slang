@@ -1,5 +1,11 @@
 implementing ErosionPatch;
 
+// The sediment (m) that a closed basin gets back this step, spread over its floor by the host.
+internal float BasinFillM(uint idx)
+{
+    return (LakeEpochIn[0] == StepStateIn[0]) ? LakeFillIn[idx] : 0.0;
+}
+
 // Applies tectonic uplift U * dt to BedrockH on land, pins ocean cells to their base level
 // (+ optional SeaLevelOffsetM for glacial lowstand / ria coasts), and writes TotalH.
 [shader("compute")]
@@ -26,11 +32,17 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         bed += (UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr;
         // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
         sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
+        sed += BasinFillM(idx);
     }
     else if (!IsOceanCell(oceanBase))
     {
         // The border of a fine level follows the coarse level's ground (AnchorU holds that rate; 0 on level 0).
         bed += AnchorUIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
+    }
+
+    if (LakeEpochIn[0] == StepStateIn[0])
+    {
+        LakeSedRW[idx] = 0.0;
     }
 
     BedrockDstRW[idx] = bed;

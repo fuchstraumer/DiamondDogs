@@ -46,9 +46,12 @@ rules). Compacted 2026-12-22 (Opus); history is in git.
   ledger breaks.
 - **2026-12-22 Neon (#89, #90, merged):** `planet_patch` library and `PlanetPatchExtract` replace `e0_patch.py` + `patch_npz_to_dir.py` (0.6 s for
   cand1 f85; connected ocean flood). The 7 to 8 km start height is a cell mean under that run's flags, not an export bug.
-- **Next, Opus:** four questions for the author (flow passes, sediment of closed basins, river cut under ice, anchor limit per cell); SIMD round;
-  parent level (5 km) above L0, which needs a wider cut of cand1 f85.
-- **Open:** isostatic rebound (no erosion level has it); L1 erodes young plains slower than L0; ridge maze along the grid axes; coasts with 45
+- **2026-12-22 Opus (evening, unstaged):** 256 flow passes; sediment of closed basins fills their floor; rivers under ice and glaciers have a depth limit; anchor limit per
+  cell. The deep holes are gone (deepest pit 311 m, was 2.2 km). Suite 24/24. VTune works on the laptop (`scripts/profiler/README.md`, "Hardware counters").
+- **2026-12-22 Opus, direction (the author's idea):** erosion as a HEALPix quadtree with the whole planet as root; amplification and breakup between the levels as noise on rock strength, never
+  on the height. First test: rivers and coasts look better, hydrology intact. Design: `docs/planetgen-quadtree-erosion.md`.
+- **Next, Opus:** connect the 5 km parent (first look: a river of 1.9 M km2 fills the foredeep where L0 has a sea arm), rebound in the parent, breakup per level, then the planet root.
+- **Open:** isostatic rebound (moved up: the parent loses 1.1 km of land in 7.5 My, rebound returns about 0.9); L1 erodes young plains slower than L0; ridge maze along the grid axes; coasts with 45
   degree edges; relief depends on the time step; four copies of Priority-Flood; the DEM ladder and process metrics (Neon).
 
 ### C. L0 and terrain backlog (the author decides when)

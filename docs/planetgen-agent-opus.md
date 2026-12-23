@@ -6,8 +6,8 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 ## 1. Read at session start and after a compaction
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
-2. This file. `applications/PlanetGen/erosion/README.md`: "Lake outlets", "The border of a fine level", "Block-mean anchoring".
-3. The mailbox after the last id in section 3. `git status --short`, `git log --oneline -6` (she commits between turns).
+2. This file, then `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "Lake outlets", "The border of a fine level", "Block-mean anchoring".
+3. The mailbox after #93 (my last: two questions to Neon, does the metamorphic label change `rock_family`, and does the exported uplift hold rebound). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -26,48 +26,56 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State at the compaction of 2026-12-22, afternoon (start here)
+## 3. State on 2026-12-22, night (start here)
 
-**Git.** Merged origin/dev/lodestone (Neon's a889cf6c) into dev/lodestone: merge commit 8dc71f19, not pushed. All erosion work of today is
-UNSTAGED in the main tree, for her to review and commit: `applications/PlanetGen/erosion/*`, `scripts/erosion/test_erosion_passes.py`,
-`assets/shaders/compute/PlanetErosion/Erosion/{Audit,Bindings,Drainage,Erode}.slang`, `foundation/include/math/MathDouble*` and its test,
-one include in `patch/PatchKinds.cpp` (Neon forgot it; her commit did not compile), docs. Not mine and unstaged: `SphereMgSetup.cpp` (Loom session's fix, for her), OceanFft, PlanetView, scalability docs. Backup of the diff
-before the merge: `build/planetgen_captures/premerge_backup/all_unstaged.patch`. Mailbox: read up to #90; mine since: #91.
+**Where we are going (her words and the design: `docs/planetgen-quadtree-erosion.md`, read it next):** erosion as a HEALPix quadtree. The root is the whole planet; each level gets
+its border from its parent, and adds only the wavelengths that it is the first to resolve, as noise on rock strength (K) and uplift, never on the height.
 
-**What today's work does** (details in the erosion README):
-- Creep: the rounding hash includes the substep (`Erode.slang`). Diffuse ledger breaks are gone.
-- Anchor: follows the coarse path in time (`AnchorFrameH`), not the coarse end.
-- Border water: `BuildEdgeInflow`. L1 gets the exact water and sediment that L0 routes across the border, through time. The old rule counted
-  a river once per border cell (71,500 km2 in at D, about 20,000 real).
-- Border walls: a border cell drains only where the coarse level sends more out than comes in within 4 coarse cells.
-- Lakes, lowest first: one eps flood from the sea and the border; a lake fills when the flood reaches the cell it spills into. No stuck
-  rivers by construction. Winding routes through lakes (`LakeRouteCost`, her yes); the delta spokes are gone.
-- Coast specks (subagent): a pit whose rim is below the sea belongs to the sea. F: 75 specks on L1 -> 0.
-- `MathDouble`: `LoadFloat`, `StoreFloat`, `StoreInt32` (Load and Store are Neon's). `CarveStartPits` removed (her call).
+**Next, in order (she agreed to connecting the parent; the order was my last proposal and she did not object):**
+1. **New baseline from Neon first, if the author says so.** She looks at the captures now. Three changes on the laptop, unstaged on 4dabb883 (mailbox #92): (a) only basins that connect
+   to the ocean fill as ocean: elevation is bit-identical, safe; (b) exhumed metamorphic rock as a label only: it can change `rock_family`, so `K_mult`, so our rivers; (c) a better
+   rifting solver: a larger shift, it moves the continents, so our sites and references would be void. My advice: take (a) and (b) now, (c) as its own step. After any of
+   them: cut both patches again with one tool and make new reference runs BEFORE the K calibration.
+2. **Connect the parent patch to L0** on the square grid. Patch: 768 px, 5 km, same center (25.8, 137.1), frame 85 and projection as L0, so L0 is its cells 288 to 480.
+   `build/planetgen_captures/parent/p5km` and `parent/l0_again` (L0 cut with the same tool; it differs from `patch_raw` by up to 144 m; the two agree to 9 m rms). Cut on the laptop,
+   2 s: `PlanetPatchExtract --run=<cells600_5my_o8_s804129517> --frame=85 --center=25.8,137.1 --size-km=3840 --px=768 --margin-px=0`. **Cut it again with `--inflow-context=1.25`** (#92; I
+   used 2.5, the corners are too distorted). Wind (-0.24209, -0.97025) and 24.76 C go into `patch_meta.json` by hand. To do: calibrate K at 5 km (1.74e-6 is an extrapolation);
+   the parent as first level in `erosion_main.cpp` (zoom 4, window 768, `BuildEdgeHistory`, `BuildEdgeInflow`, anchor); L0 keeps its OWN fields (U, K, strata, amplification) from
+   its patch, not upsampled ones; the parent takes the mean of the amplified U; names L0 to L3. Write it as "a node = its own inputs + a parent", so that the tree can reuse it.
+   She accepts that the sea arm in L0 becomes a river plain.
+3. **Isostatic rebound in the parent** (her question; it moves up from "not now"). The parent run loses 1,099 m of land on average in 7.5 My; Airy (0.82) returns about 900 m.
+   **Check first:** the planet's U is its height change through time, and the planet wears its mountains down itself (6.9 km exhumed on high ground), so U may hold part of it.
+4. **Breakup per level** (her idea, first test works): noise of 60 to 500 km on K, factor 1.4 and 2: 0 stuck cells, 0 ledger breaks, better rivers and coasts. The land falls 8 % and 26 %;
+   with rebound added afterwards 1.5 % and 4.7 %. Tune it after the rebound.
+5. Whole-planet root on HEALPix (cell metric, face edges), nested tiles, Neon's climate per level.
+Later: branches in the lake flood (VTune, below); the rest of the SIMD round (`planetgen-simd-audit.md`, top); marine S3 with two grain sizes; wind after Duet's research
+(`planetgen-research-brief-marine-aeolian.md`); live preview (E6). Threads were not tried: ask her first.
 
-**Results.** Suite 20/20. Six sites (A, B, C, D, F, G; runs `low_*` in the clone -diag2): 0 ledger breaks, 0 stuck cells, 0 holes to the sea,
-worst one-step rise 2.3 km (A L1; was 13.7 km at B), L1 water balance within 2 %. L1's big rivers follow L0's. Main tree equals the clone
-bit for bit (`main_D`). Sheet: `runs/low_sheet.png`.
+**Built today, after her commit 1391c49c (performance round).** Each has a test that failed without it. Rules: erosion README. Suite 24/24 (30 s), planet_erosion_tests 10/10.
+1. **256 flow passes** (T21). L2 at D: water out / in 0.66 -> 1.00. L0 GPU 6 -> 17 ms per step.
+2. **Closed basin sediment** (T22, two unit tests). `LakeSed`, `LakeFill`, `LakeSolver::SpreadBasinSediment`, `FillLevel`. Never more than 55 m of fill in one step.
+3. **River under ice** (T23): not below the lowest ground it flows to. Before, a test valley went 860 m below its outlet.
+4. **Anchor limit per cell** (`ErosionAnchor.*`, moved out of `ErosionLevel.cpp`; the move alone was bit-exact). Was up to 8 times the limit in the test. L2 at C drifts more
+   (mean +7 -> +14 m, rms 22 -> 39 m), probably because blocks there need more than 2 mm/yr (not checked).
+5. **Glacier limit** (T24): the bed climbs at most 20 m per km toward the outlet (`BareWater`, a host flood of the bare ground every fifth lake update, 2 ms per step). It was the main cause
+   of holes and of the 1 to 2 km rises. Deepest pit on L1: A 1429 -> 299 m, D 2193 -> 281, C 489 -> 307, B 672 -> 311. Steps with a rise over 500 m at A: 298 -> 0.
+With this, all fixes of the two audit subagents are in (pile, river under ice, anchor, coast specks = T19).
 
-**Questions for her (remind her):**
-1. **Flow passes.** 64 passes do not settle when rivers shift on a plain: L2 at D sends out 25 % more water than enters. With 256 it is 1.00
-   on L1 and L2. Cost about 0 to 35 % per step (noisy timing). My pick: 256 now; pointer jumping later in the performance round.
-2. **Sediment of a closed basin** (subagent, traced). A closed lake loses its water at one cell, area 0, and the whole river's sediment drops
-   there (13.7 km in one step at B). Not seen in today's six sites, but the cause is still in the code. Options: the host fills the lake floor,
-   lowest cells first (pick); an even layer; a delta that grows. Patch: `premerge_backup/pile_and_hole.patch` (old base: bring over by hand).
-3. **River cut under ice** (subagent, traced). The ice refills each cut, so the river cuts to the sea. Pick: under ice, a river cannot cut below
-   the lowest bed it flows to. Glaciers can still overdeepen. Same patch.
-4. **Anchor limit per cell.** The limit of 2 mm/yr holds per block; a weight gave single cells -10.5. Pick: clamp each cell. Same patch.
+**Runs** (`build/planetgen_captures/runs`): `simd_*` = before today; `c1` to `c4` = after change 1 to 4 (A, B, C, D, F, G); `c5_*` = glacier limit with a flood every step; `c6_{A,D}` = the code in
+the tree. **No full reference set of the tree exists yet:** make it with the new baseline. A cascade at D alone took 51 s with `c5`; `c6` was not timed alone. Sheets: `changes_all_L1/L2`, `glacier_L1`, `parent_input`,
+`parent_eroded`, `parent_breakup` (.png). Parent runs: `parent_a`, `parent_k05`, `parent_k10`.
 
-**Next, in order:** (1) her answers, with tests; check drift after 4. (2) SIMD and less work: `planetgen-simd-audit.md`; timers first, then
-`SaddleBetter` (not transitive: compare 1 mm height bins, then kept, drop, tie), then a new L0 reference, then the bit-exact items. (3) Parent
-level for L0 (her choice): 5 km cells; new names L0 to L3 (5 km, 1250, 312.5, 156 m); L0's border follows it with `BuildEdgeHistory` and
-`BuildEdgeInflow`. The wider cut: Neon's `PlanetPatchExtract` (`applications/PlanetGen/patch/README.md`); the capture cells600_5my_o8_s804129517
-f85 is on the laptop. Amplification once at 1250 m detail; the parent takes its mean. (4) Marine S3, two grain sizes. (5) Wind: sand at our scale
-plus procedural dunes, after Duet's research (brief: `planetgen-research-brief-marine-aeolian.md`). (6) Live preview with six knobs (E6).
+**VTune on the laptop: works.** `scripts/profiler/vtune_collect.ps1` + `vtune_hw.py` (README "Hardware counters"); lake solver baseline = run 34 in `cpu_profiles.db`.
+Intel's MCP server is installed on the laptop at `D:\vtune-work\assistant` (client: `tools/vtune_mcp.py list | calls.json`, needs the `mcp` package). It runs and exports well; its summary
+drops the pipeline columns, so we use our importer. **Result:** 5.4 GHz, 2.0 instructions per clock; **31 to 33 % of the issue slots are lost to mispredicted
+branches** (1 per 174 instructions), memory costs 4 to 10 %. `EpsFlood::drainPending` 21 % of the time and 28 % of the mispredicts. Only `EpsFlood::Start` and
+`FindDrains` (12 % of the time) are real 8-wide float code; graph walks take the rest. Upper bound with no mispredict at all: 1.45 times faster. A branch-free drain loop
+was already tried with no gain.
 
-**Open, not now:** isostatic rebound (no level has it; Airy returns about 82 % of the removed rock; regional, so it belongs on the parent or L0;
-#89 says it matters for the 7 to 8 km plateau). L1 erodes a young plain slower than L0 (D: rivers 2 to 4 times steeper for the same area;
+**Git.** HEAD 1391c49c (performance round), 2 ahead of origin, not pushed. Today's work is unstaged; she has the review list with commit notes. The tests of the performance
+round (`tests/unit_tests/planet_erosion/`, `MathWideTests.cpp`, the two unit test CMake files) were not in her commit.
+
+**Open, not now:** L1 erodes a young plain slower than L0 (D: rivers 2 to 4 times steeper for the same area;
 the anchor removes 230 m): K calibration. A maze of ridges along the grid axes on L1 plains without the anchor. Coasts with 45 degree edges.
 L0 lakes deeper than 1 m 0.1 -> 0.4 % (one run). Relief depends on the time step. Sites E, H, I, J not rerun. Four copies of Priority-Flood (#90).
 
@@ -78,10 +86,17 @@ the main tree: copy the changed files there, build, and set `$env:PG_ROOT` for `
 
 - Build (PowerShell; the vswhere line is harmless; one build per tree; never stop a build):
   `cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build C:\SoftwareDev\DiamondDogs\build\ninja-clang-cl --config Release --target PlanetErosionPatch 2>&1'`
-- Pass = exit 0 and no `Validation Error`, `VUID` or `LMnnn`, with `$env:DISABLE_VULKAN_OBS_CAPTURE=1`. Suite: `py -3.13 applications\PlanetGen\scripts\erosion\test_erosion_passes.py` (1 min).
-- Runs: `build\planetgen_captures\tools\pair.ps1 'name|--anchor-block=8 --roi-x=0.28 --roi-y=0.25' 'name2|...'` (standard flags added, four at once is
+- Pass = exit 0 and no `Validation Error`, `VUID` or `LMnnn`, with `$env:DISABLE_VULKAN_OBS_CAPTURE=1`. Suite: `py -3.13 applications\PlanetGen\scripts\erosion\test_erosion_passes.py` (30 s; `t21 t22` runs those only).
+- Runs (old way): `build\planetgen_captures\tools\pair.ps1 'name|--anchor-block=8 --roi-x=0.28 --roi-y=0.25' 'name2|...'` (standard flags added, four at once is
   fine, 4 to 5 minutes). Output `build/planetgen_captures/runs/<name>/level_{0,1,2}`. Check that three levels were written.
 - Sites (roi x, y): A 0.12 0.12, B 0.36 0.16, C 0.80 0.34, D 0.28 0.25, F 0.62 0.74, G 0.42 0.84. Dry window for wind: 0.73 0.26.
+- Faster runs: `tools\fast.ps1 'name|flags' ...` (private copy of the exe, so builds go on; prints exit, messages, levels, seconds). `tools\build.ps1 <targets>`
+  (`$env:PG_CONFIG='Profile'` for uProf). `tools\same.py A B` (names, not paths): every .npy bit for bit.
+  An exe copy still reads the shader bundle of the build tree: an old exe fails after a shader change. `check_runs.py <runs>`: breaks, rises, stuck cells;
+  `pits.py <level> <runs>`: closed holes; `ba_sheet.py out.png <level> <before> <after> <sites>`: maps side by side.
+- Solver benchmark: `tools\test_erosion_lakes_recorded.cpp` (the test that reads `lake_dump/*.bin`; put it back in place of test_erosion_lakes.cpp), then
+  `tools\lake_test.ps1` (best of 50, repeats within 1 %). uProf: `tools\hot.ps1 <lines> <exe> <args>` (hot source lines), `tools\mix.py <report.csv>`
+  (share of vector instructions). Hardware counters need WSL2 off; the timer works.
 - Tools (run in `build/planetgen_captures`; `drift2.py` from the repository root): `balance.py <level> <runs>` (water in and out), `stuck.py <level> <runs>`,
   `wet.py <runs>` (lakes by depth), `river_compare.py <png> <runs>` (L0 against L1), `crop.py`, `drift2.py <runs>`, `sed_cross.py`, `ed.py` (edits).
 - Patch: `build/planetgen_captures/2026-12-20/neon/handoff_cleanup_r2/patch_raw` (cand1 f85, 768 x 768 at 1250 m; margin 128 cells).
@@ -104,4 +119,8 @@ ridge distance. Leftovers are on the board.
 - The preview (`--lake-every=25 --area-passes=8`) is not valid for plains and lakes.
 - Float heights: a change below one ulp vanishes, and one ulp stops a river. Two surfaces that must be ordered need one computation.
 - A run whose outer log has the wrapper's log name never starts and still reports exit 0. Nested quoting drops flags: check run.json.
+- Time each stage before you blame one. A best-of-N time repeats; a sum moves by 25 %.
+- A load that overlaps a fresh store stalls. Branches on random counts cost more than the work. More sweeps or fewer branches gave nothing in the flood.
+- Send her a map after each change, not after four. She lost the thread and asked (2026-12-22).
+- A test terrain must stay in the case it tests: T22 opened its basin three times (silted shelf, cut outlet, wrong climate). Look at the fields first.
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.

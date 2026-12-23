@@ -28,6 +28,7 @@ namespace planet::erosion
         LakeLevels,
         LakeFlood,
         LakeSpillways,
+        BareFlood,
         Upload,
         Outputs,
         Count,

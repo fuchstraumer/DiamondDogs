@@ -204,6 +204,29 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     }
 }
 
+// The lowest ground (bed + sediment) that a cell sends water to, or own_ground when it sends none. A river cannot cut its
+// bed below that. The solve works on the surface with ice, and the ice refills a cut, so under ice nothing else stops it.
+internal float LowestReceiverGround(uint x, uint y, float own_ground)
+{
+    const uint2 weights = MfdWeightsIn[CellIndex(x, y, Uniforms.Width)];
+    float lowest = own_ground;
+    bool found = false;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        if (UnpackMfdByte(weights, uint(k)) != 0u)
+        {
+            const uint next = CellIndex(uint(int(x) + k_D8Offset[k].x), uint(int(y) + k_D8Offset[k].y), Uniforms.Width);
+            const float ground = BedrockSrcIn[next] + SedimentSrcIn[next];
+            lowest = found ? min(lowest, ground) : ground;
+            found = true;
+        }
+    }
+
+    return lowest;
+}
+
 // Applies the solved implicit stream-power incision dh = max(0, TotalHIn - ScalarSrcIn):
 // strips Sediment first, then erodes Bedrock and accumulates WearH. Deposition is ErosionSedDepositCS (S1).
 [shader("compute")]
@@ -241,7 +264,8 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 
             // Fluvial incision stays active under ice, so glaciers do not shield the bed on thin upland ice.
             // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
-            const float maxGroundCut = max(0.0, (bed + sed) - landFloor);
+            const float cutFloor = (ice > 0.0) ? max(landFloor, LowestReceiverGround(x, y, bed + sed)) : landFloor;
+            const float maxGroundCut = max(0.0, (bed + sed) - cutFloor);
             const float dh = min(max(0.0, hTot - targetH), maxGroundCut);
             appliedCut = dh;
             const float sedCut = min(sed, dh);
@@ -483,7 +507,9 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
         qsIn *= (1.0 / 255.0);
         const float supply = qsIn + SedSourceM3Yr(idx);
         const float outflow = SedOutflowM3Yr(idx, supply, bed + sed + ice);
-        sed += (supply - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        const float basin = supply * BasinKeepShare(idx);
+        sed += (supply - basin - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        LakeSedRW[idx] += basin * Uniforms.DtYr / Uniforms.CellAreaM2;
         residual = abs(SedFluxIn[idx] - outflow);
     }
 

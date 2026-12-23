@@ -238,6 +238,7 @@ namespace planet::erosion
         std::vector<int32_t> SpillCells;
         std::vector<int32_t> NextLakeInto;
         std::vector<std::pair<float, int32_t>> SortedFloor;
+        std::vector<float> BasinGround;
         std::vector<SpillPath> SpillPaths;
         std::array<std::vector<int32_t>, k_RouteBuckets> RouteBucket;
 
@@ -340,8 +341,9 @@ namespace planet::erosion
             const FloatVector8 sed = FloatVector8::Load(in.SedimentH.data() + i);
             const FloatVector8 uplift = FloatVector8::Load(in.UpliftRate.data() + i) + FloatVector8::Load(in.AnchorU.data() + i);
             const FloatVector8 supply = FloatVector8::Load(in.SedSupply.data() + i);
+            const FloatVector8 fill = FloatVector8::Load(in.BasinFill.data() + i);
             const FloatVector8 nextBed = math::Select(ocean, (uplift * scale).MultiplyAdd(dt, bed), bed);
-            const FloatVector8 nextSed = math::Select(ocean, (supply * scale).MultiplyAdd(dt, sed), sed);
+            const FloatVector8 nextSed = math::Select(ocean, (supply * scale).MultiplyAdd(dt, sed) + fill, sed);
             const FloatVector8 ice = in.IceH.empty() ? zero : FloatVector8::Load(in.IceH.data() + i);
             const VectorMask8 closed = ~ocean & edgeWater.CompareLess(zero);
             const FloatVector8 rain = (area * FloatVector8::Load(in.Precip.data() + i)).MultiplyAdd(precipScale, edgeWater.Max(zero));
@@ -418,6 +420,86 @@ namespace planet::erosion
         state->RouteSpillways(in, out);
         state->ResetCells();
         return stats;
+    }
+
+    void LakeSolver::SpreadBasinSediment(const BasinSedimentInputs& in, std::span<float> out_fill_m)
+    {
+        std::ranges::fill(out_fill_m, 0.0f);
+
+        for (const LakeBody& body : state->Lakes)
+        {
+            const float kept = in.KeptM[static_cast<size_t>(body.OutletCell)];
+
+            if ((body.LossM3Yr <= 0.0f) || (kept <= 0.0f))
+            {
+                continue;
+            }
+
+            const std::span<const int32_t> cells = std::span{ state->LakeCells }.subspan(
+                static_cast<size_t>(body.FirstCell), static_cast<size_t>(body.EndCell - body.FirstCell));
+            std::vector<float>& ground = state->BasinGround;
+            ground.clear();
+
+            for (const int32_t cell : cells)
+            {
+                const size_t i = static_cast<size_t>(cell);
+                ground.push_back(in.BedrockH[i] + in.SedimentH[i] + (in.IceH.empty() ? 0.0f : in.IceH[i]));
+            }
+
+            const double level = FillLevel(ground, static_cast<double>(kept));
+
+            for (size_t c = 0u; c < cells.size(); ++c)
+            {
+                out_fill_m[static_cast<size_t>(cells[c])] = static_cast<float>(std::max(level - static_cast<double>(ground[c]), 0.0));
+            }
+        }
+    }
+
+    // Newton's method on the volume below a level. That volume is a convex line of straight pieces, so from a level that is too
+    // high each step goes down and stops on the right piece. The level is exact when no cell leaves the set below it.
+    double FillLevel(std::span<const float> ground, double volume)
+    {
+        constexpr size_t k_Lanes = 4u;
+        const size_t wide = ground.size() - (ground.size() % k_Lanes);
+        // Heights above the lowest cell, so that the sums keep their last digits.
+        const double lowest = static_cast<double>(*std::ranges::min_element(ground));
+        const DoubleVector base = DoubleVector::Replicate(lowest);
+        const DoubleVector one = DoubleVector::Replicate(1.0);
+        double level = volume;
+
+        while (true)
+        {
+            const DoubleVector top = DoubleVector::Replicate(level);
+            DoubleVector sums = DoubleVector::Zero();
+            DoubleVector counts = DoubleVector::Zero();
+
+            for (size_t i = 0u; i < wide; i += k_Lanes)
+            {
+                const DoubleVector height = DoubleVector::LoadFloat(ground.data() + i) - base;
+                const math::VectorMaskD below = height.CompareLess(top);
+                sums += math::Select(below, DoubleVector::Zero(), height);
+                counts += math::Select(below, DoubleVector::Zero(), one);
+            }
+
+            double sum = sums.x() + sums.y() + sums.z() + sums.w();
+            double count = counts.x() + counts.y() + counts.z() + counts.w();
+
+            for (size_t i = wide; i < ground.size(); ++i)
+            {
+                const double height = static_cast<double>(ground[i]) - lowest;
+                sum += (height < level) ? height : 0.0;
+                count += (height < level) ? 1.0 : 0.0;
+            }
+
+            const double next = (volume + sum) / count;
+
+            if (!(next < level))
+            {
+                return lowest + level;
+            }
+
+            level = next;
+        }
     }
 
     LakeSolver::State::State(int32_t _width, int32_t _height) :

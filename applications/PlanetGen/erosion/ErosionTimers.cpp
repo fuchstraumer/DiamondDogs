@@ -118,6 +118,8 @@ namespace
             return "lake flood";
         case HostStage::LakeSpillways:
             return "lake spillways";
+        case HostStage::BareFlood:
+            return "glacier way out";
         case HostStage::Upload:
             return "upload";
         case HostStage::Outputs:

@@ -104,6 +104,18 @@ CPU_TIMELINE_COLUMNS: Dict[str, str] = {
     "samples": "REAL",
 }
 
+# Hardware event counts from VTune (vtune_hw.py). `scope` is "function" (inlined code counts for its caller) or "line".
+CPU_HW_EVENT_COLUMNS: Dict[str, str] = {
+    "run_id": "INTEGER",
+    "scope": "TEXT",
+    "function": "TEXT",
+    "module": "TEXT",
+    "source_file": "TEXT",
+    "source_line": "INTEGER",
+    "event": "TEXT",
+    "count": "REAL",
+}
+
 PROCESS_TIMELINE = "_process"
 
 _CASCADE = ["FOREIGN KEY (run_id) REFERENCES cpu_runs(run_id) ON DELETE CASCADE"]
@@ -115,6 +127,7 @@ CPU_TABLES: Dict[str, Any] = {
     "cpu_functions": ("function_row_id", CPU_FUNCTION_COLUMNS, _CASCADE),
     "cpu_groups": ("group_row_id", CPU_GROUP_COLUMNS, _CASCADE),
     "cpu_timeline": ("timeline_row_id", CPU_TIMELINE_COLUMNS, _CASCADE),
+    "cpu_hw_events": ("hw_event_row_id", CPU_HW_EVENT_COLUMNS, _CASCADE),
 }
 
 CPU_INDEXES: Sequence[str] = (
@@ -122,6 +135,7 @@ CPU_INDEXES: Sequence[str] = (
     "CREATE INDEX IF NOT EXISTS ix_cpu_functions_name ON cpu_functions(function);",
     "CREATE INDEX IF NOT EXISTS ix_cpu_groups_name ON cpu_groups(group_name);",
     "CREATE INDEX IF NOT EXISTS ix_cpu_timeline_run ON cpu_timeline(run_id);",
+    "CREATE INDEX IF NOT EXISTS ix_cpu_hw_events_run ON cpu_hw_events(run_id, scope, event);",
 )
 
 

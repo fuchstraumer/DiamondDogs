@@ -10,6 +10,7 @@ This file holds the rules that the code does not show.
 | `ErosionLevel.cpp` | `RunSingleLevel`: uploads, steps, readback, lakes, the level's output files. |
 | `ErosionCascadeGpu.cpp` | The GPU start noise and the GPU upsample of a coarse level into a fine window. |
 | `ErosionCascade.cpp` | CPU helpers: `PrepareOceanFloor`, the Priority-Flood, the signed distance field. |
+| `ErosionAnchor.cpp` | The block-mean anchor of a fine level (`AnchorController`). |
 | `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
 | `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
 | `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
@@ -215,6 +216,8 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
 - Bilinear weights between block centres spread the rate over the cells (no block edges in U). The host writes it to
   `AnchorU` (a host-visible buffer, written only after a readback has waited for the graph), and the uplift pass,
   the fill start and the audit all use U + AnchorU. The ledger books it as uplift, so it adds no breaks.
+- The bound of 2 mm/yr holds for each cell too. On a few high cells the weight below is about 10, and the bed there fell
+  by 2 km in 30 steps. The cost: such a block follows the coarse level more slowly.
 - It moves mass up or down only at the block scale. Inside a block the fine physics shapes the valleys and basins.
 - Inside a block the correction goes mostly to high ground: weight 0.1 + (h - low) / (high - low), scaled to a block
   mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
@@ -249,6 +252,10 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it:
 - **Water of a closed basin.** `LakeLoss` holds what the basin loses when it is full, on its last cell before the outlet,
   and the drainage gather takes it off there. So a closed basin sends no water on, and a river that it cannot take
   goes over the rim. The river cut works on dry floor (3), but the route there goes up to the rim, so it cuts little.
+- **Sediment of a closed basin.** The cell that loses the water keeps the same share of the sediment (`LakeSed`). After the
+  step the host spreads it over the floor of that basin, lowest cells first (`SpreadBasinSediment`), and the next uplift
+  pass adds it (`LakeFill`; the ledger books it as supply). Before, it all settled on that one cell, and the pile raised
+  the rim. A river still builds a delta to the rim on its way. The start state of a finer level misses one step of it. T22.
 - **Ocean.** Closed lakes (2, 3) below the sea are not flooded by the ocean update (a Dead Sea).
 - Test T13: a bowl (lake area = Q / (E a), exact) and two bowls in a chain (the lower lake holds all the inflow less
   what the upper lake loses, exact). The first version took one branch of the flood tree as the inflow (-24 %).
@@ -337,8 +344,18 @@ the glacial till. The glacial cut already used `dt`.
     and became a lake, so the ice sat on the spurs.
   - Abrasion E = K_g u_s, u_s = f_s q / H, K_g = 5e-5 /m times `--glacial-strength` (default 1). The cut fades in over
     5 to 50 m of ice and is at most H/8 per pass.
-  - Rivers neither cut nor fill under ice (the inverse blend), and diffusion and talus act on bed + sediment. Rivers
-    that targeted the ice-inclusive height cut straight one-cell trenches under the ice.
+  - Diffusion and talus act on bed + sediment.
+  - **River under ice.** A river still cuts under ice, but not below the lowest ground that it flows to. The stream power
+    solve works on the surface with ice, and the ice refills each cut, so without this limit a river cut a whole valley
+    860 m below its outlet (test T23).
+  - **How deep a glacier digs.** Its bed may climb toward the outlet by 20 m per km at most, and the cut fades out from 14. Real
+    glaciers stop where the bed climbs 1.2 to 1.7 times as steeply as the ice surface falls: meltwater freezes on its way up and
+    leaves the debris as a cover (Alley et al. 2003). One surface slope of 0.012 stands for every glacier: the slope of our
+    ice surface is bumpy, and each bump let the bed go deeper for good. A glacier dug a valley 3 km down to the sea without
+    the limit (test T24), and pits of 2 km behind the patch border, which never erodes.
+  - The way to the outlet (`BareWater`) is an eps flood of the ground without its ice, on the host, every fifth lake update
+    (about 2 ms per step). The ice routing does not do: over a hollow full of ice it is flat, so bumps turn the flow back
+    into the hollow, and the deepest bed then counts as the way out.
   - `--glacial-first-level` (default 1): late glaciation. Glaciers over the whole cascade cut the peaks down to the
     snowline (the glacial buzzsaw) and then mostly melt away. Level 0 builds the river valleys; the glaciers carve
     into them.
@@ -428,7 +445,8 @@ nearer the outlet.
   The old limit of 256 rounds left pits unmerged. The route to the outlet crosses cells that stand at the water level
   (a saddle as high as the outlet); without that, half a lake had no route.
 - **Flow passes.** At `--lake-every=1` rivers switch path often, and the sediment gather starts from the last step's
-  flux, so `--area-passes` is 64 by default. The whole GPU step takes about 6 ms on L0.
+  flux, so `--area-passes` is 256 by default. One pass moves water by one tile (16 x 8 cells). With 64, a third of the
+  water of L2 at site D was missing at its border. Cost on L0: 17 ms of GPU time per step, against 6 with 64. Test T21.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
   shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
 - **The patch edge** dams rivers when it stands too high: see "The border of a fine level".

@@ -171,6 +171,28 @@ and search for `loom::` (Tick, `RecordDispatch`, `BindPassResources`, `PlanBarri
 `rhi::CommandBuffer::` (`BindDescriptorSets`, `Barrier`). Use the timeline to select the steady part (after the
 `nvgpucomp64.dll` activity ends) before you read the hotspots.
 
+## Hardware counters (Intel VTune: `vtune_collect.ps1`, `vtune_hw.py`)
+The desktop's AMD counters are blocked while Hyper-V runs. VTune on the Intel laptop reads its own, also under Hyper-V.
+```powershell
+scripts\profiler\vtune_collect.ps1 -Remote <user@host> -Folder <folder with exe, PDB and inputs> -Label before -Exe app.exe -Arguments '...' -Environment 'NAME=value'
+python -m scripts.profiler.vtune_hw import --reports build\profiler_captures\vtune\before --label before --binary app.exe
+python -m scripts.profiler.vtune_hw show 34 --sort BR_MISP_RETIRED.ALL_BRANCHES
+python -m scripts.profiler.vtune_hw compare 34 35
+```
+- The database keeps raw event counts (`cpu_hw_events`), per function (inlined code counts for its caller) and per source
+  line. Counts add up; the ratios are computed when you read them.
+- Columns: `lost %` = issue slots thrown away after a mispredicted branch; `miss %` = mispredicted branches of all branches;
+  `L1m/ki`, `v8/ki`, `sc/ki` = L1 misses, 8-wide float and scalar float operations per 1000 instructions. No event counts
+  integer compares, blends or logic, so integer vector code does not show.
+- **Priority.** Windows runs a process without a window at a low clock: the lake benchmark took 3 times as long. The
+  launcher starts the app at high priority on the performance cores. Check "Average CPU Frequency" in the output.
+- Percentages per line are noisy under about 2 % of the clocks. Trust the functions, and use lines to find the branch.
+- VTune opens a result for one process only. For two reports at once, copy the result.
+- Do not compare cache results with the desktop (36 MB of L3 against 96). Branch and store results carry over.
+- **Intel's MCP server** (`<VTune>/vtune-profiler-ai-assistant`, from 2026.8) works over SSH stdio with no API key. It finds
+  VTune, builds, runs and exports collections, and explains metrics. Its report summary keeps only time and instructions
+  per function and drops the pipeline columns, so we read the exports ourselves.
+
 ## What these scripts do not do
 - Nsight Compute (NCU) is not installed on this machine.
   NCU profiles CUDA kernels. It does not profile Vulkan dispatches.

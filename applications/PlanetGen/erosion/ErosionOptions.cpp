@@ -32,7 +32,7 @@ namespace planet::erosion
             .DtYr = 15000.0,
             .FillPasses = 8,
             .FillLdsIters = 8,
-            .AreaPasses = 64,
+            .AreaPasses = 256,
             .AreaLdsIters = 8,
             .StreamPasses = 8,
             .StreamLdsIters = 8,
@@ -883,7 +883,7 @@ namespace
             "  --dt-yr=F                Time step in years (default 15000)\n"
             "  --fill-passes=N          Planchon-Darboux dispatches per step (default 8)\n"
             "  --fill-lds-iters=N       Inner wave iterations per fill pass (default 8)\n"
-            "  --area-passes=N          Area dispatches per step (default 64)\n"
+            "  --area-passes=N          Area dispatches per step (default 256)\n"
             "  --area-lds-iters=N       Inner wave/LDS iterations per area pass (default 8)\n"
             "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"

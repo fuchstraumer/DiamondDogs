@@ -72,6 +72,8 @@ namespace planet::erosion
         std::span<const float> UpliftRate;
         std::span<const float> AnchorU;
         std::span<const float> SedSupply;
+        // what SpreadBasinSediment gave (m)
+        std::span<const float> BasinFill;
         std::span<const float> Precip;
         std::span<const float> OceanBase;
         // drainage area that enters across the border (m2), negative on a border cell that lets no water out
@@ -107,6 +109,21 @@ namespace planet::erosion
         std::span<float> Loss;
     };
 
+    // The sediment that closed basins kept, and the ground it settles on.
+    struct BasinSedimentInputs
+    {
+        // the volume that each basin kept since the last solve, as the height of one cell (m), on its outlet cell
+        std::span<const float> KeptM;
+        std::span<const float> BedrockH;
+        std::span<const float> SedimentH;
+        // empty when the level has no ice
+        std::span<const float> IceH;
+    };
+
+    // The surface that a volume fills to over cells of these heights, lowest cells first. The volume is in heights of one
+    // cell and above 0. There is at least one cell.
+    [[nodiscard]] double FillLevel(std::span<const float> ground, double volume);
+
     // Solves the lakes of one grid size, again and again. It keeps its work arrays between calls.
     class LakeSolver
     {
@@ -122,6 +139,10 @@ namespace planet::erosion
                                       const LakeParams& params,
                                       const LakeOutputs& out,
                                       StageTimes& io_times);
+
+        // Fills the floor of each closed basin of the last Solve with the sediment that it kept, lowest cells first. A level
+        // above the rim is possible, and then the floor rises past the outlet: no volume is lost.
+        void SpreadBasinSediment(const BasinSedimentInputs& in, std::span<float> out_fill_m);
 
     private:
 

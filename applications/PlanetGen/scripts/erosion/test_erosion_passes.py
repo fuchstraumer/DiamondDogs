@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T20) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T24) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -6,12 +6,16 @@ pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +30,14 @@ import synthetic_patches as sp  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parents[3]
 RELEASE_DIR = REPO_ROOT / "build" / "ninja-clang-cl" / "applications" / "PlanetGen" / "Release"
-EXE_PATH = RELEASE_DIR / "PlanetErosionPatch.exe"
+EXE_PATH = Path(os.environ.get("EROSION_EXE", RELEASE_DIR / "PlanetErosionPatch.exe"))
 OUT_ROOT = REPO_ROOT / "build" / "planetgen_captures" / "2026-12-20" / "synth_tests"
+
+# A run with one of these in its output fails, also with exit code 0.
+VALIDATION_MESSAGE = re.compile(r"Validation Error|VUID|\bLM\d{3}\b")
+
+# How many tests run at the same time. Each one is a small GPU process.
+k_ParallelTests = 4
 
 
 @dataclass
@@ -52,7 +62,7 @@ def run_patch(test_name: str, extra_args: list[str], patch_dir: Path, out_dir: P
     env["VK_LOADER_LAYERS_DISABLE"] = "VK_LAYER_OBS_HOOK"
     proc = subprocess.run(
         cmd,
-        cwd=str(RELEASE_DIR),
+        cwd=str(EXE_PATH.parent),
         env=env,
         capture_output=True,
         text=True,
@@ -62,6 +72,9 @@ def run_patch(test_name: str, extra_args: list[str], patch_dir: Path, out_dir: P
             f"{test_name}: PlanetErosionPatch exited {proc.returncode}\n"
             f"CMD: {' '.join(cmd)}\nSTDOUT:\n{proc.stdout[-2000:]}\nSTDERR:\n{proc.stderr[-2000:]}"
         )
+    messages = [line for line in (proc.stdout + proc.stderr).splitlines() if VALIDATION_MESSAGE.search(line)]
+    if messages:
+        raise RuntimeError(f"{test_name}: {len(messages)} validation messages, the first: {messages[0]}")
     return out_dir
 
 
@@ -221,15 +234,15 @@ def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float
     return ksn_mean, theta, total_breaks, float(chan.sum()), out_dir
 
 
-def test_t3_stream_power(label: str, subdir: str) -> tuple[TestResult, float]:
+def test_t3_stream_power() -> tuple[TestResult, float]:
     t0 = time.perf_counter()
-    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state(subdir, 0.0)
+    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state("t3_stream_power", 0.0)
     target_ksn = 500.0
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     passed = (total_breaks == 0) and (rel_err <= 0.15) and (0.35 <= theta <= 0.65)
     return (
         TestResult(
-            name=label,
+            name="T3 Stream Power",
             passed=passed,
             measured=f"ksn={ksn_mean:.1f} ({rel_err*100:.1f}%) theta={theta:.3f} breaks={total_breaks} n={int(n_chan)}",
             target="ksn=500+-15%, theta in [0.35,0.65], breaks=0",
@@ -783,6 +796,160 @@ def test_t20_lake_into_lake() -> TestResult:
     )
 
 
+def test_t21_long_river() -> TestResult:
+    # A strip 1040 rows long that drains to its south edge. One flow pass moves water on by one tile of 8 rows, so the
+    # default number of passes must be more than 130. With 64, the last river cells had about half of their water.
+    t0 = time.perf_counter()
+    ny, nx, dx = 1040, 32, 1000.0
+    base = OUT_ROOT / "t21_long_river"
+    start_m = np.repeat((10.0 + (1.0 * (ny - 1 - np.arange(ny))))[:, None], nx, axis=1)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch("T21", ["--layers=none", "--steps=1", "--perturb-m=0", "--mfd-p=0"], patch_dir, base / "out")
+    area = np.load(out_dir / "area_m2.npy").astype(np.float64) / (dx * dx)
+    share = float(area[-1].sum()) / float((ny - 1) * (nx - 2))
+    return TestResult(
+        name="T21 Long river",
+        passed=share >= 0.99,
+        measured=f"{share*100:.1f}% of the rain reaches the south edge",
+        target=">= 99% with the default passes",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t22_closed_basin_sediment() -> TestResult:
+    # A river cuts a tilted plain and ends in a closed basin: a floor 10 m below the rim with a hole 150 m deep at its far
+    # end. The lowest rim cell, where the basin loses its water, is near the river mouth, so the strip between them fills
+    # first. Then the sediment has to settle in the hole. When it followed the water, it made a pile 44 m high on the one cell
+    # at the rim, that pile raised the lake, and nothing reached the hole. The basin loses sediment in the first step only,
+    # which has no lakes yet; the plain north of it drains past it (together 5 %).
+    t0 = time.perf_counter()
+    ny, nx, dx = 64, 96, 1000.0
+    base = OUT_ROOT / "t22_basin_sediment"
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float64)
+    rim_m = 1000.0
+    start_m = rim_m + 5.0 + (12.0 * (60.0 - xx)) + (6.0 * np.abs(yy - 32))
+    basin = (xx >= 60) & (xx <= 84) & (np.abs(yy - 32) <= 14)
+    hole = (xx >= 72) & (xx <= 82) & (yy >= 34) & (yy <= 44)
+    start_m[xx > 60] = 1010.0
+    start_m[basin] = rim_m - 10.0
+    start_m[hole] = rim_m - 150.0
+    start_m[0, :] = start_m[-1, :] = start_m[:, 0] = start_m[:, -1] = 3000.0
+    start_m[0:18, 64] = rim_m - (1.0 * np.arange(18)[::-1])
+    # Hard rock past the river mouth: the first step has no lakes yet, and its river would cut the rim down to the floor.
+    k_mult = np.where(xx < 60, 1.0, 1.0e-6)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, k_mult=k_mult.astype(np.float32))
+    out_dir = run_patch(
+        "T22",
+        ["--layers=uplift,fluvial", "--steps=40", "--dt-yr=1000", "--base-k=1e-6", "--perturb-m=0", "--lake-evap-m=20",
+         "--lake-seep-scale=0", "--sea-level-temp-c=25", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    audit = load_audit(out_dir)
+    breaks = int(audit.get("total_breaks", -1))
+    height = np.load(out_dir / "height_m.npy").astype(np.float64)
+    sed = np.load(out_dir / "sediment_m.npy").astype(np.float64)
+    volume = float(np.maximum(start_m.astype(np.float32) - (height - sed), 0.0).sum())
+    lost = abs(float((height - start_m.astype(np.float32)).sum())) / volume
+    in_hole = float(sed[hole].sum()) / volume
+    highest = float((height - start_m)[60 < xx].max())
+    outside_hole = float((height - start_m)[(xx > 60) & ~hole].max())
+    return TestResult(
+        name="T22 Basin sediment",
+        passed=breaks == 0 and in_hole >= 0.1 and outside_hole <= 14.0 and lost <= 0.08,
+        measured=f"{in_hole*100:.0f}% of {volume:.0f} m*px in the hole, rise {highest:.0f} m, outside it {outside_hole:.1f} m, lost {lost*100:.2f}%, breaks={breaks}",
+        target=">= 10% in the hole, <= 14 m outside, lost <= 8%",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t23_river_under_ice() -> TestResult:
+    # A high valley with a hollow 300 m deep in it, all above the snowline, so ice covers it. The glacier itself hardly
+    # cuts (strength 0.001). The river cuts the valley, but no lower than the border cell where it leaves. The ice
+    # refilled each cut and kept the surface slope, so the river cut the whole valley 860 m below that cell.
+    t0 = time.perf_counter()
+    ny, nx, dx = 64, 128, 300.0
+    base = OUT_ROOT / "t23_river_under_ice"
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float64)
+    start_m = 4000.0 - (8.0 * xx) + (40.0 * np.abs(yy - 32))
+    hollow = (np.abs(xx - 70) <= 8) & (np.abs(yy - 32) <= 3)
+    start_m[hollow] -= 300.0
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T23",
+        ["--layers=uplift,fluvial,glacial", "--steps=100", "--dt-yr=8000", "--base-k=6e-6", "--perturb-m=0",
+         "--glacial-first-level=0", "--glacial-strength=0.001", "--sea-level-temp-c=5", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    height = np.load(out_dir / "height_m.npy").astype(np.float64)
+    ice = np.load(out_dir / "ice_m.npy").astype(np.float64)
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    base_m = float(min(start_m[0].min(), start_m[-1].min(), start_m[:, 0].min(), start_m[:, -1].min()))
+    below = base_m - float(height.min())
+    cut = float((start_m - height)[32, 20:60].mean())
+    return TestResult(
+        name="T23 River under ice",
+        passed=breaks == 0 and below <= 1.0 and cut >= 50.0,
+        measured=f"lowest ground {below:.0f} m below the outlet, valley cut by {cut:.0f} m, ice {ice[hollow].mean():.0f} m, breaks={breaks}",
+        target="no ground below the outlet, valley cut >= 50 m, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _depth_and_way_out(ground: np.ndarray, dx: float) -> tuple[np.ndarray, np.ndarray]:
+    """Priority-Flood from the border: the depth of each cell below its rim, and the distance (m) to the rim."""
+    level, way = np.full(ground.shape, np.inf), np.zeros(ground.shape)
+    heap = []
+    for (y, x), h in np.ndenumerate(ground):
+        if y in (0, ground.shape[0] - 1) or x in (0, ground.shape[1] - 1):
+            level[y, x] = h
+            heap.append((h, 0.0, y, x))
+    heapq.heapify(heap)
+    while heap:
+        h, d, y, x = heapq.heappop(heap)
+        for j, i in ((0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)):
+            ny, nx = y + j, x + i
+            if 0 <= ny < ground.shape[0] and 0 <= nx < ground.shape[1] and level[ny, nx] == np.inf:
+                level[ny, nx] = max(h, ground[ny, nx])
+                way[ny, nx] = d + (dx * math.hypot(j, i)) if ground[ny, nx] < h else 0.0
+                heapq.heappush(heap, (level[ny, nx], way[ny, nx], ny, nx))
+    return level - ground, way
+
+
+def test_t24_glacier_overdeepening() -> TestResult:
+    # A glacier flows down a valley and leaves over the border, which never erodes. It may dig its bed below the border cell,
+    # but the bed can climb toward its rim by 20 m per km only. Without that limit it dug the valley 3 km down to the sea.
+    # The way to the rim is up to five steps old, which lets the bed pass the limit a little (39 m here, 0 m when it is new).
+    t0 = time.perf_counter()
+    ny, nx, dx = 64, 128, 300.0
+    base = OUT_ROOT / "t24_glacier"
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float64)
+    start_m = 4000.0 - (8.0 * xx) + (40.0 * np.abs(yy - 32))
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    out_dir = run_patch(
+        "T24",
+        ["--layers=uplift,glacial", "--steps=200", "--dt-yr=8000", "--perturb-m=0", "--glacial-first-level=0",
+         "--sea-level-temp-c=5", "--audit"],
+        patch_dir,
+        base / "out",
+    )
+    height = np.load(out_dir / "height_m.npy").astype(np.float64)
+    breaks = int(load_audit(out_dir).get("total_breaks", -1))
+    outlet_m = float(start_m[32, -1])
+    pit = outlet_m - float(height[32, 20:-1].min())
+    cut = float((start_m - height)[32, 20:100].mean())
+    depth, way = _depth_and_way_out(height, dx)
+    too_deep = float((depth - (0.02 * way)).max())
+    return TestResult(
+        name="T24 Glacier limit",
+        passed=breaks == 0 and too_deep <= 50.0 and 50.0 <= pit <= 700.0 and cut >= 50.0,
+        measured=f"{too_deep:.1f} m deeper than 20 m per km from the rim, pit {pit:.0f} m, valley cut by {cut:.0f} m, breaks={breaks}",
+        target="<= 50 m over the limit, pit 50 to 700 m, cut >= 50 m, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1077,29 +1244,53 @@ def main() -> int:
 
     start_all = time.perf_counter()
     results: list[TestResult] = []
+    wanted = sys.argv[1:]
 
-    results.append(test_t1_drainage_area())
-    results.append(test_t2_depression_fill())
+    # Each test writes to its own folder and runs its own processes, so they run side by side. The slow ones start first.
     # The exact area solver was removed on 2026-12-20 (it left cells far from a divide at one cell of area).
-    t3_res, t3_ksn = test_t3_stream_power("T3 Stream Power (jacobi)", "t3_stream_power")
-    results.append(t3_res)
-    results.append(test_t4_diffusion_parabola())
-    results.append(test_t5_talus_repose())
-    results.append(test_t6_orographic())
-    results.append(test_t7_coastal())
-    results.append(test_t8_resolution_invariance())
-    results.append(test_t9_planted_bug_self_check(t3_ksn))
-    results.append(test_t10_fastscape_core())
-    results.append(test_t11_sediment_steady_state())
-    results.append(test_t12_roering_hillslope())
-    results.append(test_t13_lake_water_balance())
-    results.append(test_t14_single_outlet())
-    results.append(test_t15_bridged_lake())
-    results.append(test_t16_cascade_edge())
-    results.append(test_t17_border_water())
-    results.append(test_t18_border_inlet())
-    results.append(test_t19_subsided_coast())
-    results.append(test_t20_lake_into_lake())
+    tests: list[Callable[[], TestResult | tuple[TestResult, float]]] = [
+        test_t10_fastscape_core,
+        test_t3_stream_power,
+        test_t8_resolution_invariance,
+        test_t16_cascade_edge,
+        test_t18_border_inlet,
+        test_t11_sediment_steady_state,
+        test_t12_roering_hillslope,
+        test_t1_drainage_area,
+        test_t2_depression_fill,
+        test_t4_diffusion_parabola,
+        test_t5_talus_repose,
+        test_t6_orographic,
+        test_t7_coastal,
+        test_t13_lake_water_balance,
+        test_t14_single_outlet,
+        test_t15_bridged_lake,
+        test_t17_border_water,
+        test_t19_subsided_coast,
+        test_t20_lake_into_lake,
+        test_t21_long_river,
+        test_t22_closed_basin_sediment,
+        test_t23_river_under_ice,
+        test_t24_glacier_overdeepening,
+    ]
+
+    # Names on the command line select tests: test_erosion_passes.py t21 t22
+    if wanted:
+        tests = [test for test in tests if test.__name__.split("_")[1] in wanted]
+
+    with ThreadPoolExecutor(max_workers=k_ParallelTests) as pool:
+        futures = [pool.submit(test) for test in tests]
+
+        for future in futures:
+            outcome = future.result()
+
+            if isinstance(outcome, tuple):
+                outcome, t3_ksn = outcome
+                results.append(test_t9_planted_bug_self_check(t3_ksn))
+
+            results.append(outcome)
+
+    results.sort(key=lambda result: int(result.name[1:].split()[0]))
 
     total_s = time.perf_counter() - start_all
     print(f"{'Test':<22} {'Status':<6} {'Time':>6}  {'Measured':<52} {'Target'}")

@@ -161,7 +161,7 @@ void ErosionAuditCS(uint3 tid : SV_DispatchThreadID,
                 values[k_AudDSedLand] = dSed;
                 values[k_AudDIceLand] = dIce;
                 values[k_AudUpliftExpected] = u * Uniforms.UpliftScale * Uniforms.DtYr;
-                values[k_AudSupplyExpected] = SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
+                values[k_AudSupplyExpected] = (SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr) + BasinFillM(idx);
                 values[k_AudImportExpected] = EdgeInflowIn[idx].y * Uniforms.DtYr / Uniforms.CellAreaM2;
                 values[k_AudSumULand] = u;
                 values[k_AudCreatedLand] = max(0.0, dGround);
