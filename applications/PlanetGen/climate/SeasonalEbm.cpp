@@ -127,6 +127,7 @@ namespace planet::climate
                                    std::span<const float> f_re,
                                    std::span<const float> f_im,
                                    const SolverParams& solver_params,
+                                   Block2SolverWorkspace& workspace,
                                    std::vector<double>& io_x_re,
                                    std::vector<double>& io_x_im,
                                    std::vector<float>& out_re,
@@ -230,26 +231,34 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
         return ClimateError::Success;
     }
 
-    std::vector<double> xRe(n, 0.0);
-    std::vector<double> xIm(n, 0.0);
-    const ClimateError err1 = SolveHarmonicPair(sys1,
-                                                f1_re,
-                                                f1_im,
-                                                solver_params,
-                                                xRe,
-                                                xIm,
-                                                out_t1_re,
-                                                out_t1_im);
+    std::vector<double> x1Re(n, 0.0);
+    std::vector<double> x1Im(n, 0.0);
+    std::vector<double> x2Re(n, 0.0);
+    std::vector<double> x2Im(n, 0.0);
+    Block2SolverWorkspace ws1{};
+    Block2SolverWorkspace ws2{};
+    std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
 
-    if (err1 != ClimateError::Success)
+    const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
     {
-        return err1;
+        if (task_idx == 0)
+        {
+            harmErrs[0] = SolveHarmonicPair(sys1, f1_re, f1_im, solver_params, ws1, x1Re, x1Im, out_t1_re, out_t1_im);
+        }
+        else
+        {
+            harmErrs[1] = SolveHarmonicPair(sys2, f2_re, f2_im, solver_params, ws2, x2Re, x2Im, out_t2_re, out_t2_im);
+        }
+    };
+
+    ParallelFor(2, 2, solveHarm);
+
+    if (harmErrs[0] != ClimateError::Success)
+    {
+        return harmErrs[0];
     }
 
-    std::ranges::fill(xRe, 0.0);
-    std::ranges::fill(xIm, 0.0);
-
-    return SolveHarmonicPair(sys2, f2_re, f2_im, solver_params, xRe, xIm, out_t2_re, out_t2_im);
+    return harmErrs[1];
 }
 
 ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
@@ -287,14 +296,16 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         return std::unexpected(initWindRes.error());
     }
 
-    // A3: initial ocean circulation.
-    ClimateResult<OceanState> oceanRes = SolveOceanCirculation(mesh,
-                                                               mask,
-                                                               initWindRes->AnnualWindEast,
-                                                               initWindRes->AnnualWindNorth,
-                                                               params,
-                                                               solver_params,
-                                                               true);
+    // A3: initial ocean circulation (build cached Stommel hierarchy + island basis once).
+    StommelOceanCache oceanCache{};
+    ClimateResult<OceanState> oceanRes = SolveOceanCirculationWithCache(mesh,
+                                                                        mask,
+                                                                        initWindRes->AnnualWindEast,
+                                                                        initWindRes->AnnualWindNorth,
+                                                                        params,
+                                                                        solver_params,
+                                                                        true,
+                                                                        oceanCache);
 
     if (!oceanRes.has_value())
     {
@@ -338,6 +349,9 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     std::vector<double> x1Im(n, 0.0);
     std::vector<double> x2Re(n, 0.0);
     std::vector<double> x2Im(n, 0.0);
+    ScalarSolverWorkspace ws0{};
+    Block2SolverWorkspace ws1{};
+    Block2SolverWorkspace ws2{};
 
     double prevMeanIce = params.IceStartCold ? 1.0 : 0.0;
 
@@ -376,7 +390,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
 
-        const SolveStats st0 = SolveScalar(sys0, rhs0, x0, solver_params);
+        const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, solver_params);
+        const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, solver_params, ws0);
 
         if (st0.Status != ClimateError::Success)
         {
@@ -387,20 +402,46 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         if (!params.TidalLock)
         {
-            const ClimateError err1 =
-                SolveHarmonicPair(sys1, f1Re, f1Im, solver_params, x1Re, x1Im, state.T1Re, state.T1Im);
+            std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
 
-            if (err1 != ClimateError::Success)
+            const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
             {
-                return std::unexpected(err1);
+                if (task_idx == 0)
+                {
+                    harmErrs[0] = SolveHarmonicPair(sys1,
+                                                    f1Re,
+                                                    f1Im,
+                                                    solver_params,
+                                                    ws1,
+                                                    x1Re,
+                                                    x1Im,
+                                                    state.T1Re,
+                                                    state.T1Im);
+                }
+                else
+                {
+                    harmErrs[1] = SolveHarmonicPair(sys2,
+                                                    f2Re,
+                                                    f2Im,
+                                                    solver_params,
+                                                    ws2,
+                                                    x2Re,
+                                                    x2Im,
+                                                    state.T2Re,
+                                                    state.T2Im);
+                }
+            };
+
+            ParallelFor(2, 2, solveHarm);
+
+            if (harmErrs[0] != ClimateError::Success)
+            {
+                return std::unexpected(harmErrs[0]);
             }
 
-            const ClimateError err2 =
-                SolveHarmonicPair(sys2, f2Re, f2Im, solver_params, x2Re, x2Im, state.T2Re, state.T2Im);
-
-            if (err2 != ClimateError::Success)
+            if (harmErrs[1] != ClimateError::Success)
             {
-                return std::unexpected(err2);
+                return std::unexpected(harmErrs[1]);
             }
         }
 
@@ -449,14 +490,15 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
     state.Winds = std::move(*monthlyWindRes);
 
-    // A9: one outer refresh of Stommel/Ekman using the solved annual-mean monthly winds.
-    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculation(mesh,
-                                                                   mask,
-                                                                   state.Winds.AnnualWindEast,
-                                                                   state.Winds.AnnualWindNorth,
-                                                                   params,
-                                                                   solver_params,
-                                                                   true);
+    // A9: one outer refresh of Stommel/Ekman reusing cached MG hierarchy and island basis.
+    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculationWithCache(mesh,
+                                                                            mask,
+                                                                            state.Winds.AnnualWindEast,
+                                                                            state.Winds.AnnualWindNorth,
+                                                                            params,
+                                                                            solver_params,
+                                                                            true,
+                                                                            oceanCache);
 
     if (oceanRefresh.has_value())
     {
@@ -745,6 +787,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         out_block.Order = k0.Order;
         out_block.CellCount = k0.CellCount;
         out_block.StencilSize = k_LapStencil;
+        out_block.SharedOffDiagonal = true;
         out_block.D00 = k0.Diag;
         out_block.D11 = k0.Diag;
         out_block.D01.resize(n);
@@ -765,9 +808,6 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         {
             out_block.Nbr[e] = k0.Nbr[e];
             out_block.Off00[e] = k0.Off[e];
-            out_block.Off11[e] = k0.Off[e];
-            out_block.Off01[e].assign(n, 0.0f);
-            out_block.Off10[e].assign(n, 0.0f);
         }
     }
 
@@ -849,6 +889,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                                    std::span<const float> f_re,
                                    std::span<const float> f_im,
                                    const SolverParams& solver_params,
+                                   Block2SolverWorkspace& workspace,
                                    std::vector<double>& io_x_re,
                                    std::vector<double>& io_x_im,
                                    std::vector<float>& out_re,
@@ -871,7 +912,9 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             return ClimateError::Success;
         }
 
-        const SolveStats stats = SolveBlock2(sys, f_re, f_im, io_x_re, io_x_im, solver_params);
+        const Block2MgHierarchy hierarchy = BuildBlock2MgHierarchy(sys, solver_params);
+        const SolveStats stats =
+            SolveBlock2WithHierarchy(hierarchy, f_re, f_im, io_x_re, io_x_im, solver_params, workspace);
 
         if (stats.Status != ClimateError::Success)
         {

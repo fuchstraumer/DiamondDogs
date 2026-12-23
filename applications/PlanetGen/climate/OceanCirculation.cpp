@@ -1,5 +1,6 @@
 #include "OceanCirculation.hpp"
 #include "ClimateMath.hpp"
+#include "ClimateTypes.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -7,6 +8,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <span>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace planet::climate
@@ -76,11 +81,7 @@ namespace planet::climate
                             double friction_r,
                             double rotation_rate,
                             ScalarLinearSystem& out_sys);
-    void PinFirstCell(ScalarLinearSystem& sys, std::span<float> rhs) noexcept;
-    IslandBasis SolveIslandBasis(const ScalarLinearSystem& sys,
-                                 const OceanState& state,
-                                 int32_t island_count,
-                                 const SolverParams& solver_params);
+    void PinFirstCell(ScalarLinearSystem& sys) noexcept;
     void AssembleIslandSystem(const SphereMeshFV& mesh,
                               const OceanState& state,
                               const IslandBasis& basis,
@@ -265,6 +266,27 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
                                                 const SolverParams& solver_params,
                                                 bool use_island_constants)
 {
+    StommelOceanCache cache{};
+
+    return SolveOceanCirculationWithCache(mesh,
+                                          mask,
+                                          wind_east,
+                                          wind_north,
+                                          params,
+                                          solver_params,
+                                          use_island_constants,
+                                          cache);
+}
+
+ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mesh,
+                                                         const ClimateMask& mask,
+                                                         std::span<const float> wind_east,
+                                                         std::span<const float> wind_north,
+                                                         const GenotypeParams& params,
+                                                         const SolverParams& solver_params,
+                                                         bool use_island_constants,
+                                                         StommelOceanCache& io_cache)
+{
     const size_t n = static_cast<size_t>(mesh.CellCount);
 
     if (mesh.CellCount <= 0
@@ -275,7 +297,53 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
         return std::unexpected(ClimateError::InvalidDimensions);
     }
 
+    SolverParams sp = solver_params;
+    sp.RelativeTolerance = std::min(sp.RelativeTolerance, 1e-6);
+    sp.UseWCycle = true;
+    sp.CoarsestOrder = 1;
+    sp.CoarseSweeps = 40;
+
+    if (!io_cache.Built)
+    {
+        io_cache.IslandCount = BuildStommelMaskAndIslands(mesh,
+                                                          mask.ConnectedOcean,
+                                                          k_MinIslandCells,
+                                                          io_cache.StommelOcean,
+                                                          io_cache.IslandId);
+
+        const double maxBeta = 2.0 * std::abs(params.RotationRateRadS) / std::max(mesh.RadiusM, 1.0);
+        io_cache.FrictionR = std::max(k_MinStommelFriction, 2.5 * maxBeta * mesh.DxM);
+        io_cache.BoundaryWidthCells = (maxBeta > 1e-18)
+            ? (io_cache.FrictionR / (maxBeta * mesh.DxM))
+            : 100.0;
+
+        const EdgeUnitField builtUnits = BuildEdgeUnitField(mesh);
+        io_cache.EdgeUnitEast = builtUnits.East;
+        io_cache.EdgeUnitNorth = builtUnits.North;
+
+        BuildStommelSystem(mesh, io_cache.StommelOcean, io_cache.FrictionR, params.RotationRateRadS, io_cache.Sys);
+        io_cache.PinnedFirstCell =
+            (std::ranges::find(io_cache.StommelOcean, uint8_t{ 0 }) == io_cache.StommelOcean.end());
+
+        if (io_cache.PinnedFirstCell)
+        {
+            PinFirstCell(io_cache.Sys);
+        }
+
+        io_cache.Hierarchy = BuildScalarMgHierarchy(io_cache.Sys, sp);
+    }
+    else
+    {
+        io_cache.Hierarchy.Finest = &io_cache.Sys;
+    }
+
     OceanState state{};
+    state.StommelOcean = io_cache.StommelOcean;
+    state.IslandId = io_cache.IslandId;
+    state.IslandCount = io_cache.IslandCount;
+    state.FrictionR = io_cache.FrictionR;
+    state.BoundaryWidthCells = io_cache.BoundaryWidthCells;
+
     ComputeWindStress(mesh,
                       mask.ConnectedOcean,
                       wind_east,
@@ -283,18 +351,7 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
                       state.WindStressEast,
                       state.WindStressNorth);
 
-    state.IslandCount = BuildStommelMaskAndIslands(mesh,
-                                                   mask.ConnectedOcean,
-                                                   k_MinIslandCells,
-                                                   state.StommelOcean,
-                                                   state.IslandId);
-
-    const double maxBeta = 2.0 * std::abs(params.RotationRateRadS) / std::max(mesh.RadiusM, 1.0);
-    const double frictionR = std::max(k_MinStommelFriction, 2.5 * maxBeta * mesh.DxM);
-    state.FrictionR = frictionR;
-    state.BoundaryWidthCells = (maxBeta > 1e-18) ? (frictionR / (maxBeta * mesh.DxM)) : 100.0;
-
-    const EdgeUnitField units = BuildEdgeUnitField(mesh);
+    const EdgeUnitField units{ io_cache.EdgeUnitEast, io_cache.EdgeUnitNorth };
 
     ComputeEkmanTransport(mesh, mask.ConnectedOcean, params.RotationRateRadS, state);
     ComputeUpwelling(mesh, units, mask.ConnectedOcean, state);
@@ -302,10 +359,7 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
     std::vector<float> curlTau;
     ComputeWindStressCurl(mesh, units, state, curlTau);
 
-    ScalarLinearSystem sys{};
-    BuildStommelSystem(mesh, state.StommelOcean, frictionR, params.RotationRateRadS, sys);
-
-    const double rowScale = mesh.CellAreaM2 / frictionR;
+    const double rowScale = mesh.CellAreaM2 / io_cache.FrictionR;
     std::vector<float> rhs0(n, 0.0f);
 
     for (size_t i = 0; i < n; ++i)
@@ -316,34 +370,83 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
         }
     }
 
-    // On a pure aquaplanet (no land cells), pin cell 0 to remove the constant nullspace of psi.
-    if (std::ranges::find(state.StommelOcean, uint8_t{ 0 }) == state.StommelOcean.end())
+    if (io_cache.PinnedFirstCell)
     {
-        PinFirstCell(sys, rhs0);
+        rhs0[0] = 0.0f;
     }
 
-    SolverParams sp = solver_params;
-    sp.RelativeTolerance = std::min(sp.RelativeTolerance, 1e-6);
-    sp.UseWCycle = true;
-    sp.CoarsestOrder = 1;
-    sp.CoarseSweeps = 40;
-
     std::vector<double> psi0(n, 0.0);
-    const SolveStats st0 = SolveScalar(sys, rhs0, psi0, sp);
+    const int32_t cappedIslands = use_island_constants
+        ? std::min(state.IslandCount, k_MaxIslandConstants)
+        : 0;
 
-    if (st0.Status != ClimateError::Success)
+    if (!io_cache.Built && cappedIslands > 0)
     {
-        return std::unexpected(st0.Status);
+        io_cache.IslandPsi.assign(static_cast<size_t>(cappedIslands), {});
+        const int32_t totalTasks = 1 + cappedIslands;
+        const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+        const int32_t workerCount = std::min(totalTasks, hwThreads);
+        std::vector<ScalarSolverWorkspace> workspaces(static_cast<size_t>(workerCount));
+        SolveStats psi0Stats{};
+
+        const auto runStommelTask = [&](int32_t worker_idx, int32_t task_idx)
+        {
+            ScalarSolverWorkspace& ws = workspaces[static_cast<size_t>(worker_idx)];
+
+            if (task_idx == 0)
+            {
+                psi0Stats = SolveScalarWithHierarchy(io_cache.Hierarchy, rhs0, psi0, sp, ws);
+                return;
+            }
+
+            const int32_t islandId = task_idx;
+            std::vector<float> rhsK(n, 0.0f);
+
+            for (size_t i = 0; i < n; ++i)
+            {
+                if (state.IslandId[i] == islandId)
+                {
+                    rhsK[i] = 1.0f;
+                }
+            }
+
+            std::vector<double> pk(n, 0.0);
+
+            if (SolveScalarWithHierarchy(io_cache.Hierarchy, rhsK, pk, sp, ws).Status == ClimateError::Success)
+            {
+                io_cache.IslandPsi[static_cast<size_t>(islandId - 1)] = std::move(pk);
+            }
+        };
+
+        ParallelFor(totalTasks, workerCount, runStommelTask);
+        io_cache.Built = true;
+
+        if (psi0Stats.Status != ClimateError::Success)
+        {
+            return std::unexpected(psi0Stats.Status);
+        }
+    }
+    else
+    {
+        io_cache.Built = true;
+        const SolveStats st0 = SolveScalarWithHierarchy(io_cache.Hierarchy,
+                                                        rhs0,
+                                                        psi0,
+                                                        sp,
+                                                        io_cache.Workspace);
+
+        if (st0.Status != ClimateError::Success)
+        {
+            return std::unexpected(st0.Status);
+        }
     }
 
     std::vector<double> psiFinal = psi0;
 
-    if (use_island_constants)
+    if (use_island_constants && cappedIslands > 0)
     {
-        // Superposition for island circulation constants (capped for performance with many islands).
-        const int32_t cappedIslands = std::min(state.IslandCount, k_MaxIslandConstants);
-        const IslandBasis basis = SolveIslandBasis(sys, state, cappedIslands, sp);
-        AddIslandCirculation(mesh, state, basis, frictionR, psi0, psiFinal);
+        const IslandBasis basis{ io_cache.IslandPsi, cappedIslands };
+        AddIslandCirculation(mesh, state, basis, io_cache.FrictionR, psi0, psiFinal);
     }
 
     state.Psi.assign(n, 0.0f);
@@ -724,49 +827,15 @@ ClimateResult<OceanState> SolveOceanCirculation(const SphereMeshFV& mesh,
         }
     }
 
-    void PinFirstCell(ScalarLinearSystem& sys, std::span<float> rhs) noexcept
+    void PinFirstCell(ScalarLinearSystem& sys) noexcept
     {
         sys.Diag[0] = 1.0f;
-        rhs[0] = 0.0f;
 
         for (size_t e = 0; e < static_cast<size_t>(sys.StencilSize); ++e)
         {
             sys.Nbr[e][0] = 0;
             sys.Off[e][0] = 0.0f;
         }
-    }
-
-    IslandBasis SolveIslandBasis(const ScalarLinearSystem& sys,
-                                 const OceanState& state,
-                                 int32_t island_count,
-                                 const SolverParams& solver_params)
-    {
-        const size_t n = static_cast<size_t>(sys.CellCount);
-        IslandBasis basis{};
-        basis.Count = island_count;
-        basis.Psi.resize(static_cast<size_t>(island_count));
-
-        for (int32_t k = 1; k <= island_count; ++k)
-        {
-            std::vector<float> rhsK(n, 0.0f);
-
-            for (size_t i = 0; i < n; ++i)
-            {
-                if (state.IslandId[i] == k)
-                {
-                    rhsK[i] = 1.0f;
-                }
-            }
-
-            std::vector<double> pk(n, 0.0);
-
-            if (SolveScalar(sys, rhsK, pk, solver_params).Status == ClimateError::Success)
-            {
-                basis.Psi[static_cast<size_t>(k - 1)] = std::move(pk);
-            }
-        }
-
-        return basis;
     }
 
     void AssembleIslandSystem(const SphereMeshFV& mesh,

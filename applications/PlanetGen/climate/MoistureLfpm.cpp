@@ -1,5 +1,6 @@
 #include "MoistureLfpm.hpp"
 #include "ClimateMath.hpp"
+#include "ClimateTypes.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathDouble.hpp"
@@ -10,8 +11,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <numbers>
+#include <ratio>
 #include <span>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace planet::climate
@@ -31,7 +36,6 @@ namespace planet::climate
     constexpr double k_SeaIceFreezeC = -1.8;
     constexpr double k_MinWindReactionMS = 1.0;
     constexpr double k_MinWindEvapMS = 2.0;
-    constexpr double k_RecycleScaleHeightKm = 2.0;
     constexpr double k_FreezeWarmC = 2.0;
     constexpr double k_FreezeColdC = -5.0;
     constexpr double k_FreezeMinScale = 0.1;
@@ -71,7 +75,10 @@ namespace planet::climate
     void ComputeWindSpeeds(std::span<const float> east,
                            std::span<const float> north,
                            std::span<double> out_mag) noexcept;
-    double ComputeLandRecycling(double elev_km, double t_surf_c, double eps_max) noexcept;
+    double ComputeLandRecycling(double elev_km,
+                                double t_surf_c,
+                                double eps_max,
+                                double scale_height_km) noexcept;
     double ComputeDaylightFactor(double sin_lat, double obliq_rad, int32_t month_index) noexcept;
     double AssembleMoistureMonth(const SphereMeshFV& mesh,
                                  const ClimateMask& mask,
@@ -116,7 +123,6 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     }
 
     const MoistureParams mp = BuildMoistureParams(mesh, params);
-    MoistureScratch scratch = AllocateMoistureScratch(mesh);
 
     MoistureState moisture{};
     moisture.MonthCount = k_MonthCount;
@@ -129,12 +135,27 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     moistSolver.RelativeTolerance = std::min(solver_params.RelativeTolerance, k_MoistureRelTol);
     moistSolver.MaxIterations = std::max(solver_params.MaxIterations, 120);
 
-    double totalEvapSum = 0.0;
-    double totalNetPrecipSum = 0.0;
-    double maxRelRes = 0.0;
+    const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+    const int32_t workerCount = std::min(k_MonthCount, hwThreads);
+    std::vector<MoistureScratch> scratches(static_cast<size_t>(workerCount));
+    std::vector<Block2SolverWorkspace> workspaces(static_cast<size_t>(workerCount));
+    std::array<double, k_MonthCount> monthEvapSums{};
+    std::array<double, k_MonthCount> monthNetPrecipSums{};
+    std::array<double, k_MonthCount> monthRelRes{};
+    std::array<ClimateError, k_MonthCount> monthStatus{};
+    std::ranges::fill(monthStatus, ClimateError::Success);
 
-    for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+    const auto solveMonth = [&](int32_t worker_idx, int32_t month_idx)
     {
+        const size_t wIdx = static_cast<size_t>(worker_idx);
+        const size_t m = static_cast<size_t>(month_idx);
+        MoistureScratch& scratch = scratches[wIdx];
+
+        if (scratch.Sys.CellCount != mesh.CellCount)
+        {
+            scratch = AllocateMoistureScratch(mesh);
+        }
+
         const size_t base = m * n;
         const std::span<const float> tempSlice(base_state.TempMonthlyC.data() + base, n);
         const std::span<const float> windEastSlice(base_state.Winds.WindEast.data() + base, n);
@@ -150,34 +171,54 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
                                                           windNorthSlice,
                                                           evapSlice,
                                                           scratch);
+        monthEvapSums[m] = monthEvapSum;
 
         if (monthEvapSum <= 0.0)
         {
-            continue;
+            return;
         }
 
-        const SolveStats stats = SolveBlock2(scratch.Sys,
-                                             scratch.Rhs0,
-                                             scratch.Rhs1,
-                                             scratch.WV,
-                                             scratch.WC,
-                                             moistSolver);
+        std::ranges::fill(scratch.WV, 0.0);
+        std::ranges::fill(scratch.WC, 0.0);
+        const Block2MgHierarchy hierarchy = BuildBlock2MgHierarchy(scratch.Sys, moistSolver);
+        const SolveStats stats = SolveBlock2WithHierarchy(hierarchy,
+                                                          scratch.Rhs0,
+                                                          scratch.Rhs1,
+                                                          scratch.WV,
+                                                          scratch.WC,
+                                                          moistSolver,
+                                                          workspaces[wIdx]);
 
         if (stats.Status != ClimateError::Success)
         {
-            return std::unexpected(stats.Status);
+            monthStatus[m] = stats.Status;
+            return;
         }
 
-        maxRelRes = std::max(maxRelRes, stats.TrueRelResidual);
+        monthRelRes[m] = stats.TrueRelResidual;
 
         const std::span<float> precipSlice(moisture.PrecipMonthlyMS.data() + base, n);
         const std::span<float> vapourSlice(moisture.VapourFluxMonthlyM2S.data() + base, n);
         const std::span<float> cloudSlice(moisture.CloudFluxMonthlyM2S.data() + base, n);
-        const double monthNetPrecipSum =
-            RecordMoistureMonth(n, scratch, precipSlice, vapourSlice, cloudSlice);
+        monthNetPrecipSums[m] = RecordMoistureMonth(n, scratch, precipSlice, vapourSlice, cloudSlice);
+    };
 
-        totalEvapSum += monthEvapSum;
-        totalNetPrecipSum += monthNetPrecipSum;
+    ParallelFor(k_MonthCount, workerCount, solveMonth);
+
+    double totalEvapSum = 0.0;
+    double totalNetPrecipSum = 0.0;
+    double maxRelRes = 0.0;
+
+    for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+    {
+        if (monthStatus[m] != ClimateError::Success)
+        {
+            return std::unexpected(monthStatus[m]);
+        }
+
+        totalEvapSum += monthEvapSums[m];
+        totalNetPrecipSum += monthNetPrecipSums[m];
+        maxRelRes = std::max(maxRelRes, monthRelRes[m]);
     }
 
     moisture.MaxRelResidual = maxRelRes;
@@ -227,7 +268,8 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
     {
         const double lC = std::max(params.CondensationLengthKm, 1.0) * 1000.0;
         const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;
-        const double lL = std::max(params.ContinentalityLengthKm, params.CondensationLengthKm + 1.0) * 1000.0;
+        const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);
+        const double lL = std::max(reachKm, params.CondensationLengthKm + 1.0) * 1000.0;
         const double diffVapour = std::max(params.EddyMoistureDiffusivityM2S, 0.0);
 
         return MoistureParams
@@ -259,8 +301,6 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
         {
             scratch.Sys.Nbr[e] = mesh.LapNbr[e];
             scratch.Sys.Off00[e].assign(n, 0.0f);
-            scratch.Sys.Off01[e].assign(n, 0.0f);
-            scratch.Sys.Off10[e].assign(n, 0.0f);
             scratch.Sys.Off11[e].assign(n, 0.0f);
         }
 
@@ -299,15 +339,19 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
         }
     }
 
-    double ComputeLandRecycling(double elev_km, double t_surf_c, double eps_max) noexcept
+    double ComputeLandRecycling(double elev_km,
+                                double t_surf_c,
+                                double eps_max,
+                                double scale_height_km) noexcept
     {
         const double tSpan = k_FreezeWarmC - k_FreezeColdC;
         const double tNorm = std::clamp((t_surf_c - k_FreezeColdC) / tSpan, 0.0, 1.0);
         const double smooth = tNorm * tNorm * (3.0 - 2.0 * tNorm);
         const double freezeScale = k_FreezeMinScale + (1.0 - k_FreezeMinScale) * smooth;
         const double elevPosKm = std::max(0.0, elev_km);
+        const double safeScaleKm = std::max(scale_height_km, 0.1);
 
-        return std::clamp(eps_max * std::exp(-elevPosKm / k_RecycleScaleHeightKm) * freezeScale, 0.0, 0.95);
+        return std::clamp(eps_max * std::exp(-elevPosKm / safeScaleKm) * freezeScale, 0.0, 0.95);
     }
 
     double ComputeDaylightFactor(double sin_lat, double obliq_rad, int32_t month_index) noexcept
@@ -354,7 +398,12 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
             const double kC = uEff / mp.CondensationLengthM;
             const double kF = uEff / mp.FalloutLengthM;
             const double beta = ComputeBeta(tSurfC, mp.Beta0);
-            const double eps = isWater ? 0.0 : ComputeLandRecycling(elevKm, tSurfC, params.LandRecyclingMax);
+            const double eps = isWater
+                ? 0.0
+                : ComputeLandRecycling(elevKm,
+                                       tSurfC,
+                                       params.LandRecyclingMax,
+                                       params.RecycleScaleHeightKm);
 
             scratch.KF[i] = kF;
             scratch.Eps[i] = eps;

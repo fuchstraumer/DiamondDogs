@@ -20,7 +20,6 @@ namespace planet::climate
     {
     constexpr int32_t k_SeasonCount = 4;
     constexpr int32_t k_FloatLanes = 8;
-    constexpr int32_t k_DoubleLanes = 4;
     constexpr double k_SecondsPerYear = 365.25 * 86400.0;
     constexpr double k_LapseRateKPerKm = 6.5;
     constexpr double k_MinWindMS = 1.0;
@@ -84,16 +83,16 @@ namespace planet::climate
     struct LfpmGrid
     {
         int32_t PadW;
-        double InvDx;
+        float InvDx;
         const float* UxMs;
         const float* UyMs;
         const float* CoarsePMYr;
-        double* WV;
-        double* WC;
-        const double* KC;
-        const double* KF;
-        const double* KD;
-        const double* Beta;
+        float* WV;
+        float* WC;
+        const float* KC;
+        const float* KF;
+        const float* KD;
+        const float* Beta;
     };
 
     struct GeoDsContext
@@ -148,16 +147,17 @@ namespace planet::climate
     void RescaleAndAccumulateSeason(const TileGridInput& tile_input,
                                     int32_t season_idx,
                                     SeasonPadFields& io_pad,
+                                    std::span<float> io_annual_pad,
                                     TileClimateOutput& io_out) noexcept;
     void FinalizeTileSummary(const TileGridInput& tile_input,
                              SeasonPadFields& io_pad,
                              TileClimateOutput& io_out) noexcept;
-    double UpdateLfpmCell(const LfpmGrid& grid, size_t idx) noexcept;
-    double SweepLfpmDirection(const LfpmGrid& grid,
-                              int32_t pad_w,
-                              int32_t pad_h,
-                              bool reverse_y,
-                              bool reverse_x) noexcept;
+    float UpdateLfpmCell(const LfpmGrid& grid, size_t idx) noexcept;
+    float SweepLfpmDirection(const LfpmGrid& grid,
+                             int32_t pad_w,
+                             int32_t pad_h,
+                             bool reverse_y,
+                             bool reverse_x) noexcept;
     void SolveSeasonLfpmNative(int32_t pad_w,
                                int32_t pad_h,
                                double dx_m,
@@ -303,8 +303,8 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const double sigmaPx = std::min(rawSigmaPx, std::max(2.0, 0.5 * static_cast<double>(halo)));
     const double lCM = std::max(tile_input.CondensationLengthKm, 1.0) * 1000.0;
     const double lFM = std::max(tile_input.FalloutLengthKm, 1.0) * 1000.0;
-    const double lLM = std::max(params.ContinentalityLengthKm,
-                                tile_input.CondensationLengthKm + 1.0) * 1000.0;
+    const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);
+    const double lLM = std::max(reachKm, tile_input.CondensationLengthKm + 1.0) * 1000.0;
     const double lDM = std::max(tile_input.DispersionLengthKm, 0.0) * 1000.0;
     const double beta0 = (1.0 - lCM / lLM) * (lLM / lFM - 1.0);
 
@@ -323,28 +323,9 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
 
     SampleInteriorTemperature(coarse_mesh, coarse_state, tile_input, out);
 
-    SeasonCoarseFields coarse{};
-    coarse.TSl.assign(coarseN, 0.0f);
-    coarse.Precip.assign(coarseN, 0.0f);
-    coarse.Flux.assign(coarseN, 0.0f);
-    coarse.WindEast.assign(coarseN, 0.0f);
-    coarse.WindNorth.assign(coarseN, 0.0f);
-    coarse.Wind3x.assign(coarseN, 0.0f);
-    coarse.Wind3y.assign(coarseN, 0.0f);
-    coarse.Wind3z.assign(coarseN, 0.0f);
-
     SeasonPadFields pad{};
-    pad.TFine.assign(padCount, 0.0f);
-    pad.PCoarse.assign(padCount, 0.0f);
-    pad.Flux.assign(padCount, 0.0f);
-    pad.Ux.assign(padCount, 0.0f);
-    pad.Uy.assign(padCount, 0.0f);
-    pad.Ue.assign(padCount, 0.0f);
-    pad.Un.assign(padCount, 0.0f);
-    pad.PRaw.assign(padCount, 0.0f);
-    pad.GCoarse.assign(padCount, 0.0f);
-    pad.GFine.assign(padCount, 0.0f);
     pad.PAnnual.assign(padCount, 0.0f);
+    pad.GFine.assign(padCount, 0.0f);
     pad.BlurA.assign(padCount, 0.0f);
     pad.BlurB.assign(padCount, 0.0f);
 
@@ -362,18 +343,45 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const int32_t maxGeoSteps = std::max(1, static_cast<int32_t>(std::floor(maxSearchM / tile_input.DxM)));
     const double smoothCoarsePx = std::min(0.4 * rawSigmaPx, 10.0);
 
-    for (int32_t s = 0; s < k_SeasonCount; ++s)
+    std::array<SeasonPadFields, k_SeasonCount> seasonPads{};
+
+    const auto solveSeason = [&](int32_t /*worker_idx*/, int32_t season_idx)
     {
-        AccumulateSeasonCoarse(coarse_mesh, coarse_state, k_SeasonMonths[static_cast<size_t>(s)], coarse);
-        SampleSeasonToPad(coarse_mesh, tile_input, axes, coarse, pad);
+        const size_t sIdx = static_cast<size_t>(season_idx);
+        SeasonCoarseFields localCoarse{};
+        localCoarse.TSl.assign(coarseN, 0.0f);
+        localCoarse.Precip.assign(coarseN, 0.0f);
+        localCoarse.Flux.assign(coarseN, 0.0f);
+        localCoarse.WindEast.assign(coarseN, 0.0f);
+        localCoarse.WindNorth.assign(coarseN, 0.0f);
+        localCoarse.Wind3x.assign(coarseN, 0.0f);
+        localCoarse.Wind3y.assign(coarseN, 0.0f);
+        localCoarse.Wind3z.assign(coarseN, 0.0f);
+
+        SeasonPadFields& localPad = seasonPads[sIdx];
+        localPad.TFine.assign(padCount, 0.0f);
+        localPad.PCoarse.assign(padCount, 0.0f);
+        localPad.Flux.assign(padCount, 0.0f);
+        localPad.Ux.assign(padCount, 0.0f);
+        localPad.Uy.assign(padCount, 0.0f);
+        localPad.Ue.assign(padCount, 0.0f);
+        localPad.Un.assign(padCount, 0.0f);
+        localPad.PRaw.assign(padCount, 0.0f);
+        localPad.GCoarse.assign(padCount, 0.0f);
+        localPad.GFine.assign(padCount, 0.0f);
+        localPad.BlurA.assign(padCount, 0.0f);
+        localPad.BlurB.assign(padCount, 0.0f);
+
+        AccumulateSeasonCoarse(coarse_mesh, coarse_state, k_SeasonMonths[sIdx], localCoarse);
+        SampleSeasonToPad(coarse_mesh, tile_input, axes, localCoarse, localPad);
 
         // Lightly smooth coarse-derived fields across half a coarse cell to eliminate HEALPix diamond facets.
         if (smoothCoarsePx >= 1.0)
         {
-            GaussianBlur2D(padW, padH, smoothCoarsePx, pad.PCoarse, pad.BlurA, pad.BlurB);
-            pad.PCoarse.swap(pad.BlurA);
-            GaussianBlur2D(padW, padH, smoothCoarsePx, pad.Flux, pad.BlurA, pad.BlurB);
-            pad.Flux.swap(pad.BlurA);
+            GaussianBlur2D(padW, padH, smoothCoarsePx, localPad.PCoarse, localPad.BlurA, localPad.BlurB);
+            localPad.PCoarse.swap(localPad.BlurA);
+            GaussianBlur2D(padW, padH, smoothCoarsePx, localPad.Flux, localPad.BlurA, localPad.BlurB);
+            localPad.Flux.swap(localPad.BlurA);
         }
 
         if (tile_input.Mode == DownscaleMode::LfpmNative)
@@ -386,12 +394,12 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                                   lLM,
                                   lDM,
                                   beta0,
-                                  pad.TFine,
-                                  pad.Ux,
-                                  pad.Uy,
-                                  pad.Flux,
-                                  pad.PCoarse,
-                                  pad.PRaw);
+                                  localPad.TFine,
+                                  localPad.Ux,
+                                  localPad.Uy,
+                                  localPad.Flux,
+                                  localPad.PCoarse,
+                                  localPad.PRaw);
         }
         else
         {
@@ -406,17 +414,23 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                 tile_input.DirY,
                 tile_input.DirZ,
                 axes,
-                pad.Ue,
-                pad.Un,
-                pad.PCoarse,
+                localPad.Ue,
+                localPad.Un,
+                localPad.PCoarse,
             };
-            SolveSeasonGeoDsHighPass(geoCtx, pad.PRaw);
+            SolveSeasonGeoDsHighPass(geoCtx, localPad.PRaw);
         }
 
         // B3: smooth scale-separated Gaussian rescale (Eq. 6.1, no per-tile scalar seams).
-        GaussianBlur2D(padW, padH, sigmaPx, pad.PCoarse, pad.GCoarse, pad.BlurB);
-        GaussianBlur2D(padW, padH, sigmaPx, pad.PRaw, pad.GFine, pad.BlurB);
-        RescaleAndAccumulateSeason(tile_input, s, pad, out);
+        GaussianBlur2D(padW, padH, sigmaPx, localPad.PCoarse, localPad.GCoarse, localPad.BlurB);
+        GaussianBlur2D(padW, padH, sigmaPx, localPad.PRaw, localPad.GFine, localPad.BlurB);
+    };
+
+    ParallelFor(k_SeasonCount, k_SeasonCount, solveSeason);
+
+    for (int32_t s = 0; s < k_SeasonCount; ++s)
+    {
+        RescaleAndAccumulateSeason(tile_input, s, seasonPads[static_cast<size_t>(s)], pad.PAnnual, out);
     }
 
     GaussianBlur2D(padW, padH, sigmaPx, pad.PAnnual, pad.GFine, pad.BlurB);
@@ -748,6 +762,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     void RescaleAndAccumulateSeason(const TileGridInput& tile_input,
                                     int32_t season_idx,
                                     SeasonPadFields& io_pad,
+                                    std::span<float> io_annual_pad,
                                     TileClimateOutput& io_out) noexcept
     {
         const int32_t w = tile_input.Width;
@@ -775,8 +790,8 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                 .Max(zero);
 
             pFinal.Store(io_pad.BlurA.data() + i);
-            quarter.MultiplyAdd(pFinal, math::FloatVector8::Load(io_pad.PAnnual.data() + i))
-                .Store(io_pad.PAnnual.data() + i);
+            quarter.MultiplyAdd(pFinal, math::FloatVector8::Load(io_annual_pad.data() + i))
+                .Store(io_annual_pad.data() + i);
         }
 
         for (; i < padCount; ++i)
@@ -789,7 +804,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
             const float pFinal = static_cast<float>(rawFinal);
 
             io_pad.BlurA[i] = pFinal;
-            io_pad.PAnnual[i] += 0.25f * pFinal;
+            io_annual_pad[i] += 0.25f * pFinal;
         }
 
         for (int32_t iy = 0; iy < h; ++iy)
@@ -870,19 +885,19 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
         }
     }
 
-    double UpdateLfpmCell(const LfpmGrid& grid, size_t idx) noexcept
+    float UpdateLfpmCell(const LfpmGrid& grid, size_t idx) noexcept
     {
-        const double ux = static_cast<double>(grid.UxMs[idx]);
-        const double uy = static_cast<double>(grid.UyMs[idx]);
-        const double axP = std::max(ux, 0.0) * grid.InvDx;
-        const double axM = std::max(-ux, 0.0) * grid.InvDx;
-        const double ayP = std::max(uy, 0.0) * grid.InvDx;
-        const double ayM = std::max(-uy, 0.0) * grid.InvDx;
-        const double outAdv = axP + axM + ayP + ayM;
-        const double kC = grid.KC[idx];
-        const double kF = grid.KF[idx];
-        const double kD = grid.KD[idx];
-        const double beta = grid.Beta[idx];
+        const float ux = grid.UxMs[idx];
+        const float uy = grid.UyMs[idx];
+        const float axP = std::max(ux, 0.0f) * grid.InvDx;
+        const float axM = std::max(-ux, 0.0f) * grid.InvDx;
+        const float ayP = std::max(uy, 0.0f) * grid.InvDx;
+        const float ayM = std::max(-uy, 0.0f) * grid.InvDx;
+        const float outAdv = axP + axM + ayP + ayM;
+        const float kC = grid.KC[idx];
+        const float kF = grid.KF[idx];
+        const float kD = grid.KD[idx];
+        const float beta = grid.Beta[idx];
 
         const size_t stride = static_cast<size_t>(grid.PadW);
         const size_t iXm = idx - 1u;
@@ -892,33 +907,34 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
 
         // Add L0-balanced moisture recharge (P_coarse) so flat tiles stay in equilibrium
         // instead of decaying exponentially away from the outer halo boundary.
-        const double bgSourceMS = std::max(0.0, static_cast<double>(grid.CoarsePMYr[idx])) / k_SecondsPerYear;
-        const double rhsV = bgSourceMS + (axP + kD) * grid.WV[iXm] + (axM + kD) * grid.WV[iXp]
+        constexpr float k_InvSecondsPerYear = static_cast<float>(1.0 / k_SecondsPerYear);
+        const float bgSourceMS = std::max(0.0f, grid.CoarsePMYr[idx]) * k_InvSecondsPerYear;
+        const float rhsV = bgSourceMS + (axP + kD) * grid.WV[iXm] + (axM + kD) * grid.WV[iXp]
             + (ayP + kD) * grid.WV[iYm] + (ayM + kD) * grid.WV[iYp];
-        const double rhsC = (axP + kD) * grid.WC[iXm] + (axM + kD) * grid.WC[iXp]
+        const float rhsC = (axP + kD) * grid.WC[iXm] + (axM + kD) * grid.WC[iXp]
             + (ayP + kD) * grid.WC[iYm] + (ayM + kD) * grid.WC[iYp];
 
-        const double a00 = outAdv + 4.0 * kD + kC;
-        const double a01 = -kC * beta;
-        const double a10 = -kC;
-        const double a11 = outAdv + 4.0 * kD + kC * beta + kF;
-        const double invDet = 1.0 / (a00 * a11 - a01 * a10);
+        const float a00 = outAdv + 4.0f * kD + kC;
+        const float a01 = -kC * beta;
+        const float a10 = -kC;
+        const float a11 = outAdv + 4.0f * kD + kC * beta + kF;
+        const float invDet = 1.0f / (a00 * a11 - a01 * a10);
 
-        const double newV = std::max(0.0, (a11 * rhsV - a01 * rhsC) * invDet);
-        const double newC = std::max(0.0, (-a10 * rhsV + a00 * rhsC) * invDet);
-        const double delta = std::abs(newV - grid.WV[idx]) + std::abs(newC - grid.WC[idx]);
-        const double mag = std::max(newV + newC, 1e-8);
+        const float newV = std::max(0.0f, (a11 * rhsV - a01 * rhsC) * invDet);
+        const float newC = std::max(0.0f, (-a10 * rhsV + a00 * rhsC) * invDet);
+        const float delta = std::abs(newV - grid.WV[idx]) + std::abs(newC - grid.WC[idx]);
+        const float mag = std::max(newV + newC, 1e-8f);
         grid.WV[idx] = newV;
         grid.WC[idx] = newC;
 
         return delta / mag;
     }
 
-    double SweepLfpmDirection(const LfpmGrid& grid,
-                              int32_t pad_w,
-                              int32_t pad_h,
-                              bool reverse_y,
-                              bool reverse_x) noexcept
+    float SweepLfpmDirection(const LfpmGrid& grid,
+                             int32_t pad_w,
+                             int32_t pad_h,
+                             bool reverse_y,
+                             bool reverse_x) noexcept
     {
         const int32_t yStart = reverse_y ? (pad_h - 2) : 1;
         const int32_t yEnd = reverse_y ? 0 : (pad_h - 1);
@@ -926,7 +942,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
         const int32_t xStart = reverse_x ? (pad_w - 2) : 1;
         const int32_t xEnd = reverse_x ? 0 : (pad_w - 1);
         const int32_t xStep = reverse_x ? -1 : 1;
-        double maxRel = 0.0;
+        float maxRel = 0.0f;
 
         for (int32_t iy = yStart; iy != yEnd; iy += yStep)
         {
@@ -957,59 +973,61 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                                std::vector<float>& out_precip_m_yr)
     {
         const size_t count = static_cast<size_t>(pad_w) * static_cast<size_t>(pad_h);
-        const double invDx = 1.0 / dx_m;
-        const double invDxSq = invDx * invDx;
-        const double cloudSplit = std::clamp(l_f_m / l_l_m, 0.0, 0.5);
+        const float invDx = static_cast<float>(1.0 / dx_m);
+        const float invDxSq = invDx * invDx;
+        const float cloudSplit = static_cast<float>(std::clamp(l_f_m / l_l_m, 0.0, 0.5));
+        const float invLc = static_cast<float>(1.0 / l_c_m);
+        const float invLf = static_cast<float>(1.0 / l_f_m);
+        const float dispCoeff = static_cast<float>(l_d_m) * invDxSq;
 
-        std::vector<double> wV(count, 0.0);
-        std::vector<double> wC(count, 0.0);
-        std::vector<double> kCVec(count, 0.0);
-        std::vector<double> kFVec(count, 0.0);
-        std::vector<double> kDVec(count, 0.0);
-        std::vector<double> betaVec(count, 0.0);
+        std::vector<float> wV(count, 0.0f);
+        std::vector<float> wC(count, 0.0f);
+        std::vector<float> kCVec(count, 0.0f);
+        std::vector<float> kFVec(count, 0.0f);
+        std::vector<float> kDVec(count, 0.0f);
+        std::vector<float> betaVec(count, 0.0f);
 
-        const math::DoubleVector zeroD = math::DoubleVector::Zero();
-        const math::DoubleVector minWindD = math::DoubleVector::Replicate(k_MinWindMS);
-        const math::DoubleVector splitD = math::DoubleVector::Replicate(cloudSplit);
-        const math::DoubleVector invLcD = math::DoubleVector::Replicate(1.0 / l_c_m);
-        const math::DoubleVector invLfD = math::DoubleVector::Replicate(1.0 / l_f_m);
-        const math::DoubleVector dispCoeffD = math::DoubleVector::Replicate(l_d_m * invDxSq);
+        const math::FloatVector8 zeroF = math::FloatVector8::Zero();
+        const math::FloatVector8 minWindF = math::FloatVector8::Replicate(static_cast<float>(k_MinWindMS));
+        const math::FloatVector8 splitF = math::FloatVector8::Replicate(cloudSplit);
+        const math::FloatVector8 invLcF = math::FloatVector8::Replicate(invLc);
+        const math::FloatVector8 invLfF = math::FloatVector8::Replicate(invLf);
+        const math::FloatVector8 dispCoeffF = math::FloatVector8::Replicate(dispCoeff);
         size_t i = 0;
 
-        for (; i + k_DoubleLanes <= count; i += k_DoubleLanes)
+        for (; i + k_FloatLanes <= count; i += k_FloatLanes)
         {
-            const math::DoubleVector ux = math::DoubleVector::LoadFloat(ux_ms.data() + i);
-            const math::DoubleVector uy = math::DoubleVector::LoadFloat(uy_ms.data() + i);
-            const math::DoubleVector uEff = ux.MultiplyAdd(ux, uy * uy).Sqrt().Max(minWindD);
-            const math::DoubleVector rawFlux = math::DoubleVector::LoadFloat(coarse_flux_m2s.data() + i);
-            const math::DoubleVector flux = rawFlux.Max(zeroD);
-            const math::DoubleVector fc = flux * splitD;
-            const math::DoubleVector fv = flux - fc;
+            const math::FloatVector8 ux = math::FloatVector8::Load(ux_ms.data() + i);
+            const math::FloatVector8 uy = math::FloatVector8::Load(uy_ms.data() + i);
+            const math::FloatVector8 uEff = ux.MultiplyAdd(ux, uy * uy).Sqrt().Max(minWindF);
+            const math::FloatVector8 flux = math::FloatVector8::Load(coarse_flux_m2s.data() + i).Max(zeroF);
+            const math::FloatVector8 fc = flux * splitF;
+            const math::FloatVector8 fv = flux - fc;
 
             (fv / uEff).Store(wV.data() + i);
             (fc / uEff).Store(wC.data() + i);
-            (uEff * invLcD).Store(kCVec.data() + i);
-            (uEff * invLfD).Store(kFVec.data() + i);
-            (uEff * dispCoeffD).Store(kDVec.data() + i);
+            (uEff * invLcF).Store(kCVec.data() + i);
+            (uEff * invLfF).Store(kFVec.data() + i);
+            (uEff * dispCoeffF).Store(kDVec.data() + i);
         }
 
         for (; i < count; ++i)
         {
-            const double ux = static_cast<double>(ux_ms[i]);
-            const double uy = static_cast<double>(uy_ms[i]);
-            const double uEff = std::max(std::hypot(ux, uy), k_MinWindMS);
-            const double flux = std::max(0.0, static_cast<double>(coarse_flux_m2s[i]));
-            const double fc = flux * cloudSplit;
+            const float ux = ux_ms[i];
+            const float uy = uy_ms[i];
+            const float uEff = std::max(std::hypot(ux, uy), static_cast<float>(k_MinWindMS));
+            const float flux = std::max(0.0f, coarse_flux_m2s[i]);
+            const float fc = flux * cloudSplit;
             wV[i] = (flux - fc) / uEff;
             wC[i] = fc / uEff;
-            kCVec[i] = uEff / l_c_m;
-            kFVec[i] = uEff / l_f_m;
-            kDVec[i] = l_d_m * uEff * invDxSq;
+            kCVec[i] = uEff * invLc;
+            kFVec[i] = uEff * invLf;
+            kDVec[i] = uEff * dispCoeff;
         }
 
         for (size_t j = 0; j < count; ++j)
         {
-            betaVec[j] = ComputeBeta(static_cast<double>(t_fine_c[j]), beta0);
+            betaVec[j] = static_cast<float>(ComputeBeta(static_cast<double>(t_fine_c[j]), beta0));
         }
 
         const LfpmGrid grid
@@ -1027,36 +1045,37 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
             .Beta = betaVec.data(),
         };
 
+        const float relTolF = static_cast<float>(k_LfpmRelTol);
+
         for (int32_t sweep = 0; sweep < k_MaxLfpmSweeps; ++sweep)
         {
             // Alternating 4-direction Gauss-Seidel sweeps handle any curved wind field without tile rotation.
-            double maxRel = SweepLfpmDirection(grid, pad_w, pad_h, false, false);
+            float maxRel = SweepLfpmDirection(grid, pad_w, pad_h, false, false);
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, false, true));
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, true, false));
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, true, true));
 
-            if (maxRel < k_LfpmRelTol)
+            if (maxRel < relTolF)
             {
                 break;
             }
         }
 
         out_precip_m_yr.resize(count);
-        const math::DoubleVector secPerYearD = math::DoubleVector::Replicate(k_SecondsPerYear);
+        const math::FloatVector8 secPerYearF = math::FloatVector8::Replicate(static_cast<float>(k_SecondsPerYear));
         size_t o = 0;
 
-        for (; o + k_DoubleLanes <= count; o += k_DoubleLanes)
+        for (; o + k_FloatLanes <= count; o += k_FloatLanes)
         {
-            const math::DoubleVector kF = math::DoubleVector::Load(kFVec.data() + o);
-            const math::DoubleVector wcPos = math::DoubleVector::Load(wC.data() + o).Max(zeroD);
+            const math::FloatVector8 kF = math::FloatVector8::Load(kFVec.data() + o);
+            const math::FloatVector8 wcPos = math::FloatVector8::Load(wC.data() + o).Max(zeroF);
 
-            (kF * wcPos * secPerYearD).StoreFloat(out_precip_m_yr.data() + o);
+            (kF * wcPos * secPerYearF).Store(out_precip_m_yr.data() + o);
         }
 
         for (; o < count; ++o)
         {
-            const double pVal = kFVec[o] * std::max(0.0, wC[o]) * k_SecondsPerYear;
-            out_precip_m_yr[o] = static_cast<float>(pVal);
+            out_precip_m_yr[o] = kFVec[o] * std::max(0.0f, wC[o]) * static_cast<float>(k_SecondsPerYear);
         }
     }
 

@@ -2,8 +2,11 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_CLIMATE_MATH_HPP
 #define DIAMOND_DOGS_PLANET_GEN_CLIMATE_MATH_HPP
 #include "ClimateTypes.hpp"
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace planet::climate
@@ -78,6 +81,56 @@ void GaussianBlur2D(int32_t pad_w,
                     std::span<const float> src,
                     std::vector<float>& dst,
                     std::vector<float>& scratch);
+
+/** Executes body(worker_index, task_index) across [0, task_count) with lock-free atomic work claiming. */
+template<typename Func>
+void ParallelFor(int32_t task_count, int32_t max_threads, Func&& body)
+{
+    if (task_count <= 0)
+    {
+        return;
+    }
+
+    const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+    const int32_t limit = (max_threads > 0) ? std::min(hwThreads, max_threads) : hwThreads;
+    const int32_t workerCount = std::min(task_count, limit);
+
+    if (workerCount <= 1)
+    {
+        for (int32_t idx = 0; idx < task_count; ++idx)
+        {
+            body(0, idx);
+        }
+
+        return;
+    }
+
+    std::atomic<int32_t> nextTask{ 0 };
+    std::vector<std::jthread> workers;
+    workers.reserve(static_cast<size_t>(workerCount - 1));
+
+    const auto runWorker = [&nextTask, task_count, &body](int32_t worker_idx)
+    {
+        while (true)
+        {
+            const int32_t idx = nextTask.fetch_add(1, std::memory_order_relaxed);
+
+            if (idx >= task_count)
+            {
+                break;
+            }
+
+            body(worker_idx, idx);
+        }
+    };
+
+    for (int32_t w = 1; w < workerCount; ++w)
+    {
+        workers.emplace_back(runWorker, w);
+    }
+
+    runWorker(0);
+}
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_CLIMATE_MATH_HPP

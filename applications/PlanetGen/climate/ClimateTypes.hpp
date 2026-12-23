@@ -51,7 +51,9 @@ struct GenotypeParams
     double CondensationLengthKm{ 25.0 };
     double FalloutLengthKm{ 25.0 };
     double ContinentalityLengthKm{ 500.0 };
+    double RainReachScale{ 1.0 };
     double LandRecyclingMax{ 0.65 };
+    double RecycleScaleHeightKm{ 4.0 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
 };
 

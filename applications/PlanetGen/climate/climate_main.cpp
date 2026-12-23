@@ -31,6 +31,9 @@ struct CliOptions
     double Eccentricity{ 0.0 };
     double RotMult{ 1.0 };
     double WaterScale{ 1.0 };
+    double RainReach{ 1.0 };
+    double LandRecycling{ 0.65 };
+    double RecycleElevKm{ 4.0 };
     double GreenhouseA{ 203.3 };
     int32_t BiomeK{ 0 };
     double BiomeGamma{ 1.0 };
@@ -73,6 +76,12 @@ int main(int argc, char** argv)
                "Rotation rate multiplier relative to Earth (default 1.0).")
         .Value("water-scale", opts.WaterScale, foundation::cli::ValueRange<double>{ 0.05, 5.0 }, "s",
                "Water inventory / evaporation scale (default 1.0).")
+        .Value("rain-reach", opts.RainReach, foundation::cli::ValueRange<double>{ 0.05, 20.0 }, "s",
+               "Linear multiplier on continental rain reach (default 1.0).")
+        .Value("land-recycling", opts.LandRecycling, foundation::cli::ValueRange<double>{ 0.0, 0.95 }, "r",
+               "Max land evapotranspiration recycling fraction (default 0.65).")
+        .Value("recycle-elev-km", opts.RecycleElevKm, foundation::cli::ValueRange<double>{ 0.25, 50.0 }, "km",
+               "Elevation e-folding scale height for land recycling in km (default 4.0).")
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 120.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3).")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
@@ -117,6 +126,9 @@ int main(int argc, char** argv)
     params.Eccentricity = opts.Eccentricity;
     params.RotationRateRadS *= opts.RotMult;
     params.WaterInventoryScale = opts.WaterScale;
+    params.RainReachScale = opts.RainReach;
+    params.LandRecyclingMax = opts.LandRecycling;
+    params.RecycleScaleHeightKm = opts.RecycleElevKm;
     params.GreenhouseA = opts.GreenhouseA;
     params.TidalLock = opts.TidalLock;
     params.IceStartCold = opts.IceCold;
@@ -316,7 +328,7 @@ int main(int argc, char** argv)
     const planet::climate::MoistureState& ms = stateRes->Moisture;
     std::cout << std::format(
         "PlanetClimate: o{} ({} cells), picard={}, D_eff={:.3f}, psi_max={:.2f} Sv, "
-        "w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, E_ocean={:.3f} m/yr, "
+        "w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, P_land={:.3f} m/yr, E_ocean={:.3f} m/yr, "
         "wb_err={:.4f}%, wet_land={:.3f}, m2={:.1f} ms, m3={:.1f} ms, total={:.1f} ms -> {}\n",
         st.Order,
         st.CellCount,
@@ -325,6 +337,7 @@ int main(int argc, char** argv)
         st.Ocean.PsiMaxAbsSv,
         st.Ocean.UpwellingMaxMDay,
         ms.PrecipMeanMYr,
+        ms.PrecipLandMeanMYr,
         ms.EvapOceanMeanMYr,
         ms.WaterBalanceRelErr * 100.0,
         ms.WetShareLandMean,
