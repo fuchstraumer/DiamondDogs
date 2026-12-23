@@ -48,8 +48,14 @@ int main(int argc, char** argv)
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
     RunOptions options = DefaultOptions();
+    const ParseOptionsResult parseRes = ParseOptions(arguments, options);
 
-    if (!ParseOptions(arguments, options))
+    if (parseRes == ParseOptionsResult::HelpRequested)
+    {
+        return 0;
+    }
+
+    if (parseRes != ParseOptionsResult::Success)
     {
         return 1;
     }
