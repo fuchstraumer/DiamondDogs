@@ -15,11 +15,11 @@
 namespace loom
 {
 
-RecordContext::RecordContext(GraphImpl& _graph, rhi::CommandBuffer& command_buffer, int32_t _pass,
+RecordContext::RecordContext(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t pass,
                              Extent2D render_extent) noexcept :
-    graph{ _graph },
+    graph{ graph },
     commandBuffer{ command_buffer },
-    pass{ _pass },
+    pass{ pass },
     renderExtent{ render_extent }
 {
 }

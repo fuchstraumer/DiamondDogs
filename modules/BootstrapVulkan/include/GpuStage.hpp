@@ -34,10 +34,10 @@ namespace bootstrap
 
         /** @brief Creates ResourceContext, then the swapchain, then starts the GPU modules. Fails with
          *  ResourceContextFailed, SwapchainCreateFailed or a module failure, and then stops what it started.
-         *  `_device` and `_window` must outlive this stage. */
-        [[nodiscard]] BootResult Start(DeviceStage& _device, WindowStage& _window);
+         *  `device` and `window` must outlive this stage. */
+        [[nodiscard]] BootResult Start(DeviceStage& device, WindowStage& window);
         /** @brief The headless path: no swapchain. */
-        [[nodiscard]] BootResult StartHeadless(DeviceStage& _device);
+        [[nodiscard]] BootResult StartHeadless(DeviceStage& device);
         /** @brief Destroys the started modules in the reverse order of start, then the swapchain, then
          *  ResourceContext. */
         void Stop() noexcept;
@@ -55,7 +55,7 @@ namespace bootstrap
 
     private:
         // `window_stage` is null on the headless path
-        [[nodiscard]] BootResult start(DeviceStage& _device, WindowStage* window_stage);
+        [[nodiscard]] BootResult start(DeviceStage& device, WindowStage* window_stage);
         [[nodiscard]] BootResult startModule(const ModuleDescriptor& descriptor);
 
         DeviceStage* device{ nullptr };
@@ -69,7 +69,7 @@ namespace bootstrap
     class GpuStartContext
     {
     public:
-        GpuStartContext(GpuStage& _gpu, const ModuleDescriptor& _module) noexcept;
+        GpuStartContext(GpuStage& gpu, const ModuleDescriptor& module) noexcept;
 
         [[nodiscard]] const LaunchStage& Launch() const noexcept;
         // const: ContentStage holds the core stage as const, so no later stage reaches the Scheduler

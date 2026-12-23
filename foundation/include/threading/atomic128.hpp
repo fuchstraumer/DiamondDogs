@@ -20,10 +20,10 @@ struct alignas(16) CasData128
     /**
      * @brief Constructor with initial values
      * 
-     * @param _low Initial value for the low 64 bits
-     * @param _high Initial value for the high 64 bits
+     * @param low Initial value for the low 64 bits
+     * @param high Initial value for the high 64 bits
      */
-    CasData128(uint64_t _low, uint64_t _high) noexcept : low{ _low }, high{ _high } {}
+    CasData128(uint64_t low, uint64_t high) noexcept : low{ low }, high{ high } {}
     
     CasData128(const CasData128&) noexcept = default;
 

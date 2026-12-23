@@ -17,6 +17,6 @@ namespace rhi
 /** @brief Returns the sampler of the resource, or an empty sampler when the resource has none. */
 [[nodiscard]] wgpu::Sampler UnwrapWebGpuSampler(const GraphicsResource& resource) noexcept;
 
-} // namespace rhi
+}
 
 #endif // !DIAMOND_DOGS_RESOURCE_CONTEXT_WEBGPU_HPP

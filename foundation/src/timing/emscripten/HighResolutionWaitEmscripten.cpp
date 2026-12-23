@@ -57,4 +57,4 @@ void HighResolutionWait::SleepFor(const std::chrono::steady_clock::duration& dur
     }
 }
 
-} // namespace foundation
+}

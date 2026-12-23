@@ -121,7 +121,7 @@ namespace
         return std::unique_ptr<Graph>(new Graph(std::move(impl)));
     }
 
-    Graph::Graph(std::unique_ptr<GraphImpl> _impl) noexcept : impl{ std::move(_impl) }
+    Graph::Graph(std::unique_ptr<GraphImpl> impl) noexcept : impl{ std::move(impl) }
     {
     }
 

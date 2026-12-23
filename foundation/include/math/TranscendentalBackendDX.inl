@@ -168,4 +168,4 @@ DD_MATH_FORCEINLINE float Vector::ReciprocalLengthEst() const noexcept
     return DirectX::XMVectorGetX(DotVec<N>(*this).ReciprocalSqrtEst().Data());
 }
 
-} // namespace velox::math
+}

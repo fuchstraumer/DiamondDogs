@@ -250,10 +250,10 @@ void SetCompositeBackground(loom::Graph& graph, const std::array<float, 4>& back
     graph.Set(k_CompositeParamsKey, CompositeParams{ .Background = background });
 }
 
-Renderer::Renderer(ResourceContext& _resources, const rhi::Device& _device, loom::PassKey _pass) :
-    resources{ _resources },
-    device{ _device },
-    pass{ _pass }
+Renderer::Renderer(ResourceContext& resources, const rhi::Device& device, loom::PassKey pass) :
+    resources{ resources },
+    device{ device },
+    pass{ pass }
 {
     ImGuiIO& io = ImGui::GetIO();
     assert(io.BackendRendererUserData == nullptr && "one renderer backend per ImGui context");

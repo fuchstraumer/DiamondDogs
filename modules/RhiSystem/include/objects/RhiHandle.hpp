@@ -19,7 +19,7 @@ namespace rhi
         uint64_t handle;
     public:
         constexpr RhiHandle() noexcept : handle{ 0u } {}
-        explicit constexpr RhiHandle(uint64_t _handle) noexcept : handle{ _handle } {}
+        explicit constexpr RhiHandle(uint64_t handle) noexcept : handle{ handle } {}
         
         // Handles can be copied, unlike the actual objects they represent.
         // This allows multiple people to use the same handle, but still makes sure they don't accidentally use it after it's been destroyed
@@ -59,16 +59,16 @@ namespace rhi
         }
 
         template<typename U>
-        constexpr void Set(U _handle) noexcept
+        constexpr void Set(U handle) noexcept
         {
             if constexpr (std::is_same_v<U, uint64_t>)
             {
-                handle = _handle;
+                this->handle = handle;
                 return;
             }
             else
             {
-                handle = reinterpret_cast<uint64_t>(_handle);
+                this->handle = reinterpret_cast<uint64_t>(handle);
             }
         }
 

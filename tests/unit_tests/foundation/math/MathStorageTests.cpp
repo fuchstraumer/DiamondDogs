@@ -19,7 +19,7 @@ using namespace math;
 template<typename T>
 constexpr bool IsPlainStorage = std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>;
 
-} // namespace
+}
 
 TEST(MathStorage, SizesMatchTheShaderLayout)
 {

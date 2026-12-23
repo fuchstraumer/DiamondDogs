@@ -22,7 +22,7 @@ namespace
     class SuspendIntoSlot
     {
     public:
-        explicit SuspendIntoSlot(std::coroutine_handle<>& _slot) noexcept;
+        explicit SuspendIntoSlot(std::coroutine_handle<>& slot) noexcept;
         [[nodiscard]] bool await_ready() const noexcept;
         void await_suspend(std::coroutine_handle<> handle) noexcept;
         void await_resume() const noexcept;
@@ -224,7 +224,7 @@ TEST(HoldsFrameTest, AFrameIsHeldWhilePostedYieldedOrParkedAndNotAfterItResumes)
 
 namespace
 {
-    SuspendIntoSlot::SuspendIntoSlot(std::coroutine_handle<>& _slot) noexcept : slot{ _slot }
+    SuspendIntoSlot::SuspendIntoSlot(std::coroutine_handle<>& slot) noexcept : slot{ slot }
     {
     }
 

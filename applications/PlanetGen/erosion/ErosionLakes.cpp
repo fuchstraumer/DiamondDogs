@@ -253,7 +253,7 @@ namespace planet::erosion
         std::vector<SpillPath> SpillPaths;
         std::array<std::vector<int32_t>, k_RouteBuckets> RouteBucket;
 
-        State(int32_t _width, int32_t _height);
+        State(int32_t width, int32_t height);
 
         // True when the neighbour k of a cell is on the grid. Only the border cells, which are seeds, need the test.
         [[nodiscard]] bool IsInside(int32_t cell, size_t k) const;
@@ -390,8 +390,8 @@ namespace planet::erosion
         }
     }
 
-    LakeSolver::LakeSolver(int32_t _width, int32_t _height) :
-        state{ std::make_unique<State>(_width, _height) }
+    LakeSolver::LakeSolver(int32_t width, int32_t height) :
+        state{ std::make_unique<State>(width, height) }
     {
     }
 
@@ -600,16 +600,16 @@ namespace planet::erosion
         }
     }
 
-    LakeSolver::State::State(int32_t _width, int32_t _height) :
-        Width{ _width },
-        Height{ _height },
-        RouteCost{ LakeRouteCostGrid(_width, _height) }
+    LakeSolver::State::State(int32_t width, int32_t height) :
+        Width{ width },
+        Height{ height },
+        RouteCost{ LakeRouteCostGrid(width, height) }
     {
-        const size_t count = static_cast<size_t>(_width) * static_cast<size_t>(_height);
+        const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
 
         for (size_t k = 0u; k < 8u; ++k)
         {
-            Offset[k] = (k_Dy[k] * _width) + k_Dx[k];
+            Offset[k] = (k_Dy[k] * width) + k_Dx[k];
         }
 
         Drain.assign(count, k_Seed);

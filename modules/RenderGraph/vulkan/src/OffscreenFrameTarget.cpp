@@ -4,11 +4,11 @@
 namespace loom
 {
 
-    OffscreenFrameTarget::OffscreenFrameTarget(GraphicsResource _image, lodestone::TextureFormat _format,
-                                               Extent2D _extent, rhi::ImageLayout final_layout) noexcept :
-        image{ _image },
-        format{ _format },
-        extent{ _extent },
+    OffscreenFrameTarget::OffscreenFrameTarget(GraphicsResource image, lodestone::TextureFormat format,
+                                               Extent2D extent, rhi::ImageLayout final_layout) noexcept :
+        image{ image },
+        format{ format },
+        extent{ extent },
         finalLayout{ final_layout }
     {
     }

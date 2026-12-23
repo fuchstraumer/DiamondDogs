@@ -91,9 +91,9 @@ params.MieParameters = math::Float4
 The colon stays on the declaration line. Each initializer goes on its own line:
 
 ```cpp
-Struct::Struct(int32_t _first, int32_t _second) :
-    first{ _first },
-    second{ _second }
+Struct::Struct(int32_t first, int32_t second) :
+    first{ first },
+    second{ second }
 {
 }
 ```
@@ -146,15 +146,14 @@ easy to do.
 | Private and protected functions and members | camelCase | `applyButtonDown()`, `hasFocus` |
 | Functions in an anonymous namespace | PascalCase | `FixedLut2D()` |
 | Local variables | camelCase | `skyParams` |
-| Parameters | snake_case | `create_info`, `module_path` |
-| Single-word parameters of constructors and member functions | `_` + lowercase | `_device`, `_settings` |
+| Parameters | snake_case, no `_` prefix | `create_info`, `device` |
 | Constant values | `k_` + PascalCase | `k_IfftSize`, `k_TimeoutNs` |
 | Keys and names that identify something | PascalCase, no prefix | `TransmittanceLut`, `PassKey` |
 
 - Never use the `m_` prefix.
-- **Single-word parameters.** snake_case and camelCase are the same for one word, so a single-word parameter can
-  hide a member of the same name. Free functions have no members, so their parameters take no prefix
-  (`main(int argc, char** argv)`).
+- **Parameters never take a `_` prefix.** A single-word parameter can have the same name as a member. In that
+  function, write the member as `this->device`. If a local or a lambda parameter would have the same name, give
+  the parameter a second word (`recipe_id`).
 - **`k_` or not.** `k_` marks a constant value: a number, size, count, flag, color, or a string used as data. Test:
   would the value be a magic number if written inline? If yes, it takes `k_`. A key or name that identifies something
   takes no prefix: `loom::ResourceKey`, `PassKey`, `ParamsKey`, `FrameTargetKey`, `AnchorKey`, `SequenceKey`, and the
@@ -334,7 +333,9 @@ per-frame or per-instruction loops.
 
 - Row-major matrices, right-handed coordinates. Use the "RH" matrix functions.
 - Slang: `transformed = mul(vec, mat)`, with the vector as a row vector.
-- Depth range: [-1,1] (author, 2026-10-20). On Vulkan this needs `VK_EXT_depth_clip_control` (`negativeOneToOne`).
+- Depth is reverse-Z in the standard [0,1] range: the near plane is 1 and the far plane is 0. Clear depth to 0 and
+  test with `Greater` or `GreaterOrEqual`. Perspective projections use an infinite far plane where they can. Do not
+  use a [-1,1] depth range or `VK_EXT_depth_clip_control`.
 
 ### Slang shaders
 

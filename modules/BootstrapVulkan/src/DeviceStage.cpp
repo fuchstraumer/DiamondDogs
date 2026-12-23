@@ -75,19 +75,19 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult DeviceStage::Start(const ContentStage& _content,
+    BootResult DeviceStage::Start(const ContentStage& content,
                                   const DeviceRequirements& requirements,
                                   const DeviceConfig& config,
-                                  WindowStage& _window)
+                                  WindowStage& window)
     {
-        return start(_content, requirements, config, &_window);
+        return start(content, requirements, config, &window);
     }
 
-    BootResult DeviceStage::StartHeadless(const ContentStage& _content,
+    BootResult DeviceStage::StartHeadless(const ContentStage& content,
                                           const DeviceRequirements& requirements,
                                           const DeviceConfig& config)
     {
-        return start(_content, requirements, config, nullptr);
+        return start(content, requirements, config, nullptr);
     }
 
     void DeviceStage::Stop() noexcept
@@ -142,18 +142,18 @@ namespace bootstrap
         };
     }
 
-    BootResult DeviceStage::start(const ContentStage& _content,
+    BootResult DeviceStage::start(const ContentStage& content,
                                   const DeviceRequirements& requirements,
                                   const DeviceConfig& config,
                                   WindowStage* window_stage)
     {
         Stop();
 
-        BootTimings& timings = _content.Core().Launch().Timings();
+        BootTimings& timings = content.Core().Launch().Timings();
         const ScopedBootSpan stageSpan(timings, Stage::Device, BootSpanKind::Stage, ToString(Stage::Device));
         const RhiNeeds needs = ToRhiNeeds(requirements, config);
 
-        content = &_content;
+        this->content = &content;
         window = window_stage;
         validation = config.Validation;
         rhi = std::make_unique<rhi::RhiSystem>();

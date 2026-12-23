@@ -45,8 +45,8 @@ namespace foundation::net
 
         NetworkSession(const NetworkSession&) = delete;
         NetworkSession& operator=(const NetworkSession&) = delete;
-        NetworkSession(NetworkSession&& _other) noexcept;
-        NetworkSession& operator=(NetworkSession&& _other) noexcept;
+        NetworkSession(NetworkSession&& other) noexcept;
+        NetworkSession& operator=(NetworkSession&& other) noexcept;
         ~NetworkSession();
 
     private:
@@ -60,11 +60,11 @@ namespace foundation::net
     {
     public:
         TcpSocket() noexcept = default;
-        explicit TcpSocket(uintptr_t _handle) noexcept;
+        explicit TcpSocket(uintptr_t handle) noexcept;
         TcpSocket(const TcpSocket&) = delete;
         TcpSocket& operator=(const TcpSocket&) = delete;
-        TcpSocket(TcpSocket&& _other) noexcept;
-        TcpSocket& operator=(TcpSocket&& _other) noexcept;
+        TcpSocket(TcpSocket&& other) noexcept;
+        TcpSocket& operator=(TcpSocket&& other) noexcept;
         ~TcpSocket();
 
         [[nodiscard]] bool IsOpen() const noexcept;

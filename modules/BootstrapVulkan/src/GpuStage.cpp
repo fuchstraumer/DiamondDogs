@@ -36,14 +36,14 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult GpuStage::Start(DeviceStage& _device, WindowStage& _window)
+    BootResult GpuStage::Start(DeviceStage& device, WindowStage& window)
     {
-        return start(_device, std::addressof(_window));
+        return start(device, std::addressof(window));
     }
 
-    BootResult GpuStage::StartHeadless(DeviceStage& _device)
+    BootResult GpuStage::StartHeadless(DeviceStage& device)
     {
-        return start(_device, nullptr);
+        return start(device, nullptr);
     }
 
     void GpuStage::Stop() noexcept
@@ -106,22 +106,22 @@ namespace bootstrap
         return found->Object();
     }
 
-    BootResult GpuStage::start(DeviceStage& _device, WindowStage* window_stage)
+    BootResult GpuStage::start(DeviceStage& device, WindowStage* window_stage)
     {
         Stop();
 
-        const LaunchStage& launch = _device.Content().Core().Launch();
+        const LaunchStage& launch = device.Content().Core().Launch();
         BootTimings& timings = launch.Timings();
         const ScopedBootSpan stageSpan(timings, Stage::Gpu, BootSpanKind::Stage, ToString(Stage::Gpu));
-        rhi::RhiSystem& rhiSystem = _device.Rhi();
+        rhi::RhiSystem& rhiSystem = device.Rhi();
 
-        device = &_device;
+        this->device = &device;
         window = window_stage;
         resources = std::make_unique<ResourceContext>();
 
         const ResourceContextCreateInfo resourceInfo
         {
-            .Context = &_device.Context(),
+            .Context = &device.Context(),
         };
         ResourceContextError initialized = ResourceContextError::Invalid;
 
@@ -201,9 +201,9 @@ namespace bootstrap
         return started;
     }
 
-    GpuStartContext::GpuStartContext(GpuStage& _gpu, const ModuleDescriptor& _module) noexcept :
-        gpu{ _gpu },
-        module{ _module }
+    GpuStartContext::GpuStartContext(GpuStage& gpu, const ModuleDescriptor& module) noexcept :
+        gpu{ gpu },
+        module{ module }
     {
     }
 

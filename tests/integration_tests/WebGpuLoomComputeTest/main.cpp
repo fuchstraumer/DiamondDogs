@@ -118,7 +118,7 @@ void StepStartShortImport(AppState& state);
 void StepTickingShortImport(AppState& state);
 void MainLoopTick(void* user_data);
 
-} // namespace
+}
 
 int main()
 {
@@ -764,4 +764,4 @@ void MainLoopTick(void* user_data)
     }
 }
 
-} // namespace
+}

@@ -139,7 +139,7 @@ void StepActiveCase(AppState& state);
 void StepPopErrorScope(AppState& state);
 void MainLoopTick(void* user_data);
 
-} // namespace
+}
 
 int main()
 {
@@ -1988,4 +1988,4 @@ void MainLoopTick(void* user_data)
     }
 }
 
-} // namespace
+}

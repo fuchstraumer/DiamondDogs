@@ -16,10 +16,10 @@
 #include <format>
 #include <iostream>
 
-ImGuiScene::ImGuiScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, ResourceContext& _resources,
+ImGuiScene::ImGuiScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, ResourceContext& resources,
                        int32_t capture_frame) :
     VulkanScene(rhi_system, platform_system),
-    resources{ _resources },
+    resources{ resources },
     captureFrame{ capture_frame }
 {}
 

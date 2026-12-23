@@ -23,4 +23,4 @@ TEST_F(CircularBufferTest, BasicConstruction)
 
 // Add more tests as the circular_buffer implementation is completed
 
-} // namespace containers
+}

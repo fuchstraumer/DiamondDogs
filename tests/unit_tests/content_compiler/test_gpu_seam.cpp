@@ -42,9 +42,9 @@ namespace
     class RecordingOwner final : public cc::GpuArtifactOwner
     {
     public:
-        void ReleaseGpuArtifact(cc::GpuArtifactId _artifact) override
+        void ReleaseGpuArtifact(cc::GpuArtifactId artifact) override
         {
-            Released.push_back(_artifact.Value);
+            Released.push_back(artifact.Value);
         }
 
         std::vector<uint32_t> Released;
@@ -106,7 +106,7 @@ namespace
     class SeamFixture
     {
     public:
-        explicit SeamFixture(RecordingOwner& _owner);
+        explicit SeamFixture(RecordingOwner& owner);
         ~SeamFixture();
         SeamFixture(const SeamFixture&) = delete;
         SeamFixture& operator=(const SeamFixture&) = delete;
@@ -273,13 +273,13 @@ namespace
         co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
     }
 
-    SeamFixture::SeamFixture(RecordingOwner& _owner) : registry{ MakeSeamTestRegistry() }
+    SeamFixture::SeamFixture(RecordingOwner& owner) : registry{ MakeSeamTestRegistry() }
     {
         g_Runs.clear();
         g_NextGpuId = 1;
 
         // a stand-in address: the core passes the batch on and never reads through it
-        const cc::GpuSeam seam{ .Batch = reinterpret_cast<cc::GpuBatch*>(&batchStandIn), .Owner = &_owner };
+        const cc::GpuSeam seam{ .Batch = reinterpret_cast<cc::GpuBatch*>(&batchStandIn), .Owner = &owner };
         executor = std::make_unique<cc::Executor>(scheduler, registry, recipes, seam);
     }
 

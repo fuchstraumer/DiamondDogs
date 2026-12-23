@@ -127,6 +127,6 @@ private:
     bool started{ false };
 };
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_TIMING_FRAME_PACER_HPP

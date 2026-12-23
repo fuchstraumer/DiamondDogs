@@ -80,10 +80,10 @@ void PerspectiveCamera::Initialize(float fov, float near_plane, float far_plane,
     orientation = look_at(dir, upVector);
 }
 
-void PerspectiveCamera::LookAt(const glm::vec3& dir, const glm::vec3& up, const glm::vec3& _position)
+void PerspectiveCamera::LookAt(const glm::vec3& dir, const glm::vec3& up, const glm::vec3& position)
 {
     orientation = look_at(dir, up);
-    position = _position;
+    this->position = position;
 }
 
 float PerspectiveCamera::FarPlane() const noexcept {
@@ -138,13 +138,13 @@ glm::vec3 PerspectiveCamera::UpVector() const noexcept
     return glm::conjugate(orientation) * upDir;
 }
 
-void PerspectiveCamera::SetOrientation(glm::quat _orientation) {
-    orientation = std::move(_orientation);
+void PerspectiveCamera::SetOrientation(glm::quat orientation) {
+    this->orientation = std::move(orientation);
 }
 
-void PerspectiveCamera::SetPosition(glm::vec3 _pos) noexcept
+void PerspectiveCamera::SetPosition(glm::vec3 pos) noexcept
 {
-    position = std::move(_pos);
+    position = std::move(pos);
 }
 
 void PerspectiveCamera::SetNearPlane(float near_plane) noexcept

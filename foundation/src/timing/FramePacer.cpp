@@ -209,4 +209,4 @@ void FramePacer::waitForSchedule(FramePacerWait& result) noexcept
     result.Start = woke;
 }
 
-} // namespace foundation
+}

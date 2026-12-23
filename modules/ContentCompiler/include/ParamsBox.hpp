@@ -80,14 +80,14 @@ namespace cc
     {
     public:
         ParamsBox() noexcept = default;
-        ParamsBox(const ParamsBox& _other);
-        ParamsBox(ParamsBox&& _other) noexcept;
-        ParamsBox& operator=(const ParamsBox& _other);
-        ParamsBox& operator=(ParamsBox&& _other) noexcept;
+        ParamsBox(const ParamsBox& other);
+        ParamsBox(ParamsBox&& other) noexcept;
+        ParamsBox& operator=(const ParamsBox& other);
+        ParamsBox& operator=(ParamsBox&& other) noexcept;
         ~ParamsBox();
 
         template<foundation::reflect::DescribedStruct P>
-        [[nodiscard]] static ParamsBox Make(P _value);
+        [[nodiscard]] static ParamsBox Make(P value);
 
         [[nodiscard]] bool IsEmpty() const noexcept;
 
@@ -102,20 +102,20 @@ namespace cc
         template<typename P>
         [[nodiscard]] const P* As() const noexcept;
 
-        void Encode(foundation::content::CanonicalSink& _sink) const;
+        void Encode(foundation::content::CanonicalSink& sink) const;
         [[nodiscard]] std::optional<std::string> FindNaN() const;
 
     private:
-        ParamsBox(void* _data, const ParamsOps* _ops) noexcept;
+        ParamsBox(void* data, const ParamsOps* ops) noexcept;
 
         void* data{ nullptr };
         const ParamsOps* ops{ nullptr };
     };
 
     template<foundation::reflect::DescribedStruct P>
-    ParamsBox ParamsBox::Make(P _value)
+    ParamsBox ParamsBox::Make(P value)
     {
-        return ParamsBox{ new P(std::move(_value)), &detail::k_ParamsOps<P> };
+        return ParamsBox{ new P(std::move(value)), &detail::k_ParamsOps<P> };
     }
 
     template<typename P>

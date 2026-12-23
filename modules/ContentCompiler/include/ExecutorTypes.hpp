@@ -33,7 +33,7 @@ namespace cc
     class GpuArtifactOwner
     {
     public:
-        virtual void ReleaseGpuArtifact(GpuArtifactId _artifact) = 0;
+        virtual void ReleaseGpuArtifact(GpuArtifactId artifact) = 0;
 
     protected:
         GpuArtifactOwner() = default;
@@ -123,12 +123,12 @@ namespace cc
     class Inputs
     {
     public:
-        Inputs(const ArtifactTable& _table, std::span<const ArtifactRef> _refs) noexcept;
+        Inputs(const ArtifactTable& table, std::span<const ArtifactRef> refs) noexcept;
 
         [[nodiscard]] int32_t Count() const noexcept;
-        [[nodiscard]] bool Has(int32_t _slot) const noexcept;
+        [[nodiscard]] bool Has(int32_t slot) const noexcept;
         // The slot must have an artifact. The reference is valid until Run returns.
-        [[nodiscard]] const Artifact& Get(int32_t _slot) const;
+        [[nodiscard]] const Artifact& Get(int32_t slot) const;
 
     private:
         const ArtifactTable* table{ nullptr };
@@ -139,8 +139,8 @@ namespace cc
     class Context
     {
     public:
-        // _gpu is null when the executor has no GPU seam
-        Context(Quality _level, int32_t output_count, RecipeId _recipe, GpuBatch* _gpu);
+        // gpu is null when the executor has no GPU seam
+        Context(Quality level, int32_t output_count, RecipeId recipe, GpuBatch* gpu);
 
         [[nodiscard]] Quality Level() const noexcept;
         // the recipe that this run makes
@@ -149,8 +149,8 @@ namespace cc
         [[nodiscard]] GpuBatch* Gpu() const noexcept;
 
         // Each output of the kind needs exactly one artifact of the kind that the output declares.
-        void SetOutput(int32_t _output, Artifact _artifact);
-        void Report(Diagnostic _diagnostic);
+        void SetOutput(int32_t output, Artifact artifact);
+        void Report(Diagnostic diagnostic);
 
         // for the executor, after Run returns
         [[nodiscard]] std::span<Artifact> Outputs() noexcept;

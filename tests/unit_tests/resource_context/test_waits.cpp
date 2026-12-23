@@ -31,7 +31,7 @@ namespace
     class TimelineReleaseGuard
     {
     public:
-        TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& _timeline, uint64_t _final_value);
+        TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& timeline, uint64_t _final_value);
         ~TimelineReleaseGuard();
         TimelineReleaseGuard(const TimelineReleaseGuard&) = delete;
         TimelineReleaseGuard& operator=(const TimelineReleaseGuard&) = delete;
@@ -246,9 +246,9 @@ TEST_F(ResourceContextTest, TwoWaitsOnOneTimelineUseTheLargerValue)
 
 namespace
 {
-    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& _timeline, uint64_t _final_value) :
-        context{ _context },
-        timeline{ _timeline },
+    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& timeline, uint64_t _final_value) :
+        context{ context },
+        timeline{ timeline },
         finalValue{ _final_value }
     {}
 

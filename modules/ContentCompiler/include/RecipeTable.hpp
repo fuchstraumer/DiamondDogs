@@ -51,33 +51,33 @@ namespace cc
     {
     public:
         // The reference stays valid for the life of the table.
-        [[nodiscard]] const Recipe& Get(RecipeId _id) const;
-        [[nodiscard]] std::optional<RecipeId> Find(const foundation::content::RecipeKey& _key) const;
+        [[nodiscard]] const Recipe& Get(RecipeId id) const;
+        [[nodiscard]] std::optional<RecipeId> Find(const foundation::content::RecipeKey& key) const;
         [[nodiscard]] size_t Count() const noexcept;
 
         // the bytes that were hashed to make the key of this recipe
-        [[nodiscard]] std::span<const std::byte> CanonicalBytes(RecipeId _id) const;
+        [[nodiscard]] std::span<const std::byte> CanonicalBytes(RecipeId id) const;
 
         // Writes the canonical stream of a recipe and hashes it. The key depends on the keys of the inputs and
         // not on their ids, so a caller can prepare a whole graph before the table holds any of it.
-        [[nodiscard]] static PreparedRecipe Prepare(const KindRegistry& _registry, KindId _kind, Quality _level,
-                                                    const ParamsBox& _params,
-                                                    std::span<const foundation::content::RecipeInput> _inputs);
+        [[nodiscard]] static PreparedRecipe Prepare(const KindRegistry& registry, KindId kind, Quality level,
+                                                    const ParamsBox& params,
+                                                    std::span<const foundation::content::RecipeInput> inputs);
 
         // Returns the id of the recipe with this key and these bytes, nothing for a new key, or KeyCollision for
         // a stored key with other bytes. Changes nothing.
         [[nodiscard]] std::expected<std::optional<RecipeId>, Diagnostic>
-        Lookup(const foundation::content::RecipeKey& _key, std::span<const std::byte> _bytes) const;
+        Lookup(const foundation::content::RecipeKey& key, std::span<const std::byte> bytes) const;
 
         // Prepares the recipe, looks it up, and adds it when it is new. The sources of the inputs must be in this
         // table already, and each Output must be an index into the outputs of the source's kind.
-        std::expected<RecipeId, Diagnostic> Intern(const KindRegistry& _registry, KindId _kind,
-                                                   Quality _level, const ParamsBox& _params,
-                                                   std::span<const RecipeInputRef> _inputs);
+        std::expected<RecipeId, Diagnostic> Intern(const KindRegistry& registry, KindId kind,
+                                                   Quality level, const ParamsBox& params,
+                                                   std::span<const RecipeInputRef> inputs);
 
         // The step under Intern, for a caller that already has the key and the bytes. A test uses it to
         // force two different byte streams under one key.
-        std::expected<RecipeId, Diagnostic> InternComputed(Recipe _recipe, std::vector<std::byte> _bytes);
+        std::expected<RecipeId, Diagnostic> InternComputed(Recipe recipe, std::vector<std::byte> bytes);
 
     private:
         struct StoredRecipe
@@ -86,7 +86,7 @@ namespace cc
             std::vector<std::byte> Bytes;
         };
 
-        RecipeId append(Recipe _recipe, std::vector<std::byte> _bytes);
+        RecipeId append(Recipe recipe, std::vector<std::byte> bytes);
 
         // a deque, so that a reference from Get survives later growth
         std::deque<StoredRecipe> stored;

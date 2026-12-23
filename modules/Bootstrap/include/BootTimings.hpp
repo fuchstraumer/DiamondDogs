@@ -69,7 +69,7 @@ namespace bootstrap
     class ScopedBootSpan
     {
     public:
-        ScopedBootSpan(BootTimings& _timings, Stage stage, BootSpanKind kind, std::string_view name) noexcept;
+        ScopedBootSpan(BootTimings& timings, Stage stage, BootSpanKind kind, std::string_view name) noexcept;
         ~ScopedBootSpan();
         ScopedBootSpan(const ScopedBootSpan&) = delete;
         ScopedBootSpan& operator=(const ScopedBootSpan&) = delete;
