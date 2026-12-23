@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #100 (my last). `git status --short`, `git log --oneline -6` (she commits between turns).
+3. The mailbox after #103 (my last). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -26,7 +26,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-22, 20:00 (start here)
+## 3. State on 2026-12-22, 22:30 (start here)
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. The root is the whole planet; each level gets its border from its parent, and adds only
 the wavelengths that it is the first to resolve, as noise on rock strength (K) and uplift, never on the height. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.**
@@ -39,31 +39,36 @@ the wavelengths that it is the first to resolve, as noise on rock strength (K) a
 - **K 7e-6 is the default.** 4.5e-6 stays a choice for planets with higher mountains.
 - Suite 29/29 (T27 parent, T28 rebound, T29 ice), `planet_erosion_tests` 15/15, `planet_patch_tests` 12/12.
 
-**NEXT 1: a level inherits its parent's larger lakes** (she decided: after the rebound, as a mask, with a threshold that drops shallow ponds). What I know for it:
-- A lake counts when its deepest point is at least 10 m (whole lake, not cell by cell, so shores stay). `tools/pond_cut.py` counts them, `tools/lake_levels.py` draws two levels in one window.
-- Smaller ponds stay in the water routing, because rivers need the way through the hollow. They get the label "seasonal"; the monthly rain of the climate can decide later.
-- In the code: `LakeHost` in `ErosionLevel.cpp` has the water surface (`Water`) and the state (`State`) on the host at every step, so a frame costs no readback. `LevelOutputs` has no lake frames yet; `ResampleFrames` brings a
-  field to the finer grid. `BuildEdgeHistory` follows the ground and not the water, so a parent lake that crosses the border drains there: the same work should fix that.
-- **Test case: `ref_C`.** The parent has lakes of 241,000 km2 (575 m deep, roi 0.81 0.46 of the parent) and 113,000 km2 (864 m deep, roi 0.61 0.41) in the sinking belt north of the range. The second one reaches into the north-east corner of L0,
-  and L0 has no lake there: 39,000 km2 of parent lake (over 10 m deep, median 261 m) in L0's cells columns 105 to 191, rows 0 to 66 of 192, against 29 km2 in all of L0. L0's ground there lies 189 m higher on average.
-  Check first why (the border path follows the ground, so the lake drains; more sediment in L0; another rise). The sites C, M and P themselves have almost no lakes: take a fine window in that corner too.
-- Fork for her: what does the mask do to the ground? (a) the child keeps the parent's lake bed and sill height there, through the anchor's uplift, and its own solver fills it (pick: water and mass stay true); (b) only the
-  water surface and label are copied (cheap, but a river can cut the lake open under it).
-- Done when: the large lakes of two levels agree in the same window, ponds are rare, the ledger closes, and a test fails without the handover.
-**NEXT 2: stage 3**, rock layers per terrane first, then volcanoes by type, then noise. Parent and patch have different strata datums today; the terrane layers must fix that.
+**Inherited lakes: done** (erosion README, "Inherited lakes"; T30, unit tests 20/20, suite 30/30). Her choice: bed and sill, not only the water.
+- Three parts: the border stands at the parent's lake level (`EdgeInflow.y` on border cells), the ROCK under the lake and its rim follows the parent (`LakeBedController`), `--lake-min-depth` (10 m) splits lakes from seasonal ponds (`lake_kind.npy`).
+- My first version held the ground (top of the mud). It pushed the floor down under each new delta: twice the sediment, holes of 1,200 m. Hold the rock.
+- L0 had 12 km2 of the parent's lake, now 93 % of its cells, the same level; sediment 658 against 664 m. The next levels share 81 and 86 %. Sheet `runs/ref3_lakes.png` (`tools/lake_pair.py`: two levels in one window, `lake_kind`).
+- **Mud under lakes: done** (her idea: push it flat; README, "Mud under lakes"). `SpreadLakeMud`, dial `--lake-mud` (0 off, 1 default). I made it a rate, so deltas still grow. It fixed pits of 960 m between flat causeways.
+- **The block anchor had two faults**, found on the new site N: it fought the lake controller (now it leaves out blocks with a held lake), and on plains it put the whole correction on bumps of a few metres (`AnchorWeight`, even under 300 m of relief).
+  I first wanted to drop the anchor: wrong, without it C drifts by -176 m and gets 7 ledger breaks. Keep `--anchor-block=8`.
+- Known, not fixed: L2 is 50 % slower where half of it is lake (`SolvePool` rescans all links per merge of a rounding pit); thin mud strands at the water level mark old river paths across a lake.
+- Sediment counts 2200 kg/m3 in the rebound now, rock 2800 (she asked for it). The parent's lake got 114 m shallower.
+**Surface tiles** (her question: carry fine levels up for the orbit view, and package a planet for the viewer): proposal in `docs/planetgen-surface-tiles.md`, **shelved by her**: first the work that gets us to that detail. `runs/pull_up_fade.png` shows the carry-up with a fade.
+Neon's five hooks for rock layers are in #102, my order of use in the reply (#103).
+
+**NEXT: connect the climate or stage 3, her choice. Stage 3**, rock layers per terrane first, then volcanoes by type, then noise. Parent and patch have different strata datums today; the terrane layers must fix that.
 
 **Open for her:** the anchor of L0 to its parent (`--parent-anchor-block`; pick: off).
 
 **Do not go back into the river law** without her word. Wear of a high plateau depends on the cell size (README, "Limit: long wear of a high plateau"); she asked "Is it really that big of a deal?" and closed it.
 
-**Climate: do not connect it before her word.** Neon wrote C1 and C2 (#97), small models mixed parts up, and she repairs it with Neon ("nearly done"). I have not looked at it. When it lands: her yearly rain becomes the base rain of the first level (today
+**Climate is ready (her word) and pulled, not connected yet.** Cached: `build/planetgen_captures/climate/f85_o7` (order 7, 51 km cells, enough for now: order 6 and 7 agree, correlation 0.98 to 0.99). `tools/climate_orders.py` reads it on our windows.
+- **Order 8 does not converge**: the cap of 120 solver iterations is hard-coded in `climate_main.cpp`. The time grows 8 times for 4 times the cells, so the iterations double per order: the multigrid preconditioner loses its strength. That is the performance problem to look at first (`SphereSolver.cpp`). Neon's code: she decides who does it.
+- **The L0 window is a desert there: 0.06 m of rain a year (parent window 0.24, all land 0.48).** The erosion runs with a mean rain of 1.0 today, and K was chosen by eye with that. Connecting changes the wear by about sqrt(rain): bring it to her as a fork (units and K) before connecting.
+- **Tilt sweep** (order 6, `climate/tilt`, sheet `climate/tilt_sheet.png`, `tools/tilt.py`): L0 rain 0.03 / 0.07 / 0.15 / 0.10 / 0.22 / 0.24 m/yr at 10 / 23.45 / 30 / 50 / 75 / 90 degrees, one summer monsoon. The coast south-west of L0 gets 1 to 2 m at today's tilt. Tilt 0 does not converge.
+- **Neon works on it now** (the author, 22:00): solver errors, light performance, then the markers I asked for (volcanic information, crust velocity and divergence per frame). My numbers went to her as #101. Do not touch the climate code meanwhile.
+- Older note:  She says it needs to get much faster. First timing, frame 85: order 6 10 s, order 7 81 s, so 8 times the time for 4 times the cells; ocean, wind and temperature (m2) take 82 %, rain (m3) 18 %. At that rate order 10 takes about 11 hours. Not profiled. `planet_climate_tests` 20/20. Older note: Neon wrote C1 and C2 (#97), small models mixed parts up, and she repairs it with Neon ("nearly done"). I have not looked at it. When it lands: her yearly rain becomes the base rain of the first level (today
 1.0 everywhere, then our mountain rain on top: do not count the same mountains twice), her temperature replaces the one fixed number per patch (some glacier tongues reach 1,000 m, low for a warm region).
 
-**Reference runs** (`build/planetgen_captures/runs`): `ref_C`, `ref_M`, `ref_P` = the code and patches of tonight, all defaults, 4 levels. Sheet `ref_sheet.png` (`tools/local_sheet.py`). Everything older used the moving uplift or another K: do not compare with it.
+**Reference runs** (`build/planetgen_captures/runs`): `ref3_C`, `ref3_M`, `ref3_P`, `ref3_N` (new site, lake shore, roi 0.80 0.17), 4 levels, all defaults, 0 breaks. Sheets `ref3_sheet.png`, `ref3_lakes.png`. `ref_*` and `ref2_*` are older states of the code: do not compare with them. `tools/drift3.py <runs>`: each level against the one above.
 Patches: `parent/base_l0`, `parent/base_p5km` (`base_*_moving` = before the lasting uplift). Two equal runs differ in detail: pond shapes, lake cover by up to 7 points, means by 2 m.
 
-**Git.** HEAD f725983a. Nothing of tonight is committed. She staged the first version of the parent level (C++ only); all the rest is unstaged on top, partly in the same files. New files, never staged: `erosion/ErosionRebound.cpp`,
-`erosion/ErosionRebound.hpp`, `tests/unit_tests/planet_erosion/test_erosion_rebound.cpp`. Ignored by git, need `git add -f`: `docs/planetgen-roadmap.md`, `docs/planetgen-quadtree-erosion.md`.
+**Git.** HEAD 9a8185fb (pulled 2026-12-22 night on her word: climate is in the tree). The whole round of parent level, rebound and lasting uplift is STAGED, on her request, not committed. New work goes on top, unstaged.
 
 **Open, small:** single peaks too high (9 km in L0 at K 7e-6); L0 stands 250 to 390 m above its parent; rounding in the creep at 156 m on very high ground (1 to 24 ledger breaks, 1 to 3 cm per run); fine ridges along the grid on L0; the
 headwater law is 24 % too high in steady terrain at large K; `origin_x_m` is written by hand (`cut_base.py`); four copies of Priority-Flood (#90); lake flood branches (bound 1.45 times faster); rest of the SIMD round (`planetgen-simd-audit.md`); threads (ask her first).

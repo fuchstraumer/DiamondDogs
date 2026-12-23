@@ -139,8 +139,13 @@ app's own output (runs 25 to 28 are invalid, the sphere graph never became ready
 **2026-12-22, from her review of Graph::Write:** `FutureOfCopy` has no `const_cast` now (`FindFutureOfCopy`, a template on
 the graph type). She does not want `const_cast`. Verified clang-cl Debug, 0 validation lines: loom_tests 370, Compute,
 Image, Draw, View, Mesh, Async, Iterate, ContentGpu. Unstaged at the time of writing.
-**LoomComputeTest takes 175 s, and is not stuck:** `CheckBuffer` waits 5 s for each of 35 readback destroys and ignores
-the result (HOST_WRITES added 16). Give it a limit of 5 minutes, or fix the wait (offered to her).
+**DONE 2026-12-22: the slow Loom GPU tests.** A destroy waits for each registered consumer timeline, and only
+`ResourceContext::Tick` reads those, so a test that blocked on a destroy while its graph lived always ran the full 5 s.
+New fixture `tests/integration_tests/fixtures/DestroyAndWait.*` ticks while it waits, and a destroy that does not finish
+fails the test: use it for each read-back beside a live graph. ContentGpuTest does not wait: it ticks after the submit,
+so its destroy waits for a next submit that never comes. Times, Debug: LoomCompute 175 -> 0.6 s, ContentGpu 50 -> 0.4,
+LoomAsync 46 -> 0.7, LoomImage 25 -> 0.5, LoomDraw 20 -> 0.4, LoomView and LoomIterate 10 -> 0.4. Same output lines.
+
 **DONE 2026-12-22, her rules: the Vulkan `Tick.cpp` is split** (she committed Graph::Write as 521c17ce first; the split is
 not staged). `vulkan/src/tick/`: Targets, Polling, Uploads, Submit. `vulkan/src/record/`: Barriers, Passes,
 RasterRecording, RecordContext.cpp. One header per source file (she does not want one header for many files); the README's

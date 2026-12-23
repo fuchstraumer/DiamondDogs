@@ -29,7 +29,9 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     // Ocean cells keep their seafloor (bed and sediment) and get no uplift.
     if (!IsOceanCell(oceanBase) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
-        bed += (UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr;
+        const float rise = (UpliftRateIn[idx] + AnchorUIn[idx]) * Uniforms.UpliftScale * Uniforms.DtYr;
+        bed += rise;
+        RockRiseRW[idx] += rise;
         // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
         sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
         sed += BasinFillM(idx);
@@ -49,6 +51,9 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     SedimentDstRW[idx] = sed;
     TotalHRW[idx] = bed + sed + ice;
 }
+
+// Under this much cover the start surface shows basement in places.
+static const float k_BareCoverM = 500.0;
 
 // (K multiplier, D multiplier, talus tangent, scree tangent) of the strata at depth z. The model repeats its layer
 // sequence every period of depth; on its own that cut the same pair of benches every 270 m of relief, as concentric
@@ -111,6 +116,27 @@ internal float StrataJitter(float2 world_m, float dx_m)
     return sum;
 }
 
+// The rise of the rock at (x, y), or own_rise on an ocean or border cell, whose rock does not rise with the land.
+internal float RockRiseBeside(uint x, uint y, float own_rise)
+{
+    const uint idx = CellIndex(x, y, Uniforms.Width);
+    const bool isLand = !IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height);
+    return isLand ? RockRiseIn[idx] : own_rise;
+}
+
+// The rock under the layered cover. KMult is the strength of the rock at the surface when the first level started, so where the
+// basement lay bare then, KMult is the basement's own strength already.
+internal float4 BasementRockProps(StrataModel model, float cover_m)
+{
+    const StrataLayerRecord rec = model.Layers[min(model.Counts.y, 8u)];
+    const float wasCovered = saturate(cover_m / k_BareCoverM);
+    return float4(
+        lerp(1.0, max(rec.Rock.y, 1.0e-4), wasCovered),
+        lerp(1.0, max(rec.Rock.w, 1.0e-4), wasCovered),
+        tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad),
+        tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : (atan(Uniforms.DefaultScreeTan) / k_DegToRad), 5.0, 60.0) * k_DegToRad));
+}
+
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
 // dip-slope-capped talus tangent, and scree tangent.
 [shader("compute")]
@@ -135,7 +161,10 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
 
     if ((Uniforms.Flags & k_FlagUseStrata) != 0u)
     {
-        const StrataModel model = StrataModelIn[0];
+        StrataModel model = StrataModelIn[0];
+        // The basement comes from the rock that is gone, below, not from a height.
+        const bool hasBasement = model.Counts.z != 0u;
+        model.Counts.z = 0u;
         const float2 u = float2(
             Uniforms.OriginXM + (float(x) * Uniforms.DxM),
             Uniforms.OriginYM + (float(y) * Uniforms.DxM));
@@ -154,6 +183,11 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         const float2 gradH = float2(
             (spanX > 0.0) ? ((hR - hL) / spanX) : 0.0,
             (spanY > 0.0) ? ((hU - hD) / spanY) : 0.0);
+        // The layers travel with the rock: their heights are heights before the uplift. Uneven uplift tilts them.
+        const float rise = RockRiseIn[idx];
+        const float2 gradRise = float2(
+            (spanX > 0.0) ? ((RockRiseBeside(xp, y, rise) - RockRiseBeside(xm, y, rise)) / spanX) : 0.0,
+            (spanY > 0.0) ? ((RockRiseBeside(x, yp, rise) - RockRiseBeside(x, ym, rise)) / spanY) : 0.0);
 
         // Layers vary in thickness along strike, so the depth is jittered by world-space noise. A cell on a slope
         // spans |grad h| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
@@ -161,9 +195,11 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         // per cell turned near-flat layers into a terrace every two or three cells along each contour.
         const float meanThickM = StrataMeanThicknessM(model);
         const float depthJitterM = 0.6 * meanThickM * StrataJitter(u, Uniforms.DxM);
-        const float footprintHalfM = (0.15 * meanThickM) + (0.5 * length(gradH) * Uniforms.DxM);
-        const float z = BedrockHIn[idx] + depthJitterM;
-        const StrataSample sample = EvaluateStrata(model, u, z);
+        const float footprintHalfM = (0.15 * meanThickM) + (0.5 * length(gradH - gradRise) * Uniforms.DxM);
+        const float z = BedrockHIn[idx] - rise + depthJitterM;
+        StrataSample sample = EvaluateStrata(model, u, z);
+        const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise;
+        sample.BeddingNormal = normalize(float3(-bedSlope, 1.0));
         layerIdx = sample.Layer;
 
         float4 props = StrataRockProps(model, u, z);
@@ -178,6 +214,15 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         }
 
         props *= 0.2;
+
+        if (hasBasement)
+        {
+            const float cover = CoverThicknessIn[idx];
+            const float coverLeft = (cover > 0.0) ? (cover - WearHIn[idx] + depthJitterM) : -footprintHalfM;
+            const float bare = saturate(0.5 - (0.5 * coverLeft / footprintHalfM));
+            props = lerp(props, BasementRockProps(model, cover), bare);
+            layerIdx = (bare > 0.5) ? model.Counts.y : layerIdx;
+        }
 
         kEff = kBase * props.x;
         dEff = Uniforms.BaseDiffusivity * props.y;

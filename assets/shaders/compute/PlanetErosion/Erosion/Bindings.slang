@@ -81,6 +81,10 @@ ConstantBuffer<ErosionUniforms> Uniforms;
 [ls_resource_tags("SameAs:StrataModel")]
 StructuredBuffer<StrataModel> StrataModelIn;
 
+// The thickness of the layered cover on the basement when the first level started (m).
+[ls_resource_tags("SameAs:CoverThickness")]
+StructuredBuffer<float> CoverThicknessIn;
+
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;
 
@@ -132,8 +136,9 @@ StructuredBuffer<float> PrecipBaseIn;
 [ls_resource_tags("SameAs:OceanBase")]
 StructuredBuffer<float> OceanBaseIn;
 
-// Water (m2 of drainage area) and sediment (m3/yr) that enter across the patch border. Negative water on a border cell
-// closes it: the coarse level sends water in there, so none leaves (PinnedWater).
+// Water (m2 of drainage area) and sediment (m3/yr) that enter across the patch border, in the cells one in from it. On a
+// border cell, negative water closes it: the coarse level sends water in there, so none leaves. The second value is the level
+// of the coarse level's lake there, far below any ground without one (PinnedWater).
 [ls_resource_tags("SameAs:EdgeInflow")]
 StructuredBuffer<float2> EdgeInflowIn;
 
@@ -160,6 +165,12 @@ RWStructuredBuffer<float> IceHRW;
 StructuredBuffer<float> WearHIn;
 [ls_resource_tags("SameAs:WearH")]
 RWStructuredBuffer<float> WearHRW;
+
+// How far the rock of a cell rose since the first level started (m). BedrockH minus this is a height in the rock itself.
+[ls_resource_tags("SameAs:RockRise")]
+StructuredBuffer<float> RockRiseIn;
+[ls_resource_tags("SameAs:RockRise")]
+RWStructuredBuffer<float> RockRiseRW;
 
 [ls_resource_tags("SameAs:OceanBase")]
 RWStructuredBuffer<float> OceanBaseRW;

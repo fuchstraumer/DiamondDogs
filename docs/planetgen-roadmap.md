@@ -8,7 +8,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 | Stage | What | Who | Needs | Done when | State |
 |---|---|---|---|---|---|
 | 0 | Baseline: planet run, new patches, reference runs, erosion knobs | author decides, Neon runs, Opus cuts | the author's choice | six sites have a reference set | **done** |
-| 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22; inherited lakes are next** |
+| 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
 | 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
 | 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter done; rest planned |
 | 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
@@ -16,7 +16,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 | 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
 | 7 | Two grain sizes, waves, wind | Opus | 6, C2 | sand and mud separate; sand seas form | research ready |
 | 8 | On screen: PlanetView tiles, live preview, artist controls | author designs streaming | 6 | she can fly over an eroded planet | open |
-| C1, C2 | Climate (Neon's lane, runs beside 0 to 5) | Neon | - | C1: yearly rain in m/yr and temperature on the sphere. C2: monthly, and per tile | **written by Neon (#97), not committed, not looked at by Opus** |
+| C1, C2 | Climate (Neon's lane, runs beside 0 to 5) | Neon | - | C1: yearly rain in m/yr and temperature on the sphere. C2: monthly, and per tile | **written by Neon, pulled 2026-12-22, not connected; order 7 is enough for now, order 8 does not converge** |
 
 ## Stage 0. Baseline (done 2026-12-22)
 
@@ -49,7 +49,7 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
    - Open: the rock layers of parent and patch have different datums (`strata_model.json` per folder); one shared model takes the gap from 215 to 157 m. Solve it with the terrane layers (stage 3).
    - **Lakes between levels** (the author asked, `runs/lake_levels_ice.png`, tool `tools/lake_levels.py`): the ice was not handed to the next level; fixed, test T29. Ponds on plains do not repeat between
      two runs of one level either (README). For tiles that a viewer zooms into, that is a jump. **Decided by the author: hand the parent's larger lakes down, after the rebound**, as a mask, with a threshold that drops shallow ponds (a 4 m pond is "hardly worth it", many are seasonal). Pick for the threshold: a lake counts when its deepest point is at least 10 m (`tools/pond_cut.py`: D at 312 m goes from 127 to 37 lakes and keeps 99 % of the water; D at 156 m from 136 to 16, 73 %).
-     The smaller ones stay in the water routing and get the label "seasonal"; the monthly rain of the climate can decide it later. Not built. A parent lake that crosses the border also drains there (known limit). C at the 156 m
+     The smaller ones stay in the water routing and get the label "seasonal"; the monthly rain of the climate can decide it later. **Built 2026-12-22 night** (README, "Inherited lakes"): border at the parent's lake level, the rock under the lake follows the parent, 93 % of the lake cells shared. With it: mud levels out under lakes (`--lake-mud`). The sea floor of stage 4 can start from the same routine. C at the 156 m
      level shows one ledger break by rounding in the diffusion (6e-5 of the volume moved).
    - New sites on the new range and a new reference set: `ref_{C,M,P}`, sheet `ref_sheet.png` (stage 2).
 

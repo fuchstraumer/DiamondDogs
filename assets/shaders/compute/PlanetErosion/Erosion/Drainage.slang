@@ -18,11 +18,16 @@ internal float FillStartWater(uint idx, float g, float lift_scale)
 // Water surface of a closed border cell, far above any ground. ErosionTypes.hpp has the same value (k_BorderWallM).
 static const float k_BorderWallM = 1.0e5;
 
-// The water surface of an ocean or border cell: its ground, or a wall where the border is closed.
-internal float PinnedWater(uint idx, float ground_h)
+// The water surface of an ocean or border cell: its ground, the level of the coarse level's lake that stands on the border, or
+// a wall where the border is closed.
+internal float PinnedWater(uint idx, float ground_h, bool on_border)
 {
-    const bool closed = !IsOceanCell(OceanBaseIn[idx]) && (EdgeInflowIn[idx].x < 0.0);
-    return closed ? k_BorderWallM : ground_h;
+    if (!on_border || IsOceanCell(OceanBaseIn[idx]))
+    {
+        return ground_h;
+    }
+
+    return (EdgeInflowIn[idx].x < 0.0) ? k_BorderWallM : max(ground_h, EdgeInflowIn[idx].y);
 }
 
 internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
@@ -34,8 +39,9 @@ internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
 
     const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
     const float g = TotalHIn[idx];
-    const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
-    return pinned ? PinnedWater(idx, g) : FillStartWater(idx, g, lift_scale);
+    const bool onBorder = IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
+    const bool pinned = IsOceanCell(OceanBaseIn[idx]) || onBorder;
+    return pinned ? PinnedWater(idx, g, onBorder) : FillStartWater(idx, g, lift_scale);
 }
 
 internal void FillTile(uint3 group_id, uint3 local_tid, float lift_scale)
@@ -71,9 +77,10 @@ internal void FillTile(uint3 group_id, uint3 local_tid, float lift_scale)
         {
             const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
             const float g = TotalHIn[idx];
-            const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
+            const bool onBorder = IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
+            const bool pinned = IsOceanCell(OceanBaseIn[idx]) || onBorder;
             ground[r] = g;
-            water[r] = pinned ? PinnedWater(idx, g) : FillStartWater(idx, g, lift_scale);
+            water[r] = pinned ? PinnedWater(idx, g, onBorder) : FillStartWater(idx, g, lift_scale);
 
             if (pinned)
             {
