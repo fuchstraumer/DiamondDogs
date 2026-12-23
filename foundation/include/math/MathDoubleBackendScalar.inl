@@ -417,6 +417,413 @@ DD_MATH_FORCEINLINE DoubleSinCosResult SinCos(DoubleVector radians) noexcept
 }
 
 // ============================================================================
+// VectorMaskD::LoadBytes & IntVector4 (Scalar)
+// ============================================================================
+
+DD_MATH_FORCEINLINE VectorMaskD VectorMaskD::LoadBytes(const uint8_t* ptr) noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(ptr[0] != 0u),
+        detail::BoolToMask64(ptr[1] != 0u),
+        detail::BoolToMask64(ptr[2] != 0u),
+        detail::BoolToMask64(ptr[3] != 0u)
+    } };
+}
+
+namespace detail
+{
+
+    // signed overflow is undefined, so the wrapping operations go through uint32_t
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4Add(int32_t a, int32_t b) noexcept
+    {
+        return static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
+    }
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4Subtract(int32_t a, int32_t b) noexcept
+    {
+        return static_cast<int32_t>(static_cast<uint32_t>(a) - static_cast<uint32_t>(b));
+    }
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4Multiply(int32_t a, int32_t b) noexcept
+    {
+        return static_cast<int32_t>(static_cast<uint32_t>(a) * static_cast<uint32_t>(b));
+    }
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4ShiftLeft(int32_t value, int32_t count) noexcept
+    {
+        const uint32_t bits = static_cast<uint32_t>(count);
+        return (bits > 31u) ? 0 : static_cast<int32_t>(static_cast<uint32_t>(value) << bits);
+    }
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4ShiftRight(int32_t value, int32_t count) noexcept
+    {
+        const uint32_t bits = static_cast<uint32_t>(count);
+        return value >> ((bits > 31u) ? 31u : bits);
+    }
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4ShiftRightLogical(int32_t value, int32_t count) noexcept
+    {
+        const uint32_t bits = static_cast<uint32_t>(count);
+        return (bits > 31u) ? 0 : static_cast<int32_t>(static_cast<uint32_t>(value) >> bits);
+    }
+}
+
+DD_MATH_FORCEINLINE IntVector4::IntVector4() noexcept : data{ 0, 0, 0, 0 } {}
+
+DD_MATH_FORCEINLINE IntVector4::IntVector4(int32_t x, int32_t y, int32_t z, int32_t w) noexcept
+    : data{ x, y, z, w }
+{
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Zero() noexcept
+{
+    return IntVector4{};
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Replicate(int32_t scalar) noexcept
+{
+    return IntVector4{ scalar, scalar, scalar, scalar };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Load(const int32_t* ptr) noexcept
+{
+    return IntVector4{ ptr[0], ptr[1], ptr[2], ptr[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::LoadBytes(const uint8_t* ptr) noexcept
+{
+    return IntVector4{ ptr[0], ptr[1], ptr[2], ptr[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Gather(const int32_t* base, IntVector4 index) noexcept
+{
+    return IntVector4{ base[index.data[0]], base[index.data[1]], base[index.data[2]], base[index.data[3]] };
+}
+
+DD_MATH_FORCEINLINE void IntVector4::Store(int32_t* ptr) const noexcept
+{
+    ptr[0] = data[0];
+    ptr[1] = data[1];
+    ptr[2] = data[2];
+    ptr[3] = data[3];
+}
+
+DD_MATH_FORCEINLINE void IntVector4::StoreBytes(uint8_t* ptr) const noexcept
+{
+    ptr[0] = static_cast<uint8_t>(data[0]);
+    ptr[1] = static_cast<uint8_t>(data[1]);
+    ptr[2] = static_cast<uint8_t>(data[2]);
+    ptr[3] = static_cast<uint8_t>(data[3]);
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator+(IntVector4 rhs) const noexcept
+{
+    return IntVector4{
+        detail::Int4Add(data[0], rhs.data[0]),
+        detail::Int4Add(data[1], rhs.data[1]),
+        detail::Int4Add(data[2], rhs.data[2]),
+        detail::Int4Add(data[3], rhs.data[3])
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator-(IntVector4 rhs) const noexcept
+{
+    return IntVector4{
+        detail::Int4Subtract(data[0], rhs.data[0]),
+        detail::Int4Subtract(data[1], rhs.data[1]),
+        detail::Int4Subtract(data[2], rhs.data[2]),
+        detail::Int4Subtract(data[3], rhs.data[3])
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator*(IntVector4 rhs) const noexcept
+{
+    return IntVector4{
+        detail::Int4Multiply(data[0], rhs.data[0]),
+        detail::Int4Multiply(data[1], rhs.data[1]),
+        detail::Int4Multiply(data[2], rhs.data[2]),
+        detail::Int4Multiply(data[3], rhs.data[3])
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator&(IntVector4 rhs) const noexcept
+{
+    return IntVector4{ data[0] & rhs.data[0], data[1] & rhs.data[1], data[2] & rhs.data[2], data[3] & rhs.data[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator|(IntVector4 rhs) const noexcept
+{
+    return IntVector4{ data[0] | rhs.data[0], data[1] | rhs.data[1], data[2] | rhs.data[2], data[3] | rhs.data[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator^(IntVector4 rhs) const noexcept
+{
+    return IntVector4{ data[0] ^ rhs.data[0], data[1] ^ rhs.data[1], data[2] ^ rhs.data[2], data[3] ^ rhs.data[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::operator~() const noexcept
+{
+    return IntVector4{ ~data[0], ~data[1], ~data[2], ~data[3] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::ShiftLeft(int32_t count) const noexcept
+{
+    return IntVector4{
+        detail::Int4ShiftLeft(data[0], count),
+        detail::Int4ShiftLeft(data[1], count),
+        detail::Int4ShiftLeft(data[2], count),
+        detail::Int4ShiftLeft(data[3], count)
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::ShiftRight(int32_t count) const noexcept
+{
+    return IntVector4{
+        detail::Int4ShiftRight(data[0], count),
+        detail::Int4ShiftRight(data[1], count),
+        detail::Int4ShiftRight(data[2], count),
+        detail::Int4ShiftRight(data[3], count)
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::ShiftRightLogical(int32_t count) const noexcept
+{
+    return IntVector4{
+        detail::Int4ShiftRightLogical(data[0], count),
+        detail::Int4ShiftRightLogical(data[1], count),
+        detail::Int4ShiftRightLogical(data[2], count),
+        detail::Int4ShiftRightLogical(data[3], count)
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Min(IntVector4 other) const noexcept
+{
+    return IntVector4{
+        (data[0] < other.data[0]) ? data[0] : other.data[0],
+        (data[1] < other.data[1]) ? data[1] : other.data[1],
+        (data[2] < other.data[2]) ? data[2] : other.data[2],
+        (data[3] < other.data[3]) ? data[3] : other.data[3]
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Max(IntVector4 other) const noexcept
+{
+    return IntVector4{
+        (data[0] > other.data[0]) ? data[0] : other.data[0],
+        (data[1] > other.data[1]) ? data[1] : other.data[1],
+        (data[2] > other.data[2]) ? data[2] : other.data[2],
+        (data[3] > other.data[3]) ? data[3] : other.data[3]
+    };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD IntVector4::CompareEqual(IntVector4 other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] == other.data[0]),
+        detail::BoolToMask64(data[1] == other.data[1]),
+        detail::BoolToMask64(data[2] == other.data[2]),
+        detail::BoolToMask64(data[3] == other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD IntVector4::CompareNotEqual(IntVector4 other) const noexcept
+{
+    return ~CompareEqual(other);
+}
+
+DD_MATH_FORCEINLINE VectorMaskD IntVector4::CompareGreater(IntVector4 other) const noexcept
+{
+    return VectorMaskD{ {
+        detail::BoolToMask64(data[0] > other.data[0]),
+        detail::BoolToMask64(data[1] > other.data[1]),
+        detail::BoolToMask64(data[2] > other.data[2]),
+        detail::BoolToMask64(data[3] > other.data[3])
+    } };
+}
+
+DD_MATH_FORCEINLINE VectorMaskD IntVector4::CompareLess(IntVector4 other) const noexcept
+{
+    return other.CompareGreater(*this);
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector4::HorizontalSum() const noexcept
+{
+    const int32_t xz = detail::Int4Add(data[0], data[2]);
+    const int32_t yw = detail::Int4Add(data[1], data[3]);
+    return detail::Int4Add(xz, yw);
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector4::HorizontalMin() const noexcept
+{
+    const IntVector4 pairs = Min(IntVector4{ data[2], data[3], data[0], data[1] });
+    return (pairs.data[0] < pairs.data[1]) ? pairs.data[0] : pairs.data[1];
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector4::HorizontalMax() const noexcept
+{
+    const IntVector4 pairs = Max(IntVector4{ data[2], data[3], data[0], data[1] });
+    return (pairs.data[0] > pairs.data[1]) ? pairs.data[0] : pairs.data[1];
+}
+
+DD_MATH_FORCEINLINE IntVector4 Select(VectorMaskD mask, IntVector4 when_clear, IntVector4 when_set) noexcept
+{
+    const auto& m = mask.Data();
+    const auto& c = when_clear.Data();
+    const auto& s = when_set.Data();
+    return IntVector4{
+        (m[0] != 0u) ? s[0] : c[0],
+        (m[1] != 0u) ? s[1] : c[1],
+        (m[2] != 0u) ? s[2] : c[2],
+        (m[3] != 0u) ? s[3] : c[3]
+    };
+}
+
+// ============================================================================
+// DoubleVector conversions, rounding & horizontal ops (Scalar)
+// ============================================================================
+
+namespace detail
+{
+
+    [[nodiscard]] DD_MATH_FORCEINLINE int32_t Int4FromDouble(double value) noexcept
+    {
+        // NaN and out-of-range give INT32_MIN, as cvttpd does
+        const bool fits = (value > -2147483649.0) && (value < 2147483648.0);
+        return fits ? static_cast<int32_t>(value) : INT32_MIN;
+    }
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::FromInt(IntVector4 value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{
+        static_cast<double>(v[0]),
+        static_cast<double>(v[1]),
+        static_cast<double>(v[2]),
+        static_cast<double>(v[3])
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::FromUInt(IntVector4 value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{
+        static_cast<double>(static_cast<uint32_t>(v[0])),
+        static_cast<double>(static_cast<uint32_t>(v[1])),
+        static_cast<double>(static_cast<uint32_t>(v[2])),
+        static_cast<double>(static_cast<uint32_t>(v[3]))
+    };
+}
+
+DD_MATH_FORCEINLINE IntVector4 DoubleVector::ToInt() const noexcept
+{
+    return IntVector4{
+        detail::Int4FromDouble(data[0]),
+        detail::Int4FromDouble(data[1]),
+        detail::Int4FromDouble(data[2]),
+        detail::Int4FromDouble(data[3])
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Gather(const double* base, IntVector4 index) noexcept
+{
+    const auto& i = index.Data();
+    return DoubleVector{ base[i[0]], base[i[1]], base[i[2]], base[i[3]] };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::GatherFloat(const float* base, IntVector4 index) noexcept
+{
+    const auto& i = index.Data();
+    return DoubleVector{
+        static_cast<double>(base[i[0]]),
+        static_cast<double>(base[i[1]]),
+        static_cast<double>(base[i[2]]),
+        static_cast<double>(base[i[3]])
+    };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Floor() const noexcept
+{
+    return DoubleVector{ std::floor(data[0]), std::floor(data[1]), std::floor(data[2]), std::floor(data[3]) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Truncate() const noexcept
+{
+    return DoubleVector{ std::trunc(data[0]), std::trunc(data[1]), std::trunc(data[2]), std::trunc(data[3]) };
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::RoundHalfAway() const noexcept
+{
+    return DoubleVector{ std::round(data[0]), std::round(data[1]), std::round(data[2]), std::round(data[3]) };
+}
+
+DD_MATH_FORCEINLINE double DoubleVector::HorizontalSum() const noexcept
+{
+    return (data[0] + data[2]) + (data[1] + data[3]);
+}
+
+DD_MATH_FORCEINLINE double DoubleVector::HorizontalMin() const noexcept
+{
+    const double xz = (data[0] < data[2]) ? data[0] : data[2];
+    const double yw = (data[1] < data[3]) ? data[1] : data[3];
+    return (xz < yw) ? xz : yw;
+}
+
+DD_MATH_FORCEINLINE double DoubleVector::HorizontalMax() const noexcept
+{
+    const double xz = (data[0] > data[2]) ? data[0] : data[2];
+    const double yw = (data[1] > data[3]) ? data[1] : data[3];
+    return (xz > yw) ? xz : yw;
+}
+
+// ============================================================================
+// Exp, Log, Pow, ASin, ACos, ATan2 (Scalar: std:: per lane)
+// ============================================================================
+
+inline DoubleVector Exp(DoubleVector value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{ std::exp(v[0]), std::exp(v[1]), std::exp(v[2]), std::exp(v[3]) };
+}
+
+inline DoubleVector Log(DoubleVector value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{ std::log(v[0]), std::log(v[1]), std::log(v[2]), std::log(v[3]) };
+}
+
+inline DoubleVector Pow(DoubleVector base, DoubleVector exponent) noexcept
+{
+    const auto& b = base.Data();
+    const auto& e = exponent.Data();
+    return DoubleVector{ std::pow(b[0], e[0]), std::pow(b[1], e[1]), std::pow(b[2], e[2]), std::pow(b[3], e[3]) };
+}
+
+inline DoubleVector ACos(DoubleVector value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{ std::acos(v[0]), std::acos(v[1]), std::acos(v[2]), std::acos(v[3]) };
+}
+
+inline DoubleVector ASin(DoubleVector value) noexcept
+{
+    const auto& v = value.Data();
+    return DoubleVector{ std::asin(v[0]), std::asin(v[1]), std::asin(v[2]), std::asin(v[3]) };
+}
+
+inline DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept
+{
+    const auto& ys = y.Data();
+    const auto& xs = x.Data();
+    return DoubleVector{
+        std::atan2(ys[0], xs[0]),
+        std::atan2(ys[1], xs[1]),
+        std::atan2(ys[2], xs[2]),
+        std::atan2(ys[3], xs[3])
+    };
+}
+
+// ============================================================================
 // DoubleVector3x4 & DoubleFrustumSoA (Scalar)
 // ============================================================================
 
@@ -524,6 +931,18 @@ DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::MultiplyAdd(
 DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::Dot(const DoubleVector3x4& other) const noexcept
 {
     return z.MultiplyAdd(other.z, y.MultiplyAdd(other.y, x * other.x));
+}
+
+DD_MATH_FORCEINLINE DoubleVector3x4 DoubleVector3x4::Cross(const DoubleVector3x4& other) const noexcept
+{
+    const DoubleVector negatedZy = -(z * other.y);
+    const DoubleVector negatedXz = -(x * other.z);
+    const DoubleVector negatedYx = -(y * other.x);
+    return DoubleVector3x4{
+        y.MultiplyAdd(other.z, negatedZy),
+        z.MultiplyAdd(other.x, negatedXz),
+        x.MultiplyAdd(other.y, negatedYx)
+    };
 }
 
 DD_MATH_FORCEINLINE DoubleVector DoubleVector3x4::LengthSq() const noexcept

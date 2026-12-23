@@ -81,6 +81,14 @@ DD_MATH_FORCEINLINE uint32_t VectorMask8::LaneBits() const noexcept
     return bits;
 }
 
+DD_MATH_FORCEINLINE void VectorMask8::StoreBytes(uint8_t* ptr) const noexcept
+{
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        ptr[i] = data[i] ? 1u : 0u;
+    }
+}
+
 DD_MATH_FORCEINLINE IntVector8::IntVector8() noexcept : data{} {}
 
 DD_MATH_FORCEINLINE IntVector8 IntVector8::Zero() noexcept
@@ -219,6 +227,165 @@ DD_MATH_FORCEINLINE VectorMask8 IntVector8::CompareGreater(IntVector8 other) con
     for (size_t i = 0u; i < 8u; ++i)
     {
         result.data[i] = data[i] > other.data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::operator*(IntVector8 rhs) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        const uint32_t product = static_cast<uint32_t>(data[i]) * static_cast<uint32_t>(rhs.data[i]);
+        result.data[i] = static_cast<int32_t>(product);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::operator&(IntVector8 rhs) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] & rhs.data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::operator|(IntVector8 rhs) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] | rhs.data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::operator^(IntVector8 rhs) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] ^ rhs.data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::operator~() const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = ~data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::ShiftLeft(int32_t count) const noexcept
+{
+    const uint32_t shift = static_cast<uint32_t>(count);
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = (shift < 32u) ? static_cast<int32_t>(static_cast<uint32_t>(data[i]) << shift) : 0;
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::ShiftRight(int32_t count) const noexcept
+{
+    // a shift by 31 leaves only the sign, which is what a larger count gives
+    const uint32_t shift = std::min(static_cast<uint32_t>(count), 31u);
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] >> shift;
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::ShiftRightLogical(int32_t count) const noexcept
+{
+    const uint32_t shift = static_cast<uint32_t>(count);
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = (shift < 32u) ? static_cast<int32_t>(static_cast<uint32_t>(data[i]) >> shift) : 0;
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Min(IntVector8 other) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = std::min(data[i], other.data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Max(IntVector8 other) const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = std::max(data[i], other.data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector8::HorizontalSum() const noexcept
+{
+    uint32_t sum = 0u;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        sum += static_cast<uint32_t>(data[i]);
+    }
+
+    return static_cast<int32_t>(sum);
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector8::HorizontalMin() const noexcept
+{
+    return std::ranges::min(data);
+}
+
+DD_MATH_FORCEINLINE int32_t IntVector8::HorizontalMax() const noexcept
+{
+    return std::ranges::max(data);
+}
+
+DD_MATH_FORCEINLINE VectorMask8 IntVector8::CompareLess(IntVector8 other) const noexcept
+{
+    VectorMask8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] < other.data[i];
     }
 
     return result;
@@ -467,6 +634,87 @@ DD_MATH_FORCEINLINE VectorMask8 FloatVector8::CompareGreaterOrEqual(FloatVector8
     return result;
 }
 
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::operator-() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = -data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Floor() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = std::floor(data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::RoundHalfAway() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = std::round(data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE IntVector8 FloatVector8::ToInt() const noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = static_cast<int32_t>(data[i]);
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE VectorMask8 FloatVector8::CompareNotEqual(FloatVector8 other) const noexcept
+{
+    VectorMask8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = data[i] != other.data[i];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE float FloatVector8::HorizontalSum() const noexcept
+{
+    const float evens = (data[0] + data[4]) + (data[2] + data[6]);
+    const float odds = (data[1] + data[5]) + (data[3] + data[7]);
+    return evens + odds;
+}
+
+DD_MATH_FORCEINLINE float FloatVector8::HorizontalMin() const noexcept
+{
+    const float evens = std::min(std::min(data[0], data[4]), std::min(data[2], data[6]));
+    const float odds = std::min(std::min(data[1], data[5]), std::min(data[3], data[7]));
+    return std::min(evens, odds);
+}
+
+DD_MATH_FORCEINLINE float FloatVector8::HorizontalMax() const noexcept
+{
+    const float evens = std::max(std::max(data[0], data[4]), std::max(data[2], data[6]));
+    const float odds = std::max(std::max(data[1], data[5]), std::max(data[3], data[7]));
+    return std::max(evens, odds);
+}
+
 DD_MATH_FORCEINLINE FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept
 {
     FloatVector8 result;
@@ -489,6 +737,58 @@ DD_MATH_FORCEINLINE IntVector8 Select(VectorMask8 mask, IntVector8 when_clear, I
     }
 
     return result;
+}
+
+DD_MATH_FORCEINLINE FloatVector8x2 LoadInterleaved2(const float* ptr) noexcept
+{
+    FloatVector8x2 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.First.data[i] = ptr[(2u * i)];
+        result.Second.data[i] = ptr[(2u * i) + 1u];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE FloatVector8x4 LoadInterleaved4(const float* ptr) noexcept
+{
+    FloatVector8x4 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.First.data[i] = ptr[(4u * i)];
+        result.Second.data[i] = ptr[(4u * i) + 1u];
+        result.Third.data[i] = ptr[(4u * i) + 2u];
+        result.Fourth.data[i] = ptr[(4u * i) + 3u];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE void StoreInterleaved2(float* ptr, FloatVector8 first, FloatVector8 second) noexcept
+{
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        ptr[(2u * i)] = first.data[i];
+        ptr[(2u * i) + 1u] = second.data[i];
+    }
+}
+
+DD_MATH_FORCEINLINE void StoreInterleaved4(float* ptr,
+                                           FloatVector8 first,
+                                           FloatVector8 second,
+                                           FloatVector8 third,
+                                           FloatVector8 fourth) noexcept
+{
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        ptr[(4u * i)] = first.data[i];
+        ptr[(4u * i) + 1u] = second.data[i];
+        ptr[(4u * i) + 2u] = third.data[i];
+        ptr[(4u * i) + 3u] = fourth.data[i];
+    }
 }
 
 }

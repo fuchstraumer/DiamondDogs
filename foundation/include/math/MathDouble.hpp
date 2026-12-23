@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 
 // Autodetects AVX2; override with DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR
 #if defined(DD_MATH_DOUBLE_FORCE_AVX2) && defined(DD_MATH_DOUBLE_FORCE_SCALAR)
@@ -20,6 +22,7 @@
 #endif
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
+    #include "math/MathPolynomials.hpp"
     #include <immintrin.h>
     #if defined(__FMA__) || (defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__))
         #define DD_MATH_DOUBLE_HAS_FMA 1
@@ -43,6 +46,7 @@ struct VectorMaskD;
 struct DoubleSinCosResult;
 struct DoubleVector3x4;
 struct DoubleFrustumSoA;
+struct IntVector4;
 
 struct Double2
 {
@@ -310,6 +314,9 @@ public:
     [[nodiscard]] static VectorMaskD AllSet() noexcept;
     [[nodiscard]] static VectorMaskD AllClear() noexcept;
 
+    // A lane is set where its byte is not 0. Reads 4 bytes.
+    [[nodiscard]] static VectorMaskD LoadBytes(const uint8_t* ptr) noexcept;
+
 private:
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     __m256d data;
@@ -317,6 +324,67 @@ private:
     std::array<uint64_t, 4> data;
 #endif
 };
+
+// Four int32 lanes, the partner of DoubleVector. + - * and left shifts wrap.
+struct alignas(16) IntVector4
+{
+public:
+    IntVector4() noexcept;
+    IntVector4(int32_t x, int32_t y, int32_t z, int32_t w) noexcept;
+
+#if DD_MATH_DOUBLE_BACKEND_AVX2
+    explicit IntVector4(__m128i vec) noexcept : data{ vec } {}
+    [[nodiscard]] __m128i Data() const noexcept { return data; }
+#else
+    explicit IntVector4(const std::array<int32_t, 4>& vec) noexcept : data{ vec } {}
+    [[nodiscard]] const std::array<int32_t, 4>& Data() const noexcept { return data; }
+#endif
+
+    [[nodiscard]] static IntVector4 Zero() noexcept;
+    [[nodiscard]] static IntVector4 Replicate(int32_t scalar) noexcept;
+    // No alignment requirement. The byte forms zero-extend and truncate 4 bytes.
+    [[nodiscard]] static IntVector4 Load(const int32_t* ptr) noexcept;
+    [[nodiscard]] static IntVector4 LoadBytes(const uint8_t* ptr) noexcept;
+    // Lane i reads base[index lane i].
+    [[nodiscard]] static IntVector4 Gather(const int32_t* base, IntVector4 index) noexcept;
+    void Store(int32_t* ptr) const noexcept;
+    void StoreBytes(uint8_t* ptr) const noexcept;
+
+    [[nodiscard]] IntVector4 operator+(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator-(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator*(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator&(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator|(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator^(IntVector4 rhs) const noexcept;
+    [[nodiscard]] IntVector4 operator~() const noexcept;
+
+    // A count outside [0, 31] shifts every bit out. ShiftRight keeps the sign, ShiftRightLogical does not.
+    [[nodiscard]] IntVector4 ShiftLeft(int32_t count) const noexcept;
+    [[nodiscard]] IntVector4 ShiftRight(int32_t count) const noexcept;
+    [[nodiscard]] IntVector4 ShiftRightLogical(int32_t count) const noexcept;
+
+    [[nodiscard]] IntVector4 Min(IntVector4 other) const noexcept;
+    [[nodiscard]] IntVector4 Max(IntVector4 other) const noexcept;
+
+    [[nodiscard]] VectorMaskD CompareEqual(IntVector4 other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareNotEqual(IntVector4 other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareGreater(IntVector4 other) const noexcept;
+    [[nodiscard]] VectorMaskD CompareLess(IntVector4 other) const noexcept;
+
+    [[nodiscard]] int32_t HorizontalSum() const noexcept;
+    [[nodiscard]] int32_t HorizontalMin() const noexcept;
+    [[nodiscard]] int32_t HorizontalMax() const noexcept;
+
+private:
+#if DD_MATH_DOUBLE_BACKEND_AVX2
+    __m128i data;
+#else
+    std::array<int32_t, 4> data;
+#endif
+};
+
+// Set lanes take when_set, clear lanes take when_clear.
+[[nodiscard]] IntVector4 Select(VectorMaskD mask, IntVector4 when_clear, IntVector4 when_set) noexcept;
 
 struct alignas(32) DoubleVector
 {
@@ -412,6 +480,26 @@ public:
     [[nodiscard]] VectorMaskD CompareGreaterOrEqual(DoubleVector other) const noexcept;
     [[nodiscard]] VectorMaskD IsNaN() const noexcept;
 
+    [[nodiscard]] static DoubleVector FromInt(IntVector4 value) noexcept;
+    // Each lane is read as a uint32_t. The conversion is exact.
+    [[nodiscard]] static DoubleVector FromUInt(IntVector4 value) noexcept;
+    // Truncates toward zero. A NaN, or a value outside the int32_t range, gives INT32_MIN.
+    [[nodiscard]] IntVector4 ToInt() const noexcept;
+    // Lane i reads base[index lane i]. GatherFloat converts to double.
+    [[nodiscard]] static DoubleVector Gather(const double* base, IntVector4 index) noexcept;
+    [[nodiscard]] static DoubleVector GatherFloat(const float* base, IntVector4 index) noexcept;
+
+    [[nodiscard]] DoubleVector Floor() const noexcept;
+    [[nodiscard]] DoubleVector Truncate() const noexcept;
+    // The same as std::round: a half goes away from zero.
+    [[nodiscard]] DoubleVector RoundHalfAway() const noexcept;
+
+    // (x + z) + (y + w) in both backends, the order of the AVX2 Dot<4>.
+    [[nodiscard]] double HorizontalSum() const noexcept;
+    // Min(Min(x, z), Min(y, w)) and the same for Max, so a NaN or a signed zero follows the lane order.
+    [[nodiscard]] double HorizontalMin() const noexcept;
+    [[nodiscard]] double HorizontalMax() const noexcept;
+
 private:
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     __m256d data;
@@ -436,6 +524,23 @@ struct DoubleSinCosResult
 
 // Full double-precision (~1-2 ULP) simultaneous sin/cos for |angle| < 1.6e6 rad
 [[nodiscard]] DoubleSinCosResult SinCos(DoubleVector radians) noexcept;
+
+// The AVX2 backend is FDLIBM in lanes. The scalar backend calls std:: per lane. The ulp figures are the worst
+// difference from the std:: functions of the MSVC runtime in the unit tests.
+
+// A result below the normal range is a subnormal, as std::exp gives. Within 1 ulp.
+[[nodiscard]] DoubleVector Exp(DoubleVector value) noexcept;
+// Zero gives -inf and a negative value gives NaN. Within 1 ulp.
+[[nodiscard]] DoubleVector Log(DoubleVector value) noexcept;
+// Requires base > 0. The error grows with |exponent * ln(base)|. Worst 2 ulp up to 1,
+// 34 ulp up to 20 and 1128 ulp up to 700.
+[[nodiscard]] DoubleVector Pow(DoubleVector base, DoubleVector exponent) noexcept;
+// |value| > 1 gives NaN. Within 1 ulp.
+[[nodiscard]] DoubleVector ACos(DoubleVector value) noexcept;
+// |value| > 1 gives NaN. Within 1 ulp.
+[[nodiscard]] DoubleVector ASin(DoubleVector value) noexcept;
+// Signed zeros and infinities follow std::atan2. Within 2 ulp.
+[[nodiscard]] DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept;
 
 // ============================================================================
 // 4-Point SoA Vector (4x 3D double points in 3 YMM registers)
@@ -494,6 +599,8 @@ struct alignas(32) DoubleVector3x4
 
     // 4 parallel 3D dot products -> lane i holds dot(this[i], other[i])
     [[nodiscard]] DoubleVector Dot(const DoubleVector3x4& other) const noexcept;
+    // 4 parallel cross products. Each component is a*b - c*d, fused as a*b - (rounded c*d).
+    [[nodiscard]] DoubleVector3x4 Cross(const DoubleVector3x4& other) const noexcept;
     [[nodiscard]] DoubleVector LengthSq() const noexcept;
     [[nodiscard]] DoubleVector Length() const noexcept;
 

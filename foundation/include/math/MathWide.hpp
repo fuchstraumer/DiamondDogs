@@ -16,6 +16,7 @@
 #if DD_MATH_WIDE_BACKEND_AVX2
     #include <immintrin.h>
 #else
+    #include <algorithm>
     #include <cmath>
 #endif
 
@@ -26,6 +27,8 @@ namespace math
 
 struct FloatVector8;
 struct IntVector8;
+struct FloatVector8x2;
+struct FloatVector8x4;
 
 struct alignas(32) VectorMask8
 {
@@ -43,6 +46,8 @@ public:
 
     // Bit i is lane i.
     [[nodiscard]] uint32_t LaneBits() const noexcept;
+    // Writes 8 bytes: 1 where the lane is set, 0 where it is clear.
+    void StoreBytes(uint8_t* ptr) const noexcept;
 
 private:
     friend struct FloatVector8;
@@ -77,10 +82,29 @@ public:
 
     [[nodiscard]] IntVector8 operator+(IntVector8 rhs) const noexcept;
     [[nodiscard]] IntVector8 operator-(IntVector8 rhs) const noexcept;
+    // The low 32 bits of the product.
+    [[nodiscard]] IntVector8 operator*(IntVector8 rhs) const noexcept;
+    [[nodiscard]] IntVector8 operator&(IntVector8 rhs) const noexcept;
+    [[nodiscard]] IntVector8 operator|(IntVector8 rhs) const noexcept;
+    [[nodiscard]] IntVector8 operator^(IntVector8 rhs) const noexcept;
+    [[nodiscard]] IntVector8 operator~() const noexcept;
+
+    // A count outside 0 to 31 shifts every bit out. ShiftRight is arithmetic, so it leaves the sign.
+    [[nodiscard]] IntVector8 ShiftLeft(int32_t count) const noexcept;
+    [[nodiscard]] IntVector8 ShiftRight(int32_t count) const noexcept;
+    [[nodiscard]] IntVector8 ShiftRightLogical(int32_t count) const noexcept;
+    [[nodiscard]] IntVector8 Min(IntVector8 other) const noexcept;
+    [[nodiscard]] IntVector8 Max(IntVector8 other) const noexcept;
+
+    // The sum wraps.
+    [[nodiscard]] int32_t HorizontalSum() const noexcept;
+    [[nodiscard]] int32_t HorizontalMin() const noexcept;
+    [[nodiscard]] int32_t HorizontalMax() const noexcept;
 
     [[nodiscard]] VectorMask8 CompareEqual(IntVector8 other) const noexcept;
     [[nodiscard]] VectorMask8 CompareNotEqual(IntVector8 other) const noexcept;
     [[nodiscard]] VectorMask8 CompareGreater(IntVector8 other) const noexcept;
+    [[nodiscard]] VectorMask8 CompareLess(IntVector8 other) const noexcept;
 
 private:
     friend struct FloatVector8;
@@ -112,6 +136,8 @@ public:
     [[nodiscard]] FloatVector8 operator-(FloatVector8 rhs) const noexcept;
     [[nodiscard]] FloatVector8 operator*(FloatVector8 rhs) const noexcept;
     [[nodiscard]] FloatVector8 operator/(FloatVector8 rhs) const noexcept;
+    // Flips the sign bit, of zeros too.
+    [[nodiscard]] FloatVector8 operator-() const noexcept;
     // (this * factor) + addend with one rounding, as clang fuses a scalar x * y + z.
     [[nodiscard]] FloatVector8 MultiplyAdd(FloatVector8 factor, FloatVector8 addend) const noexcept;
 
@@ -119,6 +145,11 @@ public:
     [[nodiscard]] FloatVector8 Abs() const noexcept;
     // Rounds toward zero.
     [[nodiscard]] FloatVector8 Truncate() const noexcept;
+    [[nodiscard]] FloatVector8 Floor() const noexcept;
+    // std::round: halfway cases go away from zero.
+    [[nodiscard]] FloatVector8 RoundHalfAway() const noexcept;
+    // static_cast<int32_t>, which truncates toward zero. Each lane must fit in an int32_t.
+    [[nodiscard]] IntVector8 ToInt() const noexcept;
     // std::min(*this, other) and std::max(*this, other), lane by lane: *this wins a tie, signed zeros included.
     [[nodiscard]] FloatVector8 Min(FloatVector8 other) const noexcept;
     [[nodiscard]] FloatVector8 Max(FloatVector8 other) const noexcept;
@@ -129,9 +160,25 @@ public:
     [[nodiscard]] VectorMask8 CompareLessOrEqual(FloatVector8 other) const noexcept;
     [[nodiscard]] VectorMask8 CompareGreater(FloatVector8 other) const noexcept;
     [[nodiscard]] VectorMask8 CompareGreaterOrEqual(FloatVector8 other) const noexcept;
+    // NaN operands compare true, as with !=.
+    [[nodiscard]] VectorMask8 CompareNotEqual(FloatVector8 other) const noexcept;
+
+    // Adds in this order in every backend: ((l0 + l4) + (l2 + l6)) + ((l1 + l5) + (l3 + l7)).
+    [[nodiscard]] float HorizontalSum() const noexcept;
+    // std::min and std::max over the lanes, paired in the order of HorizontalSum.
+    [[nodiscard]] float HorizontalMin() const noexcept;
+    [[nodiscard]] float HorizontalMax() const noexcept;
 
 private:
     friend FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept;
+    friend FloatVector8x2 LoadInterleaved2(const float* ptr) noexcept;
+    friend FloatVector8x4 LoadInterleaved4(const float* ptr) noexcept;
+    friend void StoreInterleaved2(float* ptr, FloatVector8 first, FloatVector8 second) noexcept;
+    friend void StoreInterleaved4(float* ptr,
+                                  FloatVector8 first,
+                                  FloatVector8 second,
+                                  FloatVector8 third,
+                                  FloatVector8 fourth) noexcept;
 
 #if DD_MATH_WIDE_BACKEND_AVX2
     explicit FloatVector8(__m256 vec) noexcept : data{ vec } {}
@@ -144,6 +191,31 @@ private:
 // Set lanes take when_set, clear lanes take when_clear.
 [[nodiscard]] FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept;
 [[nodiscard]] IntVector8 Select(VectorMask8 mask, IntVector8 when_clear, IntVector8 when_set) noexcept;
+
+struct FloatVector8x2
+{
+    FloatVector8 First;
+    FloatVector8 Second;
+};
+
+struct FloatVector8x4
+{
+    FloatVector8 First;
+    FloatVector8 Second;
+    FloatVector8 Third;
+    FloatVector8 Fourth;
+};
+
+// Reads 16 floats a0 b0 a1 b1 ... into { a, b }. No alignment requirement, here and below.
+[[nodiscard]] FloatVector8x2 LoadInterleaved2(const float* ptr) noexcept;
+// Reads 32 floats a0 b0 c0 d0 a1 ... into { a, b, c, d }.
+[[nodiscard]] FloatVector8x4 LoadInterleaved4(const float* ptr) noexcept;
+void StoreInterleaved2(float* ptr, FloatVector8 first, FloatVector8 second) noexcept;
+void StoreInterleaved4(float* ptr,
+                       FloatVector8 first,
+                       FloatVector8 second,
+                       FloatVector8 third,
+                       FloatVector8 fourth) noexcept;
 
 }
 

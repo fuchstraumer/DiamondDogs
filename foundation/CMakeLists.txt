@@ -193,6 +193,8 @@ set(maths_source_files
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
     "include/math/MathWide.hpp"
+    "include/math/MathBits.hpp"
+    "include/math/MathBits.inl"
     ${math_backend_source_files})
 
 source_group("foundation" FILES ${foundation_source_files})
