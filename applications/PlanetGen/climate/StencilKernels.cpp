@@ -9,8 +9,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     math::DoubleVector GatherDouble(const double* base, const int32_t* indices) noexcept;
     void InterleavePair8(const math::FloatVector8& v0,
                          const math::FloatVector8& v1,
@@ -18,7 +18,7 @@ namespace planet::climate
     void DeinterleavePair8(const float* src,
                            math::FloatVector8& out_v0,
                            math::FloatVector8& out_v1) noexcept;
-    }
+}
 
 void ApplyScalarDoubleUnpacked(const ScalarLinearSystem& sys,
                                std::span<const double> x,
@@ -759,8 +759,8 @@ template void ProlongAddPacked<Block2SeparateTraits>(std::span<const float>,
                                                      std::span<float>,
                                                      std::span<const uint8_t>) noexcept;
 
-    namespace
-    {
+namespace
+{
     math::DoubleVector GatherDouble(const double* base, const int32_t* indices) noexcept
     {
         return math::DoubleVector(base[indices[0]], base[indices[1]], base[indices[2]], base[indices[3]]);
@@ -798,5 +798,5 @@ template void ProlongAddPacked<Block2SeparateTraits>(std::span<const float>,
         out_v0 = math::FloatVector8::Load(buf0.data());
         out_v1 = math::FloatVector8::Load(buf1.data());
     }
-    }
+}
 }

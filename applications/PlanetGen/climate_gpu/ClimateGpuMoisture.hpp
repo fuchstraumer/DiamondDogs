@@ -1,0 +1,110 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANETGEN_CLIMATE_GPU_MOISTURE_HPP
+#define DIAMOND_DOGS_PLANETGEN_CLIMATE_GPU_MOISTURE_HPP
+
+#include "ClimateGpuTypes.hpp"
+#include "ClimateTypes.hpp"
+#include "LoomKeys.hpp"
+#include <cstdint>
+#include <vector>
+
+namespace loom
+{
+class GraphBuilder;
+}
+
+namespace planet::climate::gpu
+{
+inline constexpr int32_t k_LfpmMonthCount = 12;
+inline constexpr int32_t k_LfpmGlobalStatsCount = 16;
+inline constexpr uint32_t k_LfpmFlagTidalLock = 1u;
+
+inline constexpr loom::PassGroupKey ClimateLfpmGeomGroup{ "Climate.Moisture.Group.Geom" };
+inline constexpr loom::PassGroupKey ClimateLfpmMonthAssembleGroup{ "Climate.Moisture.Group.MonthAssemble" };
+inline constexpr loom::PassGroupKey ClimateLfpmMonthPostGroup{ "Climate.Moisture.Group.MonthPost" };
+inline constexpr loom::PassGroupKey ClimateLfpmAnnualGroup{ "Climate.Moisture.Group.Annual" };
+
+// Shared Thermal/Winds -> Moisture buffer keys (month-major m * N + i).
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyTempCKey{ "Climate.Thermal.MonthlyTempC" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindEastKey{ "Climate.Winds.MonthlyWindEast" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindNorthKey{ "Climate.Winds.MonthlyWindNorth" };
+
+// Moisture static mesh & uniform keys.
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmUniformsKey{ "Climate.Moisture.LfpmUniforms" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmDirSinLatKey{ "Climate.Moisture.DirSinLat" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmEastElevKey{ "Climate.Moisture.EastElev" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmNorthMaskKey{ "Climate.Moisture.NorthMask" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmEdgeNbrKey{ "Climate.Moisture.EdgeNbr" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmEdgeLenMKey{ "Climate.Moisture.EdgeLenM" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmEdgeDistMKey{ "Climate.Moisture.EdgeDistM" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmLapNbr03Key{ "Climate.Moisture.LapNbr03" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmLapNbr47Key{ "Climate.Moisture.LapNbr47" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmLapGeom03Key{ "Climate.Moisture.LapGeom03" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmLapGeom47Key{ "Climate.Moisture.LapGeom47" };
+
+// Moisture intermediate & output keys.
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmStormGeomKey{ "Climate.Moisture.StormGeom" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmBaroStateKey{ "Climate.Moisture.BaroState" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmCellStateKey{ "Climate.Moisture.CellState" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyPrecipMSKey{ "Climate.Moisture.MonthlyPrecipMS" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyPrecipMYrKey{ "Climate.Moisture.MonthlyPrecipMYr" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyEvapMSKey{ "Climate.Moisture.MonthlyEvapMS" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyVapourFluxKey{ "Climate.Moisture.MonthlyVapourFlux" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyCloudFluxKey{ "Climate.Moisture.MonthlyCloudFlux" };
+inline constexpr loom::ResourceKey<loom::Buffer> PrecipAnnualMYrKey{ "Climate.Moisture.PrecipAnnualMYr" };
+inline constexpr loom::ResourceKey<loom::Buffer> EvapAnnualMYrKey{ "Climate.Moisture.EvapAnnualMYr" };
+inline constexpr loom::ResourceKey<loom::Buffer> PetAnnualMYrKey{ "Climate.Moisture.PetAnnualMYr" };
+inline constexpr loom::ResourceKey<loom::Buffer> FloodRainShareKey{ "Climate.Moisture.FloodRainShare" };
+inline constexpr loom::ResourceKey<loom::Buffer> SeasonalityIndexKey{ "Climate.Moisture.SeasonalityIndex" };
+inline constexpr loom::ResourceKey<loom::Buffer> AridityIndexKey{ "Climate.Moisture.AridityIndex" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmWbPartialKey{ "Climate.Moisture.WbPartial" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmAnnualPartialKey{ "Climate.Moisture.AnnualPartial" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmGlobalStatsKey{ "Climate.Moisture.GlobalStats" };
+
+// Exact 80-byte std140 layout matching LfpmUniforms in ClimateMoisture.slang.
+struct LfpmGpuUniforms
+{
+    float LengthParams[4];
+    float PhysicsParams[4];
+    float SurfaceParams[4];
+    float PlanetParams[4];
+    uint32_t CellCount;
+    uint32_t MonthIndex;
+    uint32_t PartialCount;
+    uint32_t Flags;
+};
+
+struct LfpmStaticMeshInputs
+{
+    std::vector<float> DirSinLat;
+    std::vector<float> EastElev;
+    std::vector<float> NorthMask;
+    std::vector<uint32_t> EdgeNbr;
+    std::vector<float> EdgeLenM;
+    std::vector<float> EdgeDistM;
+    std::vector<uint32_t> LapNbr03;
+    std::vector<uint32_t> LapNbr47;
+    std::vector<float> LapGeom03;
+    std::vector<float> LapGeom47;
+};
+
+/** Builds the 80-byte GPU uniform record for LFPM month `month_index`. */
+[[nodiscard]] LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
+                                                  const GenotypeParams& params,
+                                                  int32_t month_index,
+                                                  int32_t partial_count) noexcept;
+
+/** Packs SphereMeshFV + ClimateMask into float4/uint4 GPU buffers for moisture assembly. */
+void PackLfpmStaticInputsForGpu(const SphereMeshFV& mesh,
+                                const ClimateMask& mask,
+                                LfpmStaticMeshInputs& out_inputs);
+
+/** Declares moisture buffers and emits the 4 GPU LFPM pass groups into `graph`. */
+void BuildClimateMoisturePassGroups(loom::GraphBuilder& graph,
+                                    int32_t cell_count,
+                                    int32_t partial_count,
+                                    const ClimateBlock2LevelKeys& block2_top,
+                                    const ClimateScalarLevelKeys& scalar_top);
+}
+
+#endif // !DIAMOND_DOGS_PLANETGEN_CLIMATE_GPU_MOISTURE_HPP

@@ -1,5 +1,5 @@
 #include "ClimateGpuGraph.hpp"
-#include "ClimateGpuM3.hpp"
+#include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
 #include "ClimateGpuTypes.hpp"
 #include "Declarations.hpp"
@@ -89,11 +89,11 @@ void BuildClimateSolverGraph(loom::GraphBuilder& graph,
 
     if (config.EnableBlock2 && config.EnableScalar)
     {
-        BuildClimateM3PassGroups(graph,
-                                 config.LevelCells[0],
-                                 config.PartialCount,
-                                 out_layout.Block2Levels[0],
-                                 out_layout.ScalarLevels[0]);
+        BuildClimateMoisturePassGroups(graph,
+                                       config.LevelCells[0],
+                                       config.PartialCount,
+                                       out_layout.Block2Levels[0],
+                                       out_layout.ScalarLevels[0]);
     }
 }
 

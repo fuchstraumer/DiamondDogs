@@ -1,5 +1,5 @@
 #include "ClimateGpuRunner.hpp"
-#include "ClimateGpuM3.hpp"
+#include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
 #include "GpuBicgStabRunner.hpp"
 #include <algorithm>
@@ -11,8 +11,8 @@
 
 namespace planet::climate::gpu
 {
-    namespace
-    {
+namespace
+{
     constexpr int32_t k_BicgRestartIters = 15;
     constexpr int32_t k_MaxRefinementPasses = 6;
 
@@ -41,7 +41,7 @@ namespace planet::climate::gpu
                           const SolverParams& params,
                           bool reuse_hierarchy,
                           SolveStats& out_stats);
-    }
+}
 
 ClimateGpuRunner::ClimateGpuRunner(ClimateGpuContext& context) noexcept :
     ctx{ context }
@@ -370,25 +370,25 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
     LfpmStaticMeshInputs staticInputs{};
     PackLfpmStaticInputsForGpu(mesh, mask, staticInputs);
 
-    const ClimateM3GpuBuffers& m3Bufs = ctx.M3Buffers();
+    const ClimateMoistureGpuBuffers& moistureBufs = ctx.MoistureBuffers();
     const ClimateBlock2GpuBuffers& b2Bufs = ctx.Block2Buffers();
     const ClimateGpuGraphConfig& gcfg = ctx.Layout().Config;
     const LfpmGpuUniforms initUniforms = MakeLfpmGpuUniforms(mesh, params, 0, gcfg.PartialCount);
 
-    if (!ctx.UploadBytes(m3Bufs.Uniforms, std::span{ reinterpret_cast<const std::byte*>(&initUniforms), sizeof(initUniforms) })
-        || !ctx.UploadFloats(m3Bufs.DirSinLat, staticInputs.DirSinLat)
-        || !ctx.UploadFloats(m3Bufs.EastElev, staticInputs.EastElev)
-        || !ctx.UploadFloats(m3Bufs.NorthMask, staticInputs.NorthMask)
-        || !ctx.UploadUints(m3Bufs.EdgeNbr, staticInputs.EdgeNbr)
-        || !ctx.UploadFloats(m3Bufs.EdgeLenM, staticInputs.EdgeLenM)
-        || !ctx.UploadFloats(m3Bufs.EdgeDistM, staticInputs.EdgeDistM)
-        || !ctx.UploadUints(m3Bufs.LapNbr03, staticInputs.LapNbr03)
-        || !ctx.UploadUints(m3Bufs.LapNbr47, staticInputs.LapNbr47)
-        || !ctx.UploadFloats(m3Bufs.LapGeom03, staticInputs.LapGeom03)
-        || !ctx.UploadFloats(m3Bufs.LapGeom47, staticInputs.LapGeom47)
-        || !ctx.UploadFloats(m3Bufs.MonthlyTempC, base_state.TempMonthlyC)
-        || !ctx.UploadFloats(m3Bufs.MonthlyWindEast, base_state.Winds.WindEast)
-        || !ctx.UploadFloats(m3Bufs.MonthlyWindNorth, base_state.Winds.WindNorth)
+    if (!ctx.UploadBytes(moistureBufs.Uniforms, std::span{ reinterpret_cast<const std::byte*>(&initUniforms), sizeof(initUniforms) })
+        || !ctx.UploadFloats(moistureBufs.DirSinLat, staticInputs.DirSinLat)
+        || !ctx.UploadFloats(moistureBufs.EastElev, staticInputs.EastElev)
+        || !ctx.UploadFloats(moistureBufs.NorthMask, staticInputs.NorthMask)
+        || !ctx.UploadUints(moistureBufs.EdgeNbr, staticInputs.EdgeNbr)
+        || !ctx.UploadFloats(moistureBufs.EdgeLenM, staticInputs.EdgeLenM)
+        || !ctx.UploadFloats(moistureBufs.EdgeDistM, staticInputs.EdgeDistM)
+        || !ctx.UploadUints(moistureBufs.LapNbr03, staticInputs.LapNbr03)
+        || !ctx.UploadUints(moistureBufs.LapNbr47, staticInputs.LapNbr47)
+        || !ctx.UploadFloats(moistureBufs.LapGeom03, staticInputs.LapGeom03)
+        || !ctx.UploadFloats(moistureBufs.LapGeom47, staticInputs.LapGeom47)
+        || !ctx.UploadFloats(moistureBufs.MonthlyTempC, base_state.TempMonthlyC)
+        || !ctx.UploadFloats(moistureBufs.MonthlyWindEast, base_state.Winds.WindEast)
+        || !ctx.UploadFloats(moistureBufs.MonthlyWindNorth, base_state.Winds.WindNorth)
         || !uploadBlock2UniformsRaw(8, false, 1.0f, static_cast<float>(solver_params.JacobiOmega))
         || !ctx.TickGroup(ClimateLfpmGeomGroup))
     {
@@ -433,7 +433,7 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
         const std::span<const std::byte> muBytes{ reinterpret_cast<const std::byte*>(&mu), sizeof(mu) };
 
         if (!ctx.WaitForGpu()
-            || !ctx.UploadBytes(m3Bufs.Uniforms, muBytes)
+            || !ctx.UploadBytes(moistureBufs.Uniforms, muBytes)
             || !ctx.UploadFloats(b2Bufs.OuterX, dekkerScratch)
             || !ctx.TickGroup(ClimateLfpmMonthAssembleGroup))
         {
@@ -483,18 +483,18 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
 
     std::array<float, k_LfpmGlobalStatsCount> globalStats{};
 
-    if (!ctx.ReadbackFloats(m3Bufs.MonthlyPrecipMS, m3Bufs.MonthlyReadback, moisture.PrecipMonthlyMS)
-        || !ctx.ReadbackFloats(m3Bufs.MonthlyPrecipMYr, m3Bufs.MonthlyReadback, moisture.PrecipMonthlyMYr)
-        || !ctx.ReadbackFloats(m3Bufs.MonthlyEvapMS, m3Bufs.MonthlyReadback, moisture.EvapMonthlyMS)
-        || !ctx.ReadbackFloats(m3Bufs.MonthlyVapourFlux, m3Bufs.MonthlyReadback, moisture.VapourFluxMonthlyM2S)
-        || !ctx.ReadbackFloats(m3Bufs.MonthlyCloudFlux, m3Bufs.MonthlyReadback, moisture.CloudFluxMonthlyM2S)
-        || !ctx.ReadbackFloats(m3Bufs.PrecipAnnualMYr, m3Bufs.AnnualReadback, moisture.PrecipAnnualMYr)
-        || !ctx.ReadbackFloats(m3Bufs.EvapAnnualMYr, m3Bufs.AnnualReadback, moisture.EvapAnnualMYr)
-        || !ctx.ReadbackFloats(m3Bufs.PetAnnualMYr, m3Bufs.AnnualReadback, moisture.PetAnnualMYr)
-        || !ctx.ReadbackFloats(m3Bufs.FloodRainShare, m3Bufs.AnnualReadback, moisture.FloodRainShare)
-        || !ctx.ReadbackFloats(m3Bufs.SeasonalityIndex, m3Bufs.AnnualReadback, moisture.SeasonalityIndex)
-        || !ctx.ReadbackFloats(m3Bufs.AridityIndex, m3Bufs.AnnualReadback, moisture.AridityIndex)
-        || !ctx.ReadbackFloats(m3Bufs.GlobalStats, m3Bufs.StatsReadback, globalStats))
+    if (!ctx.ReadbackFloats(moistureBufs.MonthlyPrecipMS, moistureBufs.MonthlyReadback, moisture.PrecipMonthlyMS)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyPrecipMYr, moistureBufs.MonthlyReadback, moisture.PrecipMonthlyMYr)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyEvapMS, moistureBufs.MonthlyReadback, moisture.EvapMonthlyMS)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyVapourFlux, moistureBufs.MonthlyReadback, moisture.VapourFluxMonthlyM2S)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyCloudFlux, moistureBufs.MonthlyReadback, moisture.CloudFluxMonthlyM2S)
+        || !ctx.ReadbackFloats(moistureBufs.PrecipAnnualMYr, moistureBufs.AnnualReadback, moisture.PrecipAnnualMYr)
+        || !ctx.ReadbackFloats(moistureBufs.EvapAnnualMYr, moistureBufs.AnnualReadback, moisture.EvapAnnualMYr)
+        || !ctx.ReadbackFloats(moistureBufs.PetAnnualMYr, moistureBufs.AnnualReadback, moisture.PetAnnualMYr)
+        || !ctx.ReadbackFloats(moistureBufs.FloodRainShare, moistureBufs.AnnualReadback, moisture.FloodRainShare)
+        || !ctx.ReadbackFloats(moistureBufs.SeasonalityIndex, moistureBufs.AnnualReadback, moisture.SeasonalityIndex)
+        || !ctx.ReadbackFloats(moistureBufs.AridityIndex, moistureBufs.AnnualReadback, moisture.AridityIndex)
+        || !ctx.ReadbackFloats(moistureBufs.GlobalStats, moistureBufs.StatsReadback, globalStats))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
@@ -516,8 +516,8 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
     return moisture;
 }
 
-    namespace
-    {
+namespace
+{
     bool TickGroupCb(void* user_data, loom::PassGroupKey group)
     {
         CallbackEnv& env = *static_cast<CallbackEnv*>(user_data);
@@ -555,5 +555,5 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
         ClimateGpuRunner& runner = *static_cast<ClimateGpuRunner*>(user_data);
         return runner.SolveBlock2(sys, rhs0, rhs1, x0, x1, params, reuse_hierarchy, out_stats);
     }
-    }
+}
 }

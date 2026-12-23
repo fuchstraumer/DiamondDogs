@@ -12,5 +12,6 @@ import SolverDirectInvert;
 __include "ClimateBindings";
 __include "ClimateScalarOps";
 __include "ClimateBlock2Ops";
-__include "ClimateM2Passes";
-__include "ClimateM3Passes";
+__include "ClimateOceanEbm";
+__include "ClimateWinds";
+__include "ClimateMoisture";

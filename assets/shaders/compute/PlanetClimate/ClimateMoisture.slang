@@ -1,8 +1,8 @@
 implementing ClimateSphere;
 import LodestoneAttributes;
 
-// GPU M3 LFPM moisture transport assembly, storm-track baroclinic index, and post-processing.
-// __include'd by ClimateSphere.slang in Phase 4B. Zero shaderFloat64, WebGPU-safe Slang.
+// GPU LFPM moisture transport assembly, storm-track baroclinic index, and post-processing.
+// __include'd by ClimateSphere.slang. Zero shaderFloat64, WebGPU-safe Slang.
 
 // Exact std140 layout: all float4-aligned fields before uint/float scalars.
 struct LfpmUniforms
@@ -54,7 +54,7 @@ internal static const float k_LfpmKelvinOffset = 273.15f;
 // Uniform buffer (never named Params).
 ConstantBuffer<LfpmUniforms> LfpmParams;
 
-// Read-only static mesh geometry packed for M3 assembly.
+// Read-only static mesh geometry packed for moisture assembly.
 // (DirX, DirY, DirZ, SinLat)
 StructuredBuffer<float4> LfpmDirSinLatIn;
 // (EastX, EastY, EastZ, ElevKm)
@@ -71,7 +71,8 @@ StructuredBuffer<uint4> LfpmLapNbr47In;
 StructuredBuffer<float4> LfpmLapGeom03In;
 StructuredBuffer<float4> LfpmLapGeom47In;
 
-// Shared M2 -> M3 monthly buffers (month-major m * N + i). MonthlyTempCIn is declared in ClimateM2Passes.
+// Shared Thermal/Winds -> Moisture monthly buffers (month-major m * N + i).
+// MonthlyTempCIn is declared in ClimateOceanEbm.
 StructuredBuffer<float> MonthlyWindEastIn;
 StructuredBuffer<float> MonthlyWindNorthIn;
 

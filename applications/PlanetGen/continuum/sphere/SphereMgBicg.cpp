@@ -15,21 +15,21 @@
 
 namespace continuum::sphere::detail
 {
-    namespace
+namespace
+{
+    // SolveFinal: the gradient of the solved velocity, which PostSolveStrainCS reads
+    void BuildSolveFinalGroup(const MgBuildContext& ctx)
     {
-        // SolveFinal: the gradient of the solved velocity, which PostSolveStrainCS reads
-        void BuildSolveFinalGroup(const MgBuildContext& ctx)
-        {
-            loom::PassGroupScope scope = ctx.Seq.OpenGroup(SolveFinalGroup);
-            ctx.SetLevel(0);
+        loom::PassGroupScope scope = ctx.Seq.OpenGroup(SolveFinalGroup);
+        ctx.SetLevel(0);
 
-            const int32_t cellCount = ctx.Cfg.CellCount;
-            ctx.Seq.AddDispatch(SolveFinalGradPassKey, k_Trigger, k_Queue, [cellCount](loom::DispatchBuilder& pass)
-            {
-                EmitPtCellGrad(pass, cellCount, VelKey);
-            });
-        }
+        const int32_t cellCount = ctx.Cfg.CellCount;
+        ctx.Seq.AddDispatch(SolveFinalGradPassKey, k_Trigger, k_Queue, [cellCount](loom::DispatchBuilder& pass)
+        {
+            EmitPtCellGrad(pass, cellCount, VelKey);
+        });
     }
+}
 
     void BuildMultipassBiCGPassGroups(loom::GraphBuilder& graph,
                                       const GraphConfig& cfg,

@@ -9,8 +9,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     template<typename Traits>
     void CycleLevel(const std::vector<PackedStencilLevel>& levels,
                     std::vector<std::vector<float>>& x_vecs,
@@ -19,7 +19,7 @@ namespace planet::climate
                     int32_t level_idx,
                     const SolverParams& params,
                     SolverTeam& team) noexcept;
-    }
+}
 
 void PrecondScalarImpl(const ScalarMgHierarchy& hierarchy,
                        ScalarSolverWorkspace& ws,
@@ -59,8 +59,8 @@ void PrecondBlock2Impl(const Block2MgHierarchy& hierarchy,
     WidenInterleavedToDouble(ws.X01[0], out0, out1);
 }
 
-    namespace
-    {
+namespace
+{
     template<typename Traits>
     void CycleLevel(const std::vector<PackedStencilLevel>& levels,
                     std::vector<std::vector<float>>& x_vecs,
@@ -155,5 +155,5 @@ void PrecondBlock2Impl(const Block2MgHierarchy& hierarchy,
                                    false,
                                    team);
     }
-    }
+}
 }

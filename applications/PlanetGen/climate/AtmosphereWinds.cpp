@@ -10,8 +10,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_EarthOmega = 7.292115e-5;
     constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
     constexpr double k_RhoAir = 1.2;
@@ -95,7 +95,7 @@ namespace planet::climate
                                         std::span<float> out_wind_east,
                                         std::span<float> out_wind_north);
     void AccumulateMonthlyMean(std::span<const float> month, std::span<float> out_annual) noexcept;
-    }
+}
 
 double ComputeHadleyWidthDeg(double rotation_rate_rad_s) noexcept
 {
@@ -227,8 +227,8 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     return out;
 }
 
-    namespace
-    {
+namespace
+{
     double LatitudeDeg(const SphereMeshFV& mesh, size_t cell) noexcept
     {
         const double sinLat = std::clamp(static_cast<double>(mesh.SinLat[cell]), -1.0, 1.0);
@@ -576,5 +576,5 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
             out_annual[i] += month[i] / static_cast<float>(k_MonthCount);
         }
     }
-    }
+}
 }

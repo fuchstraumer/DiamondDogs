@@ -23,52 +23,52 @@
 
 namespace
 {
-struct CliOptions
-{
-    std::optional<std::filesystem::path> RunDir;
-    std::optional<int32_t> FrameIndex;
-    std::optional<std::filesystem::path> ElevBin;
-    std::optional<std::filesystem::path> OceanBin;
-    std::optional<std::string> Scene;
-    std::filesystem::path OutDir;
-    int32_t Order{ 6 };
-    double S0{ 1360.0 };
-    double ObliquityDeg{ 23.45 };
-    double Eccentricity{ 0.0 };
-    double RotMult{ 1.0 };
-    double WaterScale{ 1.0 };
-    double RainReach{ 1.0 };
-    double LandRecycling{ 0.65 };
-    double RecycleElevKm{ 4.5 };
-    double StormTrackScale{ 1.0 };
-    double GreenhouseA{ 203.3 };
-    int32_t BiomeK{ 0 };
-    double BiomeGamma{ 1.0 };
-    std::optional<std::string> TileMode;
-    std::optional<std::string> TileCenter;
-    double TileSizeKm{ 768.0 };
-    int32_t TileGrid{ 256 };
-    bool TidalLock{ false };
-    bool IceCold{ false };
-    bool DryD{ false };
-    bool VerboseSolver{ false };
-    bool VerifyCpu{ false };
-    std::string Backend{ "gpu" };
-    std::string Validation{ "none" };
-    std::string GpuCycle{ "v" };
-};
+    struct CliOptions
+    {
+        std::optional<std::filesystem::path> RunDir;
+        std::optional<int32_t> FrameIndex;
+        std::optional<std::filesystem::path> ElevBin;
+        std::optional<std::filesystem::path> OceanBin;
+        std::optional<std::string> Scene;
+        std::filesystem::path OutDir;
+        int32_t Order{ 6 };
+        double S0{ 1360.0 };
+        double ObliquityDeg{ 23.45 };
+        double Eccentricity{ 0.0 };
+        double RotMult{ 1.0 };
+        double WaterScale{ 1.0 };
+        double RainReach{ 1.0 };
+        double LandRecycling{ 0.65 };
+        double RecycleElevKm{ 4.5 };
+        double StormTrackScale{ 1.0 };
+        double GreenhouseA{ 203.3 };
+        int32_t BiomeK{ 0 };
+        double BiomeGamma{ 1.0 };
+        std::optional<std::string> TileMode;
+        std::optional<std::string> TileCenter;
+        double TileSizeKm{ 768.0 };
+        int32_t TileGrid{ 256 };
+        bool TidalLock{ false };
+        bool IceCold{ false };
+        bool DryD{ false };
+        bool VerboseSolver{ false };
+        bool VerifyCpu{ false };
+        std::string Backend{ "gpu" };
+        std::string Validation{ "none" };
+        std::string GpuCycle{ "v" };
+    };
 
-struct FieldParity
-{
-    double Corr;
-    double MaxDiff;
-    double MeanDiff;
-};
+    struct FieldParity
+    {
+        double Corr;
+        double MaxDiff;
+        double MeanDiff;
+    };
 
-void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
-[[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
-[[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
-                                        const planet::climate::ClimateStateM3& gpu_state);
+    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
+    [[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
+    [[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
+                                            const planet::climate::ClimateStateM3& gpu_state);
 }
 
 int main(int argc, char** argv)
@@ -486,111 +486,111 @@ int main(int argc, char** argv)
 
 namespace
 {
-void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd)
-{
-    if (result.Flag.empty())
+    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd)
     {
-        std::cerr << std::format("PlanetClimate: {} ({})\n\n",
-                                 result.Detail,
-                                 foundation::cli::ToString(result.Code));
-    }
-    else
-    {
-        std::cerr << std::format("PlanetClimate: {}: {} ({})\n\n",
-                                 result.Flag,
-                                 result.Detail,
-                                 foundation::cli::ToString(result.Code));
-    }
+        if (result.Flag.empty())
+        {
+            std::cerr << std::format("PlanetClimate: {} ({})\n\n",
+                                     result.Detail,
+                                     foundation::cli::ToString(result.Code));
+        }
+        else
+        {
+            std::cerr << std::format("PlanetClimate: {}: {} ({})\n\n",
+                                     result.Flag,
+                                     result.Detail,
+                                     foundation::cli::ToString(result.Code));
+        }
 
-    std::cerr << cmd.Usage();
-}
-
-FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept
-{
-    const size_t n = std::min(ref.size(), test.size());
-
-    if (n == 0u)
-    {
-        return FieldParity{ 1.0, 0.0, 0.0 };
+        std::cerr << cmd.Usage();
     }
 
-    double sumRef = 0.0;
-    double sumTest = 0.0;
-    double sumAbsDiff = 0.0;
-    double maxDiff = 0.0;
-
-    for (size_t i = 0u; i < n; ++i)
+    FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept
     {
-        const double r = static_cast<double>(ref[i]);
-        const double t = static_cast<double>(test[i]);
-        const double diff = std::abs(r - t);
-        sumRef += r;
-        sumTest += t;
-        sumAbsDiff += diff;
-        maxDiff = std::max(maxDiff, diff);
+        const size_t n = std::min(ref.size(), test.size());
+
+        if (n == 0u)
+        {
+            return FieldParity{ 1.0, 0.0, 0.0 };
+        }
+
+        double sumRef = 0.0;
+        double sumTest = 0.0;
+        double sumAbsDiff = 0.0;
+        double maxDiff = 0.0;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double r = static_cast<double>(ref[i]);
+            const double t = static_cast<double>(test[i]);
+            const double diff = std::abs(r - t);
+            sumRef += r;
+            sumTest += t;
+            sumAbsDiff += diff;
+            maxDiff = std::max(maxDiff, diff);
+        }
+
+        const double meanRef = sumRef / static_cast<double>(n);
+        const double meanTest = sumTest / static_cast<double>(n);
+        const double meanDiff = sumAbsDiff / static_cast<double>(n);
+        double num = 0.0;
+        double denRef = 0.0;
+        double denTest = 0.0;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double dr = static_cast<double>(ref[i]) - meanRef;
+            const double dt = static_cast<double>(test[i]) - meanTest;
+            num += dr * dt;
+            denRef += dr * dr;
+            denTest += dt * dt;
+        }
+
+        const double denom = std::sqrt(denRef * denTest);
+        const double corr = (denom > 0.0) ? (num / denom) : ((maxDiff == 0.0) ? 1.0 : 0.0);
+        return FieldParity{ corr, maxDiff, meanDiff };
     }
 
-    const double meanRef = sumRef / static_cast<double>(n);
-    const double meanTest = sumTest / static_cast<double>(n);
-    const double meanDiff = sumAbsDiff / static_cast<double>(n);
-    double num = 0.0;
-    double denRef = 0.0;
-    double denTest = 0.0;
-
-    for (size_t i = 0u; i < n; ++i)
+    bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
+                              const planet::climate::ClimateStateM3& gpu_state)
     {
-        const double dr = static_cast<double>(ref[i]) - meanRef;
-        const double dt = static_cast<double>(test[i]) - meanTest;
-        num += dr * dt;
-        denRef += dr * dr;
-        denTest += dt * dt;
+        const FieldParity tempParity = ComputeFieldParity(cpu_state.Base.TempMeanC, gpu_state.Base.TempMeanC);
+        const FieldParity precipParity = ComputeFieldParity(cpu_state.Moisture.PrecipAnnualMYr,
+                                                            gpu_state.Moisture.PrecipAnnualMYr);
+        const FieldParity psiParity = ComputeFieldParity(cpu_state.Base.Ocean.Psi, gpu_state.Base.Ocean.Psi);
+        const FieldParity iceParity = ComputeFieldParity(cpu_state.Base.SeaIceFrac, gpu_state.Base.SeaIceFrac);
+
+        std::cout << std::format(
+            "PlanetClimate --verify-cpu: "
+            "T(corr={:.7f}, max={:.4e} K, mean={:.4e} K), "
+            "P(corr={:.7f}, max={:.4e} m/yr, mean={:.4e} m/yr), "
+            "psi(corr={:.7f}, max={:.4e} Sv), "
+            "ice(corr={:.7f}, max={:.4e}), "
+            "wb_err(cpu={:.4f}%, gpu={:.4f}%)\n",
+            tempParity.Corr,
+            tempParity.MaxDiff,
+            tempParity.MeanDiff,
+            precipParity.Corr,
+            precipParity.MaxDiff,
+            precipParity.MeanDiff,
+            psiParity.Corr,
+            psiParity.MaxDiff * 1.0e-6,
+            iceParity.Corr,
+            iceParity.MaxDiff,
+            cpu_state.Moisture.WaterBalanceRelErr * 100.0,
+            gpu_state.Moisture.WaterBalanceRelErr * 100.0);
+
+        const bool ok = tempParity.Corr >= 0.9999
+            && precipParity.Corr >= 0.9999
+            && tempParity.MaxDiff < 0.01
+            && precipParity.MeanDiff < 1e-3
+            && gpu_state.Moisture.WaterBalanceRelErr < 0.0002;
+
+        if (!ok)
+        {
+            std::cerr << "PlanetClimate --verify-cpu: FAILED parity threshold\n";
+        }
+
+        return ok;
     }
-
-    const double denom = std::sqrt(denRef * denTest);
-    const double corr = (denom > 0.0) ? (num / denom) : ((maxDiff == 0.0) ? 1.0 : 0.0);
-    return FieldParity{ corr, maxDiff, meanDiff };
-}
-
-bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
-                          const planet::climate::ClimateStateM3& gpu_state)
-{
-    const FieldParity tempParity = ComputeFieldParity(cpu_state.Base.TempMeanC, gpu_state.Base.TempMeanC);
-    const FieldParity precipParity = ComputeFieldParity(cpu_state.Moisture.PrecipAnnualMYr,
-                                                        gpu_state.Moisture.PrecipAnnualMYr);
-    const FieldParity psiParity = ComputeFieldParity(cpu_state.Base.Ocean.Psi, gpu_state.Base.Ocean.Psi);
-    const FieldParity iceParity = ComputeFieldParity(cpu_state.Base.SeaIceFrac, gpu_state.Base.SeaIceFrac);
-
-    std::cout << std::format(
-        "PlanetClimate --verify-cpu: "
-        "T(corr={:.7f}, max={:.4e} K, mean={:.4e} K), "
-        "P(corr={:.7f}, max={:.4e} m/yr, mean={:.4e} m/yr), "
-        "psi(corr={:.7f}, max={:.4e} Sv), "
-        "ice(corr={:.7f}, max={:.4e}), "
-        "wb_err(cpu={:.4f}%, gpu={:.4f}%)\n",
-        tempParity.Corr,
-        tempParity.MaxDiff,
-        tempParity.MeanDiff,
-        precipParity.Corr,
-        precipParity.MaxDiff,
-        precipParity.MeanDiff,
-        psiParity.Corr,
-        psiParity.MaxDiff * 1.0e-6,
-        iceParity.Corr,
-        iceParity.MaxDiff,
-        cpu_state.Moisture.WaterBalanceRelErr * 100.0,
-        gpu_state.Moisture.WaterBalanceRelErr * 100.0);
-
-    const bool ok = tempParity.Corr >= 0.9999
-        && precipParity.Corr >= 0.9999
-        && tempParity.MaxDiff < 0.01
-        && precipParity.MeanDiff < 1e-3
-        && gpu_state.Moisture.WaterBalanceRelErr < 0.0002;
-
-    if (!ok)
-    {
-        std::cerr << "PlanetClimate --verify-cpu: FAILED parity threshold\n";
-    }
-
-    return ok;
-}
 }

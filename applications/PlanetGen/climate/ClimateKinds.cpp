@@ -19,9 +19,9 @@
 
 namespace
 {
-[[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
-[[nodiscard]] cc::KindResult SucceedRun() noexcept;
-[[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
+    [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
+    [[nodiscard]] cc::KindResult SucceedRun() noexcept;
+    [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
 }
 
 static_assert(cc::Kind<planet::climate::ClimateSphereKind>);
@@ -159,27 +159,27 @@ std::vector<cc::Diagnostic> RegisterClimateKinds(cc::KindRegistry& registry)
 
 namespace
 {
-cc::KindResult FailRun(cc::Context& context, std::string message)
-{
-    context.Report(cc::Diagnostic
+    cc::KindResult FailRun(cc::Context& context, std::string message)
     {
-        .Level = cc::Severity::Error,
-        .Message = std::move(message),
-    });
-    return cc::KindResult{ .Status = cc::KindStatus::Failed };
-}
+        context.Report(cc::Diagnostic
+        {
+            .Level = cc::Severity::Error,
+            .Message = std::move(message),
+        });
+        return cc::KindResult{ .Status = cc::KindStatus::Failed };
+    }
 
-cc::KindResult SucceedRun() noexcept
-{
-    return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
-}
+    cc::KindResult SucceedRun() noexcept
+    {
+        return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    }
 
-cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
-{
-    cc::field::FieldSamples samples{};
-    samples.Width = static_cast<uint32_t>(width);
-    samples.Height = static_cast<uint32_t>(height);
-    samples.Samples = values;
-    return cc::field::MakeFieldArtifact(samples);
-}
+    cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
+    {
+        cc::field::FieldSamples samples{};
+        samples.Width = static_cast<uint32_t>(width);
+        samples.Height = static_cast<uint32_t>(height);
+        samples.Samples = values;
+        return cc::field::MakeFieldArtifact(samples);
+    }
 }

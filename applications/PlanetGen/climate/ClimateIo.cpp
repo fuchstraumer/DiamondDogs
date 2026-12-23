@@ -12,14 +12,14 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     ClimateError WriteBinaryFloat32(const std::filesystem::path& path, std::span<const float> data);
     ClimateResult<std::vector<float>> ReadBinaryFloat32(const std::filesystem::path& path,
                                                         size_t expected_count);
     ClimateResult<std::vector<uint8_t>> ReadBinaryUint8(const std::filesystem::path& path,
                                                         size_t expected_count);
-    }
+}
 
 ClimateResult<ClimateMask> LoadMaskFromContinuumFrame(const std::filesystem::path& run_dir,
                                                       int32_t frame_index,
@@ -559,8 +559,8 @@ ClimateError WriteTileClimateOutput(const std::filesystem::path& out_dir,
     return ofs.good() ? ClimateError::Success : ClimateError::InvalidArguments;
 }
 
-    namespace
-    {
+namespace
+{
     ClimateError WriteBinaryFloat32(const std::filesystem::path& path, std::span<const float> data)
     {
         std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
@@ -618,5 +618,5 @@ ClimateError WriteTileClimateOutput(const std::filesystem::path& out_dir,
 
         return buf;
     }
-    }
+}
 }

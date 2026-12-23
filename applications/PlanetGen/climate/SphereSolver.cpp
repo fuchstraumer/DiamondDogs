@@ -19,13 +19,13 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr int32_t k_SpinLimit = 512;
 
     void PrepareScalarWorkspace(const ScalarMgHierarchy& hierarchy, ScalarSolverWorkspace& ws);
     void PrepareBlock2Workspace(const Block2MgHierarchy& hierarchy, Block2SolverWorkspace& ws);
-    }
+}
 
 SolverTeam::SolverTeam(int32_t thread_count) :
     workerCount{ std::max(1, thread_count) }
@@ -433,8 +433,8 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
     return SolveBlock2WithHierarchy(hierarchy, rhs0, rhs1, x0, x1, params, workspace);
 }
 
-    namespace
-    {
+namespace
+{
     void PrepareScalarWorkspace(const ScalarMgHierarchy& hierarchy, ScalarSolverWorkspace& ws)
     {
         const size_t levelCount = hierarchy.Levels.size();
@@ -503,10 +503,10 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         ws.SHat0.resize(n);
         ws.SHat1.resize(n);
     }
-    }
+}
 
-    namespace detail
-    {
+namespace detail
+{
     double ElapsedMs(std::chrono::steady_clock::time_point start) noexcept
     {
         const auto elapsed = std::chrono::steady_clock::now() - start;
@@ -675,5 +675,5 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
             stats.SolveTimeMs,
             ToString(stats.Status));
     }
-    }
+}
 }

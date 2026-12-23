@@ -1,4 +1,4 @@
-#include "ClimateGpuM3.hpp"
+#include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuTypes.hpp"
 #include "ClimateTypes.hpp"
 #include "Declarations.hpp"
@@ -15,8 +15,8 @@
 
 namespace planet::climate::gpu
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_RhoAir = 1.25;
     constexpr double k_RhoWater = 1025.0;
     constexpr double k_EvapCoeffCE = 1.2e-3;
@@ -24,13 +24,13 @@ namespace planet::climate::gpu
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
     constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
-    constexpr loom::SequenceKey k_M3Sequence{ "Climate.M3" };
+    constexpr loom::SequenceKey k_MoistureSequence{ "Climate.Moisture" };
 
-    constexpr loom::ResourceKey<loom::Buffer> k_LfpmScratchOuterXKey{ "Climate.M3.ScratchOuterX" };
+    constexpr loom::ResourceKey<loom::Buffer> k_LfpmScratchOuterXKey{ "Climate.Moisture.ScratchOuterX" };
 
     void DeclarePersistent(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
     void ImportBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
-    }
+}
 
 static_assert(sizeof(LfpmGpuUniforms) == 80u);
 
@@ -153,11 +153,11 @@ void PackLfpmStaticInputsForGpu(const SphereMeshFV& mesh,
     }
 }
 
-void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
-                              int32_t cell_count,
-                              int32_t partial_count,
-                              const ClimateBlock2LevelKeys& block2_top,
-                              const ClimateScalarLevelKeys& scalar_top)
+void BuildClimateMoisturePassGroups(loom::GraphBuilder& graph,
+                                    int32_t cell_count,
+                                    int32_t partial_count,
+                                    const ClimateBlock2LevelKeys& block2_top,
+                                    const ClimateScalarLevelKeys& scalar_top)
 {
     const int64_t n = static_cast<int64_t>(cell_count);
     const int64_t f1Bytes = n * static_cast<int64_t>(sizeof(float));
@@ -208,11 +208,11 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
     DeclarePersistent(graph, LfpmAnnualPartialKey, annPartialBytes);
     ImportBuffer(graph, LfpmGlobalStatsKey, statsBytes);
 
-    graph.AddSequence(k_M3Sequence, [&](loom::SequenceBuilder& seq)
+    graph.AddSequence(k_MoistureSequence, [&](loom::SequenceBuilder& seq)
     {
         {
             loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmGeomGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.StormGeom"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StormGeom"),
                             k_Trigger,
                             k_Queue,
                             [cell_count](loom::DispatchBuilder& pass)
@@ -230,7 +230,7 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
 
         {
             loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthAssembleGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.BaroclinicIndex"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.BaroclinicIndex"),
                             k_Trigger,
                             k_Queue,
                             [cell_count](loom::DispatchBuilder& pass)
@@ -246,7 +246,7 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
                                 pass.DispatchThreads(cell_count, 1, 1);
                             });
 
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.Assemble"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.Assemble"),
                             k_Trigger,
                             k_Queue,
                             [cell_count, block2_top, scalar_top](loom::DispatchBuilder& pass)
@@ -286,7 +286,7 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
 
         {
             loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthPostGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.PrecipPost"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.PrecipPost"),
                             k_Trigger,
                             k_Queue,
                             [cell_count](loom::DispatchBuilder& pass)
@@ -306,7 +306,7 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
 
         {
             loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmAnnualGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.AnnualReduce"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.AnnualReduce"),
                             k_Trigger,
                             k_Queue,
                             [cell_count](loom::DispatchBuilder& pass)
@@ -328,7 +328,7 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
                                 pass.DispatchThreads(cell_count, 1, 1);
                             });
 
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.M3.Pass.StatsReduce"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StatsReduce"),
                             k_Trigger,
                             k_Queue,
                             [](loom::DispatchBuilder& pass)
@@ -344,8 +344,8 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
     });
 }
 
-    namespace
-    {
+namespace
+{
     void DeclarePersistent(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes)
     {
         graph.Declare(loom::BufferDeclaration
@@ -367,5 +367,5 @@ void BuildClimateM3PassGroups(loom::GraphBuilder& graph,
             .ByteSize = bytes,
         });
     }
-    }
+}
 }

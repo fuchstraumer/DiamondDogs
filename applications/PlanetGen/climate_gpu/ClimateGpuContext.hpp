@@ -73,7 +73,7 @@ struct ClimateBlock2GpuBuffers
     GraphicsResource ScalarsReadback;
 };
 
-struct ClimateM3GpuBuffers
+struct ClimateMoistureGpuBuffers
 {
     GraphicsResource Uniforms;
     GraphicsResource DirSinLat;
@@ -123,7 +123,7 @@ public:
     [[nodiscard]] const ClimateGpuGraphLayout& Layout() const noexcept;
     [[nodiscard]] const ClimateScalarGpuBuffers& ScalarBuffers() const noexcept;
     [[nodiscard]] const ClimateBlock2GpuBuffers& Block2Buffers() const noexcept;
-    [[nodiscard]] const ClimateM3GpuBuffers& M3Buffers() const noexcept;
+    [[nodiscard]] const ClimateMoistureGpuBuffers& MoistureBuffers() const noexcept;
     [[nodiscard]] loom::Graph& Graph() noexcept;
     [[nodiscard]] ResourceContext& Resources() noexcept;
 
@@ -146,7 +146,7 @@ private:
     ClimateGpuGraphLayout layout;
     ClimateScalarGpuBuffers scalarBuffers;
     ClimateBlock2GpuBuffers block2Buffers;
-    ClimateM3GpuBuffers m3Buffers;
+    ClimateMoistureGpuBuffers moistureBuffers;
     bool initialized{ false };
 };
 }

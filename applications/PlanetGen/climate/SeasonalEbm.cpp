@@ -20,8 +20,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_EarthOmega = 7.292115e-5;
     constexpr double k_EarthPressurePa = 101325.0;
     constexpr double k_EarthRadiusKm = 6371.0;
@@ -150,7 +150,7 @@ namespace planet::climate
                             std::vector<float>& out_sea_ice_frac,
                             double& out_mean_ice_frac);
     void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state);
-    }
+}
 
 double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept
 {
@@ -558,8 +558,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     return state;
 }
 
-    namespace
-    {
+namespace
+{
     DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept
     {
         // Vladilo et al. (2015) genotype scaling: (p/p0)^0.4 * (Omega/Omega0)^-0.8 * (R/R0)^-1.2.
@@ -1090,5 +1090,5 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             (two * re.MultiplyAdd(re, im * im).Sqrt()).Store(state.TempAmpC.data() + i);
         }
     }
-    }
+}
 }

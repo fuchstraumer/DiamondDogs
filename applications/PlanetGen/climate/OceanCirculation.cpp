@@ -16,8 +16,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_RhoAir = 1.25;
     constexpr double k_DragCoeff = 1.0e-3;
     constexpr double k_RhoOcean = 1025.0;
@@ -102,7 +102,7 @@ namespace planet::climate
                                std::vector<double>& mat,
                                std::vector<double>& rhs,
                                std::vector<double>& out_x);
-    }
+}
 
 void ComputeWindStress(const SphereMeshFV& mesh,
                        std::span<const uint8_t> connected_ocean,
@@ -479,8 +479,8 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     return state;
 }
 
-    namespace
-    {
+namespace
+{
     math::VectorMask8 OceanLanes(std::span<const uint8_t> ocean_mask, size_t first) noexcept
     {
         return math::VectorMask8::LoadBytes(ocean_mask.data() + first);
@@ -1045,5 +1045,5 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
 
         return true;
     }
-    }
+}
 }

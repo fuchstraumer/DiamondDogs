@@ -1,6 +1,6 @@
 #include "ClimateGpuContext.hpp"
 #include "ClimateGpuGraph.hpp"
-#include "ClimateGpuM3.hpp"
+#include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -39,8 +39,8 @@
 
 namespace planet::climate::gpu
 {
-    namespace
-    {
+namespace
+{
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 1;
 
@@ -63,7 +63,7 @@ namespace planet::climate::gpu
                               std::string_view name,
                               GraphicsResource& out_handle);
     void PrintDiagnostics(const loom::CollectingSink& sink);
-    }
+}
 
 ClimateGpuContext::ClimateGpuContext() noexcept = default;
 
@@ -242,9 +242,9 @@ const ClimateBlock2GpuBuffers& ClimateGpuContext::Block2Buffers() const noexcept
     return block2Buffers;
 }
 
-const ClimateM3GpuBuffers& ClimateGpuContext::M3Buffers() const noexcept
+const ClimateMoistureGpuBuffers& ClimateGpuContext::MoistureBuffers() const noexcept
 {
-    return m3Buffers;
+    return moistureBuffers;
 }
 
 loom::Graph& ClimateGpuContext::Graph() noexcept
@@ -433,7 +433,7 @@ bool ClimateGpuContext::createBuffers()
     lfpmUboInfo.Domain = ResourceDomain::CPUToGPU;
     lfpmUboInfo.Usage = BufferUsageBits::ComputeShaderUBO;
     lfpmUboInfo.Size = sizeof(LfpmGpuUniforms);
-    lfpmUboInfo.Name = "Climate.M3.LfpmUniforms";
+    lfpmUboInfo.Name = "Climate.Moisture.LfpmUniforms";
     rhi::ResourceFuture<GraphicsResource> lfpmUboReply =
         resources.CreateBuffer(lfpmUboInfo, std::span{ &lfpmInit, 1u });
 
@@ -442,37 +442,37 @@ bool ClimateGpuContext::createBuffers()
         return false;
     }
 
-    m3Buffers.Uniforms = lfpmUboReply.Get();
+    moistureBuffers.Uniforms = lfpmUboReply.Get();
     graph->Supply(LfpmUniformsKey, std::move(lfpmUboReply));
 
-    return CreateHostUavBuffer(resources, *graph, LfpmDirSinLatKey, fineF4Bytes, "Climate.M3.DirSinLat", false, m3Buffers.DirSinLat)
-        && CreateHostUavBuffer(resources, *graph, LfpmEastElevKey, fineF4Bytes, "Climate.M3.EastElev", false, m3Buffers.EastElev)
-        && CreateHostUavBuffer(resources, *graph, LfpmNorthMaskKey, fineF4Bytes, "Climate.M3.NorthMask", false, m3Buffers.NorthMask)
-        && CreateHostUavBuffer(resources, *graph, LfpmEdgeNbrKey, fineU4Bytes, "Climate.M3.EdgeNbr", false, m3Buffers.EdgeNbr)
-        && CreateHostUavBuffer(resources, *graph, LfpmEdgeLenMKey, fineF4Bytes, "Climate.M3.EdgeLenM", false, m3Buffers.EdgeLenM)
-        && CreateHostUavBuffer(resources, *graph, LfpmEdgeDistMKey, fineF4Bytes, "Climate.M3.EdgeDistM", false, m3Buffers.EdgeDistM)
-        && CreateHostUavBuffer(resources, *graph, LfpmLapNbr03Key, fineU4Bytes, "Climate.M3.LapNbr03", false, m3Buffers.LapNbr03)
-        && CreateHostUavBuffer(resources, *graph, LfpmLapNbr47Key, fineU4Bytes, "Climate.M3.LapNbr47", false, m3Buffers.LapNbr47)
-        && CreateHostUavBuffer(resources, *graph, LfpmLapGeom03Key, fineF4Bytes, "Climate.M3.LapGeom03", false, m3Buffers.LapGeom03)
-        && CreateHostUavBuffer(resources, *graph, LfpmLapGeom47Key, fineF4Bytes, "Climate.M3.LapGeom47", false, m3Buffers.LapGeom47)
-        && CreateHostUavBuffer(resources, *graph, MonthlyTempCKey, monthlyF1Bytes, "Climate.M2.MonthlyTempC", false, m3Buffers.MonthlyTempC)
-        && CreateHostUavBuffer(resources, *graph, MonthlyWindEastKey, monthlyF1Bytes, "Climate.M2.MonthlyWindEast", false, m3Buffers.MonthlyWindEast)
-        && CreateHostUavBuffer(resources, *graph, MonthlyWindNorthKey, monthlyF1Bytes, "Climate.M2.MonthlyWindNorth", false, m3Buffers.MonthlyWindNorth)
-        && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMSKey, monthlyF1Bytes, "Climate.M3.MonthlyPrecipMS", true, m3Buffers.MonthlyPrecipMS)
-        && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMYrKey, monthlyF1Bytes, "Climate.M3.MonthlyPrecipMYr", true, m3Buffers.MonthlyPrecipMYr)
-        && CreateHostUavBuffer(resources, *graph, MonthlyEvapMSKey, monthlyF1Bytes, "Climate.M3.MonthlyEvapMS", true, m3Buffers.MonthlyEvapMS)
-        && CreateHostUavBuffer(resources, *graph, MonthlyVapourFluxKey, monthlyF1Bytes, "Climate.M3.MonthlyVapourFlux", true, m3Buffers.MonthlyVapourFlux)
-        && CreateHostUavBuffer(resources, *graph, MonthlyCloudFluxKey, monthlyF1Bytes, "Climate.M3.MonthlyCloudFlux", true, m3Buffers.MonthlyCloudFlux)
-        && CreateHostUavBuffer(resources, *graph, PrecipAnnualMYrKey, fineF1Bytes, "Climate.M3.PrecipAnnualMYr", true, m3Buffers.PrecipAnnualMYr)
-        && CreateHostUavBuffer(resources, *graph, EvapAnnualMYrKey, fineF1Bytes, "Climate.M3.EvapAnnualMYr", true, m3Buffers.EvapAnnualMYr)
-        && CreateHostUavBuffer(resources, *graph, PetAnnualMYrKey, fineF1Bytes, "Climate.M3.PetAnnualMYr", true, m3Buffers.PetAnnualMYr)
-        && CreateHostUavBuffer(resources, *graph, FloodRainShareKey, fineF1Bytes, "Climate.M3.FloodRainShare", true, m3Buffers.FloodRainShare)
-        && CreateHostUavBuffer(resources, *graph, SeasonalityIndexKey, fineF1Bytes, "Climate.M3.SeasonalityIndex", true, m3Buffers.SeasonalityIndex)
-        && CreateHostUavBuffer(resources, *graph, AridityIndexKey, fineF1Bytes, "Climate.M3.AridityIndex", true, m3Buffers.AridityIndex)
-        && CreateHostUavBuffer(resources, *graph, LfpmGlobalStatsKey, statsBytes, "Climate.M3.GlobalStats", true, m3Buffers.GlobalStats)
-        && CreateReadbackBuffer(resources, monthlyF1Bytes, "Climate.M3.Monthly.Readback", m3Buffers.MonthlyReadback)
-        && CreateReadbackBuffer(resources, fineF1Bytes, "Climate.M3.Annual.Readback", m3Buffers.AnnualReadback)
-        && CreateReadbackBuffer(resources, statsBytes, "Climate.M3.Stats.Readback", m3Buffers.StatsReadback);
+    return CreateHostUavBuffer(resources, *graph, LfpmDirSinLatKey, fineF4Bytes, "Climate.Moisture.DirSinLat", false, moistureBuffers.DirSinLat)
+        && CreateHostUavBuffer(resources, *graph, LfpmEastElevKey, fineF4Bytes, "Climate.Moisture.EastElev", false, moistureBuffers.EastElev)
+        && CreateHostUavBuffer(resources, *graph, LfpmNorthMaskKey, fineF4Bytes, "Climate.Moisture.NorthMask", false, moistureBuffers.NorthMask)
+        && CreateHostUavBuffer(resources, *graph, LfpmEdgeNbrKey, fineU4Bytes, "Climate.Moisture.EdgeNbr", false, moistureBuffers.EdgeNbr)
+        && CreateHostUavBuffer(resources, *graph, LfpmEdgeLenMKey, fineF4Bytes, "Climate.Moisture.EdgeLenM", false, moistureBuffers.EdgeLenM)
+        && CreateHostUavBuffer(resources, *graph, LfpmEdgeDistMKey, fineF4Bytes, "Climate.Moisture.EdgeDistM", false, moistureBuffers.EdgeDistM)
+        && CreateHostUavBuffer(resources, *graph, LfpmLapNbr03Key, fineU4Bytes, "Climate.Moisture.LapNbr03", false, moistureBuffers.LapNbr03)
+        && CreateHostUavBuffer(resources, *graph, LfpmLapNbr47Key, fineU4Bytes, "Climate.Moisture.LapNbr47", false, moistureBuffers.LapNbr47)
+        && CreateHostUavBuffer(resources, *graph, LfpmLapGeom03Key, fineF4Bytes, "Climate.Moisture.LapGeom03", false, moistureBuffers.LapGeom03)
+        && CreateHostUavBuffer(resources, *graph, LfpmLapGeom47Key, fineF4Bytes, "Climate.Moisture.LapGeom47", false, moistureBuffers.LapGeom47)
+        && CreateHostUavBuffer(resources, *graph, MonthlyTempCKey, monthlyF1Bytes, "Climate.Thermal.MonthlyTempC", false, moistureBuffers.MonthlyTempC)
+        && CreateHostUavBuffer(resources, *graph, MonthlyWindEastKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindEast", false, moistureBuffers.MonthlyWindEast)
+        && CreateHostUavBuffer(resources, *graph, MonthlyWindNorthKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindNorth", false, moistureBuffers.MonthlyWindNorth)
+        && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMSKey, monthlyF1Bytes, "Climate.Moisture.MonthlyPrecipMS", true, moistureBuffers.MonthlyPrecipMS)
+        && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMYrKey, monthlyF1Bytes, "Climate.Moisture.MonthlyPrecipMYr", true, moistureBuffers.MonthlyPrecipMYr)
+        && CreateHostUavBuffer(resources, *graph, MonthlyEvapMSKey, monthlyF1Bytes, "Climate.Moisture.MonthlyEvapMS", true, moistureBuffers.MonthlyEvapMS)
+        && CreateHostUavBuffer(resources, *graph, MonthlyVapourFluxKey, monthlyF1Bytes, "Climate.Moisture.MonthlyVapourFlux", true, moistureBuffers.MonthlyVapourFlux)
+        && CreateHostUavBuffer(resources, *graph, MonthlyCloudFluxKey, monthlyF1Bytes, "Climate.Moisture.MonthlyCloudFlux", true, moistureBuffers.MonthlyCloudFlux)
+        && CreateHostUavBuffer(resources, *graph, PrecipAnnualMYrKey, fineF1Bytes, "Climate.Moisture.PrecipAnnualMYr", true, moistureBuffers.PrecipAnnualMYr)
+        && CreateHostUavBuffer(resources, *graph, EvapAnnualMYrKey, fineF1Bytes, "Climate.Moisture.EvapAnnualMYr", true, moistureBuffers.EvapAnnualMYr)
+        && CreateHostUavBuffer(resources, *graph, PetAnnualMYrKey, fineF1Bytes, "Climate.Moisture.PetAnnualMYr", true, moistureBuffers.PetAnnualMYr)
+        && CreateHostUavBuffer(resources, *graph, FloodRainShareKey, fineF1Bytes, "Climate.Moisture.FloodRainShare", true, moistureBuffers.FloodRainShare)
+        && CreateHostUavBuffer(resources, *graph, SeasonalityIndexKey, fineF1Bytes, "Climate.Moisture.SeasonalityIndex", true, moistureBuffers.SeasonalityIndex)
+        && CreateHostUavBuffer(resources, *graph, AridityIndexKey, fineF1Bytes, "Climate.Moisture.AridityIndex", true, moistureBuffers.AridityIndex)
+        && CreateHostUavBuffer(resources, *graph, LfpmGlobalStatsKey, statsBytes, "Climate.Moisture.GlobalStats", true, moistureBuffers.GlobalStats)
+        && CreateReadbackBuffer(resources, monthlyF1Bytes, "Climate.Moisture.Monthly.Readback", moistureBuffers.MonthlyReadback)
+        && CreateReadbackBuffer(resources, fineF1Bytes, "Climate.Moisture.Annual.Readback", moistureBuffers.AnnualReadback)
+        && CreateReadbackBuffer(resources, statsBytes, "Climate.Moisture.Stats.Readback", moistureBuffers.StatsReadback);
 }
 
 void ClimateGpuContext::destroyBuffers() noexcept
@@ -514,39 +514,39 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, block2Buffers.OuterXReadback);
     (void)WaitAndDestroy(resources, block2Buffers.ScalarsReadback);
 
-    (void)WaitAndDestroy(resources, m3Buffers.Uniforms);
-    (void)WaitAndDestroy(resources, m3Buffers.DirSinLat);
-    (void)WaitAndDestroy(resources, m3Buffers.EastElev);
-    (void)WaitAndDestroy(resources, m3Buffers.NorthMask);
-    (void)WaitAndDestroy(resources, m3Buffers.EdgeNbr);
-    (void)WaitAndDestroy(resources, m3Buffers.EdgeLenM);
-    (void)WaitAndDestroy(resources, m3Buffers.EdgeDistM);
-    (void)WaitAndDestroy(resources, m3Buffers.LapNbr03);
-    (void)WaitAndDestroy(resources, m3Buffers.LapNbr47);
-    (void)WaitAndDestroy(resources, m3Buffers.LapGeom03);
-    (void)WaitAndDestroy(resources, m3Buffers.LapGeom47);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyTempC);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyWindEast);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyWindNorth);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyPrecipMS);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyPrecipMYr);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyEvapMS);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyVapourFlux);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyCloudFlux);
-    (void)WaitAndDestroy(resources, m3Buffers.PrecipAnnualMYr);
-    (void)WaitAndDestroy(resources, m3Buffers.EvapAnnualMYr);
-    (void)WaitAndDestroy(resources, m3Buffers.PetAnnualMYr);
-    (void)WaitAndDestroy(resources, m3Buffers.FloodRainShare);
-    (void)WaitAndDestroy(resources, m3Buffers.SeasonalityIndex);
-    (void)WaitAndDestroy(resources, m3Buffers.AridityIndex);
-    (void)WaitAndDestroy(resources, m3Buffers.GlobalStats);
-    (void)WaitAndDestroy(resources, m3Buffers.MonthlyReadback);
-    (void)WaitAndDestroy(resources, m3Buffers.AnnualReadback);
-    (void)WaitAndDestroy(resources, m3Buffers.StatsReadback);
+    (void)WaitAndDestroy(resources, moistureBuffers.Uniforms);
+    (void)WaitAndDestroy(resources, moistureBuffers.DirSinLat);
+    (void)WaitAndDestroy(resources, moistureBuffers.EastElev);
+    (void)WaitAndDestroy(resources, moistureBuffers.NorthMask);
+    (void)WaitAndDestroy(resources, moistureBuffers.EdgeNbr);
+    (void)WaitAndDestroy(resources, moistureBuffers.EdgeLenM);
+    (void)WaitAndDestroy(resources, moistureBuffers.EdgeDistM);
+    (void)WaitAndDestroy(resources, moistureBuffers.LapNbr03);
+    (void)WaitAndDestroy(resources, moistureBuffers.LapNbr47);
+    (void)WaitAndDestroy(resources, moistureBuffers.LapGeom03);
+    (void)WaitAndDestroy(resources, moistureBuffers.LapGeom47);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyTempC);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyWindEast);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyWindNorth);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyPrecipMS);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyPrecipMYr);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyEvapMS);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyVapourFlux);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyCloudFlux);
+    (void)WaitAndDestroy(resources, moistureBuffers.PrecipAnnualMYr);
+    (void)WaitAndDestroy(resources, moistureBuffers.EvapAnnualMYr);
+    (void)WaitAndDestroy(resources, moistureBuffers.PetAnnualMYr);
+    (void)WaitAndDestroy(resources, moistureBuffers.FloodRainShare);
+    (void)WaitAndDestroy(resources, moistureBuffers.SeasonalityIndex);
+    (void)WaitAndDestroy(resources, moistureBuffers.AridityIndex);
+    (void)WaitAndDestroy(resources, moistureBuffers.GlobalStats);
+    (void)WaitAndDestroy(resources, moistureBuffers.MonthlyReadback);
+    (void)WaitAndDestroy(resources, moistureBuffers.AnnualReadback);
+    (void)WaitAndDestroy(resources, moistureBuffers.StatsReadback);
 }
 
-    namespace
-    {
+namespace
+{
     bool WaitAndDestroy(ResourceContext& resources, GraphicsResource& handle) noexcept
     {
         if (!handle)
@@ -654,5 +654,5 @@ void ClimateGpuContext::destroyBuffers() noexcept
                                      diagnostic.Resource.Name);
         }
     }
-    }
+}
 }
