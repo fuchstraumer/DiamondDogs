@@ -55,6 +55,7 @@ struct GenotypeParams
     double LandRecyclingMax{ 0.65 };
     double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
+    double StormTrackScale{ 1.0 };
 };
 
 // Finite-volume spherical mesh on nested HEALPix stored in SoA layout.
@@ -124,6 +125,7 @@ struct SolverParams
     int32_t CoarseSweeps{ 20 };
     double JacobiOmega{ 0.8 };
     bool UseWCycle{ false };
+    int32_t IntraThreads{ 1 };
 };
 
 struct SolveStats

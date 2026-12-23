@@ -49,7 +49,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
+        VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -296,8 +297,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         kept[initK].Meta = 0u;
         kept[initK].TerraneVolc = 0u;
         kept[initK].VolcHalfs = 0u;
-        kept[initK].Extra0 = 0u;
-        kept[initK].Extra1 = 0u;
+        kept[initK].CoverHalfs = 0u;
+        kept[initK].TectHalfs = 0u;
     }
 
     uint keptCount = 0u;
@@ -362,29 +363,157 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 fresh.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
                 fresh.PackedHalfs = PackMarkerHalfs(timeMidMy, 0.0f);
                 fresh.Meta = PackMarkerMetaFull(0u, true, tSelf, cellPos.z, dmgSelf);
-                fresh.TerraneVolc = PackTerraneVolc(freshId, k_VolcSourceRift);
-                fresh.VolcHalfs = PackVolcHalfs(timeMidMy);
-                fresh.Extra0 = 0u;
-                fresh.Extra1 = 0u;
+                fresh.TerraneVolc = PackTerraneVolc(freshId, k_VolcSourceRift, k_MetaGradeNone);
+                fresh.VolcHalfs = PackVolcHalfs(timeMidMy, 1.0f);
+                fresh.CoverHalfs = 0u;
+                fresh.TectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f);
                 kept[keptCount] = fresh;
             }
 
             keptCount += 1u;
         }
 
-        // Update running maxima of burial thickness and fault damage for all live markers in this cell.
+        // Update running maxima of burial thickness, fault damage, metamorphic grade, marine shelf cover,
+        // orogeny episodes (with hysteresis), and cumulative rift extension for all live markers in this cell.
         // Stamp the surface-only exhumed metamorphic bit once unroofed by >= 15 km; column rockFamily stays
         // unchanged so cratons keep their stiffness and weak orogen belts stay weak (Wilson cycle).
+        const float4 gradCell = CellGradIn[cell];
+        const float divV = gradCell.x + gradCell.w;
+        const float flexKm = FlexureOffsetIn[cell];
+        const float oceanY = OceanStateIn[cell].y;
+        const float elevKm = UnifiedElevationKm(
+            tSelf,
+            OceanElevIn[cell],
+            oceanY,
+            flexKm,
+            DynamicTopoIn[cell] - SeaStateIn[0].y) - SeaStateIn[0].x;
+        const bool isSubmergedShelf = (tSelf > 20.0f && elevKm < 0.0f && elevKm > -3.5f);
+        const bool isWarmLat = (abs(cellPos.z) < 0.5f);
+        // Active foreland troughs, convergent forearcs, and fault-damaged margins shed turbid clastics instead
+        // of clear-water tropical carbonate platforms.
+        const float clasticBias = max(
+            max(saturate((-flexKm - 0.35f) / 0.75f), (oceanY > 0.5f) ? 0.85f : 0.0f),
+            saturate((dmgSelf - 0.35f) / 0.50f));
+        const float coverStrip = (elevKm > 0.5f)
+            ? (Uniforms.DtMy * 0.25f * saturate((elevKm - 0.5f) / 2.0f))
+            : 0.0f;
+        const bool enterOrogeny = (divV < -0.008f && tSelf > 42.0f);
+        const bool exitOrogeny = (divV > -0.002f || tSelf < 38.0f);
+        const float extInc = (tSelf > 6.0f && tSelf < 44.0f && divV > 0.015f)
+            ? ((divV - 0.015f) * Uniforms.DtMy)
+            : 0.0f;
+        // Basin inversion: strong continental compression heals previously opened rift extension.
+        const float extInvDecay = (tSelf > 36.0f && divV < -0.005f)
+            ? exp((divV + 0.005f) * Uniforms.DtMy * 2.5f)
+            : 1.0f;
+
         for (uint k = 0u; k < keptCount; ++k)
         {
             uint metaK = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
+            const float peakT = DecodePeakThick(metaK);
+            const float peakD = DecodePeakDamage(metaK);
 
-            if ((DecodePeakThick(metaK) - tSelf) >= k_ExhumationMetaKm)
+            if ((peakT - tSelf) >= k_ExhumationMetaKm)
             {
                 metaK |= k_MetaExhumedBit;
             }
 
+            // Orogeny episode counter (4-bit count + 1-bit hysteresis + 25 My quiet cooldown) + last orogeny timestamp
+            float lastOrogMy = UnpackLastOrogenyTimeMy(kept[k].TectHalfs);
+            float peakExt = min(UnpackPeakExtension(kept[k].TectHalfs) * extInvDecay + extInc, 8.0f);
+            const bool wasInOrog = (metaK & k_MetaInOrogenyBit) != 0u;
+
+            if (enterOrogeny)
+            {
+                if (!wasInOrog)
+                {
+                    const bool cooledDown = (lastOrogMy < -1000.0f) || ((timeMidMy - lastOrogMy) >= k_OrogenyCooldownMy);
+
+                    if (cooledDown)
+                    {
+                        const uint oldCount = UnpackOrogenyCount(metaK);
+                        const uint newCount = min(oldCount + 1u, k_MetaOrogenyCountMask);
+                        metaK = (metaK & ~(k_MetaOrogenyCountMask << k_MetaOrogenyCountShift))
+                            | (newCount << k_MetaOrogenyCountShift);
+                    }
+
+                    metaK |= k_MetaInOrogenyBit;
+                }
+
+                lastOrogMy = timeMidMy;
+            }
+            else if (exitOrogeny && wasInOrog)
+            {
+                metaK &= ~k_MetaInOrogenyBit;
+            }
+
             kept[k].Meta = metaK;
+            kept[k].TectHalfs = PackTectHalfs(lastOrogMy, peakExt);
+
+            // Regional burial metamorphic grade (strictly 2-bit P-T grade 0..3; contact aureoles are detail-pass only)
+            uint regGrade = k_MetaGradeNone;
+
+            if (peakT >= 68.0f)
+            {
+                regGrade = k_MetaGradeGranulite;
+            }
+            else if (peakT >= 54.0f)
+            {
+                regGrade = k_MetaGradeAmphibolite;
+            }
+            else if (peakT >= 42.0f || (peakT >= 36.0f && peakD >= 0.45f))
+            {
+                regGrade = k_MetaGradeGreenschist;
+            }
+
+            const uint nextGrade = max(UnpackMetaGrade(kept[k].TerraneVolc), regGrade);
+            kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), UnpackVolcSource(kept[k].TerraneVolc), nextGrade);
+
+            // Warm-sea carbonate vs cool/turbid clastic shelf cover accumulation & high-elevation stripping
+            float warmCov = UnpackWarmCarbonateMy(kept[k].CoverHalfs);
+            float coolCov = UnpackCoolClasticMy(kept[k].CoverHalfs);
+
+            if (isSubmergedShelf)
+            {
+                if (isWarmLat)
+                {
+                    warmCov = min(warmCov + Uniforms.DtMy * (1.0f - clasticBias), 600.0f);
+                    coolCov = min(coolCov + Uniforms.DtMy * clasticBias, 600.0f);
+                }
+                else
+                {
+                    coolCov = min(coolCov + Uniforms.DtMy, 600.0f);
+                }
+            }
+            else if (coverStrip > 0.0f)
+            {
+                warmCov = max(warmCov - coverStrip, 0.0f);
+                coolCov = max(coolCov - coverStrip, 0.0f);
+            }
+
+            kept[k].CoverHalfs = PackCoverHalfs(warmCov, coolCov);
+        }
+
+        // Active continental rift volcanism (decompression melting in extending, fault-damaged crust, e.g. East
+        // African Rift / Basin & Range). Label-only so crustal stiffness (Trait) stays unchanged.
+        if (tSelf > 6.0f && tSelf < 42.0f)
+        {
+            const float riftIntensity = saturate((divV - 0.025f) / 0.12f) * saturate((dmgSelf - 0.15f) / 0.45f);
+
+            if (riftIntensity > 0.05f)
+            {
+                for (uint k = 0u; k < keptCount; ++k)
+                {
+                    const float curLip = UnpackLipKm(kept[k].PackedHalfs);
+                    kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
+                    kept[k].Meta &= ~k_MetaExhumedBit;
+                    kept[k].TerraneVolc = PackTerraneVolc(
+                        UnpackTerraneId(kept[k].TerraneVolc),
+                        k_VolcSourceRift,
+                        UnpackMetaGrade(kept[k].TerraneVolc));
+                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, riftIntensity);
+                }
+            }
         }
 
         // LIPs always write lipKm cover and update the surface clock; basement q_k, terraneId, paleoLat, peaks,
@@ -394,6 +523,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         if (lipAdded > 1e-4f)
         {
             const uint lipTerraneId = 1u + (HashUint(uint(timeMidMy * 0.1f) ^ 0x55AA33CCu) % k_MetaTerraneMask);
+            const float lipIntensity = max(saturate(lipAdded / 0.15f), 0.35f);
 
             for (uint k = 0u; k < keptCount; ++k)
             {
@@ -405,15 +535,19 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 if (newLip >= 0.25f)
                 {
                     kept[k].Meta &= ~k_MetaExhumedBit;
-                    kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceLip);
-                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
+                    kept[k].TerraneVolc = PackTerraneVolc(
+                        UnpackTerraneId(kept[k].TerraneVolc),
+                        k_VolcSourceLip,
+                        UnpackMetaGrade(kept[k].TerraneVolc));
+                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, lipIntensity);
                 }
 
                 if (newLip >= 0.5f * tSelf)
                 {
                     kept[k].Meta = PackMarkerMetaFull(0u, true, tSelf, cellPos.z, 0.0f);
-                    kept[k].TerraneVolc = PackTerraneVolc(lipTerraneId, k_VolcSourceLip);
-                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
+                    kept[k].TerraneVolc = PackTerraneVolc(lipTerraneId, k_VolcSourceLip, k_MetaGradeNone);
+                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, lipIntensity);
+                    kept[k].CoverHalfs = 0u;
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -430,19 +564,24 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             const uint hsTag = uint(hsDep.y + 0.5f);
             const uint hsFamily = (tSelf < 24.0f) ? 0u : 1u;
             const uint hsTerraneId = 1u + (HashUint((hsTag * 2654435761u) ^ 0x3C6EF372u) % k_MetaTerraneMask);
+            const float hsIntensity = saturate(hsAdded / 0.12f);
 
             for (uint k = 0u; k < keptCount; ++k)
             {
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
-                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceHotspot);
-                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
+                kept[k].TerraneVolc = PackTerraneVolc(
+                    UnpackTerraneId(kept[k].TerraneVolc),
+                    k_VolcSourceHotspot,
+                    UnpackMetaGrade(kept[k].TerraneVolc));
+                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, hsIntensity);
 
                 if (hsAdded >= 0.08f || tSelf < 18.0f)
                 {
                     kept[k].Meta = PackMarkerMetaFull(hsFamily, true, tSelf, cellPos.z, 0.0f);
-                    kept[k].TerraneVolc = PackTerraneVolc(hsTerraneId, k_VolcSourceHotspot);
+                    kept[k].TerraneVolc = PackTerraneVolc(hsTerraneId, k_VolcSourceHotspot, k_MetaGradeNone);
+                    kept[k].CoverHalfs = 0u;
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -454,20 +593,25 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // Arcs update the surface clock across the arc belt and replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
-            ? ArcIn[cell]
+            ? EvaluateArcStrength(ArcIn[cell])
             : 0.0f;
+        const float arcCapFactor = saturate((78.0f - tSelf) / 42.0f);
 
-        if (arcVal > 0.05f)
+        if (arcVal > 0.05f && arcCapFactor > 0.01f)
         {
             const uint arcTerraneId = 1u + (HashUint((province << 6u) ^ uint(timeMidMy * 0.05f) ^ 0x77EE1122u) % k_MetaTerraneMask);
+            const float arcIntensity = saturate((arcVal * arcCapFactor) / 0.40f);
 
             for (uint k = 0u; k < keptCount; ++k)
             {
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
-                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceArc);
-                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
+                kept[k].TerraneVolc = PackTerraneVolc(
+                    UnpackTerraneId(kept[k].TerraneVolc),
+                    k_VolcSourceArc,
+                    UnpackMetaGrade(kept[k].TerraneVolc));
+                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, arcIntensity);
 
                 if (arcVal > 0.20f)
                 {
@@ -475,7 +619,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                     HashOctPos(kept[k].OctPos, h1, h2);
                     const uint arcFamily = ((h1 & 1u) == 0u) ? 2u : 1u;
                     kept[k].Meta = PackMarkerMetaFull(arcFamily, true, tSelf, cellPos.z, 0.0f);
-                    kept[k].TerraneVolc = PackTerraneVolc(arcTerraneId, k_VolcSourceArc);
+                    kept[k].TerraneVolc = PackTerraneVolc(arcTerraneId, k_VolcSourceArc, k_MetaGradeNone);
+                    kept[k].CoverHalfs = 0u;
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -527,7 +672,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
+        VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -551,6 +697,9 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     float sumPeakThick = 0.0f;
     float sumPaleoLat = 0.0f;
     float sumPeakDmg = 0.0f;
+    float sumWarmCov = 0.0f;
+    float sumCoolCov = 0.0f;
+    float sumPeakExt = 0.0f;
     float c00 = 0.0f;
     float c01 = 0.0f;
     float c11 = 0.0f;
@@ -559,6 +708,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     uint bestTerraneCount = 0u;
     uint dominantVolcSource = k_VolcSourceNone;
     float mostRecentEruptionMy = -1.0f;
+    float dominantVolcIntensity = 0.0f;
+    uint maxMetaGrade = k_MetaGradeNone;
+    uint maxOrogenyCount = 0u;
+    float mostRecentOrogenyMy = -1.0f;
 
     for (uint k = 0u; k < keptCount; ++k)
     {
@@ -572,6 +725,22 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumPeakThick += DecodePeakThick(metaK);
         sumPaleoLat += DecodePaleoSinLat(metaK);
         sumPeakDmg += DecodePeakDamage(metaK);
+        sumWarmCov += UnpackWarmCarbonateMy(kept[k].CoverHalfs);
+        sumCoolCov += UnpackCoolClasticMy(kept[k].CoverHalfs);
+        sumPeakExt += UnpackPeakExtension(kept[k].TectHalfs);
+        maxMetaGrade = max(maxMetaGrade, UnpackMetaGrade(kept[k].TerraneVolc));
+        const uint orogCountK = UnpackOrogenyCount(metaK);
+        maxOrogenyCount = max(maxOrogenyCount, orogCountK);
+
+        if (orogCountK > 0u)
+        {
+            const float orogTimeK = UnpackLastOrogenyTimeMy(kept[k].TectHalfs);
+
+            if (orogTimeK > mostRecentOrogenyMy)
+            {
+                mostRecentOrogenyMy = orogTimeK;
+            }
+        }
 
         const uint idK = UnpackTerraneId(kept[k].TerraneVolc);
         uint idCount = 0u;
@@ -595,11 +764,15 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         if (volcSrcK != k_VolcSourceNone)
         {
             const float eruptTimeK = UnpackLastEruptionTimeMy(kept[k].VolcHalfs);
+            const float eruptIntK = UnpackVolcIntensity(kept[k].VolcHalfs);
 
-            if (dominantVolcSource == k_VolcSourceNone || eruptTimeK > mostRecentEruptionMy)
+            if (dominantVolcSource == k_VolcSourceNone
+                || eruptTimeK > mostRecentEruptionMy
+                || (eruptTimeK == mostRecentEruptionMy && eruptIntK > dominantVolcIntensity))
             {
                 dominantVolcSource = volcSrcK;
                 mostRecentEruptionMy = eruptTimeK;
+                dominantVolcIntensity = eruptIntK;
             }
         }
 
@@ -659,9 +832,16 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumPeakThick * invCount,
         sumPaleoLat * invCount,
         sumPeakDmg * invCount);
-    VolcHistoryOut[cell] = float2(
+    VolcHistoryOut[cell] = float4(
         float(dominantVolcSource),
-        (dominantVolcSource != k_VolcSourceNone) ? mostRecentEruptionMy : -1.0f);
+        (dominantVolcSource != k_VolcSourceNone) ? mostRecentEruptionMy : -1.0f,
+        (dominantVolcSource != k_VolcSourceNone) ? dominantVolcIntensity : 0.0f,
+        float((maxMetaGrade << 4u) | (maxOrogenyCount & 0x0Fu)));
+    TectHistoryOut[cell] = float4(
+        sumWarmCov * invCount,
+        sumCoolCov * invCount,
+        sumPeakExt * invCount,
+        mostRecentOrogenyMy);
 }
 
 [shader("compute")]

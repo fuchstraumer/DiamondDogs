@@ -201,6 +201,10 @@ namespace continuum::sphere
         double CollisionStallKm;
         double ArcDepositRate;
         double ArcReturnRatio;
+        bool ArcV2;
+        double SlabDepthKm;
+        double SlabDipDeg;
+        double ArcBandWidthKm;
         int32_t TerraneCount;
         double FlexureTeKm;
         double FlexureGain;
@@ -415,6 +419,8 @@ namespace continuum::sphere
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
         GraphicsResource VolcHistoryReadback;
+        GraphicsResource TectHistory;
+        GraphicsResource TectHistoryReadback;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;

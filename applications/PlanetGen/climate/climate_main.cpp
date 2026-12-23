@@ -34,6 +34,7 @@ struct CliOptions
     double RainReach{ 1.0 };
     double LandRecycling{ 0.65 };
     double RecycleElevKm{ 4.5 };
+    double StormTrackScale{ 1.0 };
     double GreenhouseA{ 203.3 };
     int32_t BiomeK{ 0 };
     double BiomeGamma{ 1.0 };
@@ -82,6 +83,8 @@ int main(int argc, char** argv)
                "Max land evapotranspiration recycling fraction (default 0.65).")
         .Value("recycle-elev-km", opts.RecycleElevKm, foundation::cli::ValueRange<double>{ 0.25, 50.0 }, "km",
                "Elevation e-folding scale height for land recycling in km (default 4.5).")
+        .Value("storm-track", opts.StormTrackScale, foundation::cli::ValueRange<double>{ 0.0, 5.0 }, "s",
+               "Baroclinic mid-latitude storm-track strength (1.0=physical, 0.0=off).")
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 120.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3).")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
@@ -129,6 +132,7 @@ int main(int argc, char** argv)
     params.RainReachScale = opts.RainReach;
     params.LandRecyclingMax = opts.LandRecycling;
     params.RecycleScaleHeightKm = opts.RecycleElevKm;
+    params.StormTrackScale = opts.StormTrackScale;
     params.GreenhouseA = opts.GreenhouseA;
     params.TidalLock = opts.TidalLock;
     params.IceStartCold = opts.IceCold;

@@ -132,6 +132,29 @@ internal float HarmonicEdgeCoeff(float cA, float cB)
 }
 
 static const float k_OceanBlendKm = 20.0f;
+static const float k_ArcNoDistKm = 1.0e9f;
+
+// Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, 0).
+// Legacy mode (ArcBandWidthKm <= 0) returns the blurred coastal signal directly.
+// Slab-geometry mode (--arc-v2) shapes the propagated subduction signal into a Gaussian band centered at the
+// ocean-age-driven localPeakKm = slabDepthKm / tan(localDipRad) with half-width ArcBandWidthKm.
+internal float EvaluateArcStrength(float4 arcState)
+{
+    if (Uniforms.ArcBandWidthKm <= 0.0f)
+    {
+        return arcState.x;
+    }
+
+    if (arcState.y >= k_ArcNoDistKm * 0.5f || arcState.x <= 0.0f || arcState.z <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    const float delta = (arcState.y - arcState.z) / Uniforms.ArcBandWidthKm;
+    const float band = exp(-0.5f * delta * delta);
+    // 0.5x amplitude calibration matches legacy blurred peak so --arc-rate and marker thresholds keep scale.
+    return 0.5f * arcState.x * band;
+}
 
 // Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.
 // Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.

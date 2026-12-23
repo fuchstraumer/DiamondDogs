@@ -45,12 +45,21 @@ struct Block2LinearSystem
     std::array<std::vector<float>, k_MaxStencilSize> Off11;
 };
 
+// AoSoA-8 packed scalar level: collapses 2*StencilSize+2 SoA arrays into 3 sequential streams.
+struct PackedScalarLevel
+{
+    int32_t CellCount{ 0 };
+    int32_t StencilSize{ 0 };
+    std::vector<float> DiagAndInv;
+    std::vector<int32_t> Nbr;
+    std::vector<float> Off;
+};
+
 // Immutable Galerkin multigrid hierarchy for a scalar operator; safe to share read-only across threads.
 struct ScalarMgHierarchy
 {
     const ScalarLinearSystem* Finest{ nullptr };
-    std::vector<ScalarLinearSystem> CoarseSys;
-    std::vector<std::vector<float>> InvDiag;
+    std::vector<PackedScalarLevel> Levels;
 };
 
 // Mutable per-thread scratch buffers for scalar BiCGStab + MG solves.
@@ -58,7 +67,7 @@ struct ScalarSolverWorkspace
 {
     std::vector<std::vector<float>> X;
     std::vector<std::vector<float>> Rhs;
-    std::vector<std::vector<float>> Res;
+    std::vector<std::vector<float>> Scratch;
     std::vector<double> B;
     std::vector<double> R;
     std::vector<double> RHat;
@@ -70,26 +79,35 @@ struct ScalarSolverWorkspace
     std::vector<double> SHat;
 };
 
+// AoSoA-8 packed 2x2 block level: collapses up to 32 operator arrays into 3 sequential streams.
+struct PackedBlock2Level
+{
+    int32_t CellCount{ 0 };
+    int32_t StencilSize{ 0 };
+    bool SharedOffDiagonal{ false };
+    std::vector<float> DiagAndInv;
+    std::vector<int32_t> Nbr;
+    // todo-ship: Off is 50 MB of the 76 MB o8 MG operator (~66%); row-scaling the MG preconditioner by D^-1
+    // would put Off in [-1, 1] so we can store it as IEEE fp16 and unpack via AVX2 F16C (_mm256_cvtph_ps),
+    // cutting o8 DRAM bandwidth per V-cycle by ~33% without affecting the double-precision BiCGStab residual.
+    std::vector<float> Off;
+};
+
 // Immutable Galerkin multigrid hierarchy for a 2x2 block operator; safe to share read-only across threads.
 struct Block2MgHierarchy
 {
     const Block2LinearSystem* Finest{ nullptr };
-    std::vector<Block2LinearSystem> CoarseSys;
-    std::vector<std::vector<float>> InvD00;
-    std::vector<std::vector<float>> InvD01;
-    std::vector<std::vector<float>> InvD10;
-    std::vector<std::vector<float>> InvD11;
+    std::vector<PackedBlock2Level> Levels;
 };
 
 // Mutable per-thread scratch buffers for 2x2 block BiCGStab + MG solves.
+// X01 and Scratch01 interleave (x0, x1) pairs so both components share one cache line on neighbor gathers.
 struct Block2SolverWorkspace
 {
-    std::vector<std::vector<float>> X0;
-    std::vector<std::vector<float>> X1;
+    std::vector<std::vector<float>> X01;
+    std::vector<std::vector<float>> Scratch01;
     std::vector<std::vector<float>> Rhs0;
     std::vector<std::vector<float>> Rhs1;
-    std::vector<std::vector<float>> Res0;
-    std::vector<std::vector<float>> Res1;
     std::vector<double> B0;
     std::vector<double> B1;
     std::vector<double> R0;

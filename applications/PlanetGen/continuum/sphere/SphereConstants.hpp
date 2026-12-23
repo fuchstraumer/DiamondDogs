@@ -283,6 +283,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
     constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };
+    constexpr loom::ResourceKey<loom::Buffer> TectHistoryKey{ "Sphere.TectHistory" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 

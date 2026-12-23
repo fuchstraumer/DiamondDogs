@@ -20,14 +20,26 @@ static const uint k_MarkerMaxPerCell = 8u;
 // Meta word bit layout (32 bits total):
 //   bits  0..3  (4b): rockFamily   (0..9; column family that drives Trait stiffness)
 //   bit   4     (1b): alive
-//   bits  5..14 (10b): reserved    (terraneId moved to TerraneVolc bits 0..15)
-//   bit   15    (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
+//   bits  5..8  (4b): orogenyCount (0..15 distinct collision episodes)
+//   bit   9     (1b): inOrogeny    (hysteresis flag for active collision episode)
+//   bits 10..14 (5b): reserved
+//   bit  15     (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
 //   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
 //   bits 29..31 (3b): peakDamage   (D in [0, 1.5] -> 0..7, ~0.21 steps)
+static const uint k_MetaOrogenyCountShift = 5u;
+static const uint k_MetaOrogenyCountMask = 0x0Fu;
+static const uint k_MetaInOrogenyBit = 0x0200u;
 static const uint k_MetaTerraneMask = 0xFFFFu;
 static const uint k_VolcSourceShift = 16u;
 static const uint k_VolcSourceMask = 0x7u;
+static const uint k_MetaGradeShift = 19u;
+static const uint k_MetaGradeMask = 0x3u;
+static const uint k_MetaGradeNone = 0u;
+static const uint k_MetaGradeGreenschist = 1u;
+static const uint k_MetaGradeAmphibolite = 2u;
+static const uint k_MetaGradeGranulite = 3u;
+static const float k_OrogenyCooldownMy = 25.0f;
 static const uint k_VolcSourceNone = 0u;
 static const uint k_VolcSourceArc = 1u;
 static const uint k_VolcSourceHotspot = 2u;
@@ -170,9 +182,11 @@ internal float DecodePeakDamage(uint meta)
     return (float((meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask) / float(k_MetaPeakDamageMask)) * k_MetaPeakDamageMax;
 }
 
-internal uint PackTerraneVolc(uint terraneId, uint volcSource)
+internal uint PackTerraneVolc(uint terraneId, uint volcSource, uint metaGrade)
 {
-    return (terraneId & k_MetaTerraneMask) | ((volcSource & k_VolcSourceMask) << k_VolcSourceShift);
+    return (terraneId & k_MetaTerraneMask)
+        | ((volcSource & k_VolcSourceMask) << k_VolcSourceShift)
+        | ((metaGrade & k_MetaGradeMask) << k_MetaGradeShift);
 }
 
 internal uint UnpackTerraneId(uint terraneVolc)
@@ -185,14 +199,65 @@ internal uint UnpackVolcSource(uint terraneVolc)
     return (terraneVolc >> k_VolcSourceShift) & k_VolcSourceMask;
 }
 
-internal uint PackVolcHalfs(float lastEruptionTimeMy)
+internal uint UnpackMetaGrade(uint terraneVolc)
 {
-    return f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f)) & 0xFFFFu;
+    return (terraneVolc >> k_MetaGradeShift) & k_MetaGradeMask;
+}
+
+internal uint UnpackOrogenyCount(uint meta)
+{
+    return (meta >> k_MetaOrogenyCountShift) & k_MetaOrogenyCountMask;
+}
+
+internal uint PackVolcHalfs(float lastEruptionTimeMy, float volcIntensity)
+{
+    const uint lo = f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f));
+    const uint hi = f32tof16(clamp(volcIntensity, 0.0f, 1.0f));
+    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
 }
 
 internal float UnpackLastEruptionTimeMy(uint volcHalfs)
 {
     return f16tof32(volcHalfs & 0xFFFFu);
+}
+
+internal float UnpackVolcIntensity(uint volcHalfs)
+{
+    return f16tof32((volcHalfs >> 16u) & 0xFFFFu);
+}
+
+internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy)
+{
+    const uint lo = f32tof16(clamp(warmCarbonateMy, 0.0f, 600.0f));
+    const uint hi = f32tof16(clamp(coolClasticMy, 0.0f, 600.0f));
+    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+}
+
+internal float UnpackWarmCarbonateMy(uint coverHalfs)
+{
+    return f16tof32(coverHalfs & 0xFFFFu);
+}
+
+internal float UnpackCoolClasticMy(uint coverHalfs)
+{
+    return f16tof32((coverHalfs >> 16u) & 0xFFFFu);
+}
+
+internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension)
+{
+    const uint lo = f32tof16(clamp(lastOrogenyTimeMy, -60000.0f, 60000.0f));
+    const uint hi = f32tof16(clamp(peakExtension, 0.0f, 8.0f));
+    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+}
+
+internal float UnpackLastOrogenyTimeMy(uint tectHalfs)
+{
+    return f16tof32(tectHalfs & 0xFFFFu);
+}
+
+internal float UnpackPeakExtension(uint tectHalfs)
+{
+    return f16tof32((tectHalfs >> 16u) & 0xFFFFu);
 }
 
 internal uint PackMarkerMetaFull(uint rockFamily,

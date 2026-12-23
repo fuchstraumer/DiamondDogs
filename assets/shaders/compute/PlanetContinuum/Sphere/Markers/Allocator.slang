@@ -118,7 +118,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
+        VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         return;
     }
@@ -147,8 +148,9 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             ? (1u + (HashUint((province << 4u) ^ 0x511E721Au) % k_MetaTerraneMask))
             : (1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask));
         const uint meta = PackMarkerMetaFull(family, true, tSelf, r.z, 0.0f);
-        const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone);
-        const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy);
+        const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone, k_MetaGradeNone);
+        const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy, 0.0f);
+        const uint tectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f);
 
         [unroll]
         for (uint k = 0u; k < k_MarkerSeedPerCell; ++k)
@@ -160,8 +162,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             rec.Meta = meta;
             rec.TerraneVolc = terraneVolc;
             rec.VolcHalfs = volcHalfs;
-            rec.Extra0 = 0u;
-            rec.Extra1 = 0u;
+            rec.CoverHalfs = 0u;
+            rec.TectHalfs = tectHalfs;
             MarkerPoolRW[tileBase + outStart + k] = rec;
         }
 
@@ -173,7 +175,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         ResurfaceAgeOut[cell] = max(-initResurfaceTimeMy, 0.0f);
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(float(terraneId), DecodePeakThick(meta), DecodePaleoSinLat(meta), 0.0f);
-        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
+        VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];
     }
     else
@@ -186,7 +189,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
+        VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
     }
 
