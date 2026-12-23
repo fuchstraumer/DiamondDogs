@@ -500,6 +500,84 @@ namespace planet::patch
         return stats;
     }
 
+    void GrowOceanToShore(int32_t width,
+                          int32_t height,
+                          std::span<const float> start_m,
+                          int32_t reach_px,
+                          std::span<float> io_ocean)
+    {
+        const size_t cellCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+
+        if (width <= 0 || height <= 0 || start_m.size() != cellCount || io_ocean.size() != cellCount)
+        {
+            return;
+        }
+
+        // edge neighbours first
+        constexpr std::array<int32_t, 8> k_Dx{ -1, 1, 0, 0, -1, 1, -1, 1 };
+        constexpr std::array<int32_t, 8> k_Dy{ 0, 0, -1, 1, -1, -1, 1, 1 };
+        std::vector<int32_t> front;
+        std::vector<int32_t> next;
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            if (io_ocean[i] > 0.5f)
+            {
+                front.push_back(static_cast<int32_t>(i));
+            }
+        }
+
+        for (int32_t step = 0; step < reach_px && !front.empty(); ++step)
+        {
+            // steps with 4 and with 8 neighbours take turns, so the reach is nearly a circle
+            const size_t neighborCount = (step % 2 == 0) ? 4u : 8u;
+            next.clear();
+
+            for (const int32_t cell : front)
+            {
+                const int32_t x = cell % width;
+                const int32_t y = cell / width;
+                bool isOpen = false;
+
+                for (size_t k = 0u; k < k_Dx.size(); ++k)
+                {
+                    const int32_t nx = x + k_Dx[k];
+                    const int32_t ny = y + k_Dy[k];
+
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height)
+                    {
+                        continue;
+                    }
+
+                    const size_t other = (static_cast<size_t>(ny) * static_cast<size_t>(width)) + static_cast<size_t>(nx);
+
+                    if (io_ocean[other] > 0.5f || start_m[other] > 0.0f)
+                    {
+                        continue;
+                    }
+
+                    if (k < neighborCount)
+                    {
+                        io_ocean[other] = 1.0f;
+                        next.push_back(static_cast<int32_t>(other));
+                    }
+                    else
+                    {
+                        isOpen = true;
+                    }
+                }
+
+                // a corner that this step skipped waits for the next one
+                if (isOpen)
+                {
+                    next.push_back(cell);
+                }
+            }
+
+            std::swap(front, next);
+        }
+    }
+
     ConnectedOceanStats FloodConnectedOceanPatch(int32_t width,
                                                  int32_t height,
                                                  std::span<const float> ocean_mask,
@@ -715,6 +793,9 @@ namespace planet::patch
                 const bool l0Ocean = frame.ConnectedOcean[static_cast<size_t>(hpIdx)] != 0u;
                 rawOcean[idx] = (patch.StartM[idx] <= 0.0f && l0Ocean) ? 1.0f : 0.0f;
             }
+
+            const int32_t reachPx = static_cast<int32_t>(std::ceil(frame.CellKm * 1000.0 / patch.DxM));
+            GrowOceanToShore(fullPx, fullPx, patch.StartM, reachPx, rawOcean);
         }
         else
         {
@@ -1436,6 +1517,18 @@ namespace planet::patch
                                                      frame.ConnectedOcean);
         }
 
+        TerraneWeldStats terraneStats{};
+
+        if (!frame.TerraneId.empty() && frame.CellKm > 0.0)
+        {
+            const double minCells = spec.MinTerraneKm2 / (frame.CellKm * frame.CellKm);
+            terraneStats = WeldSmallTerranes(frame.Order,
+                                             frame.ThicknessKm,
+                                             k_DefaultSeaBasinThickKm,
+                                             static_cast<int32_t>(std::lround(minCells)),
+                                             frame.TerraneId);
+        }
+
         PatchResult<PatchGrid2D> patchRes = SampleGnomonicPatch(frame, spec);
 
         if (!patchRes.has_value())
@@ -1445,6 +1538,7 @@ namespace planet::patch
 
         PatchGrid2D patch = std::move(*patchRes);
         patch.L0OceanStats = l0OceanStats;
+        patch.TerraneStats = terraneStats;
 
         if (spec.InflowContext > 1.0)
         {

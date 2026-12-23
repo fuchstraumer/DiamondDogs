@@ -6,8 +6,8 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 ## 1. Read at session start and after a compaction
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
-2. This file, then `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "Lake outlets", "The border of a fine level", "Block-mean anchoring".
-3. The mailbox after #93 (my last: two questions to Neon, does the metamorphic label change `rock_family`, and does the exported uplift hold rebound). `git status --short`, `git log --oneline -6` (she commits between turns).
+2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "Lake outlets", "The border of a fine level", "Block-mean anchoring".
+3. The mailbox after #96 (Neon answered both questions of #93; facts in the roadmap, stages 0 and 2). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -31,11 +31,9 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 **Where we are going (her words and the design: `docs/planetgen-quadtree-erosion.md`, read it next):** erosion as a HEALPix quadtree. The root is the whole planet; each level gets
 its border from its parent, and adds only the wavelengths that it is the first to resolve, as noise on rock strength (K) and uplift, never on the height.
 
-**Next, in order (she agreed to connecting the parent; the order was my last proposal and she did not object):**
-1. **New baseline from Neon first, if the author says so.** She looks at the captures now. Three changes on the laptop, unstaged on 4dabb883 (mailbox #92): (a) only basins that connect
-   to the ocean fill as ocean: elevation is bit-identical, safe; (b) exhumed metamorphic rock as a label only: it can change `rock_family`, so `K_mult`, so our rivers; (c) a better
-   rifting solver: a larger shift, it moves the continents, so our sites and references would be void. My advice: take (a) and (b) now, (c) as its own step. After any of
-   them: cut both patches again with one tool and make new reference runs BEFORE the K calibration.
+**The order now lives in `docs/planetgen-roadmap.md` (stages 0 to 8; proposed 2026-12-22, waits for her). Open decision: the baseline (stage 0).** Detail for the first steps:
+1. **Baseline: done 2026-12-22 evening** (roadmap, stage 0): planet run, patches `parent/base_l0` and `parent/base_p5km`, runs `base_{A,B,C,D,F,G}`. She chose the old rifts; rifts v2 at stage 5.
+   Also built then, not committed: terrane filter (`patch/TerraneWeld.*`), `GrowOceanToShore`, `terrane_id.npy`, the tuning knobs. The volcano plan is in stage 3 (she agrees, after the rebound).
 2. **Connect the parent patch to L0** on the square grid. Patch: 768 px, 5 km, same center (25.8, 137.1), frame 85 and projection as L0, so L0 is its cells 288 to 480.
    `build/planetgen_captures/parent/p5km` and `parent/l0_again` (L0 cut with the same tool; it differs from `patch_raw` by up to 144 m; the two agree to 9 m rms). Cut on the laptop,
    2 s: `PlanetPatchExtract --run=<cells600_5my_o8_s804129517> --frame=85 --center=25.8,137.1 --size-km=3840 --px=768 --margin-px=0`. **Cut it again with `--inflow-context=1.25`** (#92; I
@@ -44,7 +42,8 @@ its border from its parent, and adds only the wavelengths that it is the first t
    its patch, not upsampled ones; the parent takes the mean of the amplified U; names L0 to L3. Write it as "a node = its own inputs + a parent", so that the tree can reuse it.
    She accepts that the sea arm in L0 becomes a river plain.
 3. **Isostatic rebound in the parent** (her question; it moves up from "not now"). The parent run loses 1,099 m of land on average in 7.5 My; Airy (0.82) returns about 900 m.
-   **Check first:** the planet's U is its height change through time, and the planet wears its mountains down itself (6.9 km exhumed on high ground), so U may hold part of it.
+   **Checked (2026-12-22):** U is net of the planet's own wear and its rebound (#94), but that wear is only 34 m in 7.5 My on the parent patch. Nothing answers our own 1,099 m, so rebound does not count twice.
+   Use the planet's ratio 0.85, not 0.82.
 4. **Breakup per level** (her idea, first test works): noise of 60 to 500 km on K, factor 1.4 and 2: 0 stuck cells, 0 ledger breaks, better rivers and coasts. The land falls 8 % and 26 %;
    with rebound added afterwards 1.5 % and 4.7 %. Tune it after the rebound.
 5. Whole-planet root on HEALPix (cell metric, face edges), nested tiles, Neon's climate per level.
@@ -72,8 +71,8 @@ branches** (1 per 174 instructions), memory costs 4 to 10 %. `EpsFlood::drainPen
 `FindDrains` (12 % of the time) are real 8-wide float code; graph walks take the rest. Upper bound with no mispredict at all: 1.45 times faster. A branch-free drain loop
 was already tried with no gain.
 
-**Git.** HEAD 1391c49c (performance round), 2 ahead of origin, not pushed. Today's work is unstaged; she has the review list with commit notes. The tests of the performance
-round (`tests/unit_tests/planet_erosion/`, `MathWideTests.cpp`, the two unit test CMake files) were not in her commit.
+**Git.** HEAD 54a19cbd (Neon's work merged), pushed. Still not committed: the unit tests (`tests/unit_tests/planet_erosion/`, `MathWideTests.cpp`,
+`MathDoubleSimdTests.cpp`, the two unit test CMake files). Plus the evening's work (line 1 above).
 
 **Open, not now:** L1 erodes a young plain slower than L0 (D: rivers 2 to 4 times steeper for the same area;
 the anchor removes 230 m): K calibration. A maze of ridges along the grid axes on L1 plains without the anchor. Coasts with 45 degree edges.
@@ -114,6 +113,8 @@ ridge distance. Leftovers are on the board.
 - Watch the balance of what enters and leaves a patch. It found the false river, the open inlets and the slow gather in one afternoon.
 - A correction hides errors: a moving border hides a wrong start, the anchor hides drift. Look at runs with it off, and test both ends.
 - Test one site and you prove one site. The inlet bug showed only at A and G.
+- Read a planet field with a check of its layout (`rock_family`: 10 floats per cell, their sum is 1 on crust). A wrong order gave me false rock types once.
+- `Copy-Item` keeps the old file time, so ninja does not rebuild a restored source: set `LastWriteTime`.
 - The cascade is chaotic in detail and repeats bit for bit. One run per option is inside the spread; a change on L0 moves every site.
 - Count lakes by depth. Most marked cells are full lakes: wet floodplain, 0 m deep.
 - The preview (`--lake-every=25 --area-passes=8`) is not valid for plains and lakes.

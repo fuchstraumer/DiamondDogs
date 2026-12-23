@@ -370,6 +370,21 @@ the glacial till. The glacial cut already used `dt`.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
 
+## Tuning knobs (2026-12-22)
+
+These were constants in the code. They are options now, and the shaders read them from the uniform buffer. `run.json` records them.
+
+| Switch | Default | Where the number comes from |
+|---|---|---|
+| `--ice-balance-gradient`, `--ice-max-gain`, `--ice-max-melt` | 0.007, 2, 10 | The mass balance law of Cordonnier et al. 2023. They set how much ice there is. |
+| `--ice-sliding` | 0.5 | Our choice. More sliding: thinner ice that cuts more. |
+| `--ice-climb-fade`, `--ice-climb-max` | 0.014, 0.02 | 1.2 and 1.7 times a surface slope of 0.012. The two factors: Alley et al. 2003, from memory in our research note, not checked in the paper. The slope 0.012 is our choice. Higher values: deeper hollows and lakes in glacier valleys. |
+| `--frost-k`, `--frost-creep`, `--frost-talus` | 1.25, 0.6, 0.15 | Our choice. The effect of frost at its strongest, -2 C. |
+| `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. |
+
+Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the
+compiler makes a power of 4 cheap only when it knows the 4.
+
 ## Audit ledger (`--audit`, 2026-12-20)
 
 `--audit` measures mass per pass. It is slower, and it does not change the result.

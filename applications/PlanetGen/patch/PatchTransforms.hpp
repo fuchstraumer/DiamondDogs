@@ -35,6 +35,14 @@ namespace planet::patch
                                                                std::span<const float> ocean_mask,
                                                                std::vector<float>& out_connected_ocean);
 
+    // Transform 2c: the ocean mask of the planet has cells of about 25 km. This moves its edge to the shore of the patch:
+    // ground below the sea becomes ocean when a way of at most reach_px over such ground leads to the mask.
+    void GrowOceanToShore(int32_t width,
+                          int32_t height,
+                          std::span<const float> start_m,
+                          int32_t reach_px,
+                          std::span<float> io_ocean);
+
     // Transform 3: gnomonic tangent-plane resampling from HEALPix (bilinear + half-cell Gaussian smoothing,
     // nematic double-angle fold strike averaging, nearest-neighbor terrane_id).
     [[nodiscard]] PatchResult<PatchGrid2D> SampleGnomonicPatch(const ContinuumFrameData& frame,

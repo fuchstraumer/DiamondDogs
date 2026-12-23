@@ -87,9 +87,19 @@ namespace planet::erosion
         float FrostTalusCut;
         // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them.
         float LakeTrap;
+
+        float IceBalanceGradient;
+        float IceMaxAccumulationMYr;
+        float IceMaxAblationMYr;
+        float IceSlidingFraction;
+
+        float IceClimbFadeStart;
+        float IceClimbMax;
+        float Pad0;
+        float Pad1;
     };
 
-    static_assert(sizeof(UniformsHost) == 176u);
+    static_assert(sizeof(UniformsHost) == 208u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -183,6 +193,17 @@ namespace planet::erosion
         // First cascade level that runs glaciers. Late glaciation: the levels before it build river valleys, and the
         // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
         int32_t GlacialFirstLevel;
+        // Tuning (README, "Tuning knobs"): ice gain per metre above the snow line, its two limits, the sliding share of the
+        // flow, and the bed slopes toward the outlet where the cut starts to fade and where it ends.
+        double IceBalanceGradient;
+        double IceMaxAccumulationMYr;
+        double IceMaxAblationMYr;
+        double IceSlidingFraction;
+        double IceClimbFadeStart;
+        double IceClimbMax;
+        double FrostKBoost;
+        double FrostDiffBoost;
+        double FrostTalusCut;
         double SeaLevelTempC;
         bool HasTempOverride;
         double LateralStrength;
@@ -199,6 +220,8 @@ namespace planet::erosion
         double MaxDevM;
         // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
         int32_t AnchorBlock;
+        // The fastest correction of a block or a cell.
+        double AnchorMaxMmYr;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
         bool Lakes;
         bool LakeTrap;

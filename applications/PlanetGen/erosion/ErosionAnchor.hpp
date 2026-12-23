@@ -18,9 +18,6 @@ namespace planet::erosion
 
     [[nodiscard]] FrameBlend BlendAt(std::span<const double> frame_yr, double time_yr);
 
-    // No correction of a block or of a cell is faster than this.
-    constexpr double k_AnchorMaxRateMYr = 2.0e-3;
-
     // The coarse level's path that a fine level follows.
     struct AnchorTarget
     {
@@ -30,6 +27,8 @@ namespace planet::erosion
         std::span<const double> FrameYr;
         std::span<const std::vector<float>> FrameH;
         std::span<const float> OceanBase;
+        // no correction of a block or of a cell is faster than this
+        double MaxRateMYr;
     };
 
     // Block-mean anchoring (erosion README, "Block-mean anchoring"). At the end of each window the host reads the terrain,

@@ -122,7 +122,9 @@ add_library(planet_patch STATIC
     "patch/PatchTransforms.cpp"
     "patch/PatchTransforms.hpp"
     "patch/PatchTypes.cpp"
-    "patch/PatchTypes.hpp")
+    "patch/PatchTypes.hpp"
+    "patch/TerraneWeld.cpp"
+    "patch/TerraneWeld.hpp")
 target_include_directories(planet_patch PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/patch")
 target_include_directories(planet_patch PRIVATE

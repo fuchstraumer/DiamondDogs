@@ -102,7 +102,7 @@ namespace planet::erosion
             const double mean = sum[b] / cells;
             const double e = mean - (targetNow[b] / cells);
             const double drift = HavePrevious ? (((mean - PrevMean[b]) / (now_yr - PrevYr)) - Rate[b]) : 0.0;
-            Rate[b] = std::clamp((((targetEnd[b] / cells) - mean) / (end_yr - now_yr)) - drift, -k_AnchorMaxRateMYr, k_AnchorMaxRateMYr);
+            Rate[b] = std::clamp((((targetEnd[b] / cells) - mean) / (end_yr - now_yr)) - drift, -target.MaxRateMYr, target.MaxRateMYr);
             PrevMean[b] = mean;
             MaxAbsRate = std::max(MaxAbsRate, std::abs(Rate[b]));
             errSum += e;
@@ -189,7 +189,7 @@ namespace planet::erosion
                     weight = scale * std::max(k_AnchorFloorWeight + ((static_cast<double>(bed[i] + sed[i]) - low) / span), k_AnchorFloorWeight);
                 }
                 // The weight can be about 10 on a few high cells, so the limit holds for each cell and not only for each block.
-                const double cellRate = std::clamp(r * weight, -k_AnchorMaxRateMYr, k_AnchorMaxRateMYr);
+                const double cellRate = std::clamp(r * weight, -target.MaxRateMYr, target.MaxRateMYr);
                 CellU[i] = static_cast<float>(cellRate * toU);
             }
         }

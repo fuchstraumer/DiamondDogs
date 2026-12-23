@@ -151,9 +151,6 @@ namespace
                                  relative.size(), maxFlux, 100.0 * sumResidual / sumFlux, 100.0 * relative[p99]);
     }
 
-    constexpr float k_FrostKBoost = 1.25f;
-    constexpr float k_FrostDiffBoost = 0.60f;
-    constexpr float k_FrostTalusCut = 0.15f;
     constexpr int32_t k_AnchorWindowSteps = 25;
     // The way out of a hollow changes slowly, and its flood costs as much as two lake floods.
     constexpr int32_t k_BareFloodPeriod = 5;
@@ -516,7 +513,7 @@ namespace planet::erosion
             for (uint32_t i = 0u; i < totalLayers; ++i)
             {
                 // Rock[3] multiplies the base diffusivity in ErosionStrataCS; frost multiplies it by up to 1 + DiffBoost.
-                maxDiffusivity = std::max(maxDiffusivity, (1.0 + static_cast<double>(k_FrostDiffBoost)) * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
+                maxDiffusivity = std::max(maxDiffusivity, (1.0 + static_cast<double>(static_cast<float>(options.FrostDiffBoost))) * options.BaseDiffusivity * static_cast<double>(patch.StrataGpu.Layers[i].Rock[3]));
             }
         }
 
@@ -711,10 +708,18 @@ namespace planet::erosion
             .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
             .SedimentKFactor = static_cast<float>(options.SedimentKFactor),
-            .FrostKBoost = k_FrostKBoost,
-            .FrostDiffBoost = k_FrostDiffBoost,
-            .FrostTalusCut = k_FrostTalusCut,
+            .FrostKBoost = static_cast<float>(options.FrostKBoost),
+            .FrostDiffBoost = static_cast<float>(options.FrostDiffBoost),
+            .FrostTalusCut = static_cast<float>(options.FrostTalusCut),
             .LakeTrap = options.LakeTrap ? 1.0f : 0.0f,
+            .IceBalanceGradient = static_cast<float>(options.IceBalanceGradient),
+            .IceMaxAccumulationMYr = static_cast<float>(options.IceMaxAccumulationMYr),
+            .IceMaxAblationMYr = static_cast<float>(options.IceMaxAblationMYr),
+            .IceSlidingFraction = static_cast<float>(options.IceSlidingFraction),
+            .IceClimbFadeStart = static_cast<float>(options.IceClimbFadeStart),
+            .IceClimbMax = static_cast<float>(options.IceClimbMax),
+            .Pad0 = 0.0f,
+            .Pad1 = 0.0f,
         };
 
         if (options.PerturbM > 0.0 &&
@@ -1047,6 +1052,7 @@ namespace planet::erosion
             .FrameYr = patch.AnchorFrameYr,
             .FrameH = patch.AnchorFrameH,
             .OceanBase = patch.OceanBase,
+            .MaxRateMYr = options.AnchorMaxMmYr * 1.0e-3,
         };
         AnchorController anchor{};
         // The last readback of the ground.
