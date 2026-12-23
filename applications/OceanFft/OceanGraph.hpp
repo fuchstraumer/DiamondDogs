@@ -48,15 +48,11 @@ namespace ocean_loom
     using HostQuadtreeParams =
         ocean_fft_shaders::OceanQuadtreeParams<ocean_fft_shaders::CookProfile::Spirv, lodestone::LayoutRule::Std140>;
 
-    inline constexpr int32_t k_FrameUploadSlots = 3;
-
-    // Owns the imported GPU resources supplied to the Loom graph. Destroy after graph.reset() so every submit finishes
-    // before ResourceContext retires them.
+    // Owns the imported GPU resources supplied to the Loom graph. The graph holds their futures, so read the handles back
+    // with ReclaimGraphImports before graph.reset(), and destroy them after it, when every submit has finished.
     struct GraphImports
     {
         GraphicsResource CascadeParams{};
-        GraphicsResource SpectrumParams{};
-        GraphicsResource AtmosphereParams{};
         GraphicsResource ExposureState{};
         GraphicsResource ManualExposureEv{};
         GraphicsResource PatchVertices{};
@@ -68,11 +64,6 @@ namespace ocean_loom
         GraphicsResource UiPlaceholder{};
         GraphicsResource BloomPlaceholder{};
         GraphicsResource HistoryColorPlaceholder{};
-        std::array<GraphicsResource, k_FrameUploadSlots> ViewParamsRing{};
-        std::array<GraphicsResource, k_FrameUploadSlots> FrameConstantsRing{};
-        std::array<GraphicsResource, k_FrameUploadSlots> QuadtreeParamsRing{};
-        std::array<GraphicsResource, k_FrameUploadSlots> SpectrumParamsRing{};
-        std::array<GraphicsResource, k_FrameUploadSlots> AtmosphereParamsRing{};
         std::unique_ptr<ocean::FoamMaterial> FoamMaterial{};
         std::array<float, 3> FoamTint{ 1.0f, 1.0f, 1.0f };
 
@@ -87,27 +78,17 @@ namespace ocean_loom
     [[nodiscard]] GraphImports SupplyGraphImports(loom::Graph& graph,
                                                   ResourceContext& resource_context,
                                                   const std::filesystem::path& asset_folder);
+    // A resource that does not exist yet stays null, and the ResourceContext frees it at its shutdown
+    void ReclaimGraphImports(const loom::Graph& graph, GraphImports& imports) noexcept;
     void DestroyGraphImports(ResourceContext& resource_context, GraphImports& imports);
 
     void UpdateFrameUniforms(loom::Graph& graph,
-                             ResourceContext& resource_context,
-                             const GraphImports& imports,
-                             int32_t slot_index,
                              const ocean::HostViewParameters& view_params,
                              const ocean::HostFrameConstants& frame_constants,
                              const HostQuadtreeParams& quadtree_params);
 
-    void UpdateSpectrumParams(loom::Graph& graph,
-                              ResourceContext& resource_context,
-                              const GraphImports& imports,
-                              int32_t slot_index,
-                              const ocean::SeaSettings& sea_settings);
-
-    void UpdateAtmosphereParams(loom::Graph& graph,
-                                ResourceContext& resource_context,
-                                const GraphImports& imports,
-                                int32_t slot_index,
-                                const ocean::AtmosphereSettings& atmosphere_settings);
+    void UpdateSpectrumParams(loom::Graph& graph, const ocean::SeaSettings& sea_settings);
+    void UpdateAtmosphereParams(loom::Graph& graph, const ocean::AtmosphereSettings& atmosphere_settings);
 
     [[nodiscard]] HostQuadtreeParams BuildQuadtreeParams(const ocean::HostViewParameters& view_params,
                                                          const math::Float3& camera_position,

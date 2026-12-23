@@ -1,5 +1,14 @@
 #include "TerrainLoom.hpp"
 #include "CaptureImport.hpp"
+#include "ImageDataFormats.hpp"
+#include "LoomKeys.hpp"
+#include "PassStatements.hpp"
+#include "PlanetCamera.hpp"
+#include "ResourceFlags.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiResourceFlags.hpp"
+#include "ShaderLibraryTypes.hpp"
+#include "TerrainLod.hpp"
 #include "geo/Drainage.hpp"
 #include "Declarations.hpp"
 #include "GraphBuilder.hpp"
@@ -11,12 +20,19 @@
 #include "SceneDeferredLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
+#include "math/ShaderHostTypes.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
+#include <utility>
+#include <vector>
 
 namespace planet_view
 {
@@ -30,7 +46,6 @@ namespace planet_view
         constexpr uint32_t k_TaskPatches = 32u;
         constexpr uint32_t k_TaskGroups = k_TerrainMaxPatches / k_TaskPatches;
         static_assert(k_TerrainMaxPatches % k_TaskPatches == 0u);
-        constexpr int64_t k_ResourceTimeoutNs = 5'000'000'000;
         // the mesh stage displaces with the heights; the fragment stage shades with them
         constexpr ImageUsageBits k_HeightsReaders = ImageUsageBits::MeshShaderSRV | ImageUsageBits::FragmentShaderSRV;
 
@@ -43,35 +58,6 @@ namespace planet_view
         constexpr loom::SequenceKey k_TerrainSequence{ "Planet.Terrain.Sequence" };
         constexpr loom::PassKey k_TerrainPass{ "Planet.Terrain.GBuffer" };
         constexpr loom::AnchorKey k_TerrainDone{ "Planet.Terrain.Done" };
-
-        [[nodiscard]] GraphicsResource WaitFor(ResourceContext& resource_context,
-                                               const rhi::ResourceFuture<GraphicsResource>& future)
-        {
-            if (resource_context.Wait(future, k_ResourceTimeoutNs) != rhi::FutureState::Complete)
-            {
-                return GraphicsResource::Null();
-            }
-
-            return future.Get();
-        }
-
-        [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateHostBuffer(ResourceContext& resource_context,
-                                                                             size_t byte_size,
-                                                                             BufferUsageBits usage,
-                                                                             const char* name)
-        {
-            const BufferCreateInfo info
-            {
-                .Domain = ResourceDomain::CPUToGPU,
-                .Flags = {},
-                .ViewFormat = std::nullopt,
-                .Usage = usage,
-                .Size = byte_size,
-                .Name = name,
-            };
-
-            return resource_context.CreateBuffer(info, std::span<const RhiBufferResourceData>{});
-        }
 
         // The nested field re-laid as 12 layers of N x N, texel (x, y) of layer f = face pixel (f, x, y)
         void WriteRows(math::Float4* rows, const Double4x4& matrix) noexcept
@@ -261,12 +247,10 @@ namespace planet_view
         const std::vector<float> heightLayers = FaceLayersWithApron(field.Order, field.Elevation_m);
         heightsCreation = CreateFaceImage(resource_context, field.Order, heightLayers, CommonFormats::R32_Float,
                                           "Planet.Terrain.Heights");
-        heights = WaitFor(resource_context, heightsCreation);
 
         const std::vector<float> drainageLayers = DrainageLayers(drainage);
         drainageCreation = CreateFaceImage(resource_context, drainage.Order, drainageLayers, CommonFormats::RGBA32_Float,
                                            "Planet.Terrain.Drainage");
-        drainageImage = WaitFor(resource_context, drainageCreation);
 
         // flood-basalt cover (km); a capture with none gets zeros
         const std::vector<float> basaltCells = field.FloodBasalt_km.empty() ? std::vector<float>(field.Elevation_m.size(), 0.0f)
@@ -274,22 +258,6 @@ namespace planet_view
         const std::vector<float> basaltLayers = FaceLayersWithApron(field.Order, basaltCells);
         basaltCreation = CreateFaceImage(resource_context, field.Order, basaltLayers, CommonFormats::R32_Float,
                                          "Planet.Terrain.Basalt");
-        basaltImage = WaitFor(resource_context, basaltCreation);
-
-        for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
-        {
-            frameRing[slot] = WaitFor(resource_context,
-                                      CreateHostBuffer(resource_context,
-                                                       sizeof(HostTerrainFrame),
-                                                       BufferUsageBits::TaskShaderUBO | BufferUsageBits::MeshShaderUBO |
-                                                           BufferUsageBits::FragmentShaderUBO,
-                                                       "Planet.Terrain.Frame"));
-            patchRing[slot] = WaitFor(resource_context,
-                                      CreateHostBuffer(resource_context,
-                                                       sizeof(HostTerrainPatch) * k_TerrainMaxPatches,
-                                                       BufferUsageBits::TaskShaderSRV | BufferUsageBits::MeshShaderSRV,
-                                                       "Planet.Terrain.Patches"));
-        }
     }
 
     TerrainResources::~TerrainResources()
@@ -299,29 +267,20 @@ namespace planet_view
 
     void TerrainResources::Supply(loom::Graph& graph)
     {
-        // the first supply hands over the creation futures, so the graph waits for the uploads; later ones name the
-        // images only
-        const bool first = heightsCreation.State() != rhi::FutureState::Invalid;
-        if (first)
-        {
-            graph.Supply(k_Heights, std::move(heightsCreation), k_HeightsReaders);
-            graph.Supply(k_Drainage, std::move(drainageCreation), k_HeightsReaders);
-            graph.Supply(k_Basalt, std::move(basaltCreation), k_HeightsReaders);
-        }
-        else
-        {
-            graph.Supply(k_Heights, resources->ReferenceResource(heights), k_HeightsReaders);
-            graph.Supply(k_Drainage, resources->ReferenceResource(drainageImage), k_HeightsReaders);
-            graph.Supply(k_Basalt, resources->ReferenceResource(basaltImage), k_HeightsReaders);
-        }
-
-        graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[0]));
-        graph.Supply(k_TerrainPatches, resources->ReferenceResource(patchRing[0]));
+        graph.Supply(k_Heights, std::move(heightsCreation), k_HeightsReaders);
+        graph.Supply(k_Drainage, std::move(drainageCreation), k_HeightsReaders);
+        graph.Supply(k_Basalt, std::move(basaltCreation), k_HeightsReaders);
     }
 
-    void TerrainResources::Update(loom::Graph& graph, int32_t slot, const TerrainFrameInputs& inputs)
+    void TerrainResources::ReclaimFrom(const loom::Graph& graph) noexcept
     {
-        const int32_t ring = slot % k_TerrainUploadSlots;
+        heights = graph.ImageOf(k_Heights);
+        drainageImage = graph.ImageOf(k_Drainage);
+        basaltImage = graph.ImageOf(k_Basalt);
+    }
+
+    void TerrainResources::Update(loom::Graph& graph, const TerrainFrameInputs& inputs)
+    {
         const ViewFrame& view = inputs.Camera.Frame;
 
         HostTerrainFrame frame{};
@@ -418,20 +377,9 @@ namespace planet_view
         report.Uploaded = count;
         frame.Counts = math::shader_host::UInt4{ count, inputs.ShowLevels ? 1u : 0u, static_cast<uint32_t>(inputs.Overlay), 0u };
 
-        const std::span<const std::byte> patchBytes{ patchScratch.data(), sizeof(HostTerrainPatch) * count };
-        const RhiBufferResourceData frameData{ .Data = std::as_bytes(std::span{ &frame, 1 }), .DestinationOffset = 0u };
-        const RhiBufferResourceData patchData{ .Data = patchBytes, .DestinationOffset = 0u };
-        const rhi::OperationFuture frameWrite = resources->SetBufferData(frameRing[ring], std::span{ &frameData, 1 }, {});
-        (void)resources->Wait(frameWrite, k_ResourceTimeoutNs);
-
-        if (count > 0u)
-        {
-            const rhi::OperationFuture patchWrite = resources->SetBufferData(patchRing[ring], std::span{ &patchData, 1 }, {});
-            (void)resources->Wait(patchWrite, k_ResourceTimeoutNs);
-        }
-
-        graph.Supply(k_TerrainFrame, resources->ReferenceResource(frameRing[ring]));
-        graph.Supply(k_TerrainPatches, resources->ReferenceResource(patchRing[ring]));
+        // with no patch, the empty write still tells the graph that the row has its contents
+        graph.Write(k_TerrainFrame, std::as_bytes(std::span{ &frame, 1 }));
+        graph.Write(k_TerrainPatches, std::span{ patchScratch }.first(sizeof(HostTerrainPatch) * count));
     }
 
     const TerrainLodReport& TerrainResources::Report() const noexcept
@@ -456,22 +404,25 @@ namespace planet_view
         destroy(heights);
         destroy(drainageImage);
         destroy(basaltImage);
-
-        for (int32_t slot = 0; slot < k_TerrainUploadSlots; ++slot)
-        {
-            destroy(frameRing[slot]);
-            destroy(patchRing[slot]);
-        }
     }
 
     void DeclareTerrain(loom::GraphBuilder& graph)
     {
-        graph.Import(loom::BufferImportDeclaration{ .Key = k_TerrainFrame, .ByteSize = sizeof(HostTerrainFrame) });
-        graph.Import(loom::BufferImportDeclaration
+        // TerrainResources::Update writes both each frame
+        loom::BufferDeclaration hostBuffer
         {
-            .Key = k_TerrainPatches,
-            .ByteSize = static_cast<int64_t>(sizeof(HostTerrainPatch) * k_TerrainMaxPatches),
-        });
+            .Key = k_TerrainFrame,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Size = loom::SizeSource::Bytes(static_cast<int64_t>(sizeof(HostTerrainFrame))),
+            .Cpu = loom::CpuAccess::Upload,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        };
+        graph.Declare(hostBuffer);
+
+        hostBuffer.Key = k_TerrainPatches;
+        hostBuffer.Size = loom::SizeSource::Bytes(static_cast<int64_t>(sizeof(HostTerrainPatch) * k_TerrainMaxPatches));
+        graph.Declare(hostBuffer);
 
         const loom::ImageExpectation heightsExpectation =
             loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, static_cast<int32_t>(geo::k_HealpixFaceCount));

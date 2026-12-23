@@ -11,7 +11,9 @@ ADD_INTEGRATION_TEST(LoomViewTest
     "main.cpp"
     "LoomViews.slang"
     "../fixtures/HeadlessBoot.hpp"
-    "../fixtures/HeadlessBoot.cpp")
+    "../fixtures/HeadlessBoot.cpp"
+    "../fixtures/DestroyAndWait.hpp"
+    "../fixtures/DestroyAndWait.cpp")
 add_dependencies(LoomViewTest loom_view_test_shaders)
 target_link_libraries(LoomViewTest PRIVATE bootstrap_vulkan loom_vulkan)
 target_compile_definitions(LoomViewTest PRIVATE

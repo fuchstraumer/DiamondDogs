@@ -7,6 +7,7 @@
 #include "FramePlan.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
+#include "DestroyAndWait.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
@@ -411,9 +412,13 @@ namespace
         }
 
         rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, bytes, 0u);
-        rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
         [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
-        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+
+        if (!DestroyAndWait(resources, readback, k_TimeoutNs))
+        {
+            return {};
+        }
+
         return result;
     }
 
