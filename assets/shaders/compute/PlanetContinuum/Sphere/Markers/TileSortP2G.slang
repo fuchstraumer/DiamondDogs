@@ -49,6 +49,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -293,6 +294,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         kept[initK].OctPos = float2(0.0f, 0.0f);
         kept[initK].PackedHalfs = 0u;
         kept[initK].Meta = 0u;
+        kept[initK].TerraneVolc = 0u;
+        kept[initK].VolcHalfs = 0u;
+        kept[initK].Extra0 = 0u;
+        kept[initK].Extra1 = 0u;
     }
 
     uint keptCount = 0u;
@@ -350,13 +355,17 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             }
             else
             {
-                // Newly crusted cell with no neighbor in this tile: default to mafic_volcanic (new L0 crust)
+                // Newly crusted cell with no neighbor in this tile: default to mafic_volcanic (new L0 rift/spreading crust)
                 const uint freshId = 1u + (HashUint((province << 8u) ^ uint(timeMidMy * 0.25f) ^ 0x1A2B3C4Du) % k_MetaTerraneMask);
                 MarkerRecord fresh;
                 fresh.F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 fresh.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
                 fresh.PackedHalfs = PackMarkerHalfs(timeMidMy, 0.0f);
-                fresh.Meta = PackMarkerMetaFull(0u, true, freshId, tSelf, cellPos.z, dmgSelf);
+                fresh.Meta = PackMarkerMetaFull(0u, true, tSelf, cellPos.z, dmgSelf);
+                fresh.TerraneVolc = PackTerraneVolc(freshId, k_VolcSourceRift);
+                fresh.VolcHalfs = PackVolcHalfs(timeMidMy);
+                fresh.Extra0 = 0u;
+                fresh.Extra1 = 0u;
                 kept[keptCount] = fresh;
             }
 
@@ -396,11 +405,15 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 if (newLip >= 0.25f)
                 {
                     kept[k].Meta &= ~k_MetaExhumedBit;
+                    kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceLip);
+                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
                 }
 
                 if (newLip >= 0.5f * tSelf)
                 {
-                    kept[k].Meta = PackMarkerMetaFull(0u, true, lipTerraneId, tSelf, cellPos.z, 0.0f);
+                    kept[k].Meta = PackMarkerMetaFull(0u, true, tSelf, cellPos.z, 0.0f);
+                    kept[k].TerraneVolc = PackTerraneVolc(lipTerraneId, k_VolcSourceLip);
+                    kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -423,10 +436,13 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
+                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceHotspot);
+                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
 
                 if (hsAdded >= 0.08f || tSelf < 18.0f)
                 {
-                    kept[k].Meta = PackMarkerMetaFull(hsFamily, true, hsTerraneId, tSelf, cellPos.z, 0.0f);
+                    kept[k].Meta = PackMarkerMetaFull(hsFamily, true, tSelf, cellPos.z, 0.0f);
+                    kept[k].TerraneVolc = PackTerraneVolc(hsTerraneId, k_VolcSourceHotspot);
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -450,13 +466,16 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
+                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceArc);
+                kept[k].VolcHalfs = PackVolcHalfs(timeMidMy);
 
                 if (arcVal > 0.20f)
                 {
                     uint h1, h2;
                     HashOctPos(kept[k].OctPos, h1, h2);
                     const uint arcFamily = ((h1 & 1u) == 0u) ? 2u : 1u;
-                    kept[k].Meta = PackMarkerMetaFull(arcFamily, true, arcTerraneId, tSelf, cellPos.z, 0.0f);
+                    kept[k].Meta = PackMarkerMetaFull(arcFamily, true, tSelf, cellPos.z, 0.0f);
+                    kept[k].TerraneVolc = PackTerraneVolc(arcTerraneId, k_VolcSourceArc);
                     kept[k].F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 }
             }
@@ -508,6 +527,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        VolcHistoryOut[cell] = float2(0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         LipRW[cell] = 0.0f;
         return;
@@ -535,8 +555,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     float c01 = 0.0f;
     float c11 = 0.0f;
 
-    uint bestTerrane = UnpackTerraneId(kept[0].Meta);
+    uint bestTerrane = UnpackTerraneId(kept[0].TerraneVolc);
     uint bestTerraneCount = 0u;
+    uint dominantVolcSource = k_VolcSourceNone;
+    float mostRecentEruptionMy = -1.0f;
 
     for (uint k = 0u; k < keptCount; ++k)
     {
@@ -551,12 +573,12 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumPaleoLat += DecodePaleoSinLat(metaK);
         sumPeakDmg += DecodePeakDamage(metaK);
 
-        const uint idK = UnpackTerraneId(metaK);
+        const uint idK = UnpackTerraneId(kept[k].TerraneVolc);
         uint idCount = 0u;
 
         for (uint j = 0u; j < keptCount; ++j)
         {
-            if (UnpackTerraneId(kept[j].Meta) == idK)
+            if (UnpackTerraneId(kept[j].TerraneVolc) == idK)
             {
                 idCount += 1u;
             }
@@ -566,6 +588,19 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         {
             bestTerraneCount = idCount;
             bestTerrane = idK;
+        }
+
+        const uint volcSrcK = UnpackVolcSource(kept[k].TerraneVolc);
+
+        if (volcSrcK != k_VolcSourceNone)
+        {
+            const float eruptTimeK = UnpackLastEruptionTimeMy(kept[k].VolcHalfs);
+
+            if (dominantVolcSource == k_VolcSourceNone || eruptTimeK > mostRecentEruptionMy)
+            {
+                dominantVolcSource = volcSrcK;
+                mostRecentEruptionMy = eruptTimeK;
+            }
         }
 
         const float3 mp = OctDecode(kept[k].OctPos);
@@ -624,6 +659,9 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumPeakThick * invCount,
         sumPaleoLat * invCount,
         sumPeakDmg * invCount);
+    VolcHistoryOut[cell] = float2(
+        float(dominantVolcSource),
+        (dominantVolcSource != k_VolcSourceNone) ? mostRecentEruptionMy : -1.0f);
 }
 
 [shader("compute")]

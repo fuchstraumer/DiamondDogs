@@ -75,12 +75,16 @@ endif()
 
 # only a Win32 source exists today; another platform adds one source file beside it
 if(WIN32)
+    set(foundation_io_source_files
+        "include/io/MappedFile.hpp"
+        "src/io/MappedFileWin32.cpp")
     set(foundation_process_source_files
         "include/process/ChildProcess.hpp"
         "src/process/ChildProcessWin32.cpp"
         "include/process/CrashReport.hpp"
         "src/process/CrashReportWin32.cpp")
 else()
+    set(foundation_io_source_files)
     set(foundation_process_source_files)
 endif()
 
@@ -191,6 +195,7 @@ source_group("foundation" FILES ${foundation_source_files})
 source_group("async" FILES ${foundation_async_source_files})
 source_group("cli" FILES ${foundation_cli_source_files})
 source_group("content" FILES ${foundation_content_source_files})
+source_group("io" FILES ${foundation_io_source_files})
 source_group("net" FILES ${foundation_net_source_files})
 source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
@@ -206,6 +211,7 @@ add_library(foundation STATIC
     ${foundation_async_source_files}
     ${foundation_cli_source_files}
     ${foundation_content_source_files}
+    ${foundation_io_source_files}
     ${foundation_net_source_files}
     ${foundation_process_source_files}
     ${foundation_reflect_source_files}

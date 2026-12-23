@@ -117,6 +117,8 @@ diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
 add_library(planet_patch STATIC
     "patch/BasinRim.cpp"
     "patch/BasinRim.hpp"
+    "patch/ContinuumArchive.cpp"
+    "patch/ContinuumArchive.hpp"
     "patch/PatchIo.cpp"
     "patch/PatchIo.hpp"
     "patch/PatchKinds.cpp"

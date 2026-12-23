@@ -88,13 +88,17 @@ struct SphereUniforms
     float EruptionPad1;
 };
 
-// Exact 32-byte std430 layout (float4 first -> 0 padding bytes, 4 markers per 128-byte cache line)
+// Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
 struct MarkerRecord
 {
     float4 F;
     float2 OctPos;
-    uint PackedHalfs;
-    uint Meta;
+    uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
+    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage
+    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP), bits 19..31 reserved
+    uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = reserved
+    uint Extra0;
+    uint Extra1;
 };
 
 // ==== [static] Mesh geometry: uploaded once, read by every step ====
@@ -542,6 +546,8 @@ RWStructuredBuffer<float> ResurfaceAgeOut;
 RWStructuredBuffer<float4> FoldFieldOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]
 RWStructuredBuffer<float4> MarkerHistoryOut;
+[ls_resource_tags("Access:WriteOnly SameAs:VolcHistory")]
+RWStructuredBuffer<float2> VolcHistoryOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

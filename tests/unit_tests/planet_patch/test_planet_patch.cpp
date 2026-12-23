@@ -8,6 +8,7 @@
 #include "KindRegistry.hpp"
 #include "ParamsBox.hpp"
 #include "BasinRim.hpp"
+#include "ContinuumArchive.hpp"
 #include "PatchIo.hpp"
 #include "PatchKinds.hpp"
 #include "PatchTransforms.hpp"
@@ -22,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <numbers>
 #include <vector>
 
@@ -500,5 +502,108 @@ namespace
         EXPECT_EQ(planet.Count(2.0f), terraneTwo + 1);
         EXPECT_EQ(planet.Terrane[9000u], 6.0f);
         EXPECT_EQ(planet.Weld().ChangedCells, 0);
+    }
+
+    TEST(PlanetPatchTests, ContinuumArchiveRoundTripAndLoadContinuumFrame)
+    {
+        const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "dd_pcon_roundtrip_test";
+        std::error_code ec{};
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+
+        constexpr uint32_t k_Order = 0u;
+        constexpr uint32_t k_Cells = 12u;
+        constexpr uint32_t k_Frames = 3u;
+        const std::array<PconChannelSpec, 5> specs
+        {
+            PconChannelSpec{ "T", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "elevation", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "damage", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "edot", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "volc", 1u, PconElementType::Float32 },
+        };
+
+        const std::filesystem::path archivePath = tmpDir / "continuum.pcon";
+
+        {
+            std::expected<ContinuumArchiveWriter, PconError> writer = ContinuumArchiveWriter::Create(
+                archivePath,
+                k_Order,
+                k_Cells,
+                k_Frames,
+                specs);
+            ASSERT_TRUE(writer.has_value()) << ToString(writer.error());
+
+            for (int32_t f = 0; f < static_cast<int32_t>(k_Frames); ++f)
+            {
+                std::vector<float> tVals(k_Cells);
+                std::vector<float> elevVals(k_Cells);
+                std::vector<float> dmgVals(k_Cells, 0.0f);
+                std::vector<float> edotVals(k_Cells, 0.1f * static_cast<float>(f));
+                std::vector<float> volcVals(k_Cells, 0.5f * static_cast<float>(f));
+
+                for (uint32_t c = 0u; c < k_Cells; ++c)
+                {
+                    tVals[c] = 30.0f + static_cast<float>(f * 2u) + static_cast<float>(c) * 0.25f;
+                    elevVals[c] = 1.0f + static_cast<float>(f) * 0.5f + static_cast<float>(c) * 0.1f;
+                }
+
+                ASSERT_EQ(writer->WriteFloatFrame("T", f, tVals), PconError::Success);
+                ASSERT_EQ(writer->WriteFloatFrame("elevation", f, elevVals), PconError::Success);
+                ASSERT_EQ(writer->WriteFloatFrame("damage", f, dmgVals), PconError::Success);
+                ASSERT_EQ(writer->WriteFloatFrame("edot", f, edotVals), PconError::Success);
+                ASSERT_EQ(writer->WriteFloatFrame("volc", f, volcVals), PconError::Success);
+            }
+
+            ASSERT_EQ(writer->Finalize(k_Frames), PconError::Success);
+        }
+
+        {
+            std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(archivePath);
+            ASSERT_TRUE(reader.has_value()) << ToString(reader.error());
+            EXPECT_EQ(reader->Header().Order, k_Order);
+            EXPECT_EQ(reader->Header().CellCount, k_Cells);
+            EXPECT_EQ(reader->Header().FrameCount, k_Frames);
+            EXPECT_EQ(reader->Header().MaxFrames, k_Frames);
+            EXPECT_EQ(reader->Header().ChannelCount, static_cast<uint32_t>(specs.size()));
+
+            const std::optional<PconChannelEntry> tEntry = reader->FindChannel("T");
+            ASSERT_TRUE(tEntry.has_value());
+            EXPECT_EQ(tEntry->ByteOffset % k_PconAlignmentBytes, 0u);
+
+            const std::span<const float> tFrame2 = reader->ReadFloatFrameView("T", 2);
+            ASSERT_EQ(tFrame2.size(), k_Cells);
+            EXPECT_FLOAT_EQ(tFrame2[0], 34.0f);
+            EXPECT_FLOAT_EQ(tFrame2[4], 35.0f);
+            EXPECT_TRUE(reader->ReadFloatFrameView("missing", 0).empty());
+            EXPECT_TRUE(reader->ReadFloatFrameView("T", 3).empty());
+        }
+
+        {
+            std::ofstream metaFile{ tmpDir / "raw_frames.json" };
+            metaFile << "{\n"
+                     << "  \"order\": 0,\n"
+                     << "  \"cells\": 12,\n"
+                     << "  \"archive_file\": \"continuum.pcon\",\n"
+                     << "  \"frames\": [\n"
+                     << "    { \"t_my\": 0.0, \"sea_level_km\": 0.0 },\n"
+                     << "    { \"t_my\": 5.0, \"sea_level_km\": 0.0 },\n"
+                     << "    { \"t_my\": 10.0, \"sea_level_km\": 0.0 }\n"
+                     << "  ]\n"
+                     << "}\n";
+        }
+
+        PatchResult<ContinuumFrameData> loaded = LoadContinuumFrame(tmpDir, 2, 0.0);
+        ASSERT_TRUE(loaded.has_value());
+        EXPECT_EQ(loaded->FrameIndex, 2);
+        EXPECT_EQ(loaded->CellCount, static_cast<int32_t>(k_Cells));
+        ASSERT_EQ(loaded->ThicknessKm.size(), k_Cells);
+        EXPECT_FLOAT_EQ(loaded->ThicknessKm[0], 34.0f);
+        ASSERT_EQ(loaded->ElevationAboveSeaKm.size(), k_Cells);
+        EXPECT_FLOAT_EQ(loaded->ElevationAboveSeaKm[0], 2.0f);
+        ASSERT_EQ(loaded->VolcGrowthKmMy.size(), k_Cells);
+        EXPECT_NEAR(loaded->VolcGrowthKmMy[0], 0.1f, 1e-5f);
+
+        std::filesystem::remove_all(tmpDir, ec);
     }
 }

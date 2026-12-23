@@ -446,6 +446,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
     std::ranges::copy(r0, rHat0.begin());
     std::ranges::copy(r1, rHat1.begin());
 
+    const double tinySq = k_Tiny * rhsNorm * rhsNorm;
     double rho = 1.0;
     double alpha = 1.0;
     double omega = 1.0;
@@ -455,7 +456,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         stats.Iterations = iter;
         const double rhoNew = DotDouble(rHat0, r0) + DotDouble(rHat1, r1);
 
-        if (std::abs(rhoNew) <= k_Tiny)
+        if (std::abs(rhoNew) <= tinySq)
         {
             break;
         }
@@ -479,7 +480,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         ApplyBlock2Double(sys, pHat0, pHat1, v0, v1);
         const double rHatDotV = DotDouble(rHat0, v0) + DotDouble(rHat1, v1);
 
-        if (std::abs(rHatDotV) <= k_Tiny)
+        if (std::abs(rHatDotV) <= tinySq)
         {
             break;
         }
@@ -501,7 +502,7 @@ SolveStats SolveBlock2(const Block2LinearSystem& sys,
         ApplyBlock2Double(sys, sHat0, sHat1, t0, t1);
         const double tDotT = DotDouble(t0, t0) + DotDouble(t1, t1);
 
-        if (tDotT <= k_Tiny)
+        if (tDotT <= tinySq)
         {
             AxpyDouble(x0, alpha, pHat0);
             AxpyDouble(x1, alpha, pHat1);

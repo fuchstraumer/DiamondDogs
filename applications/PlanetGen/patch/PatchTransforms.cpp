@@ -1,5 +1,6 @@
 #include "PatchTransforms.hpp"
 #include "BasinRim.hpp"
+#include "ContinuumArchive.hpp"
 #include "PatchTypes.hpp"
 #include "containers/SmallVector.hpp"
 #include "geo/Healpix.hpp"
@@ -21,6 +22,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <span>
 #include <string>
@@ -61,6 +63,14 @@ namespace
                         int32_t cell_count,
                         int32_t stride,
                         std::vector<float>& out_values);
+    bool ReadChannelFrame(const std::optional<planet::patch::ContinuumArchiveReader>& archive,
+                          const std::filesystem::path& run_dir,
+                          std::string_view channel_name,
+                          const std::filesystem::path& legacy_file,
+                          int32_t frame_index,
+                          int32_t cell_count,
+                          int32_t stride,
+                          std::vector<float>& out_values);
     [[nodiscard]] TangentBasis BuildTangentBasis(double center_lat_deg, double center_lon_deg) noexcept;
     [[nodiscard]] BilinearStencil MakeHealpixStencil(const math::Double3& dir, uint32_t order) noexcept;
     [[nodiscard]] std::vector<float> GaussianBlur2D(std::span<const float> src,
@@ -155,22 +165,48 @@ namespace planet::patch
         out.SeaLevelKm = seaNow;
         out.CellKm = std::sqrt((4.0 * std::numbers::pi * k_EarthRadiusKm * k_EarthRadiusKm) / static_cast<double>(out.CellCount));
 
-        // Load T_frames.f32 (required)
-        if (!ReadFloatFrame(run_dir / "T_frames.f32", chosenFrame, out.CellCount, 1, out.ThicknessKm))
+        std::optional<ContinuumArchiveReader> archive;
+        std::filesystem::path archivePath;
+
+        if (meta.contains("archive_file") && meta["archive_file"].is_string())
+        {
+            archivePath = run_dir / meta["archive_file"].get<std::string>();
+        }
+        else if (std::filesystem::exists(run_dir / "continuum.pcon"))
+        {
+            archivePath = run_dir / "continuum.pcon";
+        }
+
+        if (!archivePath.empty())
+        {
+            std::expected<ContinuumArchiveReader, PconError> opened = ContinuumArchiveReader::Open(archivePath);
+
+            if (!opened.has_value())
+            {
+                return std::unexpected(PatchError::IoError);
+            }
+
+            archive = std::move(*opened);
+        }
+
+        // Load T (required)
+        if (!ReadChannelFrame(archive, run_dir, "T", "T_frames.f32", chosenFrame, out.CellCount, 1, out.ThicknessKm))
         {
             return std::unexpected(PatchError::MissingField);
         }
 
-        // Load elevation (prefer unified elevation_frames.f32, fall back to Airy + ocean_elev + flexure + dyn_topo)
+        // Load elevation (prefer unified elevation, fall back to Airy + ocean_elev + flexure + dyn_topo)
         std::vector<float> elevNow;
         std::vector<float> elevPrev;
+        const bool hasElevInArchive = archive.has_value() && archive->FindChannel("elevation").has_value();
+        const bool hasElevMeta = meta.contains("elevation_file") && meta["elevation_file"].is_string();
 
-        if (meta.contains("elevation_file") && meta["elevation_file"].is_string())
+        if (hasElevInArchive || (!archive.has_value() && hasElevMeta))
         {
-            const std::filesystem::path elevPath = run_dir / meta["elevation_file"].get<std::string>();
+            const std::filesystem::path elevFile = hasElevMeta ? meta["elevation_file"].get<std::string>() : "elevation_frames.f32";
 
-            if (!ReadFloatFrame(elevPath, chosenFrame, out.CellCount, 1, elevNow) ||
-                !ReadFloatFrame(elevPath, chosenFrame - 1, out.CellCount, 1, elevPrev))
+            if (!ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame, out.CellCount, 1, elevNow) ||
+                !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame - 1, out.CellCount, 1, elevPrev))
             {
                 return std::unexpected(PatchError::MissingField);
             }
@@ -179,7 +215,7 @@ namespace planet::patch
         {
             std::vector<float> tPrevVec;
 
-            if (!ReadFloatFrame(run_dir / "T_frames.f32", chosenFrame - 1, out.CellCount, 1, tPrevVec))
+            if (!ReadChannelFrame(archive, run_dir, "T", "T_frames.f32", chosenFrame - 1, out.CellCount, 1, tPrevVec))
             {
                 return std::unexpected(PatchError::MissingField);
             }
@@ -192,21 +228,33 @@ namespace planet::patch
 
             std::vector<float> oceanNow;
             std::vector<float> oceanPrev;
-            const bool hasOceanElev = meta.contains("ocean_elev_file") && meta["ocean_elev_file"].is_string() &&
-                ReadFloatFrame(run_dir / meta["ocean_elev_file"].get<std::string>(), chosenFrame, out.CellCount, 1, oceanNow) &&
-                ReadFloatFrame(run_dir / meta["ocean_elev_file"].get<std::string>(), chosenFrame - 1, out.CellCount, 1, oceanPrev);
+            const std::filesystem::path oceanFile = (meta.contains("ocean_elev_file") && meta["ocean_elev_file"].is_string())
+                ? meta["ocean_elev_file"].get<std::string>()
+                : "ocean_elev_frames.f32";
+            const bool hasOceanElev =
+                (archive.has_value() ? archive->FindChannel("ocean_elev").has_value() : (meta.contains("ocean_elev_file") && meta["ocean_elev_file"].is_string())) &&
+                ReadChannelFrame(archive, run_dir, "ocean_elev", oceanFile, chosenFrame, out.CellCount, 1, oceanNow) &&
+                ReadChannelFrame(archive, run_dir, "ocean_elev", oceanFile, chosenFrame - 1, out.CellCount, 1, oceanPrev);
 
             std::vector<float> flexNow;
             std::vector<float> flexPrev;
-            const bool hasFlex = meta.contains("flexure_offset_file") && meta["flexure_offset_file"].is_string() &&
-                ReadFloatFrame(run_dir / meta["flexure_offset_file"].get<std::string>(), chosenFrame, out.CellCount, 1, flexNow) &&
-                ReadFloatFrame(run_dir / meta["flexure_offset_file"].get<std::string>(), chosenFrame - 1, out.CellCount, 1, flexPrev);
+            const std::filesystem::path flexFile = (meta.contains("flexure_offset_file") && meta["flexure_offset_file"].is_string())
+                ? meta["flexure_offset_file"].get<std::string>()
+                : "flexure_offset_frames.f32";
+            const bool hasFlex =
+                (archive.has_value() ? archive->FindChannel("flexure_offset").has_value() : (meta.contains("flexure_offset_file") && meta["flexure_offset_file"].is_string())) &&
+                ReadChannelFrame(archive, run_dir, "flexure_offset", flexFile, chosenFrame, out.CellCount, 1, flexNow) &&
+                ReadChannelFrame(archive, run_dir, "flexure_offset", flexFile, chosenFrame - 1, out.CellCount, 1, flexPrev);
 
             std::vector<float> dynNow;
             std::vector<float> dynPrev;
-            const bool hasDyn = meta.contains("dynamic_topo_file") && meta["dynamic_topo_file"].is_string() &&
-                ReadFloatFrame(run_dir / meta["dynamic_topo_file"].get<std::string>(), chosenFrame, out.CellCount, 1, dynNow) &&
-                ReadFloatFrame(run_dir / meta["dynamic_topo_file"].get<std::string>(), chosenFrame - 1, out.CellCount, 1, dynPrev);
+            const std::filesystem::path dynFile = (meta.contains("dynamic_topo_file") && meta["dynamic_topo_file"].is_string())
+                ? meta["dynamic_topo_file"].get<std::string>()
+                : "dynamic_topo_frames.f32";
+            const bool hasDyn =
+                (archive.has_value() ? archive->FindChannel("dynamic_topo").has_value() : (meta.contains("dynamic_topo_file") && meta["dynamic_topo_file"].is_string())) &&
+                ReadChannelFrame(archive, run_dir, "dynamic_topo", dynFile, chosenFrame, out.CellCount, 1, dynNow) &&
+                ReadChannelFrame(archive, run_dir, "dynamic_topo", dynFile, chosenFrame - 1, out.CellCount, 1, dynPrev);
 
             elevNow.resize(static_cast<size_t>(out.CellCount));
             elevPrev.resize(static_cast<size_t>(out.CellCount));
@@ -277,10 +325,13 @@ namespace planet::patch
 
         // Damage & rock family -> KMult
         std::vector<float> damage;
-        const bool hasDamage = ReadFloatFrame(run_dir / "damage_frames.f32", chosenFrame, out.CellCount, 1, damage);
+        const bool hasDamage = ReadChannelFrame(archive, run_dir, "damage", "damage_frames.f32", chosenFrame, out.CellCount, 1, damage);
 
-        if (meta.contains("rock_family_file") && meta["rock_family_file"].is_string() &&
-            meta.contains("rock_families") && meta["rock_families"].is_array())
+        const bool hasRockFamilies = meta.contains("rock_families") && meta["rock_families"].is_array();
+        const bool hasRockFile = meta.contains("rock_family_file") && meta["rock_family_file"].is_string();
+        const bool hasRockInArchive = archive.has_value() && archive->FindChannel("rock_family").has_value();
+
+        if (hasRockFamilies && (hasRockInArchive || (!archive.has_value() && hasRockFile)))
         {
             const nlohmann::json& famsJson = meta["rock_families"];
             out.RockFamilyCount = static_cast<int32_t>(famsJson.size());
@@ -291,9 +342,9 @@ namespace planet::patch
                 out.RockFamilyNames.push_back(famsJson[static_cast<size_t>(f)].get<std::string>());
             }
 
-            const std::filesystem::path rfPath = run_dir / meta["rock_family_file"].get<std::string>();
+            const std::filesystem::path rfFile = hasRockFile ? meta["rock_family_file"].get<std::string>() : "rock_family_frames.f32";
 
-            if (!ReadFloatFrame(rfPath, chosenFrame, out.CellCount, out.RockFamilyCount, out.RockFamilyWeights))
+            if (!ReadChannelFrame(archive, run_dir, "rock_family", rfFile, chosenFrame, out.CellCount, out.RockFamilyCount, out.RockFamilyWeights))
             {
                 out.RockFamilyCount = 0;
                 out.RockFamilyNames.clear();
@@ -301,14 +352,10 @@ namespace planet::patch
             }
         }
 
-        if (meta.contains("lip_file") && meta["lip_file"].is_string())
-        {
-            ReadFloatFrame(run_dir / meta["lip_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.LipKm);
-        }
-        else
-        {
-            ReadFloatFrame(run_dir / "lip_frames.f32", chosenFrame, out.CellCount, 1, out.LipKm);
-        }
+        const std::filesystem::path lipFile = (meta.contains("lip_file") && meta["lip_file"].is_string())
+            ? meta["lip_file"].get<std::string>()
+            : "lip_frames.f32";
+        ReadChannelFrame(archive, run_dir, "lip", lipFile, chosenFrame, out.CellCount, 1, out.LipKm);
 
         out.KMult.resize(static_cast<size_t>(out.CellCount), 1.0f);
         foundation::SmallVector<double, 16> famK;
@@ -362,22 +409,30 @@ namespace planet::patch
         }
 
         // Optional structural & tectonic layers
-        if (meta.contains("fold_shortening_file") && meta["fold_shortening_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("fold_shortening").has_value()) ||
+            (!archive.has_value() && meta.contains("fold_shortening_file") && meta["fold_shortening_file"].is_string()))
         {
-            ReadFloatFrame(run_dir / meta["fold_shortening_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.FoldShortening);
+            const std::filesystem::path fsFile = (meta.contains("fold_shortening_file") && meta["fold_shortening_file"].is_string())
+                ? meta["fold_shortening_file"].get<std::string>()
+                : "fold_shortening_frames.f32";
+            ReadChannelFrame(archive, run_dir, "fold_shortening", fsFile, chosenFrame, out.CellCount, 1, out.FoldShortening);
         }
 
-        if (meta.contains("fold_strike_file") && meta["fold_strike_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("fold_strike").has_value()) ||
+            (!archive.has_value() && meta.contains("fold_strike_file") && meta["fold_strike_file"].is_string()))
         {
-            ReadFloatFrame(run_dir / meta["fold_strike_file"].get<std::string>(), chosenFrame, out.CellCount, 3, out.FoldStrikeXyz);
+            const std::filesystem::path fstFile = (meta.contains("fold_strike_file") && meta["fold_strike_file"].is_string())
+                ? meta["fold_strike_file"].get<std::string>()
+                : "fold_strike_frames.f32";
+            ReadChannelFrame(archive, run_dir, "fold_strike", fstFile, chosenFrame, out.CellCount, 3, out.FoldStrikeXyz);
         }
 
-        ReadFloatFrame(run_dir / "edot_frames.f32", chosenFrame, out.CellCount, 1, out.EdotPerMy);
+        ReadChannelFrame(archive, run_dir, "edot", "edot_frames.f32", chosenFrame, out.CellCount, 1, out.EdotPerMy);
 
         std::vector<float> volcPrev;
 
-        if (ReadFloatFrame(run_dir / "volc_frames.f32", chosenFrame, out.CellCount, 1, out.VolcKm) &&
-            ReadFloatFrame(run_dir / "volc_frames.f32", chosenFrame - 1, out.CellCount, 1, volcPrev))
+        if (ReadChannelFrame(archive, run_dir, "volc", "volc_frames.f32", chosenFrame, out.CellCount, 1, out.VolcKm) &&
+            ReadChannelFrame(archive, run_dir, "volc", "volc_frames.f32", chosenFrame - 1, out.CellCount, 1, volcPrev))
         {
             out.VolcGrowthKmMy.resize(static_cast<size_t>(out.CellCount));
 
@@ -388,16 +443,24 @@ namespace planet::patch
             }
         }
 
-        if (meta.contains("basin_fill_file") && meta["basin_fill_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("basin_fill").has_value()) ||
+            (!archive.has_value() && meta.contains("basin_fill_file") && meta["basin_fill_file"].is_string()))
         {
-            ReadFloatFrame(run_dir / meta["basin_fill_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.BasinFillKm);
+            const std::filesystem::path bfFile = (meta.contains("basin_fill_file") && meta["basin_fill_file"].is_string())
+                ? meta["basin_fill_file"].get<std::string>()
+                : "basin_fill_frames.f32";
+            ReadChannelFrame(archive, run_dir, "basin_fill", bfFile, chosenFrame, out.CellCount, 1, out.BasinFillKm);
         }
 
-        if (meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
+            (!archive.has_value() && meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string()))
         {
             std::vector<float> peakBurial;
+            const std::filesystem::path pbFile = (meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string())
+                ? meta["peak_burial_file"].get<std::string>()
+                : "peak_burial_frames.f32";
 
-            if (ReadFloatFrame(run_dir / meta["peak_burial_file"].get<std::string>(), chosenFrame, out.CellCount, 1, peakBurial))
+            if (ReadChannelFrame(archive, run_dir, "peak_burial", pbFile, chosenFrame, out.CellCount, 1, peakBurial))
             {
                 out.ExhumationKm.resize(static_cast<size_t>(out.CellCount));
 
@@ -409,14 +472,22 @@ namespace planet::patch
             }
         }
 
-        if (meta.contains("terrane_id_file") && meta["terrane_id_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("terrane_id").has_value()) ||
+            (!archive.has_value() && meta.contains("terrane_id_file") && meta["terrane_id_file"].is_string()))
         {
-            ReadFloatFrame(run_dir / meta["terrane_id_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.TerraneId);
+            const std::filesystem::path tidFile = (meta.contains("terrane_id_file") && meta["terrane_id_file"].is_string())
+                ? meta["terrane_id_file"].get<std::string>()
+                : "terrane_id_frames.f32";
+            ReadChannelFrame(archive, run_dir, "terrane_id", tidFile, chosenFrame, out.CellCount, 1, out.TerraneId);
         }
 
-        if (meta.contains("depression_depth_file") && meta["depression_depth_file"].is_string())
+        if ((archive.has_value() && archive->FindChannel("depression_depth").has_value()) ||
+            (!archive.has_value() && meta.contains("depression_depth_file") && meta["depression_depth_file"].is_string()))
         {
-            ReadFloatFrame(run_dir / meta["depression_depth_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.DepressionDepthKm);
+            const std::filesystem::path ddFile = (meta.contains("depression_depth_file") && meta["depression_depth_file"].is_string())
+                ? meta["depression_depth_file"].get<std::string>()
+                : "depression_depth_frames.f32";
+            ReadChannelFrame(archive, run_dir, "depression_depth", ddFile, chosenFrame, out.CellCount, 1, out.DepressionDepthKm);
         }
 
         return out;
@@ -1741,6 +1812,32 @@ namespace
         file.seekg(static_cast<std::streamoff>(byteOffset), std::ios::beg);
         file.read(reinterpret_cast<char*>(out_values.data()), static_cast<std::streamsize>(byteSize));
         return file.good();
+    }
+
+    bool ReadChannelFrame(const std::optional<planet::patch::ContinuumArchiveReader>& archive,
+                          const std::filesystem::path& run_dir,
+                          std::string_view channel_name,
+                          const std::filesystem::path& legacy_file,
+                          int32_t frame_index,
+                          int32_t cell_count,
+                          int32_t stride,
+                          std::vector<float>& out_values)
+    {
+        if (archive.has_value())
+        {
+            const std::span<const float> view = archive->ReadFloatFrameView(channel_name, frame_index);
+            const size_t expectedCount = static_cast<size_t>(cell_count) * static_cast<size_t>(stride);
+
+            if (view.size() != expectedCount)
+            {
+                return false;
+            }
+
+            out_values.assign(view.begin(), view.end());
+            return true;
+        }
+
+        return ReadFloatFrame(run_dir / legacy_file, frame_index, cell_count, stride, out_values);
     }
 
     TangentBasis BuildTangentBasis(double center_lat_deg, double center_lon_deg) noexcept

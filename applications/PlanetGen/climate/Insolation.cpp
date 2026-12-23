@@ -154,10 +154,21 @@ ClimateResult<InsolationHarmonics> ComputeInsolationHarmonics(const SphereMeshFV
         }
 
         out.S0[r] = static_cast<float>(sum0 * invN);
-        out.S1Re[r] = static_cast<float>(sum1Re * twoInvN);
-        out.S1Im[r] = static_cast<float>(sum1Im * twoInvN);
-        out.S2Re[r] = static_cast<float>(sum2Re * twoInvN);
-        out.S2Im[r] = static_cast<float>(sum2Im * twoInvN);
+
+        if (sinObliq == 0.0 && ecc == 0.0)
+        {
+            out.S1Re[r] = 0.0f;
+            out.S1Im[r] = 0.0f;
+            out.S2Re[r] = 0.0f;
+            out.S2Im[r] = 0.0f;
+        }
+        else
+        {
+            out.S1Re[r] = static_cast<float>(sum1Re * twoInvN);
+            out.S1Im[r] = static_cast<float>(sum1Im * twoInvN);
+            out.S2Re[r] = static_cast<float>(sum2Re * twoInvN);
+            out.S2Im[r] = static_cast<float>(sum2Im * twoInvN);
+        }
     }
 
     return out;

@@ -72,6 +72,7 @@ namespace continuum::sphere
                 graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = sizes.CellF1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = sizes.CellF4 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = VolcHistoryKey, .ByteSize = sizes.CellF2 });
             }
         }
 

@@ -41,7 +41,7 @@ namespace continuum::sphere
     constexpr int32_t k_MarkerTileShift = 6;
     constexpr int32_t k_MarkerTileCells = 64;
     constexpr int32_t k_MarkerTileCapacity = 512;
-    constexpr int32_t k_MarkerRecordBytes = 32;
+    constexpr int32_t k_MarkerRecordBytes = 48;
     constexpr int32_t k_MarkerFamilyCount = 10;
     constexpr int32_t k_MarkerAllocHeaderInts = 4;
 
@@ -282,6 +282,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 

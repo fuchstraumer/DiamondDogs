@@ -23,6 +23,7 @@ import mimetypes
 import os
 import re
 import socketserver
+import struct
 import sys
 import threading
 import urllib.parse
@@ -640,6 +641,67 @@ def render_raw_layer_png(
     return buf.getvalue()
 
 
+_PCON_MAGIC = b"DDPCON01"
+_PCON_HEADER_STRUCT = struct.Struct("<8s8I3Q")
+_PCON_ENTRY_STRUCT = struct.Struct("<32s2I3Q")
+_PCON_CHANNEL_MAP = {
+    "T": "thickness_km",
+    "elevation": "elevation_km",
+    "ocean_elev": "ocean_elev_km",
+    "flexure_offset": "flexure_offset_km",
+    "volc": "volc_km",
+    "trait": "trait",
+    "damage": "damage",
+    "lip": "lip_km",
+    "basin_fill": "basin_fill_km",
+    "depression_depth": "depression_depth_km",
+    "dynamic_topo": "dynamic_topo_km",
+    "edot": "edot",
+    "resurface_age": "resurface_age",
+    "fold_shortening": "fold_shortening",
+    "terrane_id": "terrane_id",
+    "peak_burial": "peak_burial",
+    "paleo_lat": "paleo_lat",
+    "peak_damage": "peak_damage",
+    "rock_family": "rock_family",
+    "fold_strike": "fold_strike",
+    "connected_ocean": "connected_ocean",
+    "vel_east": "vel_east",
+    "vel_north": "vel_north",
+    "vel_div": "vel_div",
+    "volc_source": "volc_source",
+    "last_eruption_my": "last_eruption_my",
+}
+
+
+def _load_pcon_memmap(archive_path: str) -> dict[str, np.ndarray] | None:
+    """Open a DDPCON01 continuum.pcon archive via read-only numpy.memmap views."""
+    file_size = os.path.getsize(archive_path)
+    if file_size < _PCON_HEADER_STRUCT.size:
+        return None
+    with open(archive_path, "rb") as f:
+        header_bytes = f.read(_PCON_HEADER_STRUCT.size)
+        magic, version, _flags, _order, cell_count, frame_count, _max_frames, channel_count, _res0, table_off, _data_off, _total_bytes = _PCON_HEADER_STRUCT.unpack(header_bytes)
+        if magic != _PCON_MAGIC or version != 1 or frame_count == 0 or cell_count == 0:
+            return None
+        f.seek(table_off)
+        table_bytes = f.read(channel_count * _PCON_ENTRY_STRUCT.size)
+    if len(table_bytes) < channel_count * _PCON_ENTRY_STRUCT.size:
+        return None
+
+    fields: dict[str, np.ndarray] = {}
+    for i in range(channel_count):
+        off = i * _PCON_ENTRY_STRUCT.size
+        raw_name, components, elem_type, byte_offset, _frame_stride, _byte_length = _PCON_ENTRY_STRUCT.unpack_from(table_bytes, off)
+        if elem_type != 1:
+            continue
+        ch_name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+        key = _PCON_CHANNEL_MAP.get(ch_name, ch_name)
+        shape = (frame_count, cell_count) if components == 1 else (frame_count, cell_count, components)
+        fields[key] = np.memmap(archive_path, dtype=np.float32, mode="r", offset=byte_offset, shape=shape)
+    return fields if fields else None
+
+
 class RawFieldCache:
     """Thread-safe LRU cache of memmapped continuum raw float32 frame dumps."""
 
@@ -677,6 +739,23 @@ class RawFieldCache:
         raw_dir = os.path.join(run_dir, "raw")
         search_dir = raw_dir if os.path.isdir(raw_dir) else run_dir
         fields: dict[str, np.ndarray] = {}
+
+        raw_meta = self.get_meta(run_dir)
+        archive_file = raw_meta.get("archive_file")
+        archive_path = os.path.join(search_dir, archive_file) if isinstance(archive_file, str) else ""
+        if not archive_path or not os.path.isfile(archive_path):
+            fallback_pcon = os.path.join(search_dir, "continuum.pcon")
+            if os.path.isfile(fallback_pcon):
+                archive_path = fallback_pcon
+
+        if archive_path and os.path.isfile(archive_path):
+            pcon_fields = _load_pcon_memmap(archive_path)
+            if pcon_fields:
+                with self._lock:
+                    self._cache[run_dir] = pcon_fields
+                    while len(self._cache) > self._max_items:
+                        self._cache.popitem(last=False)
+                return pcon_fields
 
         scalar_specs = (
             ("thickness_km", ("T_frames.f32", "thickness.f32")),

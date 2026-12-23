@@ -1,4 +1,5 @@
 #include "SphereRunner.hpp"
+#include "ContinuumArchive.hpp"
 #include "PatchTransforms.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
@@ -30,6 +31,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <span>
 #include <string>
@@ -125,12 +127,15 @@ namespace continuum::sphere
         {
             const std::vector<int32_t> zeroAlloc(static_cast<size_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), 0);
             const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
+            const std::vector<float> zeroVolcHistory(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
             markerCreated =
                 CreateAndSupplyBufferBytes(resources, graph, MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), "Sphere.MarkerAllocator", bufs.MarkerAllocator) &&
                 CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
                 CreateAndSupplyBufferBytes(resources, graph, ResurfaceAgeKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ResurfaceAge", bufs.ResurfaceAge) &&
                 CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
                 CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
+                CreateAndSupplyBufferBytes(resources, graph, VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.VolcHistory", bufs.VolcHistory) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 2u * static_cast<uint64_t>(mesh.CellCount), "Sphere.VolcHistoryReadback", bufs.VolcHistoryReadback) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback);
         }
@@ -404,30 +409,25 @@ namespace continuum::sphere
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
     int32_t activeLipSourceIdx = -1;
     const bool markersActive = options.MarkersEnabled && mesh.Order >= 3u;
-    std::vector<float> capturedT;
-    std::vector<float> capturedVolc;
-    std::vector<float> capturedTrait;
-    std::vector<float> capturedDamage;
-    std::vector<float> capturedLip;
-    std::vector<float> capturedDepressionDepth;
-    std::vector<float> capturedBasinFill;
+    std::optional<planet::patch::ContinuumArchiveWriter> rawArchive;
+    int32_t rawFrameIdx = 0;
+    bool rawArchiveWritten = false;
+    bool rawMarkersWritten = false;
+    std::vector<float> scratchFoldStrike;
+    std::vector<float> scratchFoldShortening;
+    std::vector<float> scratchTerraneId;
+    std::vector<float> scratchPeakBurial;
+    std::vector<float> scratchPaleoLat;
+    std::vector<float> scratchPeakDamage;
+    std::vector<float> scratchVelEast;
+    std::vector<float> scratchVelNorth;
+    std::vector<float> scratchVelDiv;
+    std::vector<float> scratchVolcHistory;
+    std::vector<float> scratchVolcSource;
+    std::vector<float> scratchLastEruptionMy;
     DepressionStats finalDepressions{};
-    std::vector<float> capturedEdot;
-    std::vector<float> capturedOceanElev;
-    std::vector<float> capturedFlexureOffset;
-    std::vector<float> capturedDynamicTopo;
-    std::vector<float> capturedElevation;
-    std::vector<float> capturedConnectedOcean;
     int32_t finalEnclosedBasinCells = 0;
     int32_t peakEnclosedBasinCells = 0;
-    std::vector<float> capturedRockFamily;
-    std::vector<float> capturedResurfaceAge;
-    std::vector<float> capturedFoldStrike;
-    std::vector<float> capturedFoldShortening;
-    std::vector<float> capturedTerraneId;
-    std::vector<float> capturedPeakBurial;
-    std::vector<float> capturedPaleoLat;
-    std::vector<float> capturedPeakDamage;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
@@ -442,24 +442,95 @@ namespace continuum::sphere
     ptInitResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
     ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
 
-    if (options.DumpRawFrames)
+    if (options.DumpRawFrames && !options.OutDir.empty())
     {
-        size_t rawFrameCount = 0u;
+        uint32_t maxRawFrames = 0u;
 
         for (const int32_t captureStep : scene.CaptureSteps)
         {
             const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
-            rawFrameCount += (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy) ? 1u : 0u;
+
+            if (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy)
+            {
+                ++maxRawFrames;
+            }
         }
 
-        const size_t totalFloats = rawFrameCount * static_cast<size_t>(mesh.CellCount);
-        capturedT.reserve(totalFloats);
-        capturedVolc.reserve(totalFloats);
-        capturedTrait.reserve(totalFloats);
-        capturedDamage.reserve(totalFloats);
-        capturedEdot.reserve(totalFloats);
-        capturedOceanElev.reserve(totalFloats);
-        capturedElevation.reserve(totalFloats);
+        if (maxRawFrames > 0u)
+        {
+            std::vector<planet::patch::PconChannelSpec> channels
+            {
+                planet::patch::PconChannelSpec{ "T", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "elevation", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "volc", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "trait", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "damage", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "edot", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "ocean_elev", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "flexure_offset", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "dynamic_topo", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "lip", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "depression_depth", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "basin_fill", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "connected_ocean", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_east", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_north", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_div", 1u, planet::patch::PconElementType::Float32 },
+            };
+
+            const size_t baseCells = static_cast<size_t>(mesh.CellCount);
+            scratchVelEast.resize(baseCells, 0.0f);
+            scratchVelNorth.resize(baseCells, 0.0f);
+            scratchVelDiv.resize(baseCells, 0.0f);
+
+            if (markersActive)
+            {
+                channels.push_back(planet::patch::PconChannelSpec{
+                    "rock_family",
+                    static_cast<uint32_t>(k_MarkerFamilyCount),
+                    planet::patch::PconElementType::Float32,
+                });
+                channels.push_back(planet::patch::PconChannelSpec{ "resurface_age", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "fold_strike", 3u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "fold_shortening", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "terrane_id", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "peak_burial", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "paleo_lat", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "peak_damage", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
+
+                const size_t nCells = static_cast<size_t>(mesh.CellCount);
+                scratchFoldStrike.resize(nCells * 3u, 0.0f);
+                scratchFoldShortening.resize(nCells, 0.0f);
+                scratchTerraneId.resize(nCells, 0.0f);
+                scratchPeakBurial.resize(nCells, 0.0f);
+                scratchPaleoLat.resize(nCells, 0.0f);
+                scratchPeakDamage.resize(nCells, 0.0f);
+                scratchVolcHistory.resize(nCells * 2u, 0.0f);
+                scratchVolcSource.resize(nCells, 0.0f);
+                scratchLastEruptionMy.resize(nCells, -1.0f);
+            }
+
+            std::expected<planet::patch::ContinuumArchiveWriter, planet::patch::PconError> created =
+                planet::patch::ContinuumArchiveWriter::Create(
+                    options.OutDir / "continuum.pcon",
+                    mesh.Order,
+                    static_cast<uint32_t>(mesh.CellCount),
+                    maxRawFrames,
+                    channels);
+
+            if (!created.has_value())
+            {
+                std::cerr << std::format("PlanetContinuumSphere: failed to create continuum.pcon: {}\n",
+                                         planet::patch::ToString(created.error()));
+                return false;
+            }
+
+            rawArchive = std::move(*created);
+            rawArchiveWritten = true;
+            rawMarkersWritten = markersActive;
+        }
     }
 
     const std::array<GpuTimeGroup, 12> timeGroups
@@ -860,9 +931,12 @@ namespace continuum::sphere
                 finalDepressions = depressions;
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedDepressionDepth.insert(capturedDepressionDepth.end(), scratchDepressionDepth.begin(), scratchDepressionDepth.end());
+                if (rawArchive->WriteFloatFrame("depression_depth", rawFrameIdx, scratchDepressionDepth) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
             }
 
             if (isFinal)
@@ -893,12 +967,15 @@ namespace continuum::sphere
                 finalLandFrac = static_cast<double>(landCells) / static_cast<double>(mesh.CellCount);
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
-                capturedDynamicTopo.insert(capturedDynamicTopo.end(), scratchDynTopo.begin(), scratchDynTopo.end());
-                capturedElevation.insert(capturedElevation.end(), scratchElevation.begin(), scratchElevation.end());
-                capturedConnectedOcean.insert(capturedConnectedOcean.end(), scratchConnectedOceanF32.begin(), scratchConnectedOceanF32.end());
+                if (rawArchive->WriteFloatFrame("T", rawFrameIdx, scratchCell) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("dynamic_topo", rawFrameIdx, scratchDynTopo) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("elevation", rawFrameIdx, scratchElevation) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("connected_ocean", rawFrameIdx, scratchConnectedOceanF32) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
@@ -928,9 +1005,12 @@ namespace continuum::sphere
                     * mesh.CellAreaKm2;
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedVolc.insert(capturedVolc.end(), scratchCell.begin(), scratchCell.end());
+                if (rawArchive->WriteFloatFrame("volc", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Edot, bufs.CellReadback, scratchCell))
@@ -943,67 +1023,125 @@ namespace continuum::sphere
                 maxEdotSeen = std::max(maxEdotSeen, eVal);
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedEdot.insert(capturedEdot.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchCell))
+                if (rawArchive->WriteFloatFrame("edot", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedTrait.insert(capturedTrait.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("trait", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("damage", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedLip.insert(capturedLip.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.BasinFill, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("lip", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedBasinFill.insert(capturedBasinFill.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.BasinFill, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("basin_fill", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedOceanElev.insert(capturedOceanElev.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("ocean_elev", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedFlexureOffset.insert(capturedFlexureOffset.end(), scratchCell.begin(), scratchCell.end());
+                if (!ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("flexure_offset", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+
+                if (bufs.FoldFieldReadback)
+                {
+                    if (!ReadbackFloats(resources, *graph, bufs.Vel, bufs.FoldFieldReadback, scratchFoldField))
+                    {
+                        return false;
+                    }
+
+                    const size_t nCells = static_cast<size_t>(mesh.CellCount);
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        const double rx = static_cast<double>(mesh.CellPos[c * 4u + 0u]);
+                        const double ry = static_cast<double>(mesh.CellPos[c * 4u + 1u]);
+                        const double rz = static_cast<double>(mesh.CellPos[c * 4u + 2u]);
+                        const double rawEx = -ry;
+                        const double rawEy = rx;
+                        const double eastLen = std::sqrt(rawEx * rawEx + rawEy * rawEy);
+                        const double ex = (eastLen > 1e-12) ? (rawEx / eastLen) : 0.0;
+                        const double ey = (eastLen > 1e-12) ? (rawEy / eastLen) : 1.0;
+                        const double nx = -rz * ey;
+                        const double ny = rz * ex;
+                        const double nz = rx * ey - ry * ex;
+
+                        const double vx = static_cast<double>(scratchFoldField[c * 4u + 0u]);
+                        const double vy = static_cast<double>(scratchFoldField[c * 4u + 1u]);
+                        const double vz = static_cast<double>(scratchFoldField[c * 4u + 2u]);
+                        scratchVelEast[c] = static_cast<float>(vx * ex + vy * ey);
+                        scratchVelNorth[c] = static_cast<float>(vx * nx + vy * ny + vz * nz);
+
+                        double divSum = 0.0;
+
+                        for (size_t k = 0u; k < 4u; ++k)
+                        {
+                            const uint32_t packedEdge = mesh.CellEdges[c * 4u + k];
+                            const uint32_t edgeIdx = packedEdge & ~k_EdgeSignMask;
+                            const double sign = ((packedEdge & k_EdgeSignMask) != 0u) ? -1.0 : 1.0;
+                            const size_t cellA = static_cast<size_t>(mesh.EdgeCells[edgeIdx * 2u + 0u]);
+                            const size_t cellB = static_cast<size_t>(mesh.EdgeCells[edgeIdx * 2u + 1u]);
+                            const double vMx = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 0u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 0u]));
+                            const double vMy = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 1u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 1u]));
+                            const double vMz = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 2u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 2u]));
+                            const double enX = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 0u]);
+                            const double enY = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 1u]);
+                            const double enZ = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 2u]);
+                            const double enLen = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 3u]);
+                            divSum += sign * enLen * (vMx * enX + vMy * enY + vMz * enZ);
+                        }
+
+                        const double invArea = static_cast<double>(mesh.CellPos[c * 4u + 3u]);
+                        scratchVelDiv[c] = static_cast<float>(divSum * invArea);
+                    }
+
+                    if (rawArchive->WriteFloatFrame("vel_east", rawFrameIdx, scratchVelEast) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("vel_north", rawFrameIdx, scratchVelNorth) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("vel_div", rawFrameIdx, scratchVelDiv) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
+                }
 
                 if (markersActive)
                 {
-                    if (!ReadbackFloats(resources, *graph, bufs.RockFamily, bufs.RockFamilyReadback, scratchRockFamily))
+                    if (!ReadbackFloats(resources, *graph, bufs.RockFamily, bufs.RockFamilyReadback, scratchRockFamily) ||
+                        rawArchive->WriteFloatFrame("rock_family", rawFrameIdx, scratchRockFamily) != planet::patch::PconError::Success)
                     {
                         return false;
                     }
 
-                    capturedRockFamily.insert(capturedRockFamily.end(), scratchRockFamily.begin(), scratchRockFamily.end());
-
-                    if (!ReadbackFloats(resources, *graph, bufs.ResurfaceAge, bufs.CellReadback, scratchCell))
+                    if (!ReadbackFloats(resources, *graph, bufs.ResurfaceAge, bufs.CellReadback, scratchCell) ||
+                        rawArchive->WriteFloatFrame("resurface_age", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                     {
                         return false;
                     }
-
-                    capturedResurfaceAge.insert(capturedResurfaceAge.end(), scratchCell.begin(), scratchCell.end());
 
                     if (!ReadbackFloats(resources, *graph, bufs.FoldField, bufs.FoldFieldReadback, scratchFoldField))
                     {
@@ -1011,15 +1149,19 @@ namespace continuum::sphere
                     }
 
                     const size_t nCells = static_cast<size_t>(mesh.CellCount);
-                    capturedFoldStrike.reserve(capturedFoldStrike.size() + nCells * 3u);
-                    capturedFoldShortening.reserve(capturedFoldShortening.size() + nCells);
 
                     for (size_t c = 0u; c < nCells; ++c)
                     {
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 0u]);
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 1u]);
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 2u]);
-                        capturedFoldShortening.push_back(scratchFoldField[c * 4u + 3u]);
+                        scratchFoldStrike[c * 3u + 0u] = scratchFoldField[c * 4u + 0u];
+                        scratchFoldStrike[c * 3u + 1u] = scratchFoldField[c * 4u + 1u];
+                        scratchFoldStrike[c * 3u + 2u] = scratchFoldField[c * 4u + 2u];
+                        scratchFoldShortening[c] = scratchFoldField[c * 4u + 3u];
+                    }
+
+                    if (rawArchive->WriteFloatFrame("fold_strike", rawFrameIdx, scratchFoldStrike) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("fold_shortening", rawFrameIdx, scratchFoldShortening) != planet::patch::PconError::Success)
+                    {
+                        return false;
                     }
 
                     if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
@@ -1027,17 +1169,37 @@ namespace continuum::sphere
                         return false;
                     }
 
-                    capturedTerraneId.reserve(capturedTerraneId.size() + nCells);
-                    capturedPeakBurial.reserve(capturedPeakBurial.size() + nCells);
-                    capturedPaleoLat.reserve(capturedPaleoLat.size() + nCells);
-                    capturedPeakDamage.reserve(capturedPeakDamage.size() + nCells);
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchTerraneId[c] = scratchFoldField[c * 4u + 0u];
+                        scratchPeakBurial[c] = scratchFoldField[c * 4u + 1u];
+                        scratchPaleoLat[c] = scratchFoldField[c * 4u + 2u];
+                        scratchPeakDamage[c] = scratchFoldField[c * 4u + 3u];
+                    }
+
+                    if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("peak_burial", rawFrameIdx, scratchPeakBurial) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("paleo_lat", rawFrameIdx, scratchPaleoLat) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.VolcHistory, bufs.VolcHistoryReadback, scratchVolcHistory))
+                    {
+                        return false;
+                    }
 
                     for (size_t c = 0u; c < nCells; ++c)
                     {
-                        capturedTerraneId.push_back(scratchFoldField[c * 4u + 0u]);
-                        capturedPeakBurial.push_back(scratchFoldField[c * 4u + 1u]);
-                        capturedPaleoLat.push_back(scratchFoldField[c * 4u + 2u]);
-                        capturedPeakDamage.push_back(scratchFoldField[c * 4u + 3u]);
+                        scratchVolcSource[c] = scratchVolcHistory[c * 2u + 0u];
+                        scratchLastEruptionMy[c] = scratchVolcHistory[c * 2u + 1u];
+                    }
+
+                    if (rawArchive->WriteFloatFrame("volc_source", rawFrameIdx, scratchVolcSource) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("last_eruption_my", rawFrameIdx, scratchLastEruptionMy) != planet::patch::PconError::Success)
+                    {
+                        return false;
                     }
                 }
             }
@@ -1047,10 +1209,11 @@ namespace continuum::sphere
                 capturedTimes.push_back(tMy);
                 capturedSeaLevels.push_back(seaLevelKm);
 
-                if (rawFrame)
+                if (rawFrame && rawArchive.has_value())
                 {
                     rawTimes.push_back(tMy);
                     rawSeaLevels.push_back(seaLevelKm);
+                    ++rawFrameIdx;
                 }
 
                 if (frameCapture)
@@ -1227,6 +1390,20 @@ namespace continuum::sphere
     const auto wallEnd = std::chrono::steady_clock::now();
     const double wallSeconds = std::chrono::duration<double>(wallEnd - wallStart).count();
 
+    if (rawArchive.has_value())
+    {
+        const planet::patch::PconError finRes = rawArchive->Finalize(static_cast<uint32_t>(rawFrameIdx));
+
+        if (finRes != planet::patch::PconError::Success)
+        {
+            std::cerr << std::format("PlanetContinuumSphere: failed to finalize continuum.pcon: {}\n",
+                                     planet::patch::ToString(finRes));
+            return false;
+        }
+
+        rawArchive->Close();
+    }
+
     if (frameCapture)
     {
         frameCapture->Flush();
@@ -1263,32 +1440,13 @@ namespace continuum::sphere
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
         out_result.RawTimes = std::move(rawTimes);
         out_result.RawSeaLevels = std::move(rawSeaLevels);
+        out_result.RawArchiveWritten = rawArchiveWritten;
+        out_result.RawMarkersWritten = rawMarkersWritten;
         out_result.CapturedShelf = std::move(capturedShelf);
-        out_result.CapturedT = std::move(capturedT);
-        out_result.CapturedVolc = std::move(capturedVolc);
-        out_result.CapturedTrait = std::move(capturedTrait);
-        out_result.CapturedDamage = std::move(capturedDamage);
-        out_result.CapturedLip = std::move(capturedLip);
-        out_result.CapturedDepressionDepth = std::move(capturedDepressionDepth);
-        out_result.CapturedBasinFill = std::move(capturedBasinFill);
         out_result.FinalDepressions = finalDepressions;
         out_result.HeatRiftEvents = heatRifts.Events;
-        out_result.CapturedEdot = std::move(capturedEdot);
-        out_result.CapturedOceanElev = std::move(capturedOceanElev);
-        out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
-        out_result.CapturedDynamicTopo = std::move(capturedDynamicTopo);
-        out_result.CapturedElevation = std::move(capturedElevation);
-        out_result.CapturedConnectedOcean = std::move(capturedConnectedOcean);
         out_result.FinalEnclosedBasinCells = finalEnclosedBasinCells;
         out_result.PeakEnclosedBasinCells = peakEnclosedBasinCells;
-        out_result.CapturedRockFamily = std::move(capturedRockFamily);
-        out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
-        out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
-        out_result.CapturedFoldShortening = std::move(capturedFoldShortening);
-        out_result.CapturedTerraneId = std::move(capturedTerraneId);
-        out_result.CapturedPeakBurial = std::move(capturedPeakBurial);
-        out_result.CapturedPaleoLat = std::move(capturedPaleoLat);
-        out_result.CapturedPeakDamage = std::move(capturedPeakDamage);
         out_result.MarkerActiveTilesFinal = markerActiveTilesFinal;
         out_result.MarkerOverflowCount = markerOverflowCount;
         out_result.MarkerLostCount = markerLostCount;
@@ -1345,80 +1503,32 @@ namespace continuum::sphere
 
         if (!options.OutDir.empty())
         {
-            if (options.DumpRawFrames)
+            if (options.DumpRawFrames && result.RawArchiveWritten)
             {
-                bool wrote =
-                    WriteBinaryFloats(options.OutDir / "T_frames.f32", result.CapturedT) &&
-                    WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
-                    WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
-                    WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
-                    WriteBinaryFloats(options.OutDir / "lip_frames.f32", result.CapturedLip) &&
-                    WriteBinaryFloats(options.OutDir / "depression_depth_frames.f32", result.CapturedDepressionDepth) &&
-                    WriteBinaryFloats(options.OutDir / "basin_fill_frames.f32", result.CapturedBasinFill) &&
-                    WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
-                    WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
-                    WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
-                    WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo) &&
-                    WriteBinaryFloats(options.OutDir / "elevation_frames.f32", result.CapturedElevation) &&
-                    WriteBinaryFloats(options.OutDir / "connected_ocean_frames.f32", result.CapturedConnectedOcean);
-
-                if (!result.CapturedRockFamily.empty())
-                {
-                    wrote = wrote &&
-                        WriteBinaryFloats(options.OutDir / "rock_family_frames.f32", result.CapturedRockFamily) &&
-                        WriteBinaryFloats(options.OutDir / "resurface_age_frames.f32", result.CapturedResurfaceAge) &&
-                        WriteBinaryFloats(options.OutDir / "fold_strike_frames.f32", result.CapturedFoldStrike) &&
-                        WriteBinaryFloats(options.OutDir / "fold_shortening_frames.f32", result.CapturedFoldShortening) &&
-                        WriteBinaryFloats(options.OutDir / "terrane_id_frames.f32", result.CapturedTerraneId) &&
-                        WriteBinaryFloats(options.OutDir / "peak_burial_frames.f32", result.CapturedPeakBurial) &&
-                        WriteBinaryFloats(options.OutDir / "paleo_lat_frames.f32", result.CapturedPaleoLat) &&
-                        WriteBinaryFloats(options.OutDir / "peak_damage_frames.f32", result.CapturedPeakDamage);
-                }
-
-                if (!wrote)
-                {
-                    std::cerr << "PlanetContinuumSphere: failed to write raw frame binaries\n";
-                    return false;
-                }
-
-                // One entry per raw frame: its time and sea level, in the order of the frame binaries
+                // One entry per raw frame: its time and sea level, in the order of continuum.pcon
                 std::ofstream rawIndex(options.OutDir / "raw_frames.json");
                 rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n";
+                rawIndex << "  \"archive_file\": \"continuum.pcon\",\n";
 
                 // Unified elevation law (blend of Parsons-Sclater seafloor and Airy isostasy over 0..ocean_blend_km,
-                // minus post-blend trench depth, plus flexure and zero-mean dynamic topography); baked into elevation_file.
+                // minus post-blend trench depth, plus flexure and zero-mean dynamic topography); baked into elevation.
                 rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
                                         k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
-                rawIndex << "  \"elevation_file\": \"elevation_frames.f32\",\n";
-                rawIndex << "  \"connected_ocean_file\": \"connected_ocean_frames.f32\",\n";
-                rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
-                rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
                 rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
                                         options.FlexureTeKm, options.FlexureGain);
-                rawIndex << "  \"dynamic_topo_file\": \"dynamic_topo_frames.f32\",\n";
                 rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
                 rawIndex << std::format("  \"erosion_d_km2_per_my\": {:.1f},\n", options.ErosionDKm2PerMy);
                 rawIndex << std::format("  \"sea_level_mode\": {},\n", static_cast<int32_t>(options.SeaLevel));
                 rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
-                rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
-                rawIndex << "  \"depression_depth_file\": \"depression_depth_frames.f32\",\n";
-                rawIndex << "  \"basin_fill_file\": \"basin_fill_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
-                if (!result.CapturedRockFamily.empty())
+                if (result.RawMarkersWritten)
                 {
-                    rawIndex << "  \"rock_family_file\": \"rock_family_frames.f32\",\n";
                     rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\", \"impact_breccia\", \"regolith\", \"ice_rich\"],\n";
-                    rawIndex << "  \"resurface_age_file\": \"resurface_age_frames.f32\",\n";
-                    rawIndex << "  \"fold_strike_file\": \"fold_strike_frames.f32\",\n";
-                    rawIndex << "  \"fold_shortening_file\": \"fold_shortening_frames.f32\",\n";
-                    rawIndex << "  \"terrane_id_file\": \"terrane_id_frames.f32\",\n";
-                    rawIndex << "  \"peak_burial_file\": \"peak_burial_frames.f32\",\n";
                     rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
-                    rawIndex << "  \"paleo_lat_file\": \"paleo_lat_frames.f32\",\n";
-                    rawIndex << "  \"peak_damage_file\": \"peak_damage_frames.f32\",\n";
+                    rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1616,6 +1726,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.FoldFieldReadback);
         WaitAndDestroy(resources, bufs.RockFamilyReadback);
         WaitAndDestroy(resources, bufs.MarkerAllocReadback);
+        WaitAndDestroy(resources, bufs.VolcHistoryReadback);
+        WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);
         WaitAndDestroy(resources, bufs.FoldField);
         WaitAndDestroy(resources, bufs.ResurfaceAge);

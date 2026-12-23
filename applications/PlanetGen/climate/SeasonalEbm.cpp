@@ -854,6 +854,23 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                                    std::vector<float>& out_re,
                                    std::vector<float>& out_im)
     {
+        float maxAbs = 0.0f;
+
+        for (size_t i = 0u; i < f_re.size(); ++i)
+        {
+            maxAbs = std::max(maxAbs, std::abs(f_re[i]));
+            maxAbs = std::max(maxAbs, std::abs(f_im[i]));
+        }
+
+        if (maxAbs <= 1e-6f)
+        {
+            std::ranges::fill(io_x_re, 0.0);
+            std::ranges::fill(io_x_im, 0.0);
+            std::ranges::fill(out_re, 0.0f);
+            std::ranges::fill(out_im, 0.0f);
+            return ClimateError::Success;
+        }
+
         const SolveStats stats = SolveBlock2(sys, f_re, f_im, io_x_re, io_x_im, solver_params);
 
         if (stats.Status != ClimateError::Success)
