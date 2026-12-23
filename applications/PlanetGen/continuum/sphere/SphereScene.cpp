@@ -765,15 +765,20 @@ namespace continuum::sphere
 
         if (options.ArcV2)
         {
-            const double dipRad = options.SlabDipDeg * (std::numbers::pi / 180.0);
-            u.ArcPeakDistKm = static_cast<float>(options.SlabDepthKm / std::tan(dipRad));
+            u.ArcSlabDepthKm = static_cast<float>(options.SlabDepthKm);
+            u.ArcSlabDipDeg = static_cast<float>(options.SlabDipDeg);
             u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
         }
         else
         {
-            u.ArcPeakDistKm = 0.0f;
+            u.ArcSlabDepthKm = 0.0f;
+            u.ArcSlabDipDeg = 0.0f;
             u.ArcBandWidthKm = 0.0f;
         }
+
+        u.ArcPad0 = 0.0f;
+        u.ArcPad1 = 0.0f;
+        u.ArcPad2 = 0.0f;
 
         u.ErosionKSub = static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
         u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);

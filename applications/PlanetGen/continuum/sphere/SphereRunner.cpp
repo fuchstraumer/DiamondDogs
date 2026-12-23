@@ -1579,8 +1579,8 @@ namespace continuum::sphere
                     rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
                     rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
                     rawIndex << "  \"volc_intensity_note\": \"0..1 normalized eruption intensity of the most recent volcanic source\",\n";
-                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite, 4=hornfels\",\n";
-                    rawIndex << "  \"tect_history_note\": \"orogeny_count (0..15), last_orogeny_my (-1 if none), warm_carbonate_my (|lat|<30 shelf), cool_clastic_my (|lat|>=30 shelf), peak_extension (cumulative ln(beta))\",\n";
+                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite (regional P-T grade)\",\n";
+                    rawIndex << "  \"tect_history_note\": \"orogeny_count (0..15, 25 My cooldown), last_orogeny_my (-1 if none), warm_carbonate_my (clear tropical shelf), cool_clastic_my (cool or turbid shelf), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";

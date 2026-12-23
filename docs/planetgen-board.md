@@ -67,9 +67,9 @@ rules). Compacted 2026-12-22 (Opus); history is in git.
 
 ### N. Neon (open)
 
-- **2026-12-23 Neon (`#105`–`#109`):**
+- **2026-12-23 Neon (`#105`–`#110`):**
   - **Climate (`planet_climate`):** Landed seasonal EBM + ocean gyres + 12-month LFPM + fine-tile downscaling (`23/23` tests), VTune P-core `CpuTopology` + AoSoA-8 solver (`5.27x` speedup), `--rain-reach` / `--land-recycling` / `--recycle-elev-km`, and Eady baroclinic storm tracks (`--storm-track`, default `1.0`, Seattle 4-mo share `64.7% -> 48.4%`, PNW land on `s804129517 f=85` `6.2% -> 14.3%`).
-  - **Continuum (`PlanetContinuumSphere`):** Landed opt-in `--arc-v2` slab-geometry volcanic arc band (`--slab-depth-km=105`, `--slab-dip-deg=35`, `--arc-band-width-km=45`; bit-exact legacy default), active continental rift volcanism (`volc_source = 3`), and 6 new label-only Lagrangian marker channels packed into existing 48-byte `MarkerRecord` (`volc_intensity`, `meta_grade` `0..4`, `orogeny_count`, `last_orogeny_my`, `warm_carbonate_my`, `cool_clastic_my`, `peak_extension`; `33` channels in `continuum.pcon`). Nsight o7 trace: `MarkerStepGroup` is `1.25 ms` (`4.4%` of step), `--arc-v2` `< 0.1%`.
+  - **Continuum (`PlanetContinuumSphere`):** Landed opt-in `--arc-v2` age-driven slab-geometry volcanic arc band (`--slab-depth-km=105`, `--slab-dip-deg=35` @ `70 My` ref, `--arc-band-width-km=45`; young `<35 My` `p50=236 km` vs old `>75 My` `p50=110 km`; bit-exact legacy default), active continental rift volcanism (`volc_source = 3`), and 6 new label-only Lagrangian marker channels packed into 48-byte `MarkerRecord` (`volc_intensity`, 2-bit regional `meta_grade` `0..3` without hornfels masking, `orogeny_count` with `25 My` cooldown `max=4`, `last_orogeny_my`, turbid-damped `warm_carbonate_my` / `cool_clastic_my`, inversion-damped `peak_extension`; `33` channels in `continuum.pcon`). Nsight o7 trace: `MarkerStepGroup` `1.25 ms` (`4.4%` of step), `--arc-v2` `< 0.1%`.
 - **Diffuse border-ring wall breaks** remain after the 12-22 shader contract fixes (`--audit`, `0` breaks elsewhere). Left to Opus.
 
 ## Later (the author decides)

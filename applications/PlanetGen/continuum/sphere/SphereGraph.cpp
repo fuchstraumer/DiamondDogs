@@ -86,7 +86,7 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
             // Arc and hotspot keys
-            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF2, cfg);
+            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
         }
 
@@ -126,7 +126,7 @@ namespace continuum::sphere
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
             }
 
-            DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF2);
+            DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF4);
             DeclarePerFrameBuffer(graph, ArcPartialKey, sizes.Partial * 4);
             return smoothRing;
         }
@@ -314,9 +314,11 @@ namespace continuum::sphere
 
         if (options.ArcV2)
         {
-            const double dipRad = options.SlabDipDeg * (std::numbers::pi / 180.0);
-            const double peakDistKm = options.SlabDepthKm / std::tan(dipRad);
-            const double reachKm = peakDistKm + (2.5 * options.ArcBandWidthKm);
+            // Size propagation reach for the shallowest young-slab dip (0 My ocean age -> baseDip - 19.25 deg).
+            const double minDipDeg = std::clamp(options.SlabDipDeg - 19.25, 15.0, 70.0);
+            const double minDipRad = minDipDeg * (std::numbers::pi / 180.0);
+            const double maxPeakDistKm = options.SlabDepthKm / std::tan(minDipRad);
+            const double reachKm = maxPeakDistKm + (2.5 * options.ArcBandWidthKm);
             arcPropPasses = std::clamp(
                 static_cast<int32_t>(std::ceil((1.42 * reachKm) / mesh.DxKm)),
                 2,

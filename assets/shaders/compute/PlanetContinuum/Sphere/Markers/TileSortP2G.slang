@@ -379,14 +379,21 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // unchanged so cratons keep their stiffness and weak orogen belts stay weak (Wilson cycle).
         const float4 gradCell = CellGradIn[cell];
         const float divV = gradCell.x + gradCell.w;
+        const float flexKm = FlexureOffsetIn[cell];
+        const float oceanY = OceanStateIn[cell].y;
         const float elevKm = UnifiedElevationKm(
             tSelf,
             OceanElevIn[cell],
-            OceanStateIn[cell].y,
-            FlexureOffsetIn[cell],
+            oceanY,
+            flexKm,
             DynamicTopoIn[cell] - SeaStateIn[0].y) - SeaStateIn[0].x;
         const bool isSubmergedShelf = (tSelf > 20.0f && elevKm < 0.0f && elevKm > -3.5f);
         const bool isWarmLat = (abs(cellPos.z) < 0.5f);
+        // Active foreland troughs, convergent forearcs, and fault-damaged margins shed turbid clastics instead
+        // of clear-water tropical carbonate platforms.
+        const float clasticBias = max(
+            max(saturate((-flexKm - 0.35f) / 0.75f), (oceanY > 0.5f) ? 0.85f : 0.0f),
+            saturate((dmgSelf - 0.35f) / 0.50f));
         const float coverStrip = (elevKm > 0.5f)
             ? (Uniforms.DtMy * 0.25f * saturate((elevKm - 0.5f) / 2.0f))
             : 0.0f;
@@ -395,6 +402,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float extInc = (tSelf > 6.0f && tSelf < 44.0f && divV > 0.015f)
             ? ((divV - 0.015f) * Uniforms.DtMy)
             : 0.0f;
+        // Basin inversion: strong continental compression heals previously opened rift extension.
+        const float extInvDecay = (tSelf > 36.0f && divV < -0.005f)
+            ? exp((divV + 0.005f) * Uniforms.DtMy * 2.5f)
+            : 1.0f;
 
         for (uint k = 0u; k < keptCount; ++k)
         {
@@ -407,20 +418,26 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 metaK |= k_MetaExhumedBit;
             }
 
-            // Orogeny episode counter (4-bit count + 1-bit hysteresis) + last orogeny timestamp
+            // Orogeny episode counter (4-bit count + 1-bit hysteresis + 25 My quiet cooldown) + last orogeny timestamp
             float lastOrogMy = UnpackLastOrogenyTimeMy(kept[k].TectHalfs);
-            float peakExt = min(UnpackPeakExtension(kept[k].TectHalfs) + extInc, 8.0f);
+            float peakExt = min(UnpackPeakExtension(kept[k].TectHalfs) * extInvDecay + extInc, 8.0f);
             const bool wasInOrog = (metaK & k_MetaInOrogenyBit) != 0u;
 
             if (enterOrogeny)
             {
                 if (!wasInOrog)
                 {
-                    const uint oldCount = UnpackOrogenyCount(metaK);
-                    const uint newCount = min(oldCount + 1u, k_MetaOrogenyCountMask);
-                    metaK = (metaK & ~(k_MetaOrogenyCountMask << k_MetaOrogenyCountShift))
-                        | (newCount << k_MetaOrogenyCountShift)
-                        | k_MetaInOrogenyBit;
+                    const bool cooledDown = (lastOrogMy < -1000.0f) || ((timeMidMy - lastOrogMy) >= k_OrogenyCooldownMy);
+
+                    if (cooledDown)
+                    {
+                        const uint oldCount = UnpackOrogenyCount(metaK);
+                        const uint newCount = min(oldCount + 1u, k_MetaOrogenyCountMask);
+                        metaK = (metaK & ~(k_MetaOrogenyCountMask << k_MetaOrogenyCountShift))
+                            | (newCount << k_MetaOrogenyCountShift);
+                    }
+
+                    metaK |= k_MetaInOrogenyBit;
                 }
 
                 lastOrogMy = timeMidMy;
@@ -433,7 +450,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             kept[k].Meta = metaK;
             kept[k].TectHalfs = PackTectHalfs(lastOrogMy, peakExt);
 
-            // Regional burial metamorphic grade (0..3; contact hornfels = 4 added in magmatic aureoles below)
+            // Regional burial metamorphic grade (strictly 2-bit P-T grade 0..3; contact aureoles are detail-pass only)
             uint regGrade = k_MetaGradeNone;
 
             if (peakT >= 68.0f)
@@ -449,11 +466,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 regGrade = k_MetaGradeGreenschist;
             }
 
-            const uint curGrade = UnpackMetaGrade(kept[k].TerraneVolc);
-            const uint nextGrade = (curGrade == k_MetaGradeHornfels) ? k_MetaGradeHornfels : max(curGrade, regGrade);
+            const uint nextGrade = max(UnpackMetaGrade(kept[k].TerraneVolc), regGrade);
             kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), UnpackVolcSource(kept[k].TerraneVolc), nextGrade);
 
-            // Warm-sea carbonate vs cool-sea clastic shelf cover accumulation & high-elevation stripping
+            // Warm-sea carbonate vs cool/turbid clastic shelf cover accumulation & high-elevation stripping
             float warmCov = UnpackWarmCarbonateMy(kept[k].CoverHalfs);
             float coolCov = UnpackCoolClasticMy(kept[k].CoverHalfs);
 
@@ -461,7 +477,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             {
                 if (isWarmLat)
                 {
-                    warmCov = min(warmCov + Uniforms.DtMy, 600.0f);
+                    warmCov = min(warmCov + Uniforms.DtMy * (1.0f - clasticBias), 600.0f);
+                    coolCov = min(coolCov + Uniforms.DtMy * clasticBias, 600.0f);
                 }
                 else
                 {
@@ -518,8 +535,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 if (newLip >= 0.25f)
                 {
                     kept[k].Meta &= ~k_MetaExhumedBit;
-                    const uint lipGrade = (newLip >= 3.0f) ? k_MetaGradeHornfels : UnpackMetaGrade(kept[k].TerraneVolc);
-                    kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceLip, lipGrade);
+                    kept[k].TerraneVolc = PackTerraneVolc(
+                        UnpackTerraneId(kept[k].TerraneVolc),
+                        k_VolcSourceLip,
+                        UnpackMetaGrade(kept[k].TerraneVolc));
                     kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, lipIntensity);
                 }
 
@@ -552,8 +571,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
-                const uint hsGrade = (hsAdded >= 0.04f && tSelf >= 24.0f) ? k_MetaGradeHornfels : UnpackMetaGrade(kept[k].TerraneVolc);
-                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceHotspot, hsGrade);
+                kept[k].TerraneVolc = PackTerraneVolc(
+                    UnpackTerraneId(kept[k].TerraneVolc),
+                    k_VolcSourceHotspot,
+                    UnpackMetaGrade(kept[k].TerraneVolc));
                 kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, hsIntensity);
 
                 if (hsAdded >= 0.08f || tSelf < 18.0f)
@@ -586,8 +607,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
                 kept[k].Meta &= ~k_MetaExhumedBit;
-                const uint aureoleGrade = (arcVal > 0.15f) ? k_MetaGradeHornfels : UnpackMetaGrade(kept[k].TerraneVolc);
-                kept[k].TerraneVolc = PackTerraneVolc(UnpackTerraneId(kept[k].TerraneVolc), k_VolcSourceArc, aureoleGrade);
+                kept[k].TerraneVolc = PackTerraneVolc(
+                    UnpackTerraneId(kept[k].TerraneVolc),
+                    k_VolcSourceArc,
+                    UnpackMetaGrade(kept[k].TerraneVolc));
                 kept[k].VolcHalfs = PackVolcHalfs(timeMidMy, arcIntensity);
 
                 if (arcVal > 0.20f)
