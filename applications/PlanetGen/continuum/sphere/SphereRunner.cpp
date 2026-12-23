@@ -136,6 +136,8 @@ namespace continuum::sphere
                 CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
                 CreateAndSupplyBufferBytes(resources, graph, VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.VolcHistory", bufs.VolcHistory) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.VolcHistoryReadback", bufs.VolcHistoryReadback) &&
+                CreateAndSupplyBufferBytes(resources, graph, TectHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.TectHistory", bufs.TectHistory) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.TectHistoryReadback", bufs.TectHistoryReadback) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback);
         }
@@ -426,6 +428,13 @@ namespace continuum::sphere
     std::vector<float> scratchVolcSource;
     std::vector<float> scratchLastEruptionMy;
     std::vector<float> scratchVolcIntensity;
+    std::vector<float> scratchMetaGrade;
+    std::vector<float> scratchOrogenyCount;
+    std::vector<float> scratchTectHistory;
+    std::vector<float> scratchWarmCarbonateMy;
+    std::vector<float> scratchCoolClasticMy;
+    std::vector<float> scratchPeakExtension;
+    std::vector<float> scratchLastOrogenyMy;
     DepressionStats finalDepressions{};
     int32_t finalEnclosedBasinCells = 0;
     int32_t peakEnclosedBasinCells = 0;
@@ -501,6 +510,12 @@ namespace continuum::sphere
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_intensity", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "meta_grade", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "orogeny_count", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "last_orogeny_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "cool_clastic_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "peak_extension", 1u, planet::patch::PconElementType::Float32 });
 
                 const size_t nCells = static_cast<size_t>(mesh.CellCount);
                 scratchFoldStrike.resize(nCells * 3u, 0.0f);
@@ -513,6 +528,13 @@ namespace continuum::sphere
                 scratchVolcSource.resize(nCells, 0.0f);
                 scratchLastEruptionMy.resize(nCells, -1.0f);
                 scratchVolcIntensity.resize(nCells, 0.0f);
+                scratchMetaGrade.resize(nCells, 0.0f);
+                scratchOrogenyCount.resize(nCells, 0.0f);
+                scratchTectHistory.resize(nCells * 4u, 0.0f);
+                scratchWarmCarbonateMy.resize(nCells, 0.0f);
+                scratchCoolClasticMy.resize(nCells, 0.0f);
+                scratchPeakExtension.resize(nCells, 0.0f);
+                scratchLastOrogenyMy.resize(nCells, -1.0f);
             }
 
             std::expected<planet::patch::ContinuumArchiveWriter, planet::patch::PconError> created =
@@ -1198,11 +1220,33 @@ namespace continuum::sphere
                         scratchVolcSource[c] = scratchVolcHistory[c * 4u + 0u];
                         scratchLastEruptionMy[c] = scratchVolcHistory[c * 4u + 1u];
                         scratchVolcIntensity[c] = scratchVolcHistory[c * 4u + 2u];
+                        const uint32_t packedMetaOrog = static_cast<uint32_t>(std::max(scratchVolcHistory[c * 4u + 3u], 0.0f) + 0.5f);
+                        scratchMetaGrade[c] = static_cast<float>(packedMetaOrog >> 4u);
+                        scratchOrogenyCount[c] = static_cast<float>(packedMetaOrog & 0x0Fu);
+                    }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.TectHistory, bufs.TectHistoryReadback, scratchTectHistory))
+                    {
+                        return false;
+                    }
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchWarmCarbonateMy[c] = scratchTectHistory[c * 4u + 0u];
+                        scratchCoolClasticMy[c] = scratchTectHistory[c * 4u + 1u];
+                        scratchPeakExtension[c] = scratchTectHistory[c * 4u + 2u];
+                        scratchLastOrogenyMy[c] = scratchTectHistory[c * 4u + 3u];
                     }
 
                     if (rawArchive->WriteFloatFrame("volc_source", rawFrameIdx, scratchVolcSource) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("last_eruption_my", rawFrameIdx, scratchLastEruptionMy) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("volc_intensity", rawFrameIdx, scratchVolcIntensity) != planet::patch::PconError::Success)
+                        rawArchive->WriteFloatFrame("volc_intensity", rawFrameIdx, scratchVolcIntensity) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("meta_grade", rawFrameIdx, scratchMetaGrade) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("orogeny_count", rawFrameIdx, scratchOrogenyCount) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("last_orogeny_my", rawFrameIdx, scratchLastOrogenyMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("warm_carbonate_my", rawFrameIdx, scratchWarmCarbonateMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("cool_clastic_my", rawFrameIdx, scratchCoolClasticMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("peak_extension", rawFrameIdx, scratchPeakExtension) != planet::patch::PconError::Success)
                     {
                         return false;
                     }
@@ -1535,6 +1579,8 @@ namespace continuum::sphere
                     rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
                     rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
                     rawIndex << "  \"volc_intensity_note\": \"0..1 normalized eruption intensity of the most recent volcanic source\",\n";
+                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite, 4=hornfels\",\n";
+                    rawIndex << "  \"tect_history_note\": \"orogeny_count (0..15), last_orogeny_my (-1 if none), warm_carbonate_my (|lat|<30 shelf), cool_clastic_my (|lat|>=30 shelf), peak_extension (cumulative ln(beta))\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1736,6 +1782,8 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.FoldFieldReadback);
         WaitAndDestroy(resources, bufs.RockFamilyReadback);
         WaitAndDestroy(resources, bufs.MarkerAllocReadback);
+        WaitAndDestroy(resources, bufs.TectHistoryReadback);
+        WaitAndDestroy(resources, bufs.TectHistory);
         WaitAndDestroy(resources, bufs.VolcHistoryReadback);
         WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);

@@ -96,11 +96,11 @@ struct MarkerRecord
     float4 F;
     float2 OctPos;
     uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
-    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage
-    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP), bits 19..31 reserved
+    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 orogenyCount, bit 9 inOrogeny, bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage
+    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..21 metaGrade (0..4), bits 22..31 reserved
     uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = volcIntensity in [0, 1]
-    uint Extra0;
-    uint Extra1;
+    uint CoverHalfs;   // lo f16 = warmCarbonateMy (|lat| < 30 deg shelf), hi f16 = coolClasticMy (|lat| >= 30 deg shelf)
+    uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi f16 = peakExtension (cumulative ln(beta))
 };
 
 // ==== [static] Mesh geometry: uploaded once, read by every step ====
@@ -550,6 +550,8 @@ RWStructuredBuffer<float4> FoldFieldOut;
 RWStructuredBuffer<float4> MarkerHistoryOut;
 [ls_resource_tags("Access:WriteOnly SameAs:VolcHistory")]
 RWStructuredBuffer<float4> VolcHistoryOut;
+[ls_resource_tags("Access:WriteOnly SameAs:TectHistory")]
+RWStructuredBuffer<float4> TectHistoryOut;
 
 static const uint k_EdgeSignMask = 0x80000000u;
 static const uint k_EdgeIdxMask = 0x7FFFFFFFu;

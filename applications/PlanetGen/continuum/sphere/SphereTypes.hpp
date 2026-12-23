@@ -419,6 +419,8 @@ namespace continuum::sphere
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
         GraphicsResource VolcHistoryReadback;
+        GraphicsResource TectHistory;
+        GraphicsResource TectHistoryReadback;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;
