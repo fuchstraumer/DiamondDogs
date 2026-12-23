@@ -74,6 +74,18 @@ namespace
         }
     }
 
+    // On a plain the highest cell is a bump. It took ten times the correction and grew into a lump.
+    TEST(ErosionAnchor, ABumpOnAPlainDoesNotGrow)
+    {
+        constexpr float k_RiseM = 20.0f;
+        const std::vector<float> correction = CorrectionOf(10.0f, k_RiseM);
+        const float bump = correction[(8u * static_cast<size_t>(k_Size)) + 8u];
+        const float plain = correction[(8u * static_cast<size_t>(k_Size)) + 12u];
+        EXPECT_NEAR(bump / plain, 1.0, 0.1);
+        const std::vector<float> steep = CorrectionOf(1000.0f, k_RiseM);
+        EXPECT_GT(steep[(8u * static_cast<size_t>(k_Size)) + 8u] / steep[(8u * static_cast<size_t>(k_Size)) + 12u], 5.0f);
+    }
+
     TEST(ErosionAnchor, FlatGroundGetsTheRateOfItsTarget)
     {
         constexpr float k_RiseM = 100.0f;

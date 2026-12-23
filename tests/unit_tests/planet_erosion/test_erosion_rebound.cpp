@@ -129,6 +129,37 @@ namespace
         EXPECT_NEAR(rise / eroded, k_Ratio, 0.01);
     }
 
+    // Loose sediment weighs less than rock, so a basin sinks less under it. Sediment that turns up without rock that goes away
+    // is a load; basin supply from the planet is not.
+    TEST(ErosionRebound, SedimentIsLighterThanRock)
+    {
+        const std::vector<float> zero(k_Count, 0.0f);
+        const std::vector<float> land(k_Count, 1.0e9f);
+        const std::vector<float> supply(k_Count, 1.0e-4f);
+        const std::vector<float> bedBefore(k_Count, 3000.0f);
+        const std::vector<float> bedAfter(k_Count, 2900.0f);
+        // 700 m came down a river, 100 m from the planet's basin supply.
+        const std::vector<float> deposit(k_Count, 800.0f);
+        ReboundController rebound{};
+        rebound.Init(k_Width, k_Height, ParentRebound{});
+        ReboundInputs in
+        {
+            .BedrockH = bedBefore,
+            .SedimentH = zero,
+            .UpliftRate = zero,
+            .SedSupply = supply,
+            .HostU = zero,
+            .OceanBase = land,
+            .SeaLevelM = 0.0f,
+            .UpliftScale = 1.0,
+        };
+        rebound.Accumulate(in, 0.0);
+        in.BedrockH = bedAfter;
+        in.SedimentH = deposit;
+        rebound.Accumulate(in, 1.0e6);
+        EXPECT_NEAR(rebound.Removed[CellAt(k_Width / 2, k_Height / 2)], 100.0 - (700.0 * 2200.0 / 2800.0), 0.01);
+    }
+
     // A finer level that wears like its parent ends on its parent's rise. One that wears half as much gets half the rise:
     // with the parent's rise alone, it was lifted for rock that it never lost.
     TEST(ErosionRebound, AFinerLevelRisesForItsOwnErosion)
