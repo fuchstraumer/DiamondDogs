@@ -324,11 +324,11 @@ namespace
         UiPass(ImGuiModule& imgui_module,
                ocean_loom::OceanPanel& ocean_panel,
                const ocean_loom::PanelContext& panel_context,
-               ArcballCamera& _camera) noexcept :
+               ArcballCamera& camera) noexcept :
             imgui{ &imgui_module },
             panel{ &ocean_panel },
             context{ panel_context },
-            camera{ &_camera }
+            camera{ &camera }
         {
         }
 

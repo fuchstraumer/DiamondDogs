@@ -26,8 +26,8 @@ struct RhiContextImpl
 
 RhiContext::RhiContext() noexcept = default;
 
-RhiContext::RhiContext(std::unique_ptr<RhiContextImpl> _impl) noexcept :
-  impl{ std::move(_impl) }
+RhiContext::RhiContext(std::unique_ptr<RhiContextImpl> impl) noexcept :
+  impl{ std::move(impl) }
 {}
 
 RhiContext::~RhiContext() = default;

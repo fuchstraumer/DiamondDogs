@@ -136,61 +136,61 @@ public:
     static constexpr size_type inline_capacity = N;
 
     FOUNDATION_SMALLVECTOR_FORCEINLINE SmallVector() noexcept;
-    inline explicit SmallVector(size_type _count) noexcept;
-    inline SmallVector(size_type _count, const T& _value) noexcept;
+    inline explicit SmallVector(size_type count) noexcept;
+    inline SmallVector(size_type count, const T& value) noexcept;
     template<std::input_iterator InputIt>
-    inline SmallVector(InputIt _first, InputIt _last) noexcept;
-    inline SmallVector(std::initializer_list<T> _list) noexcept;
+    inline SmallVector(InputIt first, InputIt last) noexcept;
+    inline SmallVector(std::initializer_list<T> list) noexcept;
     template<detail::ContainerCompatibleRange<T> Range>
-    inline SmallVector(std::from_range_t, Range&& _range) noexcept;
-    inline SmallVector(const SmallVector& _other) noexcept
+    inline SmallVector(std::from_range_t, Range&& range) noexcept;
+    inline SmallVector(const SmallVector& other) noexcept
         requires std::is_copy_constructible_v<T>;
-    inline SmallVector(SmallVector&& _other) noexcept;
+    inline SmallVector(SmallVector&& other) noexcept;
     FOUNDATION_SMALLVECTOR_FORCEINLINE ~SmallVector() noexcept;
 
-    inline SmallVector& operator=(const SmallVector& _other) noexcept
+    inline SmallVector& operator=(const SmallVector& other) noexcept
         requires std::is_copy_constructible_v<T>;
-    inline SmallVector& operator=(SmallVector&& _other) noexcept;
-    inline SmallVector& operator=(std::initializer_list<T> _list) noexcept;
+    inline SmallVector& operator=(SmallVector&& other) noexcept;
+    inline SmallVector& operator=(std::initializer_list<T> list) noexcept;
 
-    inline void assign(size_type _count, const T& _value) noexcept;
+    inline void assign(size_type count, const T& value) noexcept;
     template<std::input_iterator InputIt>
-    inline void assign(InputIt _first, InputIt _last) noexcept;
-    inline void assign(std::initializer_list<T> _list) noexcept;
+    inline void assign(InputIt first, InputIt last) noexcept;
+    inline void assign(std::initializer_list<T> list) noexcept;
     template<detail::ContainerCompatibleRange<T> Range>
-    inline void assign_range(Range&& _range) noexcept;
+    inline void assign_range(Range&& range) noexcept;
 
     // at() terminates on an index out of range, where std::vector throws std::out_of_range
-    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE reference at(size_type _index) noexcept
+    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE reference at(size_type index) noexcept
     {
-        if (_index >= itemCount) [[unlikely]]
+        if (index >= itemCount) [[unlikely]]
         {
             std::terminate();
         }
 
-        return items[_index];
+        return items[index];
     }
 
-    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE const_reference at(size_type _index) const noexcept
+    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE const_reference at(size_type index) const noexcept
     {
-        if (_index >= itemCount) [[unlikely]]
+        if (index >= itemCount) [[unlikely]]
         {
             std::terminate();
         }
 
-        return items[_index];
+        return items[index];
     }
 
-    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE reference operator[](size_type _index) noexcept
+    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE reference operator[](size_type index) noexcept
     {
-        assert(_index < itemCount);
-        return items[_index];
+        assert(index < itemCount);
+        return items[index];
     }
 
-    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE const_reference operator[](size_type _index) const noexcept
+    [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE const_reference operator[](size_type index) const noexcept
     {
-        assert(_index < itemCount);
-        return items[_index];
+        assert(index < itemCount);
+        return items[index];
     }
 
     [[nodiscard]] FOUNDATION_SMALLVECTOR_FORCEINLINE reference front() noexcept
@@ -322,28 +322,28 @@ public:
     inline void shrink_to_fit() noexcept;
 
     FOUNDATION_SMALLVECTOR_FORCEINLINE void clear() noexcept;
-    inline iterator insert(const_iterator _position, const T& _value) noexcept;
-    inline iterator insert(const_iterator _position, T&& _value) noexcept;
-    inline iterator insert(const_iterator _position, size_type _count, const T& _value) noexcept;
+    inline iterator insert(const_iterator position, const T& value) noexcept;
+    inline iterator insert(const_iterator position, T&& value) noexcept;
+    inline iterator insert(const_iterator position, size_type count, const T& value) noexcept;
     template<std::input_iterator InputIt>
-    inline iterator insert(const_iterator _position, InputIt _first, InputIt _last) noexcept;
-    inline iterator insert(const_iterator _position, std::initializer_list<T> _list) noexcept;
+    inline iterator insert(const_iterator position, InputIt first, InputIt last) noexcept;
+    inline iterator insert(const_iterator position, std::initializer_list<T> list) noexcept;
     template<detail::ContainerCompatibleRange<T> Range>
-    inline iterator insert_range(const_iterator _position, Range&& _range) noexcept;
+    inline iterator insert_range(const_iterator position, Range&& range) noexcept;
     template<typename... Args>
-    inline iterator emplace(const_iterator _position, Args&&... _args) noexcept;
-    inline iterator erase(const_iterator _position) noexcept;
-    inline iterator erase(const_iterator _first, const_iterator _last) noexcept;
-    FOUNDATION_SMALLVECTOR_FORCEINLINE void push_back(const T& _value) noexcept;
-    FOUNDATION_SMALLVECTOR_FORCEINLINE void push_back(T&& _value) noexcept;
+    inline iterator emplace(const_iterator position, Args&&... args) noexcept;
+    inline iterator erase(const_iterator position) noexcept;
+    inline iterator erase(const_iterator first, const_iterator last) noexcept;
+    FOUNDATION_SMALLVECTOR_FORCEINLINE void push_back(const T& value) noexcept;
+    FOUNDATION_SMALLVECTOR_FORCEINLINE void push_back(T&& value) noexcept;
     template<typename... Args>
-    FOUNDATION_SMALLVECTOR_FORCEINLINE reference emplace_back(Args&&... _args) noexcept;
+    FOUNDATION_SMALLVECTOR_FORCEINLINE reference emplace_back(Args&&... args) noexcept;
     template<detail::ContainerCompatibleRange<T> Range>
-    inline void append_range(Range&& _range) noexcept;
+    inline void append_range(Range&& range) noexcept;
     FOUNDATION_SMALLVECTOR_FORCEINLINE void pop_back() noexcept;
-    inline void resize(size_type _count) noexcept;
-    inline void resize(size_type _count, const T& _value) noexcept;
-    inline void swap(SmallVector& _other) noexcept;
+    inline void resize(size_type count) noexcept;
+    inline void resize(size_type count, const T& value) noexcept;
+    inline void swap(SmallVector& other) noexcept;
 
     // hidden friends, so that these are found only through ADL on a SmallVector
     friend bool operator==(const SmallVector& left, const SmallVector& right) noexcept
@@ -386,32 +386,32 @@ private:
     static inline void relocateUpward(T* source, size_type element_count, T* destination) noexcept;
     FOUNDATION_SMALLVECTOR_FORCEINLINE static void destroyRange(T* first, size_type element_count) noexcept;
     static inline void uninitializedValueConstructN(T* destination, size_type element_count) noexcept;
-    static inline void uninitializedFillN(T* destination, size_type element_count, const T& _value) noexcept;
+    static inline void uninitializedFillN(T* destination, size_type element_count, const T& value) noexcept;
     template<typename Iterator>
-    static inline void uninitializedCopyN(Iterator _source, size_type element_count, T* destination) noexcept;
+    static inline void uninitializedCopyN(Iterator source, size_type element_count, T* destination) noexcept;
 
     [[nodiscard]] inline size_type grownCapacity(size_type required_count) const noexcept;
     inline void growToFit(size_type required_count) noexcept;
     FOUNDATION_SMALLVECTOR_NOINLINE void allocateInitialHeap(size_type exact_capacity) noexcept;
     FOUNDATION_SMALLVECTOR_NOINLINE void reallocate(size_type new_capacity) noexcept;
     FOUNDATION_SMALLVECTOR_NOINLINE T* openGapReallocate(size_type gap_index, size_type gap_count) noexcept;
-    FOUNDATION_SMALLVECTOR_NOINLINE void growAndAppendFill(size_type fill_count, const T& _value) noexcept;
+    FOUNDATION_SMALLVECTOR_NOINLINE void growAndAppendFill(size_type fill_count, const T& value) noexcept;
     template<typename Iterator>
-    FOUNDATION_SMALLVECTOR_NOINLINE void reallocateAndAssignCounted(Iterator _source, size_type element_count) noexcept;
+    FOUNDATION_SMALLVECTOR_NOINLINE void reallocateAndAssignCounted(Iterator source, size_type element_count) noexcept;
     inline void adoptBuffer(T* buffer, size_type buffer_capacity) noexcept;
     FOUNDATION_SMALLVECTOR_FORCEINLINE void releaseHeap() noexcept;
     FOUNDATION_SMALLVECTOR_FORCEINLINE void resetToInline() noexcept;
     inline void truncate(size_type new_count) noexcept;
     [[nodiscard]] inline T* openGap(size_type gap_index, size_type gap_count) noexcept;
     template<typename... Args>
-    FOUNDATION_SMALLVECTOR_NOINLINE reference growAndEmplaceBack(Args&&... _args) noexcept;
+    FOUNDATION_SMALLVECTOR_NOINLINE reference growAndEmplaceBack(Args&&... args) noexcept;
     template<typename Iterator>
-    inline void initFromCounted(Iterator _source, size_type element_count) noexcept;
+    inline void initFromCounted(Iterator source, size_type element_count) noexcept;
     template<typename Iterator>
-    inline void appendCounted(Iterator _source, size_type element_count) noexcept;
+    inline void appendCounted(Iterator source, size_type element_count) noexcept;
     template<typename Iterator>
-    inline void assignCounted(Iterator _source, size_type element_count) noexcept;
-    inline void appendFill(size_type fill_count, const T& _value) noexcept;
+    inline void assignCounted(Iterator source, size_type element_count) noexcept;
+    inline void appendFill(size_type fill_count, const T& value) noexcept;
 
     // items points to the inline buffer or to the heap buffer. a self-pointer costs a fixup on move, and in
     // return data() and every element access never branch on where the elements are. every constructor points
@@ -445,74 +445,74 @@ FOUNDATION_SMALLVECTOR_FORCEINLINE SmallVector<T, N>::SmallVector() noexcept
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>::SmallVector(size_type _count) noexcept
+inline SmallVector<T, N>::SmallVector(size_type count) noexcept
 {
     resetToInline();
 
-    if (_count > N) [[unlikely]]
+    if (count > N) [[unlikely]]
     {
-        allocateInitialHeap(_count);
+        allocateInitialHeap(count);
     }
 
-    uninitializedValueConstructN(items, _count);
-    itemCount = static_cast<uint32_t>(_count);
+    uninitializedValueConstructN(items, count);
+    itemCount = static_cast<uint32_t>(count);
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>::SmallVector(size_type _count, const T& _value) noexcept
+inline SmallVector<T, N>::SmallVector(size_type count, const T& value) noexcept
 {
     resetToInline();
 
-    if (_count > N) [[unlikely]]
+    if (count > N) [[unlikely]]
     {
-        allocateInitialHeap(_count);
+        allocateInitialHeap(count);
     }
 
-    uninitializedFillN(items, _count, _value);
-    itemCount = static_cast<uint32_t>(_count);
+    uninitializedFillN(items, count, value);
+    itemCount = static_cast<uint32_t>(count);
 }
 
 template<typename T, std::size_t N>
 template<std::input_iterator InputIt>
-inline SmallVector<T, N>::SmallVector(InputIt _first, InputIt _last) noexcept
+inline SmallVector<T, N>::SmallVector(InputIt first, InputIt last) noexcept
 {
     resetToInline();
 
     if constexpr (std::sized_sentinel_for<InputIt, InputIt>)
     {
-        const size_type count = static_cast<size_type>(_last - _first);
-        initFromCounted(std::move(_first), count);
+        const size_type count = static_cast<size_type>(last - first);
+        initFromCounted(std::move(first), count);
     }
     else
     {
-        for (; _first != _last; ++_first)
+        for (; first != last; ++first)
         {
-            emplace_back(*_first);
+            emplace_back(*first);
         }
     }
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>::SmallVector(std::initializer_list<T> _list) noexcept
+inline SmallVector<T, N>::SmallVector(std::initializer_list<T> list) noexcept
 {
     resetToInline();
-    initFromCounted(_list.begin(), _list.size());
+    initFromCounted(list.begin(), list.size());
 }
 
 template<typename T, std::size_t N>
 template<detail::ContainerCompatibleRange<T> Range>
-inline SmallVector<T, N>::SmallVector(std::from_range_t, Range&& _range) noexcept
+inline SmallVector<T, N>::SmallVector(std::from_range_t, Range&& range) noexcept
 {
     resetToInline();
 
     if constexpr (detail::CountableRange<Range>)
     {
-        const size_type rangeCount = static_cast<size_type>(std::ranges::size(_range));
-        initFromCounted(std::ranges::begin(_range), rangeCount);
+        const size_type rangeCount = static_cast<size_type>(std::ranges::size(range));
+        initFromCounted(std::ranges::begin(range), rangeCount);
     }
     else
     {
-        for (auto&& element : _range)
+        for (auto&& element : range)
         {
             emplace_back(std::forward<decltype(element)>(element));
         }
@@ -520,41 +520,41 @@ inline SmallVector<T, N>::SmallVector(std::from_range_t, Range&& _range) noexcep
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>::SmallVector(const SmallVector& _other) noexcept
+inline SmallVector<T, N>::SmallVector(const SmallVector& other) noexcept
     requires std::is_copy_constructible_v<T>
 {
     resetToInline();
-    const uint32_t count = _other.itemCount;
+    const uint32_t count = other.itemCount;
 
     if (count > N) [[unlikely]]
     {
         allocateInitialHeap(count);
-        uninitializedCopyN(_other.items, count, items);
+        uninitializedCopyN(other.items, count, items);
     }
     else if constexpr (k_UseFixedInlineCopy)
     {
-        std::memcpy(items, _other.items, N * sizeof(T));
+        std::memcpy(items, other.items, N * sizeof(T));
     }
     else
     {
         FOUNDATION_SMALLVECTOR_ASSUME(count <= N);
-        uninitializedCopyN(_other.items, count, items);
+        uninitializedCopyN(other.items, count, items);
     }
 
     itemCount = count;
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>::SmallVector(SmallVector&& _other) noexcept
+inline SmallVector<T, N>::SmallVector(SmallVector&& other) noexcept
 {
-    const uint32_t count = _other.itemCount;
+    const uint32_t count = other.itemCount;
 
-    if (!_other.is_inline()) [[unlikely]]
+    if (!other.is_inline()) [[unlikely]]
     {
-        items = _other.items;
+        items = other.items;
         itemCount = count;
-        itemCapacity = _other.itemCapacity;
-        _other.resetToInline();
+        itemCapacity = other.itemCapacity;
+        other.resetToInline();
         return;
     }
 
@@ -562,16 +562,16 @@ inline SmallVector<T, N>::SmallVector(SmallVector&& _other) noexcept
 
     if constexpr (k_UseFixedInlineCopy)
     {
-        std::memcpy(items, _other.inlineItems.Data(), N * sizeof(T));
+        std::memcpy(items, other.inlineItems.Data(), N * sizeof(T));
     }
     else
     {
         FOUNDATION_SMALLVECTOR_ASSUME(count <= N);
-        relocate(_other.inlineItems.Data(), count, items);
+        relocate(other.inlineItems.Data(), count, items);
     }
 
     itemCount = count;
-    _other.itemCount = 0;
+    other.itemCount = 0;
 }
 
 template<typename T, std::size_t N>
@@ -582,158 +582,158 @@ FOUNDATION_SMALLVECTOR_FORCEINLINE SmallVector<T, N>::~SmallVector() noexcept
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>& SmallVector<T, N>::operator=(const SmallVector& _other) noexcept
+inline SmallVector<T, N>& SmallVector<T, N>::operator=(const SmallVector& other) noexcept
     requires std::is_copy_constructible_v<T>
 {
-    if (this != &_other)
+    if (this != &other)
     {
         if constexpr (k_UseFixedInlineCopy)
         {
-            const uint32_t count = _other.itemCount;
+            const uint32_t count = other.itemCount;
 
             if (count <= N) [[likely]]
             {
-                std::memcpy(items, _other.items, N * sizeof(T));
+                std::memcpy(items, other.items, N * sizeof(T));
                 itemCount = count;
                 return *this;
             }
         }
 
-        assignCounted(_other.items, _other.itemCount);
+        assignCounted(other.items, other.itemCount);
     }
 
     return *this;
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>& SmallVector<T, N>::operator=(SmallVector&& _other) noexcept
+inline SmallVector<T, N>& SmallVector<T, N>::operator=(SmallVector&& other) noexcept
 {
-    if (this != &_other)
+    if (this != &other)
     {
         destroyRange(items, itemCount);
 
-        if (!_other.is_inline()) [[unlikely]]
+        if (!other.is_inline()) [[unlikely]]
         {
-            adoptBuffer(_other.items, _other.itemCapacity);
-            itemCount = _other.itemCount;
-            _other.resetToInline();
+            adoptBuffer(other.items, other.itemCapacity);
+            itemCount = other.itemCount;
+            other.resetToInline();
             return *this;
         }
 
-        const uint32_t count = _other.itemCount;
+        const uint32_t count = other.itemCount;
 
         if constexpr (k_UseFixedInlineCopy)
         {
-            std::memcpy(items, _other.inlineItems.Data(), N * sizeof(T));
+            std::memcpy(items, other.inlineItems.Data(), N * sizeof(T));
         }
         else
         {
             FOUNDATION_SMALLVECTOR_ASSUME(count <= N);
-            relocate(_other.inlineItems.Data(), count, items);
+            relocate(other.inlineItems.Data(), count, items);
         }
 
         itemCount = count;
-        _other.itemCount = 0;
+        other.itemCount = 0;
     }
 
     return *this;
 }
 
 template<typename T, std::size_t N>
-inline SmallVector<T, N>& SmallVector<T, N>::operator=(std::initializer_list<T> _list) noexcept
+inline SmallVector<T, N>& SmallVector<T, N>::operator=(std::initializer_list<T> list) noexcept
 {
-    assignCounted(_list.begin(), _list.size());
+    assignCounted(list.begin(), list.size());
     return *this;
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::assign(size_type _count, const T& _value) noexcept
+inline void SmallVector<T, N>::assign(size_type count, const T& value) noexcept
 {
-    if (_count == 0)
+    if (count == 0)
     {
         clear();
         return;
     }
 
-    // copy first, because _value can refer to an element that this call overwrites or destroys, as in
+    // copy first, because value can refer to an element that this call overwrites or destroys, as in
     // `vector.assign(4, vector[0])`. clang-tidy flags this copy as unnecessary; a reference here is a
     // use-after-free, so keep the copy
-    const T fillValue = _value;
+    const T fillValue = value;
 
-    if (_count > itemCapacity) [[unlikely]]
+    if (count > itemCapacity) [[unlikely]]
     {
-        if (_count > max_size()) [[unlikely]]
+        if (count > max_size()) [[unlikely]]
         {
             std::terminate();
         }
 
-        T* newBuffer = allocate(_count);
-        uninitializedFillN(newBuffer, _count, fillValue);
+        T* newBuffer = allocate(count);
+        uninitializedFillN(newBuffer, count, fillValue);
         destroyRange(items, itemCount);
-        adoptBuffer(newBuffer, _count);
-        itemCount = static_cast<uint32_t>(_count);
+        adoptBuffer(newBuffer, count);
+        itemCount = static_cast<uint32_t>(count);
         return;
     }
 
     if constexpr (std::is_trivially_copyable_v<T>)
     {
-        uninitializedFillN(items, _count, fillValue);
-        itemCount = static_cast<uint32_t>(_count);
+        uninitializedFillN(items, count, fillValue);
+        itemCount = static_cast<uint32_t>(count);
     }
     else
     {
-        const size_type assignedCount = std::min<size_type>(_count, itemCount);
+        const size_type assignedCount = std::min<size_type>(count, itemCount);
         std::fill_n(items, assignedCount, fillValue);
 
-        if (_count > itemCount)
+        if (count > itemCount)
         {
-            uninitializedFillN(items + itemCount, _count - itemCount, fillValue);
-            itemCount = static_cast<uint32_t>(_count);
+            uninitializedFillN(items + itemCount, count - itemCount, fillValue);
+            itemCount = static_cast<uint32_t>(count);
             return;
         }
 
-        truncate(_count);
+        truncate(count);
     }
 }
 
 template<typename T, std::size_t N>
 template<std::input_iterator InputIt>
-inline void SmallVector<T, N>::assign(InputIt _first, InputIt _last) noexcept
+inline void SmallVector<T, N>::assign(InputIt first, InputIt last) noexcept
 {
     if constexpr (std::sized_sentinel_for<InputIt, InputIt>)
     {
-        assignCounted(std::move(_first), static_cast<size_type>(_last - _first));
+        assignCounted(std::move(first), static_cast<size_type>(last - first));
     }
     else
     {
         clear();
 
-        for (; _first != _last; ++_first)
+        for (; first != last; ++first)
         {
-            emplace_back(*_first);
+            emplace_back(*first);
         }
     }
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::assign(std::initializer_list<T> _list) noexcept
+inline void SmallVector<T, N>::assign(std::initializer_list<T> list) noexcept
 {
-    assignCounted(_list.begin(), _list.size());
+    assignCounted(list.begin(), list.size());
 }
 
 template<typename T, std::size_t N>
 template<detail::ContainerCompatibleRange<T> Range>
-inline void SmallVector<T, N>::assign_range(Range&& _range) noexcept
+inline void SmallVector<T, N>::assign_range(Range&& range) noexcept
 {
     if constexpr (detail::CountableRange<Range>)
     {
-        const size_type rangeCount = static_cast<size_type>(std::ranges::size(_range));
-        assignCounted(std::ranges::begin(_range), rangeCount);
+        const size_type rangeCount = static_cast<size_type>(std::ranges::size(range));
+        assignCounted(std::ranges::begin(range), rangeCount);
     }
     else
     {
         clear();
-        append_range(std::forward<Range>(_range));
+        append_range(std::forward<Range>(range));
     }
 }
 
@@ -782,60 +782,60 @@ FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::clear() noexcept
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator _position, const T& _value) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator position, const T& value) noexcept
 {
-    return emplace(_position, _value);
+    return emplace(position, value);
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator _position, T&& _value) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator position, T&& value) noexcept
 {
-    return emplace(_position, std::move(_value));
+    return emplace(position, std::move(value));
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator _position,
-                                                                      size_type _count,
-                                                                      const T& _value) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator position,
+                                                                      size_type count,
+                                                                      const T& value) noexcept
 {
-    const size_type insertIndex = static_cast<size_type>(_position - items);
+    const size_type insertIndex = static_cast<size_type>(position - items);
 
-    if (_count == 0)
+    if (count == 0)
     {
         return items + insertIndex;
     }
 
-    // copy first, because _value can refer to an element that openGap moves, as in
+    // copy first, because value can refer to an element that openGap moves, as in
     // `vector.insert(vector.begin(), 2, vector.back())`. clang-tidy flags this copy as unnecessary; a reference
     // here reads a moved-from or destroyed element, so keep the copy
-    const T fillValue = _value;
-    T* gap = openGap(insertIndex, _count);
-    uninitializedFillN(gap, _count, fillValue);
+    const T fillValue = value;
+    T* gap = openGap(insertIndex, count);
+    uninitializedFillN(gap, count, fillValue);
     return gap;
 }
 
 template<typename T, std::size_t N>
 template<std::input_iterator InputIt>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator _position,
-                                                                      InputIt _first,
-                                                                      InputIt _last) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator position,
+                                                                      InputIt first,
+                                                                      InputIt last) noexcept
 {
-    const size_type insertIndex = static_cast<size_type>(_position - items);
+    const size_type insertIndex = static_cast<size_type>(position - items);
 
     if constexpr (std::sized_sentinel_for<InputIt, InputIt>)
     {
-        const size_type insertCount = static_cast<size_type>(_last - _first);
+        const size_type insertCount = static_cast<size_type>(last - first);
         T* gap = openGap(insertIndex, insertCount);
-        uninitializedCopyN(std::move(_first), insertCount, gap);
+        uninitializedCopyN(std::move(first), insertCount, gap);
         return gap;
     }
     else
     {
         const size_type oldCount = itemCount;
 
-        for (; _first != _last; ++_first)
+        for (; first != last; ++first)
         {
-            emplace_back(*_first);
+            emplace_back(*first);
         }
 
         std::ranges::rotate(items + insertIndex, items + oldCount, items + itemCount);
@@ -844,28 +844,28 @@ inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iter
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator _position,
-                                                                      std::initializer_list<T> _list) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert(const_iterator position,
+                                                                      std::initializer_list<T> list) noexcept
 {
-    const size_type insertIndex = static_cast<size_type>(_position - items);
-    const size_type insertCount = _list.size();
+    const size_type insertIndex = static_cast<size_type>(position - items);
+    const size_type insertCount = list.size();
     T* gap = openGap(insertIndex, insertCount);
-    uninitializedCopyN(_list.begin(), insertCount, gap);
+    uninitializedCopyN(list.begin(), insertCount, gap);
     return gap;
 }
 
 template<typename T, std::size_t N>
 template<detail::ContainerCompatibleRange<T> Range>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert_range(const_iterator _position,
-                                                                            Range&& _range) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert_range(const_iterator position,
+                                                                            Range&& range) noexcept
 {
-    const size_type insertIndex = static_cast<size_type>(_position - items);
+    const size_type insertIndex = static_cast<size_type>(position - items);
 
     if constexpr (detail::CountableRange<Range>)
     {
-        const size_type insertCount = static_cast<size_type>(std::ranges::size(_range));
+        const size_type insertCount = static_cast<size_type>(std::ranges::size(range));
         T* gap = openGap(insertIndex, insertCount);
-        uninitializedCopyN(std::ranges::begin(_range), insertCount, gap);
+        uninitializedCopyN(std::ranges::begin(range), insertCount, gap);
         return gap;
     }
     else
@@ -873,7 +873,7 @@ inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert_range(cons
         // an unsized range has no O(1) length up front: append in one pass, then rotate into place
         const size_type oldCount = itemCount;
 
-        for (auto&& element : _range)
+        for (auto&& element : range)
         {
             emplace_back(std::forward<decltype(element)>(element));
         }
@@ -885,34 +885,34 @@ inline typename SmallVector<T, N>::iterator SmallVector<T, N>::insert_range(cons
 
 template<typename T, std::size_t N>
 template<typename... Args>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::emplace(const_iterator _position, Args&&... _args) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::emplace(const_iterator position, Args&&... args) noexcept
 {
-    const size_type insertIndex = static_cast<size_type>(_position - items);
+    const size_type insertIndex = static_cast<size_type>(position - items);
 
     if (insertIndex == itemCount)
     {
-        emplace_back(std::forward<Args>(_args)...);
+        emplace_back(std::forward<Args>(args)...);
         return items + insertIndex;
     }
 
     // construct first, because the arguments can refer to an element that openGap moves
-    T element(std::forward<Args>(_args)...);
+    T element(std::forward<Args>(args)...);
     T* gap = openGap(insertIndex, 1);
     std::construct_at(gap, std::move(element));
     return gap;
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::erase(const_iterator _position) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::erase(const_iterator position) noexcept
 {
-    return erase(_position, _position + 1);
+    return erase(position, position + 1);
 }
 
 template<typename T, std::size_t N>
-inline typename SmallVector<T, N>::iterator SmallVector<T, N>::erase(const_iterator _first, const_iterator _last) noexcept
+inline typename SmallVector<T, N>::iterator SmallVector<T, N>::erase(const_iterator first, const_iterator last) noexcept
 {
-    T* eraseFirst = items + (_first - items);
-    T* eraseLast = items + (_last - items);
+    T* eraseFirst = items + (first - items);
+    T* eraseLast = items + (last - items);
 
     if (eraseFirst != eraseLast)
     {
@@ -932,44 +932,44 @@ inline typename SmallVector<T, N>::iterator SmallVector<T, N>::erase(const_itera
 }
 
 template<typename T, std::size_t N>
-FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::push_back(const T& _value) noexcept
+FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::push_back(const T& value) noexcept
 {
-    emplace_back(_value);
+    emplace_back(value);
 }
 
 template<typename T, std::size_t N>
-FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::push_back(T&& _value) noexcept
+FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::push_back(T&& value) noexcept
 {
-    emplace_back(std::move(_value));
+    emplace_back(std::move(value));
 }
 
 template<typename T, std::size_t N>
 template<typename... Args>
 FOUNDATION_SMALLVECTOR_FORCEINLINE typename SmallVector<T, N>::reference SmallVector<T, N>::emplace_back(
-    Args&&... _args) noexcept
+    Args&&... args) noexcept
 {
     if (itemCount == itemCapacity) [[unlikely]]
     {
-        return growAndEmplaceBack(std::forward<Args>(_args)...);
+        return growAndEmplaceBack(std::forward<Args>(args)...);
     }
 
-    T* element = std::construct_at(items + itemCount, std::forward<Args>(_args)...);
+    T* element = std::construct_at(items + itemCount, std::forward<Args>(args)...);
     ++itemCount;
     return *element;
 }
 
 template<typename T, std::size_t N>
 template<detail::ContainerCompatibleRange<T> Range>
-inline void SmallVector<T, N>::append_range(Range&& _range) noexcept
+inline void SmallVector<T, N>::append_range(Range&& range) noexcept
 {
     if constexpr (detail::CountableRange<Range>)
     {
-        const size_type rangeCount = static_cast<size_type>(std::ranges::size(_range));
-        appendCounted(std::ranges::begin(_range), rangeCount);
+        const size_type rangeCount = static_cast<size_type>(std::ranges::size(range));
+        appendCounted(std::ranges::begin(range), rangeCount);
     }
     else
     {
-        for (auto&& element : _range)
+        for (auto&& element : range)
         {
             emplace_back(std::forward<decltype(element)>(element));
         }
@@ -989,47 +989,47 @@ FOUNDATION_SMALLVECTOR_FORCEINLINE void SmallVector<T, N>::pop_back() noexcept
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::resize(size_type _count) noexcept
+inline void SmallVector<T, N>::resize(size_type count) noexcept
 {
-    if (_count <= itemCount)
+    if (count <= itemCount)
     {
-        truncate(_count);
+        truncate(count);
         return;
     }
 
-    growToFit(_count);
-    uninitializedValueConstructN(items + itemCount, _count - itemCount);
-    itemCount = static_cast<uint32_t>(_count);
+    growToFit(count);
+    uninitializedValueConstructN(items + itemCount, count - itemCount);
+    itemCount = static_cast<uint32_t>(count);
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::resize(size_type _count, const T& _value) noexcept
+inline void SmallVector<T, N>::resize(size_type count, const T& value) noexcept
 {
-    if (_count <= itemCount)
+    if (count <= itemCount)
     {
-        truncate(_count);
+        truncate(count);
         return;
     }
 
-    appendFill(_count - itemCount, _value);
+    appendFill(count - itemCount, value);
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::swap(SmallVector& _other) noexcept
+inline void SmallVector<T, N>::swap(SmallVector& other) noexcept
 {
-    if (this == &_other)
+    if (this == &other)
     {
         return;
     }
 
     const bool thisInline = is_inline();
-    const bool otherInline = _other.is_inline();
+    const bool otherInline = other.is_inline();
 
     if (!thisInline && !otherInline)
     {
-        std::swap(items, _other.items);
-        std::swap(itemCount, _other.itemCount);
-        std::swap(itemCapacity, _other.itemCapacity);
+        std::swap(items, other.items);
+        std::swap(itemCount, other.itemCount);
+        std::swap(itemCapacity, other.itemCapacity);
         return;
     }
 
@@ -1039,14 +1039,14 @@ inline void SmallVector<T, N>::swap(SmallVector& _other) noexcept
         {
             alignas(T) std::byte scratch[N * sizeof(T)];
             std::memcpy(scratch, inlineItems.Data(), N * sizeof(T));
-            std::memcpy(inlineItems.Data(), _other.inlineItems.Data(), N * sizeof(T));
-            std::memcpy(_other.inlineItems.Data(), scratch, N * sizeof(T));
-            std::swap(itemCount, _other.itemCount);
+            std::memcpy(inlineItems.Data(), other.inlineItems.Data(), N * sizeof(T));
+            std::memcpy(other.inlineItems.Data(), scratch, N * sizeof(T));
+            std::swap(itemCount, other.itemCount);
         }
         else
         {
-            SmallVector* shorter = itemCount <= _other.itemCount ? this : &_other;
-            SmallVector* longer = itemCount <= _other.itemCount ? &_other : this;
+            SmallVector* shorter = itemCount <= other.itemCount ? this : &other;
+            SmallVector* longer = itemCount <= other.itemCount ? &other : this;
             const uint32_t commonCount = shorter->itemCount;
             const uint32_t extraCount = longer->itemCount - commonCount;
 
@@ -1065,8 +1065,8 @@ inline void SmallVector<T, N>::swap(SmallVector& _other) noexcept
     }
 
     // exactly one side is inline: relocate its elements directly into the heap side's unused inline storage
-    SmallVector* inlineSide = thisInline ? this : &_other;
-    SmallVector* heapSide = thisInline ? &_other : this;
+    SmallVector* inlineSide = thisInline ? this : &other;
+    SmallVector* heapSide = thisInline ? &other : this;
 
     T* heapBuffer = heapSide->items;
     const uint32_t heapCount = heapSide->itemCount;
@@ -1212,12 +1212,12 @@ inline void SmallVector<T, N>::uninitializedValueConstructN(T* destination, size
 // replaces std::uninitialized_fill_n with a custom implementation optimized for small trivially copyable types,
 // which results in much much better codegen
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::uninitializedFillN(T* destination, size_type element_count, const T& _value) noexcept
+inline void SmallVector<T, N>::uninitializedFillN(T* destination, size_type element_count, const T& value) noexcept
 {
     if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 16)
     {
-        // load into a local value before looping so the compiler knows destination writes cannot alias _value
-        const T localValue = _value;
+        // load into a local value before looping so the compiler knows destination writes cannot alias value
+        const T localValue = value;
 
         for (size_type index = 0; index < element_count; ++index)
         {
@@ -1228,7 +1228,7 @@ inline void SmallVector<T, N>::uninitializedFillN(T* destination, size_type elem
     {
         for (size_type index = 0; index < element_count; ++index)
         {
-            std::construct_at(destination + index, _value);
+            std::construct_at(destination + index, value);
         }
     }
 }
@@ -1237,27 +1237,27 @@ inline void SmallVector<T, N>::uninitializedFillN(T* destination, size_type elem
 // copyable types, which results in much better codegen
 template<typename T, std::size_t N>
 template<typename Iterator>
-inline void SmallVector<T, N>::uninitializedCopyN(Iterator _source, size_type element_count, T* destination) noexcept
+inline void SmallVector<T, N>::uninitializedCopyN(Iterator source, size_type element_count, T* destination) noexcept
 {
     if constexpr (detail::TrivialContiguousSource<Iterator, T>)
     {
         if (element_count != 0)
         {
-            std::memcpy(destination, std::to_address(_source), element_count * sizeof(T));
+            std::memcpy(destination, std::to_address(source), element_count * sizeof(T));
         }
     }
     else if constexpr (std::random_access_iterator<Iterator>)
     {
         for (size_type index = 0; index < element_count; ++index)
         {
-            std::construct_at(destination + index, _source[static_cast<std::iter_difference_t<Iterator>>(index)]);
+            std::construct_at(destination + index, source[static_cast<std::iter_difference_t<Iterator>>(index)]);
         }
     }
     else
     {
-        for (size_type index = 0; index < element_count; ++index, ++_source)
+        for (size_type index = 0; index < element_count; ++index, ++source)
         {
-            std::construct_at(destination + index, *_source);
+            std::construct_at(destination + index, *source);
         }
     }
 }
@@ -1333,13 +1333,13 @@ FOUNDATION_SMALLVECTOR_NOINLINE T* SmallVector<T, N>::openGapReallocate(size_typ
 }
 
 template<typename T, std::size_t N>
-FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::growAndAppendFill(size_type fill_count, const T& _value) noexcept
+FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::growAndAppendFill(size_type fill_count, const T& value) noexcept
 {
     const size_type newCount = itemCount + fill_count;
-    // copy first, because _value can refer to an element in the buffer that reallocate frees, as in
+    // copy first, because value can refer to an element in the buffer that reallocate frees, as in
     // `vector.resize(vector.capacity() + 1, vector[0])`. clang-tidy flags this copy as unnecessary; a
     // reference here is a use-after-free, so keep the copy
-    const T fillValue = _value;
+    const T fillValue = value;
     reallocate(grownCapacity(newCount));
     uninitializedFillN(items + itemCount, fill_count, fillValue);
     itemCount = static_cast<uint32_t>(newCount);
@@ -1347,7 +1347,7 @@ FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::growAndAppendFill(size_t
 
 template<typename T, std::size_t N>
 template<typename Iterator>
-FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::reallocateAndAssignCounted(Iterator _source,
+FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::reallocateAndAssignCounted(Iterator source,
                                                                                    size_type element_count) noexcept
 {
     if (element_count > max_size()) [[unlikely]]
@@ -1358,7 +1358,7 @@ FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::reallocateAndAssignCount
     if (element_count > itemCapacity)
     {
         T* newBuffer = allocate(element_count);
-        uninitializedCopyN(std::move(_source), element_count, newBuffer);
+        uninitializedCopyN(std::move(source), element_count, newBuffer);
         destroyRange(items, itemCount);
         adoptBuffer(newBuffer, element_count);
         itemCount = static_cast<uint32_t>(element_count);
@@ -1367,7 +1367,7 @@ FOUNDATION_SMALLVECTOR_NOINLINE void SmallVector<T, N>::reallocateAndAssignCount
 
     // !k_CanAssign && element_count <= itemCapacity: rebuild in place after destroying live elements
     clear();
-    uninitializedCopyN(std::move(_source), element_count, items);
+    uninitializedCopyN(std::move(source), element_count, items);
     itemCount = static_cast<uint32_t>(element_count);
 }
 
@@ -1430,14 +1430,14 @@ inline T* SmallVector<T, N>::openGap(size_type gap_index, size_type gap_count) n
 template<typename T, std::size_t N>
 template<typename... Args>
 FOUNDATION_SMALLVECTOR_NOINLINE typename SmallVector<T, N>::reference SmallVector<T, N>::growAndEmplaceBack(
-    Args&&... _args) noexcept
+    Args&&... args) noexcept
 {
     const uint32_t oldCount = itemCount;
     const size_type newCapacity = grownCapacity(static_cast<size_type>(oldCount) + 1);
     T* buffer = allocate(newCapacity);
     // construct the new element before the old ones move, so that arguments that refer into the old buffer
     // are still valid
-    T* element = std::construct_at(buffer + oldCount, std::forward<Args>(_args)...);
+    T* element = std::construct_at(buffer + oldCount, std::forward<Args>(args)...);
     relocate(items, oldCount, buffer);
     adoptBuffer(buffer, newCapacity);
     itemCount = oldCount + 1;
@@ -1446,43 +1446,43 @@ FOUNDATION_SMALLVECTOR_NOINLINE typename SmallVector<T, N>::reference SmallVecto
 
 template<typename T, std::size_t N>
 template<typename Iterator>
-inline void SmallVector<T, N>::initFromCounted(Iterator _source, size_type element_count) noexcept
+inline void SmallVector<T, N>::initFromCounted(Iterator source, size_type element_count) noexcept
 {
     if (element_count > N) [[unlikely]]
     {
         allocateInitialHeap(element_count);
     }
 
-    uninitializedCopyN(std::move(_source), element_count, items);
+    uninitializedCopyN(std::move(source), element_count, items);
     itemCount = static_cast<uint32_t>(element_count);
 }
 
 template<typename T, std::size_t N>
 template<typename Iterator>
-inline void SmallVector<T, N>::appendCounted(Iterator _source, size_type element_count) noexcept
+inline void SmallVector<T, N>::appendCounted(Iterator source, size_type element_count) noexcept
 {
     const size_type newCount = itemCount + element_count;
     growToFit(newCount);
-    uninitializedCopyN(std::move(_source), element_count, items + itemCount);
+    uninitializedCopyN(std::move(source), element_count, items + itemCount);
     itemCount = static_cast<uint32_t>(newCount);
 }
 
 template<typename T, std::size_t N>
 template<typename Iterator>
-inline void SmallVector<T, N>::assignCounted(Iterator _source, size_type element_count) noexcept
+inline void SmallVector<T, N>::assignCounted(Iterator source, size_type element_count) noexcept
 {
     // copy-assign over the live elements where T allows it, so that elements that own memory reuse it
     constexpr bool k_CanAssign = std::is_assignable_v<T&, std::iter_reference_t<Iterator>>;
 
     if (!k_CanAssign || element_count > itemCapacity) [[unlikely]]
     {
-        reallocateAndAssignCounted(std::move(_source), element_count);
+        reallocateAndAssignCounted(std::move(source), element_count);
         return;
     }
 
     if constexpr (std::is_trivially_copyable_v<T>)
     {
-        uninitializedCopyN(std::move(_source), element_count, items);
+        uninitializedCopyN(std::move(source), element_count, items);
         itemCount = static_cast<uint32_t>(element_count);
     }
     else if constexpr (k_CanAssign)
@@ -1490,7 +1490,7 @@ inline void SmallVector<T, N>::assignCounted(Iterator _source, size_type element
         const size_type assignedCount = std::min<size_type>(element_count, itemCount);
         const std::iter_difference_t<Iterator> assignedDifference =
             static_cast<std::iter_difference_t<Iterator>>(assignedCount);
-        Iterator rest = std::ranges::copy_n(std::move(_source), assignedDifference, items).in;
+        Iterator rest = std::ranges::copy_n(std::move(source), assignedDifference, items).in;
 
         if (element_count > itemCount)
         {
@@ -1504,17 +1504,17 @@ inline void SmallVector<T, N>::assignCounted(Iterator _source, size_type element
 }
 
 template<typename T, std::size_t N>
-inline void SmallVector<T, N>::appendFill(size_type fill_count, const T& _value) noexcept
+inline void SmallVector<T, N>::appendFill(size_type fill_count, const T& value) noexcept
 {
     const size_type newCount = itemCount + fill_count;
 
     if (newCount > itemCapacity) [[unlikely]]
     {
-        growAndAppendFill(fill_count, _value);
+        growAndAppendFill(fill_count, value);
         return;
     }
 
-    uninitializedFillN(items + itemCount, fill_count, _value);
+    uninitializedFillN(items + itemCount, fill_count, value);
     itemCount = static_cast<uint32_t>(newCount);
 }
 

@@ -102,20 +102,20 @@ public:
     DenseHashMap() noexcept;
     explicit DenseHashMap(size_type bucket_count) noexcept;
     template<std::input_iterator InputIt>
-    DenseHashMap(InputIt _first, InputIt _last) noexcept;
-    DenseHashMap(std::initializer_list<value_type> _list) noexcept
+    DenseHashMap(InputIt first, InputIt last) noexcept;
+    DenseHashMap(std::initializer_list<value_type> list) noexcept
         requires std::is_copy_constructible_v<value_type>;
     template<detail::ContainerCompatibleRange<std::pair<Key, Value>> Range>
-    DenseHashMap(std::from_range_t, Range&& _range) noexcept;
-    DenseHashMap(const DenseHashMap& _other) noexcept
+    DenseHashMap(std::from_range_t, Range&& range) noexcept;
+    DenseHashMap(const DenseHashMap& other) noexcept
         requires std::is_copy_constructible_v<value_type>;
-    DenseHashMap(DenseHashMap&& _other) noexcept;
+    DenseHashMap(DenseHashMap&& other) noexcept;
     ~DenseHashMap();
 
-    DenseHashMap& operator=(const DenseHashMap& _other) noexcept
+    DenseHashMap& operator=(const DenseHashMap& other) noexcept
         requires std::is_copy_constructible_v<value_type>;
-    DenseHashMap& operator=(DenseHashMap&& _other) noexcept;
-    DenseHashMap& operator=(std::initializer_list<value_type> _list) noexcept
+    DenseHashMap& operator=(DenseHashMap&& other) noexcept;
+    DenseHashMap& operator=(std::initializer_list<value_type> list) noexcept
         requires std::is_copy_constructible_v<value_type>;
 
     [[nodiscard]] iterator begin() noexcept;
@@ -130,55 +130,55 @@ public:
     [[nodiscard]] constexpr size_type max_size() const noexcept;
 
     void clear() noexcept;
-    std::pair<iterator, bool> insert(const value_type& _value) noexcept
+    std::pair<iterator, bool> insert(const value_type& value) noexcept
         requires std::is_copy_constructible_v<value_type>;
-    std::pair<iterator, bool> insert(value_type&& _value) noexcept;
+    std::pair<iterator, bool> insert(value_type&& value) noexcept;
     template<std::input_iterator InputIt>
-    void insert(InputIt _first, InputIt _last) noexcept;
-    void insert(std::initializer_list<value_type> _list) noexcept
+    void insert(InputIt first, InputIt last) noexcept;
+    void insert(std::initializer_list<value_type> list) noexcept
         requires std::is_copy_constructible_v<value_type>;
     template<detail::ContainerCompatibleRange<std::pair<Key, Value>> Range>
-    void insert_range(Range&& _range) noexcept;
+    void insert_range(Range&& range) noexcept;
     template<typename MappedArg>
-    std::pair<iterator, bool> insert_or_assign(const Key& _key, MappedArg&& _value) noexcept;
+    std::pair<iterator, bool> insert_or_assign(const Key& key, MappedArg&& value) noexcept;
     template<typename MappedArg>
-    std::pair<iterator, bool> insert_or_assign(Key&& _key, MappedArg&& _value) noexcept;
+    std::pair<iterator, bool> insert_or_assign(Key&& key, MappedArg&& value) noexcept;
     // constructs the entry before the lookup, and destroys it again when the key exists. prefer try_emplace
     template<typename... Args>
-    std::pair<iterator, bool> emplace(Args&&... _args) noexcept;
+    std::pair<iterator, bool> emplace(Args&&... args) noexcept;
     template<typename... Args>
-    std::pair<iterator, bool> try_emplace(const Key& _key, Args&&... _args) noexcept;
+    std::pair<iterator, bool> try_emplace(const Key& key, Args&&... args) noexcept;
     template<typename... Args>
-    std::pair<iterator, bool> try_emplace(Key&& _key, Args&&... _args) noexcept;
-    iterator erase(const_iterator _position) noexcept;
-    iterator erase(const_iterator _first, const_iterator _last) noexcept;
-    size_type erase(const Key& _key) noexcept;
+    std::pair<iterator, bool> try_emplace(Key&& key, Args&&... args) noexcept;
+    iterator erase(const_iterator position) noexcept;
+    iterator erase(const_iterator first, const_iterator last) noexcept;
+    size_type erase(const Key& key) noexcept;
     template<typename LookupKey>
         requires detail::DenseHashTransparent<Hasher, Equals>
-    size_type erase(const LookupKey& _key) noexcept;
-    void swap(DenseHashMap& _other) noexcept;
+    size_type erase(const LookupKey& key) noexcept;
+    void swap(DenseHashMap& other) noexcept;
 
     // at() terminates when the key is not in the map, where std::unordered_map throws std::out_of_range
-    [[nodiscard]] Value& at(const Key& _key) noexcept;
-    [[nodiscard]] const Value& at(const Key& _key) const noexcept;
-    Value& operator[](const Key& _key) noexcept;
-    Value& operator[](Key&& _key) noexcept;
-    [[nodiscard]] size_type count(const Key& _key) const noexcept;
+    [[nodiscard]] Value& at(const Key& key) noexcept;
+    [[nodiscard]] const Value& at(const Key& key) const noexcept;
+    Value& operator[](const Key& key) noexcept;
+    Value& operator[](Key&& key) noexcept;
+    [[nodiscard]] size_type count(const Key& key) const noexcept;
     template<typename LookupKey>
         requires detail::DenseHashTransparent<Hasher, Equals>
-    [[nodiscard]] size_type count(const LookupKey& _key) const noexcept;
-    [[nodiscard]] iterator find(const Key& _key) noexcept;
-    [[nodiscard]] const_iterator find(const Key& _key) const noexcept;
+    [[nodiscard]] size_type count(const LookupKey& key) const noexcept;
+    [[nodiscard]] iterator find(const Key& key) noexcept;
+    [[nodiscard]] const_iterator find(const Key& key) const noexcept;
     template<typename LookupKey>
         requires detail::DenseHashTransparent<Hasher, Equals>
-    [[nodiscard]] iterator find(const LookupKey& _key) noexcept;
+    [[nodiscard]] iterator find(const LookupKey& key) noexcept;
     template<typename LookupKey>
         requires detail::DenseHashTransparent<Hasher, Equals>
-    [[nodiscard]] const_iterator find(const LookupKey& _key) const noexcept;
-    [[nodiscard]] bool contains(const Key& _key) const noexcept;
+    [[nodiscard]] const_iterator find(const LookupKey& key) const noexcept;
+    [[nodiscard]] bool contains(const Key& key) const noexcept;
     template<typename LookupKey>
         requires detail::DenseHashTransparent<Hasher, Equals>
-    [[nodiscard]] bool contains(const LookupKey& _key) const noexcept;
+    [[nodiscard]] bool contains(const LookupKey& key) const noexcept;
 
     [[nodiscard]] size_type bucket_count() const noexcept;
     [[nodiscard]] float load_factor() const noexcept;
@@ -255,31 +255,31 @@ private:
     [[nodiscard]] static int64_t bucketCountFor(int64_t entry_count) noexcept;
 
     template<typename ComparedKey>
-    [[nodiscard]] uint64_t mixedHashOf(const ComparedKey& _key) const noexcept;
+    [[nodiscard]] uint64_t mixedHashOf(const ComparedKey& key) const noexcept;
     [[nodiscard]] int32_t homeBucketOf(uint64_t mixed_hash) const noexcept;
     [[nodiscard]] uint32_t homeDistanceAndFingerprintOf(uint64_t mixed_hash) const noexcept;
     [[nodiscard]] int32_t nextBucket(int32_t bucket_index) const noexcept;
     [[nodiscard]] int64_t currentBucketCount() const noexcept;
 
     template<typename ComparedKey>
-    [[nodiscard]] int32_t findBucket(const ComparedKey& _key) const noexcept;
+    [[nodiscard]] int32_t findBucket(const ComparedKey& key) const noexcept;
     template<typename ComparedKey>
-    [[nodiscard]] InsertProbe probeForInsert(const ComparedKey& _key) const noexcept;
+    [[nodiscard]] InsertProbe probeForInsert(const ComparedKey& key) const noexcept;
     [[nodiscard]] int32_t findBucketOfEntry(int32_t entry_index) const noexcept;
     template<typename KeyArg, typename... Args>
-    std::pair<iterator, bool> tryEmplaceKey(KeyArg&& _key, Args&&... _args) noexcept;
+    std::pair<iterator, bool> tryEmplaceKey(KeyArg&& key, Args&&... args) noexcept;
     template<typename KeyArg, typename MappedArg>
-    std::pair<iterator, bool> insertOrAssignKey(KeyArg&& _key, MappedArg&& _value) noexcept;
+    std::pair<iterator, bool> insertOrAssignKey(KeyArg&& key, MappedArg&& value) noexcept;
     template<typename KeyArg, typename... Args>
-    iterator emplaceAtProbe(const InsertProbe& _probe, KeyArg&& _key, Args&&... _args) noexcept;
+    iterator emplaceAtProbe(const InsertProbe& probe, KeyArg&& key, Args&&... args) noexcept;
     void placeBucket(Bucket bucket, int32_t bucket_index) noexcept;
     void eraseBucket(int32_t bucket_index) noexcept;
     void removeAtBucket(int32_t bucket_index) noexcept;
     void growForInsert() noexcept;
     void rebuildBuckets(int64_t bucket_count) noexcept;
-    void copyBucketsFrom(const DenseHashMap& _other) noexcept;
+    void copyBucketsFrom(const DenseHashMap& other) noexcept;
     void releaseBuckets() noexcept;
-    void takeBucketsFrom(DenseHashMap& _other) noexcept;
+    void takeBucketsFrom(DenseHashMap& other) noexcept;
 
     // the defaults are the empty state, which is also the moved-from state: no bucket array, and a grow threshold
     // of 0, so that the first insert allocates the buckets
@@ -315,43 +315,43 @@ DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(size_type bucket_count) n
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<std::input_iterator InputIt>
-DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(InputIt _first, InputIt _last) noexcept
+DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(InputIt first, InputIt last) noexcept
 {
-    insert_range(std::ranges::subrange(std::move(_first), std::move(_last)));
+    insert_range(std::ranges::subrange(std::move(first), std::move(last)));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(std::initializer_list<value_type> _list) noexcept
+DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(std::initializer_list<value_type> list) noexcept
     requires std::is_copy_constructible_v<value_type>
 {
-    insert_range(_list);
+    insert_range(list);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<detail::ContainerCompatibleRange<std::pair<Key, Value>> Range>
-DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(std::from_range_t, Range&& _range) noexcept
+DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(std::from_range_t, Range&& range) noexcept
 {
-    insert_range(std::forward<Range>(_range));
+    insert_range(std::forward<Range>(range));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(const DenseHashMap& _other) noexcept
+DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(const DenseHashMap& other) noexcept
     requires std::is_copy_constructible_v<value_type>
     :
-    entries{ _other.entries },
-    hashFunction{ _other.hashFunction },
-    keyEquals{ _other.keyEquals }
+    entries{ other.entries },
+    hashFunction{ other.hashFunction },
+    keyEquals{ other.keyEquals }
 {
-    copyBucketsFrom(_other);
+    copyBucketsFrom(other);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(DenseHashMap&& _other) noexcept :
-    entries{ std::move(_other.entries) },
-    hashFunction{ std::move(_other.hashFunction) },
-    keyEquals{ std::move(_other.keyEquals) }
+DenseHashMap<Key, Value, Hasher, Equals>::DenseHashMap(DenseHashMap&& other) noexcept :
+    entries{ std::move(other.entries) },
+    hashFunction{ std::move(other.hashFunction) },
+    keyEquals{ std::move(other.keyEquals) }
 {
-    takeBucketsFrom(_other);
+    takeBucketsFrom(other);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
@@ -362,15 +362,15 @@ DenseHashMap<Key, Value, Hasher, Equals>::~DenseHashMap()
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 DenseHashMap<Key, Value, Hasher, Equals>& DenseHashMap<Key, Value, Hasher, Equals>::operator=(
-    const DenseHashMap& _other) noexcept
+    const DenseHashMap& other) noexcept
     requires std::is_copy_constructible_v<value_type>
 {
-    if (this != &_other)
+    if (this != &other)
     {
-        entries = _other.entries;
-        hashFunction = _other.hashFunction;
-        keyEquals = _other.keyEquals;
-        copyBucketsFrom(_other);
+        entries = other.entries;
+        hashFunction = other.hashFunction;
+        keyEquals = other.keyEquals;
+        copyBucketsFrom(other);
     }
 
     return *this;
@@ -378,15 +378,15 @@ DenseHashMap<Key, Value, Hasher, Equals>& DenseHashMap<Key, Value, Hasher, Equal
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 DenseHashMap<Key, Value, Hasher, Equals>& DenseHashMap<Key, Value, Hasher, Equals>::operator=(
-    DenseHashMap&& _other) noexcept
+    DenseHashMap&& other) noexcept
 {
-    if (this != &_other)
+    if (this != &other)
     {
-        entries = std::move(_other.entries);
-        hashFunction = std::move(_other.hashFunction);
-        keyEquals = std::move(_other.keyEquals);
+        entries = std::move(other.entries);
+        hashFunction = std::move(other.hashFunction);
+        keyEquals = std::move(other.keyEquals);
         releaseBuckets();
-        takeBucketsFrom(_other);
+        takeBucketsFrom(other);
     }
 
     return *this;
@@ -394,11 +394,11 @@ DenseHashMap<Key, Value, Hasher, Equals>& DenseHashMap<Key, Value, Hasher, Equal
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 DenseHashMap<Key, Value, Hasher, Equals>& DenseHashMap<Key, Value, Hasher, Equals>::operator=(
-    std::initializer_list<value_type> _list) noexcept
+    std::initializer_list<value_type> list) noexcept
     requires std::is_copy_constructible_v<value_type>
 {
     clear();
-    insert_range(_list);
+    insert_range(list);
     return *this;
 }
 
@@ -472,45 +472,45 @@ void DenseHashMap<Key, Value, Hasher, Equals>::clear() noexcept
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    insert(const value_type& _value) noexcept
+    insert(const value_type& value) noexcept
     requires std::is_copy_constructible_v<value_type>
 {
-    return tryEmplaceKey(_value.first, _value.second);
+    return tryEmplaceKey(value.first, value.second);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    insert(value_type&& _value) noexcept
+    insert(value_type&& value) noexcept
 {
-    // moves from _value only when the key is new, as std::unordered_map does
-    return tryEmplaceKey(std::move(_value.first), std::move(_value.second));
+    // moves from value only when the key is new, as std::unordered_map does
+    return tryEmplaceKey(std::move(value.first), std::move(value.second));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<std::input_iterator InputIt>
-void DenseHashMap<Key, Value, Hasher, Equals>::insert(InputIt _first, InputIt _last) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::insert(InputIt first, InputIt last) noexcept
 {
-    insert_range(std::ranges::subrange(std::move(_first), std::move(_last)));
+    insert_range(std::ranges::subrange(std::move(first), std::move(last)));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-void DenseHashMap<Key, Value, Hasher, Equals>::insert(std::initializer_list<value_type> _list) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::insert(std::initializer_list<value_type> list) noexcept
     requires std::is_copy_constructible_v<value_type>
 {
-    insert_range(_list);
+    insert_range(list);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<detail::ContainerCompatibleRange<std::pair<Key, Value>> Range>
-void DenseHashMap<Key, Value, Hasher, Equals>::insert_range(Range&& _range) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::insert_range(Range&& range) noexcept
 {
     if constexpr (std::ranges::sized_range<Range>)
     {
         // duplicate keys make this an over-reservation, never an under-reservation
-        reserve(size() + static_cast<size_type>(std::ranges::size(_range)));
+        reserve(size() + static_cast<size_type>(std::ranges::size(range)));
     }
 
-    for (auto&& element : _range)
+    for (auto&& element : range)
     {
         emplace(std::forward<decltype(element)>(element));
     }
@@ -519,28 +519,28 @@ void DenseHashMap<Key, Value, Hasher, Equals>::insert_range(Range&& _range) noex
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename MappedArg>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    insert_or_assign(const Key& _key, MappedArg&& _value) noexcept
+    insert_or_assign(const Key& key, MappedArg&& value) noexcept
 {
-    return insertOrAssignKey(_key, std::forward<MappedArg>(_value));
+    return insertOrAssignKey(key, std::forward<MappedArg>(value));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename MappedArg>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    insert_or_assign(Key&& _key, MappedArg&& _value) noexcept
+    insert_or_assign(Key&& key, MappedArg&& value) noexcept
 {
-    return insertOrAssignKey(std::move(_key), std::forward<MappedArg>(_value));
+    return insertOrAssignKey(std::move(key), std::forward<MappedArg>(value));
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename... Args>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    emplace(Args&&... _args) noexcept
+    emplace(Args&&... args) noexcept
 {
     growForInsert();
 
     // the arguments may refer to an entry of this map, which is safe for the same reason as in emplaceAtProbe
-    const value_type& added = entries.emplace_back(std::forward<Args>(_args)...);
+    const value_type& added = entries.emplace_back(std::forward<Args>(args)...);
     const InsertProbe probe = probeForInsert(added.first);
 
     if (probe.Found)
@@ -558,34 +558,34 @@ std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> Den
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename... Args>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    try_emplace(const Key& _key, Args&&... _args) noexcept
+    try_emplace(const Key& key, Args&&... args) noexcept
 {
-    return tryEmplaceKey(_key, std::forward<Args>(_args)...);
+    return tryEmplaceKey(key, std::forward<Args>(args)...);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename... Args>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    try_emplace(Key&& _key, Args&&... _args) noexcept
+    try_emplace(Key&& key, Args&&... args) noexcept
 {
-    return tryEmplaceKey(std::move(_key), std::forward<Args>(_args)...);
+    return tryEmplaceKey(std::move(key), std::forward<Args>(args)...);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Value, Hasher, Equals>::erase(
-    const_iterator _position) noexcept
+    const_iterator position) noexcept
 {
-    const int32_t entryIndex = static_cast<int32_t>(_position - entries.cbegin());
+    const int32_t entryIndex = static_cast<int32_t>(position - entries.cbegin());
     removeAtBucket(findBucketOfEntry(entryIndex));
     return begin() + entryIndex;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Value, Hasher, Equals>::erase(
-    const_iterator _first, const_iterator _last) noexcept
+    const_iterator first, const_iterator last) noexcept
 {
-    const int32_t firstIndex = static_cast<int32_t>(_first - entries.cbegin());
-    const int32_t lastIndex = static_cast<int32_t>(_last - entries.cbegin());
+    const int32_t firstIndex = static_cast<int32_t>(first - entries.cbegin());
+    const int32_t lastIndex = static_cast<int32_t>(last - entries.cbegin());
 
     // walks backward: each erase moves the last entry into the erased slot, and that entry is always outside
     // the part of the range that is still to be erased
@@ -599,9 +599,9 @@ typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Va
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::size_type DenseHashMap<Key, Value, Hasher, Equals>::erase(
-    const Key& _key) noexcept
+    const Key& key) noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -616,9 +616,9 @@ template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::DenseHashTransparent<Hasher, Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::size_type DenseHashMap<Key, Value, Hasher, Equals>::erase(
-    const LookupKey& _key) noexcept
+    const LookupKey& key) noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -630,21 +630,21 @@ typename DenseHashMap<Key, Value, Hasher, Equals>::size_type DenseHashMap<Key, V
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-void DenseHashMap<Key, Value, Hasher, Equals>::swap(DenseHashMap& _other) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::swap(DenseHashMap& other) noexcept
 {
-    entries.swap(_other.entries);
-    std::swap(buckets, _other.buckets);
-    std::swap(bucketMask, _other.bucketMask);
-    std::swap(homeShift, _other.homeShift);
-    std::swap(growThreshold, _other.growThreshold);
-    std::swap(hashFunction, _other.hashFunction);
-    std::swap(keyEquals, _other.keyEquals);
+    entries.swap(other.entries);
+    std::swap(buckets, other.buckets);
+    std::swap(bucketMask, other.bucketMask);
+    std::swap(homeShift, other.homeShift);
+    std::swap(growThreshold, other.growThreshold);
+    std::swap(hashFunction, other.hashFunction);
+    std::swap(keyEquals, other.keyEquals);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& _key) noexcept
+Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& key) noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -656,9 +656,9 @@ Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& _key) noexcept
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-const Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& _key) const noexcept
+const Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& key) const noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -670,40 +670,40 @@ const Value& DenseHashMap<Key, Value, Hasher, Equals>::at(const Key& _key) const
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-Value& DenseHashMap<Key, Value, Hasher, Equals>::operator[](const Key& _key) noexcept
+Value& DenseHashMap<Key, Value, Hasher, Equals>::operator[](const Key& key) noexcept
 {
-    const iterator entry = tryEmplaceKey(_key).first;
+    const iterator entry = tryEmplaceKey(key).first;
     return entry->second;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-Value& DenseHashMap<Key, Value, Hasher, Equals>::operator[](Key&& _key) noexcept
+Value& DenseHashMap<Key, Value, Hasher, Equals>::operator[](Key&& key) noexcept
 {
-    const iterator entry = tryEmplaceKey(std::move(_key)).first;
+    const iterator entry = tryEmplaceKey(std::move(key)).first;
     return entry->second;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::size_type DenseHashMap<Key, Value, Hasher, Equals>::count(
-    const Key& _key) const noexcept
+    const Key& key) const noexcept
 {
-    return findBucket(_key) == k_None ? 0 : 1;
+    return findBucket(key) == k_None ? 0 : 1;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::DenseHashTransparent<Hasher, Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::size_type DenseHashMap<Key, Value, Hasher, Equals>::count(
-    const LookupKey& _key) const noexcept
+    const LookupKey& key) const noexcept
 {
-    return findBucket(_key) == k_None ? 0 : 1;
+    return findBucket(key) == k_None ? 0 : 1;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Value, Hasher, Equals>::find(
-    const Key& _key) noexcept
+    const Key& key) noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -715,9 +715,9 @@ typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Va
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::const_iterator DenseHashMap<Key, Value, Hasher, Equals>::find(
-    const Key& _key) const noexcept
+    const Key& key) const noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -731,9 +731,9 @@ template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::DenseHashTransparent<Hasher, Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Value, Hasher, Equals>::find(
-    const LookupKey& _key) noexcept
+    const LookupKey& key) noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -747,9 +747,9 @@ template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::DenseHashTransparent<Hasher, Equals>
 typename DenseHashMap<Key, Value, Hasher, Equals>::const_iterator DenseHashMap<Key, Value, Hasher, Equals>::find(
-    const LookupKey& _key) const noexcept
+    const LookupKey& key) const noexcept
 {
-    const int32_t bucketIndex = findBucket(_key);
+    const int32_t bucketIndex = findBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -760,17 +760,17 @@ typename DenseHashMap<Key, Value, Hasher, Equals>::const_iterator DenseHashMap<K
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-bool DenseHashMap<Key, Value, Hasher, Equals>::contains(const Key& _key) const noexcept
+bool DenseHashMap<Key, Value, Hasher, Equals>::contains(const Key& key) const noexcept
 {
-    return findBucket(_key) != k_None;
+    return findBucket(key) != k_None;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::DenseHashTransparent<Hasher, Equals>
-bool DenseHashMap<Key, Value, Hasher, Equals>::contains(const LookupKey& _key) const noexcept
+bool DenseHashMap<Key, Value, Hasher, Equals>::contains(const LookupKey& key) const noexcept
 {
-    return findBucket(_key) != k_None;
+    return findBucket(key) != k_None;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
@@ -890,9 +890,9 @@ int64_t DenseHashMap<Key, Value, Hasher, Equals>::bucketCountFor(int64_t entry_c
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename ComparedKey>
-uint64_t DenseHashMap<Key, Value, Hasher, Equals>::mixedHashOf(const ComparedKey& _key) const noexcept
+uint64_t DenseHashMap<Key, Value, Hasher, Equals>::mixedHashOf(const ComparedKey& key) const noexcept
 {
-    const uint64_t hash = static_cast<uint64_t>(hashFunction(_key));
+    const uint64_t hash = static_cast<uint64_t>(hashFunction(key));
     return hash * k_FibonacciMultiplier;
 }
 
@@ -930,7 +930,7 @@ int64_t DenseHashMap<Key, Value, Hasher, Equals>::currentBucketCount() const noe
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename ComparedKey>
-int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& _key) const noexcept
+int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& key) const noexcept
 {
     // also covers a map that has no bucket array yet
     if (entries.empty())
@@ -938,7 +938,7 @@ int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& 
         return k_None;
     }
 
-    const uint64_t mixedHash = mixedHashOf(_key);
+    const uint64_t mixedHash = mixedHashOf(key);
     uint32_t distanceAndFingerprint = homeDistanceAndFingerprintOf(mixedHash);
     int32_t bucketIndex = homeBucketOf(mixedHash);
 
@@ -952,7 +952,7 @@ int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& 
         {
             const value_type& entry = entries[static_cast<size_type>(bucket.EntryIndex)];
 
-            if (keyEquals(entry.first, _key))
+            if (keyEquals(entry.first, key))
             {
                 return bucketIndex;
             }
@@ -970,11 +970,11 @@ int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename ComparedKey>
 typename DenseHashMap<Key, Value, Hasher, Equals>::InsertProbe DenseHashMap<Key, Value, Hasher, Equals>::
-    probeForInsert(const ComparedKey& _key) const noexcept
+    probeForInsert(const ComparedKey& key) const noexcept
 {
     // requires a bucket array with room for one more entry. the same walk as findBucket, but it also reports
     // where the probe stopped, so that the insert can place the key there
-    const uint64_t mixedHash = mixedHashOf(_key);
+    const uint64_t mixedHash = mixedHashOf(key);
     uint32_t distanceAndFingerprint = homeDistanceAndFingerprintOf(mixedHash);
     int32_t bucketIndex = homeBucketOf(mixedHash);
 
@@ -986,7 +986,7 @@ typename DenseHashMap<Key, Value, Hasher, Equals>::InsertProbe DenseHashMap<Key,
         {
             const value_type& entry = entries[static_cast<size_type>(bucket.EntryIndex)];
 
-            if (keyEquals(entry.first, _key))
+            if (keyEquals(entry.first, key))
             {
                 return InsertProbe{ bucketIndex, distanceAndFingerprint, true };
             }
@@ -1018,12 +1018,12 @@ int32_t DenseHashMap<Key, Value, Hasher, Equals>::findBucketOfEntry(int32_t entr
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename KeyArg, typename... Args>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    tryEmplaceKey(KeyArg&& _key, Args&&... _args) noexcept
+    tryEmplaceKey(KeyArg&& key, Args&&... args) noexcept
 {
     // grows before the probe, so that the probe result stays valid for the insert. a full map grows even when the
     // key is already in it, which costs one early rehash and never a wrong result
     growForInsert();
-    const InsertProbe probe = probeForInsert(_key);
+    const InsertProbe probe = probeForInsert(key);
 
     if (probe.Found)
     {
@@ -1031,43 +1031,43 @@ std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> Den
         return { begin() + existingIndex, false };
     }
 
-    const iterator added = emplaceAtProbe(probe, std::forward<KeyArg>(_key), std::forward<Args>(_args)...);
+    const iterator added = emplaceAtProbe(probe, std::forward<KeyArg>(key), std::forward<Args>(args)...);
     return { added, true };
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename KeyArg, typename MappedArg>
 std::pair<typename DenseHashMap<Key, Value, Hasher, Equals>::iterator, bool> DenseHashMap<Key, Value, Hasher, Equals>::
-    insertOrAssignKey(KeyArg&& _key, MappedArg&& _value) noexcept
+    insertOrAssignKey(KeyArg&& key, MappedArg&& value) noexcept
 {
     growForInsert();
-    const InsertProbe probe = probeForInsert(_key);
+    const InsertProbe probe = probeForInsert(key);
 
     if (probe.Found)
     {
         const int32_t existingIndex = buckets[probe.BucketIndex].EntryIndex;
         const iterator existing = begin() + existingIndex;
-        existing->second = std::forward<MappedArg>(_value);
+        existing->second = std::forward<MappedArg>(value);
         return { existing, false };
     }
 
-    const iterator added = emplaceAtProbe(probe, std::forward<KeyArg>(_key), std::forward<MappedArg>(_value));
+    const iterator added = emplaceAtProbe(probe, std::forward<KeyArg>(key), std::forward<MappedArg>(value));
     return { added, true };
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename KeyArg, typename... Args>
 typename DenseHashMap<Key, Value, Hasher, Equals>::iterator DenseHashMap<Key, Value, Hasher, Equals>::emplaceAtProbe(
-    const InsertProbe& _probe, KeyArg&& _key, Args&&... _args) noexcept
+    const InsertProbe& probe, KeyArg&& key, Args&&... args) noexcept
 {
     // the arguments may refer to an entry of this map. emplace_back constructs the new entry before it relocates
     // the old ones, so that reference stays valid for the construction
     entries.emplace_back(std::piecewise_construct,
-                         std::forward_as_tuple(std::forward<KeyArg>(_key)),
-                         std::forward_as_tuple(std::forward<Args>(_args)...));
+                         std::forward_as_tuple(std::forward<KeyArg>(key)),
+                         std::forward_as_tuple(std::forward<Args>(args)...));
 
     const int32_t addedIndex = static_cast<int32_t>(entries.size()) - 1;
-    placeBucket(Bucket{ _probe.DistanceAndFingerprint, addedIndex }, _probe.BucketIndex);
+    placeBucket(Bucket{ probe.DistanceAndFingerprint, addedIndex }, probe.BucketIndex);
     return begin() + addedIndex;
 }
 
@@ -1182,11 +1182,11 @@ void DenseHashMap<Key, Value, Hasher, Equals>::rebuildBuckets(int64_t bucket_cou
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-void DenseHashMap<Key, Value, Hasher, Equals>::copyBucketsFrom(const DenseHashMap& _other) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::copyBucketsFrom(const DenseHashMap& other) noexcept
 {
     // the bucket array depends only on the hashes and the insertion history, so a copy of it is valid for the
     // copied entries. this saves a hasher call per entry
-    const int64_t otherCount = _other.currentBucketCount();
+    const int64_t otherCount = other.currentBucketCount();
 
     if (otherCount != currentBucketCount())
     {
@@ -1194,10 +1194,10 @@ void DenseHashMap<Key, Value, Hasher, Equals>::copyBucketsFrom(const DenseHashMa
         buckets = otherCount == 0 ? nullptr : allocateBuckets(otherCount);
     }
 
-    std::copy_n(_other.buckets, otherCount, buckets);
-    bucketMask = _other.bucketMask;
-    homeShift = _other.homeShift;
-    growThreshold = _other.growThreshold;
+    std::copy_n(other.buckets, otherCount, buckets);
+    bucketMask = other.bucketMask;
+    homeShift = other.homeShift;
+    growThreshold = other.growThreshold;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
@@ -1216,13 +1216,13 @@ void DenseHashMap<Key, Value, Hasher, Equals>::releaseBuckets() noexcept
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-void DenseHashMap<Key, Value, Hasher, Equals>::takeBucketsFrom(DenseHashMap& _other) noexcept
+void DenseHashMap<Key, Value, Hasher, Equals>::takeBucketsFrom(DenseHashMap& other) noexcept
 {
-    // requires this to own no bucket array. leaves _other with no bucket array, which is the empty state
-    buckets = std::exchange(_other.buckets, nullptr);
-    bucketMask = std::exchange(_other.bucketMask, 0);
-    homeShift = std::exchange(_other.homeShift, 0);
-    growThreshold = std::exchange(_other.growThreshold, 0);
+    // requires this to own no bucket array. leaves other with no bucket array, which is the empty state
+    buckets = std::exchange(other.buckets, nullptr);
+    bucketMask = std::exchange(other.bucketMask, 0);
+    homeShift = std::exchange(other.homeShift, 0);
+    growThreshold = std::exchange(other.growThreshold, 0);
 }
 
 // NOLINTBEGIN(readability-identifier-naming)

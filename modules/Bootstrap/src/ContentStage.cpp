@@ -37,14 +37,14 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult ContentStage::Start(const CoreStage& _core, std::span<const BundleRequest> app_bundles)
+    BootResult ContentStage::Start(const CoreStage& core, std::span<const BundleRequest> app_bundles)
     {
         Stop();
 
-        const LaunchStage& launch = _core.Launch();
+        const LaunchStage& launch = core.Launch();
         const ScopedBootSpan stageSpan(launch.Timings(), Stage::Content, BootSpanKind::Stage, ToString(Stage::Content));
 
-        core = std::addressof(_core);
+        this->core = std::addressof(core);
 
         for (const BundleRequest& request : app_bundles)
         {

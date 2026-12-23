@@ -26,7 +26,7 @@ class RhiContext
 {
 public:
     RhiContext() noexcept;
-    explicit RhiContext(std::unique_ptr<RhiContextImpl> _impl) noexcept;
+    explicit RhiContext(std::unique_ptr<RhiContextImpl> impl) noexcept;
     ~RhiContext();
     RhiContext(const RhiContext&) = delete;
     RhiContext& operator=(const RhiContext&) = delete;

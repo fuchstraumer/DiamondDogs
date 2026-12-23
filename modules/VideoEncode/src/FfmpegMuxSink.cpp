@@ -81,8 +81,8 @@ namespace video
         return ffmpegErrors;
     }
 
-    FfmpegMuxSink::FfmpegMuxSink(std::unique_ptr<foundation::process::ChildProcess>&& _process) noexcept :
-        process{ std::move(_process) }
+    FfmpegMuxSink::FfmpegMuxSink(std::unique_ptr<foundation::process::ChildProcess>&& process) noexcept :
+        process{ std::move(process) }
     {}
 
     EncodeError FfmpegMuxSink::writeBytes(std::span<const std::byte> bytes)

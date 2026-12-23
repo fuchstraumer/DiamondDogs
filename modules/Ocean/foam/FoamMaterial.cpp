@@ -78,11 +78,11 @@ namespace ocean
         return std::make_unique<FoamMaterial>(resources, *surface, *normal, *tint);
     }
 
-    FoamMaterial::FoamMaterial(ResourceContext& _resources, const GraphicsResource& _surface, const GraphicsResource& _normal, const std::array<float, 3>& _tint) noexcept :
-        resources{ &_resources },
-        surface{ _surface },
-        normal{ _normal },
-        tint{ _tint }
+    FoamMaterial::FoamMaterial(ResourceContext& resources, const GraphicsResource& surface, const GraphicsResource& normal, const std::array<float, 3>& tint) noexcept :
+        resources{ &resources },
+        surface{ surface },
+        normal{ normal },
+        tint{ tint }
     {}
 
     FoamMaterial::~FoamMaterial()

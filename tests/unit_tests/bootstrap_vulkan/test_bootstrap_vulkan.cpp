@@ -592,10 +592,10 @@ namespace
         return pointers;
     }
 
-    BootedContent::BootedContent(std::span<const ModuleDescriptor> linked, std::initializer_list<std::string_view> _arguments) :
-        arguments(_arguments)
+    BootedContent::BootedContent(std::span<const ModuleDescriptor> linked, std::initializer_list<std::string_view> arguments) :
+        arguments(arguments)
     {
-        const BootResult launched = launch.Start(arguments.Span(), linked, Stage::Gpu);
+        const BootResult launched = launch.Start(this->arguments.Span(), linked, Stage::Gpu);
 
         EXPECT_TRUE(launched.Succeeded()) << bootstrap::FormatFailure(launched);
 

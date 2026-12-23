@@ -8,27 +8,27 @@
 
 namespace cc
 {
-    ParamsBox::ParamsBox(const ParamsBox& _other) :
-      data{ _other.ops != nullptr ? _other.ops->Clone(_other.data) : nullptr },
-      ops{ _other.ops }
+    ParamsBox::ParamsBox(const ParamsBox& other) :
+      data{ other.ops != nullptr ? other.ops->Clone(other.data) : nullptr },
+      ops{ other.ops }
     {}
 
-    ParamsBox::ParamsBox(ParamsBox&& _other) noexcept :
-      data{ std::exchange(_other.data, nullptr) },
-      ops{ std::exchange(_other.ops, nullptr) }
+    ParamsBox::ParamsBox(ParamsBox&& other) noexcept :
+      data{ std::exchange(other.data, nullptr) },
+      ops{ std::exchange(other.ops, nullptr) }
     {}
 
-    ParamsBox& ParamsBox::operator=(const ParamsBox& _other)
+    ParamsBox& ParamsBox::operator=(const ParamsBox& other)
     {
-        ParamsBox copy{ _other };
+        ParamsBox copy{ other };
         *this = std::move(copy);
 
         return *this;
     }
 
-    ParamsBox& ParamsBox::operator=(ParamsBox&& _other) noexcept
+    ParamsBox& ParamsBox::operator=(ParamsBox&& other) noexcept
     {
-        if (this == &_other)
+        if (this == &other)
         {
             return *this;
         }
@@ -38,8 +38,8 @@ namespace cc
             ops->Destroy(data);
         }
 
-        data = std::exchange(_other.data, nullptr);
-        ops = std::exchange(_other.ops, nullptr);
+        data = std::exchange(other.data, nullptr);
+        ops = std::exchange(other.ops, nullptr);
 
         return *this;
     }
@@ -82,10 +82,10 @@ namespace cc
         return data;
     }
 
-    void ParamsBox::Encode(foundation::content::CanonicalSink& _sink) const
+    void ParamsBox::Encode(foundation::content::CanonicalSink& sink) const
     {
         assert(ops != nullptr && "Encode needs a box that holds a value");
-        ops->Encode(data, _sink);
+        ops->Encode(data, sink);
     }
 
     std::optional<std::string> ParamsBox::FindNaN() const
@@ -95,8 +95,8 @@ namespace cc
         return ops->FindNaN(data);
     }
 
-    ParamsBox::ParamsBox(void* _data, const ParamsOps* _ops) noexcept :
-      data{ _data },
-      ops{ _ops }
+    ParamsBox::ParamsBox(void* data, const ParamsOps* ops) noexcept :
+      data{ data },
+      ops{ ops }
     {}
 }

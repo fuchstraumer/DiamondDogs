@@ -26,19 +26,19 @@ namespace
 
 namespace cc
 {
-    Executor::Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes)
-        : scheduler{ &_scheduler }, registry{ &_registry }, recipes{ &_recipes }, failures(1)
+    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes)
+        : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, failures(1)
     {
-        assert(_registry.IsFrozen() && "Freeze the registry before the executor uses it");
+        assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
     }
 
-    Executor::Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes,
-                       GpuSeam _gpu)
-        : scheduler{ &_scheduler }, registry{ &_registry }, recipes{ &_recipes }, gpu{ _gpu },
-          artifacts{ *_gpu.Owner }, failures(1)
+    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
+                       GpuSeam gpu)
+        : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, gpu{ gpu },
+          artifacts{ *gpu.Owner }, failures(1)
     {
-        assert(_registry.IsFrozen() && "Freeze the registry before the executor uses it");
-        assert(_gpu.Batch != nullptr && _gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
+        assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
+        assert(gpu.Batch != nullptr && gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
     }
 
     Executor::~Executor()
@@ -81,44 +81,44 @@ namespace cc
         return artifacts;
     }
 
-    std::span<const Diagnostic> Executor::FailureDiagnostics(FailureId _failure) const
+    std::span<const Diagnostic> Executor::FailureDiagnostics(FailureId failure) const
     {
-        assert(_failure.Value >= 1 && _failure.Value < failures.size() && "the failure was not made by this executor");
+        assert(failure.Value >= 1 && failure.Value < failures.size() && "the failure was not made by this executor");
 
-        return failures[_failure.Value];
+        return failures[failure.Value];
     }
 
-    void Executor::addRoot(Root& _root)
+    void Executor::addRoot(Root& root)
     {
-        roots.push_back(&_root);
+        roots.push_back(&root);
     }
 
-    void Executor::removeRoot(Root& _root)
+    void Executor::removeRoot(Root& root)
     {
-        const auto removed = std::ranges::remove(roots, &_root);
+        const auto removed = std::ranges::remove(roots, &root);
         assert(!removed.empty() && "the root was not registered");
 
         roots.erase(removed.begin(), removed.end());
     }
 
     // The module README, "How want walks", traces this function on the diamond.
-    void Executor::want(RecipeId _recipe, Transience _transience)
+    void Executor::want(RecipeId recipe, Transience transience)
     {
         // the first rowOf grows the rows to cover every recipe, so no row moves during the walk
-        NodeRow& target = rowOf(_recipe);
+        NodeRow& target = rowOf(recipe);
 
         RecipeList starting;
         RecipeList unwants;
         RecipeList finished;
 
-        addWant(_recipe, target, _transience, starting);
+        addWant(recipe, target, transience, starting);
 
         while (!starting.empty())
         {
             const RecipeId current = starting.back();
             starting.pop_back();
 
-            startRow(current, _transience, starting, unwants, finished);
+            startRow(current, transience, starting, unwants, finished);
         }
 
         // only now: an earlier unwant could cancel a row that is still on the starting list
@@ -130,26 +130,26 @@ namespace cc
         }
     }
 
-    void Executor::addWant(RecipeId _recipe, NodeRow& _row, Transience _transience, RecipeList& _starting)
+    void Executor::addWant(RecipeId recipe, NodeRow& row, Transience transience, RecipeList& starting)
     {
-        ++_row.Wanted;
-        _row.Strongest = Stronger(_row.Strongest, _transience);
+        ++row.Wanted;
+        row.Strongest = Stronger(row.Strongest, transience);
 
         // Waiting at once, not when it is popped: a row that fails during the walk must find it in releaseInputs
-        if (_row.Wanted == 1 && _row.State == NodeState::Idle)
+        if (row.Wanted == 1 && row.State == NodeState::Idle)
         {
-            _row.State = NodeState::Waiting;
-            _starting.push_back(_recipe);
+            row.State = NodeState::Waiting;
+            starting.push_back(recipe);
         }
     }
 
-    void Executor::startRow(RecipeId _recipe, Transience _transience, RecipeList& _starting,
-                            RecipeList& _unwants, RecipeList& _finished)
+    void Executor::startRow(RecipeId recipe_id, Transience transience, RecipeList& starting,
+                            RecipeList& unwants, RecipeList& finished)
     {
-        NodeRow& row = rowOf(_recipe);
+        NodeRow& row = rowOf(recipe_id);
         assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a row that addWant started is set up");
 
-        const Recipe& recipe = recipes->Get(_recipe);
+        const Recipe& recipe = recipes->Get(recipe_id);
         const NodeRow* failedInput = nullptr;
 
         // a Failed input never finishes again, so the row fails now and wants none of its inputs
@@ -175,7 +175,7 @@ namespace cc
             };
 
             // the row that wanted this one may already wait on it
-            failDependents(_recipe, _unwants, _finished);
+            failDependents(recipe_id, unwants, finished);
             return;
         }
 
@@ -186,28 +186,28 @@ namespace cc
 
             if (source.State != NodeState::Succeeded)
             {
-                source.Dependents.push_back(_recipe);
+                source.Dependents.push_back(recipe_id);
                 ++row.Unresolved;
             }
 
-            addWant(input.Source, source, _transience, _starting);
+            addWant(input.Source, source, transience, starting);
         }
 
         if (row.Unresolved == 0)
         {
-            spawnRun(_recipe);
+            spawnRun(recipe_id);
         }
     }
 
-    void Executor::unwant(RecipeId _recipe)
+    void Executor::unwant(RecipeId recipe)
     {
-        RecipeList unwants{ _recipe };
+        RecipeList unwants{ recipe };
         drainUnwants(unwants);
     }
 
-    void Executor::cancel(RecipeId _recipe, RecipeList& _unwants)
+    void Executor::cancel(RecipeId recipe, RecipeList& unwants)
     {
-        NodeRow& row = rowOf(_recipe);
+        NodeRow& row = rowOf(recipe);
         const bool cancellable = row.State == NodeState::Waiting || row.State == NodeState::Ready;
         assert(cancellable && row.Wanted == 0 && "only a Waiting or Ready row that nobody wants is cancelled");
         assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
@@ -216,33 +216,33 @@ namespace cc
         row.Unresolved = 0;
         row.Strongest = Transience::Invalid;
 
-        releaseInputs(_recipe, _unwants);
+        releaseInputs(recipe, unwants);
     }
 
-    void Executor::complete(RecipeId _recipe, KindResult _result, Context& _context)
+    void Executor::complete(RecipeId recipe_id, KindResult result, Context& context)
     {
-        const Recipe& recipe = recipes->Get(_recipe);
+        const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
         ContentErrorCode code = ContentErrorCode::Invalid;
 
         // a status that is not Succeeded, Invalid included, is a failure: bad content degrades and never crashes
-        if (!_result.Succeeded())
+        if (!result.Succeeded())
         {
             code = ContentErrorCode::KindFailed;
         }
-        else if (!OutputsMatch(kind.Outputs, _context.Outputs()))
+        else if (!OutputsMatch(kind.Outputs, context.Outputs()))
         {
             code = ContentErrorCode::MissingOutput;
         }
 
         RecipeList unwants;
         RecipeList finished;
-        NodeRow& row = rowOf(_recipe);
+        NodeRow& row = rowOf(recipe_id);
         assert(row.State == NodeState::Running && "only a Running row completes");
 
         if (code == ContentErrorCode::Invalid)
         {
-            for (Artifact& output : _context.Outputs())
+            for (Artifact& output : context.Outputs())
             {
                 // the table's first holder is the row; the destructor releases it
                 row.Outputs.push_back(artifacts.Add(std::move(output)));
@@ -252,8 +252,8 @@ namespace cc
             const std::vector<RecipeId> dependents = std::move(row.Dependents);
             row.Dependents.clear();
 
-            releaseInputs(_recipe, unwants);
-            finished.push_back(_recipe);
+            releaseInputs(recipe_id, unwants);
+            finished.push_back(recipe_id);
 
             for (const RecipeId dependent : dependents)
             {
@@ -271,15 +271,15 @@ namespace cc
         }
         else
         {
-            const std::span<const Diagnostic> diagnostics = _context.Diagnostics();
+            const std::span<const Diagnostic> diagnostics = context.Diagnostics();
             const FailureId failure{ static_cast<uint32_t>(failures.size()) };
             failures.emplace_back(diagnostics.begin(), diagnostics.end());
 
             row.State = NodeState::Failed;
-            row.Error = ContentError{ .Code = code, .Origin = _recipe, .Failure = failure };
+            row.Error = ContentError{ .Code = code, .Origin = recipe_id, .Failure = failure };
 
             // the outputs of a failed run never reach the table, so their GPU objects go back to the owner here
-            for (const Artifact& output : _context.Outputs())
+            for (const Artifact& output : context.Outputs())
             {
                 if (output.Gpu.IsValid())
                 {
@@ -288,8 +288,8 @@ namespace cc
                 }
             }
 
-            releaseInputs(_recipe, unwants);
-            failDependents(_recipe, unwants, finished);
+            releaseInputs(recipe_id, unwants);
+            failDependents(recipe_id, unwants, finished);
         }
 
         drainUnwants(unwants);
@@ -300,12 +300,12 @@ namespace cc
         }
     }
 
-    void Executor::drainUnwants(RecipeList& _unwants)
+    void Executor::drainUnwants(RecipeList& unwants)
     {
-        while (!_unwants.empty())
+        while (!unwants.empty())
         {
-            const RecipeId current = _unwants.back();
-            _unwants.pop_back();
+            const RecipeId current = unwants.back();
+            unwants.pop_back();
 
             NodeRow& row = rowOf(current);
             assert(row.Wanted > 0 && "an unwant needs a matching want");
@@ -315,14 +315,14 @@ namespace cc
             // a Ready row is cancelled by its run when it starts; Running, Succeeded and Failed rows keep their state
             if (row.Wanted == 0 && row.State == NodeState::Waiting)
             {
-                cancel(current, _unwants);
+                cancel(current, unwants);
             }
         }
     }
 
-    void Executor::releaseInputs(RecipeId _recipe, RecipeList& _unwants)
+    void Executor::releaseInputs(RecipeId recipe_id, RecipeList& unwants)
     {
-        const Recipe& recipe = recipes->Get(_recipe);
+        const Recipe& recipe = recipes->Get(recipe_id);
 
         for (const RecipeInputRef& input : recipe.Inputs)
         {
@@ -333,25 +333,25 @@ namespace cc
             // one entry for each edge, so a source that feeds two slots loses one entry here for each
             if (unfinished)
             {
-                const auto found = std::ranges::find(source.Dependents, _recipe);
+                const auto found = std::ranges::find(source.Dependents, recipe_id);
                 assert(found != source.Dependents.end() && "an unfinished input lists each row that waits on it");
 
                 source.Dependents.erase(found);
             }
 
-            _unwants.push_back(input.Source);
+            unwants.push_back(input.Source);
         }
     }
 
-    void Executor::failDependents(RecipeId _failed, RecipeList& _unwants, RecipeList& _finished)
+    void Executor::failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished)
     {
-        RecipeList pending{ _failed };
+        RecipeList pending{ failed };
 
         while (!pending.empty())
         {
             const RecipeId current = pending.back();
             pending.pop_back();
-            _finished.push_back(current);
+            finished.push_back(current);
 
             NodeRow& row = rowOf(current);
             assert(row.State == NodeState::Failed && "failDependents starts from a Failed row");
@@ -381,45 +381,45 @@ namespace cc
                 dependentRow.Error = inherited;
                 dependentRow.Unresolved = 0;
 
-                releaseInputs(dependent, _unwants);
+                releaseInputs(dependent, unwants);
                 pending.push_back(dependent);
             }
         }
     }
 
-    NodeRow& Executor::rowOf(RecipeId _recipe)
+    NodeRow& Executor::rowOf(RecipeId recipe)
     {
-        assert(_recipe.Value >= 1 && _recipe.Value <= recipes->Count() && "the recipe is not in the table");
+        assert(recipe.Value >= 1 && recipe.Value <= recipes->Count() && "the recipe is not in the table");
 
         // the recipe table only grows, so the rows follow it
-        if (_recipe.Value >= rows.size())
+        if (recipe.Value >= rows.size())
         {
             rows.resize(recipes->Count() + 1);
         }
 
-        return rows[_recipe.Value];
+        return rows[recipe.Value];
     }
 
-    void Executor::spawnRun(RecipeId _recipe)
+    void Executor::spawnRun(RecipeId recipe)
     {
-        NodeRow& row = rowOf(_recipe);
+        NodeRow& row = rowOf(recipe);
         assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a Waiting row with no input left is spawned");
 
         row.State = NodeState::Ready;
         ++readyCount;
-        scheduler->Spawn(runNode(_recipe));
+        scheduler->Spawn(runNode(recipe));
     }
 
-    foundation::Task<void> Executor::runNode(RecipeId _recipe)
+    foundation::Task<void> Executor::runNode(RecipeId recipe_id)
     {
         --readyCount;
-        NodeRow& readyRow = rowOf(_recipe);
+        NodeRow& readyRow = rowOf(recipe_id);
 
         // cooperative cancellation: the last check before any work
         if (readyRow.Wanted == 0)
         {
             RecipeList unwants;
-            cancel(_recipe, unwants);
+            cancel(recipe_id, unwants);
             drainUnwants(unwants);
 
             co_return;
@@ -429,7 +429,7 @@ namespace cc
         ++runningCount;
         ++runsStarted;
 
-        const Recipe& recipe = recipes->Get(_recipe);
+        const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
 
         // each slot's artifact, through the output index of its edge; an optional slot with no edge stays invalid
@@ -444,32 +444,32 @@ namespace cc
             inputRefs[slot] = source.Outputs[input.Output];
         }
 
-        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), _recipe, gpu.Batch };
+        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), recipe_id, gpu.Batch };
         const Inputs inputs{ artifacts, inputRefs };
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
         // the inputs stay alive until here: this row still counts in their Wanted. complete looks the row up again,
         // because rows can grow while Run is suspended
         --runningCount;
-        complete(_recipe, result, context);
+        complete(recipe_id, result, context);
     }
 
-    void Executor::notifyRoots(RecipeId _recipe)
+    void Executor::notifyRoots(RecipeId recipe)
     {
-        const NodeRow& row = rowOf(_recipe);
+        const NodeRow& row = rowOf(recipe);
 
         for (Root* root : roots)
         {
-            if (root->target == _recipe)
+            if (root->target == recipe)
             {
                 root->onFinished(row);
             }
         }
     }
 
-    Root::Root(Executor& _executor) : executor{ &_executor }
+    Root::Root(Executor& executor) : executor{ &executor }
     {
-        executor->addRoot(*this);
+        this->executor->addRoot(*this);
     }
 
     Root::~Root()
@@ -479,13 +479,13 @@ namespace cc
         executor->removeRoot(*this);
     }
 
-    void Root::Retarget(RecipeId _recipe, Transience _transience)
+    void Root::Retarget(RecipeId recipe, Transience transience)
     {
         const RecipeId previous = target;
 
         // want first: rows that the old and the new target share keep a count all through
-        executor->want(_recipe, _transience);
-        target = _recipe;
+        executor->want(recipe, transience);
+        target = recipe;
         error = ContentError{};
 
         if (previous.Value != 0)
@@ -493,7 +493,7 @@ namespace cc
             executor->unwant(previous);
         }
 
-        const NodeRow& row = executor->rowOf(_recipe);
+        const NodeRow& row = executor->rowOf(recipe);
         const bool finished = row.State == NodeState::Succeeded || row.State == NodeState::Failed;
 
         // a cached row does not finish again, so the root reads it now
@@ -526,25 +526,25 @@ namespace cc
         };
     }
 
-    void Root::onFinished(const NodeRow& _row)
+    void Root::onFinished(const NodeRow& row)
     {
-        if (_row.State == NodeState::Failed)
+        if (row.State == NodeState::Failed)
         {
-            error = _row.Error;
+            error = row.Error;
             return;
         }
 
-        assert(_row.State == NodeState::Succeeded);
+        assert(row.State == NodeState::Succeeded);
 
         // hold the new outputs before the old ones go, in case they are the same artifacts
-        for (const ArtifactRef output : _row.Outputs)
+        for (const ArtifactRef output : row.Outputs)
         {
             executor->artifacts.Hold(output);
         }
 
         releaseShown();
         shown = target;
-        shownOutputs = _row.Outputs;
+        shownOutputs = row.Outputs;
         error = ContentError{};
     }
 

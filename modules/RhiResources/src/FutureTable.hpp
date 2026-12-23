@@ -30,8 +30,8 @@ namespace rhi
         FutureTable& operator=(const FutureTable&) = delete;
 
         /** @brief Allocates the slots. `capacity` counts the slot that full-table futures share, so the table holds
-         *  `_capacity - 1` live futures. */
-        void Initialize(int32_t _capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device);
+         *  `capacity - 1` live futures. */
+        void Initialize(int32_t capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device);
 
         // any thread. a full table returns a future that is already Failed with FutureTableFull
         [[nodiscard]] OperationFuture AllocateOperation() noexcept;

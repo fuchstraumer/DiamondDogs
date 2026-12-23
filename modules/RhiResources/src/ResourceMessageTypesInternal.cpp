@@ -125,12 +125,12 @@ std::span<const std::byte> ByteBlock::View() const noexcept
     return std::span<const std::byte>(Items.get(), static_cast<size_t>(Size));
 }
 
-InternalResourceDataContainer::BufferData::BufferData(const RhiBufferResourceData& _data) :
-    Data{ std::make_unique<std::byte[]>(_data.Data.size()) },
-    Size{ _data.Data.size() },
-    DestinationOffset{ _data.DestinationOffset }
+InternalResourceDataContainer::BufferData::BufferData(const RhiBufferResourceData& data) :
+    Data{ std::make_unique<std::byte[]>(data.Data.size()) },
+    Size{ data.Data.size() },
+    DestinationOffset{ data.DestinationOffset }
 {
-    std::memcpy(Data.get(), _data.Data.data(), _data.Data.size());
+    std::memcpy(Data.get(), data.Data.data(), data.Data.size());
 }
 
 InternalResourceDataContainer::BufferData::BufferData(BufferData&& other) noexcept :
@@ -154,20 +154,20 @@ InternalResourceDataContainer::InternalResourceDataContainer::BufferData& Intern
     return *this;
 }
 
-InternalResourceDataContainer::ImageData::ImageData(const RhiImageResourceData& _data) :
-    Data{ std::make_unique<std::byte[]>(_data.Data.size()) },
-    Size{ _data.Data.size() },
-    Width{ _data.Width },
-    Height{ _data.Height },
-    Depth{ _data.Depth },
-    X{ _data.X },
-    Y{ _data.Y },
-    Z{ _data.Z },
-    ArrayLayer{ _data.ArrayLayer },
-    NumLayers{ _data.NumLayers },
-    MipLevel{ _data.MipLevel }
+InternalResourceDataContainer::ImageData::ImageData(const RhiImageResourceData& data) :
+    Data{ std::make_unique<std::byte[]>(data.Data.size()) },
+    Size{ data.Data.size() },
+    Width{ data.Width },
+    Height{ data.Height },
+    Depth{ data.Depth },
+    X{ data.X },
+    Y{ data.Y },
+    Z{ data.Z },
+    ArrayLayer{ data.ArrayLayer },
+    NumLayers{ data.NumLayers },
+    MipLevel{ data.MipLevel }
 {
-    std::memcpy(Data.get(), _data.Data.data(), _data.Data.size());
+    std::memcpy(Data.get(), data.Data.data(), data.Data.size());
 }
 
 InternalResourceDataContainer::ImageData::ImageData(ImageData&& other) noexcept :
@@ -239,9 +239,9 @@ InternalResourceDataContainer::InternalResourceDataContainer(std::span<const Rhi
     DataVector = std::move(bufferData);
 }
 
-SetBufferDataMessage::SetBufferDataMessage(GraphicsResource dest_buffer, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
+SetBufferDataMessage::SetBufferDataMessage(GraphicsResource dest_buffer, InternalResourceDataContainer&& data, int32_t future_slot) noexcept :
     DestBuffer{ dest_buffer },
-    Data{ std::move(_data) },
+    Data{ std::move(data) },
     Future{ future_slot }
 {}
 
@@ -284,9 +284,9 @@ SetImageDataMessage::SetImageDataMessage(GraphicsResource dest_image, std::span<
     Data{ InternalResourceDataContainer(data) }
 {}
 
-SetImageDataMessage::SetImageDataMessage(GraphicsResource dest_image, InternalResourceDataContainer&& _data, int32_t future_slot) noexcept :
+SetImageDataMessage::SetImageDataMessage(GraphicsResource dest_image, InternalResourceDataContainer&& data, int32_t future_slot) noexcept :
     DestImage{ dest_image },
-    Data{ std::move(_data) },
+    Data{ std::move(data) },
     Future{ future_slot }
 {}
 

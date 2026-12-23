@@ -47,40 +47,40 @@ public:
     // the bucket count is the next power of two at or above twice the capacity, and it must fit an int32_t mask
     static constexpr int32_t k_MaxCapacity = int32_t{ 1 } << 29;
 
-    explicit LruCache(int32_t _capacity) noexcept;
+    explicit LruCache(int32_t capacity) noexcept;
     LruCache(const LruCache&) = delete;
-    LruCache(LruCache&& _other) noexcept;
+    LruCache(LruCache&& other) noexcept;
     ~LruCache();
 
     LruCache& operator=(const LruCache&) = delete;
-    LruCache& operator=(LruCache&& _other) noexcept;
+    LruCache& operator=(LruCache&& other) noexcept;
 
     /** @brief Returns the value stored for the key, and marks the entry as the most recently used. Returns nullptr
      * when the key is not in the cache. The pointer is valid until the next call to Put, Erase or Clear. */
     template<typename LookupKey>
         requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-    [[nodiscard]] Value* Find(const LookupKey& _key) noexcept;
+    [[nodiscard]] Value* Find(const LookupKey& key) noexcept;
 
     /** @brief Returns the value stored for the key, and does not change the recency order. Returns nullptr when
      * the key is not in the cache. */
     template<typename LookupKey>
         requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-    [[nodiscard]] const Value* Peek(const LookupKey& _key) const noexcept;
+    [[nodiscard]] const Value* Peek(const LookupKey& key) const noexcept;
 
     /** @brief Returns true when the key is in the cache. Does not change the recency order. */
     template<typename LookupKey>
         requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-    [[nodiscard]] bool Contains(const LookupKey& _key) const noexcept;
+    [[nodiscard]] bool Contains(const LookupKey& key) const noexcept;
 
     /** @brief Stores the value for the key, and marks the entry as the most recently used. When the key is new and
      * the cache is full, Put first evicts the least recently used entry. Returns the stored value. Both parameters
      * are sink parameters: pass with std::move to avoid a copy. */
-    Value& Put(Key _key, Value _value) noexcept;
+    Value& Put(Key key, Value value) noexcept;
 
     /** @brief Removes the entry for the key. Returns false when the key is not in the cache. */
     template<typename LookupKey>
         requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-    bool Erase(const LookupKey& _key) noexcept;
+    bool Erase(const LookupKey& key) noexcept;
 
     void Clear() noexcept;
 
@@ -120,11 +120,11 @@ private:
     [[nodiscard]] static std::size_t blockByteCount(int32_t entry_capacity, int32_t bucket_count) noexcept;
 
     template<typename LookupKey>
-    [[nodiscard]] int32_t lookupBucket(const LookupKey& _key) const noexcept;
+    [[nodiscard]] int32_t lookupBucket(const LookupKey& key) const noexcept;
     template<typename ComparedKey>
-    [[nodiscard]] uint32_t hashTagOf(const ComparedKey& _key) const noexcept;
+    [[nodiscard]] uint32_t hashTagOf(const ComparedKey& key) const noexcept;
     template<typename ComparedKey>
-    [[nodiscard]] int32_t findBucket(const ComparedKey& _key, uint32_t hash_tag) const noexcept;
+    [[nodiscard]] int32_t findBucket(const ComparedKey& key, uint32_t hash_tag) const noexcept;
     [[nodiscard]] int32_t homeBucket(uint32_t hash_tag) const noexcept;
     [[nodiscard]] int32_t findBucketOfEntry(int32_t entry_index) const noexcept;
     void insertBucket(uint32_t hash_tag, int32_t entry_index) noexcept;
@@ -136,7 +136,7 @@ private:
     void resetIndex() noexcept;
     void destroyEntries() noexcept;
     void releaseBlock() noexcept;
-    void takeFrom(LruCache& _other) noexcept;
+    void takeFrom(LruCache& other) noexcept;
 
     // entries, links and buckets all point into one block, which entries owns
     // the defaults are the moved-from state: no block, and every index at k_None
@@ -157,32 +157,32 @@ private:
 
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-LruCache<Key, Value, Hasher, Equals>::LruCache(int32_t _capacity) noexcept :
-    capacity{ _capacity }
+LruCache<Key, Value, Hasher, Equals>::LruCache(int32_t capacity) noexcept :
+    capacity{ capacity }
 {
-    assert(_capacity > 0 && _capacity <= k_MaxCapacity);
+    assert(capacity > 0 && capacity <= k_MaxCapacity);
 
-    const uint32_t bucketCount = std::bit_ceil(static_cast<uint32_t>(_capacity) * 2u);
+    const uint32_t bucketCount = std::bit_ceil(static_cast<uint32_t>(capacity) * 2u);
     bucketMask = static_cast<int32_t>(bucketCount - 1u);
     homeShift = 32 - std::countr_zero(bucketCount);
 
-    const std::size_t byteCount = blockByteCount(_capacity, static_cast<int32_t>(bucketCount));
+    const std::size_t byteCount = blockByteCount(capacity, static_cast<int32_t>(bucketCount));
     std::byte* block = static_cast<std::byte*>(::operator new(byteCount, std::align_val_t{ k_BlockAlignment }));
 
     // Entry is a multiple of alignof(uint32_t) in size, so the links and the buckets that follow it are aligned.
     // no Entry exists until Put constructs one
     entries = reinterpret_cast<Entry*>(block);
-    links = reinterpret_cast<Link*>(block + sizeof(Entry) * static_cast<std::size_t>(_capacity));
-    buckets = reinterpret_cast<Bucket*>(links + _capacity);
-    std::uninitialized_default_construct_n(links, _capacity);
+    links = reinterpret_cast<Link*>(block + sizeof(Entry) * static_cast<std::size_t>(capacity));
+    buckets = reinterpret_cast<Bucket*>(links + capacity);
+    std::uninitialized_default_construct_n(links, capacity);
     std::uninitialized_default_construct_n(buckets, bucketCount);
     resetIndex();
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-LruCache<Key, Value, Hasher, Equals>::LruCache(LruCache&& _other) noexcept
+LruCache<Key, Value, Hasher, Equals>::LruCache(LruCache&& other) noexcept
 {
-    takeFrom(_other);
+    takeFrom(other);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
@@ -193,13 +193,13 @@ LruCache<Key, Value, Hasher, Equals>::~LruCache()
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-LruCache<Key, Value, Hasher, Equals>& LruCache<Key, Value, Hasher, Equals>::operator=(LruCache&& _other) noexcept
+LruCache<Key, Value, Hasher, Equals>& LruCache<Key, Value, Hasher, Equals>::operator=(LruCache&& other) noexcept
 {
-    if (this != &_other)
+    if (this != &other)
     {
         destroyEntries();
         releaseBlock();
-        takeFrom(_other);
+        takeFrom(other);
     }
 
     return *this;
@@ -208,9 +208,9 @@ LruCache<Key, Value, Hasher, Equals>& LruCache<Key, Value, Hasher, Equals>::oper
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-Value* LruCache<Key, Value, Hasher, Equals>::Find(const LookupKey& _key) noexcept
+Value* LruCache<Key, Value, Hasher, Equals>::Find(const LookupKey& key) noexcept
 {
-    const int32_t bucketIndex = lookupBucket(_key);
+    const int32_t bucketIndex = lookupBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -225,9 +225,9 @@ Value* LruCache<Key, Value, Hasher, Equals>::Find(const LookupKey& _key) noexcep
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-const Value* LruCache<Key, Value, Hasher, Equals>::Peek(const LookupKey& _key) const noexcept
+const Value* LruCache<Key, Value, Hasher, Equals>::Peek(const LookupKey& key) const noexcept
 {
-    const int32_t bucketIndex = lookupBucket(_key);
+    const int32_t bucketIndex = lookupBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -241,22 +241,22 @@ const Value* LruCache<Key, Value, Hasher, Equals>::Peek(const LookupKey& _key) c
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-bool LruCache<Key, Value, Hasher, Equals>::Contains(const LookupKey& _key) const noexcept
+bool LruCache<Key, Value, Hasher, Equals>::Contains(const LookupKey& key) const noexcept
 {
-    return lookupBucket(_key) != k_None;
+    return lookupBucket(key) != k_None;
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-Value& LruCache<Key, Value, Hasher, Equals>::Put(Key _key, Value _value) noexcept
+Value& LruCache<Key, Value, Hasher, Equals>::Put(Key key, Value value) noexcept
 {
-    const uint32_t hashTag = hashTagOf(_key);
-    const int32_t foundBucket = findBucket(_key, hashTag);
+    const uint32_t hashTag = hashTagOf(key);
+    const int32_t foundBucket = findBucket(key, hashTag);
 
     if (foundBucket != k_None)
     {
         const int32_t foundEntry = buckets[foundBucket].EntryIndex;
         Entry& entry = entries[foundEntry];
-        entry.StoredValue = std::move(_value);
+        entry.StoredValue = std::move(value);
         moveToFront(foundEntry);
         return entry.StoredValue;
     }
@@ -269,7 +269,7 @@ Value& LruCache<Key, Value, Hasher, Equals>::Put(Key _key, Value _value) noexcep
     const int32_t entryIndex = freeHead;
     freeHead = links[entryIndex].Next;
 
-    Entry* entry = std::construct_at(entries + entryIndex, std::move(_key), std::move(_value), hashTag);
+    Entry* entry = std::construct_at(entries + entryIndex, std::move(key), std::move(value), hashTag);
     insertBucket(hashTag, entryIndex);
     linkFront(entryIndex);
     ++entryCount;
@@ -279,9 +279,9 @@ Value& LruCache<Key, Value, Hasher, Equals>::Put(Key _key, Value _value) noexcep
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
     requires detail::LruLookupKey<LookupKey, Key, Hasher, Equals>
-bool LruCache<Key, Value, Hasher, Equals>::Erase(const LookupKey& _key) noexcept
+bool LruCache<Key, Value, Hasher, Equals>::Erase(const LookupKey& key) noexcept
 {
-    const int32_t bucketIndex = lookupBucket(_key);
+    const int32_t bucketIndex = lookupBucket(key);
 
     if (bucketIndex == k_None)
     {
@@ -328,32 +328,32 @@ std::size_t LruCache<Key, Value, Hasher, Equals>::blockByteCount(int32_t entry_c
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename LookupKey>
-int32_t LruCache<Key, Value, Hasher, Equals>::lookupBucket(const LookupKey& _key) const noexcept
+int32_t LruCache<Key, Value, Hasher, Equals>::lookupBucket(const LookupKey& key) const noexcept
 {
     if constexpr (detail::TransparentLookup<Hasher, Equals>)
     {
-        return findBucket(_key, hashTagOf(_key));
+        return findBucket(key, hashTagOf(key));
     }
     else
     {
         // converts once here when LookupKey is not Key, instead of once in the hash and once per compare
-        const Key& convertedKey = _key;
+        const Key& convertedKey = key;
         return findBucket(convertedKey, hashTagOf(convertedKey));
     }
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename ComparedKey>
-uint32_t LruCache<Key, Value, Hasher, Equals>::hashTagOf(const ComparedKey& _key) const noexcept
+uint32_t LruCache<Key, Value, Hasher, Equals>::hashTagOf(const ComparedKey& key) const noexcept
 {
-    const uint64_t hash = static_cast<uint64_t>(hasher(_key));
+    const uint64_t hash = static_cast<uint64_t>(hasher(key));
     const uint64_t mixedHash = hash * k_FibonacciMultiplier;
     return static_cast<uint32_t>(mixedHash >> 32);
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
 template<typename ComparedKey>
-int32_t LruCache<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& _key, uint32_t hash_tag) const noexcept
+int32_t LruCache<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& key, uint32_t hash_tag) const noexcept
 {
     // the load factor is 0.5 or less, so an empty bucket always ends the probe
     int32_t bucketIndex = homeBucket(hash_tag);
@@ -367,7 +367,7 @@ int32_t LruCache<Key, Value, Hasher, Equals>::findBucket(const ComparedKey& _key
             return k_None;
         }
 
-        if (bucket.HashTag == hash_tag && equals(entries[bucket.EntryIndex].StoredKey, _key))
+        if (bucket.HashTag == hash_tag && equals(entries[bucket.EntryIndex].StoredKey, key))
         {
             return bucketIndex;
         }
@@ -544,21 +544,21 @@ void LruCache<Key, Value, Hasher, Equals>::releaseBlock() noexcept
 }
 
 template<typename Key, typename Value, typename Hasher, typename Equals>
-void LruCache<Key, Value, Hasher, Equals>::takeFrom(LruCache& _other) noexcept
+void LruCache<Key, Value, Hasher, Equals>::takeFrom(LruCache& other) noexcept
 {
-    // requires this to own no block. leaves _other empty, with no block
-    entries = std::exchange(_other.entries, nullptr);
-    links = std::exchange(_other.links, nullptr);
-    buckets = std::exchange(_other.buckets, nullptr);
-    capacity = std::exchange(_other.capacity, 0);
-    entryCount = std::exchange(_other.entryCount, 0);
-    bucketMask = std::exchange(_other.bucketMask, 0);
-    homeShift = std::exchange(_other.homeShift, 0);
-    mostRecent = std::exchange(_other.mostRecent, k_None);
-    leastRecent = std::exchange(_other.leastRecent, k_None);
-    freeHead = std::exchange(_other.freeHead, k_None);
-    hasher = std::move(_other.hasher);
-    equals = std::move(_other.equals);
+    // requires this to own no block. leaves other empty, with no block
+    entries = std::exchange(other.entries, nullptr);
+    links = std::exchange(other.links, nullptr);
+    buckets = std::exchange(other.buckets, nullptr);
+    capacity = std::exchange(other.capacity, 0);
+    entryCount = std::exchange(other.entryCount, 0);
+    bucketMask = std::exchange(other.bucketMask, 0);
+    homeShift = std::exchange(other.homeShift, 0);
+    mostRecent = std::exchange(other.mostRecent, k_None);
+    leastRecent = std::exchange(other.leastRecent, k_None);
+    freeHead = std::exchange(other.freeHead, k_None);
+    hasher = std::move(other.hasher);
+    equals = std::move(other.equals);
 }
 
 }

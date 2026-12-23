@@ -143,7 +143,7 @@ namespace ocean
             const rhi::ShaderLibrary& library,
             const OceanSimulationSettings& settings);
 
-        explicit OceanSimulation(std::unique_ptr<OceanSimulationImpl>&& _impl) noexcept;
+        explicit OceanSimulation(std::unique_ptr<OceanSimulationImpl>&& impl) noexcept;
         ~OceanSimulation();
         OceanSimulation(const OceanSimulation&) = delete;
         OceanSimulation& operator=(const OceanSimulation&) = delete;

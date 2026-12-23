@@ -119,7 +119,7 @@ struct InternalResourceDataContainer
     struct BufferData
     {
         BufferData() noexcept;
-        BufferData(const RhiBufferResourceData& _data);
+        BufferData(const RhiBufferResourceData& data);
         ~BufferData() = default;
 
         BufferData(const BufferData&) = delete;
@@ -140,7 +140,7 @@ struct InternalResourceDataContainer
     struct ImageData
     {
         ImageData() noexcept;
-        ImageData(const RhiImageResourceData& _data);
+        ImageData(const RhiImageResourceData& data);
         ~ImageData() = default;
 
         ImageData(const ImageData&) = delete;
@@ -272,7 +272,7 @@ struct SetBufferDataMessage
     SetBufferDataMessage() noexcept = default;
     SetBufferDataMessage(GraphicsResource dest_buffer, std::span<const RhiBufferResourceData> data) noexcept;
     SetBufferDataMessage(GraphicsResource dest_buffer,
-                         InternalResourceDataContainer&& _data,
+                         InternalResourceDataContainer&& data,
                          int32_t future_slot) noexcept;
     SetBufferDataMessage(const SetBufferDataMessage&) = delete;
     SetBufferDataMessage& operator=(const SetBufferDataMessage&) = delete;
@@ -291,7 +291,7 @@ struct SetImageDataMessage
     SetImageDataMessage(GraphicsResource dest_image, std::span<const RhiImageResourceData> data) noexcept;
     // for use when transferring rest of work to the transfer system
     SetImageDataMessage(GraphicsResource dest_image,
-                        InternalResourceDataContainer&& _data,
+                        InternalResourceDataContainer&& data,
                         int32_t future_slot) noexcept;
     SetImageDataMessage(const SetImageDataMessage&) = delete;
     SetImageDataMessage& operator=(const SetImageDataMessage&) = delete;

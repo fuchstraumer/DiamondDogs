@@ -67,7 +67,7 @@ namespace rhi
     class ManifestProgram
     {
     public:
-        explicit ManifestProgram(std::unique_ptr<ManifestProgramImpl>&& _impl) noexcept;
+        explicit ManifestProgram(std::unique_ptr<ManifestProgramImpl>&& impl) noexcept;
         ~ManifestProgram();
         ManifestProgram(const ManifestProgram&) = delete;
         ManifestProgram& operator=(const ManifestProgram&) = delete;
@@ -95,7 +95,7 @@ namespace rhi
     class ShaderLibrary
     {
     public:
-        explicit ShaderLibrary(std::unique_ptr<ShaderLibraryImpl>&& _impl) noexcept;
+        explicit ShaderLibrary(std::unique_ptr<ShaderLibraryImpl>&& impl) noexcept;
         ~ShaderLibrary();
         ShaderLibrary(const ShaderLibrary&) = delete;
         ShaderLibrary& operator=(const ShaderLibrary&) = delete;

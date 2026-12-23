@@ -98,7 +98,7 @@ public:
         T await_resume() noexcept;
     };
 
-    explicit Task(std::coroutine_handle<promise_type> _handle) noexcept;
+    explicit Task(std::coroutine_handle<promise_type> handle) noexcept;
     Task(Task&& other) noexcept;
     Task(const Task&) = delete; // disable copy constructor
     Task& operator=(Task&& other) noexcept;
@@ -164,7 +164,7 @@ T Task<T>::Awaiter::await_resume() noexcept
 }
 
 template<typename T>
-Task<T>::Task(std::coroutine_handle<promise_type> _handle) noexcept : handle(_handle)
+Task<T>::Task(std::coroutine_handle<promise_type> handle) noexcept : handle(handle)
 {
 }
 

@@ -54,7 +54,7 @@ namespace
     class SignalingSource final : public TimelineSource
     {
     public:
-        SignalingSource(Timeline& _timeline, uint64_t _value) noexcept;
+        SignalingSource(Timeline& timeline, uint64_t value) noexcept;
         void Poll() override;
         int32_t PollCount{ 0 };
         bool SignalOnPoll{ false };
@@ -580,9 +580,9 @@ namespace
         co_await MiddleAwaitsLeaf(timeline, target_value, live_count);
     }
 
-    SignalingSource::SignalingSource(Timeline& _timeline, uint64_t _value) noexcept :
-        timeline{ _timeline },
-        value{ _value }
+    SignalingSource::SignalingSource(Timeline& timeline, uint64_t value) noexcept :
+        timeline{ timeline },
+        value{ value }
     {
     }
 

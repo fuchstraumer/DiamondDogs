@@ -19,7 +19,7 @@ namespace planet::erosion
     {
     public:
         // plate_km is the elastic thickness. 0 = no stiffness: each cell rises on its own.
-        PlateSolver(int32_t _width, int32_t _height, double dx_m, double plate_km);
+        PlateSolver(int32_t width, int32_t height, double dx_m, double plate_km);
 
         // Fills out_rise_m with the rise for removed_m metres of rock taken off each cell (negative = rock added).
         void Solve(std::span<const float> removed_m, std::span<float> out_rise_m);

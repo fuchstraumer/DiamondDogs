@@ -66,9 +66,6 @@ CheckOptions:
 
   # --- Parameters (lower_case) ---
   readability-identifier-naming.ParameterCase: lower_case
-  # A single-word parameter takes an underscore prefix, because snake_case and camelBack converge on
-  # one token and the parameter then hides a member of the same name. See copilot-instructions.md.
-  readability-identifier-naming.ParameterIgnoredRegexp: '^_[a-z][a-z0-9]*$'
   readability-identifier-naming.LocalVariableCase: camelBack
 
   # --- Constants (k_CamelCase) ---

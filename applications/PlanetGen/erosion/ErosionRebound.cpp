@@ -41,7 +41,7 @@ namespace planet::erosion
         return k_SedimentKgPerM3 / k_CrustKgPerM3;
     }
 
-    PlateSolver::PlateSolver(int32_t _width, int32_t _height, double dx_m, double plate_km) :
+    PlateSolver::PlateSolver(int32_t width, int32_t height, double dx_m, double plate_km) :
         flexuralM4{ 0.0 },
         blockCells{ 1 },
         columns{},
@@ -79,14 +79,14 @@ namespace planet::erosion
             return axis;
         };
 
-        columns = makeAxis(_width, true);
-        rows = makeAxis(_height, false);
+        columns = makeAxis(width, true);
+        rows = makeAxis(height, false);
         const size_t blocksX = static_cast<size_t>(columns.Blocks);
         const size_t blocksY = static_cast<size_t>(rows.Blocks);
         blockLoad.assign(blocksX * blocksY, 0.0f);
         halfway.assign(blocksX * blocksY, 0.0f);
         modes.assign(blocksX * blocksY, 0.0f);
-        modeRows.assign(static_cast<size_t>(_height) * blocksX, 0.0f);
+        modeRows.assign(static_cast<size_t>(height) * blocksX, 0.0f);
     }
 
     void PlateSolver::Solve(std::span<const float> removed_m, std::span<float> out_rise_m)

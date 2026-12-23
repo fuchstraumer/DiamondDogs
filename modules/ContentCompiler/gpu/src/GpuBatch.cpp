@@ -121,9 +121,9 @@ namespace cc
 
     struct GpuBatchState
     {
-        GpuBatchState(ResourceContext& _resources, const rhi::Device& _device, const loom::CompileInputs& compile_inputs,
+        GpuBatchState(ResourceContext& resources, const rhi::Device& device, const loom::CompileInputs& compile_inputs,
                       loom::DiagnosticSink& loom_sink)
-            : Resources{ &_resources }, Device{ &_device }, CompileInputs{ compile_inputs }, LoomSink{ &loom_sink }
+            : Resources{ &resources }, Device{ &device }, CompileInputs{ compile_inputs }, LoomSink{ &loom_sink }
         {
         }
 
@@ -140,45 +140,45 @@ namespace cc
         std::vector<Diagnostic> LateFailures;
         std::vector<rhi::OperationFuture> PendingDestroys;
 
-        [[nodiscard]] GpuProgram& ProgramOf(uint32_t _id)
+        [[nodiscard]] GpuProgram& ProgramOf(uint32_t id)
         {
-            assert(_id >= 1 && _id <= Programs.size() && "not a program of this batch");
+            assert(id >= 1 && id <= Programs.size() && "not a program of this batch");
 
-            return *Programs[_id - 1];
+            return *Programs[id - 1];
         }
 
-        void DestroyImage(GraphicsResource _image)
+        void DestroyImage(GraphicsResource image)
         {
-            if (_image)
+            if (image)
             {
-                PendingDestroys.push_back(Resources->DestroyResource(_image));
+                PendingDestroys.push_back(Resources->DestroyResource(image));
             }
         }
 
         // The pass of the node ran (or failed for good): its artifacts get their final state, and its claims end.
-        void FinishRun(GpuProgram& _program, ProgramNode& _node, bool _ran);
+        void FinishRun(GpuProgram& program, ProgramNode& node, bool ran);
         // Supplies the image of a Ready artifact to an unclaimed row again, as a reference, when the row holds
         // another artifact. A cached producer whose row a later run of it replaced uses this.
-        void SupplyAgain(GpuProgram& _program, ImportRow& _row, GpuArtifactId _artifact);
+        void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
 
     namespace detail
     {
-        KindResult FailGpuRun(Context& _context, std::string_view kind_name, std::string_view _message)
+        KindResult FailGpuRun(Context& context, std::string_view kind_name, std::string_view message)
         {
-            _context.Report(Diagnostic
+            context.Report(Diagnostic
             {
                 .Level = Severity::Error,
-                .Message = std::format("{}: {}", kind_name, _message),
+                .Message = std::format("{}: {}", kind_name, message),
             });
 
             return KindResult{ .Status = KindStatus::Failed };
         }
     }
 
-    GpuBatch::GpuBatch(ResourceContext& _resources, const rhi::Device& _device, const loom::CompileInputs& compile_inputs,
+    GpuBatch::GpuBatch(ResourceContext& resources, const rhi::Device& device, const loom::CompileInputs& compile_inputs,
                        loom::DiagnosticSink& loom_sink)
-        : state{ std::make_unique<GpuBatchState>(_resources, _device, compile_inputs, loom_sink) }
+        : state{ std::make_unique<GpuBatchState>(resources, device, compile_inputs, loom_sink) }
     {
     }
 
@@ -201,17 +201,17 @@ namespace cc
         state->Programs.clear();
     }
 
-    void GpuBatch::AddKindOps(KindId _kind, const GpuKindOps& _ops)
+    void GpuBatch::AddKindOps(KindId kind, const GpuKindOps& ops)
     {
         assert(state->Programs.empty() && "add every GPU kind before the first program");
 
-        state->KindOps[_kind.Value] = _ops;
+        state->KindOps[kind.Value] = ops;
     }
 
-    std::expected<GpuProgramId, std::vector<Diagnostic>> GpuBatch::AddProgram(const AuthoredGraph& _graph,
-                                                                              const KindRegistry& _registry)
+    std::expected<GpuProgramId, std::vector<Diagnostic>> GpuBatch::AddProgram(const AuthoredGraph& graph,
+                                                                              const KindRegistry& registry)
     {
-        assert(_registry.IsFrozen() && "freeze the registry before a program reads it");
+        assert(registry.IsFrozen() && "freeze the registry before a program reads it");
 
         std::vector<Diagnostic> diagnostics;
         std::unique_ptr<GpuProgram> program = std::make_unique<GpuProgram>();
@@ -219,19 +219,19 @@ namespace cc
         program->GraphName = std::format("Cc{}.Program", program->Id);
         program->LibraryName = std::format("Cc{}.Shaders", program->Id);
         program->Builder = std::make_unique<loom::GraphBuilder>(program->GraphName, program->LibraryName);
-        program->Nodes.resize(_graph.Nodes.size());
-        program->Edges = SortedEdges(_graph);
+        program->Nodes.resize(graph.Nodes.size());
+        program->Edges = SortedEdges(graph);
 
         loom::GraphBuilder& builder = *program->Builder;
         int32_t gpuNodeCount = 0;
 
         // the nodes, the keys of each GPU node, and its imports
-        for (size_t index = 0; index < _graph.Nodes.size(); ++index)
+        for (size_t index = 0; index < graph.Nodes.size(); ++index)
         {
             ProgramNode& node = program->Nodes[index];
-            node.KindName = _graph.Nodes[index].KindName;
+            node.KindName = graph.Nodes[index].KindName;
 
-            const std::optional<KindId> kind = _registry.Find(node.KindName);
+            const std::optional<KindId> kind = registry.Find(node.KindName);
             const auto ops = kind.has_value() ? state->KindOps.find(kind->Value) : state->KindOps.end();
 
             if (ops == state->KindOps.end())
@@ -239,7 +239,7 @@ namespace cc
                 continue;
             }
 
-            const KindOps& kindOps = _registry.Ops(*kind);
+            const KindOps& kindOps = registry.Ops(*kind);
             node.IsGpu = true;
             node.Ops = ops->second;
             node.Inputs.resize(kindOps.Slots.size());
@@ -269,7 +269,7 @@ namespace cc
         }
 
         // the edges into GPU nodes; Ingest has checked every name already
-        for (const AuthoredEdge& edge : _graph.Edges)
+        for (const AuthoredEdge& edge : graph.Edges)
         {
             ProgramNode& consumer = program->Nodes[edge.ToNode];
 
@@ -289,8 +289,8 @@ namespace cc
                 continue;
             }
 
-            const KindOps& consumerOps = _registry.Ops(*_registry.Find(consumer.KindName));
-            const KindOps& producerOps = _registry.Ops(*_registry.Find(producer.KindName));
+            const KindOps& consumerOps = registry.Ops(*registry.Find(consumer.KindName));
+            const KindOps& producerOps = registry.Ops(*registry.Find(producer.KindName));
             const int32_t slot = IndexOfName(consumerOps.Slots, edge.ToSlot);
             const int32_t output = IndexOfName(producerOps.Outputs, edge.FromOutput);
             assert(slot >= 0 && output >= 0 && "Ingest refuses an unknown slot or output");
@@ -406,15 +406,15 @@ namespace cc
         return id;
     }
 
-    std::vector<Diagnostic> GpuBatch::Bind(GpuProgramId _program, const AuthoredGraph& _graph,
-                                           const IngestResult& _ingest)
+    std::vector<Diagnostic> GpuBatch::Bind(GpuProgramId program_id, const AuthoredGraph& graph,
+                                           const IngestResult& ingest)
     {
-        GpuProgram& program = state->ProgramOf(_program.Value);
-        bool sameShape = _graph.Nodes.size() == program.Nodes.size() && SortedEdges(_graph) == program.Edges;
+        GpuProgram& program = state->ProgramOf(program_id.Value);
+        bool sameShape = graph.Nodes.size() == program.Nodes.size() && SortedEdges(graph) == program.Edges;
 
         for (size_t index = 0; sameShape && index < program.Nodes.size(); ++index)
         {
-            sameShape = _graph.Nodes[index].KindName == program.Nodes[index].KindName;
+            sameShape = graph.Nodes[index].KindName == program.Nodes[index].KindName;
         }
 
         if (!sameShape)
@@ -424,13 +424,13 @@ namespace cc
                                            "needs a new program (AddProgram)", program.Id)) };
         }
 
-        assert(_ingest.NodeRecipes.size() == program.Nodes.size() && "the ingest is of this graph");
+        assert(ingest.NodeRecipes.size() == program.Nodes.size() && "the ingest is of this graph");
 
         for (size_t index = 0; index < program.Nodes.size(); ++index)
         {
             if (program.Nodes[index].IsGpu)
             {
-                state->RecipeNodes[_ingest.NodeRecipes[index]] = NodeLocation{ program.Id, static_cast<int32_t>(index) };
+                state->RecipeNodes[ingest.NodeRecipes[index]] = NodeLocation{ program.Id, static_cast<int32_t>(index) };
             }
         }
 
@@ -498,20 +498,20 @@ namespace cc
         return ready;
     }
 
-    void GpuBatch::AppendPendingValues(std::vector<ConsumerTimelineValue>& _values) const
+    void GpuBatch::AppendPendingValues(std::vector<ConsumerTimelineValue>& values) const
     {
         for (const std::unique_ptr<GpuProgram>& program : state->Programs)
         {
-            _values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->PendingValue() });
+            values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->PendingValue() });
         }
     }
 
-    GpuArtifactFacts GpuBatch::FactsOf(GpuArtifactId _artifact) const
+    GpuArtifactFacts GpuBatch::FactsOf(GpuArtifactId artifact) const
     {
-        assert(_artifact.IsValid() && _artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
-        assert(!state->Artifacts[_artifact.Value].Released && "the artifact was released");
+        assert(artifact.IsValid() && artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
+        assert(!state->Artifacts[artifact.Value].Released && "the artifact was released");
 
-        return state->Artifacts[_artifact.Value].Facts;
+        return state->Artifacts[artifact.Value].Facts;
     }
 
     std::span<const Diagnostic> GpuBatch::LateFailures() const noexcept
@@ -519,10 +519,10 @@ namespace cc
         return state->LateFailures;
     }
 
-    GpuRecordResult GpuBatch::Record(const GpuRecordRequest& _request)
+    GpuRecordResult GpuBatch::Record(const GpuRecordRequest& request)
     {
         GpuRecordResult result;
-        const auto location = state->RecipeNodes.find(_request.Recipe);
+        const auto location = state->RecipeNodes.find(request.Recipe);
 
         if (location == state->RecipeNodes.end())
         {
@@ -535,7 +535,7 @@ namespace cc
 
         GpuProgram& program = state->ProgramOf(location->second.Program);
         ProgramNode& node = program.Nodes[location->second.Node];
-        assert(_request.Inputs.size() == node.Inputs.size() && _request.Outputs.size() == node.Rows.size());
+        assert(request.Inputs.size() == node.Inputs.size() && request.Outputs.size() == node.Rows.size());
 
         // one run per node at a time: the trigger of the last one has not run yet
         if (node.Busy)
@@ -550,7 +550,7 @@ namespace cc
         for (size_t slot = 0; slot < node.Inputs.size(); ++slot)
         {
             const InputLink link = node.Inputs[slot];
-            const GpuArtifactId input = _request.Inputs[slot];
+            const GpuArtifactId input = request.Inputs[slot];
 
             if (link.Node < 0 || !input.IsValid())
             {
@@ -596,7 +596,7 @@ namespace cc
         for (size_t slot = 0; slot < node.Inputs.size(); ++slot)
         {
             const InputLink link = node.Inputs[slot];
-            const GpuArtifactId input = _request.Inputs[slot];
+            const GpuArtifactId input = request.Inputs[slot];
 
             if (link.Node >= 0 && input.IsValid())
             {
@@ -607,7 +607,7 @@ namespace cc
         for (size_t output = 0; output < node.Rows.size(); ++output)
         {
             ImportRow& row = node.Rows[output];
-            const GpuImageShape shape = _request.Outputs[output];
+            const GpuImageShape shape = request.Outputs[output];
             const GpuArtifactId id{ static_cast<uint32_t>(state->Artifacts.size()) };
 
             ArtifactEntry entry;
@@ -635,9 +635,9 @@ namespace cc
             }
         }
 
-        if (_request.SetParams != nullptr)
+        if (request.SetParams != nullptr)
         {
-            _request.SetParams(*program.Graph, *program.Builder, node.ParamsName, _request.ShaderParams);
+            request.SetParams(*program.Graph, *program.Builder, node.ParamsName, request.ShaderParams);
         }
 
         program.Graph->Trigger(*node.Pass);
@@ -647,11 +647,11 @@ namespace cc
         return result;
     }
 
-    void GpuBatch::ReleaseGpuArtifact(GpuArtifactId _artifact)
+    void GpuBatch::ReleaseGpuArtifact(GpuArtifactId artifact)
     {
-        assert(_artifact.IsValid() && _artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
+        assert(artifact.IsValid() && artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
 
-        ArtifactEntry& entry = state->Artifacts[_artifact.Value];
+        ArtifactEntry& entry = state->Artifacts[artifact.Value];
         assert(!entry.Released && "an artifact is released once");
 
         entry.Released = true;
@@ -663,38 +663,38 @@ namespace cc
         }
     }
 
-    void GpuBatchState::SupplyAgain(GpuProgram& _program, ImportRow& _row, GpuArtifactId _artifact)
+    void GpuBatchState::SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact)
     {
-        if (_row.Holding == _artifact)
+        if (row.Holding == artifact)
         {
             return;
         }
 
         // a Recorded artifact keeps its row claimed, so a row that holds another one here holds a Ready artifact
-        const ArtifactEntry& entry = Artifacts[_artifact.Value];
-        assert(entry.Facts.State == GpuArtifactState::Ready && _row.Claims == 0);
+        const ArtifactEntry& entry = Artifacts[artifact.Value];
+        assert(entry.Facts.State == GpuArtifactState::Ready && row.Claims == 0);
 
         // the batch keeps owning the image: the reference only gives the graph a new future for it. the last pass
         // that wrote it left it in GENERAL, and every submit that reads it waits for that pass's submit
-        _program.Graph->Supply(_row.Key, Resources->ReferenceResource(entry.Facts.Image), ImageUsageBits::ComputeShaderUAV,
+        program.Graph->Supply(row.Key, Resources->ReferenceResource(entry.Facts.Image), ImageUsageBits::ComputeShaderUAV,
                                entry.Facts.Ready);
-        _row.Holding = _artifact;
+        row.Holding = artifact;
     }
 
-    void GpuBatchState::FinishRun(GpuProgram& _program, ProgramNode& _node, bool _ran)
+    void GpuBatchState::FinishRun(GpuProgram& program, ProgramNode& node, bool ran)
     {
-        const rhi::GpuWait submitted = _program.Graph->LastSubmit();
+        const rhi::GpuWait submitted = program.Graph->LastSubmit();
 
-        for (const GpuArtifactId id : _node.PendingOutputs)
+        for (const GpuArtifactId id : node.PendingOutputs)
         {
             ArtifactEntry& entry = Artifacts[id.Value];
-            ImportRow& row = _node.Rows[entry.Output];
+            ImportRow& row = node.Rows[entry.Output];
 
             // the claims kept every other supply off this row, so the graph's image is this artifact's
-            entry.Facts.State = _ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
-            entry.Facts.Image = _program.Graph->ImageOf(row.Key);
+            entry.Facts.State = ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
+            entry.Facts.Image = program.Graph->ImageOf(row.Key);
 
-            if (_ran)
+            if (ran)
             {
                 entry.Facts.Ready = submitted;
             }
@@ -707,14 +707,14 @@ namespace cc
             --row.Claims;
         }
 
-        for (const InputLink link : _node.ClaimedInputs)
+        for (const InputLink link : node.ClaimedInputs)
         {
-            --_program.Nodes[link.Node].Rows[link.Output].Claims;
+            --program.Nodes[link.Node].Rows[link.Output].Claims;
         }
 
-        _node.PendingOutputs.clear();
-        _node.ClaimedInputs.clear();
-        _node.Busy = false;
+        node.PendingOutputs.clear();
+        node.ClaimedInputs.clear();
+        node.Busy = false;
     }
 }
 

@@ -87,7 +87,7 @@ namespace dd::ui
     class Inspector
     {
     public:
-        Inspector(const WidgetRegistry& _registry, const UiTheme& _theme, const ImGuiFontSet& _fonts);
+        Inspector(const WidgetRegistry& registry, const UiTheme& theme, const ImGuiFontSet& fonts);
 
         [[nodiscard]] const WidgetRegistry& Registry() const noexcept;
 

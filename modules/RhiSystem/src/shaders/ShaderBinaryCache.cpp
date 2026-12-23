@@ -52,8 +52,8 @@ namespace rhi
         }
     }
 
-    ShaderBinaryCache::ShaderBinaryCache(const Device& device, const std::filesystem::path& _folder) :
-        folder{ _folder }
+    ShaderBinaryCache::ShaderBinaryCache(const Device& device, const std::filesystem::path& folder) :
+        folder{ folder }
     {
         VkPhysicalDeviceShaderObjectPropertiesEXT shaderObject{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_PROPERTIES_EXT };
         VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &shaderObject };
@@ -66,7 +66,7 @@ namespace rhi
         deviceId = properties.properties.deviceID;
 
         std::error_code error;
-        std::filesystem::create_directories(folder, error);
+        std::filesystem::create_directories(this->folder, error);
     }
 
     ShaderBinaryCache::~ShaderBinaryCache()

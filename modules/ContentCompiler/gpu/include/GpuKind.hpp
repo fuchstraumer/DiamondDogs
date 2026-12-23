@@ -53,7 +53,7 @@ namespace cc
     namespace detail
     {
         // Reports one error to the run, with the kind's name first, and returns the result that fails it.
-        [[nodiscard]] KindResult FailGpuRun(Context& _context, std::string_view kind_name, std::string_view _message);
+        [[nodiscard]] KindResult FailGpuRun(Context& context, std::string_view kind_name, std::string_view message);
 
         template<typename K>
         bool DeclareKindParams(loom::DispatchBuilder& pass, loom::GraphBuilder& graph, std::string_view key_name)
@@ -99,13 +99,13 @@ namespace cc
 
     // Registers the kind with the registry, and its GPU ops with the batch. Call it before the registry freezes.
     template<GpuKind K>
-    [[nodiscard]] std::expected<KindId, Diagnostic> RegisterGpuKind(GpuBatch& _batch, KindRegistry& _registry)
+    [[nodiscard]] std::expected<KindId, Diagnostic> RegisterGpuKind(GpuBatch& batch, KindRegistry& registry)
     {
-        std::expected<KindId, Diagnostic> registered = _registry.Register<K>();
+        std::expected<KindId, Diagnostic> registered = registry.Register<K>();
 
         if (registered.has_value())
         {
-            _batch.AddKindOps(*registered, MakeGpuKindOps<K>());
+            batch.AddKindOps(*registered, MakeGpuKindOps<K>());
         }
 
         return registered;

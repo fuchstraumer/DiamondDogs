@@ -69,7 +69,7 @@ namespace
     };
 
     std::vector<DxgiOutputColorData> QueryDxgiOutputColorData();
-    void AppendAdapterOutputs(IDXGIAdapter1* _adapter, std::vector<DxgiOutputColorData>& outputs);
+    void AppendAdapterOutputs(IDXGIAdapter1* adapter, std::vector<DxgiOutputColorData>& outputs);
     std::wstring QueryGdiDeviceName(const DISPLAYCONFIG_PATH_INFO& path);
     const DxgiOutputColorData* FindDxgiOutput(std::span<const DxgiOutputColorData> outputs, const std::wstring& gdi_device_name);
     bool DxgiHasLuminance(const DxgiOutputColorData& output);
@@ -748,12 +748,12 @@ namespace
         return outputs;
     }
 
-    void AppendAdapterOutputs(IDXGIAdapter1* _adapter, std::vector<DxgiOutputColorData>& outputs)
+    void AppendAdapterOutputs(IDXGIAdapter1* adapter, std::vector<DxgiOutputColorData>& outputs)
     {
         for (UINT outputIndex = 0;; ++outputIndex)
         {
             Microsoft::WRL::ComPtr<IDXGIOutput> output;
-            const HRESULT outputResult = _adapter->EnumOutputs(outputIndex, output.GetAddressOf());
+            const HRESULT outputResult = adapter->EnumOutputs(outputIndex, output.GetAddressOf());
             if (FAILED(outputResult))
             {
                 break;

@@ -19,7 +19,7 @@ namespace rhi
     struct CommandPoolImpl
     {
         DeviceHandle Device;
-        CommandPoolImpl(const DeviceHandle& _device, uint32_t queue_family_index) noexcept : Device{ _device }, QueueFamilyIndex{ queue_family_index }
+        CommandPoolImpl(const DeviceHandle& device, uint32_t queue_family_index) noexcept : Device{ device }, QueueFamilyIndex{ queue_family_index }
         {
             GetTrimFunction();
         }

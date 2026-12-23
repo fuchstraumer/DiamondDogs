@@ -34,10 +34,10 @@ namespace detail
     template<ConcurrentDequeElement T>
     struct ConcurrentDequeRingBuffer
     {
-        explicit ConcurrentDequeRingBuffer(size_t _capacity) noexcept : capacity{ _capacity }, mask{ _capacity - 1 }
+        explicit ConcurrentDequeRingBuffer(size_t capacity) noexcept : capacity{ capacity }, mask{ capacity - 1 }
         {
             // capacity must be power of 2
-            assert((capacity & (capacity - 1)) == 0);
+            assert((this->capacity & (this->capacity - 1)) == 0);
         }
 
         constexpr size_t Capacity() const noexcept
