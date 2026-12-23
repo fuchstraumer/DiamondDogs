@@ -28,7 +28,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 19> k_TuningKnobs
+    constexpr std::array<TuningKnob, 21> k_TuningKnobs
     {
         TuningKnob{ "ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "Ice gain per year per metre above the snow line." },
         TuningKnob{ "ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "Most ice a cell gains, m/yr." },
@@ -48,6 +48,8 @@ namespace
         TuningKnob{ "fault-softness", &planet::erosion::RunOptions::FaultSoftness, 0.0, 10.0, "How much softer rock is at old faults; 1 = default, 0 = off." },
         TuningKnob{ "volcano-strength", &planet::erosion::RunOptions::VolcanoStrength, 0.0, 10.0, "Scales the volume of every eruption; 1 = default, 0 = no volcanoes." },
         TuningKnob{ "fold-growth", &planet::erosion::RunOptions::FoldGrowth, 0.0, 3.0, "Share of the squeeze of the crust that goes into growing folds (with --gpu-amplify); 0.6 = default, 0 = off." },
+        TuningKnob{ "level-bend", &planet::erosion::RunOptions::LevelBend, 0.0, 2.0, "Bends the ground sideways when a level is made from its parent, so that rivers lose the straight pieces of the coarse grid; 0 = off." },
+        TuningKnob{ "start-relief-m", &planet::erosion::RunOptions::StartReliefM, 0.0, 500.0, "Rms height of the start relief of a level cut from the planet, m, in waves of 20 km and shorter; 0 = off." },
         TuningKnob{ "anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "Fastest anchor correction, mm/yr." },
     };
 }
@@ -139,6 +141,8 @@ RunOptions DefaultOptions() noexcept
         .RoiCenterX = 0.5,
         .RoiCenterY = 0.5,
         .FinePerturbM = 40.0,
+        .LevelBend = 1.0,
+        .StartReliefM = 20.0,
         .FineUOctave = 0.0,
         .FineResponseTimes = 9.0,
         .FineDiffusivity = 0.002,

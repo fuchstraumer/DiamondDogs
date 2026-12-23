@@ -20,6 +20,7 @@
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -33,6 +34,8 @@ namespace
     constexpr int32_t k_InletReachCells = 4;
     // An edge detail needs this many cells, as in the patch tool.
     constexpr double k_BendCells = 2.5;
+    // The longest wave that bends the ground of a fine level, in coarse cells.
+    constexpr double k_LongestBendCells = 8.0;
     // The D8 neighbours in the order of the packed MFD weights (k_D8Offset in Common.slang).
     constexpr std::array<std::array<int32_t, 2>, 8> k_FlowDirs
     {{
@@ -67,12 +70,32 @@ namespace
 
     [[nodiscard]] bool FindNodePlace(const planet::erosion::PatchData& parent, const planet::erosion::PatchData& node, NodePlace& out_place);
 
-    // The rock model of each cell of the fine level. The edges between terranes get the bends that only this level resolves.
-    [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine);
+    // The place in the coarse grid that each fine cell reads its ground from. Empty = straight below it.
+    struct BentPlaces
+    {
+        std::vector<float> Column;
+        std::vector<float> Row;
+    };
+
+    // The column and the row of each cell of a grid, as fields. The upsample of them is the place that a fine cell reads.
+    [[nodiscard]] BentPlaces OwnPlaces(int32_t width, int32_t height);
+    // How far (m) the ground of fine cell (x, y) comes from beside the place straight below it.
+    [[nodiscard]] std::array<double, 2> GroundShiftM(const planet::erosion::PatchData& coarse_patch,
+                                                     const planet::erosion::PatchData& fine,
+                                                     const BentPlaces& places,
+                                                     int32_t x,
+                                                     int32_t y);
+
+    // The rock model of each cell of the fine level. The edges between terranes move with the ground, and get the bends that only
+    // this level resolves.
+    [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch,
+                                                          const planet::erosion::PatchData& fine,
+                                                          const BentPlaces& places);
     // The kind of lava of each fine cell: that of its coarse cell, or of the nearest one with lava beside it. 0 = none.
     [[nodiscard]] std::vector<float> RefineLavaKind(const planet::erosion::PatchData& coarse_patch,
                                                     std::span<const planet::erosion::LavaCell> lava,
-                                                    const planet::erosion::PatchData& fine);
+                                                    const planet::erosion::PatchData& fine,
+                                                    const BentPlaces& places);
 
     // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
     // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
@@ -141,7 +164,8 @@ namespace planet::erosion
                             double perturb_m,
                             double sea_level_offset_m,
                             double sigma_perturb_px,
-                            int32_t perturb_octaves)
+                            int32_t perturb_octaves,
+                            double start_relief_m)
     {
         const int32_t cellCount = patch.Width * patch.Height;
         const PerturbGraphConfig cfg
@@ -154,6 +178,9 @@ namespace planet::erosion
             .DxM = patch.DxM,
             .SigmaPerturbPx = sigma_perturb_px,
             .PerturbOctaves = perturb_octaves,
+            .OriginXM = patch.OriginXM,
+            .OriginYM = patch.OriginYM,
+            .StartReliefM = start_relief_m,
         };
 
         loom::GraphBuilder builder{ "ErosionPerturb", "planet_erosion_shaders" };
@@ -205,6 +232,7 @@ namespace planet::erosion
                               double roi_x,
                               double roi_y,
                               double fine_u_octave,
+                              double level_bend,
                               PatchData& out_fine)
     {
         const int32_t cw = coarse_patch.Width;
@@ -253,6 +281,12 @@ namespace planet::erosion
                 .ClampMin = clamp_min,
                 .HasClampMin = has_clamp,
                 .Interpolate = interpolate,
+                .OriginXM = coarse_patch.OriginXM + (x0 * coarse_patch.DxM),
+                .OriginYM = coarse_patch.OriginYM + (y0 * coarse_patch.DxM),
+                .FineDxM = coarse_patch.DxM * invZoom,
+                .CoarsestBendM = k_LongestBendCells * coarse_patch.DxM,
+                .FinestBendM = k_BendCells * coarse_patch.DxM * invZoom,
+                .BendStrength = level_bend,
             };
 
             loom::GraphBuilder builder{ "ErosionCascadeUpsample", "planet_erosion_shaders" };
@@ -275,7 +309,6 @@ namespace planet::erosion
         fine.SeaLevelTempC = coarse_patch.SeaLevelTempC;
         fine.HasStrata = coarse_patch.HasStrata;
         fine.StrataModels = coarse_patch.StrataModels;
-        fine.StrataIndex = RefineStrataIndex(coarse_patch, fine);
         fine.Eruptions = coarse_patch.Eruptions;
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
@@ -332,7 +365,20 @@ namespace planet::erosion
             return false;
         }
 
-        const std::vector<float> lavaKind = RefineLavaKind(coarse_patch, coarse_start.Lava, fine);
+        BentPlaces places{};
+
+        if (level_bend > 0.0)
+        {
+            const BentPlaces own = OwnPlaces(cw, ch);
+
+            if (!upsample(own.Column, 0.0f, false, true, places.Column) || !upsample(own.Row, 0.0f, false, true, places.Row))
+            {
+                return false;
+            }
+        }
+
+        fine.StrataIndex = RefineStrataIndex(coarse_patch, fine, places);
+        const std::vector<float> lavaKind = RefineLavaKind(coarse_patch, coarse_start.Lava, fine, places);
         fine.InitialLava.resize(fineCount);
 
         for (size_t i = 0u; i < fineCount; ++i)
@@ -479,7 +525,52 @@ namespace
 
     using namespace planet::erosion;
 
-    std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch, const planet::erosion::PatchData& fine)
+    BentPlaces OwnPlaces(int32_t width, int32_t height)
+    {
+        const size_t rowCells = static_cast<size_t>(width);
+        const size_t cellCount = rowCells * static_cast<size_t>(height);
+        BentPlaces places{ .Column = std::vector<float>(cellCount), .Row = std::vector<float>(cellCount) };
+        const std::span<float> columns{ places.Column };
+        const std::span<float> rows{ places.Row };
+        std::iota(columns.begin(), columns.begin() + width, 0.0f);
+
+        for (int32_t y = 0; y < height; ++y)
+        {
+            const size_t first = static_cast<size_t>(y) * rowCells;
+            std::ranges::fill(rows.subspan(first, rowCells), static_cast<float>(y));
+
+            if (y > 0)
+            {
+                std::ranges::copy(columns.first(rowCells), columns.subspan(first, rowCells).begin());
+            }
+        }
+
+        return places;
+    }
+
+    std::array<double, 2> GroundShiftM(const planet::erosion::PatchData& coarse_patch,
+                                       const planet::erosion::PatchData& fine,
+                                       const BentPlaces& places,
+                                       int32_t x,
+                                       int32_t y)
+    {
+        if (places.Column.empty())
+        {
+            return { 0.0, 0.0 };
+        }
+
+        const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(fine.Width)) + static_cast<size_t>(x);
+        const double belowX = fine.OriginXM + ((static_cast<double>(x) + 0.5) * fine.DxM);
+        const double belowY = fine.OriginYM + ((static_cast<double>(y) + 0.5) * fine.DxM);
+        const double groundX = coarse_patch.OriginXM + ((static_cast<double>(places.Column[idx]) + 0.5) * coarse_patch.DxM);
+        const double groundY = coarse_patch.OriginYM + ((static_cast<double>(places.Row[idx]) + 0.5) * coarse_patch.DxM);
+        return { groundX - belowX, groundY - belowY };
+    }
+
+    // SIMD exception (b): the bend noise and the lookups below have no wide form in geo:: yet.
+    std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch,
+                                            const planet::erosion::PatchData& fine,
+                                            const BentPlaces& places)
     {
         std::vector<uint32_t> index(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
 
@@ -487,7 +578,8 @@ namespace
         {
             for (int32_t x = 0; x < fine.Width; ++x)
             {
-                const std::array<double, 2> place{ fine.OriginXM + (static_cast<double>(x) * fine.DxM), fine.OriginYM + (static_cast<double>(y) * fine.DxM) };
+                const std::array<double, 2> shift = GroundShiftM(coarse_patch, fine, places, x, y);
+                const std::array<double, 2> place{ fine.OriginXM + (static_cast<double>(x) * fine.DxM) + shift[0], fine.OriginYM + (static_cast<double>(y) * fine.DxM) + shift[1] };
                 const std::array<double, 2> bent = geo::BendStrataEdge(place, k_BendCells * coarse_patch.DxM, k_BendCells * fine.DxM);
                 const int32_t cx = std::clamp(static_cast<int32_t>(std::lround((bent[0] - coarse_patch.OriginXM) / coarse_patch.DxM)), 0, coarse_patch.Width - 1);
                 const int32_t cy = std::clamp(static_cast<int32_t>(std::lround((bent[1] - coarse_patch.OriginYM) / coarse_patch.DxM)), 0, coarse_patch.Height - 1);
@@ -501,7 +593,8 @@ namespace
 
     std::vector<float> RefineLavaKind(const planet::erosion::PatchData& coarse_patch,
                                       std::span<const planet::erosion::LavaCell> lava,
-                                      const planet::erosion::PatchData& fine)
+                                      const planet::erosion::PatchData& fine,
+                                      const BentPlaces& places)
     {
         std::vector<float> kinds(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height), 0.0f);
 
@@ -509,8 +602,9 @@ namespace
         {
             for (int32_t x = 0; x < fine.Width; ++x)
             {
-                const double column = (fine.OriginXM + (static_cast<double>(x) * fine.DxM) - coarse_patch.OriginXM) / coarse_patch.DxM;
-                const double row = (fine.OriginYM + (static_cast<double>(y) * fine.DxM) - coarse_patch.OriginYM) / coarse_patch.DxM;
+                const std::array<double, 2> shift = GroundShiftM(coarse_patch, fine, places, x, y);
+                const double column = (fine.OriginXM + (static_cast<double>(x) * fine.DxM) + shift[0] - coarse_patch.OriginXM) / coarse_patch.DxM;
+                const double row = (fine.OriginYM + (static_cast<double>(y) * fine.DxM) + shift[1] - coarse_patch.OriginYM) / coarse_patch.DxM;
                 const int32_t nearX = static_cast<int32_t>(std::lround(column));
                 const int32_t nearY = static_cast<int32_t>(std::lround(row));
                 double nearest = std::numeric_limits<double>::infinity();

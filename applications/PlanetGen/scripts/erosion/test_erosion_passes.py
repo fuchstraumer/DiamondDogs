@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T34) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T35) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -585,7 +585,7 @@ def _t16_border_error(patch_dir: Path, out_dir: Path, follow: int, coarse_dir: s
     dx, fine_n = 1250.0, 512
     run_patch(
         f"T16 follow={follow}",
-        ["--cascade-levels=2", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", "--fine-response-times=12", "--perturb-m=5",
+        ["--cascade-levels=2", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", "--fine-response-times=12", "--perturb-m=5", "--start-relief-m=0",
          "--fine-perturb-m=0", "--lakes=0", "--layers=uplift,fluvial,diffuse,talus", f"--edge-follow={follow}", "--audit"],
         patch_dir,
         out_dir,
@@ -1334,7 +1334,8 @@ def test_t33_a_volcano_grows() -> TestResult:
     centre = [float(meta.get(key, 0.0)) + (0.5 * n * dx) for key in ("origin_x_m", "origin_y_m")]
     eruption = {"kind": "stratovolcano", "x_m": centre[0], "y_m": centre[1], "start_my": 0.3, "end_my": 1.0, "volume_km3": volume_km3}
     (patch_dir / "eruptions.json").write_text(json.dumps({"eruptions": [eruption]}))
-    out_dir = run_patch("T33", ["--perturb-m=5", "--layers=uplift,fluvial,diffuse,talus", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit", "--cascade-levels=2",
+    # Bent flanks have more gullies, and the cone loses 14 % more lava. This test is about the handover, so the ground stays as it is.
+    out_dir = run_patch("T33", ["--perturb-m=5", "--level-bend=0", "--start-relief-m=0", "--layers=uplift,fluvial,diffuse,talus", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit", "--cascade-levels=2",
                                 "--anchor-block=8", f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / "out")
     coarse, fine = out_dir / "level_0", out_dir / "level_1"
 
@@ -1388,6 +1389,67 @@ def test_t34_folds_grow_where_the_crust_is_squeezed() -> TestResult:
         and abs(still).max() <= 0.01 and breaks == 0,
         measured=f"crest {fold.max():+.1f} m, trough {fold.min():+.1f} m, mean {grown.mean():+.3f} m, dead half {abs(dead).max():.2f} m, share 0: {abs(still).max():.3f} m, breaks={breaks}",
         target=f"+-{want:.0f} m +- 3 %, <= 0.1, <= {0.01 * want:.0f}, <= 0.01, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def _t35_ruled_share(folder: Path) -> float:
+    # The share of the river from the west border to the east border that runs in the parent's direction for 12 cells or more.
+    area = np.load(folder / "area_m2.npy").astype(np.float64)
+    water = np.load(folder / "water_surface_m.npy").astype(np.float64)
+    n = area.shape[0]
+    y, x = np.unravel_index(int(np.argmax(np.where(np.add.outer(np.arange(n), np.arange(n)) < n // 2, area, 0.0))), area.shape)
+    ruled, run, count = 0, 0, 0
+
+    while 2 <= y < n - 2 and 2 <= x < n - 2 and count < 4 * n:
+        steps = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dy, dx) != (0, 0)]
+        drops = [(water[y, x] - water[y + dy, x + dx]) / math.hypot(dy, dx) for dy, dx in steps]
+        dy, dx = steps[int(np.argmax(drops))]
+        run = run + 1 if (dy, dx) == (1, 1) else 0
+        ruled += 12 if run == 12 else int(run > 12)
+        y, x, count = y + dy, x + dx, count + 1
+
+    return ruled / max(count, 1)
+
+
+def test_t35_rivers_leave_the_grid() -> TestResult:
+    # A parent can only hold a river as straight pieces of its own cells. Here one runs at exactly 45 degrees. The fine level got
+    # that ruled line, because it copied the ground. Bent ground must bend the river, and must not move the border or the mean.
+    # The start relief of a patch and its parent must be the same relief, where the parent can hold it.
+    t0 = time.perf_counter()
+    n, dx = 192, 1250.0
+    base = OUT_ROOT / "t35_grid"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = 3000.0 - (4.0 * (xx + yy)) + np.minimum(30.0 * np.abs(xx - yy), 400.0)
+    patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
+    flags = ["--layers=fluvial,diffuse", "--steps=200", "--dt-yr=500", "--perturb-m=0", "--fine-perturb-m=0", "--cascade-levels=2", "--glacial-strength=0",
+             "--lake-evap-m=0", "--lake-seep-scale=0", f"--fine-response-times={100 * 500 * 7.0e-6}"]
+    ruled, mean, edge = [], [], []
+
+    for bend in (0, 1):
+        level = run_patch("T35", [*flags, f"--level-bend={bend}"], patch_dir, base / f"bend_{bend}") / "level_1"
+        ground = np.load(level / "height_m.npy").astype(np.float64)
+        ruled.append(_t35_ruled_share(level))
+        mean.append(ground.mean())
+        edge.append(np.concatenate([ground[0], ground[-1], ground[:, 0], ground[:, -1]]))
+
+    moved = float(np.abs(edge[1] - edge[0]).max())
+    lift = float(mean[1] - mean[0])
+
+    relief = []
+    for cell, cells in ((5000.0, 128), (1250.0, 512)):
+        plain = sp.write_patch(base / f"plain_{cells}", np.full((cells, cells), 1000.0, np.float32), dx_m=cell)
+        out_dir = run_patch("T35 relief", ["--layers=none", "--steps=1", "--perturb-m=1e-6", "--start-relief-m=30"], plain, base / f"relief_{cells}")
+        relief.append(np.load(out_dir / "height_m.npy").astype(np.float64)[1:-1, 1:-1] - 1000.0)
+
+    long_wave = np.pad(relief[1], 1).reshape(128, 4, 128, 4).mean(axis=(1, 3))[1:-1, 1:-1]
+    agree = float(np.corrcoef(long_wave.ravel(), relief[0].ravel())[0, 1])
+    height = float(relief[0].std())
+    return TestResult(
+        name="T35 Rivers leave the grid",
+        passed=ruled[0] >= 0.8 and ruled[1] <= 0.35 and moved <= 1.0 and abs(lift) <= 5.0 and agree >= 0.9 and 24.0 <= height <= 36.0,
+        measured=f"ruled {ruled[0]:.2f} -> {ruled[1]:.2f}, border moved {moved:.2f} m, mean {lift:+.1f} m; relief {height:.0f} m, shared {agree:.2f}",
+        target=">= 0.8 -> <= 0.35, 1 m, 5 m; 24 to 36 m, >= 0.9",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -1725,6 +1787,7 @@ def main() -> int:
         test_t32_a_stack_for_each_terrane,
         test_t33_a_volcano_grows,
         test_t34_folds_grow_where_the_crust_is_squeezed,
+        test_t35_rivers_leave_the_grid,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

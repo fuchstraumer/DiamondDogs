@@ -153,13 +153,19 @@ namespace
         const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3)) ? 4 : 2;
         const double roiX = (underPatch == 1) ? options.RoiCenterX : 0.5;
         const double roiY = (underPatch == 1) ? options.RoiCenterY : 0.5;
-        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, out_node);
+        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
     }
 
     bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options)
     {
         const int32_t underPatch = LevelUnderPatch(options, level);
         out_options = options;
+
+        if (underPatch < 0)
+        {
+            // The relief would drain the wide, shallow lakes of a parent, and the patch gets them from it.
+            out_options.StartReliefM = 0.0;
+        }
 
         if (underPatch <= 0)
         {
@@ -169,6 +175,8 @@ namespace
         {
             out_options.DtYr = LevelSpanYr(options, level) / static_cast<double>(options.Steps);
             out_options.PerturbM = options.FinePerturbM / static_cast<double>(underPatch);
+            // The relief of the level above holds it already.
+            out_options.StartReliefM = 0.0;
             out_options.BaseDiffusivity = options.FineDiffusivity;
             out_options.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(underPatch)) : 0.0;
         }

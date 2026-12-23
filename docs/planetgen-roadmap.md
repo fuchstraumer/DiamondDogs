@@ -129,12 +129,25 @@ They need a new planet run. Without `--arc-v2` the tectonics are the same bit fo
 | `--arc-v2` | volcanoes inland; a new planet, so with the planet of stage 5 | 5 |
 | storm tracks | with the climate connection | C1 |
 
-Faults that I found in her code (read on origin, not run):
+**All four points are fixed and merged (#112, commit c177a362).** I repeated the new fixed-point sums over 5,765 steps: exact in the mean, 0.6 My of spread. The planet run is ready: `tools/planet_fields.ps1`, then
+`tools/planet_same.py`, then new cuts of the three places. Only on the author's word.
+
+Faults that I found in her code (now history):
 - **Half floats lose the shelf time.** One step is 0.104 My at order 8. From 256 My on, half the distance between two half floats is 0.125 My, so the sum stands still. With half of the shelf share it stops at 128, with a quarter
   at 64. Wear of cover at 1 km height never changes a value of 60. Fix: add up every tenth step with ten times the step.
 - **The shelf reaches down to -3.5 km.** Half of the flooded crust of our planet lies deeper than 0.6 km, where no carbonate grows. Mine uses -0.6 km.
 - An active arc clears the collision count (`Meta` is packed again) but keeps the collision time, so the count stays 0 while both go on, and `last_orogeny_my` says "never". It concerns 2 % of the cells that collide now.
 - Slab dip from ocean age is good for variety, but Earth does not show it clearly: several studies find no correlation.
+
+### Straight valleys (done 2026-12-23, afternoon; erosion README "Rivers leave the grid", T35)
+
+- Cause: a new level copied the parent's river path, which has only 8 directions, and the start noise of a patch was too short for a river to follow. The router is fine.
+- Fix: `--level-bend` 1 and `--start-relief-m` 20. Share of the river length in ruled pieces, 312 m cells: old 17 -> 6 %, base 10 -> 5 %, coast 6 -> 5 %. At 156 m: 27 -> 10, 12 -> 8, 16 -> 8 %.
+- The author wants rivers perhaps even more sinuous. Idea: **meanders and oxbow lakes** (her question). Not in the cell erosion: a channel is narrower than a cell. Follow each large river on flat ground as a line, move the line
+  outward in its bends (Howard and Knutson 1984), cut a loop off where the line meets itself, and print channel, old loops and lakes into the finest level. A bend is 10 to 14 channel widths long, so at 156 m cells only rivers wider than
+  about 100 m have bends that the grid can show. Needs the sediment plains of stage 4; tiles must agree on the line (stage 6).
+- Open: the shore of a large lake follows the parent's cells in steps (base L0, north-east; she is not worried); lakes that a river has filled sit in box-shaped basins; rock layers on a fine level lie 3/8 of a parent cell off the
+  ground (`Origin + x dx` against cell centres), harmless so far.
 
 ## Stage 4. Sea floor sediment, one grain size (S3a)
 

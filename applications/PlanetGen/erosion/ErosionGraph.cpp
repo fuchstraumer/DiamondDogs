@@ -1163,6 +1163,9 @@ namespace planet::erosion
                 static_cast<float>(0.5 + cfg.SeaLevelOffsetM),
                 static_cast<float>(0.5 / cfg.DxM),
                 (cfg.PerturbOctaves > 1) ? 1u : 0u,
+                { static_cast<float>(cfg.OriginXM), static_cast<float>(cfg.OriginYM) },
+                static_cast<float>(cfg.DxM),
+                static_cast<float>(cfg.StartReliefM),
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Perturb.Apply"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)
@@ -1297,6 +1300,11 @@ namespace planet::erosion
                 cfg.ClampMin,
                 cfg.HasClampMin ? 1u : 0u,
                 cfg.Interpolate ? 1u : 0u,
+                { static_cast<float>(cfg.OriginXM), static_cast<float>(cfg.OriginYM) },
+                static_cast<float>(cfg.FineDxM),
+                static_cast<float>(cfg.CoarsestBendM),
+                static_cast<float>(cfg.FinestBendM),
+                static_cast<float>(cfg.BendStrength),
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Cascade.UpsampleBSpline"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)

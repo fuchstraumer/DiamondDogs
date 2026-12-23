@@ -83,7 +83,8 @@ move the shore, and sediment could not settle offshore.
 - `--stream-n` accepts only 1: the implicit stream solve is linear in the slope.
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
-  Steep ground gets more relief and flats stay calm. Level 0 keeps its one-octave `--perturb-m` noise.
+  Steep ground gets more relief and flats stay calm. The levels with their own folder keep the one-octave `--perturb-m` noise, and the
+  patch also gets "Start relief" (below).
 - **Strata benches (fixed 2026-12-19).** The stepped rings were strata benches from the K contrast alone (uniform
   layers and talus-only contrast gave none). The model repeats its layer sequence every 270 m of depth with near-flat
   dip, so every repeat cut the same pair of benches along the contours. `ErosionStrataCS` now:
@@ -421,7 +422,8 @@ The loss fed itself: no lake, no trapped sediment, no weight, so the crust did n
   level's, every 25 steps, and sets the uplift that closes the gap. `--anchor-max` limits the rate, and the ledger books it as uplift.
 - **The rock, not the ground.** With the ground as the target, each new delta pushed the floor down: the lake took 838 m of sediment, against
   536 m on the coarse level, and got holes 1,200 m deep. With the rock it takes 525 m, and the level's own rivers fill the basin.
-- **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that touches one. It follows the ground and moves high spots most, so the two
+- **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that is a quarter lake or more. (Until 2026-12-23 one lake
+  cell was enough. On a low coast the block then sank below the sea, a square bay, and the cells at its edge rose without a limit, a square ring of hills.) It follows the ground and moves high spots most, so the two
   controllers fought over the lake floor: 148 m rms off at 312 m cells, against 25 m, and the lake broke up into pits and islands.
 - **Result in the test area**, with "Mud under lakes": the same water level, 93 % of the lake cells shared,
   sediment 658 against 664 m, lake volume 3,600 against 2,400 km3. The next two levels share 81 and 86 % of the lake cells.
@@ -519,6 +521,7 @@ These were constants in the code. They are options now, and the shaders read the
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
 | `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
+| `--level-bend`, `--start-relief-m` | 1, 20 | Our choice. How much a new level bends its ground sideways, and the height of the relief that a patch starts with. See "Rivers leave the grid". |
 | `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |
 | `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 
@@ -626,6 +629,25 @@ sediment that cross it, the rain, and the target of the anchor. It is the same c
 - `--glacial-first-level` and the start noise count from the patch, so they mean the same with and without a parent.
 - `--parent-anchor-block=N` ties the block means of the patch to the parent. Off by default.
 - Test T27.
+
+## Rivers leave the grid (`--level-bend`, `--start-relief-m`, 2026-12-23)
+
+Rivers ran in ruled lines, mostly at 45 degrees. The router is not the cause: on tilted planes the rivers follow the dip within 3 degrees at every angle
+to the grid (with D8 a dip of 34 degrees gives rivers at 45). A new level had nothing that bends a river, for two reasons.
+
+- **Bent ground** (`--level-bend`). A parent holds a river as straight pieces between its own cells, and the upsample copied them. At the dead belt,
+  85 % (312 m) and 94 % (156 m) of the ruled river cells lay on a river of the parent that ran the same way; by chance it is 25 %. Now each fine cell
+  reads all its fields from a place moved sideways by noise (`StrataBend` in ddStrata, the same noise that bends the edges between terranes), with
+  waves from 8 parent cells down to 2.5 fine cells. The typical shift is half a parent cell. It needs no scale for steep or flat ground and adds no height.
+  Terrane edges and the kind of lava move with the ground (`GroundShiftM`). The shift grows from 0 at the border over 4 parent cells, so
+  rivers still enter where the parent sends them. The noise depends on the place in the world.
+- **Start relief** (`--start-relief-m`). The planet has cells of 25 km, so an old plain starts as a smooth ramp, and the rivers take their courses in the first
+  0.3 My. The start noise had one wave of about two cells, too short for a river to follow. The patch now also gets waves of 20 km, 10 km and so on, down to
+  4 cells, all equally steep. The number is the rms height of the 20 km wave. Not for the parent: there it drained a lake that is wide and only
+  13 m deep, and the patch then had none to inherit.
+- 0 switches each of them off. The lakes and rivers of a run take other places with them, as with any change of the start. Bent flanks have more
+  gullies: the test cone of T33 loses 14 % more lava on the fine level.
+- Tests: T35. Measure with `grid_dir.py` (share of the river length in runs of 8 or more equal steps).
 
 ## The border of a fine level
 

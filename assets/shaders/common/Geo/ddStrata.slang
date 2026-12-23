@@ -144,6 +144,30 @@ public float StrataNoise(float2 p, uint seed)
     return StrataNoiseGradient(p, seed).x;
 }
 
+static const uint k_BendSeed = 0x2B7E1516u;
+static const float k_LongestBendM = 60000.0;
+static const float k_BendShare = 0.3;
+
+// How far geo::BendStrataEdge moves the point u, by noise with wavelengths from finest_m (not included) up to coarsest_m.
+public float2 StrataBend(float2 u, float coarsest_m, float finest_m)
+{
+    float2 bend = float2(0.0, 0.0);
+    uint octave = 0u;
+
+    for (float waveM = k_LongestBendM; waveM > max(finest_m, 1.0); waveM *= 0.5)
+    {
+        if (waveM <= coarsest_m)
+        {
+            const float2 p = u / waveM;
+            bend += k_BendShare * waveM * float2(StrataNoise(p, k_BendSeed + (2u * octave)), StrataNoise(p, k_BendSeed + (2u * octave) + 1u));
+        }
+
+        ++octave;
+    }
+
+    return bend;
+}
+
 // The geometry part of s(p) at u: the datum elevation, the distance to the nearest fault plane, and the datum's slope
 // (d datum / du).
 public struct StrataDatumResult

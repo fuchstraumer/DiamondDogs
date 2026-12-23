@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #111 (my review of the new markers). `git status --short`, `git log --oneline -6` (she commits between turns).
+3. The mailbox after #112 (Neon fixed all points of #111). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -20,13 +20,25 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 - **Scope:** no Lodestone source edits. BDA, bindless, the content graph and Loom design are hers: plan and explain.
   Other sessions share this checkout: leave their files. Message them only when she asks; the one exception is the mailbox to Neon.
   The Loom session is idle since 2026-12-22 (her words): do not message it before a build or a GPU run any more.
+- **SIMD policy (new, in the style file, "Non-Negotiable"):** new CPU math loops use the wide types of `foundation/include/math`; name the letter of the exception when a loop stays scalar. The large SIMD pass (`docs/simd-audit-2026-12-23.md`) comes later, on her word.
 - **Style:** ASD-STE100. No default arguments. Tell her before any lock. Name multi-line lambdas. Explanations go in READMEs.
   Subagents only when she asks. Her containers where they fit: `DenseHashMap`, `SmallVector` (foundation/include/containers).
 - **Reporting:** straight, with numbers, my errors included. Look at maps, not only numbers, and send her images. Every answer goes in the
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-23, morning (start here)
+## 3. State on 2026-12-23, 15:00 (start here)
+
+**Afternoon: straight valleys fixed, and a pause to think, on her word.** Merged tree c177a362 (Neon's #112). My work is unstaged on top.
+- Cause, fix, numbers and open points: roadmap, stage 3 "Straight valleys"; erosion README "Rivers leave the grid". Dials `--level-bend` 1, `--start-relief-m` 20 (she saw the sheet `runs/bend_dials.png` and finds the two left columns alarming).
+- Also fixed: the anchor lifted cells beside a left-out lake block without a limit (square ring of hills in the sea at `coast`), and one lake cell took a whole block out (`ErosionAnchor.cpp`, `LeaveOutLakeBlocks`).
+- Final runs `gd2_{old,base,coast}`, before `gf_*`, sheets `runs/final_l{1,2,3}.png`. The run with the ring is kept, she likes it: `gc_coast`, `runs/square_faults.png`.
+- Tools: `grid_dir.py <runs>` (ruled share), `grid_inherit.py`, `grid_plane.py`, `bend_sheet.py`, `bend_dials.py`, `same.py A B 0.001` (she relaxed the check: the start of a level within 1 mm).
+- **Her words: go easier on myself.** A change moves lakes and rivers around; that is normal. Show her a fault first, she says how bad it is.
+- **Next, her choice:** the planet run with Neon's new fields (`tools/planet_fields.ps1`, 13 minutes, ready, waits for her word), more sinuous rivers and meanders, or stage 4.
+
+### Earlier the same day (13:00)
+
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.** Stages 0 to 2 are done, we are in stage 3.
 
@@ -39,8 +51,8 @@ The program's ridges at 0.6 are 146 m, the prototype's were 197 m (no fault step
 - A belt that is squeezed slowly is not dead: the strip in the west of `base` (terrane 795) still gets 0.4 % per My and stands at 5.5 km. Dead belts (150 My) have worn down on the planet from 3.4 to 1.8 km.
 - **Third place `old`** (33.7 N 75.2 E, `cut_base.py ... old`): dead belt, 12 km worn off. It shows the grid fault best: straight valleys at 45 degrees.
 **SIMD** (`docs/simd-audit-2026-12-23.md`, new policy on origin in the style file): she will apply it at a good stopping point. `VolcanoSites.cpp` in SIMD (not mine) plans the same eruptions (places within 2 nm). My advice to her: the bit-equal rows any time; the rows that change bits together with the new planet, so there is one new reference set, not two.
-**I read her code and sent #111** (half floats lose shelf time, shelf down to -3.5 km, arcs clear the collision count); the table of fields and stages is in the roadmap, stage 3. A dry merge of origin is clean and touches none of my files; she has not said "pull" yet.
-**Neon #107 to #110** (on origin, not pulled): `--arc-v2`, storm tracks, `volc_intensity`, rift volcanoes, shelf history, `meta_grade`, `orogeny_count`, `last_orogeny_my`, `peak_extension`. They need a new planet run. No overlap with the files of the patch tool or the erosion.
+**I read her code and sent #111** (half floats lose shelf time, shelf down to -3.5 km, arcs clear the collision count); the table of fields and stages is in the roadmap, stage 3.
+**Neon #107 to #110 are merged** (she pulled and pushed at 12:55): `--arc-v2`, storm tracks, `volc_intensity`, rift volcanoes, shelf history, `meta_grade`, `orogeny_count`, `last_orogeny_my`, `peak_extension`. The author asks Neon to fix the points of #111. All these fields need a new planet run; do not start one without her word. Then the patch tool must read them.
 
 **Done tonight: one rock stack per terrane** (patch README "Rock of a terrane", erosion README "Rock layers move with the rock"). Suite 32/32, unit tests: geo 29, patch 15, erosion 22, `StrataGpuTest` passes.
 - `patch/TerraneStrata.*`: facts of each terrane over the whole sphere, its past (time under a warm or cold shallow sea, time as desert, every second frame back to 0; the ids stay the same through a run, Neon's #104), hash of its id for the rest.
@@ -69,7 +81,7 @@ first continental cell, `ArcPropagateCS` only smooths it (so it is strongest at 
 stands 105 to 180 km from the trench. Idea for Neon: carry the distance from the trench, and put the strength in a band at 100 / tan(dip). It moves the arc's crust, so it makes a new planet: both test places can go, and the author accepts that. **Sent to Neon as #106** (depth and dip as inputs, old behaviour as the default until the next planet run).
 The author wants such numbers to depend on the KIND of planet (a "meta-descriptor" of crust and landforms), not on Earth. That holds for our tables too: `SiteRule` (volcanoes), `RockOf`, the middle rock.
 Neon and the author work on the climate threads first; the author writes core pinning in `foundation` herself: leave `foundation` threading files alone.
-**After that:** a new reference set for both places (4 levels), `edot` against `fold_shortening` (fresh or old belts), uplift that follows the crust (`vel_*`: dh/dt + v . grad h), noise on K and U.
+**Next, in this order:** (1) done; (2) Neon's new fields once a planet with them exists (roadmap table, stage 3); (3) uplift that follows the crust (`vel_*`: dh/dt + v . grad h), noise on K and U, coast breakup, folds split by level; then stage 4, sediment on the sea floor.
 Known limit of the stacks: the noise frame belongs to the patch centre.
 
 **Climate of our world, her decision (2026-12-22):** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`, the rest at the program's defaults. `tools/climate_lore.ps1 <order>`; order 8 takes 73 s and is in `climate/lore_o8`. Not connected to the erosion yet:
@@ -85,7 +97,7 @@ the erosion uses a mean rain of 1.0 and K was chosen with that, so connecting is
 
 **Do not go back into the river law** without her word (README, "Limit: long wear of a high plateau").
 
-**Git.** HEAD 8ce3d6a0 (she committed the volcano round). The growing folds are unstaged, no new files. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
+**Git.** HEAD 563bf6ba, equal to origin: everything of mine is committed (7b03b57a), Neon's work is merged. The merged tree builds, erosion tests 31, patch tests 19; the GPU suite ran before the merge (34/34), and the merge changed no erosion or patch file. Only this handbook and the roadmap can be newer. Ignored by git: `docs/planetgen-surface-tiles.md` (needs `git add -f`).
 `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
 
 **Open, small:** peaks too high; L2 is 50 % slower where half of it is lake (`SolvePool` rescans all links per merge); mud strands at the water level; fine ridges along the grid on L0; four copies of
@@ -140,7 +152,8 @@ ridge distance. Leftovers are on the board.
 - `U` and `volc_growth` were height changes in a FIXED cell: moving crust looks like growth. Check any rate from the planet against the next frame.
 - What a level hands down must be complete. Ice was missing, and it showed as lakes. Rebound was borrowed whole, and it lifted L0 for rock that it never lost.
 - Look at every level of a new thing, on a site that has it. The lake was right on L0 and a sponge on L2, because two controllers held one floor (2026-12-22).
-- Straight valleys at 45 degrees (grid fault) show best at the place `old`, L0 and level 1. Next thing to fix.
+- Straight valleys at 45 degrees (grid fault) show best at the place `old`, L0 and level 1.
+- Compare the program with the prototype that she approved, with the same number (`fold_check.py`), BEFORE sending a sheet (2026-12-23).
 - Do not drop a part because it hurts one site: without the anchor the shore was better and the mountains drifted. Check all sites, then find the narrow fault.
 - A buffer that a later pass writes needs `BindFrameStart` in the reader. The full run hid it; the suite's small layer sets showed the cycle. Run the suite before showing results.
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.

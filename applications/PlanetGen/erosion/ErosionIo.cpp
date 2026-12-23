@@ -355,6 +355,8 @@ namespace planet::erosion
             "  \"lake_mud\": {},\n"
             "  \"rock_contrast\": {},\n"
             "  \"volcano_strength\": {},\n"
+            "  \"level_bend\": {},\n"
+            "  \"start_relief_m\": {},\n"
             "  \"start_my\": {:.6f},\n"
             "  \"precip_scale\": {:.4f},\n"
             "  \"max_dev_m\": {:.4f},\n"
@@ -424,6 +426,8 @@ namespace planet::erosion
             options.LakeMud,
             options.RockContrast,
             options.VolcanoStrength,
+            options.LevelBend,
+            options.StartReliefM,
             patch.StartYr * 1.0e-6,
             options.PrecipScale,
             options.MaxDevM,

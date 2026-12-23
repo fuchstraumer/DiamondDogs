@@ -302,15 +302,20 @@ namespace
                ReadbackBytes(resources, graph, bufs.MfdWeights, bufs.Readback, std::as_writable_bytes(std::span{ route }));
     }
 
-    // Copies the ocean base for the anchor, and marks every anchor block that touches a held lake as ocean, which the anchor
-    // leaves alone. In a block with a few land cells beside a lake, those cells took the whole correction and grew into a lumpy
-    // bank along the shore.
+    // A held lake takes a whole anchor block out when it covers at least this share of it.
+    constexpr float k_LakeBlockShare = 0.25f;
+
+    // Copies the ocean base for the anchor, and marks what the anchor leaves alone as ocean: the cells of a held lake, and all of a
+    // block that a lake covers in large part. In a block with a few land cells beside a lake, those cells took the whole correction
+    // and grew into a lumpy bank along the shore. A block with a small lake stays in: without the anchor, a low coast
+    // sank below the sea there and left a square bay.
     void LeaveOutLakeBlocks(const planet::erosion::PatchData& patch, std::span<const float> lake_share, std::span<float> out_base)
     {
         const int32_t block = std::max(patch.AnchorBlockCells, 1);
         const int32_t blocksX = (patch.Width + block - 1) / block;
         const int32_t blocksY = (patch.Height + block - 1) / block;
-        std::vector<uint8_t> touches(static_cast<size_t>(blocksX) * static_cast<size_t>(blocksY), 0u);
+        std::vector<float> lakeCells(static_cast<size_t>(blocksX) * static_cast<size_t>(blocksY), 0.0f);
+        const float mostLakeCells = k_LakeBlockShare * static_cast<float>(block * block);
         const auto blockOf = [&patch, block, blocksX](size_t cell) -> size_t
         {
             const int32_t x = static_cast<int32_t>(cell) % patch.Width;
@@ -320,15 +325,13 @@ namespace
 
         for (size_t i = 0u; i < lake_share.size(); ++i)
         {
-            if (lake_share[i] > 0.0f)
-            {
-                touches[blockOf(i)] = 1u;
-            }
+            lakeCells[blockOf(i)] += lake_share[i];
         }
 
         for (size_t i = 0u; i < out_base.size(); ++i)
         {
-            out_base[i] = (touches[blockOf(i)] != 0u) ? std::numeric_limits<float>::infinity() : patch.OceanBase[i];
+            const bool leftOut = (lake_share[i] > 0.0f) || (lakeCells[blockOf(i)] >= mostLakeCells);
+            out_base[i] = leftOut ? std::numeric_limits<float>::infinity() : patch.OceanBase[i];
         }
     }
 
@@ -831,7 +834,7 @@ namespace planet::erosion
         };
 
         if (options.PerturbM > 0.0 &&
-            !RunGpuPerturbation(boot, uniforms, patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves))
+            !RunGpuPerturbation(boot, uniforms, patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves, options.StartReliefM))
         {
             std::cerr << "PlanetErosionPatch: GPU perturbation failed\n";
             return false;

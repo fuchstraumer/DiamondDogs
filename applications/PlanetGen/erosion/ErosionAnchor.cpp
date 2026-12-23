@@ -213,7 +213,9 @@ namespace
     double AnchorWeight(double above_low_m, double relief_m) noexcept
     {
         const double steep = std::min(relief_m / k_AnchorFlatReliefM, 1.0);
-        const double byHeight = k_AnchorFloorWeight + std::max(above_low_m / std::max(relief_m, 1.0), 0.0);
+        // A cell that no block counts (a block left out beside a lake) can stand above the range of the blocks around it. Without the
+        // upper limit it rose faster the higher it stood, and grew a square ring of hills.
+        const double byHeight = k_AnchorFloorWeight + std::clamp(above_low_m / std::max(relief_m, 1.0), 0.0, 1.0);
         return 1.0 + ((byHeight - 1.0) * steep);
     }
 }

@@ -224,6 +224,11 @@ namespace planet::erosion
         double RoiCenterX;
         double RoiCenterY;
         double FinePerturbM;
+        // Bends the ground sideways when a level is made from its parent: 1 = up to about half a parent cell, 0 = off
+        // (README, "Bent ground").
+        double LevelBend;
+        // Rms height of the relief that a level cut from the planet starts with, in waves of 20 km and shorter. 0 = off.
+        double StartReliefM;
         double FineUOctave;
         // A fine level runs FineResponseTimes / BaseK years in total. A knickpoint crosses one coarse cell (width L,
         // A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a few 1 / K grow the fine valleys inside each
@@ -348,6 +353,9 @@ namespace planet::erosion
         double DxM;
         double SigmaPerturbPx;
         int32_t PerturbOctaves;
+        double OriginXM;
+        double OriginYM;
+        double StartReliefM;
     };
 
     struct CascadeSdfConfig
@@ -369,6 +377,13 @@ namespace planet::erosion
         bool HasClampMin;
         // Catmull-Rom instead of the B-spline. For heights, where the B-spline's blur costs relief.
         bool Interpolate;
+        double OriginXM;
+        double OriginYM;
+        double FineDxM;
+        // Moves the place that each fine cell reads by noise with wavelengths in this range (README, "Bent ground").
+        double CoarsestBendM;
+        double FinestBendM;
+        double BendStrength;
     };
 
     struct GraphConfig

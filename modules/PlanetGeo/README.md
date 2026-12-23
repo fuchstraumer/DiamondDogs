@@ -143,6 +143,7 @@ family and a colour. Thin beds inside a layer (`BedThickness_m`, `BedContrast`) 
 **Bands of the basement** (`StrataBands`): a second rock where a noise of the caller is under a threshold. `EvaluateStrata` does not know the bands.
 
 **Bent edges.** `BendStrataEdge` moves a point by noise from 60 km down, in octaves. Use it to read a map with coarse cells, so that its straight edges become natural lines.
+`StrataBend` in ddStrata returns the same shift (not the moved point) on the GPU.
 
 **The bedding normal** (the Megascans selector's request, 2026-12-14): the unit normal of the layer plane, up,
 `normalize(-d datum / du, 1)`. It is exact: the derivatives of the noise, the warp (its Jacobian), the folds, the
