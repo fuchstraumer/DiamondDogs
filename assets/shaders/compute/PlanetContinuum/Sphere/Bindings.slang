@@ -223,6 +223,11 @@ StructuredBuffer<float4> SeaStateIn;
 [ls_resource_tags("SameAs:BasinTarget")]
 StructuredBuffer<float> BasinTargetIn;
 
+// Connected ocean mask at capture time (1.0 = below-sea cell connected to ocean, 0.0 = land or enclosed below-sea
+// continental basin). Written by CPU FloodConnectedOceanSphere before RenderSheetCS.
+[ls_resource_tags("SameAs:ConnectedOcean")]
+StructuredBuffer<float> ConnectedOceanIn;
+
 // Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
 [ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
 RWStructuredBuffer<float2> HotspotDepositOut;

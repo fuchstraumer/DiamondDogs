@@ -37,10 +37,10 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 12>
+            const auto f1SizedKeys = std::array<BufferKey, 13>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, BasinFillKey, LipDepositKey, BasinTargetKey,
-                FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey
+                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 

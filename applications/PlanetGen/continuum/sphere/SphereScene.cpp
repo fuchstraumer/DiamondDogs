@@ -59,7 +59,11 @@ namespace continuum::sphere
         double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept;
         void PackMantleSources(SphereSceneData& scene);
         double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
-        void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene);
+        void FinishSceneTiming(const SphereMeshData& mesh,
+                               double span_my,
+                               double capture_every_my,
+                               double dynamic_rift_speed_km_per_my,
+                               SphereSceneData& scene);
     }
 
     SphereSceneData BuildSphereScene(SphereSceneKind kind,
@@ -130,7 +134,7 @@ namespace continuum::sphere
                 scene.DriveB[i * 4u + 2u] = static_cast<float>(v.Z);
             }
 
-            FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
+            FinishSceneTiming(mesh, spanMy, capture_every_my, 0.0, scene);
             return scene;
         }
 
@@ -303,7 +307,10 @@ namespace continuum::sphere
             scene.MantleSources.insert(scene.MantleSources.end(), plumeB.begin(), plumeB.end());
         }
 
-        FinishSceneTiming(mesh, spanMy, capture_every_my, scene);
+        const double dynamicRiftSpeed = (noiseContinents && heat_rift.Enabled && !heat_rift.Legacy)
+            ? heat_rift.SpeedKmPerMy
+            : 0.0;
+        FinishSceneTiming(mesh, spanMy, capture_every_my, dynamicRiftSpeed, scene);
         return scene;
     }
 
@@ -354,6 +361,7 @@ namespace continuum::sphere
 
     ShelfStats MeasureShelf(std::span<const float> thickness,
                             std::span<const float> elev_km,
+                            std::span<const uint8_t> connected_ocean,
                             const SphereMeshData& mesh,
                             double sea_level_km,
                             double time_my,
@@ -364,6 +372,7 @@ namespace continuum::sphere
         int64_t crustCells = 0;
         int64_t shelfCells = 0;
         int64_t filmCells = 0;
+        int32_t enclosedBasinCells = 0;
         double landThickSum = 0.0;
         const float ruptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
 
@@ -372,12 +381,20 @@ namespace continuum::sphere
             const float tVal = thickness[i];
             const double elev = static_cast<double>(elev_km[i]);
             const bool crust = tVal > static_cast<float>(k_EpsKm);
+            const bool oceanCell = (i < connected_ocean.size())
+                ? (connected_ocean[i] != 0u)
+                : (elev < sea_level_km);
 
-            if (elev >= sea_level_km)
+            if (!oceanCell)
             {
                 isLand[i] = 1u;
                 ++landCells;
                 landThickSum += static_cast<double>(tVal);
+
+                if (elev < sea_level_km)
+                {
+                    ++enclosedBasinCells;
+                }
             }
             else if (crust && elev > k_OceanFloorKm)
             {
@@ -423,6 +440,7 @@ namespace continuum::sphere
         stats.MeanLandThickKm = (landCells > 0) ? (landThickSum / static_cast<double>(landCells)) : 0.0;
         stats.FilmFrac = static_cast<double>(filmCells) / cellCount;
         stats.MaxCfl = max_cfl;
+        stats.EnclosedBasinCells = enclosedBasinCells;
         return stats;
     }
 
@@ -2190,13 +2208,19 @@ namespace continuum::sphere
         return peak;
     }
 
-    void FinishSceneTiming(const SphereMeshData& mesh, double span_my, double capture_every_my, SphereSceneData& scene)
+    void FinishSceneTiming(const SphereMeshData& mesh,
+                           double span_my,
+                           double capture_every_my,
+                           double dynamic_rift_speed_km_per_my,
+                           SphereSceneData& scene)
     {
         PackMantleSources(scene);
         scene.PeakDriveKmPerMy = EvaluatePeakDrive(mesh, scene, span_my);
 
-        // CFL-based dt at the larger of the nominal and the actual peak drive speed (SSP-RK2 across skewed cells)
-        scene.DtMy = k_CourantNumber * mesh.DxKm / std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy);
+        // CFL-based dt at the larger of the nominal and the actual peak drive speed (SSP-RK2 across skewed cells),
+        // including dynamic heat rifts that can activate on top of the background drive during the run.
+        const double effectivePeakDrive = std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy + dynamic_rift_speed_km_per_my);
+        scene.DtMy = k_CourantNumber * mesh.DxKm / effectivePeakDrive;
         scene.Steps = std::max(1, static_cast<int32_t>(std::round(span_my / scene.DtMy)));
         scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
     }

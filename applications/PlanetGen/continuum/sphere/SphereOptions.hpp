@@ -3,12 +3,21 @@
 #define DIAMOND_DOGS_PLANETGEN_SPHERE_OPTIONS_HPP
 
 #include "SphereTypes.hpp"
+#include <cstdint>
 #include <span>
 
 namespace continuum::sphere
 {
+    enum class ParseOptionsResult : uint8_t
+    {
+        Invalid = 0,
+        Success = 1,
+        HelpRequested = 2,
+        Error = 3,
+    };
+
     [[nodiscard]] RunOptions DefaultRunOptions();
-    [[nodiscard]] bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options);
+    [[nodiscard]] ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& out_options);
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_OPTIONS_HPP

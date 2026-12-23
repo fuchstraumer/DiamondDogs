@@ -363,14 +363,20 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             keptCount += 1u;
         }
 
-        // Update running maxima of burial thickness and fault damage for all live markers in this cell
+        // Update running maxima of burial thickness and fault damage for all live markers in this cell.
+        // Stamp the surface-only exhumed metamorphic bit once unroofed by >= 15 km; column rockFamily stays
+        // unchanged so cratons keep their stiffness and weak orogen belts stay weak (Wilson cycle).
         for (uint k = 0u; k < keptCount; ++k)
         {
-            kept[k].Meta = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
-        }
+            uint metaK = UpdateMarkerMetaPeaks(kept[k].Meta, tSelf, dmgSelf);
 
-        // No metamorphic relabel on exhumation: the family sets the stiffness of the whole column, and a relabel made
-        // granitic cratons weak and weak orogen belts stiff. The exhumed-surface label waits for a surface-only bit.
+            if ((DecodePeakThick(metaK) - tSelf) >= k_ExhumationMetaKm)
+            {
+                metaK |= k_MetaExhumedBit;
+            }
+
+            kept[k].Meta = metaK;
+        }
 
         // LIPs always write lipKm cover and update the surface clock; basement q_k, terraneId, paleoLat, peaks,
         // and F reset only when basalt dominates the crustal column (thick rift trap / oceanic plateau).
@@ -386,6 +392,11 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 const float newLip = min(UnpackLipKm(kept[k].PackedHalfs) + lipAdded, 60.0f);
                 const float newTime = (newLip >= 0.25f) ? timeMidMy : prevTime;
                 kept[k].PackedHalfs = PackMarkerHalfs(newTime, newLip);
+
+                if (newLip >= 0.25f)
+                {
+                    kept[k].Meta &= ~k_MetaExhumedBit;
+                }
 
                 if (newLip >= 0.5f * tSelf)
                 {
@@ -411,6 +422,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             {
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
+                kept[k].Meta &= ~k_MetaExhumedBit;
 
                 if (hsAdded >= 0.08f || tSelf < 18.0f)
                 {
@@ -437,6 +449,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             {
                 const float curLip = UnpackLipKm(kept[k].PackedHalfs);
                 kept[k].PackedHalfs = PackMarkerHalfs(timeMidMy, curLip);
+                kept[k].Meta &= ~k_MetaExhumedBit;
 
                 if (arcVal > 0.20f)
                 {
@@ -500,12 +513,14 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         return;
     }
 
-    float famCounts[k_MarkerFamilyCount];
+    float colFamCounts[k_MarkerFamilyCount];
+    float surfFamCounts[k_MarkerFamilyCount];
 
     [unroll]
     for (uint f = 0u; f < k_MarkerFamilyCount; ++f)
     {
-        famCounts[f] = 0.0f;
+        colFamCounts[f] = 0.0f;
+        surfFamCounts[f] = 0.0f;
     }
 
     float3 b1, b2;
@@ -526,8 +541,10 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     for (uint k = 0u; k < keptCount; ++k)
     {
         const uint metaK = kept[k].Meta;
-        const uint fam = min(metaK & k_MarkerFamilyMask, k_MarkerFamilyCount - 1u);
-        famCounts[fam] += 1.0f;
+        const uint colFam = min(metaK & k_MarkerFamilyMask, k_MarkerFamilyCount - 1u);
+        const uint surfFam = ((metaK & k_MetaExhumedBit) != 0u) ? 6u : colFam;
+        colFamCounts[colFam] += 1.0f;
+        surfFamCounts[surfFam] += 1.0f;
         sumAge += max(timeMidMy - UnpackResurfaceTimeMy(kept[k].PackedHalfs), 0.0f);
         sumLip += UnpackLipKm(kept[k].PackedHalfs);
         sumPeakThick += DecodePeakThick(metaK);
@@ -573,9 +590,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     [unroll]
     for (uint f = 0u; f < k_MarkerFamilyCount; ++f)
     {
-        const float w = famCounts[f] * invCount;
-        RockFamilyOut[cell * k_MarkerFamilyCount + f] = w;
-        rawTrait += w * k_FamilyStiffness[f];
+        RockFamilyOut[cell * k_MarkerFamilyCount + f] = surfFamCounts[f] * invCount;
+        rawTrait += (colFamCounts[f] * invCount) * k_FamilyStiffness[f];
     }
 
     ResurfaceAgeOut[cell] = sumAge * invCount;

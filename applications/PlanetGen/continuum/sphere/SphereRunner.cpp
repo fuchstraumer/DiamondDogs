@@ -1,4 +1,5 @@
 #include "SphereRunner.hpp"
+#include "PatchTransforms.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include "LoomKeys.hpp"
@@ -98,6 +99,7 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, BasinFillKey, std::as_bytes(std::span{ zeroCells }), "Sphere.BasinFill", bufs.BasinFill) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), "Sphere.BasinTarget", bufs.BasinTarget) &&
+            CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, SeaStateKey, std::as_bytes(std::span{ initialSeaState }), "Sphere.SeaState", bufs.SeaState) &&
             CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
             CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
@@ -392,6 +394,9 @@ namespace continuum::sphere
     std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<uint8_t> scratchConnectedOceanU8(static_cast<size_t>(mesh.CellCount), 0u);
+    std::vector<float> scratchConnectedOceanF32(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchDepressionDepth(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchBasinTarget(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
@@ -412,6 +417,9 @@ namespace continuum::sphere
     std::vector<float> capturedFlexureOffset;
     std::vector<float> capturedDynamicTopo;
     std::vector<float> capturedElevation;
+    std::vector<float> capturedConnectedOcean;
+    int32_t finalEnclosedBasinCells = 0;
+    int32_t peakEnclosedBasinCells = 0;
     std::vector<float> capturedRockFamily;
     std::vector<float> capturedResurfaceAge;
     std::vector<float> capturedFoldStrike;
@@ -763,7 +771,39 @@ namespace continuum::sphere
             const double seaLevelKm = useWaterVolumeSeaLevel
                 ? SolveSeaLevelForWaterVolume(scratchElevation, mesh.CellAreaKm2, waterVolumeNow)
                 : initialSeaLevel;
-            capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, mesh, seaLevelKm, tMy, captureCfl));
+
+            const float seaLevelF = static_cast<float>(seaLevelKm);
+
+            for (size_t i = 0u; i < scratchElevation.size(); ++i)
+            {
+                scratchElevAboveSea[i] = scratchElevation[i] - seaLevelF;
+            }
+
+            const planet::patch::ConnectedOceanStats connectedStats = planet::patch::FloodConnectedOceanSphere(
+                mesh.Order,
+                scratchCell,
+                scratchElevAboveSea,
+                static_cast<float>(k_SeaBasinThickKm),
+                scratchConnectedOceanU8);
+
+            for (size_t i = 0u; i < scratchConnectedOceanU8.size(); ++i)
+            {
+                scratchConnectedOceanF32[i] = (scratchConnectedOceanU8[i] != 0u) ? 1.0f : 0.0f;
+            }
+
+            if (!UploadHostFloats(resources, bufs.ConnectedOcean, scratchConnectedOceanF32))
+            {
+                return false;
+            }
+
+            peakEnclosedBasinCells = std::max(peakEnclosedBasinCells, connectedStats.EnclosedBasinCells);
+
+            if (isFinal)
+            {
+                finalEnclosedBasinCells = connectedStats.EnclosedBasinCells;
+            }
+
+            capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
 
             // The sink measures land height against this sea until the next capture.
             const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
@@ -858,6 +898,7 @@ namespace continuum::sphere
                 capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
                 capturedDynamicTopo.insert(capturedDynamicTopo.end(), scratchDynTopo.begin(), scratchDynTopo.end());
                 capturedElevation.insert(capturedElevation.end(), scratchElevation.begin(), scratchElevation.end());
+                capturedConnectedOcean.insert(capturedConnectedOcean.end(), scratchConnectedOceanF32.begin(), scratchConnectedOceanF32.end());
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
@@ -1237,6 +1278,9 @@ namespace continuum::sphere
         out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
         out_result.CapturedDynamicTopo = std::move(capturedDynamicTopo);
         out_result.CapturedElevation = std::move(capturedElevation);
+        out_result.CapturedConnectedOcean = std::move(capturedConnectedOcean);
+        out_result.FinalEnclosedBasinCells = finalEnclosedBasinCells;
+        out_result.PeakEnclosedBasinCells = peakEnclosedBasinCells;
         out_result.CapturedRockFamily = std::move(capturedRockFamily);
         out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
         out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
@@ -1315,7 +1359,8 @@ namespace continuum::sphere
                     WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
                     WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
                     WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo) &&
-                    WriteBinaryFloats(options.OutDir / "elevation_frames.f32", result.CapturedElevation);
+                    WriteBinaryFloats(options.OutDir / "elevation_frames.f32", result.CapturedElevation) &&
+                    WriteBinaryFloats(options.OutDir / "connected_ocean_frames.f32", result.CapturedConnectedOcean);
 
                 if (!result.CapturedRockFamily.empty())
                 {
@@ -1346,6 +1391,7 @@ namespace continuum::sphere
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
                                         k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
                 rawIndex << "  \"elevation_file\": \"elevation_frames.f32\",\n";
+                rawIndex << "  \"connected_ocean_file\": \"connected_ocean_frames.f32\",\n";
                 rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
                 rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
@@ -1459,6 +1505,7 @@ namespace continuum::sphere
             json += std::format("  \"denude_shelf_km\": {:.3f},\n", options.DenudeShelfKm);
             json += std::format("  \"denude_floor_km\": {:.3f},\n", options.DenudeFloorKm);
             json += std::format("  \"rift_mode\": \"{}\",\n", options.HeatRift.Enabled ? "heat" : "scheduled");
+            json += std::format("  \"legacy_rifts\": {},\n", options.HeatRift.Legacy ? "true" : "false");
             json += "  \"heat_rifts\": [";
 
             for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)
@@ -1473,6 +1520,8 @@ namespace continuum::sphere
             json += std::format("  \"depressions\": {{ \"count\": {}, \"cell_frac\": {:.5f}, \"max_depth_km\": {:.3f}, \"highest_surface_km\": {:.3f}, \"lowest_surface_km\": {:.3f} }},\n",
                                 result.FinalDepressions.Count, result.FinalDepressions.CellFrac, result.FinalDepressions.MaxDepthKm,
                                 result.FinalDepressions.HighestSurfaceKm, result.FinalDepressions.LowestSurfaceKm);
+            json += std::format("  \"enclosed_basin_cells_final\": {},\n  \"enclosed_basin_cells_peak\": {},\n",
+                                result.FinalEnclosedBasinCells, result.PeakEnclosedBasinCells);
             json += std::format("  \"denuded_lost_vol_km3\": {:.3e},\n", result.FinalDenudedVolKm3);
             json += std::format("  \"denude_basin\": {:.3f},\n  \"basin_fill\": {:.3f},\n", options.DenudeBasinShare, options.BasinFillFraction);
             json += std::format("  \"basin_infill_vol_km3\": {:.3e},\n", result.FinalBasinInfillVolKm3);
@@ -1489,10 +1538,10 @@ namespace continuum::sphere
                 json += std::format("    {{\"t_my\": {:.3f}, \"land_frac\": {:.5f}, \"crust_frac\": {:.5f}, "
                                     "\"shelf_frac\": {:.5f}, \"shelf_of_crust_frac\": {:.5f}, \"coast_km\": {:.1f}, "
                                     "\"mean_shelf_width_km\": {:.1f}, \"mean_land_thick_km\": {:.2f}, "
-                                    "\"film_frac\": {:.5f}, \"max_cfl\": {:.4f}}}{}\n",
+                                    "\"film_frac\": {:.5f}, \"max_cfl\": {:.4f}, \"enclosed_basin_cells\": {}}}{}\n",
                                     shelf.TimeMy, shelf.LandFrac, shelf.CrustFrac, shelf.ShelfFrac,
                                     shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm,
-                                    shelf.MeanLandThickKm, shelf.FilmFrac, shelf.MaxCfl, last ? "" : ",");
+                                    shelf.MeanLandThickKm, shelf.FilmFrac, shelf.MaxCfl, shelf.EnclosedBasinCells, last ? "" : ",");
             }
 
             json += "  ]\n";
@@ -1592,6 +1641,7 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.BasinFill);
         WaitAndDestroy(resources, bufs.SeaState);
         WaitAndDestroy(resources, bufs.BasinTarget);
+        WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);

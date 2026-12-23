@@ -18,14 +18,17 @@ static const uint k_MarkerSeedPerCell = 4u;
 static const uint k_MarkerMaxPerCell = 8u;
 
 // Meta word bit layout (32 bits total):
-//   bits  0..3  (4b): rockFamily   (0..9)
+//   bits  0..3  (4b): rockFamily   (0..9; column family that drives Trait stiffness)
 //   bit   4     (1b): alive
-//   bits  5..15 (11b): terraneId   (0..2047, 0 = none/ocean)
+//   bits  5..14 (10b): terraneId   (0..1023, 0 = none/ocean)
+//   bit   15    (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
 //   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
 //   bits 29..31 (3b): peakDamage   (D in [0, 1.5] -> 0..7, ~0.21 steps)
 static const uint k_MetaTerraneShift = 5u;
-static const uint k_MetaTerraneMask = 0x7FFu;
+static const uint k_MetaTerraneMask = 0x3FFu;
+static const uint k_MetaExhumedBit = 0x8000u;
+static const float k_ExhumationMetaKm = 15.0f;
 static const uint k_MetaPeakThickShift = 16u;
 static const uint k_MetaPeakThickMask = 0x7Fu;
 static const uint k_MetaPaleoLatShift = 23u;

@@ -41,7 +41,7 @@ add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo)
+target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo planet_patch)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")

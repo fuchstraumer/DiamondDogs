@@ -40,6 +40,7 @@ namespace continuum::sphere
                                std::vector<float>& out_elev_km);
     [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                           std::span<const float> elev_km,
+                                          std::span<const uint8_t> connected_ocean,
                                           const SphereMeshData& mesh,
                                           double sea_level_km,
                                           double time_my,

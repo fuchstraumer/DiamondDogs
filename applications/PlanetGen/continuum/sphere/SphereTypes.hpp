@@ -127,6 +127,7 @@ namespace continuum::sphere
     struct HeatRiftSpec
     {
         bool Enabled;
+        bool Legacy;
         double TauMy;
         double Threshold;
         double SpeedKmPerMy;
@@ -390,6 +391,7 @@ namespace continuum::sphere
         GraphicsResource BasinFill;
         GraphicsResource SeaState;
         GraphicsResource BasinTarget;
+        GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
@@ -429,6 +431,7 @@ namespace continuum::sphere
         double MeanLandThickKm;
         double FilmFrac;
         double MaxCfl;
+        int32_t EnclosedBasinCells;
     };
 
     struct StepTimings
@@ -503,6 +506,9 @@ namespace continuum::sphere
         std::vector<float> CapturedFlexureOffset;
         std::vector<float> CapturedDynamicTopo;
         std::vector<float> CapturedElevation;
+        std::vector<float> CapturedConnectedOcean;
+        int32_t FinalEnclosedBasinCells;
+        int32_t PeakEnclosedBasinCells;
         std::vector<float> CapturedRockFamily;
         std::vector<float> CapturedResurfaceAge;
         std::vector<float> CapturedFoldStrike;

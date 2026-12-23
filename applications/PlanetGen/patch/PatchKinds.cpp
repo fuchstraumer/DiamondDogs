@@ -4,6 +4,7 @@
 #include "ExecutorTypes.hpp"
 #include "FieldKinds.hpp"
 #include "KindRegistry.hpp"
+#include "PatchTransforms.hpp"
 #include "PatchTypes.hpp"
 #include "async/Task.hpp"
 #include <cstddef>
