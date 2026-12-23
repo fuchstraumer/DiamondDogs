@@ -36,6 +36,11 @@ inline constexpr loom::PassGroupKey ClimateBlock2BicgIterGroup{ "Climate.B.Group
 inline constexpr loom::PassGroupKey ClimateBlock2RefineInitGroup{ "Climate.B.Group.RefineInit" };
 inline constexpr loom::PassGroupKey ClimateBlock2RefineAccumGroup{ "Climate.B.Group.RefineAccum" };
 
+// Shared Thermal/Winds -> Moisture buffer keys (month-major m * N + i).
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyTempCKey{ "Climate.Thermal.MonthlyTempC" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindEastKey{ "Climate.Winds.MonthlyWindEast" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindNorthKey{ "Climate.Winds.MonthlyWindNorth" };
+
 // Scalar fine-level BiCGStab & outer Dekker resource keys.
 inline constexpr loom::ResourceKey<loom::Buffer> ClimateScalarOuterXKey{ "Climate.S.OuterX" };
 inline constexpr loom::ResourceKey<loom::Buffer> ClimateScalarOuterBKey{ "Climate.S.OuterB" };

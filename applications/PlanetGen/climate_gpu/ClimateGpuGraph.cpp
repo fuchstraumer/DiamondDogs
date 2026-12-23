@@ -1,4 +1,5 @@
 #include "ClimateGpuGraph.hpp"
+#include "ClimateGpuEnergyWinds.hpp"
 #include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
 #include "ClimateGpuTypes.hpp"
@@ -52,10 +53,32 @@ void BuildClimateSolverGraph(loom::GraphBuilder& graph,
         ImportAndDeclareBlock2Buffers(graph, config, out_layout.Block2Levels);
     }
 
+    const bool fullPipeline = config.EnableBlock2 && config.EnableScalar;
+    const int32_t ringCount = 4 * (1 << static_cast<int32_t>(config.Order)) - 1;
+    const ClimateEnergyWindsConfig ewCfg
+    {
+        .CellCount = config.LevelCells[0],
+        .RingCount = ringCount,
+        .PartialCount = config.PartialCount,
+        .LonBinCount = k_EwLonBinCount,
+    };
+
+    if (fullPipeline)
+    {
+        DeclareClimateEnergyWindsBuffers(graph, ewCfg);
+        DeclareClimateMoistureBuffers(graph, config.LevelCells[0], config.PartialCount);
+    }
+
     const planet::solver::GpuSolverConfig solverCfg = MakeBaseSolverConfig(out_layout.Config);
 
-    graph.AddSequence(ClimateSolverSequence, [&](loom::SequenceBuilder& seq)
+    const auto buildSequence = [&](loom::SequenceBuilder& seq)
     {
+        if (fullPipeline)
+        {
+            EmitClimateEnergyWindsPreSolveGroups(graph, seq, ewCfg, out_layout);
+            EmitClimateMoisturePreSolveGroups(graph, seq, config.LevelCells[0], out_layout.Block2Levels[0]);
+        }
+
         if (config.EnableScalar)
         {
             ClimateScalarHookContext scalarCtx
@@ -85,16 +108,15 @@ void BuildClimateSolverGraph(loom::GraphBuilder& graph,
             BuildClimateBlock2SetupGroup(graph, seq, block2Ctx);
             planet::solver::BuildGpuBicgPassGroups(graph, seq, solverCfg, hooks, bufs, groups);
         }
-    });
 
-    if (config.EnableBlock2 && config.EnableScalar)
-    {
-        BuildClimateMoisturePassGroups(graph,
-                                       config.LevelCells[0],
-                                       config.PartialCount,
-                                       out_layout.Block2Levels[0],
-                                       out_layout.ScalarLevels[0]);
-    }
+        if (fullPipeline)
+        {
+            EmitClimateEnergyWindsPostSolveGroups(graph, seq, ewCfg);
+            EmitClimateMoisturePostSolveGroups(graph, seq, config.LevelCells[0]);
+        }
+    };
+
+    graph.AddSequence(ClimateSolverSequence, buildSequence);
 }
 
 namespace

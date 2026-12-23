@@ -42,13 +42,28 @@ public:
                                                                       const GenotypeParams& params,
                                                                       const SolverParams& solver_params);
 
+    /** Runs the full M2 (Stommel, EBM Picard, 12-mo winds) + M3 (LFPM moisture) pipeline GPU-resident. */
+    [[nodiscard]] ClimateResult<ClimateStateM3> SolveGlobalClimateM3OnGpu(const SphereMeshFV& mesh,
+                                                                          const ClimateMask& mask,
+                                                                          const GenotypeParams& params,
+                                                                          const SolverParams& solver_params);
+
 private:
     bool uploadScalarUniforms(const ScalarLinearSystem& sys, const SolverParams& params);
+    bool uploadScalarUniformsRaw(int32_t stencil_size,
+                                 bool use_active_mask,
+                                 float coarse_off_scale,
+                                 float jacobi_omega);
     bool uploadBlock2Uniforms(const Block2LinearSystem& sys, const SolverParams& params);
     bool uploadBlock2UniformsRaw(int32_t stencil_size,
-                                bool shared_off,
-                                float coarse_off_scale,
-                                float jacobi_omega);
+                                 bool shared_off,
+                                 float coarse_off_scale,
+                                 float jacobi_omega);
+    [[nodiscard]] ClimateResult<MoistureState> runMoistureLfpmOnGpu(const SphereMeshFV& mesh,
+                                                                    const ClimateMask& mask,
+                                                                    const ClimateStateM2* base_state,
+                                                                    const GenotypeParams& params,
+                                                                    const SolverParams& solver_params);
 
     ClimateGpuContext& ctx;
     std::vector<uint32_t> nbr03Scratch;

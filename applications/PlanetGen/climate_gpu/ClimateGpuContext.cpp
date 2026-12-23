@@ -1,4 +1,5 @@
 #include "ClimateGpuContext.hpp"
+#include "ClimateGpuEnergyWinds.hpp"
 #include "ClimateGpuGraph.hpp"
 #include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
@@ -52,6 +53,18 @@ namespace
                              std::string_view name,
                              bool transfer_source,
                              GraphicsResource& out_handle);
+    bool CreateGpuUavBuffer(ResourceContext& resources,
+                            loom::Graph& graph,
+                            loom::ResourceKey<loom::Buffer> key,
+                            uint64_t byte_size,
+                            std::string_view name,
+                            GraphicsResource& out_handle);
+    bool CreateHostRawUniformBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    std::span<const std::byte> initial,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle);
     bool CreateHostUniformBuffer(ResourceContext& resources,
                                  loom::Graph& graph,
                                  loom::ResourceKey<loom::Buffer> key,
@@ -242,6 +255,11 @@ const ClimateBlock2GpuBuffers& ClimateGpuContext::Block2Buffers() const noexcept
     return block2Buffers;
 }
 
+const ClimateEnergyWindsGpuBuffers& ClimateGpuContext::EnergyWindsBuffers() const noexcept
+{
+    return ewBuffers;
+}
+
 const ClimateMoistureGpuBuffers& ClimateGpuContext::MoistureBuffers() const noexcept
 {
     return moistureBuffers;
@@ -279,6 +297,11 @@ bool ClimateGpuContext::UploadFloats(GraphicsResource dst, std::span<const float
 }
 
 bool ClimateGpuContext::UploadUints(GraphicsResource dst, std::span<const uint32_t> src)
+{
+    return UploadBytes(dst, std::as_bytes(src));
+}
+
+bool ClimateGpuContext::UploadInts(GraphicsResource dst, std::span<const int32_t> src)
 {
     return UploadBytes(dst, std::as_bytes(src));
 }
@@ -420,7 +443,64 @@ bool ClimateGpuContext::createBuffers()
         return false;
     }
 
+    const uint64_t ringCount = static_cast<uint64_t>(4 * (1 << static_cast<int32_t>(cfg.Order)) - 1);
+    const uint64_t ringTableBytes = ringCount * static_cast<uint64_t>(k_EwMonthCount) * sizeof(float);
+    const uint64_t ringStartBytes = (ringCount + 1u) * sizeof(uint32_t);
+    const uint64_t lonBinStartBytes = static_cast<uint64_t>(k_EwLonBinCount + 1) * sizeof(uint32_t);
+    const uint64_t stommelCoeffBytes = static_cast<uint64_t>(k_EwMaxIslandConstants) * sizeof(float);
+    const uint64_t windScalarsBytes = static_cast<uint64_t>(k_EwWindScalarsCount) * sizeof(float);
     const uint64_t monthlyF1Bytes = fineF1Bytes * static_cast<uint64_t>(k_LfpmMonthCount);
+
+    const ClimateEnergyWindsUniforms zeroEwUniforms{};
+    const std::span<const std::byte> ewUniformBytes
+    {
+        reinterpret_cast<const std::byte*>(&zeroEwUniforms),
+        sizeof(zeroEwUniforms),
+    };
+
+    const bool ewOk = CreateHostRawUniformBuffer(resources, *graph, EwUniformsKey, ewUniformBytes, "Climate.EnergyWinds.Uniforms", ewBuffers.Uniforms)
+        && CreateHostUavBuffer(resources, *graph, EwCellDirSinLatKey, fineF4Bytes, "Climate.EW.CellDirSinLat", false, ewBuffers.CellDirSinLat)
+        && CreateHostUavBuffer(resources, *graph, EwCellBasisEastKey, fineF4Bytes, "Climate.EW.CellBasisEast", false, ewBuffers.CellBasisEast)
+        && CreateHostUavBuffer(resources, *graph, EwCellBasisNorthKey, fineF4Bytes, "Climate.EW.CellBasisNorth", false, ewBuffers.CellBasisNorth)
+        && CreateHostUavBuffer(resources, *graph, EwCellRingIdxKey, fineU1Bytes, "Climate.EW.CellRingIdx", false, ewBuffers.CellRingIdx)
+        && CreateHostUavBuffer(resources, *graph, EwCellMaskFlagsKey, fineU1Bytes, "Climate.EW.CellMaskFlags", false, ewBuffers.CellMaskFlags)
+        && CreateHostUavBuffer(resources, *graph, EwIslandIdKey, fineU1Bytes, "Climate.EW.IslandId", false, ewBuffers.IslandId)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeNbrKey, fineU4Bytes, "Climate.EW.EdgeNbr", false, ewBuffers.EdgeNbr)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeLenMKey, fineF4Bytes, "Climate.EW.EdgeLenM", false, ewBuffers.EdgeLenM)
+        && CreateHostUavBuffer(resources, *graph, EwLapNbr03Key, fineU4Bytes, "Climate.EW.LapNbr03", false, ewBuffers.LapNbr03)
+        && CreateHostUavBuffer(resources, *graph, EwLapNbr47Key, fineU4Bytes, "Climate.EW.LapNbr47", false, ewBuffers.LapNbr47)
+        && CreateHostUavBuffer(resources, *graph, EwLapGeom03Key, fineF4Bytes, "Climate.EW.LapGeom03", false, ewBuffers.LapGeom03)
+        && CreateHostUavBuffer(resources, *graph, EwLapGeom47Key, fineF4Bytes, "Climate.EW.LapGeom47", false, ewBuffers.LapGeom47)
+        && CreateHostUavBuffer(resources, *graph, EwRingW0Key, ringTableBytes, "Climate.EW.RingW0", false, ewBuffers.RingW0)
+        && CreateHostUavBuffer(resources, *graph, EwRingW1ReKey, ringTableBytes, "Climate.EW.RingW1Re", false, ewBuffers.RingW1Re)
+        && CreateHostUavBuffer(resources, *graph, EwRingW1ImKey, ringTableBytes, "Climate.EW.RingW1Im", false, ewBuffers.RingW1Im)
+        && CreateHostUavBuffer(resources, *graph, EwRingW2ReKey, ringTableBytes, "Climate.EW.RingW2Re", false, ewBuffers.RingW2Re)
+        && CreateHostUavBuffer(resources, *graph, EwRingW2ImKey, ringTableBytes, "Climate.EW.RingW2Im", false, ewBuffers.RingW2Im)
+        && CreateHostUavBuffer(resources, *graph, EwTidalQKey, fineF1Bytes, "Climate.EW.TidalQ", false, ewBuffers.TidalQ)
+        && CreateHostUavBuffer(resources, *graph, EwRingStartKey, ringStartBytes, "Climate.EW.RingStart", false, ewBuffers.RingStart)
+        && CreateHostUavBuffer(resources, *graph, EwRingCellsKey, fineU1Bytes, "Climate.EW.RingCells", false, ewBuffers.RingCells)
+        && CreateHostUavBuffer(resources, *graph, EwLonBinStartKey, lonBinStartBytes, "Climate.EW.LonBinStart", false, ewBuffers.LonBinStart)
+        && CreateHostUavBuffer(resources, *graph, EwLonBinCellsKey, fineU1Bytes, "Climate.EW.LonBinCells", false, ewBuffers.LonBinCells)
+        && CreateHostUavBuffer(resources, *graph, EwCellLonFracLatKey, fineF2Bytes, "Climate.EW.CellLonFracLat", false, ewBuffers.CellLonFracLat)
+        && CreateHostUavBuffer(resources, *graph, EwStommelCoeffKey, stommelCoeffBytes, "Climate.EW.StommelCoeff", false, ewBuffers.StommelCoeff)
+        && CreateGpuUavBuffer(resources, *graph, EwT0Key, fineF1Bytes, "Climate.EW.T0", ewBuffers.EwT0)
+        && CreateGpuUavBuffer(resources, *graph, EwWindStressKey, fineF2Bytes, "Climate.EW.WindStress", ewBuffers.EwWindStress)
+        && CreateGpuUavBuffer(resources, *graph, EwAnnualWindKey, fineF2Bytes, "Climate.EW.AnnualWind", ewBuffers.EwAnnualWind)
+        && CreateGpuUavBuffer(resources, *graph, EwWindScalarsKey, windScalarsBytes, "Climate.EW.WindScalars", ewBuffers.EwWindScalars)
+        && CreateGpuUavBuffer(resources, *graph, EwItczMonthlyKey, monthlyF1Bytes, "Climate.EW.ItczMonthly", ewBuffers.EwItczMonthly)
+        && CreateGpuUavBuffer(resources, *graph, SeaIceFracKey, fineF1Bytes, "Climate.EW.SeaIceFrac", ewBuffers.SeaIceFrac)
+        && CreateGpuUavBuffer(resources, *graph, UpwellingMDayKey, fineF1Bytes, "Climate.EW.UpwellingMDay", ewBuffers.UpwellingMDay)
+        && CreateGpuUavBuffer(resources, *graph, StommelPsiKey, fineF1Bytes, "Climate.EW.StommelPsi", ewBuffers.StommelPsi)
+        && CreateGpuUavBuffer(resources, *graph, TempMeanCKey, fineF1Bytes, "Climate.EW.TempMeanC", ewBuffers.TempMeanC)
+        && CreateGpuUavBuffer(resources, *graph, TempAmpCKey, fineF1Bytes, "Climate.EW.TempAmpC", ewBuffers.TempAmpC)
+        && CreateReadbackBuffer(resources, windScalarsBytes, "Climate.EW.WindScalars.Readback", ewBuffers.WindScalarsReadback)
+        && CreateReadbackBuffer(resources, fineF2Bytes, "Climate.EW.CellF2.Readback", ewBuffers.CellF2Readback);
+
+    if (!ewOk)
+    {
+        return false;
+    }
+
     const uint64_t statsBytes = static_cast<uint64_t>(k_LfpmGlobalStatsCount) * sizeof(float);
     const LfpmGpuUniforms zeroLfpmUniforms{};
     const std::span<const std::byte> lfpmUniformBytes
@@ -428,22 +508,11 @@ bool ClimateGpuContext::createBuffers()
         reinterpret_cast<const std::byte*>(&zeroLfpmUniforms),
         sizeof(zeroLfpmUniforms),
     };
-    const RhiBufferResourceData lfpmInit{ lfpmUniformBytes, 0u };
-    BufferCreateInfo lfpmUboInfo{};
-    lfpmUboInfo.Domain = ResourceDomain::CPUToGPU;
-    lfpmUboInfo.Usage = BufferUsageBits::ComputeShaderUBO;
-    lfpmUboInfo.Size = sizeof(LfpmGpuUniforms);
-    lfpmUboInfo.Name = "Climate.Moisture.LfpmUniforms";
-    rhi::ResourceFuture<GraphicsResource> lfpmUboReply =
-        resources.CreateBuffer(lfpmUboInfo, std::span{ &lfpmInit, 1u });
 
-    if (resources.Wait(lfpmUboReply, k_TimeoutNs) != rhi::FutureState::Complete)
+    if (!CreateHostRawUniformBuffer(resources, *graph, LfpmUniformsKey, lfpmUniformBytes, "Climate.Moisture.LfpmUniforms", moistureBuffers.Uniforms))
     {
         return false;
     }
-
-    moistureBuffers.Uniforms = lfpmUboReply.Get();
-    graph->Supply(LfpmUniformsKey, std::move(lfpmUboReply));
 
     return CreateHostUavBuffer(resources, *graph, LfpmDirSinLatKey, fineF4Bytes, "Climate.Moisture.DirSinLat", false, moistureBuffers.DirSinLat)
         && CreateHostUavBuffer(resources, *graph, LfpmEastElevKey, fineF4Bytes, "Climate.Moisture.EastElev", false, moistureBuffers.EastElev)
@@ -455,9 +524,9 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, LfpmLapNbr47Key, fineU4Bytes, "Climate.Moisture.LapNbr47", false, moistureBuffers.LapNbr47)
         && CreateHostUavBuffer(resources, *graph, LfpmLapGeom03Key, fineF4Bytes, "Climate.Moisture.LapGeom03", false, moistureBuffers.LapGeom03)
         && CreateHostUavBuffer(resources, *graph, LfpmLapGeom47Key, fineF4Bytes, "Climate.Moisture.LapGeom47", false, moistureBuffers.LapGeom47)
-        && CreateHostUavBuffer(resources, *graph, MonthlyTempCKey, monthlyF1Bytes, "Climate.Thermal.MonthlyTempC", false, moistureBuffers.MonthlyTempC)
-        && CreateHostUavBuffer(resources, *graph, MonthlyWindEastKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindEast", false, moistureBuffers.MonthlyWindEast)
-        && CreateHostUavBuffer(resources, *graph, MonthlyWindNorthKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindNorth", false, moistureBuffers.MonthlyWindNorth)
+        && CreateHostUavBuffer(resources, *graph, MonthlyTempCKey, monthlyF1Bytes, "Climate.Thermal.MonthlyTempC", true, moistureBuffers.MonthlyTempC)
+        && CreateHostUavBuffer(resources, *graph, MonthlyWindEastKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindEast", true, moistureBuffers.MonthlyWindEast)
+        && CreateHostUavBuffer(resources, *graph, MonthlyWindNorthKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindNorth", true, moistureBuffers.MonthlyWindNorth)
         && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMSKey, monthlyF1Bytes, "Climate.Moisture.MonthlyPrecipMS", true, moistureBuffers.MonthlyPrecipMS)
         && CreateHostUavBuffer(resources, *graph, MonthlyPrecipMYrKey, monthlyF1Bytes, "Climate.Moisture.MonthlyPrecipMYr", true, moistureBuffers.MonthlyPrecipMYr)
         && CreateHostUavBuffer(resources, *graph, MonthlyEvapMSKey, monthlyF1Bytes, "Climate.Moisture.MonthlyEvapMS", true, moistureBuffers.MonthlyEvapMS)
@@ -513,6 +582,44 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, block2Buffers.BicgScalars);
     (void)WaitAndDestroy(resources, block2Buffers.OuterXReadback);
     (void)WaitAndDestroy(resources, block2Buffers.ScalarsReadback);
+
+    (void)WaitAndDestroy(resources, ewBuffers.Uniforms);
+    (void)WaitAndDestroy(resources, ewBuffers.CellDirSinLat);
+    (void)WaitAndDestroy(resources, ewBuffers.CellBasisEast);
+    (void)WaitAndDestroy(resources, ewBuffers.CellBasisNorth);
+    (void)WaitAndDestroy(resources, ewBuffers.CellRingIdx);
+    (void)WaitAndDestroy(resources, ewBuffers.CellMaskFlags);
+    (void)WaitAndDestroy(resources, ewBuffers.IslandId);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeNbr);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeLenM);
+    (void)WaitAndDestroy(resources, ewBuffers.LapNbr03);
+    (void)WaitAndDestroy(resources, ewBuffers.LapNbr47);
+    (void)WaitAndDestroy(resources, ewBuffers.LapGeom03);
+    (void)WaitAndDestroy(resources, ewBuffers.LapGeom47);
+    (void)WaitAndDestroy(resources, ewBuffers.RingW0);
+    (void)WaitAndDestroy(resources, ewBuffers.RingW1Re);
+    (void)WaitAndDestroy(resources, ewBuffers.RingW1Im);
+    (void)WaitAndDestroy(resources, ewBuffers.RingW2Re);
+    (void)WaitAndDestroy(resources, ewBuffers.RingW2Im);
+    (void)WaitAndDestroy(resources, ewBuffers.TidalQ);
+    (void)WaitAndDestroy(resources, ewBuffers.RingStart);
+    (void)WaitAndDestroy(resources, ewBuffers.RingCells);
+    (void)WaitAndDestroy(resources, ewBuffers.LonBinStart);
+    (void)WaitAndDestroy(resources, ewBuffers.LonBinCells);
+    (void)WaitAndDestroy(resources, ewBuffers.CellLonFracLat);
+    (void)WaitAndDestroy(resources, ewBuffers.StommelCoeff);
+    (void)WaitAndDestroy(resources, ewBuffers.EwT0);
+    (void)WaitAndDestroy(resources, ewBuffers.EwWindStress);
+    (void)WaitAndDestroy(resources, ewBuffers.EwAnnualWind);
+    (void)WaitAndDestroy(resources, ewBuffers.EwWindScalars);
+    (void)WaitAndDestroy(resources, ewBuffers.EwItczMonthly);
+    (void)WaitAndDestroy(resources, ewBuffers.SeaIceFrac);
+    (void)WaitAndDestroy(resources, ewBuffers.UpwellingMDay);
+    (void)WaitAndDestroy(resources, ewBuffers.StommelPsi);
+    (void)WaitAndDestroy(resources, ewBuffers.TempMeanC);
+    (void)WaitAndDestroy(resources, ewBuffers.TempAmpC);
+    (void)WaitAndDestroy(resources, ewBuffers.WindScalarsReadback);
+    (void)WaitAndDestroy(resources, ewBuffers.CellF2Readback);
 
     (void)WaitAndDestroy(resources, moistureBuffers.Uniforms);
     (void)WaitAndDestroy(resources, moistureBuffers.DirSinLat);
@@ -591,19 +698,44 @@ namespace
         return true;
     }
 
-    bool CreateHostUniformBuffer(ResourceContext& resources,
-                                 loom::Graph& graph,
-                                 loom::ResourceKey<loom::Buffer> key,
-                                 const ClimateGpuUniforms& initial,
-                                 std::string_view name,
-                                 GraphicsResource& out_handle)
+    bool CreateGpuUavBuffer(ResourceContext& resources,
+                            loom::Graph& graph,
+                            loom::ResourceKey<loom::Buffer> key,
+                            uint64_t byte_size,
+                            std::string_view name,
+                            GraphicsResource& out_handle)
     {
-        const std::span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(&initial), sizeof(initial) };
-        const RhiBufferResourceData init{ bytes, 0u };
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        info.Size = byte_size;
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << std::format("PlanetClimate GPU: CreateGpuUavBuffer('{}') failed\n", name);
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool CreateHostRawUniformBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    std::span<const std::byte> initial,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle)
+    {
+        const RhiBufferResourceData init{ initial, 0u };
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::CPUToGPU;
         info.Usage = BufferUsageBits::ComputeShaderUBO;
-        info.Size = sizeof(initial);
+        info.Size = initial.size_bytes();
         info.Name = name;
 
         rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
@@ -617,6 +749,17 @@ namespace
         out_handle = reply.Get();
         graph.Supply(key, std::move(reply));
         return true;
+    }
+
+    bool CreateHostUniformBuffer(ResourceContext& resources,
+                                 loom::Graph& graph,
+                                 loom::ResourceKey<loom::Buffer> key,
+                                 const ClimateGpuUniforms& initial,
+                                 std::string_view name,
+                                 GraphicsResource& out_handle)
+    {
+        const std::span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(&initial), sizeof(initial) };
+        return CreateHostRawUniformBuffer(resources, graph, key, bytes, name, out_handle);
     }
 
     bool CreateReadbackBuffer(ResourceContext& resources,

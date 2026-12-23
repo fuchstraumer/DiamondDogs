@@ -73,6 +73,47 @@ struct ClimateBlock2GpuBuffers
     GraphicsResource ScalarsReadback;
 };
 
+struct ClimateEnergyWindsGpuBuffers
+{
+    GraphicsResource Uniforms;
+    GraphicsResource CellDirSinLat;
+    GraphicsResource CellBasisEast;
+    GraphicsResource CellBasisNorth;
+    GraphicsResource CellRingIdx;
+    GraphicsResource CellMaskFlags;
+    GraphicsResource IslandId;
+    GraphicsResource EdgeNbr;
+    GraphicsResource EdgeLenM;
+    GraphicsResource LapNbr03;
+    GraphicsResource LapNbr47;
+    GraphicsResource LapGeom03;
+    GraphicsResource LapGeom47;
+    GraphicsResource RingW0;
+    GraphicsResource RingW1Re;
+    GraphicsResource RingW1Im;
+    GraphicsResource RingW2Re;
+    GraphicsResource RingW2Im;
+    GraphicsResource TidalQ;
+    GraphicsResource RingStart;
+    GraphicsResource RingCells;
+    GraphicsResource LonBinStart;
+    GraphicsResource LonBinCells;
+    GraphicsResource CellLonFracLat;
+    GraphicsResource StommelCoeff;
+    GraphicsResource EwT0;
+    GraphicsResource EwWindStress;
+    GraphicsResource EwAnnualWind;
+    GraphicsResource EwWindScalars;
+    GraphicsResource EwItczMonthly;
+    GraphicsResource SeaIceFrac;
+    GraphicsResource UpwellingMDay;
+    GraphicsResource StommelPsi;
+    GraphicsResource TempMeanC;
+    GraphicsResource TempAmpC;
+    GraphicsResource WindScalarsReadback;
+    GraphicsResource CellF2Readback;
+};
+
 struct ClimateMoistureGpuBuffers
 {
     GraphicsResource Uniforms;
@@ -123,6 +164,7 @@ public:
     [[nodiscard]] const ClimateGpuGraphLayout& Layout() const noexcept;
     [[nodiscard]] const ClimateScalarGpuBuffers& ScalarBuffers() const noexcept;
     [[nodiscard]] const ClimateBlock2GpuBuffers& Block2Buffers() const noexcept;
+    [[nodiscard]] const ClimateEnergyWindsGpuBuffers& EnergyWindsBuffers() const noexcept;
     [[nodiscard]] const ClimateMoistureGpuBuffers& MoistureBuffers() const noexcept;
     [[nodiscard]] loom::Graph& Graph() noexcept;
     [[nodiscard]] ResourceContext& Resources() noexcept;
@@ -130,6 +172,7 @@ public:
     [[nodiscard]] bool UploadBytes(GraphicsResource dst, std::span<const std::byte> src);
     [[nodiscard]] bool UploadFloats(GraphicsResource dst, std::span<const float> src);
     [[nodiscard]] bool UploadUints(GraphicsResource dst, std::span<const uint32_t> src);
+    [[nodiscard]] bool UploadInts(GraphicsResource dst, std::span<const int32_t> src);
     [[nodiscard]] bool UploadUniform(GraphicsResource dst, const ClimateGpuUniforms& uniform);
     [[nodiscard]] bool ReadbackFloats(GraphicsResource src,
                                       GraphicsResource staging,
@@ -146,6 +189,7 @@ private:
     ClimateGpuGraphLayout layout;
     ClimateScalarGpuBuffers scalarBuffers;
     ClimateBlock2GpuBuffers block2Buffers;
+    ClimateEnergyWindsGpuBuffers ewBuffers;
     ClimateMoistureGpuBuffers moistureBuffers;
     bool initialized{ false };
 };

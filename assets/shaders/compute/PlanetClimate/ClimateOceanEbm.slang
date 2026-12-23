@@ -14,7 +14,7 @@ struct ClimateEnergyWindsUniforms
     uint PartialCount;
     uint MonthIndex;
 
-    uint Flags;             // bit 0: PinFirstCell, bit 1: TidalLock, bit 2: HasOcean, bit 3: HasWinds
+    uint Flags;             // bit 0: PinFirstCell, bit 1: TidalLock, bit 2: HasOcean, bit 3: HasWinds, bit 4: IceStartCold
     uint BandCount;
     uint IslandCount;
     uint ActiveIslandId;
@@ -54,6 +54,7 @@ internal static const uint k_EwFlagPinFirstCell = 1u;
 internal static const uint k_EwFlagTidalLock = 2u;
 internal static const uint k_EwFlagHasOcean = 4u;
 internal static const uint k_EwFlagHasWinds = 8u;
+internal static const uint k_EwFlagIceStartCold = 16u;
 
 internal static const uint k_EwMonths = 12u;
 internal static const uint k_EwLonBins = 72u;
@@ -196,10 +197,10 @@ RWStructuredBuffer<float> EwUpwellReturnWOut;
 StructuredBuffer<float2> EwUpwellSumsIn;
 [ls_resource_tags("Access:WriteOnly SameAs:EwUpwellSums")]
 RWStructuredBuffer<float2> EwUpwellSumsOut;
-[ls_resource_tags("Access:WriteOnly SameAs:EwPartialF2")]
-RWStructuredBuffer<float2> EwPartialF2Out;
-[ls_resource_tags("SameAs:EwPartialF2")]
-StructuredBuffer<float2> EwPartialF2In;
+[ls_resource_tags("Access:WriteOnly SameAs:EwPartialF4")]
+RWStructuredBuffer<float4> EwPartialF4Out;
+[ls_resource_tags("SameAs:EwPartialF4")]
+StructuredBuffer<float4> EwPartialF4In;
 
 [ls_resource_tags("SameAs:EwTempSlMonthly")]
 StructuredBuffer<float> EwTempSlMonthlyIn;
@@ -226,11 +227,13 @@ StructuredBuffer<float> EwSmoothItczIn;
 [ls_resource_tags("Access:WriteOnly SameAs:EwSmoothItcz")]
 RWStructuredBuffer<float> EwSmoothItczOut;
 [ls_resource_tags("SameAs:EwWindScalars")]
-StructuredBuffer<float4> EwWindScalarsIn;       // (eqMinusPole/zonalWeight, globalMeanT, meanIceFrac, pad)
-[ls_resource_tags("Access:WriteOnly SameAs:EwWindScalars")]
-RWStructuredBuffer<float4> EwWindScalarsOut;
+StructuredBuffer<float4> EwWindScalarsIn;       // (zonalWeight, globalMeanT, meanIceFrac, pad)
+[ls_resource_tags("SameAs:EwWindScalars")]
+RWStructuredBuffer<float4> EwWindScalarsRW;
 [ls_resource_tags("SameAs:EwStommelCombine")]
 StructuredBuffer<float> EwStommelCoeffIn;       // 12 island coefficients
+[ls_resource_tags("Access:WriteOnly SameAs:EwItczMonthly")]
+RWStructuredBuffer<float> EwItczMonthlyOut;     // [month * CellCount + cell]
 
 // Shared Thermal/Winds/Ocean -> Moisture GPU Buffer Contract (month-major m * N + i).
 [ls_resource_tags("SameAs:MonthlyTempC")]
@@ -258,8 +261,31 @@ RWStructuredBuffer<float> TempMeanCOut;
 [ls_resource_tags("Access:WriteOnly SameAs:TempAmpC")]
 RWStructuredBuffer<float> TempAmpCOut;
 
-// Optional Stommel island basis combine slot (bound per island or zero).
+// Stommel island basis bank [12 * CellCount] (stored once on A3, reused on A9).
+[ls_resource_tags("SameAs:EwStommelBasis")]
 StructuredBuffer<float> EwStommelBasisIn;
+[ls_resource_tags("SameAs:EwStommelBasis")]
+RWStructuredBuffer<float> EwStommelBasisRW;
+
+internal float2 EwWorkgroupSumFloat2(float2 value, uint gtid)
+{
+    const float sx = SolverWorkgroupSumFloat(value.x, gtid);
+    GroupMemoryBarrierWithGroupSync();
+    const float sy = SolverWorkgroupSumFloat(value.y, gtid);
+    return float2(sx, sy);
+}
+
+internal float4 EwWorkgroupSumFloat4(float4 value, uint gtid)
+{
+    const float sx = SolverWorkgroupSumFloat(value.x, gtid);
+    GroupMemoryBarrierWithGroupSync();
+    const float sy = SolverWorkgroupSumFloat(value.y, gtid);
+    GroupMemoryBarrierWithGroupSync();
+    const float sz = SolverWorkgroupSumFloat(value.z, gtid);
+    GroupMemoryBarrierWithGroupSync();
+    const float sw = SolverWorkgroupSumFloat(value.w, gtid);
+    return float4(sx, sy, sz, sw);
+}
 
 internal bool EwIsConnectedOcean(uint flags)
 {
@@ -358,6 +384,48 @@ internal float2 EwTangentDivergence(uint cell, StructuredBuffer<float2> vec_in, 
     }
 
     return float2(fluxSum / EwUniforms.CellAreaM2, 0.0f);
+}
+
+// =============================================================================
+// 0. Initial Picard state & zonal pressure (A2)
+// =============================================================================
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    const uint n = EwUniforms.CellCount;
+    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const bool iceCold = (EwUniforms.Flags & k_EwFlagIceStartCold) != 0u;
+    const float initAlbedo = iceCold ? k_EwAlbedoIce : (isOcean ? k_EwAlbedoOcean : k_EwAlbedoLand);
+
+    [unroll]
+    for (uint m = 0u; m < k_EwMonths; ++m)
+    {
+        EwAlbedoMonthlyRW[m * n + i] = initAlbedo;
+    }
+
+    SeaIceFracOut[i] = iceCold ? 1.0f : 0.0f;
+    EwT0Out[i] = 15.0f;
+    EwT1Out[i] = float2(0.0f, 0.0f);
+    EwT2Out[i] = float2(0.0f, 0.0f);
+
+    float pZonal = 0.0f;
+
+    if ((EwUniforms.Flags & k_EwFlagTidalLock) == 0u)
+    {
+        pZonal = EwZonalPressureTemplate(EwCellLonFracLatIn[i].y,
+                                         EwUniforms.HadleyWidthDeg,
+                                         EwUniforms.BandCount);
+    }
+
+    EwPressureOut[i] = pZonal;
 }
 
 // =============================================================================
@@ -476,7 +544,8 @@ void StommelCurlAndUpwellCS(uint3 tid : SV_DispatchThreadID)
 
     if (!EwIsStommelOcean(flags) || (((EwUniforms.Flags & k_EwFlagPinFirstCell) != 0u) && i == 0u))
     {
-        EwF0Out[i] = 0.0f;
+        ScalarOuterBOut[i] = 0.0f;
+        ScalarOuterXRW[i] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -499,7 +568,8 @@ void StommelCurlAndUpwellCS(uint3 tid : SV_DispatchThreadID)
 
     const float curl = fluxSum / EwUniforms.CellAreaM2;
     const float rowScale = EwUniforms.CellAreaM2 / max(EwUniforms.FrictionR, 1e-12f);
-    EwF0Out[i] = (curl / k_EwRhoOcean) * rowScale;
+    ScalarOuterBOut[i] = (curl / k_EwRhoOcean) * rowScale;
+    ScalarOuterXRW[i] = float2(0.0f, 0.0f);
 }
 
 [shader("compute")]
@@ -617,10 +687,10 @@ void StommelAssembleCS(uint3 tid : SV_DispatchThreadID)
     ActiveMaskOut[i] = 1u;
 }
 
-// Writes Dirichlet lift (pk = 1.0 on island_id) into ScalarOuterXOut & ScalarOuterBOut.
+// Copies solved psi0 from ScalarOuterX into StommelPsi (masked to Stommel ocean).
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void StommelInitBasisCS(uint3 tid : SV_DispatchThreadID, uniform uint island_id)
+void StommelCopyPsi0CS(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
 
@@ -629,14 +699,14 @@ void StommelInitBasisCS(uint3 tid : SV_DispatchThreadID, uniform uint island_id)
         return;
     }
 
-    const float v = (EwIslandIdIn[i] == int(island_id)) ? 1.0f : 0.0f;
-    ScalarOuterXRW[i] = float2(v, 0.0f);
-    EwF0Out[i] = v;
+    const float2 v = ScalarOuterXIn[i];
+    StommelPsiRW[i] = EwIsStommelOcean(EwCellMaskFlagsIn[i]) ? (v.x + v.y) : 0.0f;
 }
 
+// Writes Dirichlet lift (pk = 1.0 on ActiveIslandId) into ScalarOuterXRW & ScalarOuterBOut.
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void StommelAccumBasisCS(uint3 tid : SV_DispatchThreadID, uniform uint coeff_index)
+void StommelInitBasisCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
 
@@ -645,14 +715,56 @@ void StommelAccumBasisCS(uint3 tid : SV_DispatchThreadID, uniform uint coeff_ind
         return;
     }
 
-    if (EwIsStommelOcean(EwCellMaskFlagsIn[i]))
+    const float v = (EwIslandIdIn[i] == int(EwUniforms.ActiveIslandId)) ? 1.0f : 0.0f;
+    ScalarOuterXRW[i] = float2(v, 0.0f);
+    ScalarOuterBOut[i] = v;
+}
+
+// Stores solved island basis pk into EwStommelBasisRW[(ActiveIslandId - 1) * N + i].
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void StommelStoreBasisCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
     {
-        StommelPsiRW[i] += EwStommelCoeffIn[coeff_index] * EwStommelBasisIn[i];
+        return;
     }
-    else
+
+    const uint slot = (EwUniforms.ActiveIslandId - 1u) * EwUniforms.CellCount + i;
+    const float2 v = ScalarOuterXIn[i];
+    EwStommelBasisRW[slot] = v.x + v.y;
+}
+
+// Combines cached island basis solutions into StommelPsiRW (which starts with psi0).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void StommelCombineBasisCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    if (!EwIsStommelOcean(EwCellMaskFlagsIn[i]))
     {
         StommelPsiRW[i] = 0.0f;
+        return;
     }
+
+    float psi = StommelPsiRW[i];
+    const uint n = EwUniforms.CellCount;
+    const uint count = EwUniforms.IslandCount;
+
+    for (uint k = 0u; k < count; ++k)
+    {
+        psi += EwStommelCoeffIn[k] * EwStommelBasisIn[k * n + i];
+    }
+
+    StommelPsiRW[i] = psi;
 }
 
 [shader("compute")]
@@ -796,11 +908,11 @@ void EbmUpwellPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
         EwUpwellReturnWOut[i] = retW;
     }
 
-    const float2 sum = SolverWorkgroupSumDf(float2(cool, retW), gtid.x);
+    const float2 sum = EwWorkgroupSumFloat2(float2(cool, retW), gtid.x);
 
     if (gtid.x == 0u)
     {
-        EwPartialF2Out[gid.x] = sum;
+        EwPartialF4Out[gid.x] = float4(sum.x, sum.y, 0.0f, 0.0f);
     }
 }
 
@@ -808,7 +920,14 @@ void EbmUpwellPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
 [numthreads(256, 1, 1)]
 void EbmUpwellFinishCS(uint3 gtid : SV_GroupThreadID)
 {
-    const float2 sum = SolverFinishSumDf(EwPartialF2In, EwUniforms.PartialCount, gtid.x);
+    float2 acc = float2(0.0f, 0.0f);
+
+    for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
+    {
+        acc += EwPartialF4In[idx].xy;
+    }
+
+    const float2 sum = EwWorkgroupSumFloat2(acc, gtid.x);
 
     if (gtid.x == 0u)
     {
@@ -967,6 +1086,23 @@ void EbmAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     ScalarOff03Out[i] = off03;
     ScalarOff47Out[i] = off47;
     ActiveMaskOut[i] = 1u;
+    ScalarOuterBOut[i] = EwF0In[i] - EwUniforms.GreenhouseA + EwUpwellRhsIn[i];
+    ScalarOuterXRW[i] = float2(EwT0In[i], 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void EbmStoreT0CS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    const float2 v = ScalarOuterXIn[i];
+    EwT0Out[i] = v.x + v.y;
 }
 
 [shader("compute")]
@@ -993,6 +1129,41 @@ void EbmAssembleBlock2CS(uint3 tid : SV_DispatchThreadID)
     Nbr47Out[i] = nbr47;
     BlockOff00_03Out[i] = off03;
     BlockOff00_47Out[i] = off47;
+
+    const bool firstHarmonic = (EwUniforms.Harmonic < 1.5f);
+    BlockOuterBOut[i] = firstHarmonic ? EwF1In[i] : EwF2In[i];
+    const float2 warmT = firstHarmonic ? EwT1In[i] : EwT2In[i];
+    BlockOuterXRW[i] = float4(warmT.x, 0.0f, warmT.y, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void EbmStoreT1CS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 v = BlockOuterXIn[i];
+    EwT1Out[i] = float2(v.x + v.y, v.z + v.w);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void EbmStoreT2CS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    const float4 v = BlockOuterXIn[i];
+    EwT2Out[i] = float2(v.x + v.y, v.z + v.w);
 }
 
 // =============================================================================
@@ -1065,7 +1236,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 
     if (gtid.x == 0u)
     {
-        EwPartialF2Out[gid.x] = float2(totalIce, 0.0f);
+        EwPartialF4Out[gid.x] = float4(totalIce, 0.0f, 0.0f, 0.0f);
     }
 }
 
@@ -1073,11 +1244,18 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 [numthreads(256, 1, 1)]
 void AlbedoUpdateFinishCS(uint3 gtid : SV_GroupThreadID)
 {
-    const float2 total = SolverFinishSumDf(EwPartialF2In, EwUniforms.PartialCount, gtid.x);
+    float acc = 0.0f;
+
+    for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
+    {
+        acc += EwPartialF4In[idx].x;
+    }
+
+    const float total = SolverWorkgroupSumFloat(acc, gtid.x);
 
     if (gtid.x == 0u)
     {
         const float denom = max(12.0f * float(EwUniforms.CellCount), 1.0f);
-        EwWindScalarsOut[0] = float4(EwWindScalarsIn[0].x, EwWindScalarsIn[0].y, total.x / denom, 0.0f);
+        EwWindScalarsRW[0].z = total / denom;
     }
 }

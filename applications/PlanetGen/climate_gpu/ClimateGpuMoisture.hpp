@@ -11,6 +11,7 @@
 namespace loom
 {
 class GraphBuilder;
+class SequenceBuilder;
 }
 
 namespace planet::climate::gpu
@@ -23,11 +24,6 @@ inline constexpr loom::PassGroupKey ClimateLfpmGeomGroup{ "Climate.Moisture.Grou
 inline constexpr loom::PassGroupKey ClimateLfpmMonthAssembleGroup{ "Climate.Moisture.Group.MonthAssemble" };
 inline constexpr loom::PassGroupKey ClimateLfpmMonthPostGroup{ "Climate.Moisture.Group.MonthPost" };
 inline constexpr loom::PassGroupKey ClimateLfpmAnnualGroup{ "Climate.Moisture.Group.Annual" };
-
-// Shared Thermal/Winds -> Moisture buffer keys (month-major m * N + i).
-inline constexpr loom::ResourceKey<loom::Buffer> MonthlyTempCKey{ "Climate.Thermal.MonthlyTempC" };
-inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindEastKey{ "Climate.Winds.MonthlyWindEast" };
-inline constexpr loom::ResourceKey<loom::Buffer> MonthlyWindNorthKey{ "Climate.Winds.MonthlyWindNorth" };
 
 // Moisture static mesh & uniform keys.
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmUniformsKey{ "Climate.Moisture.LfpmUniforms" };
@@ -99,12 +95,21 @@ void PackLfpmStaticInputsForGpu(const SphereMeshFV& mesh,
                                 const ClimateMask& mask,
                                 LfpmStaticMeshInputs& out_inputs);
 
-/** Declares moisture buffers and emits the 4 GPU LFPM pass groups into `graph`. */
-void BuildClimateMoisturePassGroups(loom::GraphBuilder& graph,
-                                    int32_t cell_count,
-                                    int32_t partial_count,
-                                    const ClimateBlock2LevelKeys& block2_top,
-                                    const ClimateScalarLevelKeys& scalar_top);
+/** Declares moisture buffers on `graph`. */
+void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,
+                                   int32_t cell_count,
+                                   int32_t partial_count);
+
+/** Emits GPU LFPM pre-solve (Geom, MonthAssemble) pass groups into `seq`. */
+void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
+                                       loom::SequenceBuilder& seq,
+                                       int32_t cell_count,
+                                       const ClimateBlock2LevelKeys& block2_top);
+
+/** Emits GPU LFPM post-solve (MonthPost, Annual) pass groups into `seq`. */
+void EmitClimateMoisturePostSolveGroups(loom::GraphBuilder& graph,
+                                        loom::SequenceBuilder& seq,
+                                        int32_t cell_count);
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_CLIMATE_GPU_MOISTURE_HPP

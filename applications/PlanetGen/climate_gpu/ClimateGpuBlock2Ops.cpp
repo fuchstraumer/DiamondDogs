@@ -578,7 +578,6 @@ namespace
                         {
                             pass.Shader("ClimateSphere", "Block2RefineResidualCS");
                             pass.BindByName(sc::Block2RefineResidualCS::Bindings);
-                            pass.BindFrameStart("BlockOuterXIn", ClimateBlock2OuterXKey);
                             pass.DispatchThreads(cells, 1, 1);
                         });
         Block2EmitDotProduct(user_data,

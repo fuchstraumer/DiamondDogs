@@ -24,7 +24,6 @@ namespace
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
     constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
-    constexpr loom::SequenceKey k_MoistureSequence{ "Climate.Moisture" };
 
     constexpr loom::ResourceKey<loom::Buffer> k_LfpmScratchOuterXKey{ "Climate.Moisture.ScratchOuterX" };
 
@@ -153,11 +152,9 @@ void PackLfpmStaticInputsForGpu(const SphereMeshFV& mesh,
     }
 }
 
-void BuildClimateMoisturePassGroups(loom::GraphBuilder& graph,
-                                    int32_t cell_count,
-                                    int32_t partial_count,
-                                    const ClimateBlock2LevelKeys& block2_top,
-                                    const ClimateScalarLevelKeys& scalar_top)
+void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,
+                                   int32_t cell_count,
+                                   int32_t partial_count)
 {
     const int64_t n = static_cast<int64_t>(cell_count);
     const int64_t f1Bytes = n * static_cast<int64_t>(sizeof(float));
@@ -207,141 +204,154 @@ void BuildClimateMoisturePassGroups(loom::GraphBuilder& graph,
     DeclarePersistent(graph, LfpmWbPartialKey, wbPartialBytes);
     DeclarePersistent(graph, LfpmAnnualPartialKey, annPartialBytes);
     ImportBuffer(graph, LfpmGlobalStatsKey, statsBytes);
+}
 
-    graph.AddSequence(k_MoistureSequence, [&](loom::SequenceBuilder& seq)
+void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
+                                       loom::SequenceBuilder& seq,
+                                       int32_t cell_count,
+                                       const ClimateBlock2LevelKeys& block2_top)
+{
     {
+        loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmGeomGroup);
+        const auto buildStormGeom = [cell_count](loom::DispatchBuilder& pass)
         {
-            loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmGeomGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StormGeom"),
-                            k_Trigger,
-                            k_Queue,
-                            [cell_count](loom::DispatchBuilder& pass)
-                            {
-                                pass.Shader("ClimateSphere", "LfpmStormGeomCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
-                                pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
-                                pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
-                                pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
-                                pass.Bind("LfpmStormGeomOut", LfpmStormGeomKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(cell_count, 1, 1);
-                            });
-        }
+            pass.Shader("ClimateSphere", "LfpmStormGeomCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
+            pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
+            pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
+            pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
+            pass.Bind("LfpmStormGeomOut", LfpmStormGeomKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StormGeom"),
+                        k_Trigger,
+                        k_Queue,
+                        buildStormGeom);
+    }
 
+    {
+        loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthAssembleGroup);
+        const auto buildBaro = [cell_count](loom::DispatchBuilder& pass)
         {
-            loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthAssembleGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.BaroclinicIndex"),
-                            k_Trigger,
-                            k_Queue,
-                            [cell_count](loom::DispatchBuilder& pass)
-                            {
-                                pass.Shader("ClimateSphere", "LfpmBaroclinicIndexCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
-                                pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
-                                pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
-                                pass.Bind("MonthlyTempCIn", MonthlyTempCKey);
-                                pass.Bind("LfpmStormGeomIn", LfpmStormGeomKey);
-                                pass.Bind("LfpmBaroStateOut", LfpmBaroStateKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(cell_count, 1, 1);
-                            });
+            pass.Shader("ClimateSphere", "LfpmBaroclinicIndexCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
+            pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
+            pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
+            pass.BindFrameStart("MonthlyTempCIn", MonthlyTempCKey);
+            pass.Bind("LfpmStormGeomIn", LfpmStormGeomKey);
+            pass.Bind("LfpmBaroStateOut", LfpmBaroStateKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.BaroclinicIndex"),
+                        k_Trigger,
+                        k_Queue,
+                        buildBaro);
 
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.Assemble"),
-                            k_Trigger,
-                            k_Queue,
-                            [cell_count, block2_top, scalar_top](loom::DispatchBuilder& pass)
-                            {
-                                (void)scalar_top;
-                                pass.Shader("ClimateSphere", "LfpmAssembleCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
-                                pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
-                                pass.Bind("LfpmNorthMaskIn", LfpmNorthMaskKey);
-                                pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
-                                pass.Bind("LfpmEdgeLenMIn", LfpmEdgeLenMKey);
-                                pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
-                                pass.Bind("LfpmLapNbr03In", LfpmLapNbr03Key);
-                                pass.Bind("LfpmLapNbr47In", LfpmLapNbr47Key);
-                                pass.Bind("LfpmLapGeom03In", LfpmLapGeom03Key);
-                                pass.Bind("LfpmLapGeom47In", LfpmLapGeom47Key);
-                                pass.Bind("MonthlyTempCIn", MonthlyTempCKey);
-                                pass.Bind("MonthlyWindEastIn", MonthlyWindEastKey);
-                                pass.Bind("MonthlyWindNorthIn", MonthlyWindNorthKey);
-                                pass.Bind("LfpmStormGeomIn", LfpmStormGeomKey);
-                                pass.Bind("LfpmBaroStateIn", LfpmBaroStateKey);
-                                pass.Bind("BlockDiagOut", block2_top.Diag, loom::AccessModifier::WriteOnly);
-                                pass.Bind("Nbr03Out", block2_top.Nbr03, loom::AccessModifier::WriteOnly);
-                                pass.Bind("Nbr47Out", block2_top.Nbr47, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOff00_03Out", block2_top.Off00_03, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOff00_47Out", block2_top.Off00_47, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOff11_03Out", block2_top.Off11_03, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOff11_47Out", block2_top.Off11_47, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOuterBOut", ClimateBlock2OuterBKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("BlockOuterXRW", k_LfpmScratchOuterXKey);
-                                pass.Bind("LfpmCellStateOut", LfpmCellStateKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("MonthlyEvapMSOut", MonthlyEvapMSKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(cell_count, 1, 1);
-                            });
-        }
-
+        const auto buildAssemble = [cell_count, block2_top](loom::DispatchBuilder& pass)
         {
-            loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthPostGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.PrecipPost"),
-                            k_Trigger,
-                            k_Queue,
-                            [cell_count](loom::DispatchBuilder& pass)
-                            {
-                                pass.Shader("ClimateSphere", "LfpmPrecipPostCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("BlockOuterXIn", ClimateBlock2OuterXKey);
-                                pass.Bind("LfpmCellStateIn", LfpmCellStateKey);
-                                pass.Bind("MonthlyPrecipMSOut", MonthlyPrecipMSKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("MonthlyPrecipMYrOut", MonthlyPrecipMYrKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("MonthlyVapourFluxOut", MonthlyVapourFluxKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("MonthlyCloudFluxOut", MonthlyCloudFluxKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("LfpmWbPartialOut", LfpmWbPartialKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(cell_count, 1, 1);
-                            });
-        }
+            pass.Shader("ClimateSphere", "LfpmAssembleCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
+            pass.Bind("LfpmEastElevIn", LfpmEastElevKey);
+            pass.Bind("LfpmNorthMaskIn", LfpmNorthMaskKey);
+            pass.Bind("LfpmEdgeNbrIn", LfpmEdgeNbrKey);
+            pass.Bind("LfpmEdgeLenMIn", LfpmEdgeLenMKey);
+            pass.Bind("LfpmEdgeDistMIn", LfpmEdgeDistMKey);
+            pass.Bind("LfpmLapNbr03In", LfpmLapNbr03Key);
+            pass.Bind("LfpmLapNbr47In", LfpmLapNbr47Key);
+            pass.Bind("LfpmLapGeom03In", LfpmLapGeom03Key);
+            pass.Bind("LfpmLapGeom47In", LfpmLapGeom47Key);
+            pass.BindFrameStart("MonthlyTempCIn", MonthlyTempCKey);
+            pass.BindFrameStart("MonthlyWindEastIn", MonthlyWindEastKey);
+            pass.BindFrameStart("MonthlyWindNorthIn", MonthlyWindNorthKey);
+            pass.Bind("LfpmStormGeomIn", LfpmStormGeomKey);
+            pass.Bind("LfpmBaroStateIn", LfpmBaroStateKey);
+            pass.Bind("BlockDiagOut", block2_top.Diag, loom::AccessModifier::WriteOnly);
+            pass.Bind("Nbr03Out", block2_top.Nbr03, loom::AccessModifier::WriteOnly);
+            pass.Bind("Nbr47Out", block2_top.Nbr47, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOff00_03Out", block2_top.Off00_03, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOff00_47Out", block2_top.Off00_47, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOff11_03Out", block2_top.Off11_03, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOff11_47Out", block2_top.Off11_47, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOuterBOut", ClimateBlock2OuterBKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("BlockOuterXRW", k_LfpmScratchOuterXKey);
+            pass.Bind("LfpmCellStateOut", LfpmCellStateKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("MonthlyEvapMSOut", MonthlyEvapMSKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.Assemble"),
+                        k_Trigger,
+                        k_Queue,
+                        buildAssemble);
+    }
+}
 
+void EmitClimateMoisturePostSolveGroups(loom::GraphBuilder& graph,
+                                        loom::SequenceBuilder& seq,
+                                        int32_t cell_count)
+{
+    {
+        loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmMonthPostGroup);
+        const auto buildPrecipPost = [cell_count](loom::DispatchBuilder& pass)
         {
-            loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmAnnualGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.AnnualReduce"),
-                            k_Trigger,
-                            k_Queue,
-                            [cell_count](loom::DispatchBuilder& pass)
-                            {
-                                pass.Shader("ClimateSphere", "LfpmAnnualReduceCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
-                                pass.Bind("LfpmNorthMaskIn", LfpmNorthMaskKey);
-                                pass.Bind("MonthlyTempCIn", MonthlyTempCKey);
-                                pass.Bind("MonthlyPrecipMSIn", MonthlyPrecipMSKey);
-                                pass.Bind("MonthlyEvapMSIn", MonthlyEvapMSKey);
-                                pass.Bind("PrecipAnnualMYrOut", PrecipAnnualMYrKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("EvapAnnualMYrOut", EvapAnnualMYrKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("PetAnnualMYrOut", PetAnnualMYrKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("FloodRainShareOut", FloodRainShareKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("SeasonalityIndexOut", SeasonalityIndexKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("AridityIndexOut", AridityIndexKey, loom::AccessModifier::WriteOnly);
-                                pass.Bind("LfpmAnnualPartialOut", LfpmAnnualPartialKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(cell_count, 1, 1);
-                            });
+            pass.Shader("ClimateSphere", "LfpmPrecipPostCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("BlockOuterXIn", ClimateBlock2OuterXKey);
+            pass.Bind("LfpmCellStateIn", LfpmCellStateKey);
+            pass.Bind("MonthlyPrecipMSOut", MonthlyPrecipMSKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("MonthlyPrecipMYrOut", MonthlyPrecipMYrKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("MonthlyVapourFluxOut", MonthlyVapourFluxKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("MonthlyCloudFluxOut", MonthlyCloudFluxKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("LfpmWbPartialOut", LfpmWbPartialKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.PrecipPost"),
+                        k_Trigger,
+                        k_Queue,
+                        buildPrecipPost);
+    }
 
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StatsReduce"),
-                            k_Trigger,
-                            k_Queue,
-                            [](loom::DispatchBuilder& pass)
-                            {
-                                pass.Shader("ClimateSphere", "LfpmStatsReduceCS");
-                                pass.Bind("LfpmParams", LfpmUniformsKey);
-                                pass.Bind("LfpmAnnualPartialIn", LfpmAnnualPartialKey);
-                                pass.Bind("LfpmWbPartialIn", LfpmWbPartialKey);
-                                pass.Bind("LfpmGlobalStatsOut", LfpmGlobalStatsKey, loom::AccessModifier::WriteOnly);
-                                pass.DispatchThreads(256, 1, 1);
-                            });
-        }
-    });
+    {
+        loom::PassGroupScope scope = seq.OpenGroup(ClimateLfpmAnnualGroup);
+        const auto buildAnnualReduce = [cell_count](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmAnnualReduceCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmDirSinLatIn", LfpmDirSinLatKey);
+            pass.Bind("LfpmNorthMaskIn", LfpmNorthMaskKey);
+            pass.Bind("MonthlyTempCIn", MonthlyTempCKey);
+            pass.Bind("MonthlyPrecipMSIn", MonthlyPrecipMSKey);
+            pass.Bind("MonthlyEvapMSIn", MonthlyEvapMSKey);
+            pass.Bind("PrecipAnnualMYrOut", PrecipAnnualMYrKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EvapAnnualMYrOut", EvapAnnualMYrKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("PetAnnualMYrOut", PetAnnualMYrKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("FloodRainShareOut", FloodRainShareKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("SeasonalityIndexOut", SeasonalityIndexKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("AridityIndexOut", AridityIndexKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("LfpmAnnualPartialOut", LfpmAnnualPartialKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.AnnualReduce"),
+                        k_Trigger,
+                        k_Queue,
+                        buildAnnualReduce);
+
+        const auto buildStatsReduce = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmStatsReduceCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmAnnualPartialIn", LfpmAnnualPartialKey);
+            pass.Bind("LfpmWbPartialIn", LfpmWbPartialKey);
+            pass.Bind("LfpmGlobalStatsOut", LfpmGlobalStatsKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(256, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.StatsReduce"),
+                        k_Trigger,
+                        k_Queue,
+                        buildStatsReduce);
+    }
 }
 
 namespace

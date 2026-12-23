@@ -582,7 +582,6 @@ namespace
                         {
                             pass.Shader("ClimateSphere", "ScalarRefineResidualCS");
                             pass.BindByName(sc::ScalarRefineResidualCS::Bindings);
-                            pass.BindFrameStart("ScalarOuterXIn", ClimateScalarOuterXKey);
                             pass.DispatchThreads(cells, 1, 1);
                         });
         ScalarEmitDotProduct(user_data,
