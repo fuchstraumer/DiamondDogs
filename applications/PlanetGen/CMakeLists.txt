@@ -138,3 +138,48 @@ target_link_libraries(PlanetPatchExtract PRIVATE planet_patch)
 target_compile_definitions(PlanetPatchExtract PRIVATE "NOMINMAX")
 set_target_properties(PlanetPatchExtract PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
+
+# Pure-CPU spherical climate library (no RHI, no Vulkan).
+add_library(planet_climate STATIC
+    "climate/AtmosphereWinds.cpp"
+    "climate/AtmosphereWinds.hpp"
+    "climate/BiomeCohesion.cpp"
+    "climate/BiomeCohesion.hpp"
+    "climate/ClimateIo.cpp"
+    "climate/ClimateIo.hpp"
+    "climate/ClimateKinds.cpp"
+    "climate/ClimateKinds.hpp"
+    "climate/ClimateMath.cpp"
+    "climate/ClimateMath.hpp"
+    "climate/ClimateTypes.cpp"
+    "climate/ClimateTypes.hpp"
+    "climate/Insolation.cpp"
+    "climate/Insolation.hpp"
+    "climate/MoistureLfpm.cpp"
+    "climate/MoistureLfpm.hpp"
+    "climate/OceanCirculation.cpp"
+    "climate/OceanCirculation.hpp"
+    "climate/SeasonalEbm.cpp"
+    "climate/SeasonalEbm.hpp"
+    "climate/SphereMeshFV.cpp"
+    "climate/SphereMeshFV.hpp"
+    "climate/SphereSolver.cpp"
+    "climate/SphereSolver.hpp"
+    "climate/TileDownscale.cpp"
+    "climate/TileDownscale.hpp")
+target_include_directories(planet_climate PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/climate")
+target_link_libraries(planet_climate PUBLIC foundation planet_geo planet_patch content_compiler)
+target_compile_definitions(planet_climate PRIVATE "NOMINMAX")
+if(MSVC)
+    target_compile_options(planet_climate PRIVATE "/arch:AVX2")
+endif()
+set_target_properties(planet_climate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_climate LIBRARY)
+
+add_executable(PlanetClimate
+    "climate/climate_main.cpp")
+target_link_libraries(PlanetClimate PRIVATE planet_climate)
+target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
+set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetClimate LIBRARY)

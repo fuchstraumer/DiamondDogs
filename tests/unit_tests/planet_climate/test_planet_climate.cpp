@@ -1,0 +1,1652 @@
+#include "AtmosphereWinds.hpp"
+#include "BiomeCohesion.hpp"
+#include "ClimateIo.hpp"
+#include "ClimateKinds.hpp"
+#include "ClimateTypes.hpp"
+#include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
+#include "Executor.hpp"
+#include "FieldKinds.hpp"
+#include "Ingest.hpp"
+#include "Insolation.hpp"
+#include "KindRegistry.hpp"
+#include "MoistureLfpm.hpp"
+#include "OceanCirculation.hpp"
+#include "ParamsBox.hpp"
+#include "RecipeTable.hpp"
+#include "SeasonalEbm.hpp"
+#include "SphereMeshFV.hpp"
+#include "SphereSolver.hpp"
+#include "TileDownscale.hpp"
+#include "async/Scheduler.hpp"
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <numbers>
+#include <vector>
+
+namespace
+{
+using planet::climate::Block2LinearSystem;
+using planet::climate::BuildSphereMeshFV;
+using planet::climate::ClimateError;
+using planet::climate::ClimateResult;
+using planet::climate::ComputeInsolationHarmonics;
+using planet::climate::ComputeTrueRelativeResidualScalar;
+using planet::climate::GenotypeParams;
+using planet::climate::InsolationHarmonics;
+using planet::climate::ScalarLinearSystem;
+using planet::climate::SolveBlock2;
+using planet::climate::SolveScalar;
+using planet::climate::SolveStats;
+using planet::climate::SolverParams;
+using planet::climate::SphereMeshFV;
+
+ScalarLinearSystem BuildDiffusionReactionScalar(const SphereMeshFV& mesh,
+                                                float sink_b,
+                                                float diffusivity_k)
+{
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    ScalarLinearSystem sys{};
+    sys.Order = mesh.Order;
+    sys.CellCount = mesh.CellCount;
+    sys.StencilSize = 8;
+    sys.Diag.assign(n, sink_b);
+
+    for (int32_t e = 0; e < 8; ++e)
+    {
+        const size_t eIdx = static_cast<size_t>(e);
+        sys.Nbr[eIdx] = mesh.LapNbr[eIdx];
+        sys.Off[eIdx].resize(n);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const float w = diffusivity_k * mesh.LapGeom[eIdx][i];
+            sys.Off[eIdx][i] = -w;
+            sys.Diag[i] += w;
+        }
+    }
+
+    return sys;
+}
+
+Block2LinearSystem BuildComplexHarmonicBlock2(const SphereMeshFV& mesh,
+                                              float sink_b,
+                                              float omega_c,
+                                              float diffusivity_k)
+{
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    Block2LinearSystem sys{};
+    sys.Order = mesh.Order;
+    sys.CellCount = mesh.CellCount;
+    sys.StencilSize = 8;
+    sys.D00.assign(n, sink_b);
+    sys.D01.assign(n, -omega_c);
+    sys.D10.assign(n, omega_c);
+    sys.D11.assign(n, sink_b);
+
+    for (int32_t e = 0; e < 8; ++e)
+    {
+        const size_t eIdx = static_cast<size_t>(e);
+        sys.Nbr[eIdx] = mesh.LapNbr[eIdx];
+        sys.Off00[eIdx].resize(n);
+        sys.Off01[eIdx].assign(n, 0.0f);
+        sys.Off10[eIdx].assign(n, 0.0f);
+        sys.Off11[eIdx].resize(n);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const float w = diffusivity_k * mesh.LapGeom[eIdx][i];
+            sys.Off00[eIdx][i] = -w;
+            sys.Off11[eIdx][i] = -w;
+            sys.D00[i] += w;
+            sys.D11[i] += w;
+        }
+    }
+
+    return sys;
+}
+
+double LegendreP1(double x) noexcept
+{
+    return x;
+}
+
+double LegendreP2(double x) noexcept
+{
+    return 0.5 * (3.0 * x * x - 1.0);
+}
+}
+
+TEST(PlanetClimateM1, F1_EarthInsolationHarmonics)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    GenotypeParams params{};
+    params.S0 = 1360.0;
+    params.ObliquityDeg = 23.45;
+    params.Eccentricity = 0.0;
+    params.TidalLock = false;
+
+    ClimateResult<InsolationHarmonics> harmResult = ComputeInsolationHarmonics(mesh, params, 365);
+    ASSERT_TRUE(harmResult.has_value());
+    const InsolationHarmonics& harm = *harmResult;
+    const double qMean = harm.MeanInsolationQ;
+
+    double weightSum = 0.0;
+    double meanS0 = 0.0;
+    double projS11 = 0.0;
+    double projS20 = 0.0;
+    double projS22 = 0.0;
+
+    for (int32_t r = 0; r < mesh.RingCount; ++r)
+    {
+        const size_t rs = static_cast<size_t>(r);
+        const double w = static_cast<double>(mesh.RingCellCount[rs]);
+        const double x = static_cast<double>(mesh.RingSinLat[rs]);
+        const double p1 = LegendreP1(x);
+        const double p2 = LegendreP2(x);
+        const double s0 = static_cast<double>(harm.S0[rs]) / qMean;
+        const double s1 = static_cast<double>(harm.S1Re[rs]) / qMean;
+        const double s2 = static_cast<double>(harm.S2Re[rs]) / qMean;
+
+        weightSum += w;
+        meanS0 += w * s0;
+        projS11 += w * s1 * p1;
+        projS20 += w * s0 * p2;
+        projS22 += w * s2 * p2;
+    }
+
+    meanS0 /= weightSum;
+    const double s11 = 3.0 * (projS11 / weightSum);
+    const double s20 = 5.0 * (projS20 / weightSum);
+    const double s22 = 5.0 * (projS22 / weightSum);
+
+    EXPECT_NEAR(meanS0, 1.0, 1e-4);
+    EXPECT_NEAR(s11, -0.796, 0.005);
+    EXPECT_NEAR(s20, -0.477, 0.005);
+    EXPECT_NEAR(s22, 0.149, 0.005);
+
+    std::cout << "[F1] meanS0/Q=" << meanS0
+              << " s11=" << s11
+              << " s20=" << s20
+              << " s22=" << s22 << "\n";
+
+    // Nonzero eccentricity check: annual global mean flux scales as 1 / sqrt(1 - ecc^2).
+    GenotypeParams eccParams = params;
+    eccParams.Eccentricity = 0.05;
+    ClimateResult<InsolationHarmonics> eccResult = ComputeInsolationHarmonics(mesh, eccParams, 365);
+    ASSERT_TRUE(eccResult.has_value());
+
+    double eccMeanS0 = 0.0;
+
+    for (int32_t r = 0; r < mesh.RingCount; ++r)
+    {
+        const size_t rs = static_cast<size_t>(r);
+        eccMeanS0 += static_cast<double>(mesh.RingCellCount[rs])
+            * (static_cast<double>(eccResult->S0[rs]) / qMean);
+    }
+
+    eccMeanS0 /= weightSum;
+    const double expectedEccScale = 1.0 / std::sqrt(1.0 - eccParams.Eccentricity * eccParams.Eccentricity);
+    EXPECT_NEAR(eccMeanS0, expectedEccScale, 1e-4);
+}
+
+TEST(PlanetClimateM1, F12_TidalLockInsolation)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    GenotypeParams params{};
+    params.S0 = 1360.0;
+    params.TidalLock = true;
+    params.SubstellarLonDeg = 25.0;
+    params.SubstellarLatDeg = -10.0;
+
+    ClimateResult<InsolationHarmonics> harmResult = ComputeInsolationHarmonics(mesh, params, 365);
+    ASSERT_TRUE(harmResult.has_value());
+    const InsolationHarmonics& harm = *harmResult;
+    const double qMean = harm.MeanInsolationQ;
+    ASSERT_EQ(harm.TidalQ.size(), static_cast<size_t>(mesh.CellCount));
+
+    double sum = 0.0;
+    double maxVal = 0.0;
+    int32_t zeroCount = 0;
+
+    for (int32_t i = 0; i < mesh.CellCount; ++i)
+    {
+        const double val = static_cast<double>(harm.TidalQ[static_cast<size_t>(i)]);
+        sum += val / qMean;
+        maxVal = std::max(maxVal, val);
+
+        if (val == 0.0)
+        {
+            ++zeroCount;
+        }
+    }
+
+    const double globalMean = sum / static_cast<double>(mesh.CellCount);
+    EXPECT_NEAR(globalMean, 1.0, 1e-3);
+    EXPECT_GT(zeroCount, mesh.CellCount / 3);
+    EXPECT_NEAR(maxVal, 4.0 * qMean, 1.0);
+}
+
+TEST(PlanetClimateM1, F2_NorthTwoModeAnalytic)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    GenotypeParams params{};
+    params.S0 = 1360.0;
+    params.ObliquityDeg = 23.45;
+    params.GreenhouseA = 203.3;
+    params.OlrB = 2.09;
+    params.BaseDiffusivityWPerM2K = 0.649;
+    params.UseMoistD = false;
+
+    ClimateResult<InsolationHarmonics> harmResult = ComputeInsolationHarmonics(mesh, params, 365);
+    ASSERT_TRUE(harmResult.has_value());
+    const InsolationHarmonics& harm = *harmResult;
+
+    const double qMean = harm.MeanInsolationQ;
+    const double coalbedo = 0.70;
+    const double bVal = params.OlrB;
+    const double dVal = params.BaseDiffusivityWPerM2K;
+    const double kPhys = dVal * mesh.RadiusM * mesh.RadiusM;
+
+    double wSum = 0.0;
+    double p2Sum = 0.0;
+
+    for (int32_t r = 0; r < mesh.RingCount; ++r)
+    {
+        const size_t rs = static_cast<size_t>(r);
+        const double w = static_cast<double>(mesh.RingCellCount[rs]);
+        const double s0 = static_cast<double>(harm.S0[rs]) / qMean;
+        wSum += w;
+        p2Sum += w * s0 * LegendreP2(static_cast<double>(mesh.RingSinLat[rs]));
+    }
+
+    const double s20 = 5.0 * (p2Sum / wSum);
+    const double tMeanAnalytic = (qMean * coalbedo - params.GreenhouseA) / bVal;
+    const double t2Analytic = (qMean * coalbedo * s20) / (bVal + 6.0 * dVal);
+
+    const ScalarLinearSystem sys = BuildDiffusionReactionScalar(mesh,
+                                                                static_cast<float>(bVal),
+                                                                static_cast<float>(kPhys));
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    std::vector<float> rhsExact(n);
+    std::vector<float> rhsTwoMode(n);
+    std::vector<double> solExact(n, 0.0);
+    std::vector<double> solTwoMode(n, 0.0);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const size_t ring = static_cast<size_t>(mesh.RingIndex[i]);
+        const double s0 = static_cast<double>(harm.S0[ring]);
+        const double p2 = LegendreP2(static_cast<double>(mesh.SinLat[i]));
+        rhsExact[i] = static_cast<float>(s0 * coalbedo - params.GreenhouseA);
+        rhsTwoMode[i] = static_cast<float>(qMean * coalbedo * (1.0 + s20 * p2) - params.GreenhouseA);
+    }
+
+    SolverParams solverParams{};
+    solverParams.RelativeTolerance = 1e-6;
+    solverParams.MaxIterations = 100;
+
+    const SolveStats statsExact = SolveScalar(sys, rhsExact, solExact, solverParams);
+    const SolveStats statsTwoMode = SolveScalar(sys, rhsTwoMode, solTwoMode, solverParams);
+
+    std::cout << "[F2] exact-insol: status=" << static_cast<int32_t>(statsExact.Status)
+              << " iter=" << statsExact.Iterations
+              << " timeMs=" << statsExact.SolveTimeMs
+              << " trueRes=" << statsExact.TrueRelResidual << "\n";
+    std::cout << "[F2] two-mode:    status=" << static_cast<int32_t>(statsTwoMode.Status)
+              << " iter=" << statsTwoMode.Iterations
+              << " timeMs=" << statsTwoMode.SolveTimeMs
+              << " trueRes=" << statsTwoMode.TrueRelResidual << "\n";
+
+    ASSERT_EQ(statsExact.Status, ClimateError::Success);
+    ASSERT_EQ(statsTwoMode.Status, ClimateError::Success);
+    EXPECT_LT(statsExact.TrueRelResidual, 1e-6);
+    EXPECT_LT(statsTwoMode.TrueRelResidual, 1e-6);
+
+    double maxErrExact = 0.0;
+    double maxErrTwoMode = 0.0;
+    double sumSqExact = 0.0;
+    double sumSqTwoMode = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double analytic = tMeanAnalytic + t2Analytic * LegendreP2(static_cast<double>(mesh.SinLat[i]));
+        const double errEx = std::abs(static_cast<double>(solExact[i]) - analytic);
+        const double errTwo = std::abs(static_cast<double>(solTwoMode[i]) - analytic);
+        maxErrExact = std::max(maxErrExact, errEx);
+        maxErrTwoMode = std::max(maxErrTwoMode, errTwo);
+        sumSqExact += errEx * errEx;
+        sumSqTwoMode += errTwo * errTwo;
+    }
+
+    std::cout << "[F2] exact-insol: iter=" << statsExact.Iterations
+              << " timeMs=" << statsExact.SolveTimeMs
+              << " trueRes=" << statsExact.TrueRelResidual
+              << " rmsK=" << std::sqrt(sumSqExact / static_cast<double>(n))
+              << " maxErrK=" << maxErrExact << "\n";
+    std::cout << "[F2] two-mode:    iter=" << statsTwoMode.Iterations
+              << " timeMs=" << statsTwoMode.SolveTimeMs
+              << " trueRes=" << statsTwoMode.TrueRelResidual
+              << " rmsK=" << std::sqrt(sumSqTwoMode / static_cast<double>(n))
+              << " maxErrK=" << maxErrTwoMode << "\n";
+
+    EXPECT_LT(maxErrTwoMode, 0.5);
+    EXPECT_LT(maxErrExact, 1.0);
+}
+
+TEST(PlanetClimateM1, F2b_ComplexHarmonicBlock2)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    const double bVal = 2.09;
+    const double dVal = 0.649;
+    const double secondsPerYear = 365.25 * 86400.0;
+    const double omegaYear = 2.0 * std::numbers::pi / secondsPerYear;
+    const double cOcean = 3.07e8;
+    const double cLand = 1.06e7;
+    const double radToDeg = 180.0 / std::numbers::pi;
+
+    // Local zero-diffusion amplitude and phase-lag check for ocean and land.
+    {
+        const double wC = omegaYear * cOcean;
+        const double magRatio = bVal / std::hypot(bVal, wC);
+        const double lagDeg = std::atan2(wC, bVal) * radToDeg;
+        EXPECT_NEAR(magRatio, 0.034, 0.002);
+        EXPECT_NEAR(lagDeg, 88.0, 0.5);
+    }
+
+    {
+        const double wC = omegaYear * cLand;
+        const double magRatio = bVal / std::hypot(bVal, wC);
+        const double lagDeg = std::atan2(wC, bVal) * radToDeg;
+        EXPECT_NEAR(magRatio, 0.71, 0.02);
+        EXPECT_NEAR(lagDeg, 45.0, 2.0);
+    }
+
+    // Full order-6 complex solve for P1(sin lat) eigenmode with eigenvalue -2 D.
+    const double kPhys = dVal * mesh.RadiusM * mesh.RadiusM;
+    const double omegaC = omegaYear * cLand;
+    const Block2LinearSystem sys = BuildComplexHarmonicBlock2(mesh,
+                                                              static_cast<float>(bVal),
+                                                              static_cast<float>(omegaC),
+                                                              static_cast<float>(kPhys));
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    const double f0 = 100.0;
+    std::vector<float> rhs0(n);
+    std::vector<float> rhs1(n, 0.0f);
+    std::vector<double> x0(n, 0.0);
+    std::vector<double> x1(n, 0.0);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        rhs0[i] = static_cast<float>(f0 * LegendreP1(static_cast<double>(mesh.SinLat[i])));
+    }
+
+    SolverParams solverParams{};
+    solverParams.RelativeTolerance = 1e-6;
+    solverParams.MaxIterations = 100;
+
+    const SolveStats stats = SolveBlock2(sys, rhs0, rhs1, x0, x1, solverParams);
+    std::cout << "[F2b] block2 P1: status=" << static_cast<int32_t>(stats.Status)
+              << " iter=" << stats.Iterations
+              << " timeMs=" << stats.SolveTimeMs
+              << " trueRes=" << stats.TrueRelResidual << "\n";
+    ASSERT_EQ(stats.Status, ClimateError::Success);
+    EXPECT_LT(stats.TrueRelResidual, 1e-6);
+
+    const double denomRe = bVal + 2.0 * dVal;
+    const double denomIm = omegaC;
+    const double denomSq = denomRe * denomRe + denomIm * denomIm;
+    double maxErrK = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double p1 = LegendreP1(static_cast<double>(mesh.SinLat[i]));
+        const double exactRe = (f0 * p1 * denomRe) / denomSq;
+        const double exactIm = (-f0 * p1 * denomIm) / denomSq;
+        const double err = std::hypot(static_cast<double>(x0[i]) - exactRe,
+                                      static_cast<double>(x1[i]) - exactIm);
+        maxErrK = std::max(maxErrK, err);
+    }
+
+    std::cout << "[F2b] block2 P1: iter=" << stats.Iterations
+              << " timeMs=" << stats.SolveTimeMs
+              << " trueRes=" << stats.TrueRelResidual
+              << " maxErrK=" << maxErrK << "\n";
+
+    EXPECT_LT(maxErrK, 0.5);
+}
+
+TEST(PlanetClimateM1, F15_HighObliquity54_7)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    GenotypeParams params{};
+    params.S0 = 1360.0;
+    params.ObliquityDeg = 54.7356;
+    params.GreenhouseA = 203.3;
+    params.OlrB = 2.09;
+    params.BaseDiffusivityWPerM2K = 0.649;
+    params.UseMoistD = false;
+
+    ClimateResult<InsolationHarmonics> harmResult = ComputeInsolationHarmonics(mesh, params, 365);
+    ASSERT_TRUE(harmResult.has_value());
+    const InsolationHarmonics& harm = *harmResult;
+    const double qMean = harm.MeanInsolationQ;
+
+    double wSum = 0.0;
+    double p2Sum = 0.0;
+
+    for (int32_t r = 0; r < mesh.RingCount; ++r)
+    {
+        const size_t rs = static_cast<size_t>(r);
+        const double w = static_cast<double>(mesh.RingCellCount[rs]);
+        const double s0 = static_cast<double>(harm.S0[rs]) / qMean;
+        wSum += w;
+        p2Sum += w * s0 * LegendreP2(static_cast<double>(mesh.RingSinLat[rs]));
+    }
+
+    const double s20 = 5.0 * (p2Sum / wSum);
+    EXPECT_LT(std::abs(s20), 0.005);
+
+    const double coalbedo = 0.70;
+    const double kPhys = params.BaseDiffusivityWPerM2K * mesh.RadiusM * mesh.RadiusM;
+    const ScalarLinearSystem sys = BuildDiffusionReactionScalar(mesh,
+                                                                static_cast<float>(params.OlrB),
+                                                                static_cast<float>(kPhys));
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    std::vector<float> rhs(n);
+    std::vector<double> t0(n, 0.0);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const size_t ring = static_cast<size_t>(mesh.RingIndex[i]);
+        rhs[i] = static_cast<float>(static_cast<double>(harm.S0[ring]) * coalbedo - params.GreenhouseA);
+    }
+
+    SolverParams solverParams{};
+    solverParams.RelativeTolerance = 1e-6;
+    solverParams.MaxIterations = 100;
+
+    const SolveStats stats = SolveScalar(sys, rhs, t0, solverParams);
+    std::cout << "[F15] status=" << static_cast<int32_t>(stats.Status)
+              << " iter=" << stats.Iterations
+              << " trueRes=" << stats.TrueRelResidual << "\n";
+    ASSERT_EQ(stats.Status, ClimateError::Success);
+    const auto [minIt, maxIt] = std::ranges::minmax_element(t0);
+    const double spanK = static_cast<double>(*maxIt - *minIt);
+    std::cout << "[F15] s20=" << s20 << " T0 spanK=" << spanK << "\n";
+    // Exact daily-mean insolation at 54.7356 deg has a small residual P4 mode (~1.13 K span)
+    // even though the dominant P2 coefficient s20 is essentially zero.
+    EXPECT_LT(spanK, 1.5);
+}
+
+TEST(PlanetClimateM1, F24_TrueResidualAndAsymmetry)
+{
+    ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshResult.has_value());
+    const SphereMeshFV& mesh = *meshResult;
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    const float bVal = 2.09f;
+    const float kPhys = static_cast<float>(0.649 * mesh.RadiusM * mesh.RadiusM);
+    ScalarLinearSystem sys = BuildDiffusionReactionScalar(mesh, bVal, kPhys);
+
+    // Add a non-symmetric zonal advection term (upwind-like skew coupling) to break symmetry.
+    const float advCoeff = static_cast<float>(20.0 * mesh.DxM * mesh.RadiusM);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double ex = static_cast<double>(mesh.EastX[i]);
+        const double ey = static_cast<double>(mesh.EastY[i]);
+        const double ez = static_cast<double>(mesh.EastZ[i]);
+        const double rx = static_cast<double>(mesh.DirX[i]);
+        const double ry = static_cast<double>(mesh.DirY[i]);
+        const double rz = static_cast<double>(mesh.DirZ[i]);
+
+        for (int32_t e = 0; e < 4; ++e)
+        {
+            const size_t eIdx = static_cast<size_t>(e);
+            const size_t nb = static_cast<size_t>(mesh.EdgeNbr[eIdx][i]);
+            const double dx = static_cast<double>(mesh.DirX[nb]) - rx;
+            const double dy = static_cast<double>(mesh.DirY[nb]) - ry;
+            const double dz = static_cast<double>(mesh.DirZ[nb]) - rz;
+            const double alongEast = dx * ex + dy * ey + dz * ez;
+
+            if (alongEast > 0.0)
+            {
+                const float c = advCoeff * static_cast<float>(alongEast)
+                    / static_cast<float>(mesh.CellAreaM2);
+                sys.Off[eIdx][i] -= c;
+                sys.Diag[i] += c;
+            }
+        }
+    }
+
+    std::vector<float> rhs(n);
+    std::vector<double> x(n, 0.0);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        rhs[i] = static_cast<float>(100.0 * mesh.SinLat[i] + 50.0 * mesh.DirX[i]);
+    }
+
+    SolverParams params{};
+    params.RelativeTolerance = 1e-6;
+    params.MaxIterations = 100;
+
+    const SolveStats stats = SolveScalar(sys, rhs, x, params);
+    std::cout << "[F24] asym scalar: status=" << static_cast<int32_t>(stats.Status)
+              << " iter=" << stats.Iterations
+              << " timeMs=" << stats.SolveTimeMs
+              << " trueRes=" << stats.TrueRelResidual << "\n";
+    ASSERT_EQ(stats.Status, ClimateError::Success);
+    EXPECT_LT(stats.TrueRelResidual, 1e-6);
+
+    // Independent double-precision residual check.
+    double refResSq = 0.0;
+    double refRhsSq = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        double ax = static_cast<double>(sys.Diag[i]) * static_cast<double>(x[i]);
+
+        for (int32_t e = 0; e < sys.StencilSize; ++e)
+        {
+            const size_t eIdx = static_cast<size_t>(e);
+            ax += static_cast<double>(sys.Off[eIdx][i])
+                * static_cast<double>(x[static_cast<size_t>(sys.Nbr[eIdx][i])]);
+        }
+
+        const double b = static_cast<double>(rhs[i]);
+        refResSq += (b - ax) * (b - ax);
+        refRhsSq += b * b;
+    }
+
+    const double refRel = std::sqrt(refResSq) / std::sqrt(refRhsSq);
+    const double fnRel = ComputeTrueRelativeResidualScalar(sys, x, rhs);
+    EXPECT_NEAR(stats.TrueRelResidual, refRel, 1e-12);
+    EXPECT_NEAR(fnRel, refRel, 1e-12);
+
+    std::cout << "[F24] asym scalar: iter=" << stats.Iterations
+              << " timeMs=" << stats.SolveTimeMs
+              << " trueRes=" << stats.TrueRelResidual << "\n";
+
+    // Capping max iterations to 1 must report DidNotConverge.
+    SolverParams tightParams = params;
+    tightParams.MaxIterations = 1;
+    tightParams.RelativeTolerance = 1e-10;
+    std::vector<double> xBad(n, 0.0);
+    const SolveStats badScalar = SolveScalar(sys, rhs, xBad, tightParams);
+    EXPECT_EQ(badScalar.Status, ClimateError::DidNotConverge);
+    EXPECT_GT(badScalar.TrueRelResidual, tightParams.RelativeTolerance);
+
+    const Block2LinearSystem bSys = BuildComplexHarmonicBlock2(
+        mesh,
+        2.09f,
+        static_cast<float>(2.0 * std::numbers::pi / (365.25 * 86400.0) * 1.06e7),
+        kPhys);
+    std::vector<float> bRhs0(n, 0.0f);
+    std::vector<float> bRhs1(n, 0.0f);
+    std::vector<double> bx0(n, 0.0);
+    std::vector<double> bx1(n, 0.0);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        bRhs0[i] = static_cast<float>(50.0 * mesh.SinLat[i]);
+    }
+
+    const SolveStats badBlock2 = SolveBlock2(bSys, bRhs0, bRhs1, bx0, bx1, tightParams);
+    EXPECT_EQ(badBlock2.Status, ClimateError::DidNotConverge);
+    EXPECT_GT(badBlock2.TrueRelResidual, tightParams.RelativeTolerance);
+}
+
+TEST(PlanetClimateM2, F3_HarmonicVsTimeStepped)
+{
+    using planet::climate::SolveSeasonalEbmHarmonic;
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    GenotypeParams params{};
+    params.UseMoistD = false;
+    params.OlrB = 2.09;
+    params.GreenhouseA = 203.3;
+    params.BaseDiffusivityWPerM2K = 0.649;
+
+    const double dVal = 0.649;
+    const double kPhys = dVal * mesh.RadiusM * mesh.RadiusM;
+    const double cVal = 1.06e7;
+    const double secPerYr = 365.25 * 86400.0;
+    const double omegaYr = 2.0 * std::numbers::pi / secPerYr;
+
+    std::vector<float> heatCap(n, static_cast<float>(cVal));
+    std::vector<float> f0(n);
+    std::vector<float> f1Re(n);
+    std::vector<float> f1Im(n, 0.0f);
+    std::vector<float> f2Re(n, 0.0f);
+    std::vector<float> f2Im(n, 0.0f);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double x = static_cast<double>(mesh.SinLat[i]);
+        f0[i] = static_cast<float>(238.0 * (1.0 - 0.477 * LegendreP2(x)));
+        f1Re[i] = static_cast<float>(238.0 * (-0.796 * LegendreP1(x)));
+    }
+
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    std::vector<float> hT0;
+    std::vector<float> hT1Re;
+    std::vector<float> hT1Im;
+    std::vector<float> hT2Re;
+    std::vector<float> hT2Im;
+    const ClimateError err = SolveSeasonalEbmHarmonic(mesh,
+                                                      params,
+                                                      sp,
+                                                      dVal,
+                                                      heatCap,
+                                                      f0,
+                                                      f1Re,
+                                                      f1Im,
+                                                      f2Re,
+                                                      f2Im,
+                                                      hT0,
+                                                      hT1Re,
+                                                      hT1Im,
+                                                      hT2Re,
+                                                      hT2Im);
+    ASSERT_EQ(err, ClimateError::Success);
+
+    // 30-year implicit Crank-Nicolson time-stepped run (48 steps/year) on the exact same operator.
+    const int32_t stepsPerYr = 48;
+    const int32_t totalSteps = 30 * stepsPerYr;
+    const double dt = secPerYr / static_cast<double>(stepsPerYr);
+    ScalarLinearSystem stepSys = BuildDiffusionReactionScalar(
+        mesh,
+        static_cast<float>(0.5 * params.OlrB + cVal / dt),
+        static_cast<float>(0.5 * kPhys));
+
+    ScalarLinearSystem fullOp = BuildDiffusionReactionScalar(
+        mesh,
+        static_cast<float>(params.OlrB),
+        static_cast<float>(kPhys));
+
+    std::vector<double> tCur(n, 15.0);
+    std::vector<double> aCur(n, 0.0);
+    std::vector<float> rhs(n, 0.0f);
+
+    for (int32_t step = 0; step < totalSteps; ++step)
+    {
+        const double tPrev = static_cast<double>(step) * dt;
+        const double tNext = static_cast<double>(step + 1) * dt;
+        const double cPrev = std::cos(omegaYr * tPrev);
+        const double cNext = std::cos(omegaYr * tNext);
+
+        planet::climate::ApplyScalar(fullOp, std::vector<float>(tCur.begin(), tCur.end()),
+                                     std::span<float>(rhs.data(), n));
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double fPrev = static_cast<double>(f0[i])
+                + static_cast<double>(f1Re[i]) * cPrev - params.GreenhouseA;
+            const double fNext = static_cast<double>(f0[i])
+                + static_cast<double>(f1Re[i]) * cNext - params.GreenhouseA;
+            double ax = static_cast<double>(fullOp.Diag[i]) * tCur[i];
+
+            for (int32_t e = 0; e < fullOp.StencilSize; ++e)
+            {
+                const size_t eIdx = static_cast<size_t>(e);
+                ax += static_cast<double>(fullOp.Off[eIdx][i])
+                    * tCur[static_cast<size_t>(fullOp.Nbr[eIdx][i])];
+            }
+
+            aCur[i] = ax;
+            rhs[i] = static_cast<float>((cVal / dt) * tCur[i] - 0.5 * aCur[i] + 0.5 * (fPrev + fNext));
+        }
+
+        const SolveStats st = SolveScalar(stepSys, rhs, tCur, sp);
+        ASSERT_EQ(st.Status, ClimateError::Success);
+    }
+
+    double maxErrK = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double harmEnd = static_cast<double>(hT0[i]) + static_cast<double>(hT1Re[i]);
+        maxErrK = std::max(maxErrK, std::abs(tCur[i] - harmEnd));
+    }
+
+    std::cout << "[F3] harmonic vs 30yr implicit maxErrK=" << maxErrK << "\n";
+    EXPECT_LT(maxErrK, 0.5);
+}
+
+TEST(PlanetClimateM2, F4_IceAlbedoMultiStateAndBelt)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    GenotypeParams warmParams{};
+    warmParams.IceStartCold = false;
+    ClimateResult<ClimateStateM2> warmRes = SolveGlobalClimateM2(mesh, aqua, warmParams, sp);
+    if (!warmRes.has_value())
+    {
+        std::cout << "[F4] warmRes error=" << planet::climate::ToString(warmRes.error()) << "\n";
+    }
+    ASSERT_TRUE(warmRes.has_value());
+
+    GenotypeParams coldParams{};
+    coldParams.IceStartCold = true;
+    ClimateResult<ClimateStateM2> coldRes = SolveGlobalClimateM2(mesh, aqua, coldParams, sp);
+    ASSERT_TRUE(coldRes.has_value());
+
+    double warmMeanT = 0.0;
+    double coldMeanT = 0.0;
+
+    for (int32_t i = 0; i < mesh.CellCount; ++i)
+    {
+        warmMeanT += static_cast<double>(warmRes->TempMeanC[static_cast<size_t>(i)]);
+        coldMeanT += static_cast<double>(coldRes->TempMeanC[static_cast<size_t>(i)]);
+    }
+
+    warmMeanT /= static_cast<double>(mesh.CellCount);
+    coldMeanT /= static_cast<double>(mesh.CellCount);
+
+    double warmEqT = 0.0;
+    int32_t warmEqCnt = 0;
+
+    for (int32_t i = 0; i < mesh.CellCount; ++i)
+    {
+        if (std::abs(static_cast<double>(mesh.SinLat[static_cast<size_t>(i)])) < 0.2)
+        {
+            warmEqT += static_cast<double>(warmRes->TempMeanC[static_cast<size_t>(i)]);
+            ++warmEqCnt;
+        }
+    }
+
+    warmEqT /= static_cast<double>(std::max(1, warmEqCnt));
+    std::cout << "[F4] warmT=" << warmMeanT << "C warmEqT=" << warmEqT
+              << "C coldT=" << coldMeanT << "C\n";
+    EXPECT_GT(warmMeanT, coldMeanT + 15.0);
+    EXPECT_GE(warmMeanT, 8.0);
+    // All-ocean aquaplanet uses ocean albedo 0.24 without brighter continents, warming cleanly to ~24 C.
+    EXPECT_LE(warmMeanT, 26.0);
+    EXPECT_GT(warmEqT, 18.0);
+
+    // 90 deg obliquity: poles receive more annual mean insolation than the equator.
+    GenotypeParams obliq90{};
+    obliq90.ObliquityDeg = 90.0;
+    obliq90.IceStartCold = false;
+    ClimateResult<ClimateStateM2> o90Res = SolveGlobalClimateM2(mesh, aqua, obliq90, sp);
+    ASSERT_TRUE(o90Res.has_value());
+
+    double eqTemp = 0.0;
+    int32_t eqCnt = 0;
+    double poleTemp = 0.0;
+    int32_t poleCnt = 0;
+
+    for (int32_t i = 0; i < mesh.CellCount; ++i)
+    {
+        const double absLat = std::abs(static_cast<double>(mesh.SinLat[static_cast<size_t>(i)]));
+
+        if (absLat < 0.2)
+        {
+            eqTemp += static_cast<double>(o90Res->TempMeanC[static_cast<size_t>(i)]);
+            ++eqCnt;
+        }
+        else if (absLat > 0.85)
+        {
+            poleTemp += static_cast<double>(o90Res->TempMeanC[static_cast<size_t>(i)]);
+            ++poleCnt;
+        }
+    }
+
+    eqTemp /= static_cast<double>(std::max(1, eqCnt));
+    poleTemp /= static_cast<double>(std::max(1, poleCnt));
+    std::cout << "[F4] obliq90 eqT=" << eqTemp << "C poleT=" << poleTemp << "C\n";
+    EXPECT_GT(poleTemp, eqTemp);
+}
+
+TEST(PlanetClimateM2, F6_F7_StommelTwoIslandAndWbc)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::OceanState;
+    using planet::climate::SolveOceanCirculation;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+
+    std::vector<float> windE(n);
+    std::vector<float> windN(n, 0.0f);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double latRad = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0));
+        windE[i] = static_cast<float>(-8.0 * std::cos(3.0 * latRad));
+    }
+
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    ClimateResult<OceanState> withIsl = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
+    ASSERT_TRUE(withIsl.has_value());
+
+    EXPECT_GE(withIsl->IslandCount, 2);
+    EXPECT_GE(withIsl->BoundaryWidthCells, 2.5);
+    EXPECT_GT(withIsl->PsiMaxAbsSv, 1.0);
+
+    // Channel between the two islands (~12..26 deg lon, ~15..25 deg lat) must carry nonzero flow.
+    double maxChannelPsi = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+            * (180.0 / std::numbers::pi);
+        const double lon = std::atan2(static_cast<double>(mesh.DirY[i]),
+                                      static_cast<double>(mesh.DirX[i])) * (180.0 / std::numbers::pi);
+
+        if (mask.ConnectedOcean[i] != 0u && lat > 12.0 && lat < 26.0 && lon > 14.0 && lon < 24.0)
+        {
+            maxChannelPsi = std::max(maxChannelPsi, std::abs(static_cast<double>(withIsl->Psi[i])));
+        }
+    }
+
+    std::cout << "[F6/F7] islands=" << withIsl->IslandCount
+              << " psiMaxSv=" << withIsl->PsiMaxAbsSv
+              << " deltaSCells=" << withIsl->BoundaryWidthCells
+              << " channelPsiSv=" << (maxChannelPsi * 1e-6) << "\n";
+    EXPECT_GT(maxChannelPsi, 0.0);
+}
+
+TEST(PlanetClimateM2, F8_F9_F10_EkmanUpwellingAndEnclosedBasin)
+{
+    using planet::climate::ClimateMask;
+    using planet::climate::OceanState;
+    using planet::climate::SolveOceanCirculation;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    ClimateMask mask{};
+    mask.ElevKm.assign(n, -2.0f);
+    mask.ConnectedOcean.assign(n, 1u);
+    mask.FloodedLake.assign(n, 0u);
+
+    // Continent on lon [0, 30], lat [-45, 45], plus an enclosed below-sea basin inside it.
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+            * (180.0 / std::numbers::pi);
+        const double lon = std::atan2(static_cast<double>(mesh.DirY[i]),
+                                      static_cast<double>(mesh.DirX[i])) * (180.0 / std::numbers::pi);
+
+        if (lon > 0.0 && lon < 30.0 && lat > -45.0 && lat < 45.0)
+        {
+            mask.ConnectedOcean[i] = 0u;
+
+            if (lon > 10.0 && lon < 20.0 && lat > -10.0 && lat < 10.0)
+            {
+                mask.ElevKm[i] = -0.5f;
+            }
+            else
+            {
+                mask.ElevKm[i] = 1.0f;
+            }
+        }
+    }
+
+    // Equatorward wind in NH along western coast (lon < 0) drives offshore Ekman transport -> upwelling.
+    std::vector<float> windE(n, -4.0f);
+    std::vector<float> windN(n);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        windN[i] = (mesh.SinLat[i] >= 0.0f) ? -8.0f : 8.0f;
+    }
+
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    ClimateResult<OceanState> res = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
+    ASSERT_TRUE(res.has_value());
+
+    double maxCoastUpwell = 0.0;
+    double maxEqUpwell = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+            * (180.0 / std::numbers::pi);
+        const double lon = std::atan2(static_cast<double>(mesh.DirY[i]),
+                                      static_cast<double>(mesh.DirX[i])) * (180.0 / std::numbers::pi);
+
+        if (mask.ConnectedOcean[i] == 0u)
+        {
+            // F10: enclosed basin has zero gyre and zero upwelling.
+            EXPECT_EQ(res->Psi[i], 0.0f);
+            EXPECT_EQ(res->UpwellingMS[i], 0.0f);
+            continue;
+        }
+
+        if (lon > -3.0 && lon <= 0.1 && lat > 15.0 && lat < 35.0)
+        {
+            maxCoastUpwell = std::max(maxCoastUpwell, static_cast<double>(res->UpwellingMS[i]));
+        }
+
+        if (std::abs(lat) < 4.0)
+        {
+            maxEqUpwell = std::max(maxEqUpwell, std::abs(static_cast<double>(res->UpwellingMS[i])));
+        }
+    }
+
+    std::cout << "[F8/F9/F10] coastUpwell=" << (maxCoastUpwell * 86400.0)
+              << " m/day eqMaxAbs=" << (maxEqUpwell * 86400.0) << " m/day\n";
+    EXPECT_GT(maxCoastUpwell, 0.0);
+    EXPECT_TRUE(std::isfinite(maxEqUpwell));
+    EXPECT_LT(maxEqUpwell * 86400.0, 50.0);
+}
+
+TEST(PlanetClimateM2, F11_CircumpolarChannelCap)
+{
+    using planet::climate::ClimateMask;
+    using planet::climate::OceanState;
+    using planet::climate::SolveOceanCirculation;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    ClimateMask mask{};
+    mask.ElevKm.assign(n, -2.0f);
+    mask.ConnectedOcean.assign(n, 1u);
+    mask.FloodedLake.assign(n, 0u);
+
+    // One polar continent leaving an open circumpolar channel.
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (mesh.SinLat[i] < -0.85f)
+        {
+            mask.ElevKm[i] = 2.0f;
+            mask.ConnectedOcean[i] = 0u;
+        }
+    }
+
+    std::vector<float> windE(n, 12.0f);
+    std::vector<float> windN(n, 0.0f);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    ClimateResult<OceanState> res = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
+    ASSERT_TRUE(res.has_value());
+
+    double maxVelMS = 0.0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double transport = std::hypot(static_cast<double>(res->GyreVelEast[i]),
+                                            static_cast<double>(res->GyreVelNorth[i]));
+        maxVelMS = std::max(maxVelMS, transport / 500.0);
+    }
+
+    std::cout << "[F11] maxChannelVelMS=" << maxVelMS << "\n";
+    EXPECT_LE(maxVelMS, 0.35);
+}
+
+TEST(PlanetClimateM2, F13_F14_F16_RotationAndItczClamp)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ComputeBandCount;
+    using planet::climate::ComputeHadleyWidthDeg;
+    using planet::climate::ComputeMonthlyWinds;
+    using planet::climate::WindState;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+
+    const double earthOmega = 7.292115e-5;
+    EXPECT_NEAR(ComputeHadleyWidthDeg(earthOmega), 30.0, 0.1);
+    EXPECT_GT(ComputeHadleyWidthDeg(earthOmega / 8.0), 80.0);
+    EXPECT_LT(ComputeHadleyWidthDeg(earthOmega * 4.0), 20.0);
+    EXPECT_GT(ComputeBandCount(earthOmega * 4.0), ComputeBandCount(earthOmega));
+
+    // Extreme summer thermal peak at the North Pole under Earth rotation: ITCZ must clamp to <= 30 deg.
+    GenotypeParams earthParams{};
+    earthParams.ObliquityDeg = 90.0;
+    std::vector<float> extremeTemp(n * 12u, 0.0f);
+
+    for (int32_t m = 0; m < 12; ++m)
+    {
+        for (size_t i = 0; i < n; ++i)
+        {
+            extremeTemp[static_cast<size_t>(m) * n + i] = static_cast<float>(50.0 * mesh.SinLat[i]);
+        }
+    }
+
+    ClimateResult<WindState> winds = ComputeMonthlyWinds(mesh, aqua, extremeTemp, earthParams);
+    ASSERT_TRUE(winds.has_value());
+
+    float maxAbsItcz = 0.0f;
+
+    for (float deg : winds->ItczLatDeg)
+    {
+        maxAbsItcz = std::max(maxAbsItcz, std::abs(deg));
+    }
+
+    std::cout << "[F13/F14/F16] hadleySlow=" << ComputeHadleyWidthDeg(earthOmega / 8.0)
+              << " hadleyFast=" << ComputeHadleyWidthDeg(earthOmega * 4.0)
+              << " bandsFast=" << ComputeBandCount(earthOmega * 4.0)
+              << " maxAbsItczEarth=" << maxAbsItcz << "\n";
+    EXPECT_LE(maxAbsItcz, 30.01f);
+}
+
+TEST(PlanetClimateM2, F25_AdvectiveBoundsAndEkmanSanity)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, mask, params, sp);
+    ASSERT_TRUE(st.has_value());
+
+    const auto [minT, maxT] = std::ranges::minmax_element(st->TempMeanC);
+    std::cout << "[Bounds] T=[" << *minT << ", " << *maxT << "] C"
+              << " psiMaxSv=" << st->Ocean.PsiMaxAbsSv
+              << " wEMaxMDay=" << st->Ocean.UpwellingMaxMDay << "\n";
+    EXPECT_LT(*maxT, 55.0f);
+    EXPECT_GT(*minT, -100.0f);
+    EXPECT_LT(st->Ocean.UpwellingMaxMDay, 25.0);
+}
+
+TEST(PlanetClimateM3, F5_WaterBalanceAndGenotypeScaling)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::SolveGlobalClimateM3;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    GenotypeParams dryParams{};
+    dryParams.WaterInventoryScale = 0.25;
+    ClimateResult<ClimateStateM3> dryRes = SolveGlobalClimateM3(mesh, mask, dryParams, sp);
+    ASSERT_TRUE(dryRes.has_value());
+
+    GenotypeParams wetParams{};
+    wetParams.WaterInventoryScale = 2.0;
+    ClimateResult<ClimateStateM3> wetRes = SolveGlobalClimateM3(mesh, mask, wetParams, sp);
+    ASSERT_TRUE(wetRes.has_value());
+
+    EXPECT_LT(dryRes->Moisture.WaterBalanceRelErr, 0.01);
+    EXPECT_LT(wetRes->Moisture.WaterBalanceRelErr, 0.01);
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        EXPECT_TRUE(std::isfinite(wetRes->Moisture.PrecipAnnualMYr[i]));
+        EXPECT_GE(wetRes->Moisture.PrecipAnnualMYr[i], 0.0f);
+        EXPECT_TRUE(std::isfinite(wetRes->Moisture.FloodRainShare[i]));
+        EXPECT_GE(wetRes->Moisture.FloodRainShare[i], 0.25f);
+        EXPECT_LE(wetRes->Moisture.FloodRainShare[i], 1.0f);
+        EXPECT_TRUE(std::isfinite(wetRes->Moisture.SeasonalityIndex[i]));
+        EXPECT_GE(wetRes->Moisture.SeasonalityIndex[i], 0.0f);
+        EXPECT_LE(wetRes->Moisture.SeasonalityIndex[i], 1.84f);
+        EXPECT_TRUE(std::isfinite(wetRes->Moisture.AridityIndex[i]));
+        EXPECT_GE(wetRes->Moisture.AridityIndex[i], 0.0f);
+    }
+
+    const double ratio = wetRes->Moisture.PrecipMeanMYr / std::max(dryRes->Moisture.PrecipMeanMYr, 1e-6);
+    std::cout << "[F5] dryP=" << dryRes->Moisture.PrecipMeanMYr
+              << " wetP=" << wetRes->Moisture.PrecipMeanMYr
+              << " ratio=" << ratio
+              << " wbDry=" << dryRes->Moisture.WaterBalanceRelErr
+              << " wbWet=" << wetRes->Moisture.WaterBalanceRelErr
+              << " moistMs=" << wetRes->Moisture.SolveTimeMs << "\n";
+    EXPECT_GT(ratio, 4.0);
+}
+
+TEST(PlanetClimateM3, F5b_UpwellingCoastAndMonsoonRain)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::MoistureState;
+    using planet::climate::SolveMoistureLfpm;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    // Part 1: Cold upwelling SST suppresses evaporation and downwind precipitation vs warm SST.
+    ClimateMask coastMask = BuildAquaplanetMask(mesh);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    ClimateStateM2 warmBase{};
+    warmBase.Order = mesh.Order;
+    warmBase.CellCount = mesh.CellCount;
+    warmBase.TempMonthlyC.assign(n * 12u, 24.0f);
+    warmBase.Winds.WindEast.assign(n * 12u, 5.0f);
+    warmBase.Winds.WindNorth.assign(n * 12u, 0.0f);
+
+    ClimateStateM2 coldBase = warmBase;
+    coldBase.TempMonthlyC.assign(n * 12u, 10.0f);
+
+    ClimateResult<MoistureState> warmMoist = SolveMoistureLfpm(mesh, coastMask, warmBase, params, sp);
+    ClimateResult<MoistureState> coldMoist = SolveMoistureLfpm(mesh, coastMask, coldBase, params, sp);
+    ASSERT_TRUE(warmMoist.has_value());
+    ASSERT_TRUE(coldMoist.has_value());
+    EXPECT_LT(warmMoist->WaterBalanceRelErr, 0.01);
+    EXPECT_LT(coldMoist->WaterBalanceRelErr, 0.01);
+    EXPECT_GT(warmMoist->PrecipMeanMYr, coldMoist->PrecipMeanMYr * 2.0);
+
+    // Part 2: Equatorial convergence band (ITCZ) rains more than subtropical divergence belts.
+    ClimateStateM2 convBase{};
+    convBase.Order = mesh.Order;
+    convBase.CellCount = mesh.CellCount;
+    convBase.TempMonthlyC.assign(n * 12u, 25.0f);
+    convBase.Winds.WindEast.assign(n * 12u, -6.0f);
+    convBase.Winds.WindNorth.assign(n * 12u, 0.0f);
+
+    for (int32_t m = 0; m < 12; ++m)
+    {
+        const size_t base = static_cast<size_t>(m) * n;
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double latRad = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0));
+            // Convergent into equator (v_n < 0 north of equator, > 0 south of equator), divergent at +-30 deg.
+            const double vNorth = -5.0 * std::sin(6.0 * latRad);
+            convBase.Winds.WindNorth[base + i] = static_cast<float>(vNorth);
+        }
+    }
+
+    ClimateResult<MoistureState> convMoist = SolveMoistureLfpm(mesh, coastMask, convBase, params, sp);
+    ASSERT_TRUE(convMoist.has_value());
+    EXPECT_LT(convMoist->WaterBalanceRelErr, 0.01);
+
+    double eqSum = 0.0;
+    int32_t eqCnt = 0;
+    double subSum = 0.0;
+    int32_t subCnt = 0;
+    constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double absLat = std::abs(std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0)))
+            * k_RadToDeg;
+
+        if (absLat < 10.0)
+        {
+            eqSum += static_cast<double>(convMoist->PrecipAnnualMYr[i]);
+            ++eqCnt;
+        }
+        else if (absLat > 22.0 && absLat < 38.0)
+        {
+            subSum += static_cast<double>(convMoist->PrecipAnnualMYr[i]);
+            ++subCnt;
+        }
+    }
+
+    const double eqMean = eqSum / static_cast<double>(std::max(1, eqCnt));
+    const double subMean = subSum / static_cast<double>(std::max(1, subCnt));
+    std::cout << "[F5b] warmP=" << warmMoist->PrecipMeanMYr
+              << " coldP=" << coldMoist->PrecipMeanMYr
+              << " itczP=" << eqMean
+              << " subtropP=" << subMean << "\n";
+    EXPECT_GT(eqMean, subMean * 1.5);
+}
+
+TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
+{
+    using planet::climate::BuildGnomonicTileGrid;
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::DownscaleMode;
+    using planet::climate::DownscaleTileClimate;
+    using planet::climate::SolveGlobalClimateM3;
+    using planet::climate::TileClimateOutput;
+    using planet::climate::TileGridInput;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams gen{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(mesh, mask, gen, sp);
+    ASSERT_TRUE(stateRes.has_value());
+
+    // Build a smooth ridge ~3 * dx_coarse wide on padded grid.
+    const double ridgeSigmaM = 1.5 * mesh.DxM;
+
+    for (DownscaleMode mode : { DownscaleMode::LfpmNative, DownscaleMode::GeoDsHighPass })
+    {
+        ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(15.0, 20.0, 800.0, 64, 16, mode);
+        ASSERT_TRUE(gridRes.has_value());
+        TileGridInput& input = *gridRes;
+        const int32_t padW = input.Width + 2 * input.HaloCells;
+        const int32_t padH = input.Height + 2 * input.HaloCells;
+
+        for (int32_t iy = 0; iy < padH; ++iy)
+        {
+            for (int32_t ix = 0; ix < padW; ++ix)
+            {
+                const double xOffM = (static_cast<double>(ix) - 0.5 * (padW - 1)) * input.DxM;
+                const double ridge = 2000.0 * std::exp(-0.5 * (xOffM / ridgeSigmaM) * (xOffM / ridgeSigmaM));
+                input.ElevM[static_cast<size_t>(iy) * static_cast<size_t>(padW)
+                            + static_cast<size_t>(ix)] = static_cast<float>(ridge);
+            }
+        }
+
+        ClimateResult<TileClimateOutput> outRes = DownscaleTileClimate(mesh, *stateRes, gen, input);
+        ASSERT_TRUE(outRes.has_value());
+
+        double fineMean = 0.0;
+        double coarseMean = 0.0;
+        double fineMin = 1e30;
+        double fineMax = 0.0;
+        const size_t n = outRes->PrecipAnnualMYr.size();
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double fp = static_cast<double>(outRes->PrecipAnnualMYr[i]);
+            fineMean += fp;
+            fineMin = std::min(fineMin, fp);
+            fineMax = std::max(fineMax, fp);
+            coarseMean += static_cast<double>(outRes->PrecipCoarseMYr[i]);
+        }
+
+        fineMean /= static_cast<double>(n);
+        coarseMean /= static_cast<double>(n);
+        const double relDiff = std::abs(fineMean - coarseMean) / std::max(coarseMean, 1e-6);
+        std::cout << "[F17] mode=" << static_cast<int32_t>(mode)
+                  << " fineMean=" << fineMean
+                  << " fine=[" << fineMin << ", " << fineMax << "]"
+                  << " coarseMean=" << coarseMean
+                  << " relDiff=" << relDiff << "\n";
+        EXPECT_LT(relDiff, 0.05);
+    }
+}
+
+TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::DownscaleMode;
+    using planet::climate::DownscaleTileClimate;
+    using planet::climate::SolveGlobalClimateM3;
+    using planet::climate::TileClimateOutput;
+    using planet::climate::TileGridInput;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams gen{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(mesh, mask, gen, sp);
+    ASSERT_TRUE(stateRes.has_value());
+
+    // Two adjacent tiles sharing the exact same global coordinates across their seam (overlap = 1 column).
+    const int32_t w = 32;
+    const int32_t h = 32;
+    const int32_t halo = 12;
+    const int32_t padW = w + 2 * halo;
+    const int32_t padH = h + 2 * halo;
+    const double dxM = 12000.0;
+    const double latRad = 18.0 * std::numbers::pi / 180.0;
+    const double lonRad = 30.0 * std::numbers::pi / 180.0;
+    const double cx = std::cos(latRad) * std::cos(lonRad);
+    const double cy = std::cos(latRad) * std::sin(lonRad);
+    const double cz = std::sin(latRad);
+    const double ex = -std::sin(lonRad);
+    const double ey = std::cos(lonRad);
+    const double nx = -std::sin(latRad) * std::cos(lonRad);
+    const double ny = -std::sin(latRad) * std::sin(lonRad);
+    const double nz = std::cos(latRad);
+
+    auto buildShifted = [&](int32_t xStartOffset, DownscaleMode mode) -> TileGridInput
+    {
+        TileGridInput inp{};
+        inp.Width = w;
+        inp.Height = h;
+        inp.HaloCells = halo;
+        inp.DxM = dxM;
+        inp.Mode = mode;
+        const size_t padCount = static_cast<size_t>(padW) * static_cast<size_t>(padH);
+        inp.DirX.resize(padCount);
+        inp.DirY.resize(padCount);
+        inp.DirZ.resize(padCount);
+        inp.ElevM.resize(padCount);
+
+        for (int32_t iy = 0; iy < padH; ++iy)
+        {
+            const double gy = static_cast<double>(iy - halo);
+
+            for (int32_t ix = 0; ix < padW; ++ix)
+            {
+                const double gx = static_cast<double>(xStartOffset + ix - halo);
+                const double tx = (gx - 31.0) * (dxM / 6371000.0);
+                const double ty = (gy - 16.0) * (dxM / 6371000.0);
+                const double px = cx + tx * ex + ty * nx;
+                const double py = cy + tx * ey + ty * ny;
+                const double pz = cz + ty * nz;
+                const double invL = 1.0 / std::sqrt(px * px + py * py + pz * pz);
+                const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(padW)
+                    + static_cast<size_t>(ix);
+                inp.DirX[idx] = static_cast<float>(px * invL);
+                inp.DirY[idx] = static_cast<float>(py * invL);
+                inp.DirZ[idx] = static_cast<float>(pz * invL);
+                inp.ElevM[idx] = static_cast<float>(1200.0 * std::exp(-0.005 * ((gx - 31.0) * (gx - 31.0)
+                    + (gy - 16.0) * (gy - 16.0))));
+            }
+        }
+
+        return inp;
+    };
+
+    for (DownscaleMode mode : { DownscaleMode::LfpmNative, DownscaleMode::GeoDsHighPass })
+    {
+        const TileGridInput leftIn = buildShifted(0, mode);
+        const TileGridInput rightIn = buildShifted(w - 1, mode);
+        ClimateResult<TileClimateOutput> leftOut = DownscaleTileClimate(mesh, *stateRes, gen, leftIn);
+        ClimateResult<TileClimateOutput> rightOut = DownscaleTileClimate(mesh, *stateRes, gen, rightIn);
+        ASSERT_TRUE(leftOut.has_value());
+        ASSERT_TRUE(rightOut.has_value());
+
+        double maxDiff = 0.0;
+
+        for (int32_t iy = 0; iy < h; ++iy)
+        {
+            const double pL = static_cast<double>(leftOut->PrecipAnnualMYr[
+                static_cast<size_t>(iy) * static_cast<size_t>(w) + static_cast<size_t>(w - 1)]);
+            const double pR = static_cast<double>(rightOut->PrecipAnnualMYr[
+                static_cast<size_t>(iy) * static_cast<size_t>(w)]);
+            maxDiff = std::max(maxDiff, std::abs(pL - pR));
+        }
+
+        std::cout << "[F18] mode=" << static_cast<int32_t>(mode)
+                  << " sharedEdgeMaxDiff=" << maxDiff << "\n";
+        EXPECT_LT(maxDiff, 0.02);
+    }
+}
+
+TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::BuildGnomonicTileGrid;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::DownscaleMode;
+    using planet::climate::DownscaleTileClimate;
+    using planet::climate::SolveGlobalClimateM3;
+    using planet::climate::TileClimateOutput;
+    using planet::climate::TileGridInput;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildAquaplanetMask(mesh);
+    GenotypeParams gen{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(mesh, mask, gen, sp);
+    ASSERT_TRUE(stateRes.has_value());
+
+    // F19/F20/F21: flat tile has T_mean == T_sl and smooth precip without edge spikes.
+    ClimateResult<TileGridInput> flatRes = BuildGnomonicTileGrid(0.0, 0.0, 400.0, 32, 12, DownscaleMode::LfpmNative);
+    ASSERT_TRUE(flatRes.has_value());
+    ClimateResult<TileClimateOutput> flatOut = DownscaleTileClimate(mesh, *stateRes, gen, *flatRes);
+    ASSERT_TRUE(flatOut.has_value());
+
+    double maxTDiff = 0.0;
+
+    for (size_t i = 0; i < flatOut->TempMeanC.size(); ++i)
+    {
+        maxTDiff = std::max(maxTDiff, std::abs(static_cast<double>(flatOut->TempMeanC[i] - flatOut->TempSeaLevelC[i])));
+        EXPECT_TRUE(std::isfinite(flatOut->PrecipAnnualMYr[i]));
+        EXPECT_GE(flatOut->PrecipAnnualMYr[i], 0.0f);
+    }
+
+    EXPECT_LT(maxTDiff, 1e-4);
+
+    // F22: seasonal wind flip reverses windward/leeward precipitation on a narrow ridge.
+    ClimateStateM3 flipState = *stateRes;
+    const size_t cn = static_cast<size_t>(mesh.CellCount);
+    // Realistic column moisture fluxes: ~10 mm precipitable water * 6 m/s = 0.06 m^2/s.
+    std::ranges::fill(flipState.Moisture.VapourFluxMonthlyM2S, 0.06f);
+    std::ranges::fill(flipState.Moisture.CloudFluxMonthlyM2S, 0.003f);
+    std::ranges::fill(flipState.Moisture.PrecipMonthlyMYr, 1.5f);
+    std::ranges::fill(flipState.Base.TempMonthlyC, 20.0f);
+    std::ranges::fill(flipState.Base.TempMeanC, 20.0f);
+    std::ranges::fill(flipState.Base.TempSeaLevelC, 20.0f);
+
+    for (int32_t m = 0; m < 12; ++m)
+    {
+        // DJF (11,0,1): eastward (+6 m/s); JJA (5,6,7): westward (-6 m/s).
+        const float uEast = (m == 11 || m == 0 || m == 1) ? 6.0f : ((m >= 5 && m <= 7) ? -6.0f : 0.0f);
+        const size_t base = static_cast<size_t>(m) * cn;
+
+        for (size_t i = 0; i < cn; ++i)
+        {
+            flipState.Base.Winds.WindEast[base + i] = uEast;
+            flipState.Base.Winds.WindNorth[base + i] = 0.0f;
+        }
+    }
+
+    ClimateResult<TileGridInput> ridgeRes = BuildGnomonicTileGrid(0.0, 0.0, 320.0, 48, 16, DownscaleMode::LfpmNative);
+    ASSERT_TRUE(ridgeRes.has_value());
+    TileGridInput& ridge = *ridgeRes;
+    const int32_t padW = ridge.Width + 2 * ridge.HaloCells;
+    const int32_t padH = ridge.Height + 2 * ridge.HaloCells;
+
+    for (int32_t iy = 0; iy < padH; ++iy)
+    {
+        for (int32_t ix = 0; ix < padW; ++ix)
+        {
+            const double xM = (static_cast<double>(ix) - 0.5 * (padW - 1)) * ridge.DxM;
+            ridge.ElevM[static_cast<size_t>(iy) * static_cast<size_t>(padW) + static_cast<size_t>(ix)] =
+                static_cast<float>(3000.0 * std::exp(-0.5 * (xM / 25000.0) * (xM / 25000.0)));
+        }
+    }
+
+    ClimateResult<TileClimateOutput> ridgeOut = DownscaleTileClimate(mesh, flipState, gen, ridge);
+    ASSERT_TRUE(ridgeOut.has_value());
+    const int32_t w = ridgeOut->Width;
+    const int32_t h = ridgeOut->Height;
+    const size_t innerN = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const size_t midRow = static_cast<size_t>(h / 2) * static_cast<size_t>(w);
+    const int32_t offset = 4;
+    const size_t westIdx = midRow + static_cast<size_t>(w / 2 - 1 - offset);
+    const size_t eastIdx = midRow + static_cast<size_t>(w / 2 + offset);
+
+    // Season 0 = DJF (+6 m/s eastward -> west flank windward), Season 2 = JJA (-6 m/s westward -> east flank windward).
+    const double djfWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[0u * innerN + westIdx]);
+    const double djfEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[0u * innerN + eastIdx]);
+    const double jjaWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[2u * innerN + westIdx]);
+    const double jjaEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[2u * innerN + eastIdx]);
+    std::cout << "[F22] DJF(W=" << djfWest << ", E=" << djfEast
+              << ") JJA(W=" << jjaWest << ", E=" << jjaEast << ")\n";
+    EXPECT_GT(djfWest, djfEast);
+    EXPECT_GT(jjaEast, jjaWest);
+}
+
+TEST(PlanetClimateM4, F25_BiomeCohesionIdentityAndWaterBudget)
+{
+    using planet::climate::BiomeCohesionParams;
+    using planet::climate::BiomeCohesionState;
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::ComputeBiomeCohesion;
+    using planet::climate::SolveGlobalClimateM3;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams gen{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(mesh, mask, gen, sp);
+    ASSERT_TRUE(stateRes.has_value());
+
+    // Identity check: gamma = 1.0 returns original fields exactly.
+    BiomeCohesionParams idParams{};
+    idParams.ClusterCount = 3;
+    idParams.CohesionGamma = 1.0;
+    ClimateResult<BiomeCohesionState> idState = ComputeBiomeCohesion(mesh, mask, *stateRes, idParams);
+    ASSERT_TRUE(idState.has_value());
+
+    double maxIdDiff = 0.0;
+
+    for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); ++i)
+    {
+        maxIdDiff = std::max(maxIdDiff,
+                             std::abs(static_cast<double>(idState->PrecipEffMYr[i]
+                                                          - stateRes->Moisture.PrecipAnnualMYr[i])));
+    }
+
+    EXPECT_LT(maxIdDiff, 1e-5);
+
+    // Cohesion check: k=1, gamma=0.15 preserves land water budget < 1e-4.
+    BiomeCohesionParams es2Params{};
+    es2Params.ClusterCount = 1;
+    es2Params.CohesionGamma = 0.15;
+    es2Params.PreserveWaterBudget = true;
+    ClimateResult<BiomeCohesionState> es2State = ComputeBiomeCohesion(mesh, mask, *stateRes, es2Params);
+    ASSERT_TRUE(es2State.has_value());
+    std::cout << "[F25] waterBudgetRelErr=" << es2State->WaterBudgetRelErr << "\n";
+    EXPECT_LT(es2State->WaterBudgetRelErr, 1e-4);
+}
+
+TEST(PlanetClimateM4, ContentCompilerClimateKindsRun)
+{
+    cc::KindRegistry registry;
+    ASSERT_TRUE(cc::field::RegisterFieldKinds(registry).empty());
+    ASSERT_TRUE(planet::climate::RegisterClimateKinds(registry).empty());
+    registry.Freeze();
+
+    cc::RecipeTable recipes;
+    cc::AuthoredGraph graph;
+
+    graph.Nodes.push_back(cc::AuthoredNode{
+        .KindName = std::string{ planet::climate::ClimateSphereKind::Name },
+        .Params = cc::ParamsBox::Make(planet::climate::ClimateSphereParams{ .Order = 3u }),
+    });
+    graph.Nodes.push_back(cc::AuthoredNode{
+        .KindName = std::string{ planet::climate::ClimateTileKind::Name },
+        .Params = cc::ParamsBox::Make(planet::climate::ClimateTileParams{
+            .Order = 3u,
+            .InnerPx = 16u,
+            .HaloPx = 8u,
+            .Mode = "lfpm",
+        }),
+    });
+
+    const std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
+        cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+    ASSERT_TRUE(ingest.has_value());
+    ASSERT_EQ(ingest->NodeRecipes.size(), 2u);
+
+    foundation::Scheduler scheduler;
+    cc::Executor executor{ scheduler, registry, recipes };
+    {
+        cc::Root sphereRoot{ executor };
+        sphereRoot.Retarget(ingest->NodeRecipes[0], cc::Transience::Committed);
+        cc::Root tileRoot{ executor };
+        tileRoot.Retarget(ingest->NodeRecipes[1], cc::Transience::Committed);
+
+        for (int32_t tick = 0; tick < 64 && !executor.Idle(); ++tick)
+        {
+            scheduler.Tick();
+        }
+
+        ASSERT_TRUE(executor.Idle());
+        EXPECT_EQ(sphereRoot.View().Outputs.size(), 4u);
+        EXPECT_EQ(tileRoot.View().Outputs.size(), 4u);
+    }
+
+    executor.Shutdown();
+
+    for (int32_t tick = 0; tick < 32 && !executor.Idle(); ++tick)
+    {
+        scheduler.Tick();
+    }
+}
