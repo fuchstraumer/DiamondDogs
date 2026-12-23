@@ -42,6 +42,20 @@ double SaturationVaporPressurePa(double temp_c) noexcept
     return 611.2 * std::exp((17.67 * temp_c) / (temp_c + 243.5));
 }
 
+std::span<const uint32_t> GetPerformanceCoreIds() noexcept
+{
+    static const foundation::threading::CpuTopology s_Topology =
+        foundation::threading::CpuTopology::Query(foundation::threading::CpuTopology::PhysicalCoresOnly::True);
+    const std::span<const uint32_t> pCores = s_Topology.PerformanceCores();
+
+    if (!pCores.empty())
+    {
+        return pCores;
+    }
+
+    return s_Topology.AllCores();
+}
+
 double SaturationSpecificHumidity(double temp_c, double pressure_pa) noexcept
 {
     const double tClamped = std::clamp(temp_c, -80.0, 60.0);

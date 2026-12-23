@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_CLIMATE_MATH_HPP
 #define DIAMOND_DOGS_PLANET_GEN_CLIMATE_MATH_HPP
 #include "ClimateTypes.hpp"
+#include "threading/CpuTopology.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -82,6 +83,9 @@ void GaussianBlur2D(int32_t pad_w,
                     std::vector<float>& dst,
                     std::vector<float>& scratch);
 
+/** Returns the cached physical performance-core IDs for climate compute workers. */
+[[nodiscard]] std::span<const uint32_t> GetPerformanceCoreIds() noexcept;
+
 /** Executes body(worker_index, task_index) across [0, task_count) with lock-free atomic work claiming. */
 template<typename Func>
 void ParallelFor(int32_t task_count, int32_t max_threads, Func&& body)
@@ -91,9 +95,14 @@ void ParallelFor(int32_t task_count, int32_t max_threads, Func&& body)
         return;
     }
 
-    const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
-    const int32_t limit = (max_threads > 0) ? std::min(hwThreads, max_threads) : hwThreads;
+    const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
+    const int32_t defaultThreads = !pCores.empty()
+        ? static_cast<int32_t>(pCores.size())
+        : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+    const int32_t limit = (max_threads > 0) ? std::min(defaultThreads, max_threads) : defaultThreads;
     const int32_t workerCount = std::min(task_count, limit);
+
+    const foundation::threading::ScopedThreadPin mainPin(pCores);
 
     if (workerCount <= 1)
     {
@@ -109,8 +118,13 @@ void ParallelFor(int32_t task_count, int32_t max_threads, Func&& body)
     std::vector<std::jthread> workers;
     workers.reserve(static_cast<size_t>(workerCount - 1));
 
-    const auto runWorker = [&nextTask, task_count, &body](int32_t worker_idx)
+    const auto runWorker = [&nextTask, task_count, pCores, &body](int32_t worker_idx)
     {
+        if (worker_idx > 0 && !pCores.empty())
+        {
+            (void)foundation::threading::PinCurrentThread(pCores);
+        }
+
         while (true)
         {
             const int32_t idx = nextTask.fetch_add(1, std::memory_order_relaxed);

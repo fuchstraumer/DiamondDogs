@@ -267,6 +267,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                                                    const SolverParams& solver_params)
 {
     const auto tStart = std::chrono::steady_clock::now();
+    const foundation::threading::ScopedThreadPin pCorePin(GetPerformanceCoreIds());
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthStride = n * static_cast<size_t>(k_MonthCount);
 
@@ -390,11 +391,14 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
 
-        const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+        const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
+        const int32_t pCoreCount = !pCores.empty()
+            ? static_cast<int32_t>(pCores.size())
+            : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
         SolverParams t0SolverParams = solver_params;
-        t0SolverParams.IntraThreads = std::min(hwThreads, 8);
+        t0SolverParams.IntraThreads = std::min(pCoreCount, 8);
         SolverParams harmSolverParams = solver_params;
-        harmSolverParams.IntraThreads = std::max(1, std::min(hwThreads / 2, 4));
+        harmSolverParams.IntraThreads = std::max(1, std::min(pCoreCount / 2, 4));
 
         const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, t0SolverParams);
         const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, t0SolverParams, ws0);

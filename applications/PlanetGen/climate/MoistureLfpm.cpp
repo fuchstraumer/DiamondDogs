@@ -109,6 +109,7 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
                                                const SolverParams& solver_params)
 {
     const auto tStart = std::chrono::steady_clock::now();
+    const foundation::threading::ScopedThreadPin pCorePin(GetPerformanceCoreIds());
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t expectedMonthly = n * static_cast<size_t>(k_MonthCount);
 
@@ -135,8 +136,11 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     moistSolver.RelativeTolerance = std::min(solver_params.RelativeTolerance, k_MoistureRelTol);
     moistSolver.MaxIterations = std::max(solver_params.MaxIterations, 120);
 
-    const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
-    const int32_t workerCount = std::min(k_MonthCount, hwThreads);
+    const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
+    const int32_t pCoreCount = !pCores.empty()
+        ? static_cast<int32_t>(pCores.size())
+        : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+    const int32_t workerCount = std::min(k_MonthCount, pCoreCount);
     std::vector<MoistureScratch> scratches(static_cast<size_t>(workerCount));
     std::vector<Block2SolverWorkspace> workspaces(static_cast<size_t>(workerCount));
     std::array<double, k_MonthCount> monthEvapSums{};

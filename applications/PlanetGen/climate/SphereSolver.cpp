@@ -425,6 +425,7 @@ SolveStats SolveScalarWithHierarchy(const ScalarMgHierarchy& hierarchy,
 
     PrepareScalarWorkspace(hierarchy, workspace);
 
+    const foundation::threading::ScopedThreadPin mainPin(GetPerformanceCoreIds());
     const int32_t teamThreads = (sys.CellCount >= k_ParallelMinBlocks * k_FloatLanes)
         ? std::max(1, params.IntraThreads)
         : 1;
@@ -572,6 +573,7 @@ SolveStats SolveBlock2WithHierarchy(const Block2MgHierarchy& hierarchy,
 
     PrepareBlock2Workspace(hierarchy, workspace);
 
+    const foundation::threading::ScopedThreadPin mainPin(GetPerformanceCoreIds());
     const int32_t teamThreads = (sys.CellCount >= k_ParallelMinBlocks * k_FloatLanes)
         ? std::max(1, params.IntraThreads)
         : 1;
@@ -813,6 +815,13 @@ namespace
 
     void SolverTeam::workerLoop(int32_t worker_idx) noexcept
     {
+        const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
+
+        if (!pCores.empty())
+        {
+            (void)foundation::threading::PinCurrentThread(pCores);
+        }
+
         int32_t localGen = 0;
 
         while (true)
