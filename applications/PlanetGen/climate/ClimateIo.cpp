@@ -241,7 +241,8 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
         "    \"rotation_rate_rad_s\": {:.6e},\n"
         "    \"tidal_lock\": {},\n"
         "    \"ice_start_cold\": {},\n"
-        "    \"use_moist_d\": {}\n"
+        "    \"use_moist_d\": {},\n"
+        "    \"storm_track_scale\": {:.3f}\n"
         "  }}\n"
         "}}\n",
         state.Order,
@@ -265,7 +266,8 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
         params.RotationRateRadS,
         params.TidalLock ? "true" : "false",
         params.IceStartCold ? "true" : "false",
-        params.UseMoistD ? "true" : "false");
+        params.UseMoistD ? "true" : "false",
+        params.StormTrackScale);
 
     std::ofstream ofs(out_dir / "climate_meta.json", std::ios::binary | std::ios::trunc);
 
@@ -356,7 +358,8 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
         "    \"rotation_rate_rad_s\": {:.6e},\n"
         "    \"tidal_lock\": {},\n"
         "    \"ice_start_cold\": {},\n"
-        "    \"use_moist_d\": {}\n"
+        "    \"use_moist_d\": {},\n"
+        "    \"storm_track_scale\": {:.3f}\n"
         "  }}\n"
         "}}\n",
         state.Base.Order,
@@ -389,7 +392,8 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
         params.RotationRateRadS,
         params.TidalLock ? "true" : "false",
         params.IceStartCold ? "true" : "false",
-        params.UseMoistD ? "true" : "false");
+        params.UseMoistD ? "true" : "false",
+        params.StormTrackScale);
 
     std::ofstream ofs(out_dir / "climate_meta.json", std::ios::binary | std::ios::trunc);
 
