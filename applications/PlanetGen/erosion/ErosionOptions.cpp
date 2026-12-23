@@ -29,7 +29,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 10> k_TuningKnobs
+    constexpr std::array<TuningKnob, 11> k_TuningKnobs
     {
         TuningKnob{ "--ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "ice gain per year per metre above the snow line" },
         TuningKnob{ "--ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "most ice a cell gains, m/yr" },
@@ -37,6 +37,7 @@ namespace
         TuningKnob{ "--ice-sliding", &planet::erosion::RunOptions::IceSlidingFraction, 0.0, 0.95, "share of the ice flow that slides and cuts" },
         TuningKnob{ "--ice-climb-fade", &planet::erosion::RunOptions::IceClimbFadeStart, 0.0, 1.0, "bed slope toward the outlet where the cut starts to fade" },
         TuningKnob{ "--ice-climb-max", &planet::erosion::RunOptions::IceClimbMax, 0.0, 1.0, "bed slope toward the outlet where the cut ends" },
+        TuningKnob{ "--headwater-m", &planet::erosion::RunOptions::HeadwaterM, 0.0, 5000.0, "length of slope above the start of a stream, m; 0 = off" },
         TuningKnob{ "--frost-k", &planet::erosion::RunOptions::FrostKBoost, 0.0, 10.0, "extra rock weakness at -2 C" },
         TuningKnob{ "--frost-creep", &planet::erosion::RunOptions::FrostDiffBoost, 0.0, 10.0, "extra soil creep at -2 C" },
         TuningKnob{ "--frost-talus", &planet::erosion::RunOptions::FrostTalusCut, 0.0, 0.9, "how much gentler scree gets at -2 C" },
@@ -65,8 +66,7 @@ namespace planet::erosion
             .TalusPasses = 8,
             .MfdExponent = 1.1,
             .PerturbM = 5.0,
-            .BaseK = 1.0e-6,
-            .LevelKScale = {},
+            .BaseK = 4.5e-6,
             .StreamM = 0.5,
             .StreamN = 1.0,
             .BaseDiffusivity = 0.3,
@@ -91,6 +91,7 @@ namespace planet::erosion
             .IceSlidingFraction = 0.5,
             .IceClimbFadeStart = 0.014,
             .IceClimbMax = 0.02,
+            .HeadwaterM = 156.25,
             .FrostKBoost = 1.25,
             .FrostDiffBoost = 0.60,
             .FrostTalusCut = 0.15,
@@ -122,7 +123,7 @@ namespace planet::erosion
             .RoiCenterY = 0.5,
             .FinePerturbM = 40.0,
             .FineUOctave = 0.0,
-            .FineResponseTimes = 3.0,
+            .FineResponseTimes = 9.0,
             .FineDiffusivity = 0.002,
             .ChannelHeadCM2 = 4500.0,
             .ChannelHeadKm2 = 1.0,
@@ -265,26 +266,6 @@ namespace planet::erosion
                 {
                     std::cerr << std::format("PlanetErosionPatch: invalid --base-k '{}'\n", val);
                     return false;
-                }
-            }
-            else if (key == "--level-k-scale")
-            {
-                out_options.LevelKScale.clear();
-                std::string_view rest = val;
-
-                while (!rest.empty())
-                {
-                    const size_t comma = rest.find(',');
-                    double scale = 0.0;
-
-                    if (!ParseDouble(rest.substr(0, comma), scale) || scale <= 0.0)
-                    {
-                        std::cerr << std::format("PlanetErosionPatch: invalid --level-k-scale '{}'\n", val);
-                        return false;
-                    }
-
-                    out_options.LevelKScale.push_back(scale);
-                    rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 1);
                 }
             }
             else if (key == "--stream-m")
@@ -940,8 +921,7 @@ namespace
             "  --stream-passes=N        Stream-power dispatches per step (default 8)\n"
             "  --mfd-p=F                MFD flow exponent, 0 for D8 (default 1.1)\n"
             "  --perturb-m=F            Smooth sigma=2 px start perturbation in m (default 5)\n"
-            "  --base-k=F               Base stream-power erodibility (default 1e-6)\n"
-            "  --level-k-scale=F,F,...  per cascade level K scale from calibrate_coarse.py (default 1 for every level)\n"
+            "  --base-k=F               Base stream-power erodibility, one value for every level (default 4.5e-6)\n"
             "  --stream-m=F             Stream-power area exponent m (default 0.5)\n"
             "  --stream-n=F             Stream-power slope exponent n, only 1 (default 1.0)\n"
             "  --diffusivity=F          Level-0 hillslope diffusivity in m^2/yr (default 0.3)\n"
@@ -970,7 +950,7 @@ namespace
             "  --roi-x=F                Normalized [0..1] ROI center X for cascade zoom (default 0.5)\n"
             "  --roi-y=F                Normalized [0..1] ROI center Y for cascade zoom (default 0.5)\n"
             "  --fine-perturb-m=F       Fine-level micro-perturbation amplitude in m (default 40)\n"
-            "  --fine-response-times=F  Fine-level run time in fluvial response times 1/base-k (default 3)\n"
+            "  --fine-response-times=F  Fine-level run time in fluvial response times 1/base-k (default 9)\n"
             "  --fine-diffusivity=F     Fine-level hillslope diffusivity in m^2/yr (default 0.002)\n"
             "  --channel-head-c-m2=F    Channel head A*S^2 constant in m^2, 0=area only (default 4500)\n"
             "  --channel-head-km2=F     Area that always cuts, km^2; both 0 = no channel head (default 1)\n"

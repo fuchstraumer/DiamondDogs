@@ -115,6 +115,8 @@ diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
 
 # Pure-CPU L0 -> L1 patch extraction transforms and ContentCompiler kinds (no RHI, no Vulkan).
 add_library(planet_patch STATIC
+    "patch/BasinRim.cpp"
+    "patch/BasinRim.hpp"
     "patch/PatchIo.cpp"
     "patch/PatchIo.hpp"
     "patch/PatchKinds.cpp"

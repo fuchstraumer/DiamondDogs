@@ -65,7 +65,7 @@ Run cand1 through the cascade (about 3 minutes). The base flags are in `run_cand
 flags. The current best set:
 
 ```powershell
-.\run_cand1.ps1 mytry '--level-k-scale=0.473,0.673,1 --fine-diffusivity=0.25 --fine-response-times=12 --anchor-block=8 --audit'
+.\run_cand1.ps1 mytry '--fine-diffusivity=0.25 --anchor-block=8 --audit'
 ```
 
 Knobs worth trying: `--anchor-block=0|8|16`, `--lakes=0|1`, `--lake-evap-m=F` (0 = every hollow full, 3+ = a dry

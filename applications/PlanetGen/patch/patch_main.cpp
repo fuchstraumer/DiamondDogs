@@ -175,10 +175,11 @@ int main(int argc, char** argv)
         *minH, *maxH, *minU * 1000.0f, *maxU * 1000.0f, inflowKm2, inflowPx,
         patch.L0OceanStats.EnclosedBasinCells, patch.PatchOceanStats.EnclosedBasinCells,
         opts.OutDir.string(), elapsedMs);
-    std::cout << std::format("PlanetPatchExtract: terranes on the planet: {} -> {} pieces, {} cells changed\n",
+    std::cout << std::format("PlanetPatchExtract: terranes on the planet: {} -> {} pieces, {} cells changed; basin rims: {} pixels raised\n",
                              patch.TerraneStats.PiecesBefore,
                              patch.TerraneStats.PiecesAfter,
-                             patch.TerraneStats.ChangedCells);
+                             patch.TerraneStats.ChangedCells,
+                             patch.RimPixels);
     return 0;
 }
 

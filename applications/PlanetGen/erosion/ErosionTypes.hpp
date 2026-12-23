@@ -95,8 +95,8 @@ namespace planet::erosion
 
         float IceClimbFadeStart;
         float IceClimbMax;
+        float HeadwaterM;
         float Pad0;
-        float Pad1;
     };
 
     static_assert(sizeof(UniformsHost) == 208u);
@@ -170,9 +170,6 @@ namespace planet::erosion
         double MfdExponent;
         double PerturbM;
         double BaseK;
-        // Option A cascade calibration: level l runs with BaseK x LevelKScale[l] (calibrate_coarse.py fits it). A
-        // missing entry is 1. The cascade time windows use the unscaled BaseK.
-        std::vector<double> LevelKScale;
         double StreamM;
         double StreamN;
         double BaseDiffusivity;
@@ -201,6 +198,8 @@ namespace planet::erosion
         double IceSlidingFraction;
         double IceClimbFadeStart;
         double IceClimbMax;
+        // The length of slope above a stream's start (README, "Headwaters inside a cell"). 0 = off.
+        double HeadwaterM;
         double FrostKBoost;
         double FrostDiffBoost;
         double FrostTalusCut;
@@ -325,6 +324,12 @@ namespace planet::erosion
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
+        // The rain of the coarse level on the fine grid, with the time of each frame since the fine level started. The fine
+        // level's base rain follows it. Empty = the rain does not change.
+        std::vector<double> RainFrameYr;
+        std::vector<std::vector<float>> RainFrames;
+        // Cell size of the level above, 0 on the first level. Its rain already holds the mountains that it resolves.
+        double ParentDxM;
         std::vector<float> OctaveWave;
         bool HasStrata;
         geo::StrataGpuModel StrataGpu;
@@ -395,6 +400,8 @@ namespace planet::erosion
         float OroStrength{ 0.0f };
         float OroMinPrecip{ 0.15f };
         float OroPadRefH{ 0.0f };
+        // Standard width of the ground that the level above resolves; only finer ground makes rain here. 0 = all of it.
+        float OroParentM{ 0.0f };
         bool EnableAudit{ false };
         // Ledger rows: the amplify pre-pass (row 0) and one row per step.
         int32_t AuditRows{ 0 };

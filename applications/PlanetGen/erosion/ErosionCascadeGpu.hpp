@@ -51,6 +51,13 @@ namespace planet::erosion
                           double fine_span_yr,
                           PatchData& fine);
 
+    // Fills fine.RainFrames and RainFrameYr with the coarse level's rain through the fine level's time, and sets Precip to
+    // the first frame.
+    void BuildRainHistory(const PatchData& coarse_patch,
+                          const LevelOutputs& coarse_final,
+                          double fine_span_yr,
+                          PatchData& fine);
+
     // Fills fine.InflowCells and the inflow frames, and sets EdgeInflow to the first frame: the water and sediment that the
     // coarse level routes from a cell outside the fine patch into a cell inside it, through the coarse frames. Also fills
     // OutletCells and OutletFrameM2, which close the border where a river comes in.

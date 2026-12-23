@@ -130,8 +130,10 @@ Q = 3e6 m2 passes 66 %.
 - Convergence check: the deposit pass stores |Qs_out - (Qs_in + E a) keep| in `TransportDist`; the host prints it
   against Qs at the end of each level. cand1, 8 passes: 0.04 % (L0), 0.09 % (L1), 0.001 % (L2) of the flux; worst 1 %
   of cells 0.4 %, 3 %, 0.02 %.
-- G = 0 turns S1 off. Default 1. Sediment erodes at up to 4 K (full at 1 m of cover), so steady channels under a
-  deposit cut at 4 K: ksn = (1 + G) U / (4 K) (test T11).
+- G = 0 turns S1 off. Default 1. Sediment erodes at up to 4 K (full at 1 m of cover).
+- **A deposit first makes good the rock cut of the same step and cell (2026-12-22).** A river that cuts more than it drops runs on
+  bare rock: ksn = (1 + G) U / K (test T11). Before, the full cut and the full deposit were booked apart, so each step turned rock
+  into loose sediment, nearly all rock wore at 4 K, and rock strength hardly counted.
 - Output: `sed_flux_m3yr.npy`. Cost on cand1 L0: 1.76 -> 2.10 ms per step.
 
 ## Below-sea lakes, Roering creep and cascade calibration (2026-12-20, round 3)
@@ -147,10 +149,7 @@ Q = 3e6 m2 passes 66 %.
   D (1 + r^2) / (1 - r^2)^2 (x200 at r = 0.95), not D / (1 - r^2): the host substep count uses it. T12 tests it
   against the closed-form 1-D profile.
 - **`--sediment-k-factor`** (default 4): K on a sediment-covered bed, times the rock K.
-- **Cascade calibration (option A).** `scripts/erosion/calibrate_coarse.py` runs a block-uplift patch to steady state
-  at 156.25 m (the truth), then each coarse dx over a grid of K scale and D, and fits the K scale at which the coarse
-  mean equals the truth's block mean. K = 6e-6, U = 1 mm/yr: 0.578 at 1250 m, 0.890 at 312.5 m. D does not change the
-  coarse result (bias spread under 50 m for D 0.002 to 3). Apply with `--level-k-scale=s0,s1,...`.
+- **No K per level (2026-12-22).** `--level-k-scale` is gone; see "One K for every cell size".
 - **T10 compares the solvers with D8.** fastscapelib cuts with (A w)^m per receiver, we cut with A^m w (the goSPL
   form, kept so that one channel's cut does not depend on how the grid splits its flow). With one receiver they are
   equal. The reference also uses zero-flux diffusion at the border, as ours: fastscapelib's fixed border took about
@@ -369,6 +368,33 @@ the glacial till. The glacial cut already used `dt`.
   closed moat around each cone.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
+
+## One K for every cell size (2026-12-22)
+
+K is a property of the rock, so all levels use `--base-k` (default 4.5e-6, chosen by eye). Factors per level hid two faults of the
+law, and they were fitted for one rock and one uplift rate. A wall must wear back by the same distance at every cell size (test
+T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones, now 1.14 and 1.08). The two faults:
+
+- Rock that turned into loose sediment (section "Sediment transport S1").
+- **Headwaters inside a cell** (`StreamAreaRoot`, `--headwater-m`, default 156.25). A cut moves up a stream at K sqrt(A), and A is
+  small near the divide. A large cell used the area at its outlet for the whole crossing, so it skipped the slow part. Now it takes the
+  crossing time, the integral of ds / (K sqrt(A)). A river and a wall differ: on a wall the water runs in lanes that are one cell
+  wide at every cell size, so a large cell stands for several small streams side by side. The two cells beside the way of the water
+  tell which case it is. A cell no larger than `--headwater-m` uses the plain law.
+
+Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
+`--fine-response-times` / `--base-k` is the time span of a fine level: change both together.
+
+## Rain of a fine level (2026-12-22)
+
+- **It follows the parent through time** (`BuildRainHistory`, a frame every 25 steps). Before, a fine level kept the rain of its start. At site C
+  the parent's rain went from 0.31 to 0.58 while the wall wore down, and the wall of the fine level stayed high because it got half
+  the water.
+- **Only ground that the parent does not resolve makes new rain** (`ParentM` in `ErosionOrographicTransferCS`): the transfer function
+  leaves out what a blur of one parent cell keeps. Before, the large mountains counted twice (correlation with the parent's rain 0.48, now 0.97).
+  The rain strength is the same at every level.
+- The land mean of a level's rain still equals that of its base rain. With only small ground in it, that correction is close to 1.
+- Test T26.
 
 ## Tuning knobs (2026-12-22)
 

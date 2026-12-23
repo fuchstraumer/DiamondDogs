@@ -25,6 +25,14 @@ pieces of one to three cells. Hot spots and arcs also give new crust its own id.
   that runs along a cell diagonal has no shared edges at all: with edges only, it fell into single cells and was removed.
 - Only `terrane_id` changes. A small volcano stays in `volc_km` and `rock_family`.
 
+## Rims of closed basins (`RestoreBasinRims`)
+
+The rim between a closed basin and the ocean can be one planet cell wide. The resampling smooths it: the trough of the test area
+has a rim of 195 m on the planet, and in the patch its gate lay 346 m below the sea, so the sea ran in. Where an ocean cell and
+a closed basin below the sea lie within two planet cells of each other, a ridge as high as the planet's rim goes along the middle
+line between them. It is a quarter of a cell wide at the top and fades out over half a cell to each side. The height comes from
+`depression_depth` (the lowest way out of the basin). Rivers may still cut through it during the erosion run.
+
 ## ContentCompiler Integration (`PatchKinds.hpp`)
 
 `RegisterPatchKinds(cc::KindRegistry&)` registers content-addressed `cc::Kind` nodes (`planet.ConnectedOceanPatch`, `planet.ExtractContinuumPatch`) whose outputs are standard `cc::field::FieldSamples` (`CpuBytes`) artifacts, ready to compose in `cc::Executor` graphs.

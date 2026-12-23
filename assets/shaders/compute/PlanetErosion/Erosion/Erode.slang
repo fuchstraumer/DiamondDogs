@@ -57,6 +57,70 @@ internal float ChannelHeadWeight(uint x, uint y, uint idx, float area)
     return max(bySlope, byArea);
 }
 
+// The square root of the drainage area that a cut meets on its way through the cell. A cut moves up a stream at K sqrt(A),
+// so it needs the integral of ds / (K sqrt(A)) to cross the cell, and the cell gets the constant value with the same
+// crossing time. With the area at the outlet in its place, a large cell crossed its small headwaters at the speed of the
+// stream below them, and walls wore back faster on a coarse level (README, "Headwaters inside a cell").
+//
+// Two cases, mixed by what the two cells beside the way of the water carry:
+// - A river: the cells beside it carry little. Its area grows with the distance s from the divide as areaIn + s^2.
+// - Lanes: the cells beside it carry as much. Down a wall the water runs in lanes that are one cell wide at every cell
+//   size, so a large cell stands for several streams. One of them has the width laneM and the area areaIn / n + laneM s.
+// Slopes shorter than HeadwaterM have no stream and count as one step at that length.
+internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
+{
+    const float headM = Uniforms.HeadwaterM;
+    const float dx = Uniforms.DxM;
+
+    if (headM <= 0.0 || dx <= headM || area <= 0.0)
+    {
+        return sqrt(area);
+    }
+
+    const float hSelf = TotalHIn[idx];
+    float steepest = 0.0;
+    int way = 0;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const int2 next = clamp(int2(int(x), int(y)) + k_D8Offset[k], int2(0, 0), int2(int(Uniforms.Width) - 1, int(Uniforms.Height) - 1));
+        const float drop = hSelf - TotalHIn[CellIndex(uint(next.x), uint(next.y), Uniforms.Width)];
+        const float slope = drop * Uniforms.InvDxM / k_D8DistScale[k];
+
+        if (slope > steepest)
+        {
+            steepest = slope;
+            way = k;
+        }
+    }
+
+    float beside = 0.0;
+
+    [unroll]
+    for (int side = 2; side <= 6; side += 4)
+    {
+        const int2 cell = int2(int(x), int(y)) + k_D8Offset[(way + side) & 7];
+
+        if (cell.x >= 0 && cell.y >= 0 && cell.x < int(Uniforms.Width) && cell.y < int(Uniforms.Height))
+        {
+            beside += 0.5 * min(DrainAreaIn[CellIndex(uint(cell.x), uint(cell.y), Uniforms.Width)] / area, 1.0);
+        }
+    }
+
+    const float areaIn = max(area - Uniforms.CellAreaM2, 0.0);
+    // asinh(dx / r) - asinh(headM / r) with r = sqrt(areaIn), written so that areaIn = 0 is allowed
+    const float riverGrowth = log((dx + sqrt((dx * dx) + areaIn)) / (headM + sqrt((headM * headM) + areaIn)));
+    const float riverTime = riverGrowth + (headM / sqrt(areaIn + (headM * headM)));
+    // Gentle ground needs a larger area to start a stream, so its streams are further apart.
+    const float startM = sqrt(max(Uniforms.ChannelHeadCM2, 0.0)) / max(steepest, 1.0e-4);
+    const float laneM = clamp(startM, headM, dx);
+    const float laneIn = areaIn * laneM / dx;
+    const float laneStart = sqrt(laneIn + (laneM * headM));
+    const float laneTime = (2.0 * (sqrt(laneIn + (laneM * dx)) - laneStart) / laneM) + (headM / laneStart);
+    return dx / lerp(riverTime, laneTime, beside);
+}
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_GroupThreadID)
@@ -114,7 +178,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 const float kUse = kEff * lerp(1.0, Uniforms.SedimentKFactor, sedFrac);
                 const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
                 rate[r] = (area > 0.0)
-                    ? (channel * kUse * pow(area, Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
+                    ? (channel * kUse * pow(StreamAreaRoot(uint(gx), uint(gy), idx, area), 2.0 * Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
                     : 0.0;
                 mfd[r] = MfdWeightsIn[idx];
             }
@@ -247,6 +311,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     float wear = WearHRW[idx];
     const float ice = IceHIn[idx];
     float appliedCut = 0.0;
+    float rockCut = 0.0;
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
@@ -273,6 +338,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
             const float bedCut = dh - sedCut;
             bed -= bedCut;
             wear += bedCut;
+            rockCut = bedCut;
         }
     }
 
@@ -280,6 +346,8 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
     SedimentDstRW[idx] = sed;
     WearHRW[idx] = wear;
     FluvialCutRW[idx] = appliedCut;
+    // The deposit pass of this step reads it, then puts its own check value there.
+    TransportDistRW[idx] = rockCut;
     TotalHRW[idx] = bed + sed + ice;
 }
 
@@ -508,7 +576,13 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
         const float supply = qsIn + SedSourceM3Yr(idx);
         const float outflow = SedOutflowM3Yr(idx, supply, bed + sed + ice);
         const float basin = supply * BasinKeepShare(idx);
-        sed += (supply - basin - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        const float deposit = (supply - basin - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        // A river that cuts more than it drops leaves bare rock. With the full cut and the full deposit booked apart, each
+        // step turned rock into loose sediment, which erodes at SedimentKFactor times K, so rock strength hardly counted.
+        const float refill = clamp(min(TransportDistRW[idx], FluvialCutIn[idx]), 0.0, max(deposit, 0.0));
+        bed += refill;
+        wear -= refill;
+        sed += deposit - refill;
         LakeSedRW[idx] += basin * Uniforms.DtYr / Uniforms.CellAreaM2;
         residual = abs(SedFluxIn[idx] - outflow);
     }

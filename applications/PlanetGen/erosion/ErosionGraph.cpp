@@ -776,6 +776,7 @@ namespace
             cfg.OroTauS,
             cfg.OroNm,
             cfg.OroHwM,
+            cfg.OroParentM,
         };
         ctx.Seq.AddDispatch(ctx.Key("Erosion.Oro.Transfer"), k_Trigger, k_Queue,
             [&](loom::DispatchBuilder& pass)

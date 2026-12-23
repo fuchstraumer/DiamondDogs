@@ -1,4 +1,5 @@
 #include "PatchTransforms.hpp"
+#include "BasinRim.hpp"
 #include "PatchTypes.hpp"
 #include "containers/SmallVector.hpp"
 #include "geo/Healpix.hpp"
@@ -413,6 +414,11 @@ namespace planet::patch
             ReadFloatFrame(run_dir / meta["terrane_id_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.TerraneId);
         }
 
+        if (meta.contains("depression_depth_file") && meta["depression_depth_file"].is_string())
+        {
+            ReadFloatFrame(run_dir / meta["depression_depth_file"].get<std::string>(), chosenFrame, out.CellCount, 1, out.DepressionDepthKm);
+        }
+
         return out;
     }
 
@@ -779,6 +785,27 @@ namespace planet::patch
             {
                 patch.StartM[static_cast<size_t>(idx4)] *= 1000.0f;
             }
+        }
+
+        if (spec.UseL0ConnectedOcean && !frame.ConnectedOcean.empty() && !frame.DepressionDepthKm.empty())
+        {
+            std::vector<uint8_t> oceanCell(static_cast<size_t>(cellCount), 0u);
+            std::vector<uint8_t> basinCell(static_cast<size_t>(cellCount), 0u);
+            std::vector<float> rimM(static_cast<size_t>(cellCount), 0.0f);
+
+            for (int32_t i = 0; i < cellCount; ++i)
+            {
+                const size_t idx = static_cast<size_t>(i);
+                const size_t cell = static_cast<size_t>(nearestPix[idx]);
+                const float heightKm = frame.ElevationAboveSeaKm[cell];
+                const float outKm = heightKm + frame.DepressionDepthKm[cell];
+                oceanCell[idx] = frame.ConnectedOcean[cell];
+                // A basin with a rim at or below the sea has nothing to keep the sea out.
+                basinCell[idx] = (oceanCell[idx] == 0u && heightKm < 0.0f && outKm > 0.0f) ? 1u : 0u;
+                rimM[idx] = 1000.0f * outKm;
+            }
+
+            patch.RimPixels = RestoreBasinRims(fullPx, fullPx, frame.CellKm * 1000.0 / patch.DxM, oceanCell, basinCell, rimM, patch.StartM);
         }
 
         // Sample ocean mask: either L0 global connected-ocean mask or start_m <= 0

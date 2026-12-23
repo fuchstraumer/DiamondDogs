@@ -7,6 +7,7 @@
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
 #include "ParamsBox.hpp"
+#include "BasinRim.hpp"
 #include "PatchIo.hpp"
 #include "PatchKinds.hpp"
 #include "PatchTransforms.hpp"
@@ -16,6 +17,8 @@
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -283,5 +286,219 @@ namespace
         {
             scheduler.Tick();
         }
+    }
+    // Walks along a cell diagonal from start: the cells of the walk touch at their corners only.
+    [[nodiscard]] std::vector<int32_t> DiagonalWalk(int32_t start, int32_t steps, uint32_t order)
+    {
+        constexpr size_t k_NorthEast = 3u;
+        std::vector<int32_t> cells{ start };
+
+        for (int32_t s = 1; s < steps; ++s)
+        {
+            const int64_t next = geo::HealpixNeighbors8(static_cast<uint64_t>(cells.back()), order)[k_NorthEast];
+            cells.push_back(static_cast<int32_t>(next));
+        }
+
+        return cells;
+    }
+
+    constexpr uint32_t k_WeldOrder = 5u;
+    constexpr int32_t k_WeldMinCells = 10;
+
+    struct WeldPlanet
+    {
+        std::vector<float> Thickness;
+        std::vector<float> Terrane;
+
+        WeldPlanet() :
+            Thickness(static_cast<size_t>(geo::HealpixPixelCount(k_WeldOrder)), 36.0f),
+            Terrane(static_cast<size_t>(geo::HealpixPixelCount(k_WeldOrder)), 1.0f)
+        {
+        }
+
+        void Paint(const std::vector<int32_t>& cells, float id)
+        {
+            for (const int32_t cell : cells)
+            {
+                Terrane[static_cast<size_t>(cell)] = id;
+            }
+        }
+
+        [[nodiscard]] TerraneWeldStats Weld()
+        {
+            return WeldSmallTerranes(k_WeldOrder, Thickness, 20.0f, k_WeldMinCells, Terrane);
+        }
+
+        [[nodiscard]] int64_t Count(float id) const
+        {
+            return std::ranges::count(Terrane, id);
+        }
+    };
+
+    TEST(PlanetPatchTests, OceanGrowsToTheShoreButNotIntoABasin)
+    {
+        constexpr int32_t k_Size = 96;
+        constexpr int32_t k_Block = 8;
+        constexpr int32_t k_Reach = k_Block;
+        const auto indexOf = [](int32_t x, int32_t y) -> size_t
+        {
+            return static_cast<size_t>((y * k_Size) + x);
+        };
+        std::vector<float> start(static_cast<size_t>(k_Size * k_Size), 100.0f);
+        std::vector<float> ocean(start.size(), 0.0f);
+
+        for (int32_t y = 0; y < k_Size; ++y)
+        {
+            for (int32_t x = 0; x < k_Size; ++x)
+            {
+                const bool isSea = x + y < 70;
+                // a basin on the right, with a neck of one row to the sea
+                const bool isBasin = (x >= 60 && x < 90 && y >= 30 && y < 60) || (y == 32 && x >= 30 && x < 60);
+                start[indexOf(x, y)] = (isSea || isBasin) ? -50.0f : 100.0f;
+
+                // the planet's mask: blocks with their centre in the sea, and only the ground below the sea in them
+                const int32_t centreX = ((x / k_Block) * k_Block) + (k_Block / 2);
+                const int32_t centreY = ((y / k_Block) * k_Block) + (k_Block / 2);
+                ocean[indexOf(x, y)] = (isSea && centreX + centreY < 70) ? 1.0f : 0.0f;
+            }
+        }
+
+        const auto shoreCells = [&]() -> int32_t
+        {
+            int32_t count = 0;
+
+            for (int32_t y = 0; y < k_Size; ++y)
+            {
+                for (int32_t x = 0; x < k_Size; ++x)
+                {
+                    count += (x + y < 70 && ocean[indexOf(x, y)] < 0.5f) ? 1 : 0;
+                }
+            }
+
+            return count;
+        };
+
+        EXPECT_GT(shoreCells(), 100);
+        GrowOceanToShore(k_Size, k_Size, start, k_Reach, ocean);
+        EXPECT_EQ(shoreCells(), 0);
+        EXPECT_EQ(ocean[indexOf(75, 45)], 0.0f);
+
+        for (size_t i = 0u; i < start.size(); ++i)
+        {
+            EXPECT_FALSE(ocean[i] > 0.5f && start[i] > 0.0f);
+        }
+    }
+
+    TEST(PlanetPatchTests, ARimKeepsTheSeaOutOfAClosedBasin)
+    {
+        constexpr int32_t k_Size = 120;
+        constexpr float k_RimM = 195.0f;
+        std::vector<float> start(static_cast<size_t>(k_Size * k_Size), 900.0f);
+        std::vector<uint8_t> ocean(start.size(), 0u);
+        std::vector<uint8_t> basin(start.size(), 0u);
+        std::vector<float> rim(start.size(), k_RimM);
+
+        // a channel below the sea from left to right: the ocean, a gap of one planet cell (20 px), the basin
+        for (int32_t y = 40; y < 80; ++y)
+        {
+            for (int32_t x = 0; x < k_Size; ++x)
+            {
+                const size_t i = static_cast<size_t>((y * k_Size) + x);
+                start[i] = -300.0f;
+                ocean[i] = (x < 40) ? 1u : 0u;
+                basin[i] = (x >= 60) ? 1u : 0u;
+            }
+        }
+
+        const auto seaReachesTheBasin = [&]() -> bool
+        {
+            std::vector<float> flooded(start.size(), 0.0f);
+            std::ranges::transform(ocean, flooded.begin(), [](uint8_t cell) { return static_cast<float>(cell); });
+            GrowOceanToShore(k_Size, k_Size, start, k_Size, flooded);
+            return flooded[static_cast<size_t>((60 * k_Size) + 90)] > 0.5f;
+        };
+
+        EXPECT_TRUE(seaReachesTheBasin());
+        EXPECT_GT(RestoreBasinRims(k_Size, k_Size, 20.0, ocean, basin, rim, start), 0);
+        EXPECT_FALSE(seaReachesTheBasin());
+        EXPECT_NEAR(start[static_cast<size_t>((60 * k_Size) + 50)], k_RimM, 1.0f);
+        EXPECT_EQ(start[static_cast<size_t>((60 * k_Size) + 90)], -300.0f);
+        EXPECT_EQ(start[static_cast<size_t>((20 * k_Size) + 50)], 900.0f);
+    }
+
+    TEST(PlanetPatchTests, WeldRemovesSpecksAndKeepsACornerStrip)
+    {
+        WeldPlanet planet{};
+        planet.Paint(DiagonalWalk(0, 24, k_WeldOrder), 7.0f);
+        planet.Paint({ 5000 }, 8.0f);
+        planet.Paint(DiagonalWalk(7168, 3, k_WeldOrder), 9.0f);
+
+        const TerraneWeldStats stats = planet.Weld();
+
+        EXPECT_EQ(planet.Count(7.0f), 24);
+        EXPECT_EQ(planet.Count(8.0f), 0);
+        EXPECT_EQ(planet.Count(9.0f), 0);
+        EXPECT_EQ(stats.ChangedCells, 4);
+        EXPECT_EQ(stats.PiecesAfter, 2);
+    }
+
+    TEST(PlanetPatchTests, WeldKeepsAStripWithOneCellGaps)
+    {
+        WeldPlanet planet{};
+        const std::vector<int32_t> walk = DiagonalWalk(0, 30, k_WeldOrder);
+        int64_t painted = 0;
+
+        for (size_t i = 0u; i < walk.size(); ++i)
+        {
+            // pieces of 5 cells, each too small alone
+            if (i % 6u != 5u)
+            {
+                planet.Paint({ walk[i] }, 7.0f);
+                ++painted;
+            }
+        }
+
+        EXPECT_EQ(planet.Weld().ChangedCells, 0);
+        EXPECT_EQ(planet.Count(7.0f), painted);
+    }
+
+    TEST(PlanetPatchTests, WeldPicksTheLongestBorderAndLeavesIslands)
+    {
+        WeldPlanet planet{};
+        const std::array<int64_t, 8> around = geo::HealpixNeighbors8(100u, k_WeldOrder);
+
+        // terrane 2 is much smaller than terrane 1, but it holds three of the four edges of the speck at cell 100
+        for (size_t k = 0u; k < 5u; ++k)
+        {
+            for (const int64_t cell : geo::HealpixNeighbors8(static_cast<uint64_t>(around[k]), k_WeldOrder))
+            {
+                const bool isOtherSide = std::ranges::find(around.begin() + 5, around.end(), cell) != around.end();
+
+                if (!isOtherSide)
+                {
+                    planet.Paint({ static_cast<int32_t>(cell) }, 2.0f);
+                }
+            }
+        }
+
+        planet.Paint({ 100 }, 8.0f);
+        const int64_t terraneTwo = planet.Count(2.0f);
+        ASSERT_GE(terraneTwo, k_WeldMinCells);
+
+        // an island: thick crust with thin crust on every side
+        const std::array<int64_t, 8> shore = geo::HealpixNeighbors8(9000u, k_WeldOrder);
+
+        for (const int64_t cell : shore)
+        {
+            planet.Thickness[static_cast<size_t>(cell)] = 7.0f;
+        }
+
+        planet.Paint({ 9000 }, 6.0f);
+        (void)planet.Weld();
+
+        EXPECT_EQ(planet.Terrane[100u], 2.0f);
+        EXPECT_EQ(planet.Count(2.0f), terraneTwo + 1);
+        EXPECT_EQ(planet.Terrane[9000u], 6.0f);
+        EXPECT_EQ(planet.Weld().ChangedCells, 0);
     }
 }

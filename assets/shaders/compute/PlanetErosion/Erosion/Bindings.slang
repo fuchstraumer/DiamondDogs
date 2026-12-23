@@ -68,8 +68,8 @@ struct ErosionUniforms
 
     float IceClimbFadeStart;
     float IceClimbMax;
+    float HeadwaterM;
     float Pad0;
-    float Pad1;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.

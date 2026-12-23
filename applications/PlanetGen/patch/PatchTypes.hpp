@@ -60,6 +60,8 @@ namespace planet::patch
         std::vector<float> BasinFillKm;
         std::vector<float> ExhumationKm;
         std::vector<float> TerraneId;
+        // How far a cell lies below the lowest way to the ocean
+        std::vector<float> DepressionDepthKm;
     };
 
     struct PatchGridSpec
@@ -141,6 +143,7 @@ namespace planet::patch
 
         ConnectedOceanStats L0OceanStats{};
         TerraneWeldStats TerraneStats{};
+        int32_t RimPixels{ 0 };
         ConnectedOceanStats PatchOceanStats{};
         PatchStrataModel Strata{};
     };

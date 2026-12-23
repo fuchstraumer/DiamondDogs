@@ -20,6 +20,7 @@
 #include "RhiResourceFlags.hpp"
 #include "containers/SmallVector.hpp"
 #include "geo/Strata.hpp"
+#include "math/Math.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -59,7 +60,7 @@ namespace
         planet::erosion::MappedBuffer LakeFill;
         GraphicsResource KMult;
         GraphicsResource Precip;
-        GraphicsResource PrecipBase;
+        planet::erosion::MappedBuffer PrecipBase;
         GraphicsResource OceanBase;
         planet::erosion::MappedBuffer EdgeInflow;
         GraphicsResource CoarseRefH;
@@ -248,14 +249,45 @@ namespace
         }
     }
 
+    // The base rain at a time between two frames of the level above.
+    void SetBaseRain(const planet::erosion::PatchData& patch, double time_yr, std::span<float> out_rain)
+    {
+        const planet::erosion::FrameBlend at = planet::erosion::BlendAt(patch.RainFrameYr, time_yr);
+        const std::vector<float>& before = patch.RainFrames[at.Before];
+        const std::vector<float>& next = patch.RainFrames[at.Next];
+        const float t = static_cast<float>(at.T);
+        const math::Vector tV{ t };
+        size_t i = 0u;
+
+        for (; i + 4u <= out_rain.size(); i += 4u)
+        {
+            const math::Vector a = math::Vector::Load(before.data() + i);
+            (a + ((math::Vector::Load(next.data() + i) - a) * tV)).Store(out_rain.data() + i);
+        }
+
+        for (; i < out_rain.size(); ++i)
+        {
+            out_rain[i] = before[i] + ((next[i] - before[i]) * t);
+        }
+    }
+
     // Appends the drainage area, sediment flux and flow directions of the last step to the frames for the next level.
     [[nodiscard]] bool AppendWaterFrame(ResourceContext& resources,
                                         const loom::Graph& graph,
                                         const SimBuffers& bufs,
                                         size_t cell_count,
+                                        bool read_rain,
                                         planet::erosion::LevelOutputs& io_state)
     {
         using planet::erosion::ReadbackBytes;
+
+        if (read_rain &&
+            !ReadbackBytes(resources, graph, bufs.Precip, bufs.Readback,
+                           std::as_writable_bytes(std::span{ io_state.RainFrames.emplace_back(cell_count, 0.0f) })))
+        {
+            return false;
+        }
+
         std::vector<float>& water = io_state.WaterFrames.emplace_back(cell_count, 0.0f);
         std::vector<float>& sedFlux = io_state.SedFluxFrames.emplace_back(cell_count, 0.0f);
         std::vector<std::array<uint32_t, 2>>& route = io_state.RouteFrames.emplace_back(cell_count);
@@ -642,6 +674,7 @@ namespace planet::erosion
             .OroStrength = static_cast<float>(options.OrographicStrength),
             .OroMinPrecip = static_cast<float>(options.OrographicMinPrecip),
             .OroPadRefH = oroPadRefH,
+            .OroParentM = static_cast<float>(patch.ParentDxM),
             .EnableAudit = options.Audit,
             .AuditRows = options.Steps + 1,
         };
@@ -718,8 +751,8 @@ namespace planet::erosion
             .IceSlidingFraction = static_cast<float>(options.IceSlidingFraction),
             .IceClimbFadeStart = static_cast<float>(options.IceClimbFadeStart),
             .IceClimbMax = static_cast<float>(options.IceClimbMax),
+            .HeadwaterM = static_cast<float>(options.HeadwaterM),
             .Pad0 = 0.0f,
-            .Pad1 = 0.0f,
         };
 
         if (options.PerturbM > 0.0 &&
@@ -958,10 +991,10 @@ namespace planet::erosion
 
         if (uploaded && enableOrographic)
         {
-            oroUploaded = CreateAndSupplyBufferBytes(
-                resources, *graph, Keys::PrecipBase,
-                std::as_bytes(std::span{ patch.Precip }),
-                k_GpuUav, ResourceDomain::GPUOnly, "Erosion.PrecipBase", bufs.PrecipBase);
+            // Host-visible: the rain of the level above changes with time.
+            oroUploaded = CreateAndSupplyMappedBuffer(resources, *graph, Keys::PrecipBase,
+                                                      std::as_bytes(std::span{ patch.Precip }),
+                                                      "Erosion.PrecipBase", bufs.PrecipBase);
         }
 
         // --audit: the snapshot starts at the uploaded state, so the amplify pre-pass and step 1 compare against it.
@@ -1055,6 +1088,7 @@ namespace planet::erosion
             .MaxRateMYr = options.AnchorMaxMmYr * 1.0e-3,
         };
         AnchorController anchor{};
+        std::vector<float> baseRain(patch.RainFrames.empty() ? 0u : static_cast<size_t>(cellCount), 0.0f);
         // The last readback of the ground.
         const std::span<const float> bedNow = bufs.BedrockOut.As<float>();
         const std::span<const float> sedNow = bufs.SedimentOut.As<float>();
@@ -1071,6 +1105,7 @@ namespace planet::erosion
         out_state.WaterFrames.clear();
         out_state.SedFluxFrames.clear();
         out_state.RouteFrames.clear();
+        out_state.RainFrames.clear();
         const auto t0 = std::chrono::steady_clock::now();
 
         for (int32_t step = 0; step < options.Steps; ++step)
@@ -1125,8 +1160,9 @@ namespace planet::erosion
                                   ((step == 0) || (((step + 1) % options.LakeEvery) == 0));
 
             const bool inflowNow = !patch.InflowCells.empty() && windowEnd;
+            const bool rainNow = enableOrographic && !patch.RainFrames.empty() && windowEnd;
 
-            if (hostUNow || inflowNow || recordNow || lakesNow)
+            if (hostUNow || inflowNow || recordNow || lakesNow || rainNow)
             {
                 // All copies start together, and the small one goes first: the wait for it is the wait for the GPU.
                 timer.Begin(HostStage::GpuWait);
@@ -1184,7 +1220,7 @@ namespace planet::erosion
                 timer.Begin(HostStage::Frames);
                 AppendGroundFrame(bedNow, sedNow, static_cast<double>(step + 1) * options.DtYr, out_state);
 
-                if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), out_state))
+                if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, out_state))
                 {
                     std::cerr << "PlanetErosionPatch: water readback failed\n";
                     graph.reset();
@@ -1227,6 +1263,12 @@ namespace planet::erosion
                 SetEdgeInflow(patch, 0.5 * (nowYr + windowEndYr), edgeInflow);
                 WriteMapped(bufs.EdgeInflow, std::as_bytes(std::span{ edgeInflow }));
                 lakes.SetEdgeWater(edgeInflow);
+            }
+
+            if (rainNow)
+            {
+                SetBaseRain(patch, 0.5 * (nowYr + windowEndYr), baseRain);
+                WriteMapped(bufs.PrecipBase, std::as_bytes(std::span{ baseRain }));
             }
 
             timer.Pause();
@@ -1272,7 +1314,7 @@ namespace planet::erosion
         std::vector<float> basinSedOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
-            ((options.RecordFromStep <= 0) || AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), out_state)) &&
+            ((options.RecordFromStep <= 0) || AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, out_state)) &&
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
             ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
@@ -1497,7 +1539,7 @@ namespace
             bufs.LakeFill.Handle,
             bufs.KMult,
             bufs.Precip,
-            bufs.PrecipBase,
+            bufs.PrecipBase.Handle,
             bufs.OceanBase,
             bufs.EdgeInflow.Handle,
             bufs.CoarseRefH,
