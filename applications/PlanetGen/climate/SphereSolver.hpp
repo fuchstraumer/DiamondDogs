@@ -87,6 +87,9 @@ struct PackedBlock2Level
     bool SharedOffDiagonal{ false };
     std::vector<float> DiagAndInv;
     std::vector<int32_t> Nbr;
+    // todo-ship: Off is 50 MB of the 76 MB o8 MG operator (~66%); row-scaling the MG preconditioner by D^-1
+    // would put Off in [-1, 1] so we can store it as IEEE fp16 and unpack via AVX2 F16C (_mm256_cvtph_ps),
+    // cutting o8 DRAM bandwidth per V-cycle by ~33% without affecting the double-precision BiCGStab residual.
     std::vector<float> Off;
 };
 

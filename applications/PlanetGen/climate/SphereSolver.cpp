@@ -110,6 +110,7 @@ namespace planet::climate
                             std::vector<float>& io_scratch,
                             int32_t sweeps,
                             float omega,
+                            bool zero_initial,
                             SolverTeam& team) noexcept;
     void ResidualAndRestrictScalar(const PackedScalarLevel& lv,
                                    std::span<const float> rhs,
@@ -139,6 +140,7 @@ namespace planet::climate
                             std::vector<float>& io_scratch01,
                             int32_t sweeps,
                             float omega,
+                            bool zero_initial,
                             SolverTeam& team) noexcept;
     void ResidualAndRestrictBlock2(const PackedBlock2Level& lv,
                                    std::span<const float> rhs0,
@@ -1829,8 +1831,14 @@ namespace
                             std::vector<float>& io_scratch,
                             int32_t sweeps,
                             float omega,
+                            bool zero_initial,
                             SolverTeam& team) noexcept
     {
+        if (sweeps <= 0)
+        {
+            return;
+        }
+
         struct JacobiScalarCtx
         {
             const PackedScalarLevel* Lv;
@@ -1838,6 +1846,24 @@ namespace
             const float* X;
             float* Next;
             float Omega;
+        };
+
+        const auto runZeroInitRange = [](const void* raw_ctx, int32_t begin_block, int32_t end_block) noexcept
+        {
+            const auto* ctx = static_cast<const JacobiScalarCtx*>(raw_ctx);
+            const PackedScalarLevel& level = *ctx->Lv;
+            const size_t diagStride = static_cast<size_t>(k_FloatLanes * 2);
+            const float* rhsPtr = ctx->Rhs;
+            float* outPtr = ctx->Next;
+            const math::FloatVector8 vOmega = math::FloatVector8::Replicate(ctx->Omega);
+
+            for (int32_t b = begin_block; b < end_block; ++b)
+            {
+                const int32_t i = b * k_FloatLanes;
+                const float* invDiagPtr = level.DiagAndInv.data() + static_cast<size_t>(b) * diagStride + k_FloatLanes;
+                const math::FloatVector8 step = vOmega * math::FloatVector8::Load(invDiagPtr);
+                (step * math::FloatVector8::Load(rhsPtr + i)).Store(outPtr + i);
+            }
         };
 
         const auto runRange = [](const void* raw_ctx, int32_t begin_block, int32_t end_block) noexcept
@@ -1878,8 +1904,16 @@ namespace
         };
 
         const int32_t blockCount = (lv.CellCount + k_FloatLanes - 1) / k_FloatLanes;
+        int32_t startSweep = 0;
 
-        for (int32_t sw = 0; sw < sweeps; ++sw)
+        if (zero_initial)
+        {
+            const JacobiScalarCtx zeroCtx{ &lv, rhs.data(), nullptr, io_x.data(), omega };
+            team.RunBlocks(blockCount, runZeroInitRange, &zeroCtx);
+            startSweep = 1;
+        }
+
+        for (int32_t sw = startSweep; sw < sweeps; ++sw)
         {
             const JacobiScalarCtx ctx{ &lv, rhs.data(), io_x.data(), io_scratch.data(), omega };
             team.RunBlocks(blockCount, runRange, &ctx);
@@ -2028,15 +2062,29 @@ namespace
 
         if (lv + 1u == hierarchy.Levels.size())
         {
-            DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.CoarseSweeps, omega, team);
+            if (params.CoarseSweeps <= 0)
+            {
+                std::ranges::fill(ws.X[lv], 0.0f);
+            }
+            else
+            {
+                DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.CoarseSweeps, omega, true, team);
+            }
+
             return;
         }
 
-        DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.PreSmoothSweeps, omega, team);
+        if (params.PreSmoothSweeps <= 0)
+        {
+            std::ranges::fill(ws.X[lv], 0.0f);
+        }
+        else
+        {
+            DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.PreSmoothSweeps, omega, true, team);
+        }
 
         const size_t nextLv = lv + 1u;
         ResidualAndRestrictScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Rhs[nextLv], team);
-        std::ranges::fill(ws.X[nextLv], 0.0f);
 
         VCycleScalar(hierarchy, ws, level_idx + 1, params, team);
 
@@ -2046,12 +2094,11 @@ namespace
         if (params.UseWCycle && level_idx > 0)
         {
             ResidualAndRestrictScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Rhs[nextLv], team);
-            std::ranges::fill(ws.X[nextLv], 0.0f);
             VCycleScalar(hierarchy, ws, level_idx + 1, params, team);
             ProlongAdd(std::span<const float>(ws.X[nextLv].data(), nextCellCount), ws.X[lv]);
         }
 
-        DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.PostSmoothSweeps, omega, team);
+        DampedJacobiScalar(lvSys, ws.Rhs[lv], ws.X[lv], ws.Scratch[lv], params.PostSmoothSweeps, omega, false, team);
     }
 
     void PrecondScalar(const ScalarMgHierarchy& hierarchy,
@@ -2062,7 +2109,6 @@ namespace
                        SolverTeam& team) noexcept
     {
         NarrowToFloat(in, std::span<float>(ws.Rhs[0].data(), in.size()));
-        std::ranges::fill(ws.X[0], 0.0f);
         VCycleScalar(hierarchy, ws, 0, params, team);
         WidenToDouble(std::span<const float>(ws.X[0].data(), out.size()), out);
     }
@@ -2074,8 +2120,14 @@ namespace
                             std::vector<float>& io_scratch01,
                             int32_t sweeps,
                             float omega,
+                            bool zero_initial,
                             SolverTeam& team) noexcept
     {
+        if (sweeps <= 0)
+        {
+            return;
+        }
+
         struct JacobiBlock2Ctx
         {
             const PackedBlock2Level* Lv;
@@ -2084,6 +2136,48 @@ namespace
             const float* X01;
             float* Next01;
             float Omega;
+        };
+
+        const auto runZeroInitRange = [](const void* raw_ctx, int32_t begin_block, int32_t end_block) noexcept
+        {
+            const auto* ctx = static_cast<const JacobiBlock2Ctx*>(raw_ctx);
+            const PackedBlock2Level& level = *ctx->Lv;
+            const size_t diagStride = static_cast<size_t>(k_FloatLanes * 8);
+            const float* rhs0Ptr = ctx->Rhs0;
+            const float* rhs1Ptr = ctx->Rhs1;
+            float* out01Ptr = ctx->Next01;
+            const math::FloatVector8 vOmega = math::FloatVector8::Replicate(ctx->Omega);
+
+            alignas(32) std::array<float, k_FloatLanes> out0Buf{};
+            alignas(32) std::array<float, k_FloatLanes> out1Buf{};
+
+            for (int32_t b = begin_block; b < end_block; ++b)
+            {
+                const int32_t i = b * k_FloatLanes;
+                const float* id00Ptr = level.DiagAndInv.data() + static_cast<size_t>(b) * diagStride
+                    + static_cast<size_t>(k_FloatLanes * 4);
+                const float* id01Ptr = id00Ptr + k_FloatLanes;
+                const float* id10Ptr = id01Ptr + k_FloatLanes;
+                const float* id11Ptr = id10Ptr + k_FloatLanes;
+
+                const math::FloatVector8 r0 = math::FloatVector8::Load(rhs0Ptr + i);
+                const math::FloatVector8 r1 = math::FloatVector8::Load(rhs1Ptr + i);
+                const math::FloatVector8 dx0 = math::FloatVector8::Load(id00Ptr) * r0
+                    + math::FloatVector8::Load(id01Ptr) * r1;
+                const math::FloatVector8 dx1 = math::FloatVector8::Load(id10Ptr) * r0
+                    + math::FloatVector8::Load(id11Ptr) * r1;
+
+                (vOmega * dx0).Store(out0Buf.data());
+                (vOmega * dx1).Store(out1Buf.data());
+
+                float* outPair = out01Ptr + static_cast<size_t>(i) * 2u;
+
+                for (int32_t k = 0; k < k_FloatLanes; ++k)
+                {
+                    outPair[static_cast<size_t>(k) * 2u] = out0Buf[static_cast<size_t>(k)];
+                    outPair[static_cast<size_t>(k) * 2u + 1u] = out1Buf[static_cast<size_t>(k)];
+                }
+            }
         };
 
         const auto runRange = [](const void* raw_ctx, int32_t begin_block, int32_t end_block) noexcept
@@ -2137,6 +2231,8 @@ namespace
                 math::FloatVector8 ax1 = math::FloatVector8::Load(d10Ptr) * vx0;
                 ax1 = math::FloatVector8::Load(d11Ptr).MultiplyAdd(vx1, ax1);
 
+                // todo-ship: Off loads dominate o8 DRAM bandwidth (85% BW bound); if row-scaled by D^-1,
+                // unpacking fp16 Off via AVX2 F16C (_mm256_cvtph_ps) cuts off-diagonal bandwidth by 50%.
                 if (sharedOff)
                 {
                     for (int32_t e = 0; e < stencil; ++e)
@@ -2186,8 +2282,16 @@ namespace
         };
 
         const int32_t blockCount = (lv.CellCount + k_FloatLanes - 1) / k_FloatLanes;
+        int32_t startSweep = 0;
 
-        for (int32_t sw = 0; sw < sweeps; ++sw)
+        if (zero_initial)
+        {
+            const JacobiBlock2Ctx zeroCtx{ &lv, rhs0.data(), rhs1.data(), nullptr, io_x01.data(), omega };
+            team.RunBlocks(blockCount, runZeroInitRange, &zeroCtx);
+            startSweep = 1;
+        }
+
+        for (int32_t sw = startSweep; sw < sweeps; ++sw)
         {
             const JacobiBlock2Ctx ctx{ &lv, rhs0.data(), rhs1.data(), io_x01.data(), io_scratch01.data(), omega };
             team.RunBlocks(blockCount, runRange, &ctx);
@@ -2332,25 +2436,42 @@ namespace
 
         if (lv + 1u == hierarchy.Levels.size())
         {
+            if (params.CoarseSweeps <= 0)
+            {
+                std::ranges::fill(ws.X01[lv], 0.0f);
+            }
+            else
+            {
+                DampedJacobiBlock2(lvSys,
+                                   ws.Rhs0[lv],
+                                   ws.Rhs1[lv],
+                                   ws.X01[lv],
+                                   ws.Scratch01[lv],
+                                   params.CoarseSweeps,
+                                   omega,
+                                   true,
+                                   team);
+            }
+
+            return;
+        }
+
+        if (params.PreSmoothSweeps <= 0)
+        {
+            std::ranges::fill(ws.X01[lv], 0.0f);
+        }
+        else
+        {
             DampedJacobiBlock2(lvSys,
                                ws.Rhs0[lv],
                                ws.Rhs1[lv],
                                ws.X01[lv],
                                ws.Scratch01[lv],
-                               params.CoarseSweeps,
+                               params.PreSmoothSweeps,
                                omega,
+                               true,
                                team);
-            return;
         }
-
-        DampedJacobiBlock2(lvSys,
-                           ws.Rhs0[lv],
-                           ws.Rhs1[lv],
-                           ws.X01[lv],
-                           ws.Scratch01[lv],
-                           params.PreSmoothSweeps,
-                           omega,
-                           team);
 
         const size_t nextLv = lv + 1u;
         ResidualAndRestrictBlock2(lvSys,
@@ -2360,7 +2481,6 @@ namespace
                                   ws.Rhs0[nextLv],
                                   ws.Rhs1[nextLv],
                                   team);
-        std::ranges::fill(ws.X01[nextLv], 0.0f);
 
         VCycleBlock2(hierarchy, ws, level_idx + 1, params, team);
 
@@ -2373,6 +2493,7 @@ namespace
                            ws.Scratch01[lv],
                            params.PostSmoothSweeps,
                            omega,
+                           false,
                            team);
     }
 
@@ -2387,7 +2508,6 @@ namespace
     {
         NarrowToFloat(in0, std::span<float>(ws.Rhs0[0].data(), in0.size()));
         NarrowToFloat(in1, std::span<float>(ws.Rhs1[0].data(), in1.size()));
-        std::ranges::fill(ws.X01[0], 0.0f);
         VCycleBlock2(hierarchy, ws, 0, params, team);
         WidenInterleavedToDouble(ws.X01[0], out0, out1);
     }
