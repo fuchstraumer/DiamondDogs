@@ -87,6 +87,8 @@ namespace
         std::vector<float> TSeaLevel;
         std::vector<float> StormBaro;
         std::vector<float> DiffV;
+        std::vector<float> DiffDiagV;
+        std::vector<float> DiffDiagC;
     };
 
     MoistureParams BuildMoistureParams(const SphereMeshFV& mesh, const GenotypeParams& params) noexcept;
@@ -103,6 +105,9 @@ namespace
                                        const MoistureParams& mp,
                                        std::span<const float> temp_c,
                                        MoistureScratch& scratch) noexcept;
+    void AssembleDiffusionStencil(const SphereMeshFV& mesh,
+                                  const MoistureParams& mp,
+                                  MoistureScratch& scratch) noexcept;
     double ComputeLandRecycling(double elev_km,
                                 double t_surf_c,
                                 double eps_max,
@@ -337,26 +342,60 @@ namespace
         const double twoOmega = 2.0 * std::abs(params.RotationRateRadS);
         const double f0 = k_RossbySpeedMS / std::max(0.25 * mesh.RadiusM, 1.0);
         const double invF0 = 1.0 / f0;
+        const float twoOmegaInvF0F = static_cast<float>(twoOmega * invF0);
 
-        for (size_t i = 0; i < n; ++i)
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 vHalf = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 vThousand = math::FloatVector8::Replicate(1000.0f);
+        const math::FloatVector8 vTwoOmegaInvF0 = math::FloatVector8::Replicate(twoOmegaInvF0F);
+        const float* sinLatPtr = mesh.SinLat.data();
+        const float* elevPtr = mask.ElevKm.data();
+        float* rotOut = geom.RotFactor.data();
+        float* gradOut = geom.ElevGradMag.data();
+
+        size_t i = 0;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
         {
-            const double fRatio = twoOmega * std::abs(static_cast<double>(mesh.SinLat[i])) * invF0;
-            const double fSq = fRatio * fRatio;
-            geom.RotFactor[i] = static_cast<float>(fSq / (1.0 + fSq));
+            const math::FloatVector8 fRatio = math::FloatVector8::Load(sinLatPtr + i).Abs() * vTwoOmegaInvF0;
+            const math::FloatVector8 fSq = fRatio * fRatio;
+            (fSq / (vOne + fSq)).Store(rotOut + i);
 
-            const double zSelfM = std::max(0.0, static_cast<double>(mask.ElevKm[i])) * 1000.0;
+            const math::FloatVector8 zSelfM = math::FloatVector8::Load(elevPtr + i).Max(vZero) * vThousand;
+            math::FloatVector8 gradSqSum = vZero;
+
+            for (size_t e = 0; e < static_cast<size_t>(k_EdgeCount); ++e)
+            {
+                const math::IntVector8 nb = math::IntVector8::Load(mesh.EdgeNbr[e].data() + i);
+                const math::FloatVector8 zNbM = math::FloatVector8::Gather(elevPtr, nb).Max(vZero) * vThousand;
+                const math::FloatVector8 distM = math::FloatVector8::Load(mesh.EdgeDistM[e].data() + i).Max(vOne);
+                const math::FloatVector8 slope = (zNbM - zSelfM) / distM;
+                gradSqSum = slope.MultiplyAdd(slope, gradSqSum);
+            }
+
+            (vHalf * gradSqSum).Sqrt().Store(gradOut + i);
+        }
+
+        for (; i < n; ++i)
+        {
+            const double fRatio = twoOmega * std::abs(static_cast<double>(sinLatPtr[i])) * invF0;
+            const double fSq = fRatio * fRatio;
+            rotOut[i] = static_cast<float>(fSq / (1.0 + fSq));
+
+            const double zSelfM = std::max(0.0, static_cast<double>(elevPtr[i])) * 1000.0;
             double gradSqSum = 0.0;
 
             for (size_t e = 0; e < static_cast<size_t>(k_EdgeCount); ++e)
             {
                 const size_t nb = static_cast<size_t>(mesh.EdgeNbr[e][i]);
-                const double zNbM = std::max(0.0, static_cast<double>(mask.ElevKm[nb])) * 1000.0;
+                const double zNbM = std::max(0.0, static_cast<double>(elevPtr[nb])) * 1000.0;
                 const double distM = std::max(static_cast<double>(mesh.EdgeDistM[e][i]), 1.0);
                 const double slope = (zNbM - zSelfM) / distM;
                 gradSqSum += slope * slope;
             }
 
-            geom.ElevGradMag[i] = static_cast<float>(std::sqrt(0.5 * gradSqSum));
+            gradOut[i] = static_cast<float>(std::sqrt(0.5 * gradSqSum));
         }
 
         return geom;
@@ -395,6 +434,8 @@ namespace
         scratch.TSeaLevel.assign(n, 0.0f);
         scratch.StormBaro.assign(n, 0.0f);
         scratch.DiffV.assign(n, 0.0f);
+        scratch.DiffDiagV.assign(n, 0.0f);
+        scratch.DiffDiagC.assign(n, 0.0f);
 
         return scratch;
     }
@@ -436,32 +477,163 @@ namespace
             return;
         }
 
-        for (size_t i = 0; i < n; ++i)
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 vHalf = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 vQuarter = math::FloatVector8::Replicate(0.25f);
+        const math::FloatVector8 vLapse = math::FloatVector8::Replicate(static_cast<float>(k_LapseRateKPerKm));
+        const double eadyScale = k_EadyThermalWindCoeff / k_EadyRefGrowthRateS;
+        const math::FloatVector8 vEadyScale = math::FloatVector8::Replicate(static_cast<float>(eadyScale));
+        const math::FloatVector8 vBaseDiff = math::FloatVector8::Replicate(static_cast<float>(mp.DiffVapour));
+        const math::FloatVector8 vStormDiff =
+            math::FloatVector8::Replicate(static_cast<float>(mp.StormTrackScale * k_BaroDiffVapourM2S));
+
+        const float* elevPtr = mask.ElevKm.data();
+        const float* tempPtr = temp_c.data();
+        float* tSlPtr = scratch.TSeaLevel.data();
+
+        size_t i = 0;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
         {
-            const double elevPosKm = std::max(0.0, static_cast<double>(mask.ElevKm[i]));
-            scratch.TSeaLevel[i] = static_cast<float>(static_cast<double>(temp_c[i]) + k_LapseRateKPerKm * elevPosKm);
+            const math::FloatVector8 elevPosKm = math::FloatVector8::Load(elevPtr + i).Max(vZero);
+            const math::FloatVector8 tempV = math::FloatVector8::Load(tempPtr + i);
+            elevPosKm.MultiplyAdd(vLapse, tempV).Store(tSlPtr + i);
         }
 
-        const double eadyScale = k_EadyThermalWindCoeff / k_EadyRefGrowthRateS;
-
-        for (size_t i = 0; i < n; ++i)
+        for (; i < n; ++i)
         {
-            const double tSelf = static_cast<double>(scratch.TSeaLevel[i]);
+            const double elevPosKm = std::max(0.0, static_cast<double>(elevPtr[i]));
+            tSlPtr[i] = static_cast<float>(static_cast<double>(tempPtr[i]) + k_LapseRateKPerKm * elevPosKm);
+        }
+
+        const float* rotPtr = geom.RotFactor.data();
+        float* baroOut = scratch.StormBaro.data();
+        float* diffOut = scratch.DiffV.data();
+
+        i = 0;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
+        {
+            const math::FloatVector8 tSelf = math::FloatVector8::Load(tSlPtr + i);
+            math::FloatVector8 gradSqSum = vZero;
+
+            for (size_t e = 0; e < static_cast<size_t>(k_EdgeCount); ++e)
+            {
+                const math::IntVector8 nb = math::IntVector8::Load(mesh.EdgeNbr[e].data() + i);
+                const math::FloatVector8 tNb = math::FloatVector8::Gather(tSlPtr, nb);
+                const math::FloatVector8 distM = math::FloatVector8::Load(mesh.EdgeDistM[e].data() + i).Max(vOne);
+                const math::FloatVector8 dtDr = (tNb - tSelf) / distM;
+                gradSqSum = dtDr.MultiplyAdd(dtDr, gradSqSum);
+            }
+
+            const math::FloatVector8 gradTMag = (vHalf * gradSqSum).Sqrt();
+            const math::FloatVector8 sRaw = math::FloatVector8::Load(rotPtr + i) * vEadyScale * gradTMag;
+            const math::FloatVector8 sBaro = sRaw / sRaw.MultiplyAdd(vQuarter, vOne);
+            sBaro.Store(baroOut + i);
+            sBaro.MultiplyAdd(vStormDiff, vBaseDiff).Store(diffOut + i);
+        }
+
+        for (; i < n; ++i)
+        {
+            const double tSelf = static_cast<double>(tSlPtr[i]);
             double gradSqSum = 0.0;
 
             for (size_t e = 0; e < static_cast<size_t>(k_EdgeCount); ++e)
             {
                 const size_t nb = static_cast<size_t>(mesh.EdgeNbr[e][i]);
                 const double distM = std::max(static_cast<double>(mesh.EdgeDistM[e][i]), 1.0);
-                const double dtDr = (static_cast<double>(scratch.TSeaLevel[nb]) - tSelf) / distM;
+                const double dtDr = (static_cast<double>(tSlPtr[nb]) - tSelf) / distM;
                 gradSqSum += dtDr * dtDr;
             }
 
             const double gradTMag = std::sqrt(0.5 * gradSqSum);
-            const double sRaw = static_cast<double>(geom.RotFactor[i]) * eadyScale * gradTMag;
+            const double sRaw = static_cast<double>(rotPtr[i]) * eadyScale * gradTMag;
             const double sBaro = sRaw / (1.0 + 0.25 * sRaw);
-            scratch.StormBaro[i] = static_cast<float>(sBaro);
-            scratch.DiffV[i] = static_cast<float>(mp.DiffVapour + mp.StormTrackScale * k_BaroDiffVapourM2S * sBaro);
+            baroOut[i] = static_cast<float>(sBaro);
+            diffOut[i] = static_cast<float>(mp.DiffVapour + mp.StormTrackScale * k_BaroDiffVapourM2S * sBaro);
+        }
+    }
+
+    void AssembleDiffusionStencil(const SphereMeshFV& mesh,
+                                  const MoistureParams& mp,
+                                  MoistureScratch& scratch) noexcept
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        const bool stormActive = mp.StormTrackScale > 0.0;
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vTwo = math::FloatVector8::Replicate(2.0f);
+        const math::FloatVector8 vQuarter = math::FloatVector8::Replicate(0.25f);
+        const math::FloatVector8 vBaseDiff = math::FloatVector8::Replicate(static_cast<float>(mp.DiffVapour));
+        const float* diffVPtr = scratch.DiffV.data();
+        float* diagVOut = scratch.DiffDiagV.data();
+        float* diagCOut = scratch.DiffDiagC.data();
+        Block2LinearSystem& sys = scratch.Sys;
+
+        size_t i = 0;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
+        {
+            const math::FloatVector8 diffSelf = math::FloatVector8::Load(diffVPtr + i);
+            math::FloatVector8 diagV = vZero;
+            math::FloatVector8 diagC = vZero;
+
+            for (size_t s = 0; s < static_cast<size_t>(k_LapStencil); ++s)
+            {
+                const math::FloatVector8 lapW = math::FloatVector8::Load(mesh.LapGeom[s].data() + i);
+                math::FloatVector8 edgeDiffV = vBaseDiff;
+
+                if (stormActive)
+                {
+                    const math::IntVector8 nb = math::IntVector8::Load(sys.Nbr[s].data() + i);
+                    const math::FloatVector8 diffNb = math::FloatVector8::Gather(diffVPtr, nb);
+                    const math::FloatVector8 diffSum = diffSelf + diffNb;
+                    const math::VectorMask8 posMask = diffSum.CompareGreater(vZero);
+                    const math::FloatVector8 safeSum = math::Select(posMask, vTwo, diffSum);
+                    edgeDiffV = math::Select(posMask, vZero, (vTwo * diffSelf * diffNb) / safeSum);
+                }
+
+                const math::FloatVector8 wV = edgeDiffV * lapW;
+                const math::FloatVector8 wC = vQuarter * wV;
+                (vZero - wV).Store(sys.Off00[s].data() + i);
+                (vZero - wC).Store(sys.Off11[s].data() + i);
+                diagV = diagV + wV;
+                diagC = diagC + wC;
+            }
+
+            diagV.Store(diagVOut + i);
+            diagC.Store(diagCOut + i);
+        }
+
+        for (; i < n; ++i)
+        {
+            const double diffSelfV = static_cast<double>(diffVPtr[i]);
+            double diagV = 0.0;
+            double diagC = 0.0;
+
+            for (size_t s = 0; s < static_cast<size_t>(k_LapStencil); ++s)
+            {
+                const double lapW = static_cast<double>(mesh.LapGeom[s][i]);
+                double edgeDiffV = mp.DiffVapour;
+
+                if (stormActive)
+                {
+                    const size_t nb = static_cast<size_t>(sys.Nbr[s][i]);
+                    const double diffNbV = static_cast<double>(diffVPtr[nb]);
+                    const double diffSum = diffSelfV + diffNbV;
+                    edgeDiffV = (diffSum > 0.0) ? ((2.0 * diffSelfV * diffNbV) / diffSum) : 0.0;
+                }
+
+                const double wV = edgeDiffV * lapW;
+                const double wC = 0.25 * wV;
+                sys.Off00[s][i] = static_cast<float>(-wV);
+                sys.Off11[s][i] = static_cast<float>(-wC);
+                diagV += wV;
+                diagC += wC;
+            }
+
+            diagVOut[i] = static_cast<float>(diagV);
+            diagCOut[i] = static_cast<float>(diagC);
         }
     }
 
@@ -511,6 +683,7 @@ namespace
         ProjectTangentToCartesian(mesh, wind_east, wind_north, scratch.U3x, scratch.U3y, scratch.U3z);
         ComputeWindSpeeds(wind_east, wind_north, scratch.UMag);
         ComputeMonthlyBaroclinicIndex(mesh, mask, storm_geom, mp, temp_c, scratch);
+        AssembleDiffusionStencil(mesh, mp, scratch);
 
         Block2LinearSystem& sys = scratch.Sys;
         double monthEvapSum = 0.0;
@@ -541,30 +714,8 @@ namespace
             scratch.Eps[i] = eps;
 
             double outFlux = 0.0;
-            double diffDiagV = 0.0;
-            double diffDiagC = 0.0;
-            const double diffSelfV = static_cast<double>(scratch.DiffV[i]);
-
-            for (size_t s = 0; s < static_cast<size_t>(k_LapStencil); ++s)
-            {
-                const double lapW = static_cast<double>(mesh.LapGeom[s][i]);
-                double edgeDiffV = mp.DiffVapour;
-
-                if (stormActive)
-                {
-                    const size_t nb = static_cast<size_t>(sys.Nbr[s][i]);
-                    const double diffNbV = static_cast<double>(scratch.DiffV[nb]);
-                    const double diffSum = diffSelfV + diffNbV;
-                    edgeDiffV = (diffSum > 0.0) ? ((2.0 * diffSelfV * diffNbV) / diffSum) : 0.0;
-                }
-
-                const double wV = edgeDiffV * lapW;
-                const double wC = 0.25 * wV;
-                sys.Off00[s][i] = static_cast<float>(-wV);
-                sys.Off11[s][i] = static_cast<float>(-wC);
-                diffDiagV += wV;
-                diffDiagC += wC;
-            }
+            const double diffDiagV = static_cast<double>(scratch.DiffDiagV[i]);
+            const double diffDiagC = static_cast<double>(scratch.DiffDiagC[i]);
 
             const math::Double3 dirI{ mesh.DirX[i], mesh.DirY[i], mesh.DirZ[i] };
             const math::Double3 velI{ scratch.U3x[i], scratch.U3y[i], scratch.U3z[i] };

@@ -337,6 +337,31 @@ per-frame or per-instruction loops.
   test with `Greater` or `GreaterOrEqual`. Perspective projections use an infinite far plane where they can. Do not
   use a [-1,1] depth range or `VK_EXT_depth_clip_control`.
 
+#### SIMD Policy (Non-Negotiable)
+
+Do not debate whether SIMD is worth the effort, and do not defer to the auto-vectorizer. Use `foundation`'s portable
+SIMD types (`math::FloatVector8` / `math::IntVector8` in `math/MathWide.hpp`, `math::Vector` / `math::Matrix` in
+`math/Math.hpp`, `math::DoubleVector` / `math::DoubleMatrix` / `math::DoubleVector3x4` in `math/MathDouble.hpp`).
+Never write raw `_mm*` or `wasm_*` intrinsics outside `foundation/include/math/`.
+
+1. **Zero-floor types:** Keep all matrix math (`Float4x4` -> `Matrix` / `DoubleMatrix`) and any `Float3` / `Float4`
+   expression with `>= 2` chained ops in SIMD registers from load to final store.
+2. **No scalar-SIMD ping-pong:** Never load into a SIMD register, run one op, store back to scalars, and reload in the
+   same expression or loop. Extract scalars only at final boundaries (branches, UI, I/O).
+3. **Vectorize loops unconditionally when:**
+   - Data is contiguous/SoA and the trip count is not statically `< 4` (including short loops of `8–64` items), OR
+   - Data is AoS and the body runs `>= 5` ALU ops per item (dot + FMA, normalize, cross, trig, matrix transform).
+   Use `Gather` for indexed neighbor/stencil loops and `Select(mask, when_clear, when_set)` for branchless `if/else`.
+4. **Missing primitives:** If a needed SIMD op is missing from `foundation/include/math/`, ask to add it there instead
+   of falling back to scalar.
+5. **Forbidden excuses:** Never skip SIMD citing "short loop", "compiler will auto-vectorize", or "runs once" on any
+   path reachable from runtime settings, UI sliders, camera/LOD updates, or content/terrain regeneration.
+6. **Valid exceptions (state the letter if skipping):**
+   - **(a)** Cold startup or file-parse code with `< 50 us` impact.
+   - **(b)** Data-dependent early-out (`> 75%` skipped) or complex divergent control flow that `Select` cannot express
+     without refactoring unrelated callers.
+   - **(c)** Statically known `N <` vector width with AoS packing overhead.
+
 ### Slang shaders
 
 - Do not give a `.slang` file the name of one of its entry points.

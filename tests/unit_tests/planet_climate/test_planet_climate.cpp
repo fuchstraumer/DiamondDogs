@@ -1299,6 +1299,69 @@ TEST(PlanetClimateM3, RainReachAndRecyclingDials)
     EXPECT_GT(longMoist->PrecipLandMeanMYr, shortMoist->PrecipLandMeanMYr);
 }
 
+TEST(PlanetClimateM3, BaroclinicStormTrackConservesWaterAndWetsMidLatitudes)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::MoistureState;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SolveMoistureLfpm;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams baseParams{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    ClimateResult<ClimateStateM2> baseRes = SolveGlobalClimateM2(mesh, mask, baseParams, sp);
+    ASSERT_TRUE(baseRes.has_value());
+
+    GenotypeParams offParams = baseParams;
+    offParams.StormTrackScale = 0.0;
+    ClimateResult<MoistureState> offMoist = SolveMoistureLfpm(mesh, mask, *baseRes, offParams, sp);
+    ASSERT_TRUE(offMoist.has_value());
+
+    GenotypeParams physParams = baseParams;
+    physParams.StormTrackScale = 1.0;
+    ClimateResult<MoistureState> physMoist = SolveMoistureLfpm(mesh, mask, *baseRes, physParams, sp);
+    ASSERT_TRUE(physMoist.has_value());
+
+    EXPECT_LT(offMoist->WaterBalanceRelErr, 1e-3);
+    EXPECT_LT(physMoist->WaterBalanceRelErr, 1e-3);
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    double midLatOff = 0.0;
+    double midLatPhys = 0.0;
+    int32_t midLatCount = 0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        EXPECT_TRUE(std::isfinite(physMoist->PrecipAnnualMYr[i]));
+        EXPECT_GE(physMoist->PrecipAnnualMYr[i], 0.0f);
+
+        const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+        if (mask.ConnectedOcean[i] == 0u && absSin >= 0.60 && absSin <= 0.87)
+        {
+            midLatOff += static_cast<double>(offMoist->PrecipAnnualMYr[i]);
+            midLatPhys += static_cast<double>(physMoist->PrecipAnnualMYr[i]);
+            ++midLatCount;
+        }
+    }
+
+    ASSERT_GT(midLatCount, 0);
+    midLatOff /= static_cast<double>(midLatCount);
+    midLatPhys /= static_cast<double>(midLatCount);
+    std::cout << "[StormTrack] midLatLandP off=" << midLatOff
+              << " phys=" << midLatPhys
+              << " wbPhys=" << physMoist->WaterBalanceRelErr << "\n";
+    EXPECT_GT(midLatPhys, midLatOff);
+}
+
 TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
 {
     using planet::climate::BuildGnomonicTileGrid;
