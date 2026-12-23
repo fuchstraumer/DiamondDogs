@@ -9,7 +9,7 @@ public static const uint k_SolverReduceThreads = 256u;
 internal static const uint k_SolverMaxWaveCount = 64u;
 
 groupshared float gs_SolverReduceFloat[k_SolverMaxWaveCount];
-groupshared float2 gs_SolverReduceDf[k_SolverReduceThreads];
+groupshared float2 gs_SolverReduceDf[k_SolverMaxWaveCount];
 
 public float SolverDot1(float a, float b)
 {
@@ -74,27 +74,46 @@ public float SolverWorkgroupSumFloat(float value, uint gtid)
     return 0.0f;
 }
 
-// Reduces a Dekker double-float `value` across a 256-thread workgroup in fixed binary-tree order.
+// Reduces a Dekker double-float `value` across a 256-thread workgroup using wave shuffles first,
+// then combines per-wave totals with one workgroup barrier (8 barriers -> 1).
 // Returns the compensated workgroup total on thread 0; other threads return (0, 0).
 public float2 SolverWorkgroupSumDf(float2 value, uint gtid)
 {
-    gs_SolverReduceDf[gtid] = value;
-    GroupMemoryBarrierWithGroupSync();
+    const uint waveLane = WaveGetLaneIndex();
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = gtid / waveSize;
+    const uint waveCount = (k_SolverReduceThreads + waveSize - 1u) / waveSize;
 
-    [unroll]
-    for (uint stride = k_SolverReduceThreads >> 1u; stride > 0u; stride >>= 1u)
+    float2 acc = value;
+
+    for (uint offset = waveSize >> 1u; offset > 0u; offset >>= 1u)
     {
-        if (gtid < stride)
-        {
-            gs_SolverReduceDf[gtid] = DfAdd(gs_SolverReduceDf[gtid], gs_SolverReduceDf[gtid + stride]);
-        }
+        const uint srcLane = min(waveLane + offset, waveSize - 1u);
+        const float2 peer = WaveReadLaneAt(acc, srcLane);
 
-        GroupMemoryBarrierWithGroupSync();
+        if (waveLane < offset)
+        {
+            acc = DfAdd(acc, peer);
+        }
     }
+
+    if (waveLane == 0u)
+    {
+        gs_SolverReduceDf[waveIdx] = acc;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
 
     if (gtid == 0u)
     {
-        return gs_SolverReduceDf[0];
+        float2 total = gs_SolverReduceDf[0];
+
+        for (uint w = 1u; w < waveCount; ++w)
+        {
+            total = DfAdd(total, gs_SolverReduceDf[w]);
+        }
+
+        return total;
     }
 
     return float2(0.0f, 0.0f);

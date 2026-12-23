@@ -24,6 +24,10 @@ namespace
     constexpr double k_RefineInnerMaxTol = 1e-3;
     constexpr double k_RefineInnerSafetyFactor = 0.1;
     constexpr double k_DefaultTickDtSec = 1.0 / 60.0;
+    constexpr int32_t k_MaxBatchedBicgIters = 4;
+    constexpr int32_t k_MidBatchedBicgIters = 2;
+    constexpr double k_FarBatchTolMult = 15.0;
+    constexpr double k_NearBatchTolMult = 3.0;
 
     [[nodiscard]] bool HandleTickSubmitted(const loom::Graph& graph,
                                            loom::PassGroupKey group,
@@ -260,6 +264,7 @@ namespace
         }
 
         int32_t innerIters = 0;
+        const bool allowBatch = !(notify_callbacks && callbacks.OnIterationComplete != nullptr);
 
         while (!(relResid <= target_tol) && innerIters < max_iters)
         {
@@ -271,13 +276,38 @@ namespace
                 }
             }
 
-            if (!callbacks.TickGroup(callbacks.UserData, groups.IterGroup))
+            int32_t batchSize = 1;
+
+            if (allowBatch)
             {
-                return false;
+                if (relResid > target_tol * k_FarBatchTolMult)
+                {
+                    batchSize = k_MaxBatchedBicgIters;
+                }
+                else if (relResid > target_tol * k_NearBatchTolMult)
+                {
+                    batchSize = k_MidBatchedBicgIters;
+                }
+
+                batchSize = std::min(batchSize, max_iters - innerIters);
+
+                if (config.BicgRestartIters > 0)
+                {
+                    const int32_t toRestart = config.BicgRestartIters - (innerIters % config.BicgRestartIters);
+                    batchSize = std::min(batchSize, toRestart);
+                }
             }
 
-            ++innerIters;
-            ++io_total_iters;
+            for (int32_t step = 0; step < batchSize; ++step)
+            {
+                if (!callbacks.TickGroup(callbacks.UserData, groups.IterGroup))
+                {
+                    return false;
+                }
+
+                ++innerIters;
+                ++io_total_iters;
+            }
 
             if (!callbacks.ReadBicgScalars(callbacks.UserData, scalars))
             {

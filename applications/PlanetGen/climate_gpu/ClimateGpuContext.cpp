@@ -43,7 +43,7 @@ namespace planet::climate::gpu
 namespace
 {
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
-    constexpr int32_t k_FrameSlots = 1;
+    constexpr int32_t k_FrameSlots = 4;
 
     bool WaitAndDestroy(ResourceContext& resources, GraphicsResource& handle) noexcept;
     bool CreateHostUavBuffer(ResourceContext& resources,
@@ -217,8 +217,7 @@ void ClimateGpuContext::Shutdown() noexcept
             {
                 const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
                 resources.Tick(std::span{ &pending, 1u });
-                [[maybe_unused]] const bool waited =
-                    graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
+                boot->Device.Rhi().GetDevice()->WaitDeviceIdle();
             }
 
             graph.reset();
@@ -356,7 +355,8 @@ bool ClimateGpuContext::WaitForGpu()
     ResourceContext& resources = boot->Gpu.Resources();
     const ConsumerTimelineValue pending{ graph->Timeline(), graph->PendingValue() };
     resources.Tick(std::span{ &pending, 1u });
-    return graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
+    boot->Device.Rhi().GetDevice()->WaitDeviceIdle();
+    return true;
 }
 
 bool ClimateGpuContext::createBuffers()

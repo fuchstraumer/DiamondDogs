@@ -42,15 +42,57 @@ public void SolverUpdateBicgScalars(RWStructuredBuffer<float> scalars, uint mode
         scalars[k_BicgSlotBeta] = 0.0f;
         break;
     case k_BicgModeBetaRho:
-        scalars[k_BicgSlotBeta] = SolverSafeDivide(scalars[k_BicgSlotRhoNew], scalars[k_BicgSlotRho])
-            * SolverSafeDivide(scalars[k_BicgSlotAlpha], scalars[k_BicgSlotOmega]);
-        scalars[k_BicgSlotRho] = scalars[k_BicgSlotRhoNew];
+    {
+        const float rr = scalars[k_BicgSlotRR];
+        const float bb = max(scalars[k_BicgSlotBB], k_BicgTinyEps);
+
+        if (rr <= 1e-14f * bb || abs(scalars[k_BicgSlotRhoNew]) <= k_BicgTinyEps)
+        {
+            scalars[k_BicgSlotBeta] = 0.0f;
+            scalars[k_BicgSlotRho] = 0.0f;
+        }
+        else
+        {
+            scalars[k_BicgSlotBeta] = SolverSafeDivide(scalars[k_BicgSlotRhoNew], scalars[k_BicgSlotRho])
+                * SolverSafeDivide(scalars[k_BicgSlotAlpha], scalars[k_BicgSlotOmega]);
+            scalars[k_BicgSlotRho] = scalars[k_BicgSlotRhoNew];
+        }
+
         break;
+    }
     case k_BicgModeAlpha:
-        scalars[k_BicgSlotAlpha] = SolverSafeDivide(scalars[k_BicgSlotRho], scalars[k_BicgSlotR0V]);
+    {
+        const float rr = scalars[k_BicgSlotRR];
+        const float bb = max(scalars[k_BicgSlotBB], k_BicgTinyEps);
+        const float r0v = scalars[k_BicgSlotR0V];
+
+        if (rr <= 1e-14f * bb || abs(r0v) <= k_BicgTinyEps)
+        {
+            scalars[k_BicgSlotAlpha] = 0.0f;
+        }
+        else
+        {
+            scalars[k_BicgSlotAlpha] = SolverSafeDivide(scalars[k_BicgSlotRho], r0v);
+        }
+
         break;
+    }
     default:
-        scalars[k_BicgSlotOmega] = SolverSafeDivide(scalars[k_BicgSlotTS], scalars[k_BicgSlotTT]);
+    {
+        const float rr = scalars[k_BicgSlotRR];
+        const float bb = max(scalars[k_BicgSlotBB], k_BicgTinyEps);
+        const float tt = scalars[k_BicgSlotTT];
+
+        if (rr <= 1e-14f * bb || abs(tt) <= k_BicgTinyEps)
+        {
+            scalars[k_BicgSlotOmega] = 0.0f;
+        }
+        else
+        {
+            scalars[k_BicgSlotOmega] = SolverSafeDivide(scalars[k_BicgSlotTS], tt);
+        }
+
         break;
+    }
     }
 }
