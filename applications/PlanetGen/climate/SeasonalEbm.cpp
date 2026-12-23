@@ -390,8 +390,14 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
 
-        const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, solver_params);
-        const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, solver_params, ws0);
+        const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
+        SolverParams t0SolverParams = solver_params;
+        t0SolverParams.IntraThreads = std::min(hwThreads, 8);
+        SolverParams harmSolverParams = solver_params;
+        harmSolverParams.IntraThreads = std::max(1, std::min(hwThreads / 2, 4));
+
+        const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, t0SolverParams);
+        const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, t0SolverParams, ws0);
 
         if (st0.Status != ClimateError::Success)
         {
@@ -411,7 +417,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                     harmErrs[0] = SolveHarmonicPair(sys1,
                                                     f1Re,
                                                     f1Im,
-                                                    solver_params,
+                                                    harmSolverParams,
                                                     ws1,
                                                     x1Re,
                                                     x1Im,
@@ -423,7 +429,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                     harmErrs[1] = SolveHarmonicPair(sys2,
                                                     f2Re,
                                                     f2Im,
-                                                    solver_params,
+                                                    harmSolverParams,
                                                     ws2,
                                                     x2Re,
                                                     x2Im,

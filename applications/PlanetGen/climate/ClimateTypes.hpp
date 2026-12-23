@@ -124,6 +124,7 @@ struct SolverParams
     int32_t CoarseSweeps{ 20 };
     double JacobiOmega{ 0.8 };
     bool UseWCycle{ false };
+    int32_t IntraThreads{ 1 };
 };
 
 struct SolveStats
