@@ -15,6 +15,16 @@ internal float FillStartWater(uint idx, float g, float lift_scale)
     return max(g, lakeStart ? LakeWaterIn[idx] : (ScalarSrcIn[idx] + lift));
 }
 
+// Water surface of a closed border cell, far above any ground. ErosionTypes.hpp has the same value (k_BorderWallM).
+static const float k_BorderWallM = 1.0e5;
+
+// The water surface of an ocean or border cell: its ground, or a wall where the border is closed.
+internal float PinnedWater(uint idx, float ground_h)
+{
+    const bool closed = !IsOceanCell(OceanBaseIn[idx]) && (EdgeInflowIn[idx].x < 0.0);
+    return closed ? k_BorderWallM : ground_h;
+}
+
 internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
 {
     if (gx < 0 || gy < 0 || gx >= w || gy >= h)
@@ -25,7 +35,7 @@ internal float LoadFillWater(int gx, int gy, int w, int h, float lift_scale)
     const uint idx = CellIndex(uint(gx), uint(gy), Uniforms.Width);
     const float g = TotalHIn[idx];
     const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
-    return pinned ? g : FillStartWater(idx, g, lift_scale);
+    return pinned ? PinnedWater(idx, g) : FillStartWater(idx, g, lift_scale);
 }
 
 internal void FillTile(uint3 group_id, uint3 local_tid, float lift_scale)
@@ -63,7 +73,7 @@ internal void FillTile(uint3 group_id, uint3 local_tid, float lift_scale)
             const float g = TotalHIn[idx];
             const bool pinned = IsOceanCell(OceanBaseIn[idx]) || IsBorderCell(uint(gx), uint(gy), Uniforms.Width, Uniforms.Height);
             ground[r] = g;
-            water[r] = pinned ? g : FillStartWater(idx, g, lift_scale);
+            water[r] = pinned ? PinnedWater(idx, g) : FillStartWater(idx, g, lift_scale);
 
             if (pinned)
             {
@@ -405,10 +415,11 @@ static const uint k_GatherWater = 0u;
 static const uint k_GatherIce = 1u;
 static const uint k_GatherSediment = 2u;
 
-// The volume (m3/yr) that leaves a cell as sediment flux this step: the fluvial cut and the lateral bank loss.
+// The volume (m3/yr) that joins a cell's sediment flux this step: the fluvial cut, the lateral bank loss, and what enters
+// across the patch border.
 internal float SedSourceM3Yr(uint idx)
 {
-    return (max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0)) * Uniforms.CellAreaM2 / Uniforms.DtYr;
+    return ((max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0)) * Uniforms.CellAreaM2 / Uniforms.DtYr) + EdgeInflowIn[idx].y;
 }
 
 // The share of the sediment supply that a cell passes on: 1 / (1 + G a / Q), Q the drainage area of the step.
@@ -418,11 +429,20 @@ internal float SedKeepFraction(uint idx)
     return 1.0 / (1.0 + (max(Uniforms.DepositionG, 0.0) * Uniforms.CellAreaM2 / q));
 }
 
+// The share of the sediment supply of a cell that stays in a closed basin: the share of the water that the basin takes off
+// there (LakeLoss, on its last cell before the outlet).
+internal float BasinKeepShare(uint idx)
+{
+    const float loss = LakeLossIn[idx];
+    return (loss > 0.0) ? (loss / (loss + max(DrainAreaIn[idx], 0.0))) : 0.0;
+}
+
 // Sediment that leaves a cell, from the volume that enters it (m3/yr). A lake cell traps everything until it is full
 // to its surface, then passes the rest on. Other cells keep the Yuan 2019 fraction. ground_h must be the same value in the flux gather and the deposit pass. The water surface was
 // filled before this step's cuts, so the cuts are added back: a river cut is not a lake.
-internal float SedOutflowM3Yr(uint idx, float supply, float ground_h)
+internal float SedOutflowM3Yr(uint idx, float total_supply, float ground_h)
 {
+    const float supply = total_supply * (1.0 - BasinKeepShare(idx));
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 
@@ -459,7 +479,7 @@ internal float AreaLocalSource(uint idx, uint mode)
         return SedSourceM3Yr(idx);
     }
 
-    return (Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + EdgeInflowIn[idx];
+    return (Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + max(EdgeInflowIn[idx].x, 0.0);
 }
 
 // Ice flux clamps at zero: the glacier ends where the flux from above has all melted.

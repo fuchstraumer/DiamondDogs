@@ -204,6 +204,29 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     }
 }
 
+// The lowest ground (bed + sediment) that a cell sends water to, or own_ground when it sends none. A river cannot cut its
+// bed below that. The solve works on the surface with ice, and the ice refills a cut, so under ice nothing else stops it.
+internal float LowestReceiverGround(uint x, uint y, float own_ground)
+{
+    const uint2 weights = MfdWeightsIn[CellIndex(x, y, Uniforms.Width)];
+    float lowest = own_ground;
+    bool found = false;
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        if (UnpackMfdByte(weights, uint(k)) != 0u)
+        {
+            const uint next = CellIndex(uint(int(x) + k_D8Offset[k].x), uint(int(y) + k_D8Offset[k].y), Uniforms.Width);
+            const float ground = BedrockSrcIn[next] + SedimentSrcIn[next];
+            lowest = found ? min(lowest, ground) : ground;
+            found = true;
+        }
+    }
+
+    return lowest;
+}
+
 // Applies the solved implicit stream-power incision dh = max(0, TotalHIn - ScalarSrcIn):
 // strips Sediment first, then erodes Bedrock and accumulates WearH. Deposition is ErosionSedDepositCS (S1).
 [shader("compute")]
@@ -241,7 +264,8 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 
             // Fluvial incision stays active under ice, so glaciers do not shield the bed on thin upland ice.
             // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
-            const float maxGroundCut = max(0.0, (bed + sed) - landFloor);
+            const float cutFloor = (ice > 0.0) ? max(landFloor, LowestReceiverGround(x, y, bed + sed)) : landFloor;
+            const float maxGroundCut = max(0.0, (bed + sed) - cutFloor);
             const float dh = min(max(0.0, hTot - targetH), maxGroundCut);
             appliedCut = dh;
             const float sedCut = min(sed, dh);
@@ -293,9 +317,10 @@ static const float k_RoeringMaxR = 0.95;
 // diffuse substeps that made mass (+1.4e6 m3 per step at 156 m cells, D = 1). A small change is applied in whole ulps,
 // the last one with probability equal to the remainder, so the rounding has no bias. A change of 64 ulps or more uses
 // plain rounding (its relative bias is small, and its noise is lower). The hash mixes the cell index, the step, the
-// value, the change and a salt. The change must be in it: a cell whose loss rounded to nothing kept the same value and
-// salt, drew the same number every substep, and stayed stuck, which brought the bias back.
-internal float AddUnbiased(float value, float delta, uint idx, float salt)
+// value, the change, a salt and the substep. The substep must be in it: where a cell and its neighbours all move less
+// than an ulp, nothing changes from one substep to the next, so without it the cell drew the same number every time and
+// stayed stuck. Tall ground lost too little that way, and the thin sediment beside it still gained.
+internal float AddUnbiased(float value, float delta, uint idx, float salt, uint substep)
 {
     const float mag = abs(delta);
     const float ulp = asfloat(asuint(abs(value)) + 1u) - abs(value);
@@ -307,7 +332,7 @@ internal float AddUnbiased(float value, float delta, uint idx, float salt)
     const float steps = mag / ulp;
     const float whole = floor(steps);
     uint h = (idx * 747796405u) ^ (asuint(value) * 2891336453u) ^ (asuint(salt) * 1103515245u)
-           ^ (asuint(delta) * 2246822519u) ^ (StepStateIn[0] * 3266489917u);
+           ^ (asuint(delta) * 2246822519u) ^ (((StepStateIn[0] * 4096u) + substep) * 3266489917u);
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
     h = (h >> 22u) ^ h;
     h = h * 747796405u + 2891336453u;
@@ -329,7 +354,7 @@ internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
 // Diffusion lowers convex crests (stripping sediment first, then bedrock) and fills concave hollows (into sediment).
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
+void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID, uniform uint substep)
 {
     const uint x = tid.x;
     const uint y = tid.y;
@@ -410,7 +435,7 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
                 addSed = max(0.0, min(addSed, maxH - hC));
             }
 
-            sed = AddUnbiased(sed, addSed, idx, bed);
+            sed = AddUnbiased(sed, addSed, idx, bed, substep);
         }
         else
         {
@@ -424,10 +449,10 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID)
 
             const float sedLoss = min(sed, loss);
             const float sedBefore = sed;
-            sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed);
+            sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed, substep);
             const float bedLoss = loss - sedLoss;
             const float bedBefore = bed;
-            bed = AddUnbiased(bed, -bedLoss, idx, sedBefore);
+            bed = AddUnbiased(bed, -bedLoss, idx, sedBefore, substep);
             wear += bedBefore - bed;
         }
     }
@@ -482,7 +507,9 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
         qsIn *= (1.0 / 255.0);
         const float supply = qsIn + SedSourceM3Yr(idx);
         const float outflow = SedOutflowM3Yr(idx, supply, bed + sed + ice);
-        sed += (supply - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        const float basin = supply * BasinKeepShare(idx);
+        sed += (supply - basin - outflow) * Uniforms.DtYr / Uniforms.CellAreaM2;
+        LakeSedRW[idx] += basin * Uniforms.DtYr / Uniforms.CellAreaM2;
         residual = abs(SedFluxIn[idx] - outflow);
     }
 

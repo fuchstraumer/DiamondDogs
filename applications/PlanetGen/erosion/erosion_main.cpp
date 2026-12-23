@@ -88,7 +88,6 @@ int main(int argc, char** argv)
 
     PatchData currentPatch = std::move(patch);
     LevelOutputs currentOut{};
-    LevelOutputs snapshotOut{};
 
     for (int32_t lvl = 0; lvl < options.CascadeLevels; ++lvl)
     {
@@ -108,15 +107,17 @@ int main(int argc, char** argv)
             const double roiY = (lvl == 1) ? options.RoiCenterY : 0.5;
             PatchData fine{};
 
-            if (!UpsampleCascadeLevel(boot, currentPatch, snapshotOut, lvl, zoom, 512, roiX, roiY, options.FineUOctave, fine))
+            if (!UpsampleCascadeLevel(boot, currentPatch, currentOut.NextStart, lvl, zoom, 512, roiX, roiY, options.FineUOctave, fine))
             {
                 return 1;
             }
 
             if (options.AnchorBlock > 0)
             {
-                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, fine);
+                BuildAnchorTarget(currentPatch, currentOut, zoom, options.AnchorBlock, levelSpanYr(lvl), fine);
             }
+
+            BuildEdgeInflow(currentPatch, currentOut, levelSpanYr(lvl), fine);
 
             if (options.EdgeFollow)
             {
@@ -149,28 +150,18 @@ int main(int argc, char** argv)
 
         if (lvl + 1 < options.CascadeLevels)
         {
+            // The next level starts from this level's state after this step.
             const int32_t replaySteps = static_cast<int32_t>(std::lround(levelSpanYr(lvl + 1) / levelOpts.DtYr));
-            RunOptions snapshotOpts = levelOpts;
-            snapshotOpts.Steps = options.Steps - replaySteps;
-            levelOpts.RecordFromStep = options.EdgeFollow ? snapshotOpts.Steps : 0;
-            snapshotOpts.Audit = false;
+            levelOpts.RecordFromStep = options.Steps - replaySteps;
 
-            if (snapshotOpts.Steps < 1)
+            if (levelOpts.RecordFromStep < 1)
             {
                 std::cerr << std::format("PlanetErosionPatch: level {} spans {:.0f} yr, shorter than the {:.0f} yr that level {} replays\n",
                                          lvl, levelSpanYr(lvl), levelSpanYr(lvl + 1), lvl + 1);
                 return 1;
             }
-
-            std::cout << std::format("=== Cascade Level {} snapshot at step {} (level {} replays the last {:.0f} yr) ===\n",
-                                     lvl, snapshotOpts.Steps, lvl + 1, levelSpanYr(lvl + 1));
-            PatchData snapshotPatch = currentPatch;
-
-            if (!RunSingleLevel(boot, snapshotOpts, snapshotPatch, levelDir / "snapshot", sigmaPx, octaves, snapshotOut))
-            {
-                return 1;
-            }
         }
+
         std::cout << std::format(
             "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
             lvl,

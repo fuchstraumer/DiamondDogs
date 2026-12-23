@@ -10,6 +10,7 @@ This file holds the rules that the code does not show.
 | `ErosionLevel.cpp` | `RunSingleLevel`: uploads, steps, readback, lakes, the level's output files. |
 | `ErosionCascadeGpu.cpp` | The GPU start noise and the GPU upsample of a coarse level into a fine window. |
 | `ErosionCascade.cpp` | CPU helpers: `PrepareOceanFloor`, the Priority-Flood, the signed distance field. |
+| `ErosionAnchor.cpp` | The block-mean anchor of a fine level (`AnchorController`). |
 | `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
 | `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
 | `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
@@ -46,8 +47,8 @@ move the shore, and sediment could not settle offshore.
     knickpoint crosses one coarse cell (width L, A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a fine
     level needs a few 1 / K to grow its valleys inside each coarse cell. Level l >= 1 covers the last
     (levels - l) x `--fine-response-times` / `--base-k` years (default 3 response times: 1 My at L1, 0.5 My at L2 with
-    K = 6e-6), and starts from the coarser level's state at that time. A second, shorter run of the coarse level
-    (`level_N/snapshot`) gives that state. Before, fine levels reran the whole uplift history from the coarse end
+    K = 6e-6), and starts from the coarser level's state at that time. The coarse level keeps that state when it gets
+    there (`RecordNextStart`, `LevelStart`, files in `level_N/snapshot`). Before, fine levels reran the whole uplift history from the coarse end
     state and overwrote the coarse valleys.
   - **Open: block means still rise** (cand1: +373 m at L1, +366 m at L2 over the coarse level). At L0, 94 % of land
     cells drain more than the 1 km2 channel head, so the river law erodes everywhere and stands in for hillslopes. At
@@ -215,6 +216,8 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
 - Bilinear weights between block centres spread the rate over the cells (no block edges in U). The host writes it to
   `AnchorU` (a host-visible buffer, written only after a readback has waited for the graph), and the uplift pass,
   the fill start and the audit all use U + AnchorU. The ledger books it as uplift, so it adds no breaks.
+- The bound of 2 mm/yr holds for each cell too. On a few high cells the weight below is about 10, and the bed there fell
+  by 2 km in 30 steps. The cost: such a block follows the coarse level more slowly.
 - It moves mass up or down only at the block scale. Inside a block the fine physics shapes the valleys and basins.
 - Inside a block the correction goes mostly to high ground: weight 0.1 + (h - low) / (high - low), scaled to a block
   mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
@@ -224,7 +227,7 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
 ## Lakes S2 (`--lakes`, 2026-12-20)
 
 A hollow holds a lake only if its water balance says so. Every `--lake-every` steps (default 1) the host reads the terrain and solves
-fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
+fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it:
 
 - **Pools.** Each cell drains to its steepest lower neighbour. A flat drains breadth first to its lower edge, and a flat
   with no lower edge is one pit. Every cell joins the pool of the pit (or the ocean) it drains to. Two pools touch at
@@ -249,6 +252,10 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - **Water of a closed basin.** `LakeLoss` holds what the basin loses when it is full, on its last cell before the outlet,
   and the drainage gather takes it off there. So a closed basin sends no water on, and a river that it cannot take
   goes over the rim. The river cut works on dry floor (3), but the route there goes up to the rim, so it cuts little.
+- **Sediment of a closed basin.** The cell that loses the water keeps the same share of the sediment (`LakeSed`). After the
+  step the host spreads it over the floor of that basin, lowest cells first (`SpreadBasinSediment`), and the next uplift
+  pass adds it (`LakeFill`; the ledger books it as supply). Before, it all settled on that one cell, and the pile raised
+  the rim. A river still builds a delta to the rim on its way. The start state of a finer level misses one step of it. T22.
 - **Ocean.** Closed lakes (2, 3) below the sea are not flooded by the ocean update (a Dead Sea).
 - Test T13: a bowl (lake area = Q / (E a), exact) and two bowls in a chain (the lower lake holds all the inflow less
   what the upper lake loses, exact). The first version took one branch of the flood tree as the inflow (-24 %).
@@ -257,6 +264,32 @@ fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it, in double:
 - Output `lake_state.npy` (the last update). `scripts/erosion/lake_map.py <level dir> --out X.png --contour-m N` draws a
   topographic map: hillshade, hypsometric tint, contours, open lakes blue and closed lakes teal by depth, the bed's
   shading fading as exp(-depth / 25 m).
+
+## How the lake solver stays fast (2026-12-22)
+
+The host solves the lakes in every step, so this is most of the time of a run. On cand1 at 768 x 768 a solve took 107 ms, and now
+9.5 ms. `tests/unit_tests/planet_erosion/ReferenceLakes.cpp` has the same rules as plain loops. `planet_erosion_tests`
+compares every output of both, bit for bit, on 1500 random terrains. Change the reference first when you change a rule.
+
+- **Order-free rules.** `SaddleBetter` is a total order (1 mm height bins, then kept, drop, hash, height, cell), and the sums use
+  whole units (`k_SeepUnitMYr`, `k_SourceUnitM3Yr`). So the result does not depend on the order of the cells or the containers.
+- **Drains.** Eight cells at a time (`math::FloatVector8`). Only cells with no lower neighbour go to the flat search.
+- **Labels.** A cell holds its pool or a pointer down its water path. Each pass replaces pointers by what they point at, with
+  gathers, so the paths halve. Following each path cell by cell spent its time on mispredicted branches.
+- **Saddles.** A pair of cells is looked at once, for both pools. Most pairs lose against the best height without more work.
+- **Wet cells.** The cells of a pool below a level come from a search up the drains from its pit, not from a list of the pool's
+  cells. A merged pool goes on from the rim that its parts reached (`CountPoolBelow`).
+- **The fast flood** (`EpsFlood`). A cell takes max(ground, lowest neighbour + eps). When its ground is one diagonal step or more
+  above *any* neighbour with water, that is its ground, whatever the order. So wide sweeps and then a queue settle the slopes, and
+  only cells beside ground that the flood can raise go through the heap.
+- **Lakes before the flood.** A lake's level needs only the water of the cell it spills into. Where that cell runs down to the
+  ocean or another lake on such slopes, the lake fills in dependency order with no flood (`FillLakesInOrder`). About ten lakes
+  per solve need the flood; the lakes that wait for one fill right after it.
+- **Transfers.** The state comes back in buffers that stay mapped, in cached memory, and all copies start together. Uplift is read
+  once, precipitation after each orographic update, ice only on a level with glaciers.
+- **Tried, no gain:** more slope sweeps, a second set of sweeps after a big lake fills, a queue loop with no branches, streaming
+  stores to the mapped buffers (`memcpy` reaches the PCIe limit, and the pointers are only 16-byte aligned).
+- **Timers.** Each level prints its host time by stage (`ErosionTimers.hpp`). "gpu wait" is the wait for the step's GPU work.
 
 ## Host precision (batch A, 2026-12-20)
 
@@ -311,8 +344,18 @@ the glacial till. The glacial cut already used `dt`.
     and became a lake, so the ice sat on the spurs.
   - Abrasion E = K_g u_s, u_s = f_s q / H, K_g = 5e-5 /m times `--glacial-strength` (default 1). The cut fades in over
     5 to 50 m of ice and is at most H/8 per pass.
-  - Rivers neither cut nor fill under ice (the inverse blend), and diffusion and talus act on bed + sediment. Rivers
-    that targeted the ice-inclusive height cut straight one-cell trenches under the ice.
+  - Diffusion and talus act on bed + sediment.
+  - **River under ice.** A river still cuts under ice, but not below the lowest ground that it flows to. The stream power
+    solve works on the surface with ice, and the ice refills each cut, so without this limit a river cut a whole valley
+    860 m below its outlet (test T23).
+  - **How deep a glacier digs.** Its bed may climb toward the outlet by 20 m per km at most, and the cut fades out from 14. Real
+    glaciers stop where the bed climbs 1.2 to 1.7 times as steeply as the ice surface falls: meltwater freezes on its way up and
+    leaves the debris as a cover (Alley et al. 2003). One surface slope of 0.012 stands for every glacier: the slope of our
+    ice surface is bumpy, and each bump let the bed go deeper for good. A glacier dug a valley 3 km down to the sea without
+    the limit (test T24), and pits of 2 km behind the patch border, which never erodes.
+  - The way to the outlet (`BareWater`) is an eps flood of the ground without its ice, on the host, every fifth lake update
+    (about 2 ms per step). The ice routing does not do: over a hollow full of ice it is flat, so bumps turn the flow back
+    into the hollow, and the deepest bed then counts as the way out.
   - `--glacial-first-level` (default 1): late glaciation. Glaciers over the whole cascade cut the peaks down to the
     snowline (the glacial buzzsaw) and then mostly melt away. Level 0 builds the river valleys; the glaciers carve
     into them.
@@ -377,11 +420,22 @@ up to 8 spillway cells past it, which the GPU routes D8. Inside the lake (`LakeR
 nearer the outlet.
 
 - **Deltas.** Each lake cell fills before it passes sediment on, and the flow fans out, so a river fills the lake from its
-  mouth. One receiver per lake cell drew straight causeways across it. Distances count 2 per straight step and 3 per
-  diagonal one: with equal steps the delta fronts stood at 45 degrees.
+  mouth. One receiver per lake cell drew straight causeways across it.
+- **Routes through a lake.** A step costs 2 (straight) or 3 (diagonal), times 1 to 4 from a smooth fixed pattern
+  (`LakeRouteCost`). The pattern stands in for an uneven lake bed, which the model does not have. With an equal cost,
+  rivers crossed lakes in ruled lines at 45 degrees and built straight deltas along them.
 
 - **Tie-break.** Saddles within 1 mm (or one float ulp) count as equal. Then: the last outlet, the steeper exit, a hash.
-- **Levels.** An open lake stands 11 ulp over its spill level. The outlet and spillway step down one ulp per cell.
+- **Levels.** One eps flood goes up from the sea and the border, and gives the whole routing surface. A lake fills when
+  the flood reaches the cell it spills into, at its own level or one float step above that cell. Its surface rises by
+  half the route cost, in float steps, away from the outlet. So every land cell has a lower neighbour, and a river
+  cannot end on land. Before, each lake got its level alone: where the next lake stood one float step higher, the
+  river stopped (66,000 km2 in one cell in one trial).
+- **Closed basins that spill into each other.** The flood reaches none of their outlets. The one with the lowest other
+  rim then opens there.
+- **Pits with their rim below the sea** belong to the sea: the solver opens such a pool, also when its water budget would
+  close it. Before, a coast cell that subsided in a dry climate was a closed basin, which the ocean update skips. It sank
+  alone to -300 m, a land speck below the sea. A basin with its rim above the sea stays closed (a Dead Sea).
 - **Guard.** The GPU uses a host receiver only when it is strictly lower on the current water, so no cycle can form.
 - **Ground.** The host solves the lakes on the next step's ground (uplift, anchor and fill supply included). The fill
   adds no lift on that step. Uplift is many meters per 15 kyr step, and a per-cell lift tilted the lakes.
@@ -391,11 +445,13 @@ nearer the outlet.
   The old limit of 256 rounds left pits unmerged. The route to the outlet crosses cells that stand at the water level
   (a saddle as high as the outlet); without that, half a lake had no route.
 - **Flow passes.** At `--lake-every=1` rivers switch path often, and the sediment gather starts from the last step's
-  flux, so `--area-passes` is 64 by default. Cost on L0: about 125 ms per step. The preview (25, 8 passes) takes 8 ms.
+  flux, so `--area-passes` is 256 by default. One pass moves water by one tile (16 x 8 cells). With 64, a third of the
+  water of L2 at site D was missing at its border. Cost on L0: 17 ms of GPU time per step, against 6 with 64. Test T21.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
   shows it: 0.9 to 1.8 km at worst on L0 in three runs. Look at `lake_map.py` too: no number showed the causeways.
 - **The patch edge** dams rivers when it stands too high: see "The border of a fine level".
-- Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them.
+- Tests: T14, a bowl with two sills. T15, two bowls that meet at the water level, with a dry pit beside them. T19, a coast
+  cell that subsides. T20, a lake 3 mm above a wide lake that it spills into.
 
 ## The border of a fine level
 
@@ -408,10 +464,23 @@ The border cells are the base level of every river that leaves the patch, and no
 - A held border stood 1.2 to 2 km too high (mean) on L1 along the scarps, and dammed lakes on up to 76 % of a patch (7 % now).
 - **The start.** `UpsampleCascadeLevel` keeps the ground of land above 0.5 m, not the bedrock. Under a deep basin fill the
   bedrock top is below the sea; a floor on it lifted the whole ground, by 2.4 km on average on one L2 patch.
+- **Water and sediment.** The coarse level also keeps its drainage area, sediment flux and MFD weights in each frame.
+  `BuildEdgeInflow` adds up what each coarse cell outside the window routes into a cell inside it. The fine land cells one
+  in from the border, inside that coarse cell, share it. The host updates `EdgeInflow` every 25 steps. The sediment joins
+  the flux in `SedSourceM3Yr`, and the ledger books it (`ImportExpected`).
+- The old rule gave the full drainage area of every higher cell outside, and never changed. A river that runs beside the
+  border counted once per cell: 71,500 km2 went in at D (0.28, 0.25), where about 20,000 cross. That false river ran along the
+  border of L1, and the real one did not form. L1's main river now follows the path of L0's.
+- **Outlets and walls.** A border cell lets water out only where the coarse level sends more water out than comes in within 4
+  coarse cells. Elsewhere it is closed: its water surface is a wall (`k_BorderWallM`), so the fill, the routing, the lakes
+  and the ice avoid it. The host marks a closed cell with negative water in `EdgeInflow`. Without walls, a big river that
+  entered at the lowest point of the border went straight back out there (70,000 km2 at A (0.12, 0.12)).
 - **Limits.** The path stays above 0.5 m, because the ocean update floods a border cell below the sea. It follows the
   ground, not the water, so a coarse lake that crosses the border drains there.
 - **Level 0** has no coarser level: its border keeps the start height. Keep sites inside the patch margin
   (`margin_px` in `patch_meta.json`, 128 of 768 cells on cand1).
+- Test T18. A river enters in a valley and meets a sill inside: it must go over the sill, not back out.
+- Test T17. On a tilted plane, the water that enters equals the MFD flux across the window's sides, computed in numpy.
 - Test T16. A held border must equal the coarse start, a moving one the coarse end. The second check alone passes with a
   wrong start, because the path corrects it.
 

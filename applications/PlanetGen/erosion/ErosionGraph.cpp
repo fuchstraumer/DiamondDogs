@@ -523,8 +523,10 @@ namespace
             ctx.Seq.AddIterated(ctx.Key("Erosion.Pass.Diffuse"), static_cast<uint32_t>(cfg.DiffuseSubsteps), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass, const loom::Iteration& it)
                 {
+                    const ep::ErosionDiffuseCS::Params<planet_erosion_shaders::CookProfile::Spirv> params{ it.Index };
                     pass.Shader("ErosionPatch", "ErosionDiffuseCS");
                     pass.BindByName(ep::ErosionDiffuseCS::Bindings);
+                    pass.StaticParams(params);
                     ctx.State.Bedrock.BindIterRead(pass, "BedrockSrcIn", bedBaseScratch, bedBaseWritten, it.Index);
                     ctx.State.Sediment.BindIterRead(pass, "SedimentSrcIn", sedBaseScratch, sedBaseWritten, it.Index);
                     ctx.State.Ice.BindRead(pass, "IceHIn");
@@ -867,6 +869,9 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeState, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeRecv, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeLoss, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BareWater, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeSed, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeFill, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LakeEpoch, .ByteSize = static_cast<int64_t>(sizeof(uint32_t)) });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::KMult, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Precip, .ByteSize = cellF1Bytes });
@@ -876,7 +881,7 @@ namespace planet::erosion
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::PrecipBase, .ByteSize = cellF1Bytes });
         }
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoarseRefH, .ByteSize = cellF1Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockH, .ByteSize = cellF1Bytes });
@@ -887,6 +892,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::TransportDist, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::WaterH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::DrainArea, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::MfdWeights, .ByteSize = cellU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
@@ -946,7 +952,6 @@ namespace planet::erosion
         declareFrame(Keys::DrainAreaB, cellF1Bytes);
         declareFrame(Keys::TotalH, cellF1Bytes);
         declareFrame(Keys::Receiver, cellU1Bytes);
-        declareFrame(Keys::MfdWeights, cellU2Bytes);
         declareFrame(Keys::FluvialCut, cellF1Bytes);
         declareFrame(Keys::LateralCut, cellF1Bytes);
 

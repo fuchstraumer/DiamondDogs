@@ -67,7 +67,7 @@ namespace planet::erosion
         }
 
         patch.MarineSpillH.assign(count, 0.0f);
-        PriorityFlood<float>(width, height, baseHeights, seedHeights, isSeed, 0.0f, patch.MarineSpillH);
+        PriorityFlood(width, height, baseHeights, seedHeights, isSeed, 0.0f, patch.MarineSpillH);
     }
 }
 

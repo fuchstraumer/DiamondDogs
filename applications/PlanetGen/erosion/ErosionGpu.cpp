@@ -35,6 +35,10 @@ namespace
     constexpr int32_t k_FrameSlots = 2;
 
     void PrintDiagnostics(const loom::CollectingSink& sink);
+    // Creates a buffer with the PersistentlyMapped flag. out_buffer.Bytes stays null when that fails.
+    [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateMapped(ResourceContext& resources,
+                                                                     const BufferCreateInfo& info,
+                                                                     planet::erosion::MappedBuffer& out_buffer);
 }
 
 namespace planet::erosion
@@ -161,6 +165,64 @@ namespace planet::erosion
         return true;
     }
 
+    bool CreateAndSupplyMappedBuffer(ResourceContext& resources,
+                                     loom::Graph& graph,
+                                     loom::ResourceKey<loom::Buffer> key,
+                                     std::span<const std::byte> initial_bytes,
+                                     std::string_view name,
+                                     MappedBuffer& out_buffer)
+    {
+        const BufferCreateInfo info
+        {
+            .Domain = ResourceDomain::CPUToGPU,
+            .Flags = ResourceCreationFlags::PersistentlyMapped,
+            .Usage = k_GpuUav,
+            .Size = initial_bytes.size(),
+            .Name = name,
+        };
+        rhi::ResourceFuture<GraphicsResource> reply = CreateMapped(resources, info, out_buffer);
+
+        if (out_buffer.Bytes == nullptr)
+        {
+            return false;
+        }
+
+        std::memcpy(out_buffer.Bytes, initial_bytes.data(), initial_bytes.size());
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    void WriteMapped(const MappedBuffer& dst, std::span<const std::byte> src)
+    {
+        std::memcpy(dst.Bytes, src.data(), src.size_bytes());
+    }
+
+    bool CreateMappedReadback(ResourceContext& resources, size_t byte_size, std::string_view name, MappedBuffer& out_buffer)
+    {
+        // HostWritesRandom gives cached memory. Without it, a buffer that stays mapped is for writes, and slow to read.
+        const BufferCreateInfo info
+        {
+            .Domain = ResourceDomain::GPUToCPU,
+            .Flags = ResourceCreationFlags::PersistentlyMapped | ResourceCreationFlags::HostWritesRandom,
+            .Usage = BufferUsageBits::TransferDestination,
+            .Size = byte_size,
+            .Name = name,
+        };
+        (void)CreateMapped(resources, info, out_buffer);
+        return out_buffer.Bytes != nullptr;
+    }
+
+    rhi::OperationFuture StartReadback(ResourceContext& resources,
+                                       const loom::Graph& graph,
+                                       GraphicsResource src,
+                                       const MappedBuffer& dst)
+    {
+        const rhi::GpuWait last = graph.LastSubmit();
+        const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
+        const BufferCopyRegion region{ .SourceOffset = 0u, .DestinationOffset = 0u, .Size = dst.ByteSize };
+        return resources.CopyBufferRegions(src, dst.Handle, std::span{ &region, 1u }, std::span{ &afterGraph, 1u });
+    }
+
     bool TickPassGroup(loom::Graph& graph,
                        ResourceContext& resources,
                        loom::PassGroupKey group_key)
@@ -258,6 +320,27 @@ namespace planet::erosion
 
 namespace
 {
+    rhi::ResourceFuture<GraphicsResource> CreateMapped(ResourceContext& resources,
+                                                       const BufferCreateInfo& info,
+                                                       planet::erosion::MappedBuffer& out_buffer)
+    {
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
+
+        if (resources.Wait(reply, planet::erosion::k_TimeoutNs) == rhi::FutureState::Complete)
+        {
+            out_buffer.Handle = reply.Get();
+            rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(out_buffer.Handle, info.Size, 0u);
+
+            if (resources.Wait(mapReply, planet::erosion::k_TimeoutNs) == rhi::FutureState::Complete)
+            {
+                out_buffer.Bytes = static_cast<std::byte*>(mapReply.Get());
+                out_buffer.ByteSize = info.Size;
+            }
+        }
+
+        return reply;
+    }
+
     void PrintDiagnostics(const loom::CollectingSink& sink)
     {
         for (const loom::Diagnostic& diagnostic : sink.Diagnostics())

@@ -19,6 +19,11 @@ static const float k_IceMinSurfaceSlope = 0.005;
 static const float k_IceStressCapM = 22.2;
 static const float k_IceMaxM = 2000.0;
 static const float k_IceAbrasionK = 5.0e-5;
+// Meltwater carries the debris away from under a glacier. Where the bed climbs toward its outlet 1.2 to 1.7 times as steeply as
+// the ice surface falls, the water freezes on its way up, the debris stays as a cover, and abrasion ends (Alley et al.
+// 2003). We use one surface slope of about 0.012 for every glacier, so the cut fades out between these bed slopes.
+static const float k_IceClimbFadeStart = 0.014;
+static const float k_IceClimbMax = 0.02;
 
 internal float IceMassBalanceMYr(uint idx, float surface_m)
 {
@@ -82,6 +87,33 @@ internal float GlacialSmoothSlope(int x, int y)
 
     const float scale = 0.25 * Uniforms.InvDxM;
     return length(float2(gx, gy) * scale);
+}
+
+// The next cell on the way out over the ground without its ice: the ground there (x) and the distance (y, m). The distance is 0
+// where there is no way out. The way comes from the host flood of the bare ground, which points to the rim of a hollow.
+// The routing of the ice does not do: in a hollow full of ice its surface is flat, so bumps turn the flow back into the
+// hollow, and then the deepest bed counts as the way out.
+internal float2 NextGroundOut(int x, int y)
+{
+    const uint idx = CellIndex(uint(x), uint(y), Uniforms.Width);
+    const float own = BareWaterIn[idx];
+    float steepest = 0.0;
+    float2 way = float2(0.0, 0.0);
+
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+    {
+        const uint next = CellIndex(uint(x + k_D8Offset[k].x), uint(y + k_D8Offset[k].y), Uniforms.Width);
+        const float slope = (own - BareWaterIn[next]) * k_D8InvDistScale[k];
+
+        if (slope > steepest)
+        {
+            steepest = slope;
+            way = float2(BedrockSrcIn[next] + SedimentSrcIn[next], Uniforms.DxM * k_D8DistScale[k]);
+        }
+    }
+
+    return way;
 }
 
 [shader("compute")]
@@ -203,7 +235,11 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             // max(fluvial, glacial) rather than fluvial + glacial.
             const float glacialCut = min(min(rate * halfDt, 0.125 * nextIce), max(hBed - (sea + 0.5), 0.0));
             const float fluvialCutHalf = 0.5 * max(FluvialCutIn[idx], 0.0);
-            const float cut = max(0.0, glacialCut - fluvialCutHalf);
+            const float2 way = NextGroundOut(int(x), int(y));
+            const float climb = (way.y > 0.0) ? ((way.x - hBed) / way.y) : k_IceClimbMax;
+            const float fade = 1.0 - smoothstep(k_IceClimbFadeStart, k_IceClimbMax, climb);
+            const float deepestBed = (way.y > 0.0) ? (way.x - (k_IceClimbMax * way.y)) : hBed;
+            const float cut = min(max(0.0, glacialCut - fluvialCutHalf) * fade, max(hBed - deepestBed, 0.0));
             dhBed -= cut;
         }
 

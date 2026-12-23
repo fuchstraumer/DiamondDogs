@@ -58,9 +58,11 @@ namespace planet::erosion
         DGroundBorderRing = 24,
         DGroundOceanRing = 25,
         SupplyExpected = 26,
+        // sediment that enters across the patch border (SedSourceM3Yr)
+        ImportExpected = 27,
     };
 
-    constexpr uint32_t k_AuditFieldCount = 27u;
+    constexpr uint32_t k_AuditFieldCount = 28u;
 
     [[nodiscard]] std::string_view AuditSlotName(AuditSlot slot);
 

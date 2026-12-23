@@ -2,11 +2,25 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_CASCADE_HPP
 #include "ErosionTypes.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace planet::erosion
 {
+    // The state of a coarse level at the time where the next level starts.
+    struct LevelStart
+    {
+        std::vector<float> BedrockH;
+        std::vector<float> SedimentH;
+        std::vector<float> WearH;
+        // 1 where the cell was ocean, else 0. The next level takes its coastline from it.
+        std::vector<float> Ocean;
+        // Effective precipitation after orographic FFT when enabled; empty when disabled.
+        std::vector<float> PrecipEff;
+    };
+
     struct LevelOutputs
     {
         std::vector<float> BedrockH;
@@ -14,14 +28,17 @@ namespace planet::erosion
         std::vector<float> DrainArea;
         std::vector<float> WearH;
         std::vector<uint32_t> RockLayer;
-        // 1 where the cell was ocean at the last step, else 0. The next level takes its coastline from it.
-        std::vector<float> Ocean;
-        // Effective precipitation after orographic FFT when enabled; empty when disabled.
-        std::vector<float> PrecipEff;
+        // The state after step RunOptions.RecordFromStep.
+        LevelStart NextStart;
         // Ground (bed + sediment) from RunOptions.RecordFromStep to the end of the run, with the time of each frame since
         // the level started. The next level's border follows it (BuildEdgeHistory).
         std::vector<double> GroundFrameYr;
         std::vector<std::vector<float>> GroundFrames;
+        // Drainage area, sediment flux and packed MFD weights (Common.slang, UnpackMfdByte) at the same times. The next
+        // level's border takes its water and sediment from them (BuildEdgeInflow).
+        std::vector<std::vector<float>> WaterFrames;
+        std::vector<std::vector<float>> SedFluxFrames;
+        std::vector<std::vector<std::array<uint32_t, 2>>> RouteFrames;
     };
 
     // Gives every initial ocean cell a seafloor (shelf, slope, abyss by distance to the coast, never shallower than the

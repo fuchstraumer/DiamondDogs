@@ -210,6 +210,11 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   For new GPU passes in an area she owns (PlanetGen erosion next), give her walkthrough blocks to type, even if she
   only transcribes them, and review what she writes. Tested blocks, with the why, are the right shape.
 
+- **Show the work as it goes** (2026-12-22). After a long quiet stretch with four changes and no image she wrote "I feel like I've lost the thread
+  of your work", and she called the missing output worrying. Send a map or a picture after each visible change, with two or three plain lines. On a day of
+  split attention, give her a review list that says what to look at in each file and why. When a side track (performance, that day) grows, name it and go back to
+  the main line before she has to ask.
+
 - **Exploration is part of the work** (2026-11-29). On a Sunday off she stewed on direction, then spent hours on
   geology tangents (New Zealand, Washington, rias) and loved it: "learning and exploration and fascination with this
   topic are why I'm here with you". Follow the tangent, teach the real mechanism, and tie it back to what the system

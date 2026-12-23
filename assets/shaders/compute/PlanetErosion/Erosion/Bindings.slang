@@ -93,6 +93,16 @@ StructuredBuffer<int> LakeRecvIn;
 // Water a closed basin loses (m3/yr), on its last cell before the outlet; 0 elsewhere.
 [ls_resource_tags("SameAs:LakeLoss")]
 StructuredBuffer<float> LakeLossIn;
+// The sediment of a closed basin. The deposit pass adds what the basin keeps to LakeSed on that same cell (as the height of
+// one cell, m). The host spreads it over the basin floor, and the uplift pass of the step in LakeEpoch adds LakeFill.
+[ls_resource_tags("SameAs:LakeSed")]
+RWStructuredBuffer<float> LakeSedRW;
+[ls_resource_tags("SameAs:LakeFill")]
+StructuredBuffer<float> LakeFillIn;
+// The eps flood of the ground without its ice, from the last lake update (the start ground before the first one). The next
+// lower cell on it is the way out of a hollow.
+[ls_resource_tags("SameAs:BareWater")]
+StructuredBuffer<float> BareWaterIn;
 [ls_resource_tags("SameAs:LakeEpoch")]
 StructuredBuffer<uint> LakeEpochIn;
 
@@ -112,8 +122,10 @@ StructuredBuffer<float> PrecipBaseIn;
 [ls_resource_tags("SameAs:OceanBase")]
 StructuredBuffer<float> OceanBaseIn;
 
+// Water (m2 of drainage area) and sediment (m3/yr) that enter across the patch border. Negative water on a border cell
+// closes it: the coarse level sends water in there, so none leaves (PinnedWater).
 [ls_resource_tags("SameAs:EdgeInflow")]
-StructuredBuffer<float> EdgeInflowIn;
+StructuredBuffer<float2> EdgeInflowIn;
 
 [ls_resource_tags("SameAs:CoarseRefH")]
 StructuredBuffer<float> CoarseRefHIn;
