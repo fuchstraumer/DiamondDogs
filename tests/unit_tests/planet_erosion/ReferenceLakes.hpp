@@ -26,6 +26,6 @@ void PriorityFlood(int32_t width,
 // The surface that a volume fills to over cells of these heights, lowest cells first (the volume in heights of one cell).
 [[nodiscard]] double FillLevel(std::span<const float> ground, double volume);
 
-} // namespace reference
+}
 
 #endif // !DIAMOND_DOGS_TESTS_PLANET_EROSION_REFERENCE_LAKES_HPP

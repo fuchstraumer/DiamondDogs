@@ -238,4 +238,4 @@ DD_MATH_FORCEINLINE IntVector8 Select(VectorMask8 mask, IntVector8 when_clear, I
     return IntVector8{ _mm256_castps_si256(mixed) };
 }
 
-} // namespace math
+}
