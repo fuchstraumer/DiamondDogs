@@ -16,8 +16,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     double GeodesicM(const math::Double3& a, const math::Double3& b, double radius_m) noexcept;
     double TriangleArea2(const math::Double3& a, const math::Double3& b, const math::Double3& c) noexcept;
     double AngleCot(const math::Double3& corner, const math::Double3& p1, const math::Double3& p2) noexcept;
@@ -41,7 +41,7 @@ namespace planet::climate
                      int32_t a,
                      int32_t b,
                      int32_t c);
-    }
+}
 
 ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
 {
@@ -349,8 +349,8 @@ ClimateResult<std::vector<SphereMeshFV>> BuildSphereMeshHierarchy(uint32_t fine_
     return levels;
 }
 
-    namespace
-    {
+namespace
+{
     double GeodesicM(const math::Double3& a, const math::Double3& b, double radius_m) noexcept
     {
         const double d = std::clamp(a.Dot(b), -1.0, 1.0);
@@ -435,5 +435,5 @@ ClimateResult<std::vector<SphereMeshFV>> BuildSphereMeshHierarchy(uint32_t fine_
         AddSymmetricEdge(nbrs, weights, counts, a, c, 0.5 * AngleCot(pb, pa, pc));
         AddSymmetricEdge(nbrs, weights, counts, a, b, 0.5 * AngleCot(pc, pa, pb));
     }
-    }
+}
 }

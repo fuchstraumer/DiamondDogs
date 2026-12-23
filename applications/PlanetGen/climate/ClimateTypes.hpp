@@ -115,6 +115,8 @@ struct InsolationHarmonics
     std::vector<float> TidalQ;
 };
 
+struct SolverBackendHooks;
+
 struct SolverParams
 {
     double RelativeTolerance{ 1e-7 };
@@ -126,6 +128,10 @@ struct SolverParams
     double JacobiOmega{ 0.8 };
     bool UseWCycle{ false };
     int32_t IntraThreads{ 1 };
+    bool VerboseStats{ false };
+    bool ReuseHierarchy{ false };
+    std::string_view Label{};
+    const SolverBackendHooks* Backend{ nullptr };
 };
 
 struct SolveStats

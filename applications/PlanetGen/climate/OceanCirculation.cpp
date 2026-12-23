@@ -16,8 +16,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_RhoAir = 1.25;
     constexpr double k_DragCoeff = 1.0e-3;
     constexpr double k_RhoOcean = 1025.0;
@@ -102,7 +102,7 @@ namespace planet::climate
                                std::vector<double>& mat,
                                std::vector<double>& rhs,
                                std::vector<double>& out_x);
-    }
+}
 
 void ComputeWindStress(const SphereMeshFV& mesh,
                        std::span<const uint8_t> connected_ocean,
@@ -302,6 +302,7 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     sp.UseWCycle = true;
     sp.CoarsestOrder = 1;
     sp.CoarseSweeps = 40;
+    sp.Label = "stommel";
 
     if (!io_cache.Built)
     {
@@ -328,6 +329,10 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
         if (io_cache.PinnedFirstCell)
         {
             PinFirstCell(io_cache.Sys);
+        }
+        else
+        {
+            io_cache.Sys.ActiveMask = io_cache.StommelOcean;
         }
 
         io_cache.Hierarchy = BuildScalarMgHierarchy(io_cache.Sys, sp);
@@ -384,35 +389,41 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     {
         io_cache.IslandPsi.assign(static_cast<size_t>(cappedIslands), {});
         const int32_t totalTasks = 1 + cappedIslands;
+        const bool hasExternalBackend = (sp.Backend != nullptr && sp.Backend->SolveScalar != nullptr);
         const int32_t hwThreads = std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
-        const int32_t workerCount = std::min(totalTasks, hwThreads);
+        const int32_t workerCount = hasExternalBackend ? 1 : std::min(totalTasks, hwThreads);
         std::vector<ScalarSolverWorkspace> workspaces(static_cast<size_t>(workerCount));
         SolveStats psi0Stats{};
 
         const auto runStommelTask = [&](int32_t worker_idx, int32_t task_idx)
         {
             ScalarSolverWorkspace& ws = workspaces[static_cast<size_t>(worker_idx)];
+            SolverParams taskParams = sp;
+            taskParams.ReuseHierarchy = hasExternalBackend && (task_idx > 0);
 
             if (task_idx == 0)
             {
-                psi0Stats = SolveScalarWithHierarchy(io_cache.Hierarchy, rhs0, psi0, sp, ws);
+                psi0Stats = SolveScalarWithHierarchy(io_cache.Hierarchy, rhs0, psi0, taskParams, ws);
                 return;
             }
 
             const int32_t islandId = task_idx;
             std::vector<float> rhsK(n, 0.0f);
+            std::vector<double> pk(n, 0.0);
 
             for (size_t i = 0; i < n; ++i)
             {
                 if (state.IslandId[i] == islandId)
                 {
+                    // Start from the exact Dirichlet value on island cells so r0 = b - A*x is ocean-only
+                    // and BiCGStab cannot suffer shadow-residual breakdown when masked R/P decouples land.
                     rhsK[i] = 1.0f;
+                    pk[i] = 1.0;
                 }
             }
 
-            std::vector<double> pk(n, 0.0);
-
-            if (SolveScalarWithHierarchy(io_cache.Hierarchy, rhsK, pk, sp, ws).Status == ClimateError::Success)
+            if (SolveScalarWithHierarchy(io_cache.Hierarchy, rhsK, pk, taskParams, ws).Status
+                == ClimateError::Success)
             {
                 io_cache.IslandPsi[static_cast<size_t>(islandId - 1)] = std::move(pk);
             }
@@ -428,6 +439,7 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     }
     else
     {
+        sp.ReuseHierarchy = io_cache.Built && (sp.Backend != nullptr && sp.Backend->SolveScalar != nullptr);
         io_cache.Built = true;
         const SolveStats st0 = SolveScalarWithHierarchy(io_cache.Hierarchy,
                                                         rhs0,
@@ -467,8 +479,8 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     return state;
 }
 
-    namespace
-    {
+namespace
+{
     math::VectorMask8 OceanLanes(std::span<const uint8_t> ocean_mask, size_t first) noexcept
     {
         return math::VectorMask8::LoadBytes(ocean_mask.data() + first);
@@ -1033,5 +1045,5 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
 
         return true;
     }
-    }
+}
 }

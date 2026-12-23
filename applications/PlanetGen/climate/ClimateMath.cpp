@@ -7,8 +7,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_ArrheniusRefK = 288.0;
     constexpr double k_ArrheniusSlopeK = 5419.0;
     constexpr double k_BetaMin = 0.5;
@@ -35,7 +35,7 @@ namespace planet::climate
                      std::span<const float> kernel,
                      std::span<const float> src,
                      std::span<float> dst);
-    }
+}
 
 double SaturationVaporPressurePa(double temp_c) noexcept
 {
@@ -304,8 +304,8 @@ void GaussianBlur2D(int32_t pad_w,
     BlurColumns(pad_w, pad_h, kernel, scratch, dst);
 }
 
-    namespace
-    {
+namespace
+{
     math::Double3 EastAxis(const SphereMeshFV& mesh, size_t cell) noexcept
     {
         return math::Double3{ mesh.EastX[cell], mesh.EastY[cell], mesh.EastZ[cell] };
@@ -455,5 +455,5 @@ void GaussianBlur2D(int32_t pad_w,
             }
         }
     }
-    }
+}
 }

@@ -10,8 +10,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_TempScaleC = 15.0;
     constexpr double k_MinAi = 1e-3;
     constexpr double k_MinPetMYr = 0.05;
@@ -52,7 +52,7 @@ namespace planet::climate
                               const Centroids& centroids,
                               int32_t active_count,
                               std::vector<double>& out_min_dist_sq);
-    }
+}
 
 ClimateResult<BiomeCohesionState> ComputeBiomeCohesion(const SphereMeshFV& mesh,
                                                        const ClimateMask& mask,
@@ -177,8 +177,8 @@ ClimateResult<BiomeCohesionState> ComputeBiomeCohesion(const SphereMeshFV& mesh,
     return out;
 }
 
-    namespace
-    {
+namespace
+{
     LandFeatures CollectLandFeatures(const ClimateMask& mask, const ClimateStateM3& state)
     {
         const size_t n = mask.ConnectedOcean.size();
@@ -483,5 +483,5 @@ ClimateResult<BiomeCohesionState> ComputeBiomeCohesion(const SphereMeshFV& mesh,
             }
         }
     }
-    }
+}
 }

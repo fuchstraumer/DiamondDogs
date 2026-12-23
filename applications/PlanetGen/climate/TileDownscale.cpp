@@ -16,8 +16,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr int32_t k_SeasonCount = 4;
     constexpr int32_t k_FloatLanes = 8;
     constexpr double k_SecondsPerYear = 365.25 * 86400.0;
@@ -174,7 +174,7 @@ namespace planet::climate
                                std::vector<float>& out_precip_m_yr);
     float ComputeGeoDsCell(const GeoDsContext& ctx, int32_t ix, int32_t iy) noexcept;
     void SolveSeasonGeoDsHighPass(const GeoDsContext& ctx, std::vector<float>& out_precip_m_yr);
-    }
+}
 
 ClimateResult<TileGridInput> BuildGnomonicTileGrid(double center_lat_deg,
                                                    double center_lon_deg,
@@ -440,8 +440,8 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     return out;
 }
 
-    namespace
-    {
+namespace
+{
     double ElapsedMs(std::chrono::steady_clock::time_point start) noexcept
     {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -1171,5 +1171,5 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
             }
         }
     }
-    }
+}
 }

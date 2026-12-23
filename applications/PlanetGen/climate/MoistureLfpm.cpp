@@ -170,12 +170,15 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     SolverParams moistSolver = solver_params;
     moistSolver.RelativeTolerance = std::min(solver_params.RelativeTolerance, k_MoistureRelTol);
     moistSolver.MaxIterations = std::max(solver_params.MaxIterations, 120);
+    moistSolver.UseWCycle = true;
+    moistSolver.Label = "lfpm_month";
 
+    const bool hasExternalBackend = (moistSolver.Backend != nullptr && moistSolver.Backend->SolveBlock2 != nullptr);
     const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
     const int32_t pCoreCount = !pCores.empty()
         ? static_cast<int32_t>(pCores.size())
         : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
-    const int32_t workerCount = std::min(k_MonthCount, pCoreCount);
+    const int32_t workerCount = hasExternalBackend ? 1 : std::min(k_MonthCount, pCoreCount);
     std::vector<MoistureScratch> scratches(static_cast<size_t>(workerCount));
     std::vector<Block2SolverWorkspace> workspaces(static_cast<size_t>(workerCount));
     std::array<double, k_MonthCount> monthEvapSums{};

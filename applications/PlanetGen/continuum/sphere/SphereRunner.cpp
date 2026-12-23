@@ -1,5 +1,7 @@
 #include "SphereRunner.hpp"
 #include "ContinuumArchive.hpp"
+#include "GpuBicgStabRunner.hpp"
+#include "GpuSolverTypes.hpp"
 #include "PatchTransforms.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
@@ -42,15 +44,29 @@
 
 namespace continuum::sphere
 {
-    namespace
+namespace
+{
+    struct ContinuumBicgRunContext
     {
-        double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
-        void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                     std::span<const float> thickness_km,
-                                     const MantleSourceSpec& spec,
-                                     double total_vol_km3,
-                                     std::vector<float>& out_lip_km);
-    }
+        loom::Graph* Graph;
+        ResourceContext* Resources;
+        GpuTimeBook* GpuBook;
+        const SimResources* Sim;
+        const RunOptions* Options;
+        bool DumpGroups;
+    };
+
+    bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group);
+    bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst);
+    bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual);
+
+    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
+    void BuildLobateLipFootprint(const SphereMeshData& mesh,
+                                 std::span<const float> thickness_km,
+                                 const MantleSourceSpec& spec,
+                                 double total_vol_km3,
+                                 std::vector<float>& out_lip_km);
+}
     bool CreateSimResources(ResourceContext& resources,
                             loom::Graph& graph,
                             const SphereMeshData& mesh,
@@ -351,8 +367,6 @@ namespace continuum::sphere
     {
         loom::Graph* const graph = &graph_ref;
         const SimBuffers& bufs = sim.Buffers;
-        const GraphicsResource bicgScalars = sim.BicgScalars;
-        const GraphicsResource bicgScalarsReadback = sim.BicgScalarsReadback;
 
     std::unique_ptr<capture::FrameCapture> frameCapture;
 
@@ -632,62 +646,61 @@ namespace continuum::sphere
         if (options.Solver == SolverKind::Multigrid)
         {
             const bool runSetup = (step % options.MgSetupEvery) == 0;
-
-            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, gpuBook)) || !TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-            {
-                return false;
-            }
-
             const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
+            ContinuumBicgRunContext runCtx
+            {
+                .Graph = graph,
+                .Resources = &resources,
+                .GpuBook = &gpuBook,
+                .Sim = &sim,
+                .Options = &options,
+                .DumpGroups = dumpGroups,
+            };
+            const planet::solver::GpuSolverConfig solverConfig
+            {
+                .LevelCount = 0,
+                .LevelCells = {},
+                .PreSweeps = static_cast<int32_t>(k_MgPreSweeps),
+                .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
+                .CycleKind = planet::solver::GpuCycleKind::VCycle,
+                .WCycleStartLevel = 0,
+                .BicgRestartIters = options.BicgRestartIters,
+                .MaxIterations = options.MgMaxIters,
+                .RelativeTolerance = static_cast<double>(solveTol),
+                .MaxRefinementPasses = 1,
+                .VerboseStats = false,
+            };
+            const planet::solver::GpuBicgGroupKeys solverGroups
+            {
+                .KeyPrefix = "Sphere.",
+                .InitGroup = BicgInitGroup,
+                .IterGroup = BicgIterGroup,
+                .RefineInitGroup = std::nullopt,
+                .RefineAccumGroup = std::nullopt,
+            };
+            const planet::solver::GpuSolverRunnerCallbacks runnerCallbacks
+            {
+                .UserData = &runCtx,
+                .TickGroup = &TickContinuumBicgGroup,
+                .ReadBicgScalars = &ReadContinuumBicgScalars,
+                .OnIterationComplete = &OnContinuumBicgIteration,
+            };
 
-            if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
+            planet::solver::GpuSolverStats solverStats{};
+
+            if (!planet::solver::RunGpuBicgStab(solverConfig,
+                                                solverGroups,
+                                                MgSetupGroup,
+                                                runSetup,
+                                                runnerCallbacks,
+                                                solverStats))
             {
                 return false;
             }
 
-            std::array<float, k_BicgScalarCount> scalars{};
-
-            if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-            {
-                return false;
-            }
-
-            const double fNorm = std::sqrt(std::max(static_cast<double>(scalars[k_SlotFF]), 1e-30));
-            relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            initResid = relResid;
-
-            while (!(relResid <= static_cast<double>(solveTol)) && iters < options.MgMaxIters)
-            {
-                // Restart from the true residual: in float32 the updated residual drifts from b - A x, and the
-                // iteration stalls just above the tolerance (order 8, Earth scene, 150 My)
-                if (iters > 0 && iters % options.BicgRestartIters == 0)
-                {
-                    if (!TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-                    {
-                        return false;
-                    }
-                }
-
-                if (!TickGroup(*graph, resources, BicgIterGroup, gpuBook))
-                {
-                    return false;
-                }
-
-                ++iters;
-
-                if (dumpGroups && iters <= k_DumpGroupIters
-                    && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / std::format("after_iter{}", iters)))
-                {
-                    return false;
-                }
-
-                if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-                {
-                    return false;
-                }
-
-                relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            }
+            iters = solverStats.Iterations;
+            initResid = solverStats.InitRelResidual;
+            relResid = solverStats.TrueRelResidual;
 
             if (!TickGroup(*graph, resources, SolveFinalGroup, gpuBook))
             {
@@ -1827,199 +1840,246 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Params);
     }
 
-    namespace
+namespace
+{
+    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
     {
-        double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
+        const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+        const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+        return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+    }
+
+    // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
+    // Lava flows downhill, fills depressions first, spills over saddles, and stops at mountain divides.
+    void BuildLobateLipFootprint(const SphereMeshData& mesh,
+                                 std::span<const float> thickness_km,
+                                 const MantleSourceSpec& spec,
+                                 double total_vol_km3,
+                                 std::vector<float>& out_lip_km)
+    {
+        const size_t nCells = static_cast<size_t>(mesh.CellCount);
+        out_lip_km.assign(nCells, 0.0f);
+
+        if (total_vol_km3 <= 0.0 || nCells == 0u)
         {
-            const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-            const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-            return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+            return;
         }
 
-        // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
-        // Lava flows downhill, fills depressions first, spills over saddles, and stops at mountain divides.
-        void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                     std::span<const float> thickness_km,
-                                     const MantleSourceSpec& spec,
-                                     double total_vol_km3,
-                                     std::vector<float>& out_lip_km)
+        std::vector<float> elevM(nCells, 0.0f);
+
+        for (size_t i = 0u; i < nCells; ++i)
         {
-            const size_t nCells = static_cast<size_t>(mesh.CellCount);
-            out_lip_km.assign(nCells, 0.0f);
+            const double tVal = static_cast<double>(thickness_km[i]);
+            const double elevKm = (tVal > k_EpsKm)
+                ? (tVal - k_T0Km) * k_ElevPerT
+                : k_OceanFloorKm;
+            elevM[i] = static_cast<float>(elevKm * 1000.0);
+        }
 
-            if (total_vol_km3 <= 0.0 || nCells == 0u)
+        const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, k_PlanetRadiusKm * 1000.0);
+        const Vec3d ventDir = Norm3(spec.Start);
+        const uint64_t ventCell = geo::HealpixNestedIndex(math::Double3{ ventDir.X, ventDir.Y, ventDir.Z }, mesh.Order);
+        const double maxReachKm = 1.85 * spec.RadiusKm;
+        constexpr double k_LavaSlopeMPerKm = 1.5;
+        // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
+        // flat crust run out as tongues instead of a disc
+        const Vec3d lobeRef = (std::abs(ventDir.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
+        const Vec3d lobeE1 = Norm3(Cross3(lobeRef, ventDir));
+        const Vec3d lobeE2 = Cross3(ventDir, lobeE1);
+        std::array<double, 3> lobePhase{};
+        uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
+
+        for (double& phase : lobePhase)
+        {
+            // splitmix64 step
+            lobeState += 0x9e3779b97f4a7c15ull;
+            uint64_t z = lobeState;
+            z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
+            z ^= z >> 31u;
+            phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
+        }
+
+        const auto lobeFactor = [&](Vec3d dir) -> double
+        {
+            const double theta = std::atan2(Dot3(dir, lobeE2), Dot3(dir, lobeE1));
+            const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
+                + 0.30 * std::sin(3.0 * theta + lobePhase[1])
+                + 0.20 * std::sin(5.0 * theta + lobePhase[2]);
+            return std::exp(lobes);
+        };
+
+        // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
+        struct QueueNode
+        {
+            double ElevM;
+            uint32_t Cell;
+
+            bool operator>(const QueueNode& rhs) const noexcept
             {
-                return;
+                return ElevM > rhs.ElevM;
             }
+        };
 
-            std::vector<float> elevM(nCells, 0.0f);
+        struct Candidate
+        {
+            uint32_t Cell;
+            double BarrierM;
+            double BaseM;
+        };
 
-            for (size_t i = 0u; i < nCells; ++i)
+        std::vector<uint8_t> visited(nCells, 0u);
+        std::priority_queue<QueueNode, std::vector<QueueNode>, std::greater<QueueNode>> pq;
+        std::vector<Candidate> candidates;
+        candidates.reserve(2048u);
+
+        const double ventElevM = static_cast<double>(elevM[static_cast<size_t>(ventCell)]);
+        visited[static_cast<size_t>(ventCell)] = 1u;
+        pq.push(QueueNode{ .ElevM = ventElevM, .Cell = static_cast<uint32_t>(ventCell) });
+
+        while (!pq.empty())
+        {
+            const QueueNode cur = pq.top();
+            pq.pop();
+
+            const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir);
+            const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
+            // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
+            const double cellElevM = static_cast<double>(elevM[cur.Cell]);
+            const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
+            const double barrierM = std::max(cur.ElevM, cellElevM + pondM) + slopeM;
+            const double baseM = cellElevM + slopeM;
+            candidates.push_back(Candidate{ .Cell = cur.Cell, .BarrierM = barrierM, .BaseM = baseM });
+
+            const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(cur.Cell), mesh.Order);
+
+            for (const int64_t nb64 : n8)
             {
-                const double tVal = static_cast<double>(thickness_km[i]);
-                const double elevKm = (tVal > k_EpsKm)
-                    ? (tVal - k_T0Km) * k_ElevPerT
-                    : k_OceanFloorKm;
-                elevM[i] = static_cast<float>(elevKm * 1000.0);
-            }
-
-            const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, k_PlanetRadiusKm * 1000.0);
-            const Vec3d ventDir = Norm3(spec.Start);
-            const uint64_t ventCell = geo::HealpixNestedIndex(math::Double3{ ventDir.X, ventDir.Y, ventDir.Z }, mesh.Order);
-            const double maxReachKm = 1.85 * spec.RadiusKm;
-            constexpr double k_LavaSlopeMPerKm = 1.5;
-            // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
-            // flat crust run out as tongues instead of a disc
-            const Vec3d lobeRef = (std::abs(ventDir.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
-            const Vec3d lobeE1 = Norm3(Cross3(lobeRef, ventDir));
-            const Vec3d lobeE2 = Cross3(ventDir, lobeE1);
-            std::array<double, 3> lobePhase{};
-            uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
-
-            for (double& phase : lobePhase)
-            {
-                // splitmix64 step
-                lobeState += 0x9e3779b97f4a7c15ull;
-                uint64_t z = lobeState;
-                z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
-                z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
-                z ^= z >> 31u;
-                phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
-            }
-
-            const auto lobeFactor = [&](Vec3d dir) -> double
-            {
-                const double theta = std::atan2(Dot3(dir, lobeE2), Dot3(dir, lobeE1));
-                const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
-                    + 0.30 * std::sin(3.0 * theta + lobePhase[1])
-                    + 0.20 * std::sin(5.0 * theta + lobePhase[2]);
-                return std::exp(lobes);
-            };
-
-            // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
-            struct QueueNode
-            {
-                double ElevM;
-                uint32_t Cell;
-
-                bool operator>(const QueueNode& rhs) const noexcept
+                if (nb64 < 0)
                 {
-                    return ElevM > rhs.ElevM;
+                    continue;
                 }
-            };
 
-            struct Candidate
-            {
-                uint32_t Cell;
-                double BarrierM;
-                double BaseM;
-            };
+                const uint32_t nb = static_cast<uint32_t>(nb64);
 
-            std::vector<uint8_t> visited(nCells, 0u);
-            std::priority_queue<QueueNode, std::vector<QueueNode>, std::greater<QueueNode>> pq;
-            std::vector<Candidate> candidates;
-            candidates.reserve(2048u);
-
-            const double ventElevM = static_cast<double>(elevM[static_cast<size_t>(ventCell)]);
-            visited[static_cast<size_t>(ventCell)] = 1u;
-            pq.push(QueueNode{ .ElevM = ventElevM, .Cell = static_cast<uint32_t>(ventCell) });
-
-            while (!pq.empty())
-            {
-                const QueueNode cur = pq.top();
-                pq.pop();
-
-                const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir);
-                const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
-                // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
-                const double cellElevM = static_cast<double>(elevM[cur.Cell]);
-                const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
-                const double barrierM = std::max(cur.ElevM, cellElevM + pondM) + slopeM;
-                const double baseM = cellElevM + slopeM;
-                candidates.push_back(Candidate{ .Cell = cur.Cell, .BarrierM = barrierM, .BaseM = baseM });
-
-                const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(cur.Cell), mesh.Order);
-
-                for (const int64_t nb64 : n8)
+                if (visited[nb] != 0u)
                 {
-                    if (nb64 < 0)
-                    {
-                        continue;
-                    }
-
-                    const uint32_t nb = static_cast<uint32_t>(nb64);
-
-                    if (visited[nb] != 0u)
-                    {
-                        continue;
-                    }
-
-                    if (GeodesicKm(mesh.CellDirs[nb], ventDir) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
-                    {
-                        continue;
-                    }
-
-                    visited[nb] = 1u;
-                    const double nbReachM = std::max(cur.ElevM, static_cast<double>(elevM[nb]));
-                    pq.push(QueueNode{ .ElevM = nbReachM, .Cell = nb });
+                    continue;
                 }
-            }
 
-            if (candidates.empty())
-            {
-                return;
-            }
+                if (GeodesicKm(mesh.CellDirs[nb], ventDir) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
+                {
+                    continue;
+                }
 
-            double loM = std::numeric_limits<double>::max();
-            double hiM = std::numeric_limits<double>::lowest();
+                visited[nb] = 1u;
+                const double nbReachM = std::max(cur.ElevM, static_cast<double>(elevM[nb]));
+                pq.push(QueueNode{ .ElevM = nbReachM, .Cell = nb });
+            }
+        }
+
+        if (candidates.empty())
+        {
+            return;
+        }
+
+        double loM = std::numeric_limits<double>::max();
+        double hiM = std::numeric_limits<double>::lowest();
+
+        for (const Candidate& c : candidates)
+        {
+            loM = std::min(loM, c.BaseM);
+            hiM = std::max(hiM, c.BarrierM);
+        }
+
+        hiM += 25000.0;
+
+        const auto evalVolKm3 = [&](double level_m) -> double
+        {
+            double sumM = 0.0;
 
             for (const Candidate& c : candidates)
             {
-                loM = std::min(loM, c.BaseM);
-                hiM = std::max(hiM, c.BarrierM);
-            }
-
-            hiM += 25000.0;
-
-            const auto evalVolKm3 = [&](double level_m) -> double
-            {
-                double sumM = 0.0;
-
-                for (const Candidate& c : candidates)
+                if (level_m > c.BarrierM)
                 {
-                    if (level_m > c.BarrierM)
-                    {
-                        sumM += std::max(0.0, level_m - c.BaseM);
-                    }
-                }
-
-                return (sumM * 1.0e-3) * mesh.CellAreaKm2;
-            };
-
-            for (int32_t iter = 0; iter < 56; ++iter)
-            {
-                const double midM = 0.5 * (loM + hiM);
-
-                if (evalVolKm3(midM) < total_vol_km3)
-                {
-                    loM = midM;
-                }
-                else
-                {
-                    hiM = midM;
+                    sumM += std::max(0.0, level_m - c.BaseM);
                 }
             }
 
-            const double fillLevelM = 0.5 * (loM + hiM);
+            return (sumM * 1.0e-3) * mesh.CellAreaKm2;
+        };
 
-            for (const Candidate& c : candidates)
+        for (int32_t iter = 0; iter < 56; ++iter)
+        {
+            const double midM = 0.5 * (loM + hiM);
+
+            if (evalVolKm3(midM) < total_vol_km3)
             {
-                if (fillLevelM > c.BarrierM)
-                {
-                    const double thickKm = std::max(0.0, fillLevelM - c.BaseM) * 1.0e-3;
-                    out_lip_km[c.Cell] = static_cast<float>(thickKm);
-                }
+                loM = midM;
+            }
+            else
+            {
+                hiM = midM;
+            }
+        }
+
+        const double fillLevelM = 0.5 * (loM + hiM);
+
+        for (const Candidate& c : candidates)
+        {
+            if (fillLevelM > c.BarrierM)
+            {
+                const double thickKm = std::max(0.0, fillLevelM - c.BaseM) * 1.0e-3;
+                out_lip_km[c.Cell] = static_cast<float>(thickKm);
             }
         }
     }
+
+    bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        return TickGroup(*ctx->Graph, *ctx->Resources, group, *ctx->GpuBook);
+    }
+
+    bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        return ReadbackFloats(*ctx->Resources,
+                              *ctx->Graph,
+                              ctx->Sim->BicgScalars,
+                              ctx->Sim->BicgScalarsReadback,
+                              dst);
+    }
+
+    bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        (void)rel_residual;
+
+        if (!ctx->DumpGroups)
+        {
+            return true;
+        }
+
+        if (iteration == 0)
+        {
+            return DumpGraphBuffers(*ctx->Resources,
+                                    *ctx->Graph,
+                                    ctx->Sim->DumpBuffers,
+                                    ctx->Sim->DumpReadback,
+                                    ctx->Options->DumpGroupsDir / "after_init");
+        }
+
+        if (iteration <= k_DumpGroupIters)
+        {
+            return DumpGraphBuffers(*ctx->Resources,
+                                    *ctx->Graph,
+                                    ctx->Sim->DumpBuffers,
+                                    ctx->Sim->DumpReadback,
+                                    ctx->Options->DumpGroupsDir / std::format("after_iter{}", iteration));
+        }
+
+        return true;
+    }
+}
 }

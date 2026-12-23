@@ -20,8 +20,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_EarthOmega = 7.292115e-5;
     constexpr double k_EarthPressurePa = 101325.0;
     constexpr double k_EarthRadiusKm = 6371.0;
@@ -150,7 +150,7 @@ namespace planet::climate
                             std::vector<float>& out_sea_ice_frac,
                             double& out_mean_ice_frac);
     void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state);
-    }
+}
 
 double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept
 {
@@ -211,8 +211,12 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     std::vector<float> rhs0;
     BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
 
+    SolverParams sp0 = solver_params;
+    sp0.UseWCycle = true;
+    sp0.Label = "ebm_t0";
+
     std::vector<double> x0(n, 0.0);
-    const SolveStats st0 = SolveScalar(sys0, rhs0, x0, solver_params);
+    const SolveStats st0 = SolveScalar(sys0, rhs0, x0, sp0);
 
     if (st0.Status != ClimateError::Success)
     {
@@ -239,19 +243,27 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     Block2SolverWorkspace ws2{};
     std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
 
+    SolverParams sp1 = solver_params;
+    sp1.UseWCycle = true;
+    sp1.Label = "ebm_k1";
+    SolverParams sp2 = solver_params;
+    sp2.UseWCycle = true;
+    sp2.Label = "ebm_k2";
+
     const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
     {
         if (task_idx == 0)
         {
-            harmErrs[0] = SolveHarmonicPair(sys1, f1_re, f1_im, solver_params, ws1, x1Re, x1Im, out_t1_re, out_t1_im);
+            harmErrs[0] = SolveHarmonicPair(sys1, f1_re, f1_im, sp1, ws1, x1Re, x1Im, out_t1_re, out_t1_im);
         }
         else
         {
-            harmErrs[1] = SolveHarmonicPair(sys2, f2_re, f2_im, solver_params, ws2, x2Re, x2Im, out_t2_re, out_t2_im);
+            harmErrs[1] = SolveHarmonicPair(sys2, f2_re, f2_im, sp2, ws2, x2Re, x2Im, out_t2_re, out_t2_im);
         }
     };
 
-    ParallelFor(2, 2, solveHarm);
+    const int32_t harmThreads = (solver_params.Backend != nullptr) ? 1 : 2;
+    ParallelFor(2, harmThreads, solveHarm);
 
     if (harmErrs[0] != ClimateError::Success)
     {
@@ -354,12 +366,19 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     Block2SolverWorkspace ws1{};
     Block2SolverWorkspace ws2{};
 
+    constexpr double k_InexactPicardTol = 1e-4;
     double prevMeanIce = params.IceStartCold ? 1.0 : 0.0;
+    bool runFinalTightPass = false;
 
     // A4-A5: under-relaxed Picard loop on albedo and per-cell moist diffusivity.
+    // Intermediate passes solve to 1e-4; the final pass solves to solver_params.RelativeTolerance (1e-6).
     for (int32_t pass = 0; pass < k_MaxPicardIters; ++pass)
     {
         state.PicardIterations = pass + 1;
+        const bool isFinalTightPass = runFinalTightPass || (pass + 1 == k_MaxPicardIters);
+        const double passTol = isFinalTightPass
+            ? solver_params.RelativeTolerance
+            : std::max(solver_params.RelativeTolerance, k_InexactPicardTol);
         UpdateCellDiffusivity(params, state.T0C, cellD, state.EffectiveDiffusivityD);
 
         const ClimateError projErr =
@@ -396,9 +415,17 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             ? static_cast<int32_t>(pCores.size())
             : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
         SolverParams t0SolverParams = solver_params;
+        t0SolverParams.RelativeTolerance = passTol;
+        t0SolverParams.UseWCycle = true;
         t0SolverParams.IntraThreads = std::min(pCoreCount, 8);
-        SolverParams harmSolverParams = solver_params;
-        harmSolverParams.IntraThreads = std::max(1, std::min(pCoreCount / 2, 4));
+        t0SolverParams.Label = "ebm_t0";
+        SolverParams k1SolverParams = solver_params;
+        k1SolverParams.RelativeTolerance = passTol;
+        k1SolverParams.UseWCycle = true;
+        k1SolverParams.IntraThreads = std::max(1, std::min(pCoreCount / 2, 4));
+        k1SolverParams.Label = "ebm_k1";
+        SolverParams k2SolverParams = k1SolverParams;
+        k2SolverParams.Label = "ebm_k2";
 
         const ScalarMgHierarchy h0 = BuildScalarMgHierarchy(sys0, t0SolverParams);
         const SolveStats st0 = SolveScalarWithHierarchy(h0, rhs0, x0, t0SolverParams, ws0);
@@ -421,7 +448,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                     harmErrs[0] = SolveHarmonicPair(sys1,
                                                     f1Re,
                                                     f1Im,
-                                                    harmSolverParams,
+                                                    k1SolverParams,
                                                     ws1,
                                                     x1Re,
                                                     x1Im,
@@ -433,7 +460,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                     harmErrs[1] = SolveHarmonicPair(sys2,
                                                     f2Re,
                                                     f2Im,
-                                                    harmSolverParams,
+                                                    k2SolverParams,
                                                     ws2,
                                                     x2Re,
                                                     x2Im,
@@ -442,7 +469,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                 }
             };
 
-            ParallelFor(2, 2, solveHarm);
+            const int32_t harmThreads = (solver_params.Backend != nullptr) ? 1 : 2;
+    ParallelFor(2, harmThreads, solveHarm);
 
             if (harmErrs[0] != ClimateError::Success)
             {
@@ -482,9 +510,16 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                            state.SeaIceFrac,
                            curMeanIce);
 
-        if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        if (isFinalTightPass)
         {
-            break;
+            if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            {
+                break;
+            }
+        }
+        else if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        {
+            runFinalTightPass = true;
         }
 
         prevMeanIce = curMeanIce;
@@ -523,8 +558,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     return state;
 }
 
-    namespace
-    {
+namespace
+{
     DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept
     {
         // Vladilo et al. (2015) genotype scaling: (p/p0)^0.4 * (Omega/Omega0)^-0.8 * (R/R0)^-1.2.
@@ -1055,5 +1090,5 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             (two * re.MultiplyAdd(re, im * im).Sqrt()).Store(state.TempAmpC.data() + i);
         }
     }
-    }
+}
 }
