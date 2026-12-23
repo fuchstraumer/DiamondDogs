@@ -26,6 +26,8 @@ namespace planet::climate
     constexpr double k_EpsOcean = 1.0 / (0.5 * 86400.0);
     constexpr double k_EpsLand = 1.0 / (0.25 * 86400.0);
     constexpr double k_MaxWindSpeedMS = 35.0;
+    constexpr double k_MseSoftScaleJPerKg = 1000.0;
+    constexpr double k_HighObliqGlobalThermalWeight = 0.75;
     constexpr int32_t k_LonBins = 72;
     constexpr int32_t k_MonthCount = 12;
     constexpr int32_t k_FloatLanes = 8;
@@ -54,11 +56,14 @@ namespace planet::climate
     LonGrid BuildLonGrid(const SphereMeshFV& mesh);
     ItczSmoothing BuildItczSmoothing(const GenotypeParams& params, double hadley_deg) noexcept;
     double ZonalPressureTemplate(double rel_lat_deg, double hadley_deg, int32_t band_count) noexcept;
+    double ComputeAnnualZonalWeight(const SphereMeshFV& mesh,
+                                    std::span<const float> temp_monthly_c) noexcept;
     void ScanMoistStaticEnergy(const SphereMeshFV& mesh,
                                const LonGrid& grid,
                                std::span<const float> temp_c,
                                double rel_humidity,
                                std::vector<double>& out_ring_mean_t,
+                               double& out_global_mean_t,
                                std::vector<double>& out_raw_itcz);
     void SmoothItczProfile(const ItczSmoothing& smoothing,
                            const std::vector<double>& raw_itcz,
@@ -68,6 +73,8 @@ namespace planet::climate
                            const LonGrid& grid,
                            const GenotypeParams& params,
                            const WindState& wind,
+                           double zonal_weight,
+                           double global_mean_t,
                            std::span<const float> temp_c,
                            const std::vector<double>& ring_mean_t,
                            const std::vector<double>& smooth_itcz,
@@ -172,6 +179,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
 
     const LonGrid grid = BuildLonGrid(mesh);
     const ItczSmoothing smoothing = BuildItczSmoothing(params, out.HadleyWidthDeg);
+    const double zonalWeight = ComputeAnnualZonalWeight(mesh, temp_monthly_c);
 
     std::vector<double> ringMeanT(static_cast<size_t>(mesh.RingCount));
     std::vector<double> rawItcz(static_cast<size_t>(k_LonBins));
@@ -185,10 +193,27 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
         const std::span<float> pSlice(out.PressurePa.data() + base, n);
         const std::span<float> ueSlice(out.WindEast.data() + base, n);
         const std::span<float> unSlice(out.WindNorth.data() + base, n);
+        double globalMeanT = 0.0;
 
-        ScanMoistStaticEnergy(mesh, grid, tempSlice, params.RelHumidity, ringMeanT, rawItcz);
+        ScanMoistStaticEnergy(mesh,
+                              grid,
+                              tempSlice,
+                              params.RelHumidity,
+                              ringMeanT,
+                              globalMeanT,
+                              rawItcz);
         SmoothItczProfile(smoothing, rawItcz, smoothItcz);
-        FillPressureSlice(mesh, grid, params, out, tempSlice, ringMeanT, smoothItcz, itczSlice, pSlice);
+        FillPressureSlice(mesh,
+                          grid,
+                          params,
+                          out,
+                          zonalWeight,
+                          globalMeanT,
+                          tempSlice,
+                          ringMeanT,
+                          smoothItcz,
+                          itczSlice,
+                          pSlice);
         ComputePressureGradientAndWind(mesh,
                                        mask.ConnectedOcean,
                                        pSlice,
@@ -259,37 +284,111 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
         return -k_ZonalAmpPa * std::cos(phase) * envelope;
     }
 
+    double ComputeAnnualZonalWeight(const SphereMeshFV& mesh,
+                                    std::span<const float> temp_monthly_c) noexcept
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        double eqSum = 0.0;
+        double poleSum = 0.0;
+        int32_t eqCnt = 0;
+        int32_t poleCnt = 0;
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+            if (absSin < 0.25)
+            {
+                for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+                {
+                    eqSum += static_cast<double>(temp_monthly_c[m * n + i]);
+                }
+
+                ++eqCnt;
+            }
+            else if (absSin > 0.85)
+            {
+                for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+                {
+                    poleSum += static_cast<double>(temp_monthly_c[m * n + i]);
+                }
+
+                ++poleCnt;
+            }
+        }
+
+        if (eqCnt == 0 || poleCnt == 0)
+        {
+            return 1.0;
+        }
+
+        const double eqMean = eqSum / static_cast<double>(eqCnt * k_MonthCount);
+        const double poleMean = poleSum / static_cast<double>(poleCnt * k_MonthCount);
+        const double eqMinusPole = eqMean - poleMean;
+        const double t = std::clamp((eqMinusPole + 12.0) / 16.0, 0.0, 1.0);
+        const double smooth = t * t * (3.0 - 2.0 * t);
+
+        return 0.15 + 0.85 * smooth;
+    }
+
     void ScanMoistStaticEnergy(const SphereMeshFV& mesh,
                                const LonGrid& grid,
                                std::span<const float> temp_c,
                                double rel_humidity,
                                std::vector<double>& out_ring_mean_t,
+                               double& out_global_mean_t,
                                std::vector<double>& out_raw_itcz)
     {
+        const size_t n = temp_c.size();
+        std::vector<double> mseOfCell(n, 0.0);
         std::vector<double> maxMse(static_cast<size_t>(k_LonBins), -1.0e30);
         std::ranges::fill(out_ring_mean_t, 0.0);
         std::ranges::fill(out_raw_itcz, 0.0);
+        double globalSum = 0.0;
 
         // The input is sea-level-reduced temperature T_sl, so no extra lapse term is added.
-        for (size_t i = 0; i < temp_c.size(); ++i)
+        for (size_t i = 0; i < n; ++i)
         {
             const double tSlC = static_cast<double>(temp_c[i]);
             const double humidity = SaturationSpecificHumidity(tSlC, k_EarthPressurePa);
             const double mse = k_CpAir * (tSlC + 273.15) + k_Lv * rel_humidity * humidity;
             const size_t bin = static_cast<size_t>(grid.BinOfCell[i]);
 
+            mseOfCell[i] = mse;
+            globalSum += tSlC;
             out_ring_mean_t[static_cast<size_t>(mesh.RingIndex[i])] += tSlC;
-
-            if (mse > maxMse[bin])
-            {
-                maxMse[bin] = mse;
-                out_raw_itcz[bin] = grid.LatDegOfCell[i];
-            }
+            maxMse[bin] = std::max(maxMse[bin], mse);
         }
+
+        out_global_mean_t = (n > 0u) ? (globalSum / static_cast<double>(n)) : 0.0;
 
         for (size_t r = 0; r < out_ring_mean_t.size(); ++r)
         {
             out_ring_mean_t[r] /= static_cast<double>(std::max(1, mesh.RingCellCount[r]));
+        }
+
+        // Smooth softmax-weighted MSE latitude avoids discontinuous cross-hemisphere argmax jumps.
+        std::vector<double> latNum(static_cast<size_t>(k_LonBins), 0.0);
+        std::vector<double> latDen(static_cast<size_t>(k_LonBins), 0.0);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const size_t bin = static_cast<size_t>(grid.BinOfCell[i]);
+            const double delta = (mseOfCell[i] - maxMse[bin]) / k_MseSoftScaleJPerKg;
+
+            if (delta < -30.0)
+            {
+                continue;
+            }
+
+            const double weight = std::exp(delta);
+            latNum[bin] += weight * grid.LatDegOfCell[i];
+            latDen[bin] += weight;
+        }
+
+        for (size_t b = 0; b < static_cast<size_t>(k_LonBins); ++b)
+        {
+            out_raw_itcz[b] = (latDen[b] > 0.0) ? (latNum[b] / latDen[b]) : 0.0;
         }
     }
 
@@ -297,6 +396,8 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                            const std::vector<double>& raw_itcz,
                            std::vector<double>& out_smooth_itcz)
     {
+        const double limitDeg = std::max(smoothing.HadleyDeg, 1.0);
+
         for (int32_t b = 0; b < k_LonBins; ++b)
         {
             double weightSum = 0.0;
@@ -310,10 +411,11 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                 valueSum += weight * raw_itcz[static_cast<size_t>((b + d + k_LonBins) % k_LonBins)];
             }
 
-            // Clamp |phi_ITCZ| <= phi_H (F16).
-            out_smooth_itcz[static_cast<size_t>(b)] = std::clamp(valueSum / weightSum,
-                                                                 -smoothing.HadleyDeg,
-                                                                 smoothing.HadleyDeg);
+            // Smooth algebraic saturation x / (1 + (x/L)^4)^(1/4): linear on Earth, no flat clamp at high tilt.
+            const double smoothRaw = valueSum / weightSum;
+            const double ratio = smoothRaw / limitDeg;
+            const double r2 = ratio * ratio;
+            out_smooth_itcz[static_cast<size_t>(b)] = smoothRaw / std::pow(1.0 + r2 * r2, 0.25);
         }
     }
 
@@ -334,25 +436,37 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                            const LonGrid& grid,
                            const GenotypeParams& params,
                            const WindState& wind,
+                           double zonal_weight,
+                           double global_mean_t,
                            std::span<const float> temp_c,
                            const std::vector<double>& ring_mean_t,
                            const std::vector<double>& smooth_itcz,
                            std::span<float> out_itcz_deg,
                            std::span<float> out_pressure_pa)
     {
+        const double globalBlend = (1.0 - zonal_weight) * k_HighObliqGlobalThermalWeight;
+
         for (size_t i = 0; i < temp_c.size(); ++i)
         {
             const double itczDeg = InterpolateItczDeg(smooth_itcz, grid.BinFracOfCell[i]);
+            const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+            const double pT = std::clamp((absSin - 0.80) / 0.18, 0.0, 1.0);
+            const double polarTaper = 1.0 - (pT * pT * (3.0 - 2.0 * pT));
+            // Taper longitude-varying ITCZ shift to 0 near both poles so pZonal stays single-valued.
+            const double itczEff = itczDeg * polarTaper;
             const double ringMean = ring_mean_t[static_cast<size_t>(mesh.RingIndex[i])];
-            const double tAnom = std::clamp(static_cast<double>(temp_c[i]) - ringMean, -25.0, 25.0);
+            const double tVal = static_cast<double>(temp_c[i]);
+            const double tAnomRing = std::clamp(tVal - ringMean, -25.0, 25.0);
+            const double tAnomGlobal = std::clamp(tVal - global_mean_t, -35.0, 35.0);
+            const double tAnom = (1.0 - globalBlend) * tAnomRing + globalBlend * tAnomGlobal;
             const double pThermal = -k_ThermalLowPaPerK * tAnom;
             double pZonal = 0.0;
 
             if (!params.TidalLock)
             {
-                pZonal = ZonalPressureTemplate(grid.LatDegOfCell[i] - itczDeg,
-                                               wind.HadleyWidthDeg,
-                                               wind.BandCount);
+                pZonal = zonal_weight * ZonalPressureTemplate(grid.LatDegOfCell[i] - itczEff,
+                                                              wind.HadleyWidthDeg,
+                                                              wind.BandCount);
             }
 
             out_itcz_deg[i] = static_cast<float>(itczDeg);
