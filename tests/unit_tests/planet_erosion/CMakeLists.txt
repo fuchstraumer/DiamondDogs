@@ -5,6 +5,7 @@ set(PLANET_EROSION_TEST_SOURCES
     TestTerrain.hpp
     test_erosion_anchor.cpp
     test_erosion_flood.cpp
+    test_erosion_inherited_lakes.cpp
     test_erosion_lakes.cpp
     test_erosion_rebound.cpp
 )

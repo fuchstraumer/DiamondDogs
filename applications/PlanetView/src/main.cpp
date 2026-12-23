@@ -565,7 +565,6 @@ namespace
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint32_t frameNumber = 0u;
-        int32_t uploadSlot = 0;
         std::optional<planet_view::ViewFrame> previousFrame;
         planet_view::Double4x4 previousViewProjection{};
         double previousJitterX = 0.0;
@@ -631,7 +630,7 @@ namespace
                 .Overlay = static_cast<planet_view::TerrainOverlay>(loop.Settings.Overlay),
                 .RiverThresholdLog10 = loop.Settings.RiverThresholdLog10,
             };
-            loop.Terrain.Update(loop.Graph, uploadSlot, terrainInputs);
+            loop.Terrain.Update(loop.Graph, terrainInputs);
 
             const planet_view::FramePassInputs passInputs
             {
@@ -675,7 +674,6 @@ namespace
             case loom::TickStatus::Submitted:
                 ++submitted;
                 ++frameNumber;
-                uploadSlot = (uploadSlot + 1) % planet_view::k_TerrainUploadSlots;
                 previousFrame = camera.Frame;
                 previousViewProjection = jittered;
                 previousJitterX = jitterX;
@@ -784,23 +782,19 @@ namespace
             return 1;
         }
 
-        planet_view::GraphImports imports = planet_view::SupplyGraphImports(*graph, resources);
-        planet_view::TerrainResources terrain{ resources, field, drainage, k_PlanetRadius };
-        terrain.Supply(*graph);
-        ui.ShowLod(terrain);
-
         std::expected<planet_view::StarCube, std::string> stars = planet_view::StarCube::Load(resources, options.SkyCube);
 
         if (!stars.has_value())
         {
             std::cerr << stars.error() << '\n';
-            graph.reset();
-            terrain.Destroy();
-            planet_view::DestroyGraphImports(resources, imports);
             return 1;
         }
 
         stars->Supply(*graph);
+        planet_view::SupplyGraphImports(*graph, resources);
+        planet_view::TerrainResources terrain{ resources, field, drainage, k_PlanetRadius };
+        terrain.Supply(*graph);
+        ui.ShowLod(terrain);
         GpuTimingTable timings{ *graph, options.GpuTimings };
 
         const LoopContext loop
@@ -819,6 +813,11 @@ namespace
         };
         const bool ran = RunFrames(loop);
         timings.Print();
+
+        // the graph holds the futures, so it gives the handles back before it goes
+        planet_view::GraphImports imports = planet_view::GraphImportsOf(*graph);
+        terrain.ReclaimFrom(*graph);
+        stars->ReclaimFrom(*graph);
 
         // the graph waits for its own work before the screenshot flushes and the imports go
         graph.reset();

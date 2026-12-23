@@ -358,9 +358,11 @@ namespace
             }
 
             rhi::OperationFuture unmapReply = resources->UnmapBuffer(readback, bytes, 0u);
-            rhi::OperationFuture destroyReply = resources->DestroyResource(readback);
             [[maybe_unused]] const rhi::FutureState unmapped = resources->Wait(unmapReply, k_TimeoutNs);
-            [[maybe_unused]] const rhi::FutureState destroyed = resources->Wait(destroyReply, k_TimeoutNs);
+
+            // no wait: the last Tick reported the value of the next submit, and settled content submits nothing more.
+            // the context frees the buffer once the graph's timeline goes
+            [[maybe_unused]] const rhi::OperationFuture destroyed = resources->DestroyResource(readback);
 
             return samples;
         }

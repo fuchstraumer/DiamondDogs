@@ -12,7 +12,9 @@ ADD_INTEGRATION_TEST(LoomComputeTest
     "LoomHashFill.slang"
     "LoomBlock.slang"
     "../fixtures/HeadlessBoot.hpp"
-    "../fixtures/HeadlessBoot.cpp")
+    "../fixtures/HeadlessBoot.cpp"
+    "../fixtures/DestroyAndWait.hpp"
+    "../fixtures/DestroyAndWait.cpp")
 add_dependencies(LoomComputeTest loom_compute_test_shaders)
 target_link_libraries(LoomComputeTest PRIVATE bootstrap_vulkan loom_vulkan)
 target_compile_definitions(LoomComputeTest PRIVATE

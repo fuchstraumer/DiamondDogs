@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_PLANET_VIEW_PLANET_SKY_HPP
 #include "LoomKeys.hpp"
 #include "PlanetCamera.hpp"
+#include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <cstdint>
@@ -23,7 +24,7 @@ class ResourceContext;
 // SceneDeferred lighting. A stand-in until the procedural space sky.
 namespace planet_view
 {
-    // Owns the star cube. Destroy after the graph, so every submit has finished.
+    // Owns the star cube. Before the graph goes, call ReclaimFrom; after it, Destroy, so every submit has finished.
     class StarCube
     {
     public:
@@ -38,15 +39,19 @@ namespace planet_view
         StarCube& operator=(const StarCube&) = delete;
         ~StarCube();
 
+        // Hands the creation future to the graph, so call it once. A failed creation is the graph's LM702.
         void Supply(loom::Graph& graph);
+        void ReclaimFrom(const loom::Graph& graph) noexcept;
         void Destroy();
         [[nodiscard]] int32_t FaceSize() const noexcept;
 
     private:
-        StarCube(ResourceContext& resource_context, GraphicsResource cube, int32_t face_size) noexcept;
+        StarCube(ResourceContext& resource_context, rhi::ResourceFuture<GraphicsResource>&& cube, int32_t face_size) noexcept;
 
         ResourceContext* resources;
-        GraphicsResource image;
+        rhi::ResourceFuture<GraphicsResource> creation;
+        // null until ReclaimFrom
+        GraphicsResource image{};
         int32_t faceSize;
     };
 

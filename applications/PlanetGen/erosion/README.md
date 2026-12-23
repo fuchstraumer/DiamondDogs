@@ -430,6 +430,20 @@ The loss fed itself: no lake, no trapped sediment, no weight, so the crust did n
 - A closed lake counts up to its highest wet cell, because the solver's surface over it is the rim of the basin.
 - `--lake-min-depth=1000000` hands no lake down. Tests: T30, `test_erosion_inherited_lakes.cpp`.
 
+## Rock layers move with the rock (2026-12-22)
+
+The rock at a cell comes from a height IN the rock, not above the sea: the bedrock height minus how far the rock rose (`RockRise`). The first
+version took the height above the sea. In the test area a quarter of the land rises by more than 10 km in a run, so ranges rose through layers that
+stood still, and a range that had lost 13 km of rock still showed the same sandstone.
+
+- `ErosionUpliftCS` adds the uplift, the rebound and the anchor to `RockRise`. A finer level gets it from its parent. Uneven uplift tilts the layers.
+- **The cover has a bottom.** `CoverThickness` is 3 km minus what the planet wore off already (`exhumation_km`). Where more rock is gone than that (`WearH`), the basement
+  shows. So worn ranges get a granite core with the cover on both flanks. The `basement_depth_m` of the model does not count here any more.
+- `KMult` is the strength of the rock at the surface at the start. Where the basement lay bare then (less than 500 m of cover), the basement's own factor is left out.
+- **Open:** a range that wears down to its basement after the start gets both factors, the planet's and the basement's (0.55 x 0.65). L0 got higher: p95 5.0 -> 5.6 km, highest peak 8.9 -> 11.4 km.
+- The layers are 45 to 95 m thick, so at 1250 m cells they are noise. L0 needs groups of layers of several hundred metres.
+- Outputs `rock_rise_m.npy`, `cover_m.npy`. Test T31. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
+
 ## Mud under lakes (`--lake-mud`, 2026-12-22)
 
 A lake cell traps sediment until it is full, then passes the rest on. Alone, that rule builds walls: flat causeways up to the water level, and pits

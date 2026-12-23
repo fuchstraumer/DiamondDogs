@@ -387,6 +387,8 @@ namespace
             [&](loom::DispatchBuilder& pass)
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                // The rivers of this step wear the rock after this pass.
+                pass.BindFrameStart("WearHIn", Keys::WearH);
                 pass.Bind("BedrockHIn", ctx.State.Bedrock.Current());
                 ctx.State.Ice.BindRead(pass, "IceHIn");
             });

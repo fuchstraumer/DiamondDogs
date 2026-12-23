@@ -1,3 +1,4 @@
+#include "ErosionInheritedLakes.hpp"
 #include "ErosionLakes.hpp"
 #include "ErosionTimers.hpp"
 #include "ReferenceLakes.hpp"
@@ -193,6 +194,14 @@ namespace
                 edge[i] = (i % 2u == 0u) ? -1.0f : 3.0e9f;
             }
 
+            // Lake levels on every third cell. Only the border may read them.
+            std::vector<float> edgeLake(count, planet::erosion::k_NoLakeM);
+
+            for (size_t i = 0u; i < count; i += 3u)
+            {
+                edgeLake[i] = terrain.GroundH[i] + ((i % 2u == 0u) ? 20.0f : -20.0f);
+            }
+
             const NextGroundInputs in
             {
                 .Width = terrain.Width,
@@ -207,6 +216,7 @@ namespace
                 .Precip = precip,
                 .OceanBase = terrain.GroundH,
                 .EdgeWaterM2 = edge,
+                .EdgeLakeM = edgeLake,
                 .SeaLevelM = 5.0f,
                 .UpliftScale = 0.9f,
                 .DtYr = 15000.0f,
@@ -231,12 +241,108 @@ namespace
                 const float basin = (ocean || border) ? 0.0f : fill[i];
                 const float nextSed = std::fma(sedRate * in.UpliftScale, in.DtYr, in.SedimentH[i]) + basin;
                 const float ice = in.IceH.empty() ? 0.0f : in.IceH[i];
-                const float wanted = (!ocean && (edge[i] < 0.0f)) ? in.BorderWallM : (nextBed + nextSed + ice);
+                const float dryGround = nextBed + nextSed + ice;
+                const float shore = (border && !ocean) ? std::max(dryGround, edgeLake[i]) : dryGround;
+                const float wanted = (!ocean && (edge[i] < 0.0f)) ? in.BorderWallM : shore;
                 ASSERT_EQ(ground[i], wanted) << "seed " << seed << " cell " << i;
                 ASSERT_EQ(isSeed[i], (border || ocean) ? 1u : 0u) << "seed " << seed << " cell " << i;
                 ASSERT_EQ(source[i], std::fma(in.CellAreaM2 * precip[i], in.PrecipScale, std::max(edge[i], 0.0f))) << "cell " << i;
             }
         }
+    }
+
+    // Two bowls: mud on one side of each. It must level out under water, keep its volume in each lake, never go below zero, and
+    // leave dry land alone.
+    TEST(ErosionLakes, MudLevelsOutUnderEachLake)
+    {
+        constexpr int32_t k_Size = 48;
+        const size_t count = static_cast<size_t>(k_Size) * static_cast<size_t>(k_Size);
+        std::vector<float> bed(count, 100.0f);
+        std::vector<float> mud(count, 0.0f);
+        std::vector<float> ground(count, 0.0f);
+        std::vector<uint8_t> isSeed(count, 0u);
+        std::vector<uint8_t> noOutlet(count, 0u);
+        const std::vector<float> source(count, 1.0e9f);
+
+        for (int32_t y = 0; y < k_Size; ++y)
+        {
+            for (int32_t x = 0; x < k_Size; ++x)
+            {
+                const size_t i = (static_cast<size_t>(y) * k_Size) + static_cast<size_t>(x);
+                const bool inLake = (y > 9) && (y < 39) && (((x > 4) && (x < 20)) || ((x > 27) && (x < 43)));
+                isSeed[i] = ((x == 0) || (y == 0) || (x + 1 == k_Size) || (y + 1 == k_Size)) ? 1u : 0u;
+                bed[i] = inLake ? 40.0f : (100.0f - (0.01f * static_cast<float>(x + y)));
+                mud[i] = (inLake && (y < 20)) ? 50.0f : 0.0f;
+                ground[i] = bed[i] + mud[i];
+            }
+        }
+
+        LakeSolver solver{ k_Size, k_Size };
+        std::vector<float> water(count);
+        std::vector<float> state(count);
+        std::vector<float> loss(count);
+        std::vector<uint8_t> outlet(count);
+        std::vector<int32_t> receiver(count);
+        const std::vector<uint32_t> rock(count, 0u);
+        const LakeInputs in
+        {
+            .Width = k_Size,
+            .Height = k_Size,
+            .GroundH = ground,
+            .SedimentH = mud,
+            .IceH = {},
+            .IsSeed = isSeed,
+            .WaterSource = source,
+            .RockLayer = rock,
+            .Strata = nullptr,
+            .PrevOutlet = noOutlet,
+        };
+        const LakeParams params
+        {
+            .EvapM0 = 0.0,
+            .SeepScale = 0.0,
+            .SeaLevelTempC = 15.0,
+            .SeaLevelM = 0.0,
+            .CellAreaM2 = 1.0e6,
+            .FillEpsM = 1.0e-3f,
+        };
+        const LakeOutputs out{ .Water = water, .State = state, .Outlet = outlet, .Receiver = receiver, .Loss = loss };
+        StageTimes times{};
+        ASSERT_EQ(solver.Solve(in, params, out, times).OpenLakes, 2);
+        const auto volume = [&mud](int32_t x0, int32_t x1) -> double
+        {
+            double sum = 0.0;
+
+            for (size_t i = 0u; i < mud.size(); ++i)
+            {
+                const int32_t x = static_cast<int32_t>(i) % k_Size;
+                sum += ((x >= x0) && (x < x1)) ? static_cast<double>(mud[i]) : 0.0;
+            }
+
+            return sum;
+        };
+        const double left = volume(0, 24);
+        const double right = volume(24, k_Size);
+
+        for (int32_t step = 0; step < 400; ++step)
+        {
+            std::vector<float> change(count, 0.0f);
+            const BasinSedimentInputs basin{ .KeptM = {}, .BedrockH = bed, .SedimentH = mud, .IceH = {} };
+            solver.SpreadLakeMud(basin, MakeMudSpread(1.0, 2000.0, 15000.0, step), change);
+
+            for (size_t i = 0u; i < count; ++i)
+            {
+                ASSERT_TRUE((change[i] == 0.0f) || (bed[i] == 40.0f)) << "dry cell " << i;
+                mud[i] += change[i];
+                ASSERT_GE(mud[i], -1.0e-4f) << "cell " << i;
+            }
+        }
+
+        EXPECT_NEAR(volume(0, 24), left, left * 1.0e-5);
+        EXPECT_NEAR(volume(24, k_Size), right, right * 1.0e-5);
+        const double flat = left / (15.0 * 29.0);
+        EXPECT_NEAR(mud[(12u * k_Size) + 10u], flat, 1.0);
+        EXPECT_NEAR(mud[(36u * k_Size) + 10u], flat, 1.0);
     }
 
     TEST(ErosionLakes, FillLevelMatchesTheSortedFill)
