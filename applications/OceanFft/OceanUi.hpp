@@ -48,7 +48,7 @@ namespace ocean
     [[nodiscard]] bool DrawRestoreMenuButton(const ImGuiFontSet& fonts, bool* p_open);
 
     /** @brief Draws the title, the frame time, the compute configuration and the close button. */
-    void DrawTelemetryBanner(const OceanSimulationSettings& settings, bool* p_open);
+    void DrawTelemetryBanner(const OceanSimulationSettings& settings, float frame_seconds, bool* p_open);
 
     /** @brief Draws the hero readout: significant wave height, Beaufort force, and the wind and swell compass. */
     void DrawSeaReadout(const SeaState& state, const SeaStateReadout& readout);

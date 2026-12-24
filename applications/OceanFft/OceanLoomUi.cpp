@@ -113,7 +113,7 @@ namespace ocean_loom
 
         if (ocean::BeginTelemetryPanel("Ocean", *fonts, headerFontMode, &showUi))
         {
-            ocean::DrawTelemetryBanner(context.Simulation, &showUi);
+            ocean::DrawTelemetryBanner(context.Simulation, context.FrameSeconds, &showUi);
             ocean::DrawSeaReadout(settings.Sea.State, resolved.Readout);
 
             bool paused = context.Clock.Paused();

@@ -277,7 +277,7 @@ namespace ocean
         return clicked;
     }
 
-    void DrawTelemetryBanner(const OceanSimulationSettings& settings, bool* p_open)
+    void DrawTelemetryBanner(const OceanSimulationSettings& settings, float frame_seconds, bool* p_open)
     {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 startPosition = ImGui::GetCursorScreenPos();
@@ -303,8 +303,9 @@ namespace ocean
             rightEdge = closeMin.x - Px(k_Space3);
         }
 
-        const float framesPerSecond = ImGui::GetIO().Framerate;
-        const float frameMs = framesPerSecond > 0.0f ? 1000.0f / framesPerSecond : 0.0f;
+        // the application's frame time: ImGui's Framerate measures UI ticks, which are fewer than frames
+        const float frameMs = frame_seconds * 1000.0f;
+        const float framesPerSecond = frame_seconds > 0.0f ? 1.0f / frame_seconds : 0.0f;
         const std::string performanceText = std::format("{:.2f} ms  {:.0f} FPS", frameMs, framesPerSecond);
         const float performanceY = startPosition.y + 0.5f * (titleHeight - LineHeight(Face::Small));
         PutTextRight(drawList, Face::Small, ImVec2{ rightEdge, performanceY }, k_TextHint, performanceText);

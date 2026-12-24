@@ -124,11 +124,14 @@ panel today is `OceanPanel` (`applications/OceanFft/OceanLoomUi.cpp`, 647 lines)
    `modules/ImGuiModule/README.md`: `SetImageData` in place of a staging ring; the composite blends in its shader
    (LM503); the `drawIndirectFirstInstance` need; `SV_VulkanVertexID`; the y flip. OceanFft wiring and the UI-tick
    policy wait until after this STOP.)
-   - **Next (after her review):** her answers on the review bundle (LM503 for a blended Clear attachment). Then the
-     OceanFft wiring: run `git status` and tell her what is uncommitted in `applications/OceanFft` before any edit.
-     Then the UI-tick policy (input at once, 60 Hz cap while animating, 4 Hz idle). Not proven yet: texture destroy,
-     set growth, the k_MaxDraws cap. Run windowed tests with a timeout (Start-Process, WaitForExit 120 s): a hang
-     keeps a window on her GPU.
+   - **Milestone 1, step 0 (2026-12-24, at STOP A).** OceanFft draws its UI with imgui_loom into `ocean_loom::k_UiImage`
+     (RGBA8, persistent, declared by `RegisterComposite`), and the ColorPipe composite reads it: open item 9 of the
+     ocean agent is closed. The Record pass onto the screen is gone. `--ui-backend=official` keeps the official backend
+     as a Record pass into the same image, for comparison. `UiTickPolicy` (header-only, `imgui_module_tests` 6/6,
+     planted fault proven) runs UI ticks; OceanFft prints `ui:` counts at exit. OceanFft parses its flags with
+     `foundation::cli` (her request); the boot flags are a second "Boot" layer so that `Finish` accepts them.
+     Captures in `docs/captures/editor-m1`. Not verified: a live mouse session (input and 60 Hz paths), the k_MaxDraws
+     cap, MSVC.
    - The 1.92 texture protocol (`ImGuiBackendFlags_RendererHasTextures`): `ImTextureData` as Loom images. The font
      atlas grows at run time, so updates are partial and frequent.
    - `ImTextureID` is the bindless index (the `UiTextureHandle` facade). A scene view in a panel is then an image.
@@ -280,6 +283,7 @@ Ask at step 6 if they are not recorded here.
 
 ## 8. Log (one line per session, newest first)
 
+- **2026-12-24.** Milestone 1 step 0: OceanFft on imgui_loom through ColorPipe, UiTickPolicy, foundation::cli, the ImGuiTest stress proof (destroy, growth). At STOP A.
 - **2026-12-15.** Step 4 to its STOP: Loom `BindArray` (loom_tests 363/363, planted faults), `imgui_loom`, ImGuiTest `--backend`/`--capture`. Clang: ImGuiTest official and loom, capture and `--resize` 240 frames, exit 0, zero validation. Three bugs found by the capture: Loom's y-up viewport, `drawIndirectFirstInstance` off, Slang `SV_VertexID` drops `vertexOffset`.
 
 - **2026-12-15.** Step 3: ImGui at `v1.93.1-docking` (Phase 0 approved). Clang: `editor_ui_tests` 13/13, `foundation_tests` 317/317, `agent_tools_tests` 68/68, ImGuiTest 120 frames and `--resize` clean, OceanFft capture clean. Scratch capture script: `ui_capture.py` (sidecar `McpClient`, `hold_time` 10, `hide_ui` false).

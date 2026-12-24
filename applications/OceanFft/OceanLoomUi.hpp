@@ -33,6 +33,8 @@ namespace ocean_loom
         ExposureToolSettings& Exposure;
         // the IFFT size, the wave size and the length scales, for the banner and the cascade labels
         const ocean::OceanSimulationSettings& Simulation;
+        // the smoothed time of one frame, for the banner. The frame loop sets it
+        float FrameSeconds{ 0.0f };
     };
 
     // What the panel changed this frame that needs work outside the per-frame constants

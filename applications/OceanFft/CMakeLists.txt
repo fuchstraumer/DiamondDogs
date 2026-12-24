@@ -87,8 +87,6 @@ add_executable(OceanFft
     "OceanLoomUi.hpp"
     "OceanUi.cpp"
     "OceanUi.hpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.cpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/FrameLimit.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.hpp"
     "${CMAKE_BINARY_DIR}/include")
@@ -107,6 +105,7 @@ target_link_libraries(OceanFft PRIVATE
     color_pipe
     frame_capture
     gpu_pyramid_loom
+    imgui_loom
     imgui_module
     loom_vulkan
     loom_vulkan_platform

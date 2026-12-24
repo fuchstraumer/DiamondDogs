@@ -78,7 +78,26 @@ every desktop GPU gives for that memory type. ResourceContext has no flush call 
 
 The draw pass is `OnTrigger`, and the UI image is `Persistent`. `ReadyForFrame` is true only after the last UI draw
 ran and the next set is free. Between UI frames the composite reads the image that is there, and ImGui costs nothing.
-The app decides when to start a UI frame (input, animation, an idle cap); ImGuiTest starts one whenever it is ready.
+The app decides when to start a UI frame; ImGuiTest starts one whenever it is ready.
+
+### UI ticks (`UiTickPolicy.hpp`)
+
+A UI tick is one ImGui frame and one UI draw. `UiTickPolicy` decides, once per app frame, whether one runs:
+
+- At once on input: `ImGuiModule::HasPendingInput` is true when the GLFW callbacks queued an event (mouse move,
+  button, key, wheel, focus) or the window size is not the last frame's size.
+- At 60 Hz while something animates: the last tick had an active item or a moving window
+  (`ImGuiModule::IsInteracting`), or the app says a value changed.
+- At 4 Hz otherwise (idle), counted from the last tick of any kind.
+- Forced when the app asks: a capture waits, a dropped UI frame (a buffer set grew, `Update` returned false), or the
+  UI was hidden or shown.
+
+`Decide` changes nothing, and `MarkFrame` records the tick. A frame where `ReadyForFrame` is false decides nothing,
+so the signals wait (the input queue and the size stay as they are until a `BeginFrame`). The header has no ImGui, so
+`imgui_module_tests` tests the rule with no window. An app that runs ImGui only on ticks must not read
+`ImGuiIO::Framerate` or `DeltaTime` as the frame rate: they measure ticks. OceanFft gives its banner the frame time.
+
+Known limit: a tooltip waits for ImGui's hover delay, and at 4 Hz it shows up to 250 ms late.
 
 ### Lifetime
 
@@ -91,3 +110,10 @@ The destructor does not wait for its destroys: a destroy also waits for the pend
 `ImGuiTest --backend=official|loom --capture=N` writes `imgui_official.png` or `imgui_loom.png` at frame N, with text
 that does not change. From ImGui frame 30 the test adds a 31 px line, so ImGui bakes new glyphs into the existing atlas
 and the Loom run must do at least one texture update (it fails otherwise).
+
+`--stress` adds a window from ImGui frame 40 with glyphs at 96 sizes (the atlas grows: ImGui makes a larger texture and
+destroys the old one) and 20000 small rectangles (the buffer set grows). The Loom run fails unless both paths ran.
+Result (2026-12-24): 7 destroys, 3 set growths, no validation message; against the official backend, max 3 code values,
+in 63 pixels of the resize grip, where two translucent layers stack. The Loom path rounds each layer to the RGBA8 UI
+image before the composite, and the official path in ImGuiTest blends into the float swapchain. A planted fault (no
+filler supplied before the destroy) gave `VUID-VkImageMemoryBarrier2-image-parameter` and a crash.

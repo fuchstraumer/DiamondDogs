@@ -4,6 +4,7 @@
 #include "Instance.hpp"
 #include "RhiHandle.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_vulkan.h"
 #include "vulkan/vulkan_core.h"
@@ -36,8 +37,8 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
     ApplyTelemetryTheme();
     fonts = LoadFontSet(create_info.FontDirectory);
 
-    GLFWwindow* window = static_cast<GLFWwindow*>(create_info.PlatformWindowHandle);
-    const bool glfwInitialized = ImGui_ImplGlfw_InitForVulkan(window, create_info.InstallInputCallbacks);
+    window = create_info.PlatformWindowHandle;
+    const bool glfwInitialized = ImGui_ImplGlfw_InitForVulkan(static_cast<GLFWwindow*>(window), create_info.InstallInputCallbacks);
     assert(glfwInitialized);
 
     // imgui_loom::Renderer sets the renderer backend fields of ImGuiIO itself
@@ -121,6 +122,29 @@ void ImGuiModule::SetMinImageCount(uint32_t min_image_count)
 const ImGuiFontSet& ImGuiModule::Fonts() const noexcept
 {
     return fonts;
+}
+
+bool ImGuiModule::HasPendingInput() const
+{
+    // the GLFW callbacks queue each event at once; NewFrame consumes the queue
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+
+    if (context.InputEventsQueue.Size > 0)
+    {
+        return true;
+    }
+
+    int32_t width = 0;
+    int32_t height = 0;
+    glfwGetWindowSize(static_cast<GLFWwindow*>(window), &width, &height);
+    const ImVec2 displaySize = context.IO.DisplaySize;
+    return static_cast<float>(width) != displaySize.x || static_cast<float>(height) != displaySize.y;
+}
+
+bool ImGuiModule::IsInteracting() const
+{
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+    return context.ActiveId != 0 || context.MovingWindow != nullptr;
 }
 
 namespace

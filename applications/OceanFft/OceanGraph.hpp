@@ -61,7 +61,6 @@ namespace ocean_loom
         GraphicsResource FallbackFoamSurface{};
         GraphicsResource FallbackFoamNormal{};
         GraphicsResource SkyDome{};
-        GraphicsResource UiPlaceholder{};
         GraphicsResource BloomPlaceholder{};
         GraphicsResource HistoryColorPlaceholder{};
         std::unique_ptr<ocean::FoamMaterial> FoamMaterial{};
@@ -98,6 +97,9 @@ namespace ocean_loom
     void ApplyFoamStep(loom::Graph& graph, const ocean::FoamStepResult& step_result);
 
     inline constexpr loom::FrameTargetKey k_Screen{ "Ocean.Screen" };
+    // The UI image: RGBA8 UNORM, premultiplied, the screen's size. RegisterComposite declares it and the composite reads
+    // it; the application adds the pass that writes it. Persistent, so an OnTrigger UI draw keeps it between UI ticks.
+    inline constexpr loom::ResourceKey<loom::Image> k_UiImage{ "Ocean.UiImage" };
 
     [[nodiscard]] loom::ParamsKey<HostCompositeParams> CompositeParamsKey() noexcept;
     [[nodiscard]] loom::AnchorKey CompositeDoneAnchor() noexcept;
@@ -130,7 +132,7 @@ namespace ocean_loom
                           ocean::TemporalTaaMode taa,
                           ocean::TemporalAutoExposureMode auto_exposure);
 
-    // The ColorPipe composite into k_Screen
+    // The ColorPipe composite into k_Screen. Declares k_UiImage, which the composite reads
     void RegisterComposite(loom::GraphBuilder& graph,
                            ocean::TemporalTaaMode taa,
                            ocean::TemporalAutoExposureMode auto_exposure,

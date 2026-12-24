@@ -118,6 +118,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `loom_tests` | Loom with no GPU: the builder, the diagnostic catalog, the sinks (counts, text and JSON Lines output), the JSON writer, Freeze, Resolve, Bind, Size (buffers and images), Order and explain, Layout (group counts, attachments, feedback loops, device limits), against test shaders cooked with a generated host header. |
 | `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table and ingestion. |
 | `input_system_tests` | InputSystem with no window: the control space, frame assembly and the record-and-replay log. |
+| `imgui_module_tests` | The UI tick policy with no window: input and forced ticks at once, 60 Hz while animating, 4 Hz idle. |
 | `ocean_camera_tests` | The OceanFft camera and its controller: the view basis, picking, pan and smoothed zoom. |
 | `sea_state_tests` | The sea state descriptor and the sea command that reads it. |
 | `bootstrap_tests` | The boot stages with no GPU: arguments, the config file, profiles, module selection and its refusals, module start and stop order, `Require`, the content stage against cooked test bundles, the device requirements (Required and Wanted capabilities, limits), and the boot timings. Its CMake file checks that it links no RHI. |
@@ -138,7 +139,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `GpuPyramidTest` | `pyramid::MipGenerator` fills every level of rgba32f and rgba16f 2D arrays, on the fast and the general pipeline, for power-of-two, odd and non-square sizes. Each level matches the CPU reduction of the level above it: min and max bit for bit, averages within float rounding. Two Loom cases run the same chain as one Record pass (`pyramid::AddMipChain`) between a copy-in and a copy-out pass. |
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
-| `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
+| `ImGuiTest` | `ImGuiModule` draws the demo window, with `--backend=official|loom`. With `--resize`, swapchain recreation. With `--stress` (Loom), texture destroy and buffer-set growth. |
 | `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). `HealpixFaceToDirection4` against the scalar map. |
 | `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `StrataGpuTest` | ddStrata (`assets/shaders/common/Geo`, the stratigraphy function) on the GPU, headless: four models x 8192 points against `geo::EvaluateStrata` in double: the datum, the layer, the noise and the bedding normal. `--dump=<folder>` writes the samples for `strata_check.py` (the numpy copy). |

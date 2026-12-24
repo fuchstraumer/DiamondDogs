@@ -17,10 +17,11 @@
 #include <iostream>
 
 ImGuiScene::ImGuiScene(rhi::RhiSystem* rhi_system, PlatformWindowSystem* platform_system, ResourceContext& resources,
-                       int32_t capture_frame) :
+                       int32_t capture_frame, bool stress) :
     VulkanScene(rhi_system, platform_system),
     resources{ resources },
-    captureFrame{ capture_frame }
+    captureFrame{ capture_frame },
+    stressUi{ stress }
 {}
 
 ImGuiScene::~ImGuiScene()
@@ -95,7 +96,7 @@ bool ImGuiScene::CaptureWritten() const noexcept
 void ImGuiScene::update()
 {
     imgui->BeginFrame();
-    DrawTestUi(captureFrame >= 0);
+    DrawTestUi(captureFrame >= 0, stressUi);
 }
 
 void ImGuiScene::recordCommands()

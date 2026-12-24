@@ -80,9 +80,15 @@ public:
     void SetMinImageCount(uint32_t min_image_count);
     /** @brief Returns the loaded font slots. Every slot is non-null: missing files fall back to ImGui's default font. */
     [[nodiscard]] const ImGuiFontSet& Fonts() const noexcept;
+    /** @brief True when an input event waits for the next BeginFrame, or the window size is not the last frame's. Valid
+     *  between frames: the UI tick policy reads it to decide whether to begin a frame. */
+    [[nodiscard]] bool HasPendingInput() const;
+    /** @brief True when the last frame ended with an active item (a drag, a text field) or a moving window */
+    [[nodiscard]] bool IsInteracting() const;
 
 private:
     ImGuiFontSet fonts{};
+    void* window{ nullptr };
     ImGuiRenderer renderer{ ImGuiRenderer::Invalid };
 };
 
