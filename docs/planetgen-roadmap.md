@@ -159,6 +159,8 @@ Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment do
 
 ## Stage 5. The whole planet as root
 
+- **First step (the author agreed, 2026-12-23): lake heights as whole numbers**, 0.01 mm per unit, in the lake solver and the GPU fill together, on the flat patches, before the sphere. No map needs it today; stage 6 does, because two tiles must agree
+  exactly on a lake that they share. Design, numbers and what to watch (the border wall is out of range): `planetgen-lake-heights.md`.
 - Order 10, 6.4 km cells, 12.6 M cells. About 6 minutes and 2.5 GB are estimates. Measure one pass on one face first.
 - Cell metric in every pass that uses a distance; face edges; the 8 corners with 7 neighbours; the lake solver and the flood.
 - The FFT rain needs a flat patch, so the root needs C1.

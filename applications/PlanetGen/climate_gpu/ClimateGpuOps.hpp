@@ -4,6 +4,7 @@
 
 #include "ClimateGpuTypes.hpp"
 #include "GpuSolverTypes.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -98,6 +99,16 @@ void PackBlock2SystemForGpu(const Block2LinearSystem& sys,
                             std::vector<float>& out_off00_47,
                             std::vector<float>& out_off11_03,
                             std::vector<float>& out_off11_47);
+
+/** Resizes `out_packed` to 4 values per cell and writes source k to value k of each cell. */
+void InterleaveFour(const std::array<std::span<const float>, 4>& sources, std::vector<float>& out_packed);
+void InterleaveFour(const std::array<std::span<const int32_t>, 4>& sources, std::vector<uint32_t>& out_packed);
+
+/** Interleaves four Laplacian neighbours and weights per cell. A neighbour that is not a cell becomes the cell itself with weight 0. */
+void InterleaveLaplacian(std::span<const std::vector<int32_t>, 4> neighbors,
+                         std::span<const std::vector<float>, 4> weights,
+                         std::vector<uint32_t>& out_neighbors,
+                         std::vector<float>& out_weights);
 
 /** Converts double scalar vector `x` to interleaved Dekker float2(hi, lo) values (`2 * x.size()` floats). */
 void PackDoubleToDekkerScalar(std::span<const double> x, std::span<float> out_hi_lo) noexcept;

@@ -4,6 +4,7 @@
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
+#include <span>
 
 // The stratigraphy function s(p) (README.md, "Stratigraphy"): which rock layer is at a 3D point. The double reference
 // for ddStrata.slang; the two must give the same result. No state: the same inputs give the same layer anywhere.
@@ -123,6 +124,13 @@ namespace geo
     [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x,
                                                   math::DoubleVector y,
                                                   uint32_t seed) noexcept;
+
+    // The weighted sum of StrataNoise4 along four paths, one path per lane: path[i] is { x of each path, y of each path } at
+    // point i, and scale multiplies both. One weight per point. Each step is a fused multiply-add, in path order.
+    [[nodiscard]] math::DoubleVector StrataNoisePath4(std::span<const std::array<math::DoubleVector, 2>> path,
+                                                      std::span<const double> weights,
+                                                      double scale,
+                                                      uint32_t seed) noexcept;
 
     // The noise and its derivatives by x and by y: { value, d/dx, d/dy }.
     [[nodiscard]] std::array<double, 3> StrataNoiseGradient(double x, double y, uint32_t seed) noexcept;

@@ -267,6 +267,44 @@ TEST(Strata, NoiseInLanesHasTheScalarBits)
     EXPECT_EQ(differences, 0u);
 }
 
+TEST(Strata, PathNoiseIsTheFusedSumOfItsPoints)
+{
+    std::mt19937_64 random(11u);
+    std::uniform_real_distribution<double> place(-1.0e6, 1.0e6);
+    std::uniform_real_distribution<double> weight(0.0, 1.0);
+    constexpr double k_Scale = 1.0 / 7300.0;
+    std::array<std::array<math::DoubleVector, 2>, 17> path{};
+    std::array<std::array<math::Double4, 2>, 17> points{};
+    std::array<double, 17> weights{};
+
+    for (size_t i = 0u; i < path.size(); ++i)
+    {
+        weights[i] = weight(random);
+
+        for (size_t axis = 0u; axis < 2u; ++axis)
+        {
+            points[i][axis] = math::Double4{ place(random), place(random), place(random), place(random) };
+            path[i][axis] = math::DoubleVector::Load(points[i][axis]);
+        }
+    }
+
+    math::Double4 sums{};
+    geo::StrataNoisePath4(path, weights, k_Scale, 77u).Store(sums);
+
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        double expected = 0.0;
+
+        for (size_t i = 0u; i < path.size(); ++i)
+        {
+            const double noise = geo::StrataNoise(points[i][0][lane] * k_Scale, points[i][1][lane] * k_Scale, 77u);
+            expected = std::fma(noise, weights[i], expected);
+        }
+
+        EXPECT_EQ(sums[lane], expected);
+    }
+}
+
 TEST(Strata, BendInLanesHasTheScalarBits)
 {
     std::mt19937_64 random(9u);

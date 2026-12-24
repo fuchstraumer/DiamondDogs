@@ -1,5 +1,6 @@
 #include "ClimateGpuOps.hpp"
 #include "StencilSystem.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -8,6 +9,25 @@
 
 namespace planet::climate::gpu
 {
+namespace
+{
+    template<typename Source, typename Packed>
+    void InterleaveFourOf(const std::array<std::span<const Source>, 4>& sources, std::vector<Packed>& out_packed)
+    {
+        const size_t count = sources[0].size();
+        out_packed.resize(count * 4u);
+
+        // SIMD exception (c): four values per cell, copied only
+        for (size_t i = 0u; i < count; ++i)
+        {
+            for (size_t k = 0u; k < 4u; ++k)
+            {
+                out_packed[(i * 4u) + k] = static_cast<Packed>(sources[k][i]);
+            }
+        }
+    }
+}
+
 ClimateGpuGraphConfig MakeClimateGpuGraphConfig(uint32_t order,
                                                 int32_t pre_sweeps,
                                                 int32_t post_sweeps,
@@ -177,6 +197,46 @@ void PackBlock2SystemForGpu(const Block2LinearSystem& sys,
             out_nbr47[dstIdx] = valid ? static_cast<uint32_t>(nb) : selfIdx;
             out_off00_47[dstIdx] = o00;
             out_off11_47[dstIdx] = o11;
+        }
+    }
+}
+
+void InterleaveFour(const std::array<std::span<const float>, 4>& sources, std::vector<float>& out_packed)
+{
+    InterleaveFourOf(sources, out_packed);
+}
+
+void InterleaveFour(const std::array<std::span<const int32_t>, 4>& sources, std::vector<uint32_t>& out_packed)
+{
+    InterleaveFourOf(sources, out_packed);
+}
+
+void InterleaveLaplacian(std::span<const std::vector<int32_t>, 4> neighbors,
+                         std::span<const std::vector<float>, 4> weights,
+                         std::vector<uint32_t>& out_neighbors,
+                         std::vector<float>& out_weights)
+{
+    const size_t count = neighbors[0].size();
+    const std::array<const int32_t*, 4> neighborOf
+    {
+        neighbors[0].data(), neighbors[1].data(), neighbors[2].data(), neighbors[3].data(),
+    };
+    const std::array<const float*, 4> weightOf
+    {
+        weights[0].data(), weights[1].data(), weights[2].data(), weights[3].data(),
+    };
+    out_neighbors.resize(count * 4u);
+    out_weights.resize(count * 4u);
+
+    // SIMD exception (c): four values per cell
+    for (size_t i = 0u; i < count; ++i)
+    {
+        for (size_t k = 0u; k < 4u; ++k)
+        {
+            const int32_t neighbor = neighborOf[k][i];
+            const bool isCell = (neighbor >= 0) && (static_cast<size_t>(neighbor) < count);
+            out_neighbors[(i * 4u) + k] = static_cast<uint32_t>(isCell ? neighbor : static_cast<int32_t>(i));
+            out_weights[(i * 4u) + k] = isCell ? weightOf[k][i] : 0.0f;
         }
     }
 }

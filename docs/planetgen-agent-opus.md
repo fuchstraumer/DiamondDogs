@@ -27,14 +27,29 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-23, 15:28 (start here)
+## 3. State on 2026-12-23, 19:50 (start here)
 
 (The long version with all numbers of the last two days: `build/planetgen_captures/premerge_backup/planetgen-agent-opus_2026-12-23_1535.md`.)
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.** Stages 0 to 2 are done, we are in stage 3.
 "We are so close to walking on these planets now." Another agent will add audio; the planet can tell it what is where.
 
-**Now: the SIMD agent works.** I do not edit `erosion` or `patch` until she says that it is done. My notes for it: `docs/simd-notes-from-planetgen.md`. Then, in this order:
+**FIRST: marker layers in `continuum_inspector`** (her word, "something everyone can benefit from"). `applications/PlanetGen/scripts/continuum/continuum_inspector.{py,html}`. No conflict with the SIMD agent. Found while I built the bundle for her friend:
+- **Cause:** `discover_runs` fills `marker_layers` and `has_raw` only from the old `*_frames.f32` files. New captures have one `continuum.pcon`, so the layers and the point readout are off, although `RawFieldCache` and `render_raw_layer_png` read the archive well.
+  Read the channel names from the header there (`_load_pcon_memmap`, `_PCON_CHANNEL_MAP`; layer names and field names differ: `lip` / `lip_km`, `basin_fill` / `basin_fill_km`, `depression_depth` / `depression_depth_km`, `dynamic_topo` / `dynamic_topo_km`; `exhumation` needs `peak_burial`, `satmap` needs the thickness). Keep the old files working.
+- **Page:** `setFrame` loads only the atlas sheets ahead, so other layers are blank or black on the first play. The wipe list offers only the six atlas panels (`l.col >= 0`). My fixes, tested in Edge, are the `ed(...)` calls in `tools/share_bundle.py`: `picturesOf`, 12 frames ahead, wait for the picture, `|| l.raw`, keep the last globe picture.
+- **New layers to offer:** volcanoes by source (`volcanoes()` in `tools/share_bundle.py`: arc, hot spot, rift, flood basalt, faded over 60 My). The fields of #107 to #112 (`volc_intensity`, `meta_grade`, `orogeny_count`, `last_orogeny_my`, `warm_carbonate_my`, `cool_clastic_my`, `peak_extension`) exist in `2026-12-23/sw_new` (order 6) and
+  not in the `_markers` run: show a layer only when the archive has its channel. Ask her which ones she wants before drawing all.
+- **Test:** `2026-12-22/cells600_5my_o8_s804129517_markers` (order 8, no new fields), `2026-12-23/sw_new` (order 6, all fields), one old capture with `.f32` files if one exists. `tools/share_play_test.py` films a page in a real Edge and checks the pixels: the frame label runs also when the picture is black.
+- **The bundle:** `build/planetgen_captures/share/planet_timelapse.{zip,mp4}` (236 MB, 10 MB), made by `tools/share_bundle.py` (8 min on one core) and `share_finish.py`. She uploads it to her Google Drive.
+
+**From the SIMD agent (`docs/simd-agent.md` section 0; read it again, it moves):** `patch`, `erosion`, `continuum` are committed and proved (`f7fd5b71`), a cleanup of the sphere scene is staged, more is open.
+- **`--cycle-style` and `--tectonic-v2` are deleted.** Take `--cycle-style=cells` out of `tools/planet_fields.ps1` and of the sweep flags.
+- `EpsFlood` writes past its array when a water height is -infinity (old code of mine): fix it when `erosion` is free again.
+- An erosion step (46 ms) waits 17 ms for the GPU, then solves lakes for 24 ms on the CPU, in turns. She wants to look at that later.
+- Lake heights as whole numbers: agreed, first step of stage 5 (roadmap, `docs/planetgen-lake-heights.md` with my answer at the end).
+
+**The SIMD agent works.** I do not edit `erosion` or `patch` until she says that it is done. My notes for it: `docs/simd-notes-from-planetgen.md`. Then, in this order:
 1. **Check its result:** `tools/patch_proof.py` (6 s), `tools/erosion_proof.ps1` (14 s, `-Full` 2 min) for the rows that keep the bits. For the rest: mass and energy (the table in the notes), the suite, unit tests, maps of the three places against `simd_base_*`.
 2. **Choose a new planet with her.** Sweep seeds and settings at order 6 with rifts v2 and `--arc-v2`, few captured frames (26 picture sheets take 20 of 53 s), a climate map for each (about 1 s on the GPU). Order 6 shows the character of a planet and not its places:
    the same seed shares 60 % of its land with order 8 at 425 My. Take the best few to order 8. She wants stormy and brooding, Pacific Northwest, no hard monsoon. Do not protect the old seed. `base` was meant as an early place in the viewer; the files stay.

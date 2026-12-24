@@ -1,4 +1,5 @@
 #include "ClimateGpuEnergyWinds.hpp"
+#include "ClimateGpuOps.hpp"
 #include "ClimateGpuTypes.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
@@ -197,70 +198,38 @@ void PackClimateEnergyWindsStaticInputs(const SphereMeshFV& mesh,
     out_inputs.PinnedFirstCell =
         (std::ranges::find(out_inputs.StommelOcean, uint8_t{ 0 }) == out_inputs.StommelOcean.end());
 
-    out_inputs.CellDirSinLat.resize(n * 4u);
-    out_inputs.CellBasisEast.resize(n * 4u);
-    out_inputs.CellBasisNorth.resize(n * 4u);
+    // one output at a time: a single loop over all of them has more streams than the prefetcher follows
+    InterleaveFour({ mesh.DirX, mesh.DirY, mesh.DirZ, mesh.SinLat }, out_inputs.CellDirSinLat);
+    InterleaveFour({ mesh.EastX, mesh.EastY, mesh.EastZ, mesh.CosLat }, out_inputs.CellBasisEast);
+    InterleaveFour({ mesh.NorthX, mesh.NorthY, mesh.NorthZ, mask.ElevKm }, out_inputs.CellBasisNorth);
+    InterleaveFour({ mesh.EdgeNbr[0], mesh.EdgeNbr[1], mesh.EdgeNbr[2], mesh.EdgeNbr[3] }, out_inputs.EdgeNbr);
+    InterleaveFour({ mesh.EdgeLenM[0], mesh.EdgeLenM[1], mesh.EdgeLenM[2], mesh.EdgeLenM[3] }, out_inputs.EdgeLenM);
+
+    const std::span neighbors{ mesh.LapNbr };
+    const std::span weights{ mesh.LapGeom };
+    InterleaveLaplacian(neighbors.first<4>(), weights.first<4>(), out_inputs.LapNbr03, out_inputs.LapGeom03);
+    InterleaveLaplacian(neighbors.last<4>(), weights.last<4>(), out_inputs.LapNbr47, out_inputs.LapGeom47);
+
     out_inputs.CellRingIdx.resize(n);
     out_inputs.CellMaskFlags.resize(n);
-    out_inputs.EdgeNbr.resize(n * 4u);
-    out_inputs.EdgeLenM.resize(n * 4u);
-    out_inputs.LapNbr03.resize(n * 4u);
-    out_inputs.LapNbr47.resize(n * 4u);
-    out_inputs.LapGeom03.resize(n * 4u);
-    out_inputs.LapGeom47.resize(n * 4u);
     out_inputs.CellLonFracLat.resize(n * 2u);
 
     std::vector<uint32_t> ringCounts(static_cast<size_t>(ringCount), 0u);
     std::vector<uint32_t> binCounts(static_cast<size_t>(k_EwLonBinCount), 0u);
     std::vector<int32_t> cellBin(n, 0);
 
-    // One-time planet geometry marshaling & CSR bucket counts (SIMD exception (a): startup marshaling).
+    // One-time cell flags, map coordinates & CSR bucket counts (SIMD exception (a): startup marshaling).
     for (int32_t i = 0; i < cellCount; ++i)
     {
         const size_t si = static_cast<size_t>(i);
-        const size_t base4 = si * 4u;
-        const uint32_t selfIdx = static_cast<uint32_t>(i);
         const uint32_t oceanBit = (mask.ConnectedOcean[si] != 0u) ? 1u : 0u;
         const uint32_t lakeBit = (hasLakes && mask.FloodedLake[si] != 0u) ? 2u : 0u;
         const uint32_t stommelBit = (out_inputs.StommelOcean[si] != 0u) ? 4u : 0u;
-
-        out_inputs.CellDirSinLat[base4 + 0u] = mesh.DirX[si];
-        out_inputs.CellDirSinLat[base4 + 1u] = mesh.DirY[si];
-        out_inputs.CellDirSinLat[base4 + 2u] = mesh.DirZ[si];
-        out_inputs.CellDirSinLat[base4 + 3u] = mesh.SinLat[si];
-
-        out_inputs.CellBasisEast[base4 + 0u] = mesh.EastX[si];
-        out_inputs.CellBasisEast[base4 + 1u] = mesh.EastY[si];
-        out_inputs.CellBasisEast[base4 + 2u] = mesh.EastZ[si];
-        out_inputs.CellBasisEast[base4 + 3u] = mesh.CosLat[si];
-
-        out_inputs.CellBasisNorth[base4 + 0u] = mesh.NorthX[si];
-        out_inputs.CellBasisNorth[base4 + 1u] = mesh.NorthY[si];
-        out_inputs.CellBasisNorth[base4 + 2u] = mesh.NorthZ[si];
-        out_inputs.CellBasisNorth[base4 + 3u] = mask.ElevKm[si];
 
         const uint32_t ring = static_cast<uint32_t>(mesh.RingIndex[si]);
         out_inputs.CellRingIdx[si] = ring;
         ++ringCounts[ring];
         out_inputs.CellMaskFlags[si] = oceanBit | lakeBit | stommelBit;
-
-        for (int32_t e = 0; e < 4; ++e)
-        {
-            const size_t se = static_cast<size_t>(e);
-            out_inputs.EdgeNbr[base4 + se] = static_cast<uint32_t>(mesh.EdgeNbr[se][si]);
-            out_inputs.EdgeLenM[base4 + se] = mesh.EdgeLenM[se][si];
-
-            const int32_t lnb0 = mesh.LapNbr[se][si];
-            const bool valid0 = (lnb0 >= 0 && lnb0 < cellCount);
-            out_inputs.LapNbr03[base4 + se] = valid0 ? static_cast<uint32_t>(lnb0) : selfIdx;
-            out_inputs.LapGeom03[base4 + se] = valid0 ? mesh.LapGeom[se][si] : 0.0f;
-
-            const size_t se4 = static_cast<size_t>(e + 4);
-            const int32_t lnb4 = mesh.LapNbr[se4][si];
-            const bool valid4 = (lnb4 >= 0 && lnb4 < cellCount);
-            out_inputs.LapNbr47[base4 + se] = valid4 ? static_cast<uint32_t>(lnb4) : selfIdx;
-            out_inputs.LapGeom47[base4 + se] = valid4 ? mesh.LapGeom[se4][si] : 0.0f;
-        }
 
         double lon = std::atan2(static_cast<double>(mesh.DirY[si]), static_cast<double>(mesh.DirX[si]));
 

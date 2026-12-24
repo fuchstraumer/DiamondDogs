@@ -1,4 +1,5 @@
 #include "ClimateGpuMoisture.hpp"
+#include "ClimateGpuOps.hpp"
 #include "ClimateGpuTypes.hpp"
 #include "ClimateTypes.hpp"
 #include "Declarations.hpp"
@@ -12,6 +13,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace planet::climate::gpu
 {
@@ -92,64 +95,30 @@ void PackLfpmStaticInputsForGpu(const SphereMeshFV& mesh,
                                 const ClimateMask& mask,
                                 LfpmStaticMeshInputs& out_inputs)
 {
-    const int32_t cellCount = mesh.CellCount;
-    const size_t n = static_cast<size_t>(cellCount);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
     const bool hasLakes = !mask.FloodedLake.empty();
 
-    out_inputs.DirSinLat.resize(n * 4u);
-    out_inputs.EastElev.resize(n * 4u);
-    out_inputs.NorthMask.resize(n * 4u);
-    out_inputs.EdgeNbr.resize(n * 4u);
-    out_inputs.EdgeLenM.resize(n * 4u);
-    out_inputs.EdgeDistM.resize(n * 4u);
-    out_inputs.LapNbr03.resize(n * 4u);
-    out_inputs.LapNbr47.resize(n * 4u);
-    out_inputs.LapGeom03.resize(n * 4u);
-    out_inputs.LapGeom47.resize(n * 4u);
+    std::vector<float> waterBits(n);
 
-    // Pure AoS marshaling (zero arithmetic; no ALU ops).
-    for (int32_t i = 0; i < cellCount; ++i)
+    for (size_t i = 0u; i < n; ++i)
     {
-        const size_t si = static_cast<size_t>(i);
-        const size_t base = si * 4u;
-        const uint32_t selfIdx = static_cast<uint32_t>(i);
-        const uint32_t oceanBit = (mask.ConnectedOcean[si] != 0u) ? 1u : 0u;
-        const uint32_t lakeBit = (hasLakes && mask.FloodedLake[si] != 0u) ? 2u : 0u;
-
-        out_inputs.DirSinLat[base + 0u] = mesh.DirX[si];
-        out_inputs.DirSinLat[base + 1u] = mesh.DirY[si];
-        out_inputs.DirSinLat[base + 2u] = mesh.DirZ[si];
-        out_inputs.DirSinLat[base + 3u] = mesh.SinLat[si];
-
-        out_inputs.EastElev[base + 0u] = mesh.EastX[si];
-        out_inputs.EastElev[base + 1u] = mesh.EastY[si];
-        out_inputs.EastElev[base + 2u] = mesh.EastZ[si];
-        out_inputs.EastElev[base + 3u] = mask.ElevKm[si];
-
-        out_inputs.NorthMask[base + 0u] = mesh.NorthX[si];
-        out_inputs.NorthMask[base + 1u] = mesh.NorthY[si];
-        out_inputs.NorthMask[base + 2u] = mesh.NorthZ[si];
-        out_inputs.NorthMask[base + 3u] = static_cast<float>(oceanBit | lakeBit);
-
-        for (int32_t e = 0; e < 4; ++e)
-        {
-            const size_t se = static_cast<size_t>(e);
-            out_inputs.EdgeNbr[base + se] = static_cast<uint32_t>(mesh.EdgeNbr[se][si]);
-            out_inputs.EdgeLenM[base + se] = mesh.EdgeLenM[se][si];
-            out_inputs.EdgeDistM[base + se] = mesh.EdgeDistM[se][si];
-
-            const int32_t lnb0 = mesh.LapNbr[se][si];
-            const bool valid0 = (lnb0 >= 0 && lnb0 < cellCount);
-            out_inputs.LapNbr03[base + se] = valid0 ? static_cast<uint32_t>(lnb0) : selfIdx;
-            out_inputs.LapGeom03[base + se] = valid0 ? mesh.LapGeom[se][si] : 0.0f;
-
-            const size_t se4 = static_cast<size_t>(e + 4);
-            const int32_t lnb4 = mesh.LapNbr[se4][si];
-            const bool valid4 = (lnb4 >= 0 && lnb4 < cellCount);
-            out_inputs.LapNbr47[base + se] = valid4 ? static_cast<uint32_t>(lnb4) : selfIdx;
-            out_inputs.LapGeom47[base + se] = valid4 ? mesh.LapGeom[se4][si] : 0.0f;
-        }
+        const uint32_t oceanBit = (mask.ConnectedOcean[i] != 0u) ? 1u : 0u;
+        const uint32_t lakeBit = (hasLakes && mask.FloodedLake[i] != 0u) ? 2u : 0u;
+        waterBits[i] = static_cast<float>(oceanBit | lakeBit);
     }
+
+    // one output at a time: a single loop over all of them has more streams than the prefetcher follows
+    InterleaveFour({ mesh.DirX, mesh.DirY, mesh.DirZ, mesh.SinLat }, out_inputs.DirSinLat);
+    InterleaveFour({ mesh.EastX, mesh.EastY, mesh.EastZ, mask.ElevKm }, out_inputs.EastElev);
+    InterleaveFour({ mesh.NorthX, mesh.NorthY, mesh.NorthZ, waterBits }, out_inputs.NorthMask);
+    InterleaveFour({ mesh.EdgeNbr[0], mesh.EdgeNbr[1], mesh.EdgeNbr[2], mesh.EdgeNbr[3] }, out_inputs.EdgeNbr);
+    InterleaveFour({ mesh.EdgeLenM[0], mesh.EdgeLenM[1], mesh.EdgeLenM[2], mesh.EdgeLenM[3] }, out_inputs.EdgeLenM);
+    InterleaveFour({ mesh.EdgeDistM[0], mesh.EdgeDistM[1], mesh.EdgeDistM[2], mesh.EdgeDistM[3] }, out_inputs.EdgeDistM);
+
+    const std::span neighbors{ mesh.LapNbr };
+    const std::span weights{ mesh.LapGeom };
+    InterleaveLaplacian(neighbors.first<4>(), weights.first<4>(), out_inputs.LapNbr03, out_inputs.LapGeom03);
+    InterleaveLaplacian(neighbors.last<4>(), weights.last<4>(), out_inputs.LapNbr47, out_inputs.LapGeom47);
 }
 
 void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,

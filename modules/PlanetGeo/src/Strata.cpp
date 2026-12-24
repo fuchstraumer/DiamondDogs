@@ -94,6 +94,23 @@ namespace geo
         return DoubleVector::Replicate(std::numbers::sqrt2) * FuseAsScalar(sy, top - bottom, bottom);
     }
 
+    DoubleVector StrataNoisePath4(std::span<const std::array<DoubleVector, 2>> path,
+                                  std::span<const double> weights,
+                                  double scale,
+                                  uint32_t seed) noexcept
+    {
+        const DoubleVector scales = DoubleVector::Replicate(scale);
+        DoubleVector sum = DoubleVector::Zero();
+
+        for (size_t i = 0u; i < path.size(); ++i)
+        {
+            const DoubleVector value = StrataNoise4(path[i][0] * scales, path[i][1] * scales, seed);
+            sum = value.MultiplyAdd(DoubleVector::Replicate(weights[i]), sum);
+        }
+
+        return sum;
+    }
+
     double StrataNoise(double x, double y, uint32_t seed) noexcept
     {
         return StrataNoiseGradient(x, y, seed)[0];

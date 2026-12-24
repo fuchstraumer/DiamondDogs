@@ -34,6 +34,7 @@ namespace
 
     constexpr float k_Infinity = std::numeric_limits<float>::infinity();
     constexpr int32_t k_WideLanes = 8;
+    constexpr int32_t k_IntLanes = 4;
     constexpr std::array<int32_t, 8> k_LaneIndex{ 0, 1, 2, 3, 4, 5, 6, 7 };
     // The direction k + 4 is the opposite of k.
     constexpr std::array<int32_t, 8> k_Dx{ 1, 1, 0, -1, -1, -1, 0, 1 };
@@ -503,6 +504,17 @@ namespace planet::erosion
         const int32_t blocksY = (work.Height / spread.BlockCells) + 2;
         work.FirstInBlock.assign(static_cast<size_t>(blocksX) * static_cast<size_t>(blocksY), -1);
         work.NextInBlock.resize(io_fill_m.size());
+        // a double holds every int32_t, so the truncated quotients are those of the integer division
+        const DoubleVector width = DoubleVector::Replicate(static_cast<double>(work.Width));
+        const DoubleVector blockCells = DoubleVector::Replicate(static_cast<double>(spread.BlockCells));
+        const auto blockOf = [&](IntVector4 cell) -> IntVector4
+        {
+            const IntVector4 y = (DoubleVector::FromInt(cell) / width).ToInt();
+            const IntVector4 x = cell - (y * IntVector4::Replicate(work.Width));
+            const IntVector4 blockX = (DoubleVector::FromInt(x + IntVector4::Replicate(spread.OffsetX)) / blockCells).ToInt();
+            const IntVector4 blockY = (DoubleVector::FromInt(y + IntVector4::Replicate(spread.OffsetY)) / blockCells).ToInt();
+            return (blockY * IntVector4::Replicate(blocksX)) + blockX;
+        };
 
         for (const LakeBody& body : work.Lakes)
         {
@@ -514,21 +526,39 @@ namespace planet::erosion
 
             work.MudBlocks.clear();
 
-            for (int32_t c = body.FirstCell; c < body.EndCell; ++c)
+            for (int32_t c = body.FirstCell; c < body.EndCell; c += k_IntLanes)
             {
-                const int32_t cell = work.LakeCells[static_cast<size_t>(c)];
-                const int32_t blockX = ((cell % work.Width) + spread.OffsetX) / spread.BlockCells;
-                const int32_t blockY = ((cell / work.Width) + spread.OffsetY) / spread.BlockCells;
-                const int32_t block = (blockY * blocksX) + blockX;
-                int32_t& first = work.FirstInBlock[static_cast<size_t>(block)];
+                const int32_t lanes = std::min(k_IntLanes, body.EndCell - c);
+                const int32_t* const cells = work.LakeCells.data() + c;
+                IntVector4 group = IntVector4::Zero();
 
-                if (first < 0)
+                if (lanes == k_IntLanes)
                 {
-                    work.MudBlocks.push_back(block);
+                    group = IntVector4::Load(cells);
+                }
+                else
+                {
+                    math::Int4 last{};
+                    std::copy_n(cells, lanes, &last[0]);
+                    group = IntVector4::Load(last);
                 }
 
-                work.NextInBlock[static_cast<size_t>(cell)] = first;
-                first = cell;
+                math::Int4 blocks{};
+                blockOf(group).Store(blocks);
+
+                for (size_t lane = 0u; lane < static_cast<size_t>(lanes); ++lane)
+                {
+                    const int32_t cell = cells[lane];
+                    int32_t& first = work.FirstInBlock[static_cast<size_t>(blocks[lane])];
+
+                    if (first < 0)
+                    {
+                        work.MudBlocks.push_back(blocks[lane]);
+                    }
+
+                    work.NextInBlock[static_cast<size_t>(cell)] = first;
+                    first = cell;
+                }
             }
 
             for (const int32_t block : work.MudBlocks)

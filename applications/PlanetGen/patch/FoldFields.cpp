@@ -343,17 +343,7 @@ namespace
 
     DoubleVector AveragePath4(const PathNoise& noise, const PathLanes& paths) noexcept
     {
-        const DoubleVector inverseWidth = DoubleVector::Replicate(1.0 / noise.WidthM);
-        DoubleVector sum = DoubleVector::Zero();
-
-        for (size_t i = 0u; i < paths.size(); ++i)
-        {
-            const DoubleVector value =
-                geo::StrataNoise4(paths[i][0] * inverseWidth, paths[i][1] * inverseWidth, noise.Seed);
-            // fused, one path per lane: each sum keeps the order of its points
-            sum = value.MultiplyAdd(DoubleVector::Replicate(noise.Weights[i]), sum);
-        }
-
+        const DoubleVector sum = geo::StrataNoisePath4(paths, noise.Weights, 1.0 / noise.WidthM, noise.Seed);
         return sum * DoubleVector::Replicate(noise.InverseSpread);
     }
 
