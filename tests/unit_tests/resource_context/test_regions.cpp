@@ -160,7 +160,7 @@ TEST_F(ResourceContextTest, CopyBufferRegionsMovesFiveScatteredRanges)
         BufferCopyRegion{ 128u, 0u, 256u },
         BufferCopyRegion{ 1024u, 2048u, 512u },
         BufferCopyRegion{ 2048u, 1024u, 400u },
-        BufferCopyRegion{ 4000u, 4u, 96u },
+        BufferCopyRegion{ 4000u, 3200u, 96u },
     };
 
     rhi::OperationFuture copyReply = context->CopyBufferRegions(source, destination, regions, {});
@@ -174,6 +174,46 @@ TEST_F(ResourceContextTest, CopyBufferRegionsMovesFiveScatteredRanges)
 
     EXPECT_EQ(ReadBackWords(destination, k_BufferBytes), expected);
     EXPECT_EQ(ReadBackWords(source, k_BufferBytes), sourceWords);
+}
+
+TEST_F(ResourceContextTest, CopyBufferRegionsBetweenBuffersChecksOnlyTheDestinationsForOverlap)
+{
+    constexpr uint64_t k_BufferBytes = 1024u;
+    const std::vector<uint32_t> sourceWords = MakeWordPattern(k_BufferBytes / sizeof(uint32_t), 51u);
+    const std::vector<uint32_t> sentinel = MakeSentinelWords(k_BufferBytes / sizeof(uint32_t));
+    const RhiBufferResourceData sourceData{ std::as_bytes(std::span{ sourceWords }), 0u };
+    const RhiBufferResourceData sentinelData{ std::as_bytes(std::span{ sentinel }), 0u };
+    const GraphicsResource source = CreateBufferAndWait(DeviceLocalBuffer(k_BufferBytes), std::span{ &sourceData, 1u });
+    const GraphicsResource destination = CreateBufferAndWait(DeviceLocalBuffer(k_BufferBytes), std::span{ &sentinelData, 1u });
+
+    const std::array<BufferCopyRegion, 2> overlapping
+    {
+        BufferCopyRegion{ 0u, 0u, 256u },
+        BufferCopyRegion{ 512u, 252u, 64u },
+    };
+
+    const rhi::OperationFuture refused = context->CopyBufferRegions(source, destination, overlapping, {});
+    EXPECT_EQ(context->Wait(refused, k_TimeoutNs), rhi::FutureState::Failed);
+    EXPECT_EQ(refused.Error(), rhi::ResourceError::InvalidRegion);
+    EXPECT_EQ(ReadBackWords(destination, k_BufferBytes), sentinel);
+
+    // two reads of one source range, and a source range at the offset of a destination range, are both valid here
+    const std::array<BufferCopyRegion, 2> sharedSource
+    {
+        BufferCopyRegion{ 0u, 0u, 256u },
+        BufferCopyRegion{ 128u, 256u, 256u },
+    };
+
+    const rhi::OperationFuture accepted = context->CopyBufferRegions(source, destination, sharedSource, {});
+    ASSERT_EQ(context->Wait(accepted, k_TimeoutNs), rhi::FutureState::Complete);
+
+    std::vector<uint32_t> expected = sentinel;
+    for (const BufferCopyRegion& region : sharedSource)
+    {
+        ApplyRegion(sourceWords, expected, region);
+    }
+
+    EXPECT_EQ(ReadBackWords(destination, k_BufferBytes), expected);
 }
 
 TEST_F(ResourceContextTest, CopyBufferRegionsInsideOneBufferAcceptsRangesThatDoNotOverlap)

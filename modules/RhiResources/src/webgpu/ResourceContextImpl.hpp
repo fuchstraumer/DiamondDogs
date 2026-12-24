@@ -149,6 +149,7 @@ private:
     void processMessage(RegisterConsumerTimelineMessage&& message);
     void processMessage(UnregisterConsumerTimelineMessage&& message);
     void processMessage(TransferProgressMessage&& message) noexcept;
+    void processMessage(CheckRetirementsMessage&& message) noexcept;
 
     /** @brief Fails the future with UnsupportedUsage. WebGPU has no path for the call. */
     void failUnsupported(int32_t future_slot) noexcept;

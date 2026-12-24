@@ -122,7 +122,7 @@ private:
     {
     };
 
-    // CompletedValue is read once per Tick. PendingValue is the highest value the owner reported
+    // CompletedValue is read once per Tick, and for each CheckRetirementsMessage. PendingValue is the highest value the owner reported
     struct ConsumerTimelineSlot
     {
         uint64_t Semaphore{ 0u };
@@ -140,6 +140,8 @@ private:
         uint64_t AfterSemaphore{ 0u };
         uint64_t AfterValue{ 0u };
         int32_t Future{ -1 };
+        // a wait on the destroy timed out, and a debug build printed the reason already
+        bool TimeoutReported{ false };
     };
 
     void processMessages();
@@ -175,6 +177,7 @@ private:
     void processMessage(RegisterConsumerTimelineMessage&& message);
     void processMessage(UnregisterConsumerTimelineMessage&& message);
     void processMessage(TransferProgressMessage&& message) noexcept;
+    void processMessage(CheckRetirementsMessage&& message);
 
     /** @brief Checks and enqueues a buffer to buffer copy that passed the resolve, wait and usage checks. A message with
      *  no regions is the whole-source copy of CopyBufferContents, and gets its one region here. A message with regions
@@ -233,6 +236,14 @@ private:
      *  waits, so the worker calls it after every message. */
     void retireReady();
     [[nodiscard]] bool isReadyToRetire(const RetiringResource& entry, uint64_t completed_ticket) const noexcept;
+    /** @brief Reads the counter of each registered consumer timeline once. */
+    void readConsumerTimelines() noexcept;
+    /** @brief Pushes a CheckRetirementsMessage to the ResourceContextImpl at `worker`. A full queue drops the message: each
+     *  message in it makes the worker check the list, and the waiting thread asks again. */
+    static void requestRetirementCheck(void* worker, int32_t timed_out_slot) noexcept;
+    /** @brief Prints each thing that the destroy with this future still waits for. Prints once for each destroy, and only
+     *  in debug builds. */
+    void reportTimedOutDestroy(int32_t future_slot);
     /** @brief Reads the counter of the timeline semaphore. Returns true when it is at least `value`. A failed read
      *  returns false. */
     [[nodiscard]] bool timelineReached(uint64_t semaphore, uint64_t value) const noexcept;

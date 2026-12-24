@@ -432,6 +432,14 @@ struct TransferProgressMessage
 {
 };
 
+/** @brief Sent by a thread that waits for the destroy of a retiring resource. The worker reads the consumer timelines and
+ *  frees what is ready, so that the wait does not depend on the next Tick. */
+struct CheckRetirementsMessage
+{
+    // the future of a destroy whose wait timed out, so that a debug build prints what it waits for. -1 prints nothing
+    int32_t TimedOutFuture{ -1 };
+};
+
 using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 CreateImageMessage,
                                                 CreateSamplerMessage,
@@ -455,6 +463,7 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 TickMessage,
                                                 RegisterConsumerTimelineMessage,
                                                 UnregisterConsumerTimelineMessage,
-                                                TransferProgressMessage>;
+                                                TransferProgressMessage,
+                                                CheckRetirementsMessage>;
 
 #endif // RESOURCE_MESSAGE_TYPES_INTERNAL_HPP

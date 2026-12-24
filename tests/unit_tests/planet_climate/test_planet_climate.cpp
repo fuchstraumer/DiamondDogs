@@ -794,7 +794,7 @@ TEST(PlanetClimateM2, F4_IceAlbedoMultiStateAndBelt)
               << "C coldT=" << coldMeanT << "C\n";
     EXPECT_GT(warmMeanT, coldMeanT + 15.0);
     EXPECT_GE(warmMeanT, 8.0);
-    // All-ocean aquaplanet uses ocean albedo 0.24 without brighter continents, warming cleanly to ~24 C.
+    // All-ocean aquaplanet uses ocean albedo 0.257 without brighter continents, warming cleanly to ~24 C.
     EXPECT_LE(warmMeanT, 26.0);
     EXPECT_GT(warmEqT, 18.0);
 
@@ -1107,6 +1107,34 @@ TEST(PlanetClimateM2, F25_AdvectiveBoundsAndEkmanSanity)
     EXPECT_LT(*maxT, 55.0f);
     EXPECT_GT(*minT, -100.0f);
     EXPECT_LT(st->Ocean.UpwellingMaxMDay, 25.0);
+}
+
+TEST(PlanetClimateM2, TransportConservesHeatAtEverySpin)
+{
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const planet::climate::ClimateMask mask = planet::climate::BuildTwoIslandMask(*meshRes);
+    SolverParams solver{};
+    solver.RelativeTolerance = 1e-6;
+
+    for (const double spin : { 1.0, 0.3, 0.087, 0.02 })
+    {
+        GenotypeParams params{};
+        params.RotationRateRadS *= spin;
+        const ClimateResult<planet::climate::ClimateStateM2> state =
+            planet::climate::SolveGlobalClimateM2(*meshRes, mask, params, solver);
+        ASSERT_TRUE(state.has_value());
+
+        std::cout << "[HeatBudget] spin=" << spin << " imbalance=" << state->HeatImbalanceWM2 << " W/m2\n";
+        EXPECT_LT(std::abs(state->HeatImbalanceWM2), 2.0) << "spin " << spin;
+    }
+}
+
+TEST(PlanetClimateM2, IceIsDarkerUnderARedStar)
+{
+    EXPECT_DOUBLE_EQ(planet::climate::ComputeIceAlbedo(5770.0), 0.58);
+    EXPECT_LT(planet::climate::ComputeIceAlbedo(3400.0), 0.45);
+    EXPECT_GT(planet::climate::ComputeIceAlbedo(8800.0), 0.60);
 }
 
 TEST(PlanetClimateM3, F5_WaterBalanceAndGenotypeScaling)

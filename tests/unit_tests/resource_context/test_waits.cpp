@@ -50,6 +50,15 @@ namespace
     void SleepForHoldWindow();
 }
 
+namespace
+{
+    constexpr size_t k_WakeBufferBytes = 4096u;
+
+    [[nodiscard]] BufferCreateInfo DeviceLocalWakeBuffer();
+    /** Returns false when the transfer is not submitted within 5 seconds. */
+    [[nodiscard]] bool WaitUntilSubmitted(const rhi::OperationFuture& future);
+}
+
 TEST_F(ResourceContextTest, AWaitHoldsTheTransfer)
 {
     rhi::TimelineSemaphore timeline(rhiSystem->GetDevice()->Handle());
@@ -293,5 +302,78 @@ namespace
     void SleepForHoldWindow()
     {
         std::this_thread::sleep_for(std::chrono::nanoseconds(k_HoldWindowNs));
+    }
+}
+
+TEST_F(ResourceContextTest, ATransferIsSubmittedWhileAnEarlierOneIsHeld)
+{
+    // the held batch never finishes on its own, so only the new message can wake the transfer thread
+    const GraphicsResource heldBuffer = CreateBufferAndWait(DeviceLocalWakeBuffer(), {});
+    const GraphicsResource freeBuffer = CreateBufferAndWait(DeviceLocalWakeBuffer(), {});
+    rhi::TimelineSemaphore gate(rhiSystem->GetDevice()->Handle());
+    const std::array<rhi::TransferWait, 1> waits{ rhi::TransferWait{ gate.Handle(), 1u } };
+
+    const rhi::OperationFuture held = context->FillBuffer(heldBuffer, 1u, 0u, k_WakeBufferBytes, waits);
+    ASSERT_TRUE(WaitUntilSubmitted(held));
+    // time for the transfer thread to fall asleep on the held batch
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const rhi::OperationFuture next = context->FillBuffer(freeBuffer, 2u, 0u, k_WakeBufferBytes, {});
+    EXPECT_TRUE(WaitUntilSubmitted(next));
+
+    ASSERT_TRUE(gate.SetValue(1u).IsSuccess());
+    EXPECT_EQ(context->Wait(held, k_TimeoutNs), rhi::FutureState::Complete);
+    EXPECT_EQ(context->Wait(next, k_TimeoutNs), rhi::FutureState::Complete);
+}
+
+TEST_F(ResourceContextTest, TransfersThatArriveAsTheTransferThreadFallsAsleepAllComplete)
+{
+    // the gap between two fills sweeps over the time that a small fill takes, so that pushes land before, during and
+    // after the moment that the transfer thread goes to sleep. a lost wake leaves a fill that is not submitted
+    constexpr int32_t k_RoundCount = 2000;
+    constexpr int32_t k_GapCount = 100;
+    const GraphicsResource buffer = CreateBufferAndWait(DeviceLocalWakeBuffer(), {});
+
+    for (int32_t round = 0; round < k_RoundCount; ++round)
+    {
+        const rhi::OperationFuture first = context->FillBuffer(buffer, 1u, 0u, k_WakeBufferBytes, {});
+        const std::chrono::steady_clock::time_point gapEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(round % k_GapCount);
+
+        while (std::chrono::steady_clock::now() < gapEnd)
+        {
+        }
+
+        const rhi::OperationFuture second = context->FillBuffer(buffer, 2u, 0u, k_WakeBufferBytes, {});
+        ASSERT_EQ(context->Wait(second, k_TimeoutNs), rhi::FutureState::Complete) << "round " << round;
+        ASSERT_EQ(context->Wait(first, k_TimeoutNs), rhi::FutureState::Complete) << "round " << round;
+    }
+}
+
+namespace
+{
+    BufferCreateInfo DeviceLocalWakeBuffer()
+    {
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferDestination;
+        info.Size = k_WakeBufferBytes;
+        return info;
+    }
+
+    bool WaitUntilSubmitted(const rhi::OperationFuture& future)
+    {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+        while (!future.Completion().Submitted)
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                return false;
+            }
+
+            std::this_thread::yield();
+        }
+
+        return true;
     }
 }

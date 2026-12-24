@@ -7,13 +7,16 @@
 #include "async/Timeline.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <mimalloc.h>
 #include <new>
 #include <cstdint>
 #include <print>
 #include <thread>
 #include <utility>
+#include <vector>
 
 using foundation::FrameBackend;
 using foundation::FrameHeap;
@@ -242,6 +245,56 @@ TEST(FrameHeapTest, AFrameFreedOnAnotherThreadBalancesTheHeapThatAllocatedIt)
     const FrameStatisticsSnapshot processAfter = FrameStatistics();
     EXPECT_EQ(processAfter.LiveFrames, processBefore.LiveFrames);
     EXPECT_EQ(processAfter.LiveBytes, processBefore.LiveBytes);
+}
+
+TEST(FrameHeapTest, EveryFrameIsAlignedForAWideVector)
+{
+    // the compiler reads a FloatVector8 in a frame with aligned AVX instructions, which fault on a 16-byte aligned frame
+    constexpr uintptr_t k_WideVectorAlignment = 32u;
+    constexpr std::size_t k_LargestFrame = 1024u;
+
+    const auto countMisaligned = []() -> int32_t
+    {
+        struct Frame
+        {
+            void* Address;
+            std::size_t Size;
+        };
+
+        std::vector<Frame> frames;
+        int32_t misaligned = 0;
+
+        for (std::size_t size = 16u; size <= k_LargestFrame; size += 8u)
+        {
+            void* frame = FrameHeap::AllocateFrame(size);
+            std::memset(frame, 0xCD, size);
+            misaligned += (reinterpret_cast<uintptr_t>(frame) % k_WideVectorAlignment != 0u) ? 1 : 0;
+            frames.push_back(Frame{ frame, size });
+        }
+
+        for (const Frame& frame : frames)
+        {
+            FrameHeap::FreeFrame(frame.Address, frame.Size);
+        }
+
+        return misaligned;
+    };
+
+    {
+        Scheduler scheduler;
+        EXPECT_EQ(countMisaligned(), 0) << "the heap of a scheduler";
+    }
+
+    FrameHeap* const suspended = FrameHeap::SuspendRouting();
+
+    for (const FrameBackend backend : { FrameBackend::Mimalloc, FrameBackend::WindowsHeap, FrameBackend::CrtMalloc })
+    {
+        const FrameBackend previous = FrameHeap::SetFallbackBackend(backend);
+        EXPECT_EQ(countMisaligned(), 0) << "fallback backend " << static_cast<int32_t>(backend);
+        FrameHeap::SetFallbackBackend(previous);
+    }
+
+    FrameHeap::ResumeRouting(suspended);
 }
 
 // Not a pass/fail test. Run: --gtest_also_run_disabled_tests --gtest_filter=*Benchmark*, in Release.

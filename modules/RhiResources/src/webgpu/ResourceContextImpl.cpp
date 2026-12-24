@@ -845,7 +845,7 @@ void ResourceContextImpl::processMessage(TickMessage&& message)
         {
             loggedZeroTimeSlice = true;
             std::println(stderr,
-                         "[ResourceContext] Tick called with non-positive upload_time_slice ({} ns): upload progress is stopped for this tick",
+                         "[ResourceContext] Tick received a zero or negative upload time budget ({} ns). Skipping queued uploads for this tick.",
                          message.UploadTimeSlice.count());
         }
 #endif
@@ -868,6 +868,10 @@ void ResourceContextImpl::processMessage(UnregisterConsumerTimelineMessage&& mes
 }
 
 void ResourceContextImpl::processMessage([[maybe_unused]] TransferProgressMessage&& message) noexcept
+{
+}
+
+void ResourceContextImpl::processMessage([[maybe_unused]] CheckRetirementsMessage&& message) noexcept
 {
 }
 

@@ -31,6 +31,9 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#ifndef NDEBUG
+#include <print>
+#endif
 #include <span>
 #include <string_view>
 #include <thread>
@@ -96,8 +99,8 @@ namespace
     /** @brief Returns true when both ranges have bytes, and share at least one. Both ranges must be inside a buffer. */
     [[nodiscard]] bool RangesOverlap(uint64_t first_offset, uint64_t first_size, uint64_t second_offset, uint64_t second_size) noexcept;
     /** @brief Returns true when every region is acceptable: a size above 0, offsets and sizes that are multiples of 4,
-     *  and both ranges inside their buffers. For a copy inside one buffer, no source range may overlap a destination
-     *  range, and no two destination ranges may overlap. */
+     *  both ranges inside their buffers, and no two destination ranges that overlap. For a copy inside one buffer, no
+     *  source range may overlap a destination range either. */
     [[nodiscard]] bool BufferCopyRegionsAreValid(std::span<const BufferCopyRegion> regions, uint64_t source_size, uint64_t destination_size, bool is_same_buffer) noexcept;
     /** @brief Returns true when every upload piece has an offset and a size that are multiples of 4, ends inside the
      *  buffer, and overlaps no other piece in the destination. */
@@ -275,6 +278,7 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
     // no message exists yet, so neither thread writes the table before this
     const rhi::TimelineSemaphoreHandle transferTimeline{ transferSystem.TimelineHandle() };
     futures.Initialize(create_info.MaxFutures, transferTimeline, reinterpret_cast<void*>(rhiView.DevicePtr->Handle().As<VkDevice>()));
+    futures.SetRetirementCheckRequest(&ResourceContextImpl::requestRetirementCheck, this);
 
     // set last: Destroy() treats a null device as "never initialized"
     device = rhiView.DevicePtr;
@@ -2157,6 +2161,7 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
         resourceRegistry.emplace_or_replace<Retiring>(view);
     }
 
+    futures.SetRetiring(entry.Future);
     retiring.push_back(entry);
     retirementsPending.store(static_cast<int64_t>(retiring.size()), std::memory_order_relaxed);
 }
@@ -2182,22 +2187,7 @@ void ResourceContextImpl::processMessage(TickMessage&& message)
     }
 
     // one counter read per registered timeline per tick, not one per resource
-    for (ConsumerTimelineSlot& slot : consumerTimelines)
-    {
-        if (slot.Semaphore == 0u)
-        {
-            continue;
-        }
-
-        uint64_t value = 0u;
-        if (vkGetSemaphoreCounterValue(device->Handle().As<VkDevice>(), reinterpret_cast<VkSemaphore>(slot.Semaphore), &value) == VK_SUCCESS)
-        {
-            slot.CompletedValue = value;
-        }
-
-        consumerTimelineReads.fetch_add(1, std::memory_order_relaxed);
-    }
-
+    readConsumerTimelines();
     publishMemoryBudgets();
 }
 
@@ -2284,6 +2274,17 @@ void ResourceContextImpl::processMessage([[maybe_unused]] TransferProgressMessag
     // nothing to do here: the worker runs retireReady() after every message
 }
 
+void ResourceContextImpl::processMessage(CheckRetirementsMessage&& message)
+{
+    // the worker runs retireReady() after this
+    readConsumerTimelines();
+
+    if (message.TimedOutFuture >= 0)
+    {
+        reportTimedOutDestroy(message.TimedOutFuture);
+    }
+}
+
 template<typename TransferMessage>
 void ResourceContextImpl::enqueueTransfer(TransferMessage&& message, std::span<const entt::entity> touched_entities, const TransferWaitSet& waits)
 {
@@ -2362,6 +2363,102 @@ bool ResourceContextImpl::isReadyToRetire(const RetiringResource& entry, uint64_
     }
 
     return true;
+}
+
+void ResourceContextImpl::readConsumerTimelines() noexcept
+{
+    for (ConsumerTimelineSlot& slot : consumerTimelines)
+    {
+        if (slot.Semaphore == 0u)
+        {
+            continue;
+        }
+
+        uint64_t value = 0u;
+        if (vkGetSemaphoreCounterValue(device->Handle().As<VkDevice>(), reinterpret_cast<VkSemaphore>(slot.Semaphore), &value) == VK_SUCCESS)
+        {
+            slot.CompletedValue = value;
+        }
+
+        consumerTimelineReads.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void ResourceContextImpl::requestRetirementCheck(void* worker, int32_t timed_out_slot) noexcept
+{
+    ResourceContextImpl* context = static_cast<ResourceContextImpl*>(worker);
+    [[maybe_unused]] const bool pushed = context->messageQueue.try_push(CheckRetirementsMessage{ timed_out_slot });
+}
+
+void ResourceContextImpl::reportTimedOutDestroy([[maybe_unused]] int32_t future_slot)
+{
+#ifndef NDEBUG
+    const auto entry = std::ranges::find(retiring, future_slot, &RetiringResource::Future);
+    if (entry == retiring.end() || entry->TimeoutReported || isReadyToRetire(*entry, transferSystem.CompletedTicket()))
+    {
+        return;
+    }
+
+    entry->TimeoutReported = true;
+    // a view that went with its image has no entity, and so no name
+    const DebugName* debugName = resourceRegistry.valid(entry->Entity) ? resourceRegistry.try_get<DebugName>(entry->Entity) : nullptr;
+    const std::string_view name = (debugName != nullptr && !debugName->Empty()) ? debugName->View() : std::string_view{ "unnamed" };
+    std::println(
+        stderr,
+        "[ResourceContext] Timed out waiting to destroy '{}' (entity {}). Still blocked by:",
+        name,
+        entt::to_integral(entry->Entity));
+
+    for (size_t i = 0; i < consumerTimelines.size(); ++i)
+    {
+        const ConsumerTimelineSlot& slot = consumerTimelines[i];
+        if (entry->TimelineValues[i] > slot.CompletedValue)
+        {
+            std::println(
+                stderr,
+                "    consumer timeline semaphore {:#x}: current {}, waiting for {}",
+                slot.Semaphore,
+                slot.CompletedValue,
+                entry->TimelineValues[i]);
+        }
+    }
+
+    if (entry->AfterValue != 0u)
+    {
+        uint64_t counter = 0u;
+        const VkResult result = vkGetSemaphoreCounterValue(
+            device->Handle().As<VkDevice>(),
+            reinterpret_cast<VkSemaphore>(entry->AfterSemaphore),
+            &counter);
+
+        if (result != VK_SUCCESS || counter < entry->AfterValue)
+        {
+            std::println(
+                stderr,
+                "    explicit 'after' semaphore {:#x}: current {}, waiting for {}",
+                entry->AfterSemaphore,
+                counter,
+                entry->AfterValue);
+        }
+    }
+
+    const uint64_t completedTransferTicket = transferSystem.CompletedTicket();
+    if (entry->TransferTicket > completedTransferTicket)
+    {
+        std::println(
+            stderr,
+            "    transfer queue ticket: current {}, waiting for {}",
+            completedTransferTicket,
+            entry->TransferTicket);
+    }
+
+    if (resourceRegistry.valid(entry->Entity) && viewsStillWaitOnTimelines(entry->Entity))
+    {
+        std::println(
+            stderr,
+            "    an image view that cannot be destroyed yet (still waiting on its semaphore)");
+    }
+#endif
 }
 
 bool ResourceContextImpl::timelineReached(uint64_t semaphore, uint64_t value) const noexcept
@@ -3227,11 +3324,6 @@ namespace
             }
         }
 
-        if (!is_same_buffer)
-        {
-            return true;
-        }
-
         const int32_t regionCount = static_cast<int32_t>(regions.size());
         for (int32_t firstIndex = 0; firstIndex < regionCount; ++firstIndex)
         {
@@ -3239,7 +3331,8 @@ namespace
             for (int32_t secondIndex = 0; secondIndex < regionCount; ++secondIndex)
             {
                 const BufferCopyRegion& second = regions[static_cast<size_t>(secondIndex)];
-                const bool sourceHitsDestination = RangesOverlap(first.SourceOffset, first.Size, second.DestinationOffset, second.Size);
+                const bool sourceHitsDestination = is_same_buffer &&
+                                                   RangesOverlap(first.SourceOffset, first.Size, second.DestinationOffset, second.Size);
                 const bool destinationsOverlap = firstIndex < secondIndex &&
                                                  RangesOverlap(first.DestinationOffset, first.Size, second.DestinationOffset, second.Size);
                 if (sourceHitsDestination || destinationsOverlap)

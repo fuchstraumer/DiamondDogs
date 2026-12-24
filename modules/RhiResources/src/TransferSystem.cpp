@@ -50,14 +50,13 @@ namespace
     constexpr int32_t k_BatchCount = 4;
     // a full batch is submitted at once, so that one long burst of messages still reaches the GPU in pieces
     constexpr int32_t k_MaxTransfersPerBatch = 64;
-    // how long the transfer thread sleeps on the timeline while batches are in flight and the queue is empty. it is
-    // also the longest a new message waits in that state
-    constexpr uint64_t k_IdleWaitNs = 500'000u;
     // the ranges that the ring can hold at once. every transfer in a batch holds one until its ticket completes
     constexpr int32_t k_MaxRingRanges = 2 * k_BatchCount * k_MaxTransfersPerBatch;
     // the buffer offset alignment of a buffer upload. buffer copies need none, and 16 keeps the memcpy of each range aligned
     constexpr uint64_t k_BufferStagingAlignment = 16u;
 
+    /** @brief Returns a new timeline semaphore at value 0, or VK_NULL_HANDLE when Vulkan fails. */
+    [[nodiscard]] VkSemaphore CreateTimeline(VkDevice device) noexcept;
     void RecordTransferOrderingBarrier(VkCommandBuffer cmd) noexcept;
     /** @brief Records one barrier for each range, all in one command. A call with more than k_MaxTransferRegions ranges
      *  records them in several commands. The ranges must not name one subresource twice. */
@@ -150,7 +149,7 @@ ResourceTransferSystem::~ResourceTransferSystem()
 }
 
 ResourceContextError ResourceTransferSystem::Initialize(
-    const rhi::Device* device,
+    const rhi::Device* _device,
     VkInstance instance,
     uint32_t vulkan_api_version,
     mwsrQueue<ResourceMessagePayloadType>* context_queue,
@@ -162,30 +161,30 @@ ResourceContextError ResourceTransferSystem::Initialize(
         return ResourceContextError::AlreadyInitialized;
     }
 
-    this->device = device;
+    device = _device;
     contextQueue = context_queue;
     futures = future_table;
 
     // a dedicated transfer queue when the device has one. otherwise the second graphics queue, and the general queue
     // only as the last resort: that queue is shared with the application, which then races our submits
-    if (this->device->GetTransferQueueCount() > 0u)
+    if (device->GetTransferQueueCount() > 0u)
     {
-        transferQueue = this->device->GetTransferQueue(0).As<VkQueue>();
-        transferQueueFamily = this->device->GetQueueFamilyIndices().Transfer;
+        transferQueue = device->GetTransferQueue(0).As<VkQueue>();
+        transferQueueFamily = device->GetQueueFamilyIndices().Transfer;
     }
     else
     {
         // todo-ship: a device with one queue needs our submits serialized with the application's
-        const uint32_t queueIndex = this->device->GetGraphicsQueueCount() > 1u ? 1u : 0u;
-        transferQueue = this->device->GetGraphicsQueue(queueIndex).As<VkQueue>();
-        transferQueueFamily = this->device->GetQueueFamilyIndices().Graphics;
+        const uint32_t queueIndex = device->GetGraphicsQueueCount() > 1u ? 1u : 0u;
+        transferQueue = device->GetGraphicsQueue(queueIndex).As<VkQueue>();
+        transferQueueFamily = device->GetQueueFamilyIndices().Graphics;
     }
 
     // we run this on a single thread, so we don't need to have the library sync for us!
     VmaAllocatorCreateInfo createInfo = {};
     createInfo.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
-    createInfo.physicalDevice = this->device->GetPhysicalDevice().As<VkPhysicalDevice>();
-    createInfo.device = this->device->Handle().As<VkDevice>();
+    createInfo.physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
+    createInfo.device = device->Handle().As<VkDevice>();
     createInfo.instance = instance;
     createInfo.vulkanApiVersion = vulkan_api_version;
 
@@ -193,7 +192,7 @@ ResourceContextError ResourceTransferSystem::Initialize(
     if (result != VK_SUCCESS)
     {
         allocatorHandle = VK_NULL_HANDLE;
-        this->device = nullptr;
+        device = nullptr;
         return ResourceContextError::AllocatorCreationFailed;
     }
 
@@ -204,36 +203,23 @@ ResourceContextError ResourceTransferSystem::Initialize(
         return ringResult;
     }
 
-    const VkSemaphoreTypeCreateInfo timelineTypeInfo
+    timeline = CreateTimeline(device->Handle().As<VkDevice>());
+    wakeTimeline = CreateTimeline(device->Handle().As<VkDevice>());
+    if (timeline == VK_NULL_HANDLE || wakeTimeline == VK_NULL_HANDLE)
     {
-        VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-        nullptr,
-        VK_SEMAPHORE_TYPE_TIMELINE,
-        0u
-    };
-    const VkSemaphoreCreateInfo timelineInfo
-    {
-        VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-        &timelineTypeInfo,
-        0u
-    };
-
-    result = vkCreateSemaphore(this->device->Handle().As<VkDevice>(), &timelineInfo, nullptr, &timeline);
-    if (result != VK_SUCCESS)
-    {
-        timeline = VK_NULL_HANDLE;
         destroy();
         return ResourceContextError::TransferSetupFailed;
     }
 
-    (void)this->device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
+    (void)device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(timeline), "ResourceContext_TransferTimeline");
+    (void)device->SetObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(wakeTimeline), "ResourceContext_TransferWake");
 
     freeBatches.reserve(k_BatchCount);
     inflightBatches.reserve(k_BatchCount);
     for (int32_t i = 0; i < k_BatchCount; ++i)
     {
         TransferBatch& batch = freeBatches.emplace_back();
-        batch.Pool = std::make_unique<rhi::CommandPool>(this->device->Handle(), rhi::CommandPool::Type::Transfer, transferQueueFamily);
+        batch.Pool = std::make_unique<rhi::CommandPool>(device->Handle(), rhi::CommandPool::Type::Transfer, transferQueueFamily);
         if (batch.Pool->Handle().As<VkCommandPool>() == VK_NULL_HANDLE || !batch.Pool->AllocateCommandBuffers(1).IsSuccess())
         {
             destroy();
@@ -251,7 +237,7 @@ ResourceContextError ResourceTransferSystem::Initialize(
 
 void ResourceTransferSystem::EnqueueTransfer(TransferPayloadType&& payload)
 {
-    messageQueue.push(std::move(payload));
+    pushAndWake(std::move(payload));
 }
 
 uint64_t ResourceTransferSystem::TimelineHandle() const noexcept
@@ -334,7 +320,7 @@ void ResourceTransferSystem::stopWorker()
     if (workerThread.joinable())
     {
         // messages pushed before this one are processed by the worker, any pushed after it by processRemainingAndWait
-        messageQueue.push(TransferSystemExitMessage{});
+        pushAndWake(TransferSystemExitMessage{});
         workerThread.join();
     }
 }
@@ -365,6 +351,12 @@ void ResourceTransferSystem::destroy()
     {
         vkDestroySemaphore(device->Handle().As<VkDevice>(), timeline, nullptr);
         timeline = VK_NULL_HANDLE;
+    }
+
+    if (wakeTimeline != VK_NULL_HANDLE)
+    {
+        vkDestroySemaphore(device->Handle().As<VkDevice>(), wakeTimeline, nullptr);
+        wakeTimeline = VK_NULL_HANDLE;
     }
 
     if (allocatorHandle != VK_NULL_HANDLE)
@@ -403,7 +395,7 @@ void ResourceTransferSystem::workerThreadJob()
 
         if (!exitRequested && !inflightBatches.empty())
         {
-            waitForOldestBatch(k_IdleWaitNs);
+            waitForBatchOrMessage();
         }
     }
 }
@@ -835,6 +827,76 @@ void ResourceTransferSystem::waitForOldestBatch(uint64_t timeout_ns)
     }
 }
 
+void ResourceTransferSystem::waitForBatchOrMessage()
+{
+    const uint64_t wakeValue = lastWakeValue + 1u;
+    requestedWakeValue.store(wakeValue, std::memory_order_seq_cst);
+    // pairs with the fence in pushAndWake: either the push sees the request, or this thread sees the message
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+
+    std::optional<TransferPayloadType> message = messageQueue.try_pop();
+    if (!message.has_value())
+    {
+        const std::array<VkSemaphore, 2> semaphores{ timeline, wakeTimeline };
+        const std::array<uint64_t, 2> values{ inflightBatches.front().SignalValue, wakeValue };
+        const VkSemaphoreWaitInfo waitInfo
+        {
+            VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            nullptr,
+            VK_SEMAPHORE_WAIT_ANY_BIT,
+            static_cast<uint32_t>(semaphores.size()),
+            semaphores.data(),
+            values.data()
+        };
+
+        [[maybe_unused]] const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, std::numeric_limits<uint64_t>::max());
+    }
+
+    if (requestedWakeValue.exchange(0u, std::memory_order_acq_rel) == 0u)
+    {
+        // a push took the request, so it signals the value now or did already. the next sleep needs a higher value, and a
+        // timeline must not go back, so this signal has to land first
+        const VkSemaphoreWaitInfo wakeInfo
+        {
+            VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            nullptr,
+            0u,
+            1u,
+            &wakeTimeline,
+            &wakeValue
+        };
+
+        [[maybe_unused]] const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &wakeInfo, std::numeric_limits<uint64_t>::max());
+        lastWakeValue = wakeValue;
+    }
+
+    if (message.has_value())
+    {
+        dispatchMessage(std::move(*message));
+    }
+}
+
+void ResourceTransferSystem::pushAndWake(TransferPayloadType&& message)
+{
+    messageQueue.push(std::move(message));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+
+    // a plain load first, because the transfer thread is awake for most pushes
+    if (requestedWakeValue.load(std::memory_order_relaxed) == 0u)
+    {
+        return;
+    }
+
+    const uint64_t wakeValue = requestedWakeValue.exchange(0u, std::memory_order_acq_rel);
+    if (wakeValue == 0u)
+    {
+        return;
+    }
+
+    const VkSemaphoreSignalInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeTimeline, wakeValue };
+    [[maybe_unused]] const VkResult result = vkSignalSemaphore(device->Handle().As<VkDevice>(), &signalInfo);
+}
+
 void ResourceTransferSystem::processMessage(TransferSystemSetBufferDataMessage&& message)
 {
     const VkBuffer bufferHandle = message.BufferInfo.BufferHandle;
@@ -1224,6 +1286,27 @@ void ResourceTransferSystem::processMessage([[maybe_unused]] TransferSystemExitM
 
 namespace
 {
+    VkSemaphore CreateTimeline(VkDevice device) noexcept
+    {
+        const VkSemaphoreTypeCreateInfo typeInfo
+        {
+            VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            nullptr,
+            VK_SEMAPHORE_TYPE_TIMELINE,
+            0u
+        };
+        const VkSemaphoreCreateInfo createInfo
+        {
+            VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            &typeInfo,
+            0u
+        };
+
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        const VkResult result = vkCreateSemaphore(device, &createInfo, nullptr, &semaphore);
+        return result == VK_SUCCESS ? semaphore : VK_NULL_HANDLE;
+    }
+
     void RecordTransferOrderingBarrier(VkCommandBuffer cmd) noexcept
     {
         const VkMemoryBarrier2 barrier

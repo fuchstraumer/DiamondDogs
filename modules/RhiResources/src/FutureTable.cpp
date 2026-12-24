@@ -25,6 +25,11 @@ namespace
     constexpr uint64_t k_ErrorMask = 0xFFu << k_ErrorShift;
     constexpr uint64_t k_SubmittedBit = 1u << 16;
     constexpr uint64_t k_ReleasedBit = 1u << 17;
+    constexpr uint64_t k_RetiringBit = 1u << 18;
+
+    // how often a waiting thread asks the worker to check a retiring destroy. one check is a message and a few counter reads
+    constexpr uint64_t k_RetirementCheckIntervalNs = 100'000u;
+    constexpr int32_t k_NoTimedOutSlot = -1;
 
     [[nodiscard]] uint64_t PackStateAndError(rhi::FutureState state, rhi::ResourceError error) noexcept;
     [[nodiscard]] rhi::FutureState StateOf(uint64_t word) noexcept;
@@ -237,6 +242,12 @@ namespace rhi
         }
     }
 
+    void FutureTable::SetRetirementCheckRequest(RetirementCheckRequest request, void* worker) noexcept
+    {
+        requestRetirementCheck = request;
+        retirementWorker = worker;
+    }
+
     OperationFuture FutureTable::AllocateOperation() noexcept
     {
         return OperationFuture(this, allocateSlot());
@@ -283,6 +294,11 @@ namespace rhi
     void FutureTable::SetSubmitted(int32_t slot_index) noexcept
     {
         slots[slot_index].Word.fetch_or(k_SubmittedBit, std::memory_order_release);
+    }
+
+    void FutureTable::SetRetiring(int32_t slot_index) noexcept
+    {
+        slots[slot_index].Word.fetch_or(k_RetiringBit, std::memory_order_release);
     }
 
     void FutureTable::Complete(int32_t slot_index) noexcept
@@ -394,11 +410,29 @@ namespace rhi
 
         // most calls never reach the transfer system, so the CPU-side state comes first
         FutureState current = State(slot_index);
+        Clock::time_point nextRetirementCheck = startTime;
         while (current == FutureState::Pending)
         {
+            const bool retiring = isRetiring(slot_index);
+
             if (remainingNs() == 0u)
             {
+#ifndef NDEBUG
+                // a timeout of 0 is a poll, not a wait that failed
+                if (retiring && timeout_ns != 0u)
+                {
+                    requestRetirementCheck(retirementWorker, slot_index);
+                }
+#endif
                 return current;
+            }
+
+            // the worker sleeps on its queue, so it does not see the GPU pass a consumer timeline. this thread is often the
+            // one that calls Tick, and then no other message comes while it waits here
+            if (retiring && Clock::now() >= nextRetirementCheck)
+            {
+                requestRetirementCheck(retirementWorker, k_NoTimedOutSlot);
+                nextRetirementCheck = Clock::now() + std::chrono::nanoseconds(k_RetirementCheckIntervalNs);
             }
 
             std::this_thread::yield();
@@ -530,6 +564,11 @@ namespace rhi
         slots[slot_index].Word.store(0u, std::memory_order_relaxed);
         liveCount.fetch_sub(1, std::memory_order_relaxed);
         pushFreeSlot(slot_index);
+    }
+
+    bool FutureTable::isRetiring(int32_t slot_index) const noexcept
+    {
+        return (slots[slot_index].Word.load(std::memory_order_acquire) & k_RetiringBit) != 0u;
     }
 
 }
