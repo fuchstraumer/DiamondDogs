@@ -110,7 +110,9 @@ namespace capture
         {
             if (slot.Buffer)
             {
-                (void)resources.Wait(resources.DestroyResource(slot.Buffer), k_TimeoutNs);
+                // no wait: the context frees it after the owner's next Tick, or at shutdown. The owner is usually the thread
+                // that runs this, so a wait here lasts until its timeout
+                (void)resources.DestroyResource(slot.Buffer);
             }
         }
     }
@@ -411,10 +413,10 @@ namespace capture
             return true;
         }
 
-        // the slot's last frame is done (the caller waited its fence), so its old buffer can go
+        // the slot's last frame is done (the caller waited its fence), so its old buffer can go. No wait, as in the destructor
         if (slot.Buffer)
         {
-            (void)resources.Wait(resources.DestroyResource(slot.Buffer), k_TimeoutNs);
+            (void)resources.DestroyResource(slot.Buffer);
             slot.Buffer = GraphicsResource{};
             slot.Bytes = 0u;
         }

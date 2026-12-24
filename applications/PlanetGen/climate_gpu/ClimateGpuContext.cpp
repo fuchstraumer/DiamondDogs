@@ -675,21 +675,28 @@ namespace
                              bool transfer_source,
                              GraphicsResource& out_handle)
     {
-        std::vector<std::byte> zeros(static_cast<size_t>(byte_size), std::byte{ 0 });
-        const RhiBufferResourceData init{ zeros, 0u };
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::CPUToGPU;
         info.Usage = transfer_source
-            ? (BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource)
-            : BufferUsageBits::ComputeShaderUAV;
+            ? (BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination)
+            : (BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferDestination);
         info.Size = byte_size;
         info.Name = name;
 
-        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
 
         if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
             std::cerr << std::format("PlanetClimate GPU: CreateBuffer('{}') failed\n", name);
+            return false;
+        }
+
+        // the GPU writes the zeros: initial data would pass through two CPU copies
+        const rhi::OperationFuture filled = resources.FillBuffer(reply.Get(), 0u, 0u, static_cast<size_t>(byte_size), {});
+
+        if (resources.Wait(filled, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << std::format("PlanetClimate GPU: FillBuffer('{}') failed\n", name);
             return false;
         }
 

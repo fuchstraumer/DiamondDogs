@@ -1230,7 +1230,8 @@ namespace color
                 return;
             }
 
-            (void)impl.Resources->Wait(impl.Resources->DestroyResource(resource), k_TimeoutNs);
+            // no wait: the context frees it when the GPU is done with it, and that can need a Tick from this thread
+            (void)impl.Resources->DestroyResource(resource);
             resource = GraphicsResource{};
         }
 

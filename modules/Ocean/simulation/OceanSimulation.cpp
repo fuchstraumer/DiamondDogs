@@ -224,12 +224,12 @@ namespace ocean
         WhitecapsMipTarget.reset();
         MipGenerator.reset();
 
-        std::vector<rhi::OperationFuture> futures;
+        // no wait: the context frees them when the GPU is done with them, and that can need a Tick from this thread
         for (const GraphicsResource& resource : Buffers)
         {
             if (resource)
             {
-                futures.push_back(Resources->DestroyResource(resource));
+                (void)Resources->DestroyResource(resource);
             }
         }
 
@@ -237,13 +237,8 @@ namespace ocean
         {
             if (resource)
             {
-                futures.push_back(Resources->DestroyResource(resource));
+                (void)Resources->DestroyResource(resource);
             }
-        }
-
-        for (const rhi::OperationFuture& future : futures)
-        {
-            (void)Resources->Wait(future, k_TimeoutNs);
         }
     }
 

@@ -71,7 +71,7 @@ namespace ocean
         if (!normal.has_value())
         {
             // the surface image exists already, so a failed load must destroy it
-            (void)resources.Wait(resources.DestroyResource(*surface), k_TimeoutNs);
+            (void)resources.DestroyResource(*surface);
             return std::unexpected(std::format("{}: {}", normalPath.string(), normal.error()));
         }
 
@@ -91,7 +91,8 @@ namespace ocean
         {
             if (*image)
             {
-                (void)resources->Wait(resources->DestroyResource(*image), k_TimeoutNs);
+                // no wait: the context frees it when the GPU is done with it, and that can need a Tick from this thread
+                (void)resources->DestroyResource(*image);
             }
         }
     }

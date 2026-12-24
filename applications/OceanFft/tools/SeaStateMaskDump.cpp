@@ -354,10 +354,9 @@ namespace
             exitCode = 1;
         }
 
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, bytes, 0u);
-        rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
-        [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
-        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+        // no wait: the destroy completes at the next Tick, which would come from this thread
+        (void)resources.UnmapBuffer(readback, bytes, 0u);
+        (void)resources.DestroyResource(readback);
         graph.reset();
 
         if (sink.ErrorCount() != 0)
