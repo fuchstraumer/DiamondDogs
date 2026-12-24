@@ -19,6 +19,14 @@
  *  DeviceAddress when the context was created without device addresses: VMA asserts on that buffer. */
 [[nodiscard]] bool BufferUsageIsSupported(BufferUsageBits usage, bool device_addresses_enabled) noexcept;
 
+/** @brief Returns the usage with DeviceAddress added when it has a shader storage bit and the context has device addresses.
+ *  The create path and the memory requirements query both call this, so that a placed buffer gets the memory it was sized for. */
+[[nodiscard]] BufferUsageBits WithStorageDeviceAddress(BufferUsageBits usage, bool device_addresses_enabled) noexcept;
+
+/** @brief Returns the alignment that a buffer of this usage needs for its memory offset: `driver_alignment`, and at least
+ *  k_DeviceAddressAlignment when the usage has DeviceAddress. The placement query and both create paths use it. */
+[[nodiscard]] uint64_t BufferMemoryAlignment(BufferUsageBits usage, uint64_t driver_alignment) noexcept;
+
 /** @brief Returns false for the image usages that need a device extension that the context does not enable
  *  (FragmentDensityMapRead). */
 [[nodiscard]] bool ImageUsageIsSupported(ImageUsageBits usage) noexcept;

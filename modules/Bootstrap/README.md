@@ -219,7 +219,7 @@ needs the instance and the window. So the chain is: window, instance, surface, p
   (`PlatformWindowSystem::CreateSurface`), then the device (`RhiSystem::StartDevice`). It passes the surface, so the
   planner refuses a device whose graphics queue family cannot present to it, and `RequiredLimits`, so the planner
   refuses a device below them. Each step records a timing span (`instance`, `surface`, `device`).
-- `GpuStage` creates `ResourceContext`, then the swapchain, then starts each selected module that has `StartGpu`.
+- `GpuStage` creates `ResourceContext` (with device addresses when the device has `bufferDeviceAddress`), then the swapchain, then starts each selected module that has `StartGpu`.
 
 **Stop order.** `GpuStage::Stop` destroys its modules, the swapchain, then `ResourceContext`. `DeviceStage::Stop`
 destroys the surface, then the device and the instance, because the surface belongs to the instance. Locals in `main`

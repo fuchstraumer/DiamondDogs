@@ -141,7 +141,6 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
     instance = rhiView.Instance;
     queue = rhiView.Queue;
     validationEnabled = rhiView.ValidationEnabled;
-    deviceAddressesEnabled = create_info.DeviceAddressesEnabled;
     device = rhiView.Device;
     return ResourceContextError::Success;
 }
@@ -199,6 +198,12 @@ ResourceContextCounters ResourceContextImpl::Counters() const noexcept
     counters.UploadTicksAtBudget = uploadTicksAtBudget.load(std::memory_order_relaxed);
     counters.UploadTicksAtTimeSlice = uploadTicksAtTimeSlice.load(std::memory_order_relaxed);
     return counters;
+}
+
+bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
+{
+    // WGSL has no buffer pointers
+    return false;
 }
 
 MemoryBudgetSnapshot ResourceContextImpl::MemoryBudgets() const noexcept

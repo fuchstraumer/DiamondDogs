@@ -30,14 +30,11 @@ fact stops being true, delete it. The long version with every past round and its
 
 ## 3. Current state (2026-12-24)
 
-- **Committed** (`b613d851`): a destroy's `Wait` needs no `Tick`, the transfer thread's wake timeline, the overlap check of copy
-  regions.
-- **Not committed at the time of writing** (check `git status`):
-  - The 32-byte coroutine frames (`foundation/src/async/FrameHeap.cpp`, `FrameHeap.hpp`, its README). Their test is in `b613d851`, so
-    that commit alone fails the test until the fix lands.
-  - Memory priority (RhiResources README, "Memory priority") and device fault reports (RhiSystem README, "Device fault reports").
-    Real faults on the 4080 proved both fault extensions (`*ARealFault*` in `test_device_address.cpp`, disabled by default). They
-    cost a short lag of the mouse pointer. Tell her before you run them: she may have other work on the GPU.
+- Memory priority, device fault reports and the 32-byte coroutine frames are committed.
+- **Not committed at the time of writing** (check `git status`): every storage buffer gets a device address that is a multiple of 32
+  (RhiResources README), `GpuStage` turns addresses on, and `tests/integration_tests/AddressBenchmark`.
+- The real fault tests (`*ARealFault*` in `test_device_address.cpp`) are disabled by default. They cost a short lag of the mouse
+  pointer. Tell her before you run them: she may have other work on the GPU.
 - Callers of `ReferenceResource`: OceanGraph, the content compiler's `GpuBatch`, `ImGuiLoomRenderer`. Loom's `Supply` still
   takes a future. A handle overload was proposed on 2026-11-28, and she has not answered.
 
@@ -61,29 +58,42 @@ Order (each step waits for her go):
 
 1. **Memory priority and fault reporting.** Done 2026-12-24 (section 3). No caller sets a priority yet: render targets and
    simulation state are the candidates for `High`, and streamed tiles for `Low`.
-2. **BDA through Loom, then as the desktop default. Next.** Plan it first and bring her the design forks. Work with the
-   rendergraph agent, who owns Loom's code.
+2. **BDA through Loom, then as the desktop default. In progress.** The work is split by owner (the author, 2026-12-24):
+   - **This agent:** addresses in RhiResources (done), the benchmark (done), the address alignment (done), a switch for GPU-assisted
+     validation (the SDK layer has `gpuav_buffer_address_oob`, and `Instance` sets no gpuav option), and the contract between the parts.
+   - **Lodestone agent:** row D4, done 2026-12-24 (`Lodestone/docs/bda-plan.md`, `USAGE.md` 1.7 and 1.8). Aliases `ReadBuffer<T>` and
+     `ReadWriteBuffer<T>`, `BindingGroup<T>`, and the use of each pointer per entry point.
+   - **Loom agent:** the brief is `docs/agent-briefs/loom-device-addresses.md`. The author approved it and its three decisions on
+     2026-12-24, and this agent sent it to the Loom agent.
+   - **PlanetGen agents:** no brief is written yet.
 
-   What is there (read 2026-12-24):
-   - RhiSystem enables `bufferDeviceAddress` on every device that has it. `ResourceContext` has `DeviceAddressesEnabled`, tested, but
-     `GpuStage` never sets it, so no app has addresses. A buffer gets one only with `BufferUsageBits::DeviceAddress`.
-   - Loom's `Realize.cpp` refuses every slot that is not `Bound` (`PlacementNotBound`). `BindingSlot` already has `Form` and
-     `ValueOffset`.
-   - Every bundle cooks plain `spirv`. Only `loom_tests` also cooks `spirv-modern-mutable`.
-   - `Lodestone/docs/loom-lodestone-guide.md` (sections on placement and the modern profiles) says how a Pointer is written: an
-     8-byte address at `ValueOffset` in its container.
-   - `WriteManifestPointerAddresses` is wrong for two pointers in one block. Do not build on it.
+   Facts, all proven with cooks:
+   - The modern profiles change only shims. A plain `StructuredBuffer` or `Texture2D` stays bound, so pointers do not need step 3.
+   - Pointers at module scope with `uniform` land in one uniform block, `globalParams`. On modern profiles a `BindingGroup<T>` is a uniform
+     block of its own. The push constants, and so `Params`, do not change. Find a block from the (group, binding) of its pointers, and
+     compare its `Members()` with every stored value of the module.
+   - The generated `Bindings` list has no pointers when only a modern profile is cooked. With `spirv` in the same cook it has them, and
+     also the containers, which have no key in Loom.
+   - Fields of a block have dotted names now (`gHash.Source`). Loom compares plain names, so `LoomComputeTest` fails in `PARAMETER_BLOCK`
+     since that change. The fix is step 0 of the Loom brief.
+   - A bare global shim with no `uniform` fails on the modern profile. `QuadtreeBindings.slang` has one.
+   - Never write a `ref` accessor in Slang. In Slang 2026.23 (our pinned version), one with `[ForceInline]` lost its write, and
+     every check passed. Upstream has fixed that form, but the plain form still gives invalid SPIR-V (shader-slang/slang#9636), and
+     upstream means to reject `ref` accessors in user code.
+   - Seven PlanetGen passes have more than 16 buffers, so addresses do not fit in 128 bytes of push constants.
+   - `robustBufferAccess` is already off for bound buffers, so BDA does not lose it.
 
-   Questions to settle first:
-   - **Lodestone's modern profiles change textures too:** buffers become Pointers, and textures become Handles in a heap set. So
-     BDA on them needs step 3, or a profile with pointers for buffers and bound textures. That profile is a request to Lodestone.
-     Check its code before you ask her, because this decides the size of the step.
-   - Where the addresses live: push constants, or a block per pass.
-   - WebGPU has no pointers, so the bound path stays, and each shader must cook for both.
-   - Loom still knows every resource from its declarations, so barriers should not change. Prove it.
-   - What we lose: robustness and most descriptor checks do not cover a pointer. The fault report is the safety net, and GPU-assisted
-     validation may help. A bad index into a pointer is silent when it lands in another live buffer.
-   - Measure bound against BDA on one real pass (GPU time and Tick CPU time) before the wide migration.
+   **Alignment (done 2026-12-24).** Slang marked every pointer access with the scalar alignment, so `float4` got 4, and loads from cache were
+   up to 3.9 times slower. Lodestone now carries a local, uncommitted patch in its Slang submodule (its README, "Local Slang patches"), and a
+   test there fails without it. There is no alignment stage, and no manifest field for the base alignment.
+   - With the patch an access has the std430 alignment of its type: `float4` 16, `double4` 32 (I cooked it). So the contract is 32, not 16.
+     The 4080 reports 16, so the normal suite proves that our code does the work.
+   - After the patch, `VectorPointerCS` costs 1.02 of a bound load at 64 KiB (it was 3.92).
+
+   **Next, in order:**
+   1. The brief for the PlanetGen agents. Bring it to the author first.
+   2. The switch for GPU-assisted validation (off by default).
+
 3. **Bindless,** with step 2 or when a pass needs more than `BindArray`: one slot table, two backends, descriptor indexing first. A slot goes
    back to the free list when its resource retires. `descriptor_heap` comes second, and probably needs a new Lodestone
    profile (a request row, no Lodestone source edits).
@@ -191,6 +201,8 @@ own device or context. `ComputeManifestTest`, `ContentGpuTest` and the Loom GPU 
 - `VK_LAYER_LUNARG_api_dump` (set `VK_INSTANCE_LAYERS`) shows what VMA really passes to the driver.
 - `docs/agent-scripts/rhi-run-tests.ps1 -Preset ninja-clang-cl` runs `resource_context_tests` and seven GPU tests, and prints
   the exit code and the validation count. `rhi-run-unit-tests.ps1` runs the other suites.
+- **A planted fault can fault the GPU.** A test that dispatches to an address must `ASSERT` that it is not 0. A plant that removed the
+  addresses caused a real fault on 2026-12-24.
 - **Prove that each new test can fail:** plant the fault, see the failure, restore. Then search for `PLANTED`: it must be 0. She
   once staged a file with a plant in it, so compare the index with the tree (`git status` shows `MM`) and tell her.
 - A test that passes alone and fails on a busy machine is probably `ExponentialBackoffSleeper` (it checks sleep times).

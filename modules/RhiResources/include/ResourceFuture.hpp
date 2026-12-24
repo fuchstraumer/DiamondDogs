@@ -102,6 +102,9 @@ namespace rhi
         /** @brief Two ops of one range that write one resource, or that read and write one resource. Debug builds
          *  only: a release build does not look for it. */
         RangeHazard = 33,
+        /** @brief The driver returned a device address that is not a multiple of k_DeviceAddressAlignment. The buffer was
+         *  freed. */
+        MisalignedDeviceAddress = 34,
     };
 
     [[nodiscard]] std::string_view ToString(ResourceError error) noexcept;

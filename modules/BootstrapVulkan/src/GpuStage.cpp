@@ -3,6 +3,7 @@
 #include "BootTimings.hpp"
 #include "ContentStage.hpp"
 #include "CoreStage.hpp"
+#include "Device.hpp"
 #include "DeviceStage.hpp"
 #include "LaunchStage.hpp"
 #include "ModuleDescriptor.hpp"
@@ -21,6 +22,8 @@
 
 namespace
 {
+    constexpr std::string_view k_DeviceAddressFeature{ "VkPhysicalDeviceVulkan12Features.bufferDeviceAddress" };
+
     [[nodiscard]] bootstrap::BootResult GpuFailure(bootstrap::BootResultCode code,
                                                    std::string_view module,
                                                    std::string_view subject,
@@ -122,6 +125,7 @@ namespace bootstrap
         const ResourceContextCreateInfo resourceInfo
         {
             .Context = &device.Context(),
+            .DeviceAddressesEnabled = rhiSystem.GetDevice()->IsFeatureEnabled(k_DeviceAddressFeature),
         };
         ResourceContextError initialized = ResourceContextError::Invalid;
 

@@ -42,7 +42,7 @@ constexpr inline std::chrono::nanoseconds k_NoUploadTimeSlice = std::chrono::nan
 struct ResourceContextCreateInfo
 {
     const rhi::RhiContext* Context{ nullptr };  ///< The initialized RHI context (Vulkan or WebGPU)
-    bool DeviceAddressesEnabled{ false };       ///< Whether this session needs device addresses enabled for buffers
+    bool DeviceAddressesEnabled{ false };       ///< Vulkan: gives every buffer with a shader storage usage a DeviceAddress. Needs the bufferDeviceAddress feature. WebGPU ignores it
     int32_t MaxFutures{ k_DefaultMaxFutures };  ///< The size of the future table. At least 2
     uint64_t StagingRingSize{ k_DefaultStagingRingSize };  ///< The bytes of the staging ring. At least k_MinStagingRingSize
     uint64_t UploadBytesPerTick{ k_DefaultUploadBytesPerTick };  ///< WebGPU: the most bytes written to the queue per Tick. At most StagingRingSize. Vulkan ignores it
@@ -705,6 +705,11 @@ public:
      * may query it.
      */
     [[nodiscard]] MemoryBudgetSnapshot MemoryBudgets() const noexcept;
+
+    /** @brief Returns true when every storage buffer of this context has a DeviceAddress. Initialize fixes the value, so any
+     *  thread can call this after it. Ask this and not the device: a context can have no addresses on a device that has the
+     *  feature. Always false on WebGPU. */
+    [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
 
 private:
     // the Vulkan-only placement calls reach the impl through these. see ResourcePlacement.hpp
