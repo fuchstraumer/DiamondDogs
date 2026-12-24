@@ -6,6 +6,7 @@
 #include "LoomKeys.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
+#include "math/MathDouble.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -23,8 +24,7 @@ namespace continuum::sphere
     {
         Invalid = 0,
         SpinPole = 1,
-        G2Earth = 2,
-        NoiseEarth = 3,
+        NoiseEarth = 2,
     };
 
     enum class AtlasPaletteKind : uint8_t
@@ -67,15 +67,6 @@ namespace continuum::sphere
         double VoronoiBeltSpread;  // Voronoi: per-edge width factor 2^(spread * u), u uniform in -1..1
     };
 
-    enum class CycleStyleKind : uint8_t
-    {
-        Invalid = 0,
-        Legacy = 1,
-        Dispersed = 2,
-        Ribbon = 3,
-        Cells = 4,
-    };
-
     // How the capture-time sea level is found (continuum README, "Sea level").
     enum class SeaLevelKind : uint8_t
     {
@@ -99,13 +90,6 @@ namespace continuum::sphere
         Invalid = 0,
         Assembled = 1,
         MatrixFree = 2,
-    };
-
-    struct Vec3d
-    {
-        double X;
-        double Y;
-        double Z;
     };
 
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
@@ -142,7 +126,7 @@ namespace continuum::sphere
     struct RiftEvent
     {
         double TimeMy;
-        Vec3d Center;
+        math::Double3 Center;
         double HeatPeak;
         double LengthKm;
         int32_t Segments;
@@ -151,8 +135,8 @@ namespace continuum::sphere
 
     struct MantleSourceSpec
     {
-        Vec3d Start;
-        Vec3d End;
+        math::Double3 Start;
+        math::Double3 End;
         double RadiusKm;
         double UpwellingKmPerMy;   // peak speed away from the source; negative for a downwelling
         double SwirlKmPerMy;       // peak speed around the source, counter-clockwise seen from above
@@ -160,7 +144,7 @@ namespace continuum::sphere
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
         double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
         double SwellKm;            // signed dynamic topography amplitude in km (> 0 plume swell, < 0 downwelling trough)
-        Vec3d DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
+        math::Double3 DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
         double DriftRadPerMy;      // angular drift rate in rad/My (0: stationary)
         double PulsePeriodMy;      // > 0: LFO pulse period in My (0: steady emission)
         double PulsePhaseMy;       // LFO phase offset in My
@@ -227,7 +211,6 @@ namespace continuum::sphere
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
-        CycleStyleKind CycleStyle;
         SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
         FineSmootherKind FineSmoother;
@@ -260,7 +243,7 @@ namespace continuum::sphere
         double CellAreaKm2;
         double DxKm;
         double MaxClosureErr;
-        std::vector<Vec3d> CellDirs;
+        std::vector<math::Double3> CellDirs;
         std::vector<float> CellPos;       // 4 floats/cell
         std::vector<uint32_t> CellEdges;  // 4 uint32s/cell
         std::vector<uint32_t> EdgeCells;  // 2 uint32s/edge

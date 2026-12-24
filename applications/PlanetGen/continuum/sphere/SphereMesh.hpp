@@ -7,15 +7,12 @@
 
 namespace continuum::sphere
 {
-    [[nodiscard]] Vec3d Add3(Vec3d a, Vec3d b) noexcept;
-    [[nodiscard]] Vec3d Sub3(Vec3d a, Vec3d b) noexcept;
-    [[nodiscard]] Vec3d Scale3(Vec3d a, double s) noexcept;
-    [[nodiscard]] double Dot3(Vec3d a, Vec3d b) noexcept;
-    [[nodiscard]] Vec3d Cross3(Vec3d a, Vec3d b) noexcept;
-    [[nodiscard]] double Len3(Vec3d a) noexcept;
-    [[nodiscard]] Vec3d Norm3(Vec3d a) noexcept;
-    [[nodiscard]] Vec3d ProjectTangent3(Vec3d v, Vec3d r) noexcept;
-    [[nodiscard]] double GeodesicKm(Vec3d a, Vec3d b) noexcept;
+    // Returns the +Z pole for a vector with no length.
+    [[nodiscard]] math::Double3 NormalizedOrPole(const math::Double3& vec) noexcept;
+    [[nodiscard]] math::Double3 ProjectToTangent(const math::Double3& vec, const math::Double3& up) noexcept;
+    // Returns from rotated by angle_rad towards the direction toward, which is normal to it.
+    [[nodiscard]] math::Double3 PointOnArc(const math::Double3& from, const math::Double3& toward, double angle_rad) noexcept;
+    [[nodiscard]] double GeodesicKm(const math::Double3& from, const math::Double3& to) noexcept;
 
     [[nodiscard]] SphereMeshData BuildSphereMesh(uint32_t order);
     [[nodiscard]] MultigridData BuildMultigridData(const SphereMeshData& fine);

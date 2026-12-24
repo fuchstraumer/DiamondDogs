@@ -62,8 +62,7 @@ namespace continuum::sphere
     constexpr double k_RuptureStretchFactor = 4.0;
 
     // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
-    constexpr double k_NoiseLandFraction = 0.30;
-    constexpr double k_NoiseCoastRampKm = 260.0;
+    constexpr double k_NoiseCoastRampKm = 160.0;
     constexpr double k_NoiseGain = 0.5;
     constexpr double k_NoiseLacunarity = 2.07;
     constexpr double k_NoiseWarpFreq = 2.2;
@@ -74,7 +73,7 @@ namespace continuum::sphere
     constexpr double k_NoiseDetailFreq = 4.5;
     constexpr int32_t k_NoiseDetailOctaves = 3;
     constexpr double k_NoiseMacroWeight = 0.72;
-    constexpr double k_NoiseProvinceFreq = 4.0;
+    constexpr double k_NoiseProvinceFreq = 5.5;
     constexpr int32_t k_NoiseProvinceOctaves = 3;
     constexpr double k_ExWKm = 10.0;
     constexpr double k_Argand = 3.0;
@@ -127,44 +126,20 @@ namespace continuum::sphere
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
 
-    // noise_earth mantle schedule: supercontinent cycles after Zhong et al. (2007, EPSL 261), each new gathering point
-    // 90 degrees from the last (orthoversion, Mitchell et al. 2012, Nature 482). Scene inputs that the README explains;
-    // speeds are peak drive speeds. A cycle lasts 400 to 600 My (Nance et al. 2014).
-    constexpr double k_CycleAssemblyMy = 200.0;
-    constexpr double k_CycleBreakupMy = 150.0;
-    constexpr double k_CycleFadeMy = 50.0;
-    constexpr double k_CycleSwitchRampMy = 1.0;
-    constexpr double k_CycleSutureArcDeg = 50.0;
-    constexpr double k_CycleSutureRadiusKm = 1000.0;
-    constexpr double k_CycleSutureKmPerMy = 40.0;
-    constexpr double k_CycleSutureSwirlKmPerMy = 10.0;
-    constexpr double k_CycleFarUpwellingRadiusKm = 3000.0;
-    constexpr double k_CycleFarUpwellingKmPerMy = 25.0;
-    constexpr double k_CycleRiftArcDeg = 60.0;
-    constexpr double k_CycleBreakupRadiusKm = 800.0;
-    constexpr double k_CycleBreakupKmPerMy = 35.0;
-    constexpr double k_CycleRingRadiusKm = 800.0;
-    constexpr double k_CycleRingKmPerMy = 30.0;
-    constexpr int32_t k_CycleRingArcs = 4;
-    // Breakup flood basalt: CAMP, about 3e6 km^3 in 1 to 2 My (Marzoli et al. 1999)
-    constexpr double k_CycleLipRadiusKm = 600.0;
-    constexpr double k_CycleLipKm3PerYr = 1.5;
-    constexpr double k_CycleLipDurationMy = 2.0;
-    // Upgrade 5.1 tectonicV2 flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
-    constexpr double k_CycleLipV2BreakupRadiusKm = 520.0;
-    constexpr double k_CycleLipV2BreakupThickKm = 7.5;
-    constexpr double k_CycleLipV2TrapRadiusKm = 430.0;
-    constexpr double k_CycleLipV2TrapThickKm = 6.2;
-    constexpr double k_CycleLipV2DurationMy = 1.5;
-    constexpr double k_CycleLipV2RampMy = 0.5;
-    constexpr double k_CycleLipV2Trait = 0.85;
+    // Ramp of a mantle source that switches on or off without a fade
+    constexpr double k_SourceSwitchRampMy = 1.0;
+    // Flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
+    constexpr double k_RiftLipRadiusKm = 520.0;
+    constexpr double k_RiftLipThickKm = 7.5;
+    constexpr double k_LipTrapRadiusKm = 430.0;
+    constexpr double k_LipTrapThickKm = 6.2;
+    constexpr double k_LipTrapDurationMy = 1.5;
+    constexpr double k_LipTrapRampMy = 0.5;
+    constexpr double k_LipTrapTrait = 0.85;
     // Hotspots: Hawaii supplies about 0.2 km^3/yr today (Robinson and Eakins 2006); global intraplate flux ~1.1 km^3/yr (Clift & Vannucchi 2009)
-    constexpr int32_t k_CycleHotspotCount = 3;
-    constexpr double k_CycleHotspotRadiusKm = 150.0;
-    constexpr double k_CycleHotspotKm3PerYr = 0.1;
-    constexpr int32_t k_CycleHotspotV2Count = 7;
-    constexpr double k_CycleHotspotV2RadiusKm = 95.0;
-    constexpr double k_CycleHotspotV2Km3PerYr = 0.07;
+    constexpr int32_t k_HotspotCount = 7;
+    constexpr double k_HotspotRadiusKm = 95.0;
+    constexpr double k_HotspotKm3PerYr = 0.07;
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
     // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).

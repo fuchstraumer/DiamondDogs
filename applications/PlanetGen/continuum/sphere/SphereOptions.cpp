@@ -77,7 +77,6 @@ namespace continuum::sphere
             .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Voronoi, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
             .HeatRift = HeatRiftSpec{ .Enabled = true, .Legacy = false, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
-            .CycleStyle = CycleStyleKind::Legacy,
             .SeaLevel = SeaLevelKind::Basin,
             .GalAssemble = GalAssembleKind::Direct,
             .FineSmoother = FineSmootherKind::Assembled,
@@ -115,10 +114,9 @@ namespace continuum::sphere
         CommandLine cmd(arguments);
         out_options.CommandLine = cmd.Echo();
 
-        constexpr std::array<NamedValue<SphereSceneKind>, 3> k_SceneChoices
+        constexpr std::array<NamedValue<SphereSceneKind>, 2> k_SceneChoices
         {
             NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
-            NamedValue<SphereSceneKind>{ "g2_earth", SphereSceneKind::G2Earth },
             NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
         };
         constexpr std::array<NamedValue<SolverKind>, 2> k_SolverChoices
@@ -137,13 +135,6 @@ namespace continuum::sphere
         {
             NamedValue<bool>{ "scheduled", false },
             NamedValue<bool>{ "heat", true },
-        };
-        constexpr std::array<NamedValue<CycleStyleKind>, 4> k_CycleStyleChoices
-        {
-            NamedValue<CycleStyleKind>{ "legacy", CycleStyleKind::Legacy },
-            NamedValue<CycleStyleKind>{ "dispersed", CycleStyleKind::Dispersed },
-            NamedValue<CycleStyleKind>{ "ribbon", CycleStyleKind::Ribbon },
-            NamedValue<CycleStyleKind>{ "cells", CycleStyleKind::Cells },
         };
         constexpr std::array<NamedValue<SeaLevelKind>, 3> k_SeaLevelChoices
         {
@@ -172,7 +163,6 @@ namespace continuum::sphere
             NamedValue<rhi::ValidationLayers>{ "full", rhi::ValidationLayers::Full },
         };
 
-        bool tectonicV2 = false;
         std::optional<std::array<double, 2>> dumpRawWindow;
         std::optional<std::array<int32_t, 2>> loomBarrierRange;
 
@@ -196,8 +186,6 @@ namespace continuum::sphere
 
         FlagSet tectonicFlags("Tectonics & Drive");
         tectonicFlags
-            .Choice("cycle-style", out_options.CycleStyle, std::span<const NamedValue<CycleStyleKind>>{ k_CycleStyleChoices }, "Supercontinent mantle cycle style.")
-            .Switch("tectonic-v2", tectonicV2, "Alias for --cycle-style=dispersed.")
             .Choice("sea-level", out_options.SeaLevel, std::span<const NamedValue<SeaLevelKind>>{ k_SeaLevelChoices }, "Capture-time sea level law.")
             .Value("basal-drag", out_options.BasalDragPaSPerM, "Pa*s/m", "Effective basal drag coefficient.")
             .Value("argand", out_options.Argand, ValueRange<double>{ 0.2, 20.0 }, "Ar", "Sheet Argand number.")
@@ -321,11 +309,6 @@ namespace continuum::sphere
         {
             PrintCliError(finishRes);
             return ParseOptionsResult::Error;
-        }
-
-        if (tectonicV2)
-        {
-            out_options.CycleStyle = CycleStyleKind::Dispersed;
         }
 
         if (dumpRawWindow.has_value())

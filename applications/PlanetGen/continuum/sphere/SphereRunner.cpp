@@ -11,7 +11,9 @@
 #include "SphereConstants.hpp"
 #include "SphereGpu.hpp"
 #include "SphereMesh.hpp"
+#include "MantleSources.hpp"
 #include "SphereScene.hpp"
+#include "SphereSurface.hpp"
 #include "SphereRifts.hpp"
 #include "Device.hpp"
 #include "FrameCapture.hpp"
@@ -44,6 +46,8 @@
 
 namespace continuum::sphere
 {
+    using math::Double3;
+
 namespace
 {
     struct ContinuumBicgRunContext
@@ -384,7 +388,7 @@ namespace
         frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
     }
 
-    // Initial volume and D9 fixed water volume (~30% land at start for Earth scene; sea level 0 for SpinPole)
+    // Initial volume and D9 fixed water volume (sea level at -0.5 km at the start)
     double v0 = 0.0;
 
     for (const float tVal : scene.T0)
@@ -394,9 +398,7 @@ namespace
 
     v0 *= mesh.CellAreaKm2;
 
-    const double initialSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
-        ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
-        : -0.5;
+    constexpr double initialSeaLevel = -0.5;
     std::vector<float> initialElev;
     ComputeElevationField(scene.T0, std::span<const float>{}, std::span<const float>{},
                           std::span<const float>{}, std::span<const float>{}, initialElev);
@@ -841,8 +843,7 @@ namespace
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
-            const bool useWaterVolumeSeaLevel = ((options.Scene == SphereSceneKind::G2Earth)
-                || (options.Scene == SphereSceneKind::NoiseEarth))
+            const bool useWaterVolumeSeaLevel = (options.Scene == SphereSceneKind::NoiseEarth)
                 && (options.SeaLevel != SeaLevelKind::Fixed);
             std::array<float, 16> arcBudgetVals{};
 
@@ -954,8 +955,8 @@ namespace
 
                     const RiftEvent& ev = heatRifts.Events.back();
                     std::cout << std::format("[heat rift] t={:.1f} My heat={:.2f} lat={:.1f} lon={:.1f} length={:.0f} km segments={} stiffness={:.2f}\n",
-                        ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.Z) * 180.0 / std::numbers::pi,
-                        std::atan2(ev.Center.Y, ev.Center.X) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+                        ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
+                        std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
                 }
                 else if (added > 0)
                 {
@@ -1691,8 +1692,8 @@ namespace
             {
                 const RiftEvent& ev = result.HeatRiftEvents[e];
                 json += std::format("{}{{\"t_my\": {:.2f}, \"heat\": {:.3f}, \"lat\": {:.2f}, \"lon\": {:.2f}, \"length_km\": {:.0f}, \"segments\": {}, \"stiffness\": {:.3f}}}",
-                    (e == 0u) ? "" : ", ", ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.Z) * 180.0 / std::numbers::pi,
-                    std::atan2(ev.Center.Y, ev.Center.X) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+                    (e == 0u) ? "" : ", ", ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
+                    std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
             }
 
             json += "],\n";
@@ -1877,15 +1878,15 @@ namespace
         }
 
         const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, k_PlanetRadiusKm * 1000.0);
-        const Vec3d ventDir = Norm3(spec.Start);
-        const uint64_t ventCell = geo::HealpixNestedIndex(math::Double3{ ventDir.X, ventDir.Y, ventDir.Z }, mesh.Order);
+        const Double3 ventDir = NormalizedOrPole(spec.Start);
+        const uint64_t ventCell = geo::HealpixNestedIndex(ventDir, mesh.Order);
         const double maxReachKm = 1.85 * spec.RadiusKm;
         constexpr double k_LavaSlopeMPerKm = 1.5;
         // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
         // flat crust run out as tongues instead of a disc
-        const Vec3d lobeRef = (std::abs(ventDir.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
-        const Vec3d lobeE1 = Norm3(Cross3(lobeRef, ventDir));
-        const Vec3d lobeE2 = Cross3(ventDir, lobeE1);
+        const Double3 lobeRef = (std::abs(ventDir.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
+        const Double3 lobeE1 = NormalizedOrPole(lobeRef.Cross(ventDir));
+        const Double3 lobeE2 = ventDir.Cross(lobeE1);
         std::array<double, 3> lobePhase{};
         uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
 
@@ -1900,9 +1901,9 @@ namespace
             phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
         }
 
-        const auto lobeFactor = [&](Vec3d dir) -> double
+        const auto lobeFactor = [&](Double3 dir) -> double
         {
-            const double theta = std::atan2(Dot3(dir, lobeE2), Dot3(dir, lobeE1));
+            const double theta = std::atan2(dir.Dot(lobeE2), dir.Dot(lobeE1));
             const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
                 + 0.30 * std::sin(3.0 * theta + lobePhase[1])
                 + 0.20 * std::sin(5.0 * theta + lobePhase[2]);

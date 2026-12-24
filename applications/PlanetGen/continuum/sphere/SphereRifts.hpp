@@ -13,7 +13,7 @@ namespace continuum::sphere
     struct HeatRiftState
     {
         uint32_t CoarseOrder;
-        std::vector<Vec3d> CoarseDirs;
+        std::vector<math::Double3> CoarseDirs;
         std::vector<double> Heat;
         double LastTimeMy;
         double LastRiftMy;

@@ -67,7 +67,6 @@ int main(int argc, char** argv)
                                                    options.CaptureEveryMy,
                                                    options.Seed,
                                                    options.LandFraction,
-                                                   options.CycleStyle,
                                                    options.CratonInteriorKm,
                                                    options.TerraneCount,
                                                    options.TraitField,
