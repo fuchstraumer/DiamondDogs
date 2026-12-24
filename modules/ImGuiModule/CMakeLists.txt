@@ -11,7 +11,9 @@ set(imgui_source_files
     "../../third_party/imgui/backends/imgui_impl_glfw.h"
     "../../third_party/imgui/backends/imgui_impl_glfw.cpp"
     "../../third_party/imgui/backends/imgui_impl_vulkan.h"
-    "../../third_party/imgui/backends/imgui_impl_vulkan.cpp")
+    "../../third_party/imgui/backends/imgui_impl_vulkan.cpp"
+    "../../third_party/imgui/misc/freetype/imgui_freetype.h"
+    "../../third_party/imgui/misc/freetype/imgui_freetype.cpp")
 
 source_group("imgui_ext" FILES ${imgui_source_files})
 
@@ -26,6 +28,10 @@ set_source_files_properties(${imgui_source_files} PROPERTIES SKIP_PRECOMPILE_HEA
 # every user must see the same imgui.h, so the define is public. It turns legacy argument orders into compile errors
 target_compile_definitions(imgui_module PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 
+# the font loader is FreeType (imgui_freetype), not stb_truetype: it hints glyphs to the pixel grid, so small text is
+# sharp. Public, so that every user sees the same ImFontConfig
+target_compile_definitions(imgui_module PUBLIC IMGUI_ENABLE_FREETYPE)
+
 # MSVC 19.44 and later miscompile ImDrawList::_AddRectTinyRounding() at /O2 (imgui #9651). The fix, e2a3de38, is in
 # no tag yet. /O1 does not unroll that loop. Remove this when the pin contains e2a3de38. clang is not affected
 if(DIAMOND_DOGS_COMPILER_IS_CL)
@@ -34,6 +40,7 @@ if(DIAMOND_DOGS_COMPILER_IS_CL)
 endif()
 
 target_link_libraries(imgui_module PUBLIC rhi_system glfw ${Vulkan_LIBRARY})
+target_link_libraries(imgui_module PRIVATE freetype)
 
 # users call ImGui:: directly, so the imgui folder is public
 target_include_directories(imgui_module PUBLIC
