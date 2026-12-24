@@ -4,6 +4,7 @@
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
+#include <span>
 
 // HEALPix (Gorski et al. 2005) in the nested scheme: 12 base faces of equal area, each split into Nside x Nside
 // pixels, Nside = 2^order. README.md explains the face coordinates and the conventions.
@@ -63,6 +64,14 @@ namespace geo
 
     [[nodiscard]] uint64_t HealpixNestedIndex(const math::Double3& direction, uint32_t order) noexcept;
     [[nodiscard]] math::Double3 HealpixPixelCenter(uint64_t index, uint32_t order) noexcept;
+
+    // All pixel centres of an order: out[index] has the bits of HealpixPixelCenter(index, order).
+    // out.size() is HealpixPixelCount(order).
+    void HealpixPixelCenters(uint32_t order, std::span<math::Double3> out) noexcept;
+
+    // The corner directions of one base face, row by row: out[y * (Nside + 1) + x] has the bits of
+    // HealpixFaceToDirection({ face, x / Nside, y / Nside }). out.size() is (Nside + 1)^2.
+    void HealpixFaceCorners(uint32_t face, uint32_t order, std::span<math::Double3> out) noexcept;
 
     // The 8 neighbours in the order W, NW, N, NE, E, SE, S, SW (face axes: W = -x, N = +y). k_HealpixNoNeighbor
     // marks the missing diagonal at the 8 face corners where only 3 faces meet.

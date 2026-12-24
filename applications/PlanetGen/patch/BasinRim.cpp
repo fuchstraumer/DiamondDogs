@@ -1,8 +1,11 @@
 #include "BasinRim.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -50,25 +53,95 @@ namespace planet::patch
         const float footPx = std::max(static_cast<float>(k_FootCells * cell_px), flatPx + 1.0f);
         int32_t raised = 0;
 
-        for (size_t i = 0u; i < count; ++i)
+        const math::IntVector8 noStep = math::IntVector8::Replicate(-1);
+        const math::IntVector8 firstCell = math::IntVector8::Zero();
+        const math::FloatVector8 foot = math::FloatVector8::Replicate(footPx);
+        const math::FloatVector8 slope = math::FloatVector8::Replicate(footPx - flatPx);
+        const math::FloatVector8 largest = math::FloatVector8::Replicate(std::numeric_limits<float>::max());
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
+        const math::FloatVector8 three = math::FloatVector8::Replicate(3.0f);
+
+        // a padded cell of the last group is beyond the reach, so it stays as it is
+        std::array<int32_t, 8> tailOceanSteps{};
+        std::array<int32_t, 8> tailBasinSteps{};
+        std::array<int32_t, 8> tailSource{};
+        std::array<float, 8> tailStart{};
+        tailOceanSteps.fill(-1);
+
+        for (size_t i = 0u; i < count; i += 8u)
         {
-            if (fromOcean.Steps[i] < 0 || fromBasin.Steps[i] < 0)
+            const size_t rest = std::min<size_t>(count - i, 8u);
+            const int32_t* oceanPtr = &fromOcean.Steps[i];
+            const int32_t* basinPtr = &fromBasin.Steps[i];
+            const int32_t* sourcePtr = &fromBasin.Source[i];
+            float* ioPtr = &io_start_m[i];
+
+            if (rest < 8u)
+            {
+                std::copy_n(oceanPtr, rest, tailOceanSteps.begin());
+                std::copy_n(basinPtr, rest, tailBasinSteps.begin());
+                std::copy_n(sourcePtr, rest, tailSource.begin());
+                std::copy_n(ioPtr, rest, tailStart.begin());
+                oceanPtr = tailOceanSteps.data();
+                basinPtr = tailBasinSteps.data();
+                sourcePtr = tailSource.data();
+                ioPtr = tailStart.data();
+            }
+
+            const math::IntVector8 oceanSteps = math::IntVector8::Load(oceanPtr);
+            const math::IntVector8 basinSteps = math::IntVector8::Load(basinPtr);
+            const math::VectorMask8 isNear = oceanSteps.CompareGreater(noStep) & basinSteps.CompareGreater(noStep);
+
+            // most cells are far from one of the two
+            if (isNear.LaneBits() == 0u)
             {
                 continue;
             }
 
-            const float rim = rim_m[static_cast<size_t>(fromBasin.Source[i])];
+            // a cell beyond the reach has no source, and reads cell 0 for nothing
+            const math::FloatVector8 rim = math::FloatVector8::Gather(rim_m.data(), math::IntVector8::Load(sourcePtr).Max(firstCell));
+            const math::FloatVector8 start = math::FloatVector8::Load(ioPtr);
             // The line of the ridge is as far from the ocean as from the basin.
-            const float offLine = 0.5f * static_cast<float>(std::abs(fromOcean.Steps[i] - fromBasin.Steps[i]));
+            const math::FloatVector8 offLine = half * math::FloatVector8::FromInt(oceanSteps - basinSteps).Abs();
+            const math::VectorMask8 isRaised = isNear & ~start.CompareGreaterOrEqual(rim) & ~offLine.CompareGreaterOrEqual(foot);
+            const math::FloatVector8 t = ((foot - offLine) / slope).Max(zero).Min(one);
+            const math::FloatVector8 ease = t * t * (three - (two * t));
 
-            if (io_start_m[i] >= rim || offLine >= footPx)
+            // std::lerp(start, rim, ease) for start < rim
+            const math::VectorMask8 crossesZero = start.CompareLessOrEqual(zero) & rim.CompareGreaterOrEqual(zero);
+            const math::FloatVector8 across = ease.MultiplyAdd(rim, (one - ease) * start);
+            const math::FloatVector8 along = math::Select(ease.CompareEqual(one), ease.MultiplyAdd(rim - start, start).Min(rim), rim);
+            const math::VectorMask8 isFinite = start.Abs().CompareLessOrEqual(largest) & rim.Abs().CompareLessOrEqual(largest);
+            math::Select(isRaised, start, math::Select(crossesZero, along, across)).Store(ioPtr);
+            const uint32_t oddBits = (isRaised & ~isFinite).LaneBits();
+
+            if (oddBits != 0u)
             {
-                continue;
+                std::array<float, 8> from{};
+                std::array<float, 8> to{};
+                std::array<float, 8> at{};
+                start.Store(from.data());
+                rim.Store(to.data());
+                ease.Store(at.data());
+
+                for (uint32_t bits = oddBits; bits != 0u; bits &= bits - 1u)
+                {
+                    const int32_t lane = std::countr_zero(bits);
+                    ioPtr[lane] = std::lerp(from[lane], to[lane], at[lane]);
+                }
             }
 
-            const float t = std::clamp((footPx - offLine) / (footPx - flatPx), 0.0f, 1.0f);
-            io_start_m[i] = std::lerp(io_start_m[i], rim, t * t * (3.0f - (2.0f * t)));
-            ++raised;
+            raised += std::popcount(isRaised.LaneBits());
+        }
+
+        // a group that raised nothing left the copy as it was
+        if (count % 8u != 0u)
+        {
+            const size_t done = count - (count % 8u);
+            std::copy_n(tailStart.begin(), count - done, &io_start_m[done]);
         }
 
         return raised;

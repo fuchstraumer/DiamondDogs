@@ -1,7 +1,9 @@
 #include "TerraneStrata.hpp"
 #include "PatchTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -81,10 +83,48 @@ namespace planet::patch
         frameCells(k_TerraneIdCount, 0.0),
         frameSums(k_TerraneIdCount)
     {
-        for (size_t cell = 0u; cell < absLatDeg.size(); ++cell)
+        // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from the north
+        // pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has the rest.
+        const int64_t nside = int64_t{ 1 } << healpix_order;
+        std::vector<float> ringLat(static_cast<size_t>(4 * nside));
+
+        for (int64_t ring = 1; ring < 4 * nside; ++ring)
         {
-            const math::Double3 center = geo::HealpixPixelCenter(cell, healpix_order);
-            absLatDeg[cell] = static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
+            const uint32_t face = (ring < 2 * nside) ? 0u : ((ring == 2 * nside) ? 4u : 8u);
+            const int64_t diagonal = ((2 + static_cast<int64_t>(face / 4u)) * nside) - ring - 1;
+            const int64_t x = std::min(diagonal, nside - 1);
+            const geo::HealpixFacePixel pixel
+            {
+                .Face = face,
+                .X = static_cast<uint32_t>(x),
+                .Y = static_cast<uint32_t>(diagonal - x),
+            };
+            const math::Double3 center = geo::HealpixPixelCenter(geo::HealpixFromFacePixel(pixel, healpix_order), healpix_order);
+            ringLat[static_cast<size_t>(ring)] = static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
+        }
+
+        const auto ringOfCell = [&](size_t cell) -> int32_t
+        {
+            const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(cell, healpix_order);
+            const int64_t southRing = 2 + static_cast<int64_t>(pixel.Face / 4u);
+            return static_cast<int32_t>((southRing * nside) - pixel.X - pixel.Y - 1);
+        };
+
+        // Nested indices are in Morton order, so in a group of 8 cells x + y goes up from the first cell like this.
+        const std::array<int32_t, 8> diagonalSteps{ 0, 1, 1, 2, 2, 3, 3, 4 };
+        const math::IntVector8 steps = math::IntVector8::Load(diagonalSteps.data());
+        size_t cell = 0u;
+
+        // a face of order 2 or more holds whole groups
+        for (; healpix_order >= 2u && cell < absLatDeg.size(); cell += 8u)
+        {
+            const math::IntVector8 rings = math::IntVector8::Replicate(ringOfCell(cell)) - steps;
+            math::FloatVector8::Gather(ringLat.data(), rings).Store(&absLatDeg[cell]);
+        }
+
+        for (; cell < absLatDeg.size(); ++cell)
+        {
+            absLatDeg[cell] = ringLat[static_cast<size_t>(ringOfCell(cell))];
         }
     }
 
@@ -98,29 +138,72 @@ namespace planet::patch
         std::ranges::fill(frameSums, TerranePast{});
         const float seaKm = static_cast<float>(sea_level_km);
 
-        for (size_t cell = 0u; cell < absLatDeg.size(); ++cell)
-        {
-            if (thickness_km[cell] <= k_CrustKm)
-            {
-                continue;
-            }
+        const math::FloatVector8 crustKm = math::FloatVector8::Replicate(k_CrustKm);
+        const math::FloatVector8 seaLevelKm = math::FloatVector8::Replicate(seaKm);
+        const math::FloatVector8 shelfTopKm = math::FloatVector8::Replicate(k_ShelfTopKm);
+        const math::FloatVector8 shelfFloorKm = math::FloatVector8::Replicate(k_ShelfFloorKm);
+        const math::FloatVector8 lowlandKm = math::FloatVector8::Replicate(k_LowlandKm);
+        const math::FloatVector8 warmLatDeg = math::FloatVector8::Replicate(k_WarmLatDeg);
+        const math::FloatVector8 desertLatDeg = math::FloatVector8::Replicate(k_DesertLatDeg);
 
-            const size_t id = static_cast<size_t>(terrane_id[cell]);
-            const float heightKm = elevation_km[cell] - seaKm;
-            const float latDeg = absLatDeg[cell];
-            const bool isShelf = heightKm < k_ShelfTopKm && heightKm > k_ShelfFloorKm;
-            const bool isDesert = heightKm >= k_ShelfTopKm && heightKm < k_LowlandKm && latDeg > k_DesertLatDeg && latDeg < k_WarmLatDeg;
-            TerranePast& past = frameSums[id];
-            frameCells[id] += 1.0;
-            past.ShelfMy += isShelf ? 1.0 : 0.0;
-            past.WarmShelfMy += (isShelf && latDeg < k_WarmLatDeg) ? 1.0 : 0.0;
-            past.DesertMy += isDesert ? 1.0 : 0.0;
+        // the settings of eight cells in lanes, and then one add per cell into its terrane
+        const auto addEight = [&](const float* ids, const float* thickness, const float* elevation, const float* lats)
+        {
+            const math::FloatVector8 height = math::FloatVector8::Load(elevation) - seaLevelKm;
+            const math::FloatVector8 lat = math::FloatVector8::Load(lats);
+            const math::VectorMask8 isWarm = lat.CompareLess(warmLatDeg);
+            const math::VectorMask8 isShelf = height.CompareLess(shelfTopKm) & height.CompareGreater(shelfFloorKm);
+            const math::VectorMask8 isDesert = height.CompareGreaterOrEqual(shelfTopKm) & height.CompareLess(lowlandKm) &
+                                               lat.CompareGreater(desertLatDeg) & isWarm;
+            const uint32_t shelfBits = isShelf.LaneBits();
+            const uint32_t warmShelfBits = (isShelf & isWarm).LaneBits();
+            const uint32_t desertBits = isDesert.LaneBits();
+
+            for (uint32_t bits = (~math::FloatVector8::Load(thickness).CompareLessOrEqual(crustKm)).LaneBits(); bits != 0u; bits &= bits - 1u)
+            {
+                const int32_t lane = std::countr_zero(bits);
+                const size_t id = static_cast<size_t>(ids[lane]);
+                TerranePast& past = frameSums[id];
+                frameCells[id] += 1.0;
+                past.ShelfMy += static_cast<double>((shelfBits >> lane) & 1u);
+                past.WarmShelfMy += static_cast<double>((warmShelfBits >> lane) & 1u);
+                past.DesertMy += static_cast<double>((desertBits >> lane) & 1u);
+            }
+        };
+
+        const size_t cellCount = absLatDeg.size();
+        size_t cell = 0u;
+
+        for (; cell + 8u <= cellCount; cell += 8u)
+        {
+            addEight(&terrane_id[cell], &thickness_km[cell], &elevation_km[cell], &absLatDeg[cell]);
         }
 
-        for (size_t id = 0u; id < k_TerraneIdCount; ++id)
+        if (cell < cellCount)
         {
-            if (frameCells[id] > 0.0)
+            // a padded cell has no crust, so it adds nothing
+            std::array<float, 8> ids{};
+            std::array<float, 8> thickness{};
+            std::array<float, 8> elevation{};
+            std::array<float, 8> lats{};
+            const size_t rest = cellCount - cell;
+            std::copy_n(&terrane_id[cell], rest, ids.begin());
+            std::copy_n(&thickness_km[cell], rest, thickness.begin());
+            std::copy_n(&elevation_km[cell], rest, elevation.begin());
+            std::copy_n(&absLatDeg[cell], rest, lats.begin());
+            addEight(ids.data(), thickness.data(), elevation.data(), lats.data());
+        }
+
+        // most ids have no cell, so four are skipped at once
+        static_assert(k_TerraneIdCount % 4u == 0u);
+
+        for (size_t first = 0u; first < k_TerraneIdCount; first += 4u)
+        {
+            const math::DoubleVector counts = math::DoubleVector::Load(&frameCells[first]);
+
+            for (uint32_t bits = counts.CompareGreater(math::DoubleVector::Zero()).LaneBits(); bits != 0u; bits &= bits - 1u)
             {
+                const size_t id = first + static_cast<size_t>(std::countr_zero(bits));
                 const double weight = span_my / frameCells[id];
                 sums[id].ShelfMy += weight * frameSums[id].ShelfMy;
                 sums[id].WarmShelfMy += weight * frameSums[id].WarmShelfMy;
@@ -325,39 +408,72 @@ namespace planet::patch
         const double strength = softness * k_SeamHalfWidthM / halfWidthM;
         const int32_t reach = static_cast<int32_t>(std::ceil(2.0 * halfWidthM / dx_m));
 
-        const auto isLand = [&](int32_t x, int32_t y) -> bool
-        {
-            return ocean.empty() || ocean[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)] <= 0.5f;
-        };
-
-        const auto idAt = [&](int32_t x, int32_t y) -> float
-        {
-            return terrane_id[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)];
-        };
+        // Copies with a margin of ocean, so a window of eight cells needs no bounds test.
+        const int32_t margin = std::min(reach, width);
+        const int32_t stride = width + (2 * margin) + 8;
+        std::vector<float> ids(static_cast<size_t>(stride) * static_cast<size_t>(height), 0.0f);
+        std::vector<float> water(ids.size(), 1.0f);
 
         for (int32_t y = 0; y < height; ++y)
         {
-            for (int32_t x = 0; x < width; ++x)
+            const size_t from = static_cast<size_t>(y) * static_cast<size_t>(width);
+            const size_t to = (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin);
+            std::copy_n(&terrane_id[from], width, &ids[to]);
+
+            if (ocean.empty())
             {
-                const float own = idAt(x, y);
-                int32_t nearest2 = std::numeric_limits<int32_t>::max();
+                std::fill_n(&water[to], width, 0.0f);
+            }
+            else
+            {
+                std::copy_n(&ocean[from], width, &water[to]);
+            }
+        }
+
+        const math::FloatVector8 landLimit = math::FloatVector8::Replicate(0.5f);
+        const math::IntVector8 none = math::IntVector8::Replicate(std::numeric_limits<int32_t>::max());
+
+        for (int32_t y = 0; y < height; ++y)
+        {
+            for (int32_t x = 0; x < width; x += 8)
+            {
+                const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin + x);
+
+                if (math::FloatVector8::Load(&water[at]).CompareLessOrEqual(landLimit).LaneBits() == 0u)
+                {
+                    continue;
+                }
+
+                // every lane has the same distance at one window offset
+                const math::FloatVector8 own = math::FloatVector8::Load(&ids[at]);
+                math::IntVector8 nearest = none;
 
                 for (int32_t oy = std::max(y - reach, 0); oy <= std::min(y + reach, height - 1); ++oy)
                 {
-                    for (int32_t ox = std::max(x - reach, 0); ox <= std::min(x + reach, width - 1); ++ox)
+                    const size_t first = (static_cast<size_t>(oy) * static_cast<size_t>(stride)) + static_cast<size_t>(x);
+
+                    for (int32_t ox = 0; ox <= 2 * margin; ++ox)
                     {
-                        if (idAt(ox, oy) != own && isLand(ox, oy))
-                        {
-                            nearest2 = std::min(nearest2, ((ox - x) * (ox - x)) + ((oy - y) * (oy - y)));
-                        }
+                        const size_t other = first + static_cast<size_t>(ox);
+                        const math::VectorMask8 isSeam = math::FloatVector8::Load(&ids[other]).CompareNotEqual(own) &
+                                                         math::FloatVector8::Load(&water[other]).CompareLessOrEqual(landLimit);
+                        const math::IntVector8 distance2 = math::IntVector8::Replicate(((ox - margin) * (ox - margin)) + ((oy - y) * (oy - y)));
+                        nearest = math::Select(isSeam, nearest, nearest.Min(distance2));
                     }
                 }
 
-                if (nearest2 != std::numeric_limits<int32_t>::max() && isLand(x, y))
+                std::array<int32_t, 8> nearest2{};
+                nearest.Store(nearest2.data());
+
+                // the lanes past the row end are in the margin, which is water
+                for (size_t lane = 0u; lane < 8u; ++lane)
                 {
-                    // the seam runs between the two cells
-                    const double distance = (std::sqrt(static_cast<double>(nearest2)) - 0.5) * dx_m / halfWidthM;
-                    factors[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)] = static_cast<float>(1.0 + (strength * std::exp(-distance * distance)));
+                    if (nearest2[lane] != std::numeric_limits<int32_t>::max() && water[at + lane] <= 0.5f)
+                    {
+                        // the seam runs between the two cells
+                        const double distance = (std::sqrt(static_cast<double>(nearest2[lane])) - 0.5) * dx_m / halfWidthM;
+                        factors[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x) + lane] = static_cast<float>(1.0 + (strength * std::exp(-distance * distance)));
+                    }
                 }
             }
         }

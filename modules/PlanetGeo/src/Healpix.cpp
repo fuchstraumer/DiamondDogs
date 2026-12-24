@@ -1,10 +1,12 @@
 #include "geo/Healpix.hpp"
+#include "math/MathBits.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <numbers>
 #include <utility>
+#include <vector>
 
 // Gorski et al. 2005, "HEALPix: a Framework for High Resolution Discretization and Fast Analysis of Data Distributed on
 // the Sphere", ApJ 622:759, and the continuous face map of Calabretta and Roukema 2007, MNRAS 381:865, as in the
@@ -46,34 +48,21 @@ namespace geo
             { 3, 0, 0 },
         }};
 
-        // puts the low 32 bits of value into the even bits of the result
-        [[nodiscard]] uint64_t SpreadBits(uint64_t value) noexcept
+        // The equatorial belt of one order. A point there has z and sin(theta) from its ring only, and its
+        // longitude from a whole number of 1 / Nside eighths of a turn
+        struct BeltTables
         {
-            value &= 0x00000000FFFFFFFFull;
-            value = (value | (value << 16u)) & 0x0000FFFF0000FFFFull;
-            value = (value | (value << 8u)) & 0x00FF00FF00FF00FFull;
-            value = (value | (value << 4u)) & 0x0F0F0F0F0F0F0F0Full;
-            value = (value | (value << 2u)) & 0x3333333333333333ull;
-            value = (value | (value << 1u)) & 0x5555555555555555ull;
-            return value;
-        }
+            // ring r, from Nside to 3 Nside (index r - Nside)
+            std::vector<double> Z;
+            std::vector<double> SinTheta;
+            // eighths e, from 0 to 8 Nside - 1
+            std::vector<double> CosPhi;
+            std::vector<double> SinPhi;
+        };
 
-        // collects the even bits of value into the low 32 bits of the result
-        [[nodiscard]] uint32_t CompactBits(uint64_t value) noexcept
-        {
-            value &= 0x5555555555555555ull;
-            value = (value | (value >> 1u)) & 0x3333333333333333ull;
-            value = (value | (value >> 2u)) & 0x0F0F0F0F0F0F0F0Full;
-            value = (value | (value >> 4u)) & 0x00FF00FF00FF00FFull;
-            value = (value | (value >> 8u)) & 0x0000FFFF0000FFFFull;
-            value = (value | (value >> 16u)) & 0x00000000FFFFFFFFull;
-            return static_cast<uint32_t>(value);
-        }
-
-        [[nodiscard]] double Fraction(double value) noexcept
-        {
-            return value - std::floor(value);
-        }
+        [[nodiscard]] BeltTables MakeBeltTables(int64_t nside);
+        [[nodiscard]] math::Double3 BeltDirection(const BeltTables& tables, int64_t nside, int64_t ring, int64_t eighths) noexcept;
+        [[nodiscard]] double Fraction(double value) noexcept;
     }
 
     HealpixFacePixel HealpixToFacePixel(uint64_t index, uint32_t order) noexcept
@@ -82,14 +71,14 @@ namespace geo
         return HealpixFacePixel
         {
             .Face = static_cast<uint32_t>(index >> (2u * order)),
-            .X = CompactBits(inFace),
-            .Y = CompactBits(inFace >> 1u),
+            .X = math::CompactBits(inFace),
+            .Y = math::CompactBits(inFace >> 1u),
         };
     }
 
     uint64_t HealpixFromFacePixel(const HealpixFacePixel& pixel, uint32_t order) noexcept
     {
-        const uint64_t inFace = SpreadBits(pixel.X) | (SpreadBits(pixel.Y) << 1u);
+        const uint64_t inFace = math::SpreadBits(pixel.X) | (math::SpreadBits(pixel.Y) << 1u);
         return (uint64_t{ pixel.Face } << (2u * order)) + inFace;
     }
 
@@ -262,8 +251,109 @@ namespace geo
         return HealpixFaceToDirection(point);
     }
 
+    void HealpixPixelCenters(uint32_t order, std::span<math::Double3> out) noexcept
+    {
+        const int64_t nside = int64_t{ 1 } << order;
+        const uint64_t area = uint64_t{ 1 } << (2u * order);
+        const double side = static_cast<double>(nside);
+        const BeltTables tables = MakeBeltTables(nside);
+
+        for (uint32_t face = 0u; face < k_HealpixFaceCount; ++face)
+        {
+            const uint64_t first = face * area;
+
+            for (uint64_t inFace = 0u; inFace < area; ++inFace)
+            {
+                const int64_t x = math::CompactBits(inFace);
+                const int64_t y = math::CompactBits(inFace >> 1u);
+                const int64_t ring = (k_FaceSouthRing[face] * nside) - x - y - 1;
+
+                if (ring > 3 * nside)
+                {
+                    // the south cap: written with its north twin
+                    continue;
+                }
+
+                if (ring < nside)
+                {
+                    const math::Double3 north = HealpixFaceToDirection(
+                        { face, (static_cast<double>(x) + 0.5) / side, (static_cast<double>(y) + 0.5) / side });
+                    const HealpixFacePixel twin
+                    {
+                        .Face = face + 8u,
+                        .X = static_cast<uint32_t>(nside - 1 - y),
+                        .Y = static_cast<uint32_t>(nside - 1 - x),
+                    };
+                    // face + 8 at (1 - y, 1 - x) has the same ring width and longitude, so only z changes sign
+                    out[first + inFace] = north;
+                    out[HealpixFromFacePixel(twin, order)] = math::Double3{ north.x, north.y, -north.z };
+                    continue;
+                }
+
+                out[first + inFace] = BeltDirection(tables, nside, ring, (k_FaceLongitude[face] * nside) + x - y);
+            }
+        }
+    }
+
+    void HealpixFaceCorners(uint32_t face, uint32_t order, std::span<math::Double3> out) noexcept
+    {
+        const int64_t nside = int64_t{ 1 } << order;
+        const double side = static_cast<double>(nside);
+        const BeltTables tables = MakeBeltTables(nside);
+        size_t corner = 0u;
+
+        for (int64_t y = 0; y <= nside; ++y)
+        {
+            for (int64_t x = 0; x <= nside; ++x)
+            {
+                const int64_t ring = (k_FaceSouthRing[face] * nside) - x - y;
+
+                if (ring < nside || ring > 3 * nside)
+                {
+                    out[corner] = HealpixFaceToDirection({ face, static_cast<double>(x) / side, static_cast<double>(y) / side });
+                }
+                else
+                {
+                    out[corner] = BeltDirection(tables, nside, ring, (k_FaceLongitude[face] * nside) + x - y);
+                }
+
+                ++corner;
+            }
+        }
+    }
+
     std::array<int64_t, 8> HealpixNeighbors8(uint64_t index, uint32_t order) noexcept
     {
+        // the even bits of a nested index are x, the odd bits y
+        constexpr uint64_t k_EvenBits = 0x5555555555555555ull;
+        constexpr uint64_t k_OddBits = 0xAAAAAAAAAAAAAAAAull;
+
+        const uint64_t inFaceMask = (uint64_t{ 1 } << (2u * order)) - 1ull;
+        const uint64_t x = index & inFaceMask & k_EvenBits;
+        const uint64_t y = index & inFaceMask & k_OddBits;
+
+        // inside a face, add and subtract 1 on one coordinate: the carry runs over the bits of the other one
+        if (x != 0u && y != 0u && x != (inFaceMask & k_EvenBits) && y != (inFaceMask & k_OddBits))
+        {
+            const uint64_t base = index & ~inFaceMask;
+            const uint64_t west = (x - 1u) & k_EvenBits;
+            const uint64_t east = ((x | k_OddBits) + 1u) & k_EvenBits;
+            const uint64_t south = (y - 1u) & k_OddBits;
+            const uint64_t north = ((y | k_EvenBits) + 1u) & k_OddBits;
+
+            return std::array<int64_t, 8>
+            {
+                static_cast<int64_t>(base | west | y),
+                static_cast<int64_t>(base | west | north),
+                static_cast<int64_t>(base | x | north),
+                static_cast<int64_t>(base | east | north),
+                static_cast<int64_t>(base | east | y),
+                static_cast<int64_t>(base | east | south),
+                static_cast<int64_t>(base | x | south),
+                static_cast<int64_t>(base | west | south),
+            };
+        }
+
         const int64_t nside = int64_t{ 1 } << order;
         const int64_t lastInFace = nside - 1;
         const HealpixFacePixel pixel = HealpixToFacePixel(index, order);
@@ -336,5 +426,69 @@ namespace geo
         }
 
         return neighbors;
+    }
+
+    namespace
+    {
+        BeltTables MakeBeltTables(int64_t nside)
+        {
+            const double side = static_cast<double>(nside);
+            // whole groups of 4; the entries past ring 3 Nside are not read
+            const size_t rings = (static_cast<size_t>(2 * nside + 1) + 3u) & ~size_t{ 3 };
+            const size_t turns = static_cast<size_t>(8 * nside);
+            BeltTables tables
+            {
+                .Z = std::vector<double>(rings),
+                .SinTheta = std::vector<double>(rings),
+                .CosPhi = std::vector<double>(turns),
+                .SinPhi = std::vector<double>(turns),
+            };
+
+            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+            const math::DoubleVector two = math::DoubleVector::Replicate(2.0);
+            const math::DoubleVector twoThirds = math::DoubleVector::Replicate(2.0 / 3.0);
+            const math::DoubleVector lanes{ 0.0, 1.0, 2.0, 3.0 };
+
+            for (size_t i = 0u; i < rings; i += 4u)
+            {
+                const math::DoubleVector ring = (math::DoubleVector::Replicate(static_cast<double>(nside + static_cast<int64_t>(i))) + lanes) / side;
+                const math::DoubleVector z = (two - ring) * twoThirds;
+                z.Store(&tables.Z[i]);
+                ((one - z) * (one + z)).Sqrt().Store(&tables.SinTheta[i]);
+            }
+
+            // std::cos and std::sin per entry: math::SinCos gives other bits
+            for (size_t e = 0u; e < turns; ++e)
+            {
+                const double phi = (0.25 * std::numbers::pi) * (static_cast<double>(e) / side);
+                tables.CosPhi[e] = std::cos(phi);
+                tables.SinPhi[e] = std::sin(phi);
+            }
+
+            return tables;
+        }
+
+        math::Double3 BeltDirection(const BeltTables& tables, int64_t nside, int64_t ring, int64_t eighths) noexcept
+        {
+            if (eighths < 0)
+            {
+                eighths += 8 * nside;
+            }
+
+            if (eighths >= 8 * nside)
+            {
+                eighths -= 8 * nside;
+            }
+
+            const size_t row = static_cast<size_t>(ring - nside);
+            const size_t turn = static_cast<size_t>(eighths);
+            const double sinTheta = tables.SinTheta[row];
+            return math::Double3(sinTheta * tables.CosPhi[turn], sinTheta * tables.SinPhi[turn], tables.Z[row]);
+        }
+
+        double Fraction(double value) noexcept
+        {
+            return value - std::floor(value);
+        }
     }
 }

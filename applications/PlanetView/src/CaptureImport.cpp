@@ -1,5 +1,8 @@
 #include "CaptureImport.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathBits.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -12,6 +15,20 @@ namespace planet_view
     namespace
     {
         constexpr double k_MetresPerKm = 1000.0;
+
+        // ElevationKm and BlendedElevationKm (CaptureImport.hpp), one cell per lane
+        [[nodiscard]] math::DoubleVector ElevationKm4(const ElevationLaw& law, math::DoubleVector thickness_km) noexcept;
+        [[nodiscard]] math::DoubleVector BlendedElevationKm4(const ElevationLaw& law,
+                                                             math::DoubleVector thickness_km,
+                                                             math::DoubleVector ocean_elevation_km,
+                                                             double blend_km) noexcept;
+
+        // One border texel of a face layer, copied from across the face edge
+        [[nodiscard]] float ApronTexel(std::span<const float> values,
+                                       uint32_t order,
+                                       uint32_t face,
+                                       int32_t px,
+                                       int32_t py) noexcept;
 
         [[nodiscard]] std::string FrameTimeList(const CaptureIndex& index)
         {
@@ -57,6 +74,59 @@ namespace planet_view
             }
 
             return values;
+        }
+
+        math::DoubleVector ElevationKm4(const ElevationLaw& law, math::DoubleVector thickness_km) noexcept
+        {
+            using math::DoubleVector;
+
+            const DoubleVector land = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
+            const math::VectorMaskD isLand = thickness_km.CompareGreater(DoubleVector::Replicate(law.LandEpsKm));
+            return math::Select(isLand, DoubleVector::Replicate(law.OceanFloorKm), land);
+        }
+
+        math::DoubleVector BlendedElevationKm4(const ElevationLaw& law,
+                                               math::DoubleVector thickness_km,
+                                               math::DoubleVector ocean_elevation_km,
+                                               double blend_km) noexcept
+        {
+            using math::DoubleVector;
+
+            // operand order keeps a NaN and a -0.0 as std::clamp does
+            const DoubleVector ratio = thickness_km / blend_km;
+            const DoubleVector u = DoubleVector::Replicate(1.0).Min(DoubleVector::Zero().Max(ratio));
+            const DoubleVector blend = u * u * (DoubleVector::Replicate(3.0) - u * 2.0);
+            const DoubleVector airy = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
+            const DoubleVector seamount = thickness_km.MultiplyAdd(DoubleVector::Replicate(law.ElevPerT), ocean_elevation_km);
+            return (airy - seamount).MultiplyAdd(blend, seamount);
+        }
+
+        float ApronTexel(std::span<const float> values, uint32_t order, uint32_t face, int32_t px, int32_t py) noexcept
+        {
+            // W, NW, N, NE, E, SE, S, SW, as HealpixNeighbors8 returns them, indexed by (dx + 1, dy + 1)
+            constexpr std::array<std::array<int32_t, 3>, 3> k_Slot{ { { 7, 0, 1 }, { 6, -1, 2 }, { 5, 4, 3 } } };
+
+            const int32_t side = 1 << order;
+            const int32_t x = std::clamp(px - 1, 0, side - 1);
+            const int32_t y = std::clamp(py - 1, 0, side - 1);
+            const int32_t dx = (px - 1 < 0) ? -1 : ((px - 1 >= side) ? 1 : 0);
+            const int32_t dy = (py - 1 < 0) ? -1 : ((py - 1 >= side) ? 1 : 0);
+            const geo::HealpixFacePixel pixel{ .Face = face,
+                                               .X = static_cast<uint32_t>(x),
+                                               .Y = static_cast<uint32_t>(y) };
+            const uint64_t index = geo::HealpixFromFacePixel(pixel, order);
+            const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(index, order);
+            const int64_t across = neighbours[k_Slot[dx + 1][dy + 1]];
+
+            if (across >= 0)
+            {
+                return values[static_cast<uint64_t>(across)];
+            }
+
+            // a face corner where only 3 faces meet: the mean of the two edge neighbours
+            const int64_t alongX = neighbours[k_Slot[dx + 1][1]];
+            const int64_t alongY = neighbours[k_Slot[1][dy + 1]];
+            return 0.5f * (values[static_cast<uint64_t>(alongX)] + values[static_cast<uint64_t>(alongY)]);
         }
     }
 
@@ -203,17 +273,15 @@ namespace planet_view
 
     double ElevationKm(const ElevationLaw& law, double thickness_km) noexcept
     {
-        return (thickness_km > law.LandEpsKm) ? (thickness_km - law.T0Km) * law.ElevPerT : law.OceanFloorKm;
+        return ElevationKm4(law, math::DoubleVector::Replicate(thickness_km)).x();
     }
 
     double BlendedElevationKm(const ElevationLaw& law, double thickness_km, double ocean_elevation_km,
                               double blend_km) noexcept
     {
-        const double u = std::clamp(thickness_km / blend_km, 0.0, 1.0);
-        const double blend = u * u * (3.0 - 2.0 * u);
-        const double airy = (thickness_km - law.T0Km) * law.ElevPerT;
-        const double seamount = ocean_elevation_km + thickness_km * law.ElevPerT;
-        return seamount + (airy - seamount) * blend;
+        const math::DoubleVector thickness = math::DoubleVector::Replicate(thickness_km);
+        const math::DoubleVector ocean = math::DoubleVector::Replicate(ocean_elevation_km);
+        return BlendedElevationKm4(law, thickness, ocean, blend_km).x();
     }
 
     std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame)
@@ -243,9 +311,13 @@ namespace planet_view
                 return std::unexpected(elevKm.error());
             }
 
-            for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
+            const math::DoubleVector seaLevel = math::DoubleVector::Replicate(seaLevelKm);
+
+            // the cell count is 12 * 4^order, so four lanes cover it with no tail
+            for (uint64_t cell = 0u; cell < index.CellCount; cell += 4u)
             {
-                field.Elevation_m[cell] = static_cast<float>((static_cast<double>((*elevKm)[cell]) - seaLevelKm) * k_MetresPerKm);
+                const math::DoubleVector elevationKm = math::DoubleVector::LoadFloat(elevKm->data() + cell);
+                ((elevationKm - seaLevel) * k_MetresPerKm).StoreFloat(field.Elevation_m.data() + cell);
             }
 
             return field;
@@ -303,22 +375,29 @@ namespace planet_view
             dyn_topo_km = std::move(*dynTopo);
         }
 
-        for (uint64_t cell = 0u; cell < index.CellCount; ++cell)
+        const math::DoubleVector seaLevel = math::DoubleVector::Replicate(seaLevelKm);
+        // local copies, so the stores below cannot alias them and force a reload per pass
+        const ElevationLaw law = index.Law;
+        const double blendKm = index.Ocean.has_value() ? index.Ocean->BlendKm : 0.0;
+
+        for (uint64_t cell = 0u; cell < index.CellCount; cell += 4u)
         {
-            const double t = static_cast<double>((*thickness_km)[cell]);
-            const double isostaticKm = ocean_km.empty()
-                ? ElevationKm(index.Law, t)
-                : BlendedElevationKm(index.Law, t, static_cast<double>(ocean_km[cell]), index.Ocean->BlendKm);
-            double elevationKm = flexure_km.empty()
-                ? isostaticKm
-                : isostaticKm + static_cast<double>(flexure_km[cell]);
+            const math::DoubleVector t = math::DoubleVector::LoadFloat(thickness_km->data() + cell);
+            math::DoubleVector elevationKm = ocean_km.empty()
+                ? ElevationKm4(law, t)
+                : BlendedElevationKm4(law, t, math::DoubleVector::LoadFloat(ocean_km.data() + cell), blendKm);
+
+            if (!flexure_km.empty())
+            {
+                elevationKm += math::DoubleVector::LoadFloat(flexure_km.data() + cell);
+            }
 
             if (!dyn_topo_km.empty())
             {
-                elevationKm += static_cast<double>(dyn_topo_km[cell]);
+                elevationKm += math::DoubleVector::LoadFloat(dyn_topo_km.data() + cell);
             }
 
-            field.Elevation_m[cell] = static_cast<float>((elevationKm - seaLevelKm) * k_MetresPerKm);
+            ((elevationKm - seaLevel) * k_MetresPerKm).StoreFloat(field.Elevation_m.data() + cell);
         }
 
         return field;
@@ -330,45 +409,47 @@ namespace planet_view
         const int32_t padded = side + 2;
         std::vector<float> layers(size_t{ geo::k_HealpixFaceCount } * padded * padded);
 
-        // W, NW, N, NE, E, SE, S, SW, as HealpixNeighbors8 returns them, indexed by (dx + 1, dy + 1)
-        constexpr std::array<std::array<int32_t, 3>, 3> k_Slot{ { { 7, 0, 1 }, { 6, -1, 2 }, { 5, 4, 3 } } };
+        // a nested index inside a face is SpreadBits(x) | SpreadBits(y) << 1, so one table serves both axes
+        std::vector<int32_t> spread(side);
+
+        for (int32_t i = 0; i < side; ++i)
+        {
+            spread[i] = static_cast<int32_t>(math::SpreadBits(static_cast<uint32_t>(i)));
+        }
 
         for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
         {
+            const float* faceValues = values.data() + size_t{ face } * side * side;
+            float* layer = layers.data() + size_t{ face } * padded * padded;
+
+            for (int32_t y = 0; y < side; ++y)
+            {
+                const int32_t rowBits = spread[y] << 1;
+                const math::IntVector8 rowLanes = math::IntVector8::Replicate(rowBits);
+                float* row = layer + (y + 1) * padded + 1;
+                int32_t x = 0;
+
+                for (; x + 8 <= side; x += 8)
+                {
+                    const math::IntVector8 cells = math::IntVector8::Load(spread.data() + x) | rowLanes;
+                    math::FloatVector8::Gather(faceValues, cells).Store(row + x);
+                }
+
+                // only faces narrower than one vector (orders 0 to 2) get here
+                for (; x < side; ++x)
+                {
+                    row[x] = faceValues[spread[x] | rowBits];
+                }
+            }
+
             for (int32_t py = 0; py < padded; ++py)
             {
-                for (int32_t px = 0; px < padded; ++px)
+                // the first and last rows are all apron, the others only at their two ends
+                const int32_t step = (py == 0 || py == padded - 1) ? 1 : side + 1;
+
+                for (int32_t px = 0; px < padded; px += step)
                 {
-                    const int32_t x = std::clamp(px - 1, 0, side - 1);
-                    const int32_t y = std::clamp(py - 1, 0, side - 1);
-                    const int32_t dx = (px - 1 < 0) ? -1 : ((px - 1 >= side) ? 1 : 0);
-                    const int32_t dy = (py - 1 < 0) ? -1 : ((py - 1 >= side) ? 1 : 0);
-                    const geo::HealpixFacePixel pixel{ .Face = face,
-                                                       .X = static_cast<uint32_t>(x),
-                                                       .Y = static_cast<uint32_t>(y) };
-                    const uint64_t index = geo::HealpixFromFacePixel(pixel, order);
-                    float value = values[index];
-
-                    if (dx != 0 || dy != 0)
-                    {
-                        const std::array<int64_t, 8> neighbours = geo::HealpixNeighbors8(index, order);
-                        const int64_t across = neighbours[k_Slot[dx + 1][dy + 1]];
-
-                        if (across >= 0)
-                        {
-                            value = values[static_cast<uint64_t>(across)];
-                        }
-                        else
-                        {
-                            // a face corner where only 3 faces meet: the mean of the two edge neighbours
-                            const int64_t alongX = neighbours[k_Slot[dx + 1][1]];
-                            const int64_t alongY = neighbours[k_Slot[1][dy + 1]];
-                            value = 0.5f * (values[static_cast<uint64_t>(alongX)] +
-                                            values[static_cast<uint64_t>(alongY)]);
-                        }
-                    }
-
-                    layers[(size_t{ face } * padded + py) * padded + px] = value;
+                    layer[py * padded + px] = ApronTexel(values, order, face, px, py);
                 }
             }
         }

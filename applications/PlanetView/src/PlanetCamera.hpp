@@ -11,8 +11,9 @@ namespace planet_view
     using Double4x4 = std::array<std::array<double, 4>, 4>;
     using Double3x3 = std::array<math::Double3, 3>;
 
+    [[nodiscard]] math::DoubleMatrix LoadMatrix(const Double4x4& matrix) noexcept;
     [[nodiscard]] Double4x4 Multiply(const Double4x4& lhs, const Double4x4& rhs) noexcept;
-    // Gauss-Jordan with partial pivoting. A singular matrix returns the zero matrix.
+    // A matrix with a zero determinant returns the zero matrix.
     [[nodiscard]] Double4x4 Inverse(const Double4x4& matrix) noexcept;
 
     // The local tangent frame at sea level below the camera: the frame the GPU draws in (+Y up)
@@ -68,14 +69,21 @@ namespace planet_view
     private:
         struct Basis
         {
-            math::Double3 Up;
-            math::Double3 East;
-            math::Double3 North;
+            math::DoubleVector Up;
+            math::DoubleVector East;
+            math::DoubleVector North;
         };
 
-        [[nodiscard]] static Basis basisAt(const math::Double3& up) noexcept;
-        [[nodiscard]] math::Double3 viewDirection() const noexcept;
-        [[nodiscard]] math::Double3 cameraUp() const noexcept;
+        // the camera's view direction and up vector, in the planet frame
+        struct ViewAxes
+        {
+            math::DoubleVector Forward;
+            math::DoubleVector Up;
+        };
+
+        [[nodiscard]] static Basis basisAt(math::DoubleVector up) noexcept;
+        [[nodiscard]] ViewAxes viewAxes() const noexcept;
+        [[nodiscard]] math::DoubleVector eyeBehind(math::DoubleVector view_forward) const noexcept;
         void clamp() noexcept;
 
         double radius;

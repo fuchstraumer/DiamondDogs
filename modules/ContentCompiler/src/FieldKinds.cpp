@@ -3,6 +3,7 @@
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
+#include "math/MathWide.hpp"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -146,9 +147,22 @@ namespace cc::field
                                                    right->Height));
         }
 
-        for (size_t index = 0; index < left->Samples.size(); ++index)
+        const size_t sampleCount = left->Samples.size();
+        float* leftSamples = left->Samples.data();
+        const float* rightSamples = right->Samples.data();
+        size_t index = 0;
+
+        for (; index + 8u <= sampleCount; index += 8u)
         {
-            left->Samples[index] += right->Samples[index];
+            const math::FloatVector8 sum =
+                math::FloatVector8::Load(leftSamples + index) + math::FloatVector8::Load(rightSamples + index);
+
+            sum.Store(leftSamples + index);
+        }
+
+        for (; index < sampleCount; ++index)
+        {
+            leftSamples[index] += rightSamples[index];
         }
 
         context.SetOutput(0, MakeFieldArtifact(*left));

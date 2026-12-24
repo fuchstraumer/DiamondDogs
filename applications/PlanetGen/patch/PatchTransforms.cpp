@@ -7,6 +7,7 @@
 #include "geo/Strata.hpp"
 #include "math/Math.hpp"
 #include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -61,6 +62,15 @@ namespace
         int32_t Count;
     };
 
+    // The stencils of a patch, one plane per tap. An unused tap has weight 0 and the first index.
+    struct StencilPlanes
+    {
+        std::array<std::vector<int32_t>, 4> Indices;
+        std::array<std::vector<float>, 4> Weights;
+        // cells with fewer than 4 taps: an exact hit on a pixel centre
+        std::vector<int32_t> ShortCells;
+    };
+
     [[nodiscard]] double FamilyFoldSusceptibility(std::string_view name) noexcept;
     [[nodiscard]] double FamilyFoldWavelengthKm(std::string_view name) noexcept;
     bool ReadFloatFrame(const std::filesystem::path& file_path,
@@ -77,13 +87,18 @@ namespace
                           int32_t stride,
                           std::vector<float>& out_values);
     [[nodiscard]] TangentBasis BuildTangentBasis(double center_lat_deg, double center_lon_deg) noexcept;
-    [[nodiscard]] BilinearStencil MakeHealpixStencil(const math::Double3& dir, uint32_t order) noexcept;
+    [[nodiscard]] uint64_t NestedIndexOfFacePoint(const geo::HealpixFacePoint& point,
+        uint32_t order) noexcept;
+    [[nodiscard]] BilinearStencil MakeHealpixStencil(const math::Double3& dir,
+                                                     const geo::HealpixFacePoint& point,
+                                                     uint32_t order) noexcept;
+    void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil);
     [[nodiscard]] std::vector<float> GaussianBlur2D(std::span<const float> src,
                                                     int32_t width,
                                                     int32_t height,
                                                     double sigma_px);
     [[nodiscard]] std::vector<float> SampleScalarField(std::span<const float> sphere_values,
-                                                       std::span<const BilinearStencil> stencils,
+                                                       const StencilPlanes& stencils,
                                                        int32_t width,
                                                        int32_t height,
                                                        double sigma_px);
@@ -267,34 +282,64 @@ namespace planet::patch
             elevNow.resize(static_cast<size_t>(out.CellCount));
             elevPrev.resize(static_cast<size_t>(out.CellCount));
 
-            for (int32_t i = 0; i < out.CellCount; ++i)
+            const math::DoubleVector t0Lanes = math::DoubleVector::Replicate(t0Km);
+            const math::DoubleVector perTLanes = math::DoubleVector::Replicate(elevPerT);
+            const math::DoubleVector floorLanes = math::DoubleVector::Replicate(oceanFloorKm);
+            const math::DoubleVector oneLanes = math::DoubleVector::Replicate(1.0);
+            const float blendKm = std::max(static_cast<float>(oceanBlendKm), 1e-6f);
+            const math::FloatVector8 blendSpan = math::FloatVector8::Replicate(blendKm);
+            const math::FloatVector8 zero8 = math::FloatVector8::Zero();
+            const math::FloatVector8 one8 = math::FloatVector8::Replicate(1.0f);
+            const math::FloatVector8 minusTwo8 = math::FloatVector8::Replicate(-2.0f);
+            const math::FloatVector8 three8 = math::FloatVector8::Replicate(3.0f);
+
+            // CellCount is 12 * 4^order, so there is no tail after the groups of 4
+            for (int32_t i = 0; i < out.CellCount; i += 4)
             {
-                const size_t idx = static_cast<size_t>(i);
-                const double tA = static_cast<double>(out.ThicknessKm[idx]);
-                const double tB = static_cast<double>(tPrevVec[idx]);
-                const double airyA = (tA - t0Km) * elevPerT;
-                const double airyB = (tB - t0Km) * elevPerT;
-                const double ocA = hasOceanElev ? static_cast<double>(oceanNow[idx]) : oceanFloorKm;
-                const double ocB = hasOceanElev ? static_cast<double>(oceanPrev[idx]) : oceanFloorKm;
-                const double bA = static_cast<double>(Smoothstep(0.0f, static_cast<float>(oceanBlendKm), static_cast<float>(tA)));
-                const double bB = static_cast<double>(Smoothstep(0.0f, static_cast<float>(oceanBlendKm), static_cast<float>(tB)));
-                double hA = ((ocA + tA * elevPerT) * (1.0 - bA)) + (airyA * bA);
-                double hB = ((ocB + tB * elevPerT) * (1.0 - bB)) + (airyB * bB);
+                // The smoothstep is float math, 8 lanes wide. The last group overlaps and computes the
+                // same values.
+                const int32_t wide = std::min(i, out.CellCount - 8);
+                math::FloatVector8 t = math::FloatVector8::Load(out.ThicknessKm.data() + wide) / blendSpan;
+                t = math::Select(t.CompareLess(zero8), t, zero8);
+                t = math::Select(t.CompareGreater(one8), t, one8);
+                std::array<float, 16> blend;
+                const math::FloatVector8 smoothA = t * t * minusTwo8.MultiplyAdd(t, three8);
+                smoothA.Store(blend.data());
+                t = math::FloatVector8::Load(tPrevVec.data() + wide) / blendSpan;
+                t = math::Select(t.CompareLess(zero8), t, zero8);
+                t = math::Select(t.CompareGreater(one8), t, one8);
+                const math::FloatVector8 smoothB = t * t * minusTwo8.MultiplyAdd(t, three8);
+                smoothB.Store(blend.data() + 8);
+
+                const math::DoubleVector tA = math::DoubleVector::LoadFloat(out.ThicknessKm.data() + i);
+                const math::DoubleVector tB = math::DoubleVector::LoadFloat(tPrevVec.data() + i);
+                const math::DoubleVector airyA = (tA - t0Lanes) * perTLanes;
+                const math::DoubleVector airyB = (tB - t0Lanes) * perTLanes;
+                const math::DoubleVector ocA = hasOceanElev
+                    ? math::DoubleVector::LoadFloat(oceanNow.data() + i)
+                    : floorLanes;
+                const math::DoubleVector ocB = hasOceanElev
+                    ? math::DoubleVector::LoadFloat(oceanPrev.data() + i)
+                    : floorLanes;
+                const math::DoubleVector bA = math::DoubleVector::LoadFloat(blend.data() + (i - wide));
+                const math::DoubleVector bB = math::DoubleVector::LoadFloat(blend.data() + 8 + (i - wide));
+                math::DoubleVector hA = tA.MultiplyAdd(perTLanes, ocA).MultiplyAdd(oneLanes - bA, airyA * bA);
+                math::DoubleVector hB = tB.MultiplyAdd(perTLanes, ocB).MultiplyAdd(oneLanes - bB, airyB * bB);
 
                 if (hasFlex)
                 {
-                    hA += static_cast<double>(flexNow[idx]);
-                    hB += static_cast<double>(flexPrev[idx]);
+                    hA += math::DoubleVector::LoadFloat(flexNow.data() + i);
+                    hB += math::DoubleVector::LoadFloat(flexPrev.data() + i);
                 }
 
                 if (hasDyn)
                 {
-                    hA += static_cast<double>(dynNow[idx]);
-                    hB += static_cast<double>(dynPrev[idx]);
+                    hA += math::DoubleVector::LoadFloat(dynNow.data() + i);
+                    hB += math::DoubleVector::LoadFloat(dynPrev.data() + i);
                 }
 
-                elevNow[idx] = static_cast<float>(hA);
-                elevPrev[idx] = static_cast<float>(hB);
+                hA.StoreFloat(elevNow.data() + i);
+                hB.StoreFloat(elevPrev.data() + i);
             }
         }
 
@@ -337,7 +382,18 @@ namespace planet::patch
             const float seaRise = static_cast<float>(nextJson.value("sea_level_km", -0.5) - seaNow);
             const float invNextMy = static_cast<float>(1.0 / std::max(nextJson.value("t_my", 0.0) - tNow, 1.0e-6));
 
-            for (size_t i = 0u; i < elevNext.size(); ++i)
+            const math::FloatVector8 riseLanes = math::FloatVector8::Replicate(seaRise);
+            const math::FloatVector8 invLanes = math::FloatVector8::Replicate(invNextMy);
+            size_t i = 0u;
+
+            for (; i + 8u <= elevNext.size(); i += 8u)
+            {
+                const math::FloatVector8 rise = math::FloatVector8::Load(elevNext.data() + i) -
+                    math::FloatVector8::Load(elevNow.data() + i);
+                ((rise - riseLanes) * invLanes).Store(elevNext.data() + i);
+            }
+
+            for (; i < elevNext.size(); ++i)
             {
                 elevNext[i] = (elevNext[i] - elevNow[i] - seaRise) * invNextMy;
             }
@@ -380,19 +436,27 @@ namespace planet::patch
         ReadChannelFrame(archive, run_dir, "lip", lipFile, chosenFrame, out.CellCount, 1, out.LipKm);
 
         out.KMult.resize(static_cast<size_t>(out.CellCount), 1.0f);
-        for (int32_t i = 0; i < out.CellCount; ++i)
+        if (hasDamage)
         {
-            const size_t idx = static_cast<size_t>(i);
-            const double tVal = static_cast<double>(out.ThicknessKm[idx]);
-            double dmgMult = 1.0;
+            const math::DoubleVector zero = math::DoubleVector::Zero();
+            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+            const math::DoubleVector full = math::DoubleVector::Replicate(k_DamageFull);
+            const math::DoubleVector gain = math::DoubleVector::Replicate(k_DamageWeakest - 1.0);
+            const math::DoubleVector thinnest = math::DoubleVector::Replicate(1e-6);
 
-            if (hasDamage && tVal > 1e-6)
+            // CellCount is 12 * 4^order, so there is no tail
+            for (int32_t i = 0; i < out.CellCount; i += 4)
             {
-                const double dmgFrac = std::clamp((static_cast<double>(damage[idx]) / tVal) / k_DamageFull, 0.0, 1.0);
-                dmgMult = 1.0 + ((k_DamageWeakest - 1.0) * dmgFrac);
+                const math::DoubleVector thickness =
+                    math::DoubleVector::LoadFloat(out.ThicknessKm.data() + i);
+                math::DoubleVector fraction =
+                    (math::DoubleVector::LoadFloat(damage.data() + i) / thickness) / full;
+                fraction = math::Select(fraction.CompareLess(zero), fraction, zero);
+                fraction = math::Select(fraction.CompareGreater(one), fraction, one);
+                const math::DoubleVector multiplier = gain.MultiplyAdd(fraction, one);
+                const math::VectorMaskD isThick = thickness.CompareGreater(thinnest);
+                math::Select(isThick, one, multiplier).StoreFloat(out.KMult.data() + i);
             }
-
-            out.KMult[idx] = static_cast<float>(dmgMult);
         }
 
         // Optional structural & tectonic layers
@@ -816,7 +880,14 @@ namespace planet::patch
 
         patch.LatDeg.resize(static_cast<size_t>(cellCount));
         patch.LonDeg.resize(static_cast<size_t>(cellCount));
-        std::vector<BilinearStencil> stencils(static_cast<size_t>(cellCount));
+        StencilPlanes stencils;
+
+        for (size_t tap = 0u; tap < 4u; ++tap)
+        {
+            stencils.Indices[tap].resize(static_cast<size_t>(cellCount));
+            stencils.Weights[tap].resize(static_cast<size_t>(cellCount));
+        }
+
         std::vector<int32_t> nearestPix(static_cast<size_t>(cellCount));
 
         const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
@@ -854,8 +925,10 @@ namespace planet::patch
                     const size_t idx = static_cast<size_t>(row * fullPx + col + lane);
                     patch.LatDeg[idx] = static_cast<float>(std::asin(std::clamp(dir.z, -1.0, 1.0)) * k_RadToDeg);
                     patch.LonDeg[idx] = static_cast<float>(std::atan2(dir.y, dir.x) * k_RadToDeg);
-                    stencils[idx] = MakeHealpixStencil(dir, frame.Order);
-                    nearestPix[idx] = static_cast<int32_t>(geo::HealpixNestedIndex(dir, frame.Order));
+                    const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                    const BilinearStencil stencil = MakeHealpixStencil(dir, point, frame.Order);
+                    StoreStencil(stencils, row * fullPx + col + lane, stencil);
+                    nearestPix[idx] = static_cast<int32_t>(NestedIndexOfFacePoint(point, frame.Order));
                 }
             }
 
@@ -873,8 +946,9 @@ namespace planet::patch
                 const size_t idx = static_cast<size_t>(row * fullPx + col);
                 patch.LatDeg[idx] = static_cast<float>(std::asin(std::clamp(dir.z, -1.0, 1.0)) * k_RadToDeg);
                 patch.LonDeg[idx] = static_cast<float>(std::atan2(dir.y, dir.x) * k_RadToDeg);
-                stencils[idx] = MakeHealpixStencil(dir, frame.Order);
-                nearestPix[idx] = static_cast<int32_t>(geo::HealpixNestedIndex(dir, frame.Order));
+                const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                StoreStencil(stencils, row * fullPx + col, MakeHealpixStencil(dir, point, frame.Order));
+                nearestPix[idx] = static_cast<int32_t>(NestedIndexOfFacePoint(point, frame.Order));
             }
         }
 
@@ -922,11 +996,30 @@ namespace planet::patch
 
         if (spec.UseL0ConnectedOcean && !frame.ConnectedOcean.empty())
         {
-            for (int32_t i = 0; i < cellCount; ++i)
+            const math::FloatVector8 zero = math::FloatVector8::Zero();
+            const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+            int32_t i = 0;
+
+            for (; i + 8 <= cellCount; i += 8)
+            {
+                // there is no byte gather, so the lanes are read one by one
+                std::array<uint8_t, 8> l0Ocean;
+
+                for (int32_t lane = 0; lane < 8; ++lane)
+                {
+                    const int32_t pixel = nearestPix[static_cast<size_t>(i + lane)];
+                    l0Ocean[static_cast<size_t>(lane)] = frame.ConnectedOcean[static_cast<size_t>(pixel)];
+                }
+
+                const math::VectorMask8 isOcean = math::VectorMask8::LoadBytes(l0Ocean.data()) &
+                    math::FloatVector8::Load(patch.StartM.data() + i).CompareLessOrEqual(zero);
+                math::Select(isOcean, zero, one).Store(rawOcean.data() + i);
+            }
+
+            for (; i < cellCount; ++i)
             {
                 const size_t idx = static_cast<size_t>(i);
-                const int32_t hpIdx = nearestPix[idx];
-                const bool l0Ocean = frame.ConnectedOcean[static_cast<size_t>(hpIdx)] != 0u;
+                const bool l0Ocean = frame.ConnectedOcean[static_cast<size_t>(nearestPix[idx])] != 0u;
                 rawOcean[idx] = (patch.StartM[idx] <= 0.0f && l0Ocean) ? 1.0f : 0.0f;
             }
 
@@ -992,22 +1085,39 @@ namespace planet::patch
                 std::vector<float> qCos(static_cast<size_t>(frame.CellCount), 0.0f);
                 std::vector<float> qSin(static_cast<size_t>(frame.CellCount), 0.0f);
 
-                for (int32_t i = 0; i < frame.CellCount; ++i)
-                {
-                    const size_t idx = static_cast<size_t>(i);
-                    const double stX = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 0u]);
-                    const double stY = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 1u]);
-                    const double stZ = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 2u]);
-                    const double sx = stX * basis.East.x + stY * basis.East.y + stZ * basis.East.z;
-                    const double sy = stX * basis.North.x + stY * basis.North.y + stZ * basis.North.z;
-                    const double s2 = sx * sx + sy * sy;
+                const math::DoubleVector eastX = math::DoubleVector::Replicate(basis.East.x);
+                const math::DoubleVector eastY = math::DoubleVector::Replicate(basis.East.y);
+                const math::DoubleVector eastZ = math::DoubleVector::Replicate(basis.East.z);
+                const math::DoubleVector northX = math::DoubleVector::Replicate(basis.North.x);
+                const math::DoubleVector northY = math::DoubleVector::Replicate(basis.North.y);
+                const math::DoubleVector northZ = math::DoubleVector::Replicate(basis.North.z);
+                const math::DoubleVector zero = math::DoubleVector::Zero();
+                const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+                const math::DoubleVector two = math::DoubleVector::Replicate(2.0);
+                const math::DoubleVector shortest = math::DoubleVector::Replicate(1e-8);
+                const math::IntVector4 stride = math::IntVector4::Replicate(3);
+                const float* strike = frame.FoldStrikeXyz.data();
 
-                    if (s2 > 1e-8)
-                    {
-                        const double w = std::clamp(1.0 - static_cast<double>(frame.FoldShortening[idx]), 0.0, 1.0);
-                        qCos[idx] = static_cast<float>(w * (sx * sx - sy * sy) / s2);
-                        qSin[idx] = static_cast<float>(w * (2.0 * sx * sy) / s2);
-                    }
+                // CellCount is 12 * 4^order, so there is no tail
+                for (int32_t i = 0; i < frame.CellCount; i += 4)
+                {
+                    const math::IntVector4 at = math::IntVector4{ i, i + 1, i + 2, i + 3 } * stride;
+                    const math::DoubleVector stX = math::DoubleVector::GatherFloat(strike, at);
+                    const math::DoubleVector stY = math::DoubleVector::GatherFloat(strike + 1, at);
+                    const math::DoubleVector stZ = math::DoubleVector::GatherFloat(strike + 2, at);
+                    const math::DoubleVector sx = stZ.MultiplyAdd(eastZ, stX.MultiplyAdd(eastX, stY * eastY));
+                    const math::DoubleVector sy =
+                        stZ.MultiplyAdd(northZ, stX.MultiplyAdd(northX, stY * northY));
+                    const math::DoubleVector s2 = sx.MultiplyAdd(sx, sy * sy);
+                    math::DoubleVector w =
+                        one - math::DoubleVector::LoadFloat(frame.FoldShortening.data() + i);
+                    w = math::Select(w.CompareLess(zero), w, zero);
+                    w = math::Select(w.CompareGreater(one), w, one);
+                    const math::VectorMaskD hasStrike = s2.CompareGreater(shortest);
+                    const math::DoubleVector cosine = w * sx.MultiplyAdd(sx, -(sy * sy)) / s2;
+                    const math::DoubleVector sine = w * (two * sx * sy) / s2;
+                    math::Select(hasStrike, zero, cosine).StoreFloat(qCos.data() + i);
+                    math::Select(hasStrike, zero, sine).StoreFloat(qSin.data() + i);
                 }
 
                 const std::vector<float> qCosP = SampleScalarField(qCos, stencils, fullPx, fullPx, sigmaPx);
@@ -1113,20 +1223,48 @@ namespace planet::patch
         {
             patch.TerraneId.resize(static_cast<size_t>(cellCount));
 
-            for (int32_t i = 0; i < cellCount; ++i)
+            const math::DoubleVector cellM = math::DoubleVector::Replicate(dxM);
+            const math::DoubleVector halfCellM = math::DoubleVector::Replicate(0.5 * dxM);
+            const math::DoubleVector originX = math::DoubleVector::Replicate(patch.OriginXM);
+            const math::DoubleVector originY = math::DoubleVector::Replicate(patch.OriginYM);
+            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+
+            // the lanes past the last cell are computed and not used
+            for (int32_t first = 0; first < cellCount; first += 4)
             {
-                const std::array<double, 2> place{ patch.OriginXM + (static_cast<double>(i % fullPx) * dxM), patch.OriginYM + (static_cast<double>(i / fullPx) * dxM) };
-                const std::array<double, 2> bent = geo::BendStrataEdge(place, std::numeric_limits<double>::infinity(), k_BendCells * dxM);
-                const double gx = (bent[0] + (0.5 * dxM)) * 1.0e-3 * invEarthR;
-                const double gy = -(bent[1] + (0.5 * dxM)) * 1.0e-3 * invEarthR;
-                const math::Double3 rawDir{
-                    basis.Center.x + gx * basis.East.x + gy * basis.North.x,
-                    basis.Center.y + gx * basis.East.y + gy * basis.North.y,
-                    basis.Center.z + gx * basis.East.z + gy * basis.North.z,
+                const math::IntVector4 cells = math::IntVector4{ 0, 1, 2, 3 } + math::IntVector4::Replicate(first);
+                std::array<int32_t, 4> cell{};
+                cells.Store(cell.data());
+                const math::IntVector4 columns{ cell[0] % fullPx, cell[1] % fullPx, cell[2] % fullPx, cell[3] % fullPx };
+                const math::IntVector4 rows{ cell[0] / fullPx, cell[1] / fullPx, cell[2] / fullPx, cell[3] / fullPx };
+                const std::array<math::DoubleVector, 2> place
+                {
+                    math::DoubleVector::FromInt(columns).MultiplyAdd(cellM, originX),
+                    math::DoubleVector::FromInt(rows).MultiplyAdd(cellM, originY),
                 };
-                const double invLen = 1.0 / std::sqrt(rawDir.x * rawDir.x + rawDir.y * rawDir.y + rawDir.z * rawDir.z);
-                const BilinearStencil stencil = MakeHealpixStencil(math::Double3{ rawDir.x * invLen, rawDir.y * invLen, rawDir.z * invLen }, frame.Order);
-                patch.TerraneId[static_cast<size_t>(i)] = HeaviestId(frame.TerraneId, stencil);
+                const std::array<math::DoubleVector, 2> bent =
+                    geo::BendStrataEdge4(place, std::numeric_limits<double>::infinity(), k_BendCells * dxM);
+                const math::DoubleVector gx = (bent[0] + halfCellM) * 1.0e-3 * invEarthR;
+                const math::DoubleVector gy = -(bent[1] + halfCellM) * 1.0e-3 * invEarthR;
+                const math::DoubleVector3x4 rawDir = north4.MultiplyAdd(gy, east4.MultiplyAdd(gx, center4));
+                const math::DoubleVector length2 =
+                    rawDir.z.MultiplyAdd(rawDir.z, rawDir.x.MultiplyAdd(rawDir.x, rawDir.y * rawDir.y));
+                const math::DoubleVector3x4 dirs = rawDir * (one / length2.Sqrt());
+                math::Double4 dirX;
+                math::Double4 dirY;
+                math::Double4 dirZ;
+                dirs.x.Store(&dirX.x);
+                dirs.y.Store(&dirY.x);
+                dirs.z.Store(&dirZ.x);
+
+                for (int32_t lane = 0; lane < std::min(cellCount - first, 4); ++lane)
+                {
+                    const size_t at = static_cast<size_t>(lane);
+                    const math::Double3 dir{ dirX[at], dirY[at], dirZ[at] };
+                    const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                    const BilinearStencil stencil = MakeHealpixStencil(dir, point, frame.Order);
+                    patch.TerraneId[static_cast<size_t>(first + lane)] = HeaviestId(frame.TerraneId, stencil);
+                }
             }
         }
 
@@ -1181,7 +1319,8 @@ namespace planet::patch
                 const double invLen = 1.0 / std::sqrt(rawDir.x * rawDir.x + rawDir.y * rawDir.y + rawDir.z * rawDir.z);
                 const math::Double3 dir{ rawDir.x * invLen, rawDir.y * invLen, rawDir.z * invLen };
 
-                const BilinearStencil st = MakeHealpixStencil(dir, frame.Order);
+                const BilinearStencil st =
+                    MakeHealpixStencil(dir, geo::HealpixDirectionToFace(dir), frame.Order);
                 double hKm = 0.0;
 
                 for (int32_t k = 0; k < st.Count; ++k)
@@ -1264,31 +1403,41 @@ namespace planet::patch
 
         for (int32_t row = 1; row < ctxPx - 1; ++row)
         {
-            for (int32_t col = 1; col < ctxPx - 1; ++col)
+            // ctxPx is at least 8. The last group overlaps the one before it and finds the same receivers.
+            for (int32_t next = 1; next < ctxPx - 1; next += 4)
             {
-                const int32_t idx = row * ctxPx + col;
-                const double hSelf = filled[static_cast<size_t>(idx)];
-                int32_t bestNb = parent[static_cast<size_t>(idx)];
-                double bestSlope = 0.0;
+                const int32_t idx = row * ctxPx + std::min(next, ctxPx - 5);
+                const math::DoubleVector hSelf = math::DoubleVector::Load(filled.data() + idx);
+                const math::IntVector4 group{ idx, idx + 1, idx + 2, idx + 3 };
+                const math::DoubleVector cells = math::DoubleVector::FromInt(group);
+                // indices in double lanes are exact, and the select then needs no narrower mask
+                math::DoubleVector bestNb =
+                    math::DoubleVector::FromInt(math::IntVector4::Load(parent.data() + idx));
+                math::DoubleVector bestSlope = math::DoubleVector::Zero();
 
                 for (int32_t k = 0; k < 8; ++k)
                 {
-                    const int32_t nIdx = (row + k_Dy8[static_cast<size_t>(k)]) * ctxPx + (col + k_Dx8[static_cast<size_t>(k)]);
-                    const double drop = hSelf - filled[static_cast<size_t>(nIdx)];
-
-                    if (drop > 0.0)
-                    {
-                        const double slope = drop / k_Dist8[static_cast<size_t>(k)];
-
-                        if (slope > bestSlope)
-                        {
-                            bestSlope = slope;
-                            bestNb = nIdx;
-                        }
-                    }
+                    const int32_t offset =
+                        k_Dy8[static_cast<size_t>(k)] * ctxPx + k_Dx8[static_cast<size_t>(k)];
+                    const math::DoubleVector drop =
+                        hSelf - math::DoubleVector::Load(filled.data() + idx + offset);
+                    const math::DoubleVector dist =
+                        math::DoubleVector::Replicate(k_Dist8[static_cast<size_t>(k)]);
+                    const math::DoubleVector slope = drop / dist;
+                    // bestSlope is never below 0, so a greater slope is a real drop
+                    const math::VectorMaskD isSteeper = slope.CompareGreater(bestSlope);
+                    bestSlope = math::Select(isSteeper, bestSlope, slope);
+                    const math::DoubleVector there =
+                        cells + math::DoubleVector::Replicate(static_cast<double>(offset));
+                    bestNb = math::Select(isSteeper, bestNb, there);
                 }
 
-                receiver[static_cast<size_t>(idx)] = bestNb;
+                bestNb.StoreInt32(receiver.data() + idx);
+            }
+
+            for (int32_t col = 1; col < ctxPx - 1; ++col)
+            {
+                const int32_t bestNb = receiver[static_cast<size_t>(row * ctxPx + col)];
 
                 if (bestNb >= 0)
                 {
@@ -1430,12 +1579,22 @@ namespace planet::patch
         const std::vector<float> seams = SeamFactors(io_patch.TerraneId, io_patch.Ocean, io_patch.Width, io_patch.Height, io_patch.DxM, spec.SeamSoftness);
         std::vector<int32_t> ids(cellCount);
 
+        size_t idCount = 0u;
+
         for (size_t i = 0u; i < cellCount; ++i)
         {
             io_patch.KMult[i] *= seams[i];
-            ids[i] = static_cast<int32_t>(io_patch.TerraneId[i]);
+            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
+
+            // neighbours mostly share an id, so we keep one of each run and the sort stays small
+            if (idCount == 0u || ids[idCount - 1u] != id)
+            {
+                ids[idCount] = id;
+                ++idCount;
+            }
         }
 
+        ids.resize(idCount);
         std::ranges::sort(ids);
         ids.erase(std::ranges::unique(ids).begin(), ids.end());
         const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
@@ -1460,7 +1619,23 @@ namespace planet::patch
 
         if (!io_patch.FoldCoherence.empty())
         {
-            for (size_t i = 0u; i < cellCount; ++i)
+            const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
+            size_t i = 0u;
+
+            for (; i + 8u <= cellCount; i += 8u)
+            {
+                const math::FloatVector8 toEast =
+                    math::FloatVector8::Load(io_patch.FoldStrikeEast.data() + i);
+                const math::FloatVector8 toSouth =
+                    -math::FloatVector8::Load(io_patch.FoldStrikeNorth.data() + i);
+                const math::FloatVector8 coherence =
+                    math::FloatVector8::Load(io_patch.FoldCoherence.data() + i);
+                const math::FloatVector8 difference = toEast.MultiplyAdd(toEast, -(toSouth * toSouth));
+                (coherence * difference).Store(directions.Cos2.data() + i);
+                (coherence * two * toEast * toSouth).Store(directions.Sin2.data() + i);
+            }
+
+            for (; i < cellCount; ++i)
             {
                 const float toEast = io_patch.FoldStrikeEast[i];
                 const float toSouth = -io_patch.FoldStrikeNorth[i];
@@ -1471,10 +1646,19 @@ namespace planet::patch
 
         io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
         io_patch.CoverM.resize(cellCount);
+        int32_t lastId = ids.empty() ? 0 : ids.front();
+        size_t slot = 0u;
 
         for (size_t i = 0u; i < cellCount; ++i)
         {
-            const size_t slot = static_cast<size_t>(std::ranges::lower_bound(ids, static_cast<int32_t>(io_patch.TerraneId[i])) - ids.begin());
+            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
+
+            if (id != lastId)
+            {
+                lastId = id;
+                slot = static_cast<size_t>(std::ranges::lower_bound(ids, id) - ids.begin());
+            }
+
             const double fillKm = io_patch.BasinFillKm.empty() ? 0.0 : static_cast<double>(io_patch.BasinFillKm[i]);
             const double lavaKm = io_patch.LipKm.empty() ? 0.0 : static_cast<double>(io_patch.LipKm[i]);
             const double wornKm = io_patch.ExhumationKm.empty() ? 0.0 : static_cast<double>(io_patch.ExhumationKm[i]);
@@ -1732,12 +1916,22 @@ namespace
         return TangentBasis{ center, east, north };
     }
 
-    BilinearStencil MakeHealpixStencil(const math::Double3& dir, uint32_t order) noexcept
+    uint64_t NestedIndexOfFacePoint(const geo::HealpixFacePoint& point, uint32_t order) noexcept
     {
-        const geo::HealpixFacePoint fp = geo::HealpixDirectionToFace(dir);
+        const double nside = static_cast<double>(uint64_t{ 1 } << order);
+        const uint32_t last = static_cast<uint32_t>((uint64_t{ 1 } << order) - 1u);
+        const uint32_t x = std::min(static_cast<uint32_t>(point.X * nside), last);
+        const uint32_t y = std::min(static_cast<uint32_t>(point.Y * nside), last);
+        return geo::HealpixFromFacePixel({ point.Face, x, y }, order);
+    }
+
+    BilinearStencil MakeHealpixStencil(const math::Double3& dir,
+                                       const geo::HealpixFacePoint& point,
+                                       uint32_t order) noexcept
+    {
         const int32_t nside = 1 << static_cast<int32_t>(order);
-        const double fx = fp.X * static_cast<double>(nside) - 0.5;
-        const double fy = fp.Y * static_cast<double>(nside) - 0.5;
+        const double fx = point.X * static_cast<double>(nside) - 0.5;
+        const double fy = point.Y * static_cast<double>(nside) - 0.5;
         const int32_t x0 = static_cast<int32_t>(std::floor(fx));
         const int32_t y0 = static_cast<int32_t>(std::floor(fy));
 
@@ -1749,10 +1943,13 @@ namespace
             const uint32_t uy0 = static_cast<uint32_t>(y0);
             BilinearStencil st{};
             st.Count = 4;
-            st.Indices[0] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0, uy0 }, order));
-            st.Indices[1] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0 + 1u, uy0 }, order));
-            st.Indices[2] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0, uy0 + 1u }, order));
-            st.Indices[3] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0 + 1u, uy0 + 1u }, order));
+            st.Indices[0] = static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0, uy0 }, order));
+            st.Indices[1] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0 + 1u, uy0 }, order));
+            st.Indices[2] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0, uy0 + 1u }, order));
+            st.Indices[3] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0 + 1u, uy0 + 1u }, order));
             st.Weights[0] = (1.0f - tx) * (1.0f - ty);
             st.Weights[1] = tx * (1.0f - ty);
             st.Weights[2] = (1.0f - tx) * ty;
@@ -1761,7 +1958,7 @@ namespace
         }
 
         // Cross-face seam fallback: inverse-distance weighted average of the 4 nearest neighbors among self + 8-ring
-        const uint64_t selfPix = geo::HealpixNestedIndex(dir, order);
+        const uint64_t selfPix = NestedIndexOfFacePoint(point, order);
         const std::array<int64_t, 8> nbrs = geo::HealpixNeighbors8(selfPix, order);
         std::array<std::pair<double, int32_t>, 9> candidates{};
         int32_t candCount = 0;
@@ -1826,6 +2023,22 @@ namespace
         return st;
     }
 
+    void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil)
+    {
+        for (int32_t tap = 0; tap < 4; ++tap)
+        {
+            const bool isUsed = tap < stencil.Count;
+            const size_t plane = static_cast<size_t>(tap);
+            io_planes.Indices[plane][static_cast<size_t>(cell)] = stencil.Indices[isUsed ? plane : 0u];
+            io_planes.Weights[plane][static_cast<size_t>(cell)] = isUsed ? stencil.Weights[plane] : 0.0f;
+        }
+
+        if (stencil.Count < 4)
+        {
+            io_planes.ShortCells.push_back(cell);
+        }
+    }
+
     std::vector<float> GaussianBlur2D(std::span<const float> src,
                                       int32_t width,
                                       int32_t height,
@@ -1859,107 +2072,107 @@ namespace
             kernel[static_cast<size_t>(k)] *= invKSum;
         }
 
-        std::vector<float> tmp(count, 0.0f);
-        std::vector<float> dst(count, 0.0f);
-
-        // Horizontal pass: scalar edge margins + 4-wide SIMD interior
-        const int32_t xSimdStart = std::min(radius, width);
-        const int32_t xSimdEnd = std::max(xSimdStart, width - radius);
+        // tmp has rows of whole groups of 8, so that neither pass has a tail
+        const int32_t stride = (width + 7) & ~7;
+        std::vector<float> tmp(static_cast<size_t>(stride) * static_cast<size_t>(height));
+        std::vector<float> dst(count);
+        // one source row with its edge values repeated on both sides
+        std::vector<float> padded(static_cast<size_t>(stride + 2 * radius));
 
         for (int32_t y = 0; y < height; ++y)
         {
             const float* srcRow = src.data() + static_cast<size_t>(y * width);
-            float* tmpRow = tmp.data() + static_cast<size_t>(y * width);
+            float* tmpRow = tmp.data() + static_cast<size_t>(y * stride);
+            std::fill(padded.begin(), padded.begin() + radius, srcRow[0]);
+            std::copy(srcRow, srcRow + width, padded.begin() + radius);
+            std::fill(padded.begin() + radius + width, padded.end(), srcRow[width - 1]);
 
-            for (int32_t x = 0; x < xSimdStart; ++x)
+            for (int32_t x = 0; x < stride; x += 8)
             {
-                float acc = 0.0f;
+                math::FloatVector8 acc = math::FloatVector8::Zero();
 
-                for (int32_t d = -radius; d <= radius; ++d)
+                for (int32_t tap = 0; tap < kLen; ++tap)
                 {
-                    acc += kernel[static_cast<size_t>(d + radius)] * srcRow[std::clamp(x + d, 0, width - 1)];
-                }
-
-                tmpRow[x] = acc;
-            }
-
-            int32_t x = xSimdStart;
-
-            for (; x + 4 <= xSimdEnd; x += 4)
-            {
-                math::Vector acc{ 0.0f };
-
-                for (int32_t d = -radius; d <= radius; ++d)
-                {
-                    const math::Vector wVec{ kernel[static_cast<size_t>(d + radius)] };
-                    acc = math::Vector::Load(srcRow + x + d).MultiplyAdd(wVec, acc);
+                    const math::FloatVector8 weight =
+                        math::FloatVector8::Replicate(kernel[static_cast<size_t>(tap)]);
+                    acc = math::FloatVector8::Load(padded.data() + x + tap).MultiplyAdd(weight, acc);
                 }
 
                 acc.Store(tmpRow + x);
             }
-
-            for (; x < width; ++x)
-            {
-                float acc = 0.0f;
-
-                for (int32_t d = -radius; d <= radius; ++d)
-                {
-                    acc += kernel[static_cast<size_t>(d + radius)] * srcRow[std::clamp(x + d, 0, width - 1)];
-                }
-
-                tmpRow[x] = acc;
-            }
         }
 
-        // Vertical pass: outer tap loop d, inner contiguous 4-wide SIMD across x so each row streams once through L1D
+        // Vertical pass: outer tap loop d, inner contiguous SIMD across x so each row streams once through
+        // L1D
+        std::vector<float> sum(static_cast<size_t>(stride));
+
         for (int32_t y = 0; y < height; ++y)
         {
-            float* dstRow = dst.data() + static_cast<size_t>(y * width);
+            std::fill(sum.begin(), sum.end(), 0.0f);
 
             for (int32_t d = -radius; d <= radius; ++d)
             {
                 const int32_t sy = std::clamp(y + d, 0, height - 1);
-                const float w = kernel[static_cast<size_t>(d + radius)];
-                const math::Vector wVec{ w };
-                const float* tmpRow = tmp.data() + static_cast<size_t>(sy * width);
-                int32_t x = 0;
+                const float tapWeight = kernel[static_cast<size_t>(d + radius)];
+                const math::FloatVector8 weight = math::FloatVector8::Replicate(tapWeight);
+                const float* tmpRow = tmp.data() + static_cast<size_t>(sy * stride);
 
-                for (; x + 4 <= width; x += 4)
+                for (int32_t x = 0; x < stride; x += 8)
                 {
-                    const math::Vector cur = math::Vector::Load(dstRow + x);
-                    math::Vector::Load(tmpRow + x).MultiplyAdd(wVec, cur).Store(dstRow + x);
-                }
-
-                for (; x < width; ++x)
-                {
-                    dstRow[x] += w * tmpRow[x];
+                    const math::FloatVector8 cur = math::FloatVector8::Load(sum.data() + x);
+                    math::FloatVector8::Load(tmpRow + x).MultiplyAdd(weight, cur).Store(sum.data() + x);
                 }
             }
+
+            std::copy(sum.begin(), sum.begin() + width, dst.begin() + static_cast<size_t>(y * width));
         }
 
         return dst;
     }
 
     std::vector<float> SampleScalarField(std::span<const float> sphere_values,
-                                         std::span<const BilinearStencil> stencils,
+                                         const StencilPlanes& stencils,
                                          int32_t width,
                                          int32_t height,
                                          double sigma_px)
     {
         const int32_t count = width * height;
         std::vector<float> raw(static_cast<size_t>(count), 0.0f);
+        int32_t i = 0;
 
-        for (int32_t i = 0; i < count; ++i)
+        for (; i + 8 <= count; i += 8)
         {
-            const BilinearStencil& st = stencils[static_cast<size_t>(i)];
+            math::FloatVector8 acc = math::FloatVector8::Zero();
+
+            for (size_t tap = 0u; tap < 4u; ++tap)
+            {
+                const math::IntVector8 index = math::IntVector8::Load(stencils.Indices[tap].data() + i);
+                const math::FloatVector8 weight = math::FloatVector8::Load(stencils.Weights[tap].data() + i);
+                acc = weight.MultiplyAdd(math::FloatVector8::Gather(sphere_values.data(), index), acc);
+            }
+
+            acc.Store(raw.data() + i);
+        }
+
+        for (; i < count; ++i)
+        {
             float acc = 0.0f;
 
-            for (int32_t k = 0; k < st.Count; ++k)
+            for (size_t tap = 0u; tap < 4u; ++tap)
             {
-                acc += st.Weights[static_cast<size_t>(k)] * sphere_values[static_cast<size_t>(st.Indices[static_cast<size_t>(k)])];
+                const int32_t index = stencils.Indices[tap][static_cast<size_t>(i)];
+                const float weight = stencils.Weights[tap][static_cast<size_t>(i)];
+                acc += weight * sphere_values[static_cast<size_t>(index)];
             }
 
             raw[static_cast<size_t>(i)] = acc;
+        }
+
+        // Do these again with their one tap: an unused tap of weight 0 gives NaN where the value is infinite.
+        for (const int32_t cell : stencils.ShortCells)
+        {
+            const int32_t index = stencils.Indices[0][static_cast<size_t>(cell)];
+            raw[static_cast<size_t>(cell)] = sphere_values[static_cast<size_t>(index)] + 0.0f;
         }
 
         return GaussianBlur2D(raw, width, height, sigma_px);

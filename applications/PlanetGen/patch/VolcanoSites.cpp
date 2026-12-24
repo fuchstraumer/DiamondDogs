@@ -2,9 +2,12 @@
 #include "PatchTypes.hpp"
 #include "geo/Healpix.hpp"
 #include "geo/Strata.hpp"
+#include "math/MathBits.hpp"
 #include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -108,7 +111,7 @@ namespace
     // Many small ones, few large ones
     [[nodiscard]] double VolumeBetween(const std::array<double, 2>& range, double pick) noexcept;
     [[nodiscard]] math::Double3 MoveOnSphere(const math::Double3& from, double distance_km, double angle) noexcept;
-    [[nodiscard]] std::array<math::Double3, 4> HealpixPixelCenters4(
+    [[nodiscard]] math::DoubleVector3x4 HealpixPixelCenters4(
         const std::array<uint64_t, 4>& indices,
         uint32_t order) noexcept;
     [[nodiscard]] bool IsCloseToKept(
@@ -211,42 +214,30 @@ namespace
         return math::FromDoubleVector<math::Double3>(moved.Normalize<3>());
     }
 
-    std::array<math::Double3, 4> HealpixPixelCenters4(
+    math::DoubleVector3x4 HealpixPixelCenters4(
         const std::array<uint64_t, 4>& indices,
         uint32_t order) noexcept
     {
         const double invNside = 1.0 / static_cast<double>(uint64_t{ 1 } << order);
+        const uint64_t inFaceMask = (uint64_t{ 1 } << (2u * order)) - 1u;
         std::array<uint32_t, 4> faces{};
         std::array<double, 4> x{};
         std::array<double, 4> y{};
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {
-            const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(indices[lane], order);
-            faces[lane] = pixel.Face;
-            x[lane] = (static_cast<double>(pixel.X) + 0.5) * invNside;
-            y[lane] = (static_cast<double>(pixel.Y) + 0.5) * invNside;
+            // geo::HealpixToFacePixel, inline
+            const uint64_t inFace = indices[lane] & inFaceMask;
+            faces[lane] = static_cast<uint32_t>(indices[lane] >> (2u * order));
+            x[lane] = static_cast<double>(math::CompactBits(inFace));
+            y[lane] = static_cast<double>(math::CompactBits(inFace >> 1u));
         }
 
-        const math::DoubleVector3x4 dirs = geo::HealpixFaceToDirection4(
-            faces,
-            math::DoubleVector::Load(x.data()),
-            math::DoubleVector::Load(y.data()));
-
-        std::array<double, 4> outX{};
-        std::array<double, 4> outY{};
-        std::array<double, 4> outZ{};
-        dirs.x.Store(outX.data());
-        dirs.y.Store(outY.data());
-        dirs.z.Store(outZ.data());
-
-        return std::array<math::Double3, 4>
-        {
-            math::Double3{ outX[0], outY[0], outZ[0] },
-            math::Double3{ outX[1], outY[1], outZ[1] },
-            math::Double3{ outX[2], outY[2], outZ[2] },
-            math::Double3{ outX[3], outY[3], outZ[3] },
-        };
+        const math::DoubleVector half = math::DoubleVector::Replicate(0.5);
+        const math::DoubleVector scale = math::DoubleVector::Replicate(invNside);
+        return geo::HealpixFaceToDirection4(faces,
+                                            (math::DoubleVector::Load(x.data()) + half) * scale,
+                                            (math::DoubleVector::Load(y.data()) + half) * scale);
     }
 
     bool IsCloseToKept(
@@ -295,15 +286,40 @@ namespace
 
         std::vector<Candidate> candidates;
 
-        for (int32_t cell = 0; cell < frame.CellCount; ++cell)
-        {
-            const size_t i = static_cast<size_t>(cell);
-            const VolcanoSource source = static_cast<VolcanoSource>(std::lround(frame.VolcSource[i]));
-            const double age = frame.TimeMy - static_cast<double>(frame.LastEruptionMy[i]);
+        // the sources that RuleOf has a rule for
+        const math::IntVector8 arc = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::Arc));
+        const math::IntVector8 spot = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::HotSpot));
+        const math::IntVector8 rift = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::Rift));
+        const math::IntVector8 enumBits = math::IntVector8::Replicate(0xFF);
+        const math::DoubleVector now = math::DoubleVector::Replicate(frame.TimeMy);
+        const math::DoubleVector activeMy = math::DoubleVector::Replicate(k_ActiveMy);
 
-            if (RuleOf(source, frame.ThicknessKm[i]) != nullptr && age <= k_ActiveMy)
+        for (int32_t cell = 0; cell < frame.CellCount; cell += 8)
+        {
+            // a HEALPix count is at least 12; when it is not a multiple of 8, the last group overlaps
+            const int32_t base = std::min(cell, frame.CellCount - 8);
+            // as std::lround and the cast to the 8-bit enum
+            const math::IntVector8 source =
+                math::FloatVector8::Load(frame.VolcSource.data() + base).RoundHalfAway().ToInt() & enumBits;
+            const math::VectorMask8 hasRule =
+                source.CompareEqual(arc) | source.CompareEqual(spot) | source.CompareEqual(rift);
+            const uint32_t ruleBits = hasRule.LaneBits() & (0xFFu << (cell - base));
+
+            if (ruleBits == 0u)
             {
-                candidates.push_back(Candidate{ .Order = Pick(cell, 1u), .Cell = cell });
+                continue;
+            }
+
+            const float* lastEruption = frame.LastEruptionMy.data() + base;
+            const math::DoubleVector ageLow = now - math::DoubleVector::LoadFloat(lastEruption);
+            const math::DoubleVector ageHigh = now - math::DoubleVector::LoadFloat(lastEruption + 4);
+            const uint32_t activeBits = ageLow.CompareLessOrEqual(activeMy).LaneBits() |
+                (ageHigh.CompareLessOrEqual(activeMy).LaneBits() << 4u);
+
+            for (uint32_t bits = ruleBits & activeBits; bits != 0u; bits &= bits - 1u)
+            {
+                const int32_t active = base + std::countr_zero(bits);
+                candidates.push_back(Candidate{ .Order = Pick(active, 1u), .Cell = active });
             }
         }
 
@@ -314,7 +330,11 @@ namespace
         std::ranges::sort(candidates, comesFirst);
 
         const int32_t candidateCount = static_cast<int32_t>(std::ssize(candidates));
-        std::vector<math::Double3> directions(static_cast<size_t>(candidateCount));
+        // rounded up to whole batches, so that each batch stores its lanes in place
+        const size_t directionCount = static_cast<size_t>((candidateCount + 3) & ~3);
+        std::vector<double> directionX(directionCount);
+        std::vector<double> directionY(directionCount);
+        std::vector<double> directionZ(directionCount);
 
         for (int32_t base = 0; base < candidateCount; base += 4)
         {
@@ -326,12 +346,10 @@ namespace
                 batch[static_cast<size_t>(lane)] = static_cast<uint64_t>(candidates[static_cast<size_t>(base + lane)].Cell);
             }
 
-            const std::array<math::Double3, 4> batchDirs = HealpixPixelCenters4(batch, frame.Order);
-
-            for (int32_t lane = 0; lane < count; ++lane)
-            {
-                directions[static_cast<size_t>(base + lane)] = batchDirs[static_cast<size_t>(lane)];
-            }
+            const math::DoubleVector3x4 batchDirs = HealpixPixelCenters4(batch, frame.Order);
+            batchDirs.x.Store(directionX.data() + base);
+            batchDirs.y.Store(directionY.data() + base);
+            batchDirs.z.Store(directionZ.data() + base);
         }
 
         std::vector<KeptChunk> keptChunks;
@@ -350,7 +368,8 @@ namespace
             const size_t i = static_cast<size_t>(candidate.Cell);
             const VolcanoSource source = static_cast<VolcanoSource>(std::lround(frame.VolcSource[i]));
             const SiteRule* rule = RuleOf(source, frame.ThicknessKm[i]);
-            const math::Double3& direction = directions[static_cast<size_t>(idx)];
+            const size_t at = static_cast<size_t>(idx);
+            const math::Double3 direction{ directionX[at], directionY[at], directionZ[at] };
             const double cosSpacing = std::cos(rule->SpacingKm / k_EarthRadiusKm);
 
             if (!IsCloseToKept(keptChunks, tail, tailCount, direction, cosSpacing))

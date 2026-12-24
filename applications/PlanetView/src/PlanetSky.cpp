@@ -157,17 +157,6 @@ namespace planet_view
 
             return cube;
         }
-
-        void WriteRows(math::Float4* rows, const Double4x4& matrix) noexcept
-        {
-            for (size_t row = 0u; row < 4u; ++row)
-            {
-                rows[row] = math::Float4{ static_cast<float>(matrix[row][0]),
-                                          static_cast<float>(matrix[row][1]),
-                                          static_cast<float>(matrix[row][2]),
-                                          static_cast<float>(matrix[row][3]) };
-            }
-        }
     }
 
     std::expected<StarCube, std::string> StarCube::Load(ResourceContext& resource_context,
@@ -326,20 +315,17 @@ namespace planet_view
     {
         // the view rotation's rows are the view axes in planet coordinates, so its transpose turns view vectors into
         // planet axes. A rotation leaves w alone, so it goes after the inverse projection.
-        Double4x4 planetAxesFromView{};
-
-        for (size_t row = 0u; row < 3u; ++row)
+        const math::DoubleMatrix viewFromPlanetAxes
         {
-            for (size_t column = 0u; column < 3u; ++column)
-            {
-                planetAxesFromView[row][column] = inputs.View.Rotation[column][row];
-            }
-        }
-
-        planetAxesFromView[3][3] = 1.0;
+            math::ToDoubleVector(inputs.View.Rotation[0]),
+            math::ToDoubleVector(inputs.View.Rotation[1]),
+            math::ToDoubleVector(inputs.View.Rotation[2]),
+            math::DoubleVector(0.0, 0.0, 0.0, 1.0),
+        };
+        const math::DoubleMatrix viewFromClip = LoadMatrix(Inverse(inputs.JitteredViewProjection));
 
         HostStarsParams params{};
-        WriteRows(params.Push.ClipToPlanetAxes, Multiply(planetAxesFromView, Inverse(inputs.JitteredViewProjection)));
+        math::WriteRows(params.Push.ClipToPlanetAxes, viewFromPlanetAxes.Transpose() * viewFromClip);
 
         const math::Float3 up = inputs.View.Rotation[1].ToFloat3();
         params.Push.UpPlanet = math::Float4{ up.x, up.y, up.z, 0.0f };

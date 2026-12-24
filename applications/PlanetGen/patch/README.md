@@ -47,7 +47,7 @@ curved range that is wrong by 30 degrees in the middle case and by up to 79, and
 - `band_noise.npy`: spread 1. The second rock is where it is under the terrane's threshold, which comes from 2,048 straight test paths, so parent and patch get the same one.
 - `fault_m.npy`: metres to the nearest place where a second noise changes its sign. `layer_lift_m.npy`: how far folds and faults lift the layers.
   The dip follows the planet's shortening at the place. Wide folds stay flat (a spread of 700 m at most): without that limit, quiet terranes got rings of layers 8 km high beside a range.
-- The patch takes 3.5 s now (0.9 s before), nearly all of it here. Tests: `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`.
+- The patch takes about 1.4 s, most of it here. Tests: `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`.
 
 ## Growing folds (`fold_growth_m_per_yr.npy`)
 

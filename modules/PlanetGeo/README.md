@@ -30,6 +30,14 @@ displaced positions, not from the map's derivatives.
 **Neighbours** `HealpixNeighbors8` returns W, NW, N, NE, E, SE, S, SW (W = -x, N = +y), the same order as
 astropy-healpix. At the 8 face corners where only 3 faces meet, one diagonal is missing (`k_HealpixNoNeighbor`).
 
+For a pixel inside its base face, it adds and subtracts 1 on the interleaved bits of the index. Only a pixel on the
+edge of a face uses the face coordinates and the seam tables.
+
+**Whole grids.** `HealpixPixelCenters` writes all pixel centres of one order. `HealpixFaceCorners` writes the
+(Nside + 1)^2 pixel corners of one base face, row by row. Both give the same bits as the calls for one point. In the
+equatorial belt they read z and sin(theta) from a table of the rings, and cos and sin from a table of the longitudes.
+The polar caps call `HealpixFaceToDirection`. For the centres, each south cap pixel is its north twin with -z.
+
 **Checks** (`planet_geo_tests`): against `tests/unit_tests/planet_geo/healpix_reference.txt`, which
 `make_healpix_reference.py` writes from astropy-healpix (an independent implementation), orders 0 to 10. Directions
 agree to 1e-13; the inverse gives the same face and coordinates to 1e-12 and the same nested index; neighbours agree
@@ -144,6 +152,11 @@ family and a colour. Thin beds inside a layer (`BedThickness_m`, `BedContrast`) 
 
 **Bent edges.** `BendStrataEdge` moves a point by noise from 60 km down, in octaves. Use it to read a map with coarse cells, so that its straight edges become natural lines.
 `StrataBend` in ddStrata returns the same shift (not the moved point) on the GPU.
+
+**Four points at once.** `StrataHash(IntVector4)`, `StrataNoise4` and `BendStrataEdge4` give the same bits as the
+scalar functions. The coordinates of the noise must be in [-2^31, 2^31). For `BendStrataEdge4`, this applies to each
+coordinate divided by the finest wavelength. cl does not fuse `a * b + c` and clang-cl does, so the lane code uses
+a fused multiply-add only with clang.
 
 **The bedding normal** (the Megascans selector's request, 2026-12-14): the unit normal of the layer plane, up,
 `normalize(-d datum / du, 1)`. It is exact: the derivatives of the noise, the warp (its Jacobian), the folds, the

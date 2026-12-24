@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
 #define DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
+#include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
 
@@ -113,9 +114,13 @@ namespace geo
 
     // The 32-bit integer hash that ddStrata uses (lowbias32, Chris Wellons).
     [[nodiscard]] uint32_t StrataHash(uint32_t value) noexcept;
+    [[nodiscard]] math::IntVector4 StrataHash(math::IntVector4 value) noexcept;
 
     // Gradient noise in 2D, in [-1, 1], with the lattice at integer points. The same noise as ddStrata.
     [[nodiscard]] double StrataNoise(double x, double y, uint32_t seed) noexcept;
+
+    // Four points at once, one per lane: the same bits as StrataNoise while each x and y is in [-2^31, 2^31).
+    [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x, math::DoubleVector y, uint32_t seed) noexcept;
 
     // The noise and its derivatives by x and by y: { value, d/dx, d/dy }.
     [[nodiscard]] std::array<double, 3> StrataNoiseGradient(double x, double y, uint32_t seed) noexcept;
@@ -123,6 +128,12 @@ namespace geo
     // Moves a point by noise with wavelengths from finest_m (not included) up to coarsest_m, so that the straight edges of a
     // coarse cell map become natural lines. Levels that split the range between them add up to the whole.
     [[nodiscard]] std::array<double, 2> BendStrataEdge(std::array<double, 2> u, double coarsest_m, double finest_m) noexcept;
+
+    // BendStrataEdge for four points: u is { x of each point, y of each point }. The same bits, while each
+    // coordinate divided by the finest wavelength used is in [-2^31, 2^31)
+    [[nodiscard]] std::array<math::DoubleVector, 2> BendStrataEdge4(const std::array<math::DoubleVector, 2>& u,
+                                                                    double coarsest_m,
+                                                                    double finest_m) noexcept;
 
     [[nodiscard]] StrataSample EvaluateStrata(const StrataParams& params, const StrataStack& stack, std::array<double, 2> u, double z) noexcept;
 

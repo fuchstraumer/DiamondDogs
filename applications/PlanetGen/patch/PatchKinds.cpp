@@ -7,6 +7,8 @@
 #include "PatchTransforms.hpp"
 #include "PatchTypes.hpp"
 #include "async/Task.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -43,9 +45,20 @@ namespace planet::patch
 
         std::vector<float> rawOcean(count, 0.0f);
 
-        for (size_t i = 0u; i < count; ++i)
+        const math::DoubleVector seaLevel = math::DoubleVector::Replicate(params.SeaLevelM);
+        const math::DoubleVector dry = math::DoubleVector::Zero();
+        const math::DoubleVector wet = math::DoubleVector::Replicate(1.0);
+        size_t sample = 0u;
+
+        for (; sample + 4u <= count; sample += 4u)
         {
-            rawOcean[i] = (heightRes->Samples[i] <= params.SeaLevelM) ? 1.0f : 0.0f;
+            const math::DoubleVector heights = math::DoubleVector::LoadFloat(&heightRes->Samples[sample]);
+            math::Select(heights.CompareLessOrEqual(seaLevel), dry, wet).StoreFloat(&rawOcean[sample]);
+        }
+
+        for (; sample < count; ++sample)
+        {
+            rawOcean[sample] = (heightRes->Samples[sample] <= params.SeaLevelM) ? 1.0f : 0.0f;
         }
 
         std::vector<float> connected;
@@ -61,9 +74,21 @@ namespace planet::patch
 
         std::vector<float> enclosed(count, 0.0f);
 
-        for (size_t i = 0u; i < count; ++i)
+        const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 no = math::FloatVector8::Zero();
+        const math::FloatVector8 yes = math::FloatVector8::Replicate(1.0f);
+        size_t cell = 0u;
+
+        for (; cell + 8u <= count; cell += 8u)
         {
-            enclosed[i] = (rawOcean[i] > 0.5f && connected[i] <= 0.5f) ? 1.0f : 0.0f;
+            const math::VectorMask8 isEnclosed = math::FloatVector8::Load(&rawOcean[cell]).CompareGreater(half) &
+                                                 math::FloatVector8::Load(&connected[cell]).CompareLessOrEqual(half);
+            math::Select(isEnclosed, no, yes).Store(&enclosed[cell]);
+        }
+
+        for (; cell < count; ++cell)
+        {
+            enclosed[cell] = (rawOcean[cell] > 0.5f && connected[cell] <= 0.5f) ? 1.0f : 0.0f;
         }
 
         context.SetOutput(0, PackField2D(width, height, connected));

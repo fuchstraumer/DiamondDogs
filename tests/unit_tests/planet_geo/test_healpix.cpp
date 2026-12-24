@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -77,6 +78,11 @@ namespace
     {
         static const Reference reference = LoadReference();
         return reference;
+    }
+
+    [[nodiscard]] bool SameBits(const math::Double3& left, const math::Double3& right)
+    {
+        return std::memcmp(&left, &right, sizeof(math::Double3)) == 0;
     }
 
     geo::HealpixFacePoint FacePointOf(const PointSample& sample)
@@ -214,4 +220,95 @@ TEST(Healpix, FaceToDirection4MatchesScalar)
     }
 
     std::cout << "HealpixFaceToDirection4: worst distance from the scalar map " << worst << '\n';
+}
+
+TEST(Healpix, PixelCentersMatchPixelCenterBitForBit)
+{
+    for (uint32_t order = 0u; order <= 9u; ++order)
+    {
+        std::vector<math::Double3> centers(geo::HealpixPixelCount(order));
+        geo::HealpixPixelCenters(order, centers);
+        uint64_t differences = 0u;
+
+        for (uint64_t index = 0u; index < centers.size(); ++index)
+        {
+            differences += SameBits(centers[index], geo::HealpixPixelCenter(index, order)) ? 0u : 1u;
+        }
+
+        EXPECT_EQ(differences, 0u) << "order " << order;
+    }
+}
+
+TEST(Healpix, FaceCornersMatchFaceToDirectionBitForBit)
+{
+    for (uint32_t order = 0u; order <= 9u; ++order)
+    {
+        const uint32_t nside = 1u << order;
+        const double side = static_cast<double>(nside);
+        std::vector<math::Double3> corners(static_cast<size_t>(nside + 1u) * (nside + 1u));
+
+        for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
+        {
+            geo::HealpixFaceCorners(face, order, corners);
+            uint64_t differences = 0u;
+
+            for (uint32_t y = 0u; y <= nside; ++y)
+            {
+                for (uint32_t x = 0u; x <= nside; ++x)
+                {
+                    const geo::HealpixFacePoint point{ .Face = face, .X = x / side, .Y = y / side };
+                    const size_t corner = (static_cast<size_t>(y) * (nside + 1u)) + x;
+                    differences += SameBits(corners[corner], geo::HealpixFaceToDirection(point)) ? 0u : 1u;
+                }
+            }
+
+            EXPECT_EQ(differences, 0u) << "order " << order << " face " << face;
+        }
+    }
+}
+
+// HealpixNeighbors8 has a short path for pixels inside a face. This compares it with the steps through face pixels,
+// which need no seam table inside a face
+TEST(Healpix, NeighborsInsideAFaceMatchFacePixelSteps)
+{
+    constexpr std::array<int32_t, 8> k_DeltaX{ -1, -1, 0, 1, 1, 1, 0, -1 };
+    constexpr std::array<int32_t, 8> k_DeltaY{ 0, 1, 1, 1, 0, -1, -1, -1 };
+
+    const auto check = [&k_DeltaX, &k_DeltaY](uint64_t index, uint32_t order)
+    {
+        const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(index, order);
+        const uint32_t last = static_cast<uint32_t>((uint64_t{ 1 } << order) - 1u);
+
+        if (pixel.X == 0u || pixel.Y == 0u || pixel.X == last || pixel.Y == last)
+        {
+            return;
+        }
+
+        const std::array<int64_t, 8> neighbors = geo::HealpixNeighbors8(index, order);
+
+        for (size_t dir = 0u; dir < 8u; ++dir)
+        {
+            const geo::HealpixFacePixel step{ .Face = pixel.Face, .X = pixel.X + k_DeltaX[dir], .Y = pixel.Y + k_DeltaY[dir] };
+            EXPECT_EQ(neighbors[dir], static_cast<int64_t>(geo::HealpixFromFacePixel(step, order)))
+                << "order " << order << " index " << index << " direction " << dir;
+        }
+    };
+
+    for (uint32_t order = 0u; order <= 6u; ++order)
+    {
+        for (uint64_t index = 0u; index < geo::HealpixPixelCount(order); ++index)
+        {
+            check(index, order);
+        }
+    }
+
+    std::mt19937_64 random(11u);
+
+    for (uint32_t order = 7u; order <= geo::k_HealpixMaxOrder; ++order)
+    {
+        for (int i = 0; i < 2000; ++i)
+        {
+            check(random() % geo::HealpixPixelCount(order), order);
+        }
+    }
 }

@@ -4,7 +4,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <numbers>
+#include <random>
 
 namespace
 {
@@ -205,6 +208,92 @@ TEST(Strata, PackKeepsTheBasementAfterTheLayers)
     EXPECT_EQ(model.Counts[2], 1u);
     EXPECT_EQ(model.Layers[1].Rock[0], 20.0f);
     EXPECT_EQ(model.Layers[3].Info[0], static_cast<uint32_t>(geo::RockFamily::Granitic));
+}
+
+TEST(Strata, HashInLanesMatchesTheScalarHash)
+{
+    std::mt19937 random(3u);
+
+    for (int32_t i = 0; i < 100000; ++i)
+    {
+        const std::array<uint32_t, 4> values{ random(), random(), random(), static_cast<uint32_t>(i) };
+        std::array<int32_t, 4> lanes{};
+        std::memcpy(lanes.data(), values.data(), sizeof(values));
+        geo::StrataHash(math::IntVector4::Load(lanes.data())).Store(lanes.data());
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            ASSERT_EQ(static_cast<uint32_t>(lanes[lane]), geo::StrataHash(values[lane]));
+        }
+    }
+}
+
+TEST(Strata, NoiseInLanesHasTheScalarBits)
+{
+    std::mt19937_64 random(5u);
+    uint64_t differences = 0u;
+
+    // cell borders, signed zeros, the ends of the range, and random points at several scales
+    const std::array<double, 12> special{ 0.0, -0.0, 1.0, -1.0, 2.9999999999999996, -3.0000000000000004, 0.5, -0.5,
+                                          1.0e-300, -1.0e-300, 2147483647.5, -2147483648.0 };
+    const std::array<double, 4> scales{ 4.0, 1000.0, 1.0e7, 2.0e9 };
+
+    for (int32_t i = 0; i < 100000; ++i)
+    {
+        std::array<double, 4> x{};
+        std::array<double, 4> y{};
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            std::uniform_real_distribution<double> coordinate(-scales[i % 4], scales[i % 4]);
+            x[lane] = (random() % 8u == 0u) ? special[random() % special.size()] : coordinate(random);
+            y[lane] = (random() % 8u == 0u) ? special[random() % special.size()] : coordinate(random);
+        }
+
+        const uint32_t seed = static_cast<uint32_t>(random());
+        std::array<double, 4> noise{};
+        geo::StrataNoise4(math::DoubleVector::Load(x.data()), math::DoubleVector::Load(y.data()), seed).Store(noise.data());
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            const double expected = geo::StrataNoise(x[lane], y[lane], seed);
+            differences += (std::memcmp(&noise[lane], &expected, sizeof(double)) == 0) ? 0u : 1u;
+        }
+    }
+
+    EXPECT_EQ(differences, 0u);
+}
+
+TEST(Strata, BendInLanesHasTheScalarBits)
+{
+    std::mt19937_64 random(9u);
+    std::uniform_real_distribution<double> place(-2.0e7, 2.0e7);
+    const std::array<double, 4> coarsest{ std::numeric_limits<double>::infinity(), 60000.0, 4000.0, 0.5 };
+    const std::array<double, 4> finest{ 0.0, 800.0, 3125.0, 60000.0 };
+    uint64_t differences = 0u;
+
+    for (int32_t i = 0; i < 20000; ++i)
+    {
+        std::array<double, 4> x{ place(random), place(random), 0.0, -0.0 };
+        std::array<double, 4> y{ place(random), -0.0, place(random), 0.0 };
+        const double high = coarsest[static_cast<size_t>(i) % 4u];
+        const double low = finest[static_cast<size_t>(i / 4) % 4u];
+        const std::array<math::DoubleVector, 2> bent =
+            geo::BendStrataEdge4({ math::DoubleVector::Load(x.data()), math::DoubleVector::Load(y.data()) }, high, low);
+        std::array<double, 4> bentX{};
+        std::array<double, 4> bentY{};
+        bent[0].Store(bentX.data());
+        bent[1].Store(bentY.data());
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            const std::array<double, 2> expected = geo::BendStrataEdge({ x[lane], y[lane] }, high, low);
+            differences += (std::memcmp(&bentX[lane], &expected[0], sizeof(double)) == 0) ? 0u : 1u;
+            differences += (std::memcmp(&bentY[lane], &expected[1], sizeof(double)) == 0) ? 0u : 1u;
+        }
+    }
+
+    EXPECT_EQ(differences, 0u);
 }
 
 TEST(Strata, BendsOfTwoLevelsAddUpToTheWhole)

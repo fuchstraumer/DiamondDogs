@@ -1,5 +1,6 @@
 #include "FoldFields.hpp"
 #include "geo/Strata.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -7,6 +8,7 @@
 
 namespace
 {
+    using math::DoubleVector;
     using planet::patch::FoldDirections;
     using planet::patch::FoldPath;
     using planet::patch::TerraneStructure;
@@ -29,6 +31,18 @@ namespace
     constexpr uint32_t k_BandSalt{ 0x17150E9Du };
     constexpr uint32_t k_FaultSalt{ 0x78DDE6E4u };
     constexpr uint32_t k_FoldSalt{ 0x3C6EF372u };
+    constexpr size_t k_Lanes{ 4u };
+    static_assert(k_ProbeCount % static_cast<int32_t>(k_Lanes) == 0);
+
+    // Four paths, one per lane: { x of each path, y of each path } for every point.
+    using PathLanes = std::array<std::array<DoubleVector, 2>, std::tuple_size_v<FoldPath>>;
+
+    // Cells of one terrane that wait until there is one for every lane.
+    struct PendingCells
+    {
+        std::array<size_t, k_Lanes> Cells{};
+        size_t Count{ 0u };
+    };
 
     // Noise averaged along a path, for one width across it.
     struct PathNoise
@@ -46,7 +60,15 @@ namespace
         PathNoise Fold;
     };
 
-    [[nodiscard]] double AveragePath(const PathNoise& noise, const FoldPath& path) noexcept;
+    // FollowFolds for four starts, each in its lane: { x of each start, y of each start }
+    void FollowFolds4(const FoldDirections& directions,
+                      const std::array<double, 2>& terrane_axis,
+                      const std::array<DoubleVector, 2>& start,
+                      PathLanes& out_paths) noexcept;
+    // std::lerp of each lane, with its bits, for t in [0, 1]
+    [[nodiscard]] DoubleVector Lerp4(DoubleVector a, DoubleVector b, DoubleVector t) noexcept;
+    // the average of each path, in its lane
+    [[nodiscard]] DoubleVector AveragePath4(const PathNoise& noise, const PathLanes& paths) noexcept;
     // Sets the weights, and the spread from probes of straight paths. out_probes: the sorted values of those probes.
     [[nodiscard]] PathNoise MakePathNoise(double width_m, double stretch, uint32_t seed, std::vector<double>& out_probes);
     [[nodiscard]] double SmoothRange(double low, double high, double value) noexcept;
@@ -56,50 +78,13 @@ namespace planet::patch
 {
     FoldPath FollowFolds(const FoldDirections& directions, const std::array<double, 2>& terrane_axis, std::array<double, 2> start) noexcept
     {
-        const double ownCos = k_OwnAxisWeight * ((terrane_axis[0] * terrane_axis[0]) - (terrane_axis[1] * terrane_axis[1]));
-        const double ownSin = k_OwnAxisWeight * 2.0 * terrane_axis[0] * terrane_axis[1];
-        const double inverseDx = 1.0 / directions.DxM;
-
-        const auto directionAt = [&](const std::array<double, 2>& place, const std::array<double, 2>& heading) -> std::array<double, 2>
-        {
-            const double gx = std::clamp((place[0] - directions.OriginM[0]) * inverseDx, 0.0, static_cast<double>(directions.Width - 1));
-            const double gy = std::clamp((place[1] - directions.OriginM[1]) * inverseDx, 0.0, static_cast<double>(directions.Height - 1));
-            const int32_t x0 = std::min(static_cast<int32_t>(gx), directions.Width - 2);
-            const int32_t y0 = std::min(static_cast<int32_t>(gy), directions.Height - 2);
-            const double tx = gx - static_cast<double>(x0);
-            const double ty = gy - static_cast<double>(y0);
-            const size_t i = (static_cast<size_t>(y0) * static_cast<size_t>(directions.Width)) + static_cast<size_t>(x0);
-            const size_t j = i + static_cast<size_t>(directions.Width);
-
-            const auto sample = [&](const std::vector<float>& field) -> double
-            {
-                const double top = std::lerp(static_cast<double>(field[i]), static_cast<double>(field[i + 1u]), tx);
-                const double bottom = std::lerp(static_cast<double>(field[j]), static_cast<double>(field[j + 1u]), tx);
-                return std::lerp(top, bottom, ty);
-            };
-
-            const double angle = 0.5 * std::atan2(sample(directions.Sin2) + ownSin, sample(directions.Cos2) + ownCos);
-            const std::array<double, 2> axis{ std::cos(angle), std::sin(angle) };
-            const bool isForward = ((axis[0] * heading[0]) + (axis[1] * heading[1])) >= 0.0;
-            return isForward ? axis : std::array<double, 2>{ -axis[0], -axis[1] };
-        };
-
+        PathLanes lanes;
+        FollowFolds4(directions, terrane_axis, { DoubleVector::Replicate(start[0]), DoubleVector::Replicate(start[1]) }, lanes);
         FoldPath path{};
-        path[static_cast<size_t>(k_FoldPathSide)] = start;
-        const std::array<double, 2> first = directionAt(start, terrane_axis);
 
-        for (const int32_t side : { -1, 1 })
+        for (size_t i = 0u; i < path.size(); ++i)
         {
-            std::array<double, 2> place = start;
-            std::array<double, 2> heading{ first[0] * static_cast<double>(side), first[1] * static_cast<double>(side) };
-
-            for (int32_t step = 1; step <= k_FoldPathSide; ++step)
-            {
-                heading = directionAt(place, heading);
-                place[0] += k_StepM * heading[0];
-                place[1] += k_StepM * heading[1];
-                path[static_cast<size_t>(k_FoldPathSide + (side * step))] = place;
-            }
+            path[i] = { lanes[i][0].x(), lanes[i][1].x() };
         }
 
         return path;
@@ -138,33 +123,81 @@ namespace planet::patch
         std::vector<float> fault(cellCount);
         std::vector<uint32_t> slotOf(cellCount);
 
+        // one terrane per group, so all lanes share the noise seeds and widths
+        const auto buildCells = [&](size_t slot, const std::array<size_t, k_Lanes>& cells)
+        {
+            const TerraneStack& stack = io_stacks[slot];
+            const TerraneStructure& structure = stack.Structure;
+            std::array<double, k_Lanes> placeX{};
+            std::array<double, k_Lanes> placeY{};
+
+            for (size_t lane = 0u; lane < k_Lanes; ++lane)
+            {
+                placeX[lane] = directions.OriginM[0] + (static_cast<double>(cells[lane] % static_cast<size_t>(directions.Width)) * directions.DxM);
+                placeY[lane] = directions.OriginM[1] + (static_cast<double>(cells[lane] / static_cast<size_t>(directions.Width)) * directions.DxM);
+            }
+
+            const std::array<DoubleVector, 2> place{ DoubleVector::Load(placeX.data()), DoubleVector::Load(placeY.data()) };
+            const std::array<DoubleVector, 2> rough = geo::BendStrataEdge4(place, k_RoughestWaveM, k_BendCells * directions.DxM);
+            PathLanes pathLanes;
+            FollowFolds4(directions, stack.Facts.FoldAxis, rough, pathLanes);
+
+            const TerraneNoise& noise = noises[slot];
+            std::array<double, k_Lanes> band{};
+            std::array<double, k_Lanes> faultNoise{};
+            std::array<double, k_Lanes> foldNoise{};
+            AveragePath4(noise.Band, pathLanes).Store(band.data());
+            AveragePath4(noise.Fault, pathLanes).Store(faultNoise.data());
+            AveragePath4(noise.Fold, pathLanes).Store(foldNoise.data());
+
+            for (size_t lane = 0u; lane < k_Lanes; ++lane)
+            {
+                const size_t i = cells[lane];
+                fields.Band[i] = static_cast<float>(band[lane]);
+                fault[i] = static_cast<float>(faultNoise[lane]);
+
+                // the folds are as steep as the planet's own shortening here
+                const double shortening = fold_shortening.empty() ? 1.0 : static_cast<double>(fold_shortening[i]);
+                const double dipDeg = std::lerp(structure.QuietDipDeg, structure.SteepDipDeg, 1.0 - SmoothRange(0.35, 0.85, shortening));
+                // a sine wave of this steepest dip and wavelength has this spread
+                const double spreadM = std::min(std::tan(dipDeg * k_DegToRad) * structure.FoldWavelengthM / (2.0 * std::numbers::pi * std::numbers::sqrt2), k_MostFoldSpreadM);
+                const double liftM = spreadM * foldNoise[lane];
+                fields.LiftM[i] = static_cast<float>(liftM);
+                const double squeezePerYr = squeeze_per_my.empty() ? 0.0 : (1.0e-6 * static_cast<double>(squeeze_per_my[i]));
+                fields.GrowthMPerYr[i] = static_cast<float>(k_FoldGain * squeezePerYr * liftM);
+            }
+        };
+
+        std::vector<PendingCells> pending(io_stacks.size());
+
         for (size_t i = 0u; i < cellCount; ++i)
         {
             const auto byId = [](const TerraneStack& stack) -> int32_t { return stack.Facts.Id; };
             const size_t slot = static_cast<size_t>(std::ranges::lower_bound(io_stacks, static_cast<int32_t>(terrane_id[i]), {}, byId) - io_stacks.begin());
             slotOf[i] = static_cast<uint32_t>(slot);
-            const TerraneStack& stack = io_stacks[slot];
-            const TerraneStructure& structure = stack.Structure;
-            const std::array<double, 2> place
-            {
-                directions.OriginM[0] + (static_cast<double>(i % static_cast<size_t>(directions.Width)) * directions.DxM),
-                directions.OriginM[1] + (static_cast<double>(i / static_cast<size_t>(directions.Width)) * directions.DxM),
-            };
-            const std::array<double, 2> rough = geo::BendStrataEdge(place, k_RoughestWaveM, k_BendCells * directions.DxM);
-            const FoldPath path = FollowFolds(directions, stack.Facts.FoldAxis, rough);
-            const TerraneNoise& noise = noises[slot];
-            fields.Band[i] = static_cast<float>(AveragePath(noise.Band, path));
-            fault[i] = static_cast<float>(AveragePath(noise.Fault, path));
+            PendingCells& waiting = pending[slot];
+            waiting.Cells[waiting.Count] = i;
+            ++waiting.Count;
 
-            // the folds are as steep as the planet's own shortening here
-            const double shortening = fold_shortening.empty() ? 1.0 : static_cast<double>(fold_shortening[i]);
-            const double dipDeg = std::lerp(structure.QuietDipDeg, structure.SteepDipDeg, 1.0 - SmoothRange(0.35, 0.85, shortening));
-            // a sine wave of this steepest dip and wavelength has this spread
-            const double spreadM = std::min(std::tan(dipDeg * k_DegToRad) * structure.FoldWavelengthM / (2.0 * std::numbers::pi * std::numbers::sqrt2), k_MostFoldSpreadM);
-            const double liftM = spreadM * AveragePath(noise.Fold, path);
-            fields.LiftM[i] = static_cast<float>(liftM);
-            const double squeezePerYr = squeeze_per_my.empty() ? 0.0 : (1.0e-6 * static_cast<double>(squeeze_per_my[i]));
-            fields.GrowthMPerYr[i] = static_cast<float>(k_FoldGain * squeezePerYr * liftM);
+            if (waiting.Count == k_Lanes)
+            {
+                buildCells(slot, waiting.Cells);
+                waiting.Count = 0u;
+            }
+        }
+
+        for (size_t slot = 0u; slot < pending.size(); ++slot)
+        {
+            PendingCells& waiting = pending[slot];
+
+            if (waiting.Count == 0u)
+            {
+                continue;
+            }
+
+            // the spare lanes do the first cell again, which writes the same values
+            std::fill(waiting.Cells.begin() + static_cast<std::ptrdiff_t>(waiting.Count), waiting.Cells.end(), waiting.Cells[0]);
+            buildCells(slot, waiting.Cells);
         }
 
         for (size_t i = 0u; i < cellCount; ++i)
@@ -197,17 +230,127 @@ namespace planet::patch
 
 namespace
 {
-    double AveragePath(const PathNoise& noise, const FoldPath& path) noexcept
+    void FollowFolds4(const FoldDirections& directions,
+                      const std::array<double, 2>& terrane_axis,
+                      const std::array<DoubleVector, 2>& start,
+                      PathLanes& out_paths) noexcept
     {
-        const double inverseWidth = 1.0 / noise.WidthM;
-        double sum = 0.0;
+        const DoubleVector ownCos = DoubleVector::Replicate(k_OwnAxisWeight * ((terrane_axis[0] * terrane_axis[0]) - (terrane_axis[1] * terrane_axis[1])));
+        const DoubleVector ownSin = DoubleVector::Replicate(k_OwnAxisWeight * 2.0 * terrane_axis[0] * terrane_axis[1]);
+        const DoubleVector inverseDx = DoubleVector::Replicate(1.0 / directions.DxM);
+        const DoubleVector originX = DoubleVector::Replicate(directions.OriginM[0]);
+        const DoubleVector originY = DoubleVector::Replicate(directions.OriginM[1]);
+        const DoubleVector lastX = DoubleVector::Replicate(static_cast<double>(directions.Width - 1));
+        const DoubleVector lastY = DoubleVector::Replicate(static_cast<double>(directions.Height - 1));
+        const DoubleVector lastCellX = DoubleVector::Replicate(static_cast<double>(directions.Width - 2));
+        const DoubleVector lastCellY = DoubleVector::Replicate(static_cast<double>(directions.Height - 2));
+        const DoubleVector zero = DoubleVector::Zero();
+        const DoubleVector stepM = DoubleVector::Replicate(k_StepM);
+        const size_t width = static_cast<size_t>(directions.Width);
+        const math::IntVector4 rowStride = math::IntVector4::Replicate(directions.Width);
 
-        for (size_t i = 0u; i < path.size(); ++i)
+        // turns io_heading to the local direction at each place, on the side that it already points to
+        const auto turnToFolds = [&](const std::array<DoubleVector, 2>& place, std::array<DoubleVector, 2>& io_heading)
         {
-            sum += noise.Weights[i] * geo::StrataNoise(path[i][0] * inverseWidth, path[i][1] * inverseWidth, noise.Seed);
+            const DoubleVector gx = lastX.Min(zero.Max((place[0] - originX) * inverseDx));
+            const DoubleVector gy = lastY.Min(zero.Max((place[1] - originY) * inverseDx));
+            const DoubleVector x0 = lastCellX.Min(gx.Floor());
+            const DoubleVector y0 = lastCellY.Min(gy.Floor());
+            const DoubleVector tx = gx - x0;
+            const DoubleVector ty = gy - y0;
+            std::array<int32_t, k_Lanes> at{};
+            ((y0.ToInt() * rowStride) + x0.ToInt()).Store(at.data());
+
+            const auto sample = [&](const std::vector<float>& field) -> DoubleVector
+            {
+                const auto corner = [&](size_t offset) -> DoubleVector
+                {
+                    return DoubleVector
+                    {
+                        static_cast<double>(field[static_cast<size_t>(at[0]) + offset]),
+                        static_cast<double>(field[static_cast<size_t>(at[1]) + offset]),
+                        static_cast<double>(field[static_cast<size_t>(at[2]) + offset]),
+                        static_cast<double>(field[static_cast<size_t>(at[3]) + offset]),
+                    };
+                };
+
+                const DoubleVector top = Lerp4(corner(0u), corner(1u), tx);
+                const DoubleVector bottom = Lerp4(corner(width), corner(width + 1u), tx);
+                return Lerp4(top, bottom, ty);
+            };
+
+            std::array<double, k_Lanes> sines{};
+            std::array<double, k_Lanes> cosines{};
+            (sample(directions.Sin2) + ownSin).Store(sines.data());
+            (sample(directions.Cos2) + ownCos).Store(cosines.data());
+
+            // std:: per lane: the math:: forms give other bits
+            for (size_t lane = 0u; lane < k_Lanes; ++lane)
+            {
+                const double angle = 0.5 * std::atan2(sines[lane], cosines[lane]);
+                cosines[lane] = std::cos(angle);
+                sines[lane] = std::sin(angle);
+            }
+
+            const DoubleVector axisX = DoubleVector::Load(cosines.data());
+            const DoubleVector axisY = DoubleVector::Load(sines.data());
+            const math::VectorMaskD isForward = axisX.MultiplyAdd(io_heading[0], axisY * io_heading[1]).CompareGreaterOrEqual(zero);
+            io_heading[0] = math::Select(isForward, -axisX, axisX);
+            io_heading[1] = math::Select(isForward, -axisY, axisY);
+        };
+
+        std::array<DoubleVector, 2> first{ DoubleVector::Replicate(terrane_axis[0]), DoubleVector::Replicate(terrane_axis[1]) };
+        turnToFolds(start, first);
+        out_paths[static_cast<size_t>(planet::patch::k_FoldPathSide)] = start;
+
+        // the two sides of the paths are independent, so they step in turn and their libm calls overlap
+        std::array<std::array<DoubleVector, 2>, 2> places{ start, start };
+        std::array<std::array<DoubleVector, 2>, 2> headings{ { { -first[0], -first[1] }, first } };
+
+        for (int32_t step = 1; step <= planet::patch::k_FoldPathSide; ++step)
+        {
+            for (size_t side = 0u; side < 2u; ++side)
+            {
+                std::array<DoubleVector, 2>& place = places[side];
+                std::array<DoubleVector, 2>& heading = headings[side];
+                turnToFolds(place, heading);
+                place[0] = stepM.MultiplyAdd(heading[0], place[0]);
+                place[1] = stepM.MultiplyAdd(heading[1], place[1]);
+                const int32_t index = planet::patch::k_FoldPathSide + ((side == 0u) ? -step : step);
+                out_paths[static_cast<size_t>(index)] = place;
+            }
+        }
+    }
+
+    DoubleVector Lerp4(DoubleVector a, DoubleVector b, DoubleVector t) noexcept
+    {
+        // the branches of the MSVC library's std::lerp, as selects
+        const DoubleVector zero = DoubleVector::Zero();
+        const DoubleVector one = DoubleVector::Replicate(1.0);
+        const DoubleVector along = t.MultiplyAdd(b - a, a);
+        const DoubleVector rising = math::Select(along.CompareGreater(b), along, b);
+        const DoubleVector falling = math::Select(b.CompareGreater(along), along, b);
+        DoubleVector result = math::Select(b.CompareGreater(a), falling, rising);
+        result = math::Select(t.CompareGreaterOrEqual(one), result, b);
+
+        const math::VectorMaskD signsDiffer = (zero.CompareGreaterOrEqual(a) & b.CompareGreaterOrEqual(zero)) |
+                                              (a.CompareGreaterOrEqual(zero) & zero.CompareGreaterOrEqual(b));
+        return math::Select(signsDiffer, result, t.MultiplyAdd(b, (one - t) * a));
+    }
+
+    DoubleVector AveragePath4(const PathNoise& noise, const PathLanes& paths) noexcept
+    {
+        const DoubleVector inverseWidth = DoubleVector::Replicate(1.0 / noise.WidthM);
+        DoubleVector sum = DoubleVector::Zero();
+
+        for (size_t i = 0u; i < paths.size(); ++i)
+        {
+            const DoubleVector value = geo::StrataNoise4(paths[i][0] * inverseWidth, paths[i][1] * inverseWidth, noise.Seed);
+            // fused, one path per lane: each sum keeps the order of its points
+            sum = value.MultiplyAdd(DoubleVector::Replicate(noise.Weights[i]), sum);
         }
 
-        return sum * noise.InverseSpread;
+        return sum * DoubleVector::Replicate(noise.InverseSpread);
     }
 
     PathNoise MakePathNoise(double width_m, double stretch, uint32_t seed, std::vector<double>& out_probes)
@@ -231,23 +374,41 @@ namespace
         out_probes.resize(static_cast<size_t>(k_ProbeCount));
         double squares = 0.0;
 
-        for (int32_t probe = 0; probe < k_ProbeCount; ++probe)
+        for (int32_t first = 0; first < k_ProbeCount; first += static_cast<int32_t>(k_Lanes))
         {
-            // even cover of a large square and of all directions (golden ratio steps)
-            const double turn = static_cast<double>(probe) * 0.6180339887498949;
-            const double angle = std::numbers::pi * (turn - std::floor(turn));
-            const std::array<double, 2> centre{ 1.37 * width_m * static_cast<double>(probe % 64), 1.61 * width_m * static_cast<double>(probe / 64) };
-            FoldPath path{};
+            std::array<double, k_Lanes> cosines{};
+            std::array<double, k_Lanes> sines{};
+            std::array<double, k_Lanes> centreX{};
+            std::array<double, k_Lanes> centreY{};
 
-            for (size_t i = 0u; i < path.size(); ++i)
+            for (size_t lane = 0u; lane < k_Lanes; ++lane)
             {
-                const double along = k_StepM * (static_cast<double>(i) - static_cast<double>(planet::patch::k_FoldPathSide));
-                path[i] = { centre[0] + (along * std::cos(angle)), centre[1] + (along * std::sin(angle)) };
+                const int32_t probe = first + static_cast<int32_t>(lane);
+                // even cover of a large square and of all directions (golden ratio steps)
+                const double turn = static_cast<double>(probe) * 0.6180339887498949;
+                const double angle = std::numbers::pi * (turn - std::floor(turn));
+                cosines[lane] = std::cos(angle);
+                sines[lane] = std::sin(angle);
+                centreX[lane] = 1.37 * width_m * static_cast<double>(probe % 64);
+                centreY[lane] = 1.61 * width_m * static_cast<double>(probe / 64);
             }
 
-            const double value = AveragePath(noise, path);
-            out_probes[static_cast<size_t>(probe)] = value;
-            squares += value * value;
+            PathLanes paths;
+
+            for (size_t i = 0u; i < paths.size(); ++i)
+            {
+                const DoubleVector along = DoubleVector::Replicate(k_StepM * (static_cast<double>(i) - static_cast<double>(planet::patch::k_FoldPathSide)));
+                paths[i][0] = DoubleVector::Load(cosines.data()).MultiplyAdd(along, DoubleVector::Load(centreX.data()));
+                paths[i][1] = DoubleVector::Load(sines.data()).MultiplyAdd(along, DoubleVector::Load(centreY.data()));
+            }
+
+            AveragePath4(noise, paths).Store(&out_probes[static_cast<size_t>(first)]);
+
+            for (size_t lane = 0u; lane < k_Lanes; ++lane)
+            {
+                const double value = out_probes[static_cast<size_t>(first) + lane];
+                squares += value * value;
+            }
         }
 
         noise.InverseSpread = 1.0 / std::sqrt(squares / static_cast<double>(k_ProbeCount));

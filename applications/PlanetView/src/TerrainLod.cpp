@@ -1,6 +1,7 @@
 #include "TerrainLod.hpp"
 #include "CaptureImport.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -154,65 +155,130 @@ namespace planet_view
             layers[(uint64_t{ pixel.Face } * side + pixel.Y) * side + pixel.X] = field.Elevation_m[index];
         }
 
+        // one face with a 1 texel border that repeats its edge, so the 3 x 3 stencil needs no clamp
+        const size_t stride = size_t{ side } + 2u;
+        std::vector<float> padded(stride * stride);
+
         for (uint32_t face = 0u; face < geo::k_HealpixFaceCount; ++face)
         {
-            std::vector<std::vector<HeightRange>>& levels = ranges[face];
+            std::vector<HeightLevel>& levels = ranges[face];
             levels.resize(dataOrder + 1u);
 
             // the finest level: a bilinear sample inside a cell mixes that texel and its 8 neighbours (clamped at the
             // face edge, as the sampler does)
-            std::vector<HeightRange>& base = levels[dataOrder];
-            base.resize(uint64_t{ side } * side);
+            HeightLevel& base = levels[dataOrder];
+            base.Min.resize(uint64_t{ side } * side);
+            base.Max.resize(uint64_t{ side } * side);
             const float* texels = layers.data() + uint64_t{ face } * side * side;
 
-            for (uint32_t y = 0u; y < side; ++y)
+            for (size_t py = 0u; py < stride; ++py)
             {
-                for (uint32_t x = 0u; x < side; ++x)
-                {
-                    HeightRange range{ .Min = texels[uint64_t{ y } * side + x], .Max = texels[uint64_t{ y } * side + x] };
-                    const uint32_t x0 = (x > 0u) ? x - 1u : x;
-                    const uint32_t x1 = std::min(x + 1u, side - 1u);
-                    const uint32_t y0 = (y > 0u) ? y - 1u : y;
-                    const uint32_t y1 = std::min(y + 1u, side - 1u);
+                const size_t y = std::min<size_t>((py > 0u) ? py - 1u : py, side - 1u);
+                const float* source = texels + y * side;
+                float* row = padded.data() + py * stride;
+                row[0] = source[0];
+                std::copy_n(source, side, row + 1);
+                row[side + 1u] = source[side - 1u];
+            }
 
-                    for (uint32_t ny = y0; ny <= y1; ++ny)
+            for (size_t y = 0u; y < side; ++y)
+            {
+                const float* above = padded.data() + y * stride;
+                float* lows = base.Min.data() + y * side;
+                float* highs = base.Max.data() + y * side;
+
+                // the side is a power of two, so a face is either whole groups of 8 or smaller than one group
+                if (side >= 8u)
+                {
+                    for (size_t x = 0u; x < side; x += 8u)
                     {
-                        for (uint32_t nx = x0; nx <= x1; ++nx)
+                        math::FloatVector8 low = math::FloatVector8::Load(above + stride + x + 1u);
+                        math::FloatVector8 high = low;
+
+                        for (size_t ny = 0u; ny < 3u; ++ny)
                         {
-                            const float value = texels[uint64_t{ ny } * side + nx];
-                            range.Min = std::min(range.Min, value);
-                            range.Max = std::max(range.Max, value);
+                            for (size_t nx = 0u; nx < 3u; ++nx)
+                            {
+                                const math::FloatVector8 value = math::FloatVector8::Load(above + ny * stride + x + nx);
+                                low = low.Min(value);
+                                high = high.Max(value);
+                            }
+                        }
+
+                        low.Store(lows + x);
+                        high.Store(highs + x);
+                    }
+
+                    continue;
+                }
+
+                // policy (c): fewer than 8 cells in a row
+                for (size_t x = 0u; x < side; ++x)
+                {
+                    float low = above[stride + x + 1u];
+                    float high = low;
+
+                    for (size_t ny = 0u; ny < 3u; ++ny)
+                    {
+                        for (size_t nx = 0u; nx < 3u; ++nx)
+                        {
+                            const float value = above[ny * stride + x + nx];
+                            low = std::min(low, value);
+                            high = std::max(high, value);
                         }
                     }
 
-                    base[uint64_t{ y } * side + x] = range;
+                    lows[x] = low;
+                    highs[x] = high;
                 }
             }
 
             for (uint32_t level = dataOrder; level > 0u; --level)
             {
-                const uint32_t childSide = 1u << level;
-                const uint32_t parentSide = childSide >> 1u;
-                const std::vector<HeightRange>& children = levels[level];
-                std::vector<HeightRange>& parents = levels[level - 1u];
-                parents.resize(uint64_t{ parentSide } * parentSide);
+                const size_t childSide = size_t{ 1 } << level;
+                const size_t parentSide = childSide >> 1u;
+                const HeightLevel& children = levels[level];
+                HeightLevel& parents = levels[level - 1u];
+                parents.Min.resize(parentSide * parentSide);
+                parents.Max.resize(parentSide * parentSide);
 
-                for (uint32_t y = 0u; y < parentSide; ++y)
+                for (size_t y = 0u; y < parentSide; ++y)
                 {
-                    for (uint32_t x = 0u; x < parentSide; ++x)
-                    {
-                        HeightRange range = children[uint64_t{ 2u * y } * childSide + 2u * x];
+                    const size_t top = 2u * y * childSide;
+                    const size_t bottom = top + childSide;
+                    const size_t first = y * parentSide;
 
-                        for (uint32_t corner = 1u; corner < 4u; ++corner)
+                    if (parentSide >= 8u)
+                    {
+                        for (size_t x = 0u; x < parentSide; x += 8u)
                         {
-                            const uint32_t cx = 2u * x + (corner & 1u);
-                            const uint32_t cy = 2u * y + (corner >> 1u);
-                            const HeightRange& child = children[uint64_t{ cy } * childSide + cx];
-                            range.Min = std::min(range.Min, child.Min);
-                            range.Max = std::max(range.Max, child.Max);
+                            const math::FloatVector8x2 topMin = math::LoadInterleaved2(children.Min.data() + top + 2u * x);
+                            const math::FloatVector8x2 bottomMin = math::LoadInterleaved2(children.Min.data() + bottom + 2u * x);
+                            const math::FloatVector8x2 topMax = math::LoadInterleaved2(children.Max.data() + top + 2u * x);
+                            const math::FloatVector8x2 bottomMax = math::LoadInterleaved2(children.Max.data() + bottom + 2u * x);
+                            topMin.First.Min(topMin.Second).Min(bottomMin.First).Min(bottomMin.Second)
+                                .Store(parents.Min.data() + first + x);
+                            topMax.First.Max(topMax.Second).Max(bottomMax.First).Max(bottomMax.Second)
+                                .Store(parents.Max.data() + first + x);
                         }
 
-                        parents[uint64_t{ y } * parentSide + x] = range;
+                        continue;
+                    }
+
+                    // policy (c): fewer than 8 parents in a row
+                    for (size_t x = 0u; x < parentSide; ++x)
+                    {
+                        float low = children.Min[top + 2u * x];
+                        float high = children.Max[top + 2u * x];
+
+                        for (const size_t child : { top + 2u * x + 1u, bottom + 2u * x, bottom + 2u * x + 1u })
+                        {
+                            low = std::min(low, children.Min[child]);
+                            high = std::max(high, children.Max[child]);
+                        }
+
+                        parents.Min[first + x] = low;
+                        parents.Max[first + x] = high;
                     }
                 }
             }
@@ -236,7 +302,9 @@ namespace planet_view
         }
 
         const uint32_t side = 1u << level;
-        return ranges[face][level][uint64_t{ y } * side + x];
+        const uint64_t node = uint64_t{ y } * side + x;
+        const HeightLevel& nodes = ranges[face][level];
+        return HeightRange{ .Min = nodes.Min[node], .Max = nodes.Max[node] };
     }
 
     TerrainLod::NodeBounds4 TerrainLod::boundsOf(const std::array<LodNode, 4>& nodes, double height_scale) const noexcept
