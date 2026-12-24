@@ -2,14 +2,17 @@
 #include "DeviceAddressLog.hpp"
 #include "RhiAssert.hpp"
 #include "RhiResult.hpp"
-#include <array>
-#include <cstddef>
+#include "vulkan/vk_platform.h"
+#include "vulkan/vulkan_core.h"
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <format>
+#include <memory>
 #include <print>
 #include <span>
+#include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace

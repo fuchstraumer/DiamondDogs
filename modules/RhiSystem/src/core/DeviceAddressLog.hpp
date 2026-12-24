@@ -36,6 +36,7 @@ public:
     [[nodiscard]] std::string Describe(uint64_t first_address, uint64_t last_address) const;
 
 private:
+
     enum class EventKind : uint32_t
     {
         Invalid = 0,

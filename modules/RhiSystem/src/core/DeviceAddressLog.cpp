@@ -1,12 +1,19 @@
 #include "DeviceAddressLog.hpp"
+#include "vulkan/vulkan_core.h"
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <format>
-#include <limits>
 #include <map>
+#include <memory>
 #include <ranges>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 #include <vulkan/vk_enum_string_helper.h>
 
 namespace

@@ -45,9 +45,9 @@ private:
 
 /**@brief A mimalloc heap that stores the coroutine frames of one Scheduler, and the counters of those frames.
  * BasePromise::operator new allocates from the heap that is bound to the calling thread. When no heap is bound, the
- * frame comes from mimalloc's default heap. Every frame has a 16-byte header, which stores the FrameHeap that counted
- * it, so that operator delete can update the right counters. Frames can be freed from any thread. A FrameHeap must
- * outlive its frames, because the header of a frame points to it. */
+ * frame comes from mimalloc's default heap. Every frame is 32-byte aligned, and has a 16-byte header before it. The
+ * header stores the FrameHeap that counted the frame, so that operator delete can update the right counters. Frames can
+ * be freed from any thread. A FrameHeap must outlive its frames, because the header of a frame points to it. */
 class FrameHeap
 {
 public:

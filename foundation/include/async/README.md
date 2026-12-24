@@ -12,8 +12,10 @@ How a frame is allocated:
   there is no thread-local lookup in mimalloc). If the pointer is null, the frame comes from `mi_malloc`.
 - Every frame has a 16-byte header before it. The header stores the `FrameHeap*` that counted the frame (null for the
   fallback). `operator delete` reads the header to update the right counters, then calls `mi_free_size` on the block.
-  The header keeps the frame 16-byte aligned, which is all that `alignof(std::max_align_t)` needs here.
-- The header costs 16 bytes for each frame. `mi_heap_of` can map a pointer to a `mi_heap_t*`, but not to our
+- Every frame is 32-byte aligned, so a coroutine can keep a `math::FloatVector8` in its frame. The allocators guarantee 16
+  bytes, so the block has 32 extra bytes: the header, and 16 bytes of padding, before or after the frame. The header stores
+  the offset from the block to the frame. The web build aligns to 16 bytes, because it has no 32-byte vector type.
+- The header and the padding cost 32 bytes for each frame. `mi_heap_of` can map a pointer to a `mi_heap_t*`, but not to our
   `FrameHeap*`, and a table for that mapping needs a lock. The header needs no lock.
 - Global `::operator new` and `::operator delete` are mimalloc too (`foundation/src/miMallocOverride.cpp`, linked into
   every executable that uses foundation). `malloc` and `free` are still the C runtime's.

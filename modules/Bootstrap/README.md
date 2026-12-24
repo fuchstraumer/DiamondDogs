@@ -35,7 +35,9 @@ The spine's own code needs device features too. These are the **spine needs**, t
 `GatherDeviceRequirements`. They are named beside the code that uses them, not in each app:
 
 - `GpuSpineNeeds()`: `ResourceContext` needs timeline semaphores and synchronization2 (Required), and
-  `VK_EXT_memory_budget` (Wanted, for VMA's budget data).
+  `VK_EXT_memory_budget` (Wanted, for VMA's budget data), `VK_EXT_memory_priority` and
+  `VK_EXT_pageable_device_local_memory` (Wanted). `VK_KHR_device_fault` and `VK_EXT_device_fault` (Wanted) are for the report after
+  a device loss. A validation run also asks for `VK_EXT_device_address_binding_report` (RhiSystem README, "Device fault reports").
 - `WindowStage::Needs()`: the surface instance extensions from GLFW, `VK_KHR_get_surface_capabilities2` and
   `VK_KHR_swapchain` (Required), and the HDR extensions `VK_EXT_swapchain_colorspace` and `VK_EXT_hdr_metadata`
   (Wanted).
