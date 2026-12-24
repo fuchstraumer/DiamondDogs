@@ -46,8 +46,8 @@ struct ClimateEnergyWindsUniforms
 
     uint UseMoistD;
     int ItczRadius;
-    float Pad0;
-    float Pad1;
+    float LandAlbedo;
+    float IceAlbedo;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;
@@ -81,9 +81,7 @@ internal static const float k_EwAlphaGyre = 0.5f;
 internal static const float k_EwUpwellDeltaT = 5.5f;
 internal static const float k_EwMaxUpwellEffMS = 5.0f / 86400.0f;
 internal static const float k_EwMaxUpwellCoolWM2 = 150.0f;
-internal static const float k_EwAlbedoOcean = 0.24f;
-internal static const float k_EwAlbedoLand = 0.30f;
-internal static const float k_EwAlbedoIce = 0.58f;
+internal static const float k_EwAlbedoOcean = 0.257f;
 internal static const float k_EwLandFreezeC = 0.0f;
 internal static const float k_EwSeaIceFreezeC = -1.8f;
 internal static const float k_EwHblM = 3000.0f;
@@ -403,7 +401,8 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     const uint n = EwUniforms.CellCount;
     const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
     const bool iceCold = (EwUniforms.Flags & k_EwFlagIceStartCold) != 0u;
-    const float initAlbedo = iceCold ? k_EwAlbedoIce : (isOcean ? k_EwAlbedoOcean : k_EwAlbedoLand);
+    const float iceFreeAlbedo = isOcean ? k_EwAlbedoOcean : EwUniforms.LandAlbedo;
+    const float initAlbedo = iceCold ? EwUniforms.IceAlbedo : iceFreeAlbedo;
 
     [unroll]
     for (uint m = 0u; m < k_EwMonths; ++m)
@@ -959,6 +958,17 @@ void EbmUpwellApplyCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+// The part of the surface wind that blows along the pressure contours (ComputeHeatWind on the CPU). The rest of
+// the wind returns aloft, so it must not carry heat here.
+internal float2 EwHeatWind(uint i)
+{
+    const float2 wind = EwAnnualWindIn[i];
+    const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
+    const float friction = EwIsConnectedOcean(EwCellMaskFlagsIn[i]) ? k_EwEpsOcean : k_EwEpsLand;
+    const float scale = coriolis / (friction * friction + coriolis * coriolis);
+    return scale * float2(coriolis * wind.x + friction * wind.y, coriolis * wind.y - friction * wind.x);
+}
+
 internal void EwBuildEbmRow(uint i,
                             out float out_diag,
                             out uint4 out_nbr03,
@@ -1008,6 +1018,7 @@ internal void EwBuildEbmRow(uint i,
     const float invArea = 1.0f / EwUniforms.CellAreaM2;
     const uint4 edgeNbr = EwEdgeNbrIn[i];
     const float4 edgeLen = EwEdgeLenMIn[i];
+    const float2 heatWind = EwHeatWind(i);
 
     [unroll]
     for (uint e = 0u; e < 4u; ++e)
@@ -1019,15 +1030,14 @@ internal void EwBuildEbmRow(uint i,
 
         if (hasWinds)
         {
-            const float2 wMid = 0.5f * (EwAnnualWindIn[i] + EwAnnualWindIn[nb]);
+            const float2 wMid = 0.5f * (heatWind + EwHeatWind(nb));
             flux += atmCap * (wMid.x * unit.x + wMid.y * unit.y) * edgeScale;
         }
 
         if (oceanActive && EwIsIceFreeOcean(nb))
         {
-            const float2 gv = 0.5f * (EwGyreVelIn[i] + EwGyreVelIn[nb]) * k_EwAlphaGyre;
-            const float2 ev = 0.5f * (EwEkmanIn[i] + EwEkmanIn[nb]);
-            const float2 ov = gv + ev;
+            // the Ekman drift returns at depth, so it carries no heat here (EdgeAdvectionFluxWPerK on the CPU)
+            const float2 ov = 0.5f * (EwGyreVelIn[i] + EwGyreVelIn[nb]) * k_EwAlphaGyre;
             flux += rhoCpOcean * (ov.x * unit.x + ov.y * unit.y) * edgeScale;
         }
 
@@ -1214,7 +1224,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
         const uint n = EwUniforms.CellCount;
         const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
         const float threshold = isOcean ? k_EwSeaIceFreezeC : k_EwLandFreezeC;
-        const float iceFreeAlbedo = isOcean ? k_EwAlbedoOcean : k_EwAlbedoLand;
+        const float iceFreeAlbedo = isOcean ? k_EwAlbedoOcean : EwUniforms.LandAlbedo;
         const float relax = EwUniforms.AlbedoRelax;
 
         [unroll]
@@ -1222,7 +1232,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
         {
             const uint idx = m * n + i;
             const bool frozen = MonthlyTempCIn[idx] < threshold;
-            const float target = frozen ? k_EwAlbedoIce : iceFreeAlbedo;
+            const float target = frozen ? EwUniforms.IceAlbedo : iceFreeAlbedo;
             const float cur = EwAlbedoMonthlyRW[idx];
             EwAlbedoMonthlyRW[idx] = cur + relax * (target - cur);
             MonthlySeaIceOut[idx] = (isOcean && frozen) ? 1.0f : 0.0f;

@@ -12,6 +12,10 @@ namespace planet::climate
  * Vladilo (2015) genotype scaling, and the global-Hadley length cap. */
 [[nodiscard]] double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept;
 
+/** Returns the albedo of snow and ice in the light of a star. Ice is bright in visible light and dark in
+ * infrared light, so it absorbs more of the light of a red star. The value for the Sun is the calibrated one. */
+[[nodiscard]] double ComputeIceAlbedo(double star_temperature_k) noexcept;
+
 /** Runs the coupled M2 global climate pipeline: insolation harmonics, Stommel/Ekman ocean,
  * Picard-iterated seasonal EBM (k=0,1,2), 12 monthly winds, and one outer feedback pass. */
 [[nodiscard]] ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,

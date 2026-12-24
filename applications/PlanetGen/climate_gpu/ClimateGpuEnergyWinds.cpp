@@ -9,6 +9,7 @@
 #include "LoomKeys.hpp"
 #include "OceanCirculation.hpp"
 #include "PassBuilders.hpp"
+#include "SeasonalEbm.hpp"
 #include "SequenceBuilder.hpp"
 #include "SphereMeshFV.hpp"
 #include <algorithm>
@@ -463,8 +464,8 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .AlbedoRelax = 1.0f,
         .UseMoistD = params.UseMoistD ? 1u : 0u,
         .ItczRadius = itczRadius,
-        .Pad0 = 0.0f,
-        .Pad1 = 0.0f,
+        .LandAlbedo = static_cast<float>(params.LandAlbedo),
+        .IceAlbedo = static_cast<float>(ComputeIceAlbedo(params.StarTemperatureK)),
     };
 }
 
@@ -612,7 +613,6 @@ namespace
         pass.Bind("EwCellBasisNorthIn", EwCellBasisNorthKey);
         pass.Bind("EwAnnualWindIn", EwAnnualWindKey);
         pass.BindFrameStart("EwGyreVelIn", EwGyreVelKey);
-        pass.Bind("EwEkmanIn", EwEkmanKey);
     }
 
     void EmitInitAndInsolationGroups(loom::GraphBuilder& graph,

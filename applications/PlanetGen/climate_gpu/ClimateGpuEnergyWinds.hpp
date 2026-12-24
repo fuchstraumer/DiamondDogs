@@ -135,8 +135,8 @@ struct ClimateEnergyWindsUniforms
 
     uint32_t UseMoistD;
     int32_t ItczRadius;
-    float Pad0;
-    float Pad1;
+    float LandAlbedo;
+    float IceAlbedo;
 };
 
 struct ClimateEnergyWindsRingWeights

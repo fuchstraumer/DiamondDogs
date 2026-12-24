@@ -42,6 +42,8 @@ namespace
         double RecycleElevKm{ 4.5 };
         double StormTrackScale{ 1.0 };
         double GreenhouseA{ 203.3 };
+        double LandAlbedo{ 0.30 };
+        double StarTemperatureK{ 5770.0 };
         int32_t BiomeK{ 0 };
         double BiomeGamma{ 1.0 };
         std::optional<std::string> TileMode;
@@ -94,7 +96,7 @@ int main(int argc, char** argv)
                "Axial obliquity in degrees (default 23.45).")
         .Value("ecc", opts.Eccentricity, foundation::cli::ValueRange<double>{ 0.0, 0.9 }, "e",
                "Orbital eccentricity (default 0.0).")
-        .Value("rot-mult", opts.RotMult, foundation::cli::ValueRange<double>{ 0.05, 16.0 }, "m",
+        .Value("rot-mult", opts.RotMult, foundation::cli::ValueRange<double>{ 0.002, 16.0 }, "m",
                "Rotation rate multiplier relative to Earth (default 1.0).")
         .Value("water-scale", opts.WaterScale, foundation::cli::ValueRange<double>{ 0.05, 5.0 }, "s",
                "Water inventory / evaporation scale (default 1.0).")
@@ -106,8 +108,12 @@ int main(int argc, char** argv)
                "Elevation e-folding scale height for land recycling in km (default 4.5).")
         .Value("storm-track", opts.StormTrackScale, foundation::cli::ValueRange<double>{ 0.0, 5.0 }, "s",
                "Baroclinic mid-latitude storm-track strength (1.0=physical, 0.0=off).")
-        .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 120.0, 280.0 }, "W/m2",
-               "OLR intercept A in W/m2 (default 203.3).")
+        .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 40.0, 280.0 }, "W/m2",
+               "OLR intercept A in W/m2 (default 203.3). Low values are a thick greenhouse.")
+        .Value("land-albedo", opts.LandAlbedo, foundation::cli::ValueRange<double>{ 0.05, 0.6 }, "a",
+               "Albedo of ice-free land, clouds included (default 0.30).")
+        .Value("star-temp", opts.StarTemperatureK, foundation::cli::ValueRange<double>{ 2000.0, 50000.0 }, "K",
+               "Star temperature (default 5770). Ice absorbs more of the light of a red star.")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
                "Biome cohesion cluster count (0=disabled, 1=ES2 single-identity, 2..5=hybrid).")
         .Value("biome-gamma", opts.BiomeGamma, foundation::cli::ValueRange<double>{ 0.0, 1.0 }, "g",
@@ -160,6 +166,8 @@ int main(int argc, char** argv)
     params.RecycleScaleHeightKm = opts.RecycleElevKm;
     params.StormTrackScale = opts.StormTrackScale;
     params.GreenhouseA = opts.GreenhouseA;
+    params.LandAlbedo = opts.LandAlbedo;
+    params.StarTemperatureK = opts.StarTemperatureK;
     params.TidalLock = opts.TidalLock;
     params.IceStartCold = opts.IceCold;
     params.UseMoistD = !opts.DryD;

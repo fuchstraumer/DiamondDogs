@@ -71,6 +71,11 @@
     line-height: 1.45; backdrop-filter: blur(4px);
   }
   #hud-tl { top: 10px; }
+  #no-data {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none;
+    background: rgba(13, 16, 22, 0.88); border: 1px solid var(--warn); border-radius: 4px;
+    padding: 8px 12px; font-size: 13px; text-align: center; line-height: 1.5; display: none;
+  }
   #hud-bl { bottom: 10px; color: var(--muted); }
   #wipe-badge {
     position: absolute; top: 10px; right: 10px; pointer-events: none;
@@ -166,6 +171,7 @@
     <canvas id="globe-canvas"></canvas>
     <div id="hud-tl">Loading runs...</div>
     <div id="wipe-badge"></div>
+    <div id="no-data"></div>
     <div id="hud-bl">Wheel: zoom &middot; Drag: pan/rotate &middot; G: 3D Globe &middot; L: globe lighting &middot; Shift+Drag: ROI &middot; Drag blue line: wipe &middot; Click: pin probe &middot; Space: play &middot; 1-9: layer &middot; C: copy</div>
   </div>
 
@@ -341,6 +347,12 @@
       ticks: ["Sea", "0 m", "450 m", "1.5 km", "2.7 km", "4.8 km", "6 km"]
     },
     {
+      id: "volcanoes", label: "Volcanoes", key: "", col: -3, row: -3, raw: true,
+      desc: "Volcanic ground by source, from eruptions of the last 60 My. Bright = strong eruption (in older captures without strength: bright = recent). Red = arcs above sinking plates, magenta = hot spots, yellow = rifts, orange = flood basalts.",
+      grad: "linear-gradient(90deg, #ff4628 0%, #ff4628 25%, #eb46eb 25%, #eb46eb 50%, #ffd73c 50%, #ffd73c 75%, #ff8c28 75%, #ff8c28 100%)",
+      ticks: ["Arc", "Hot spot", "Rift", "Flood basalt"]
+    },
+    {
       id: "rock_family", label: "Rock Family", key: "", col: -3, row: -3, raw: true,
       desc: "Dominant basement rock_family from markers (LD3). Rose = granitic craton, olive = shale/slate, violet = metamorphic, coral = felsic arc, charcoal = mafic basalt.",
       grad: "linear-gradient(90deg, #3e4452 0%, #da7868 20%, #da9caa 40%, #d8b872 60%, #768a68 80%, #906aae 100%)",
@@ -417,6 +429,36 @@
       desc: "Dynamic topography vertical deflection (km) from mantle plumes (+0.5 to +1.5 km swells) and downwellings (-0.5 to -0.8 km epeiric troughs).",
       grad: "linear-gradient(90deg, #1432f6 0%, #3a404a 50%, #fcbf1c 100%)",
       ticks: ["-1.5 km (trough)", "0 km", "+1.5 km (swell)"]
+    },
+    {
+      id: "meta_grade", label: "Meta Grade", key: "", col: -3, row: -3, raw: true,
+      desc: "Metamorphic grade of the crust: how hot and deep it was cooked. Green = greenschist, blue = amphibolite, orange = granulite. Grey = not cooked.",
+      grad: "linear-gradient(90deg, #5cb068 0%, #5cb068 33%, #4e70e0 33%, #4e70e0 66%, #faaa42 66%, #faaa42 100%)",
+      ticks: ["Greenschist", "Amphibolite", "Granulite"]
+    },
+    {
+      id: "orogeny_count", label: "Collisions", key: "", col: -3, row: -3, raw: true,
+      desc: "How many separate collisions the crust went through (a new one counts after 25 My of quiet). Grey = none.",
+      grad: "linear-gradient(90deg, #704896 0%, #704896 25%, #c45496 25%, #c45496 50%, #fa8c6e 50%, #fa8c6e 75%, #ffe8a0 75%, #ffe8a0 100%)",
+      ticks: ["1", "2", "3", "4+"]
+    },
+    {
+      id: "orogeny_age", label: "Collision Age", key: "", col: -3, row: -3, raw: true,
+      desc: "Time since the last collision, for crust that had one. Yellow = still active or recent, dark violet = 400 My ago. Grey = none.",
+      grad: "linear-gradient(90deg, #ffee96 0%, #ec7850 33%, #963c82 67%, #483e8c 100%)",
+      ticks: ["0 My", "133 My", "267 My", "400+ My"]
+    },
+    {
+      id: "shelf_cover", label: "Shelf Cover", key: "", col: -3, row: -3, raw: true,
+      desc: "Time that crust spent as a shallow sea floor, where sediment covers it. Turquoise = warm clear water (limestone), orange = cool or muddy water (sand and mud). Brighter = longer.",
+      grad: "linear-gradient(90deg, #e6843a 0%, #96ac80 50%, #3cded0 100%)",
+      ticks: ["Sand and mud", "Both", "Limestone"]
+    },
+    {
+      id: "peak_extension", label: "Stretching", key: "", col: -3, row: -3, raw: true,
+      desc: "How far the crust was pulled apart, as a factor of its width. Bright land that is not an ocean is a failed rift.",
+      grad: "linear-gradient(90deg, #184654 0%, #1e8c8c 33%, #78d682 67%, #fafaaa 100%)",
+      ticks: ["1x", "1.9x", "3.8x", "7.4x+"]
     }
   ];
 
@@ -431,8 +473,9 @@
   function layerImageUrl(run, frame, layerId) {
     const layer = getLayer(layerId);
     if (layer && layer.raw) {
-      const fi = frame ? frame.idx : 0;
-      return `/api/layer?run=${encodeURIComponent(run.id)}&frame=${fi}&layer=${encodeURIComponent(layerId)}`;
+      const hasLayer = Array.isArray(run.marker_layers) && run.marker_layers.includes(layerId);
+      if (!hasLayer || !frame || frame.raw === null || frame.raw === undefined) return null;
+      return `/api/layer?run=${encodeURIComponent(run.id)}&frame=${frame.raw}&layer=${encodeURIComponent(layerId)}&v=${run.layer_version}`;
     }
     if (layerId === "polar") {
       return fileUrl(run.id, run.polar_file || "sheet_polar_final.png");
@@ -494,6 +537,7 @@
     globeCanvas: document.getElementById("globe-canvas"),
     hudTl: document.getElementById("hud-tl"),
     wipeBadge: document.getElementById("wipe-badge"),
+    noData: document.getElementById("no-data"),
     legendTitle: document.getElementById("legend-title"),
     legendBadge: document.getElementById("legend-badge"),
     legendBody: document.getElementById("legend-body"),
@@ -739,23 +783,24 @@
     if (!frame) return;
     const activeId = (state.layerId === "sheet" || state.layerId === "polar") ? activeLayers()[0].id : state.layerId;
     const urlA = layerImageUrl(state.run, frame, activeId);
-    const imgA = loadImage(urlA, () => render());
-    const readyA = uploadGlobeTexture(0, globe.texA, imgA, activeId, "keyA");
+    updateNoData(state.run, activeId, urlA);
+    if (!urlA) globe.keyA = "";
+    const imgA = urlA ? loadImage(urlA, () => render()) : null;
+    uploadGlobeTexture(0, globe.texA, imgA, activeId, "keyA");
+    // While a picture loads, the last one stays on the globe.
+    const readyA = Boolean(globe.keyA);
 
     let wipeOn = false;
     if (isWipeActive()) {
-      let imgB = imgA;
-      let layerB = state.compareLayerId || activeId;
+      const layerB = state.compareLayerId || activeId;
       const runB = state.compareRun || state.run;
       const frameB = state.compareRun ? matchCompareFrame(state.compareRun, frame) : frame;
       const urlB = frameB ? layerImageUrl(runB, frameB, layerB) : null;
-      if (urlB) imgB = loadImage(urlB, () => render());
-      wipeOn = uploadGlobeTexture(1, globe.texB, imgB, layerB, "keyB");
-      const rightLabel = state.compareRun
-        ? `${state.compareRun.id.split("/").pop()} (${getLayer(layerB).label})`
-        : getLayer(layerB).label;
+      if (!urlB) globe.keyB = "";
+      else uploadGlobeTexture(1, globe.texB, loadImage(urlB, () => render()), layerB, "keyB");
+      wipeOn = Boolean(globe.keyB);
       els.wipeBadge.style.display = "block";
-      els.wipeBadge.textContent = `Left: ${getLayer(activeId).label}  |  Right: ${rightLabel}`;
+      els.wipeBadge.textContent = `Left: ${getLayer(activeId).label}  |  Right: ${wipeRightLabel(layerB, urlB)}`;
     } else {
       els.wipeBadge.style.display = "none";
     }
@@ -790,7 +835,7 @@
     if (cached) {
       state.imgCache.delete(url);
       state.imgCache.set(url, cached);
-      if (cached.complete && cached.naturalWidth > 0) {
+      if (isDrawable(cached)) {
         return cached;
       }
       if (onReady && !cached._hasRenderHook) {
@@ -811,6 +856,15 @@
     } else {
       img.addEventListener("load", () => updateCacheLabel(), { once: true });
     }
+    let retriesLeft = 3;
+    img.addEventListener("error", () => {
+      if (retriesLeft > 0) {
+        --retriesLeft;
+        setTimeout(() => { img.src = url; }, 300);
+      } else {
+        img._gaveUp = true;
+      }
+    });
     img.src = url;
     state.imgCache.set(url, img);
     while (state.imgCache.size > state.maxCache) {
@@ -875,7 +929,7 @@
   }
 
   function drawLayerSlice(img, run, layerId, dx, dy, dw, dh) {
-    if (!img || !img.complete || img.naturalWidth === 0) return;
+    if (!isDrawable(img)) return;
     const layer = getLayer(layerId);
     if (layer.raw || layer.id === "sheet" || layer.id === "polar") {
       ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
@@ -891,6 +945,49 @@
   function isWipeActive() {
     if (state.layerId === "polar") return false;
     return Boolean(state.compareLayerId || state.compareRun);
+  }
+
+  function wipeRightLabel(layerId, url) {
+    const label = getLayer(layerId).label;
+    const name = state.compareRun ? `${state.compareRun.id.split("/").pop()} (${label})` : label;
+    return url ? name : `${name}: no data here`;
+  }
+
+  // Marker layers need raw data, and many captures have it for only some of their frames.
+  function updateNoData(run, layerId, url) {
+    els.noData.style.display = url ? "none" : "block";
+    if (url) return;
+    const times = run.frames.filter(f => f.raw !== null && f.raw !== undefined).map(f => f.my);
+    const first = times[0], last = times[times.length - 1];
+    const where = !times.length ? "This capture has no raw data."
+      : first === last ? `This capture has it at ${first} My only.`
+      : `This capture has it from ${first} to ${last} My.`;
+    els.noData.textContent = `${getLayer(layerId).label}: no raw data at this time. ${where}`;
+  }
+
+  // The pictures that the view needs at a frame: its layer, and the other side of the wipe.
+  function picturesOf(idx) {
+    const frame = state.run.frames[idx];
+    const onGlobe = state.globeMode && (state.layerId === "sheet" || state.layerId === "polar");
+    const layerId = onGlobe ? activeLayers()[0].id : state.layerId;
+    const urls = [layerImageUrl(state.run, frame, layerId)];
+
+    if (isWipeActive()) {
+      const runB = state.compareRun || state.run;
+      const frameB = state.compareRun ? matchCompareFrame(runB, frame) : frame;
+      urls.push(frameB ? layerImageUrl(runB, frameB, state.compareLayerId || layerId) : null);
+    }
+    return urls.filter(Boolean);
+  }
+
+  // The width is known as soon as the header of a file arrives, but only a complete picture can be drawn.
+  function isDrawable(img) {
+    return Boolean(img) && img.complete && img.naturalWidth > 0;
+  }
+
+  // A missing file counts as loaded after its last retry, so that it cannot stop the playback.
+  function isFrameLoaded(idx) {
+    return picturesOf(idx).map(url => loadImage(url, null)).every(img => isDrawable(img) || img._gaveUp);
   }
 
   function render() {
@@ -929,34 +1026,26 @@
     const frame = currentFrameObj(state.run, state.frameIdx);
     const primaryUrl = layerImageUrl(state.run, frame, state.layerId);
 
+    updateNoData(state.run, state.layerId, primaryUrl);
+
     if (primaryUrl) {
       const imgA = loadImage(primaryUrl, () => render());
       drawLayerSlice(imgA, state.run, state.layerId, dx, dy, dw, dh);
 
       if (isWipeActive() && frame) {
         const wipeX = dx + dw * state.wipeFrac;
-        let imgB = imgA;
-        let runB = state.run;
-        let layerB = state.compareLayerId || state.layerId;
-
-        if (state.compareRun) {
-          runB = state.compareRun;
-          const frameB = matchCompareFrame(runB, frame);
-          const urlB = frameB ? layerImageUrl(runB, frameB, layerB) : null;
-          if (urlB) {
-            imgB = loadImage(urlB, () => render());
-          }
-        } else {
-          const urlB = layerImageUrl(state.run, frame, layerB);
-          if (urlB) {
-            imgB = loadImage(urlB, () => render());
-          }
-        }
+        const runB = state.compareRun || state.run;
+        const frameB = state.compareRun ? matchCompareFrame(runB, frame) : frame;
+        const layerB = state.compareLayerId || state.layerId;
+        const urlB = frameB ? layerImageUrl(runB, frameB, layerB) : null;
+        const imgB = urlB ? loadImage(urlB, () => render()) : null;
 
         ctx.save();
         ctx.beginPath();
         ctx.rect(wipeX, dy, Math.max(0, dx + dw - wipeX), dh);
         ctx.clip();
+        ctx.fillStyle = "#07090d";
+        ctx.fillRect(wipeX, dy, Math.max(0, dx + dw - wipeX), dh);
         drawLayerSlice(imgB, runB, layerB, dx, dy, dw, dh);
         ctx.restore();
 
@@ -983,11 +1072,8 @@
         ctx.textBaseline = "middle";
         ctx.fillText("↔", wipeX, midY);
 
-        const rightLabel = state.compareRun
-          ? `${state.compareRun.id.split("/").pop()} (${getLayer(layerB).label})`
-          : getLayer(layerB).label;
         els.wipeBadge.style.display = "block";
-        els.wipeBadge.textContent = `Left: ${getLayer(state.layerId).label}  |  Right: ${rightLabel}`;
+        els.wipeBadge.textContent = `Left: ${getLayer(state.layerId).label}  |  Right: ${wipeRightLabel(layerB, urlB)}`;
       } else {
         els.wipeBadge.style.display = "none";
       }
@@ -1059,7 +1145,7 @@
       btn.addEventListener("click", () => setLayer(l.id));
       els.layerPills.appendChild(btn);
 
-      if (l.col >= 0) {
+      if (l.col >= 0 || l.raw) {
         const opt = document.createElement("option");
         opt.value = l.id;
         opt.textContent = `Wipe: ${l.label}`;
@@ -1171,10 +1257,10 @@
     if (state.roi) updateRoiUi();
     else updateQueryPreview();
 
-    // Prefetch +-2 neighbors for smooth scrubbing
-    for (const delta of [1, 2, -1]) {
-      const nf = currentFrameObj(state.run, state.frameIdx + delta);
-      if (nf) loadImage(fileUrl(state.run.id, nf.file));
+    // Playback loads far ahead. A scrub loads only its neighbors, or the server would work on frames that it left behind.
+    const ahead = state.playing ? 12 : 2;
+    for (let delta = -1; delta <= ahead; ++delta) {
+      for (const url of picturesOf((state.frameIdx + delta + n) % n)) loadImage(url, null);
     }
   }
 
@@ -1368,7 +1454,7 @@
         rows.push([k, String(v)]);
       }
     } else {
-      rows.push(["raw fields", "not dumped (--dump-raw-frames)"]);
+      rows.push(["raw fields", state.run && state.run.has_raw ? "none at this time" : "not dumped (--dump-raw-frames)"]);
     }
     els.probeKv.innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
     updateQueryPreview();
@@ -1615,9 +1701,12 @@
     if (state.playing && state.run && state.run.frames.length > 1) {
       const interval = 1000 / state.fps;
       if (now - state.lastPlayTs >= interval) {
-        state.lastPlayTs = now;
         const next = (state.frameIdx + 1) % state.run.frames.length;
-        setFrame(next);
+        // The first run through a layer waits for its pictures: slower, but never blank.
+        if (isFrameLoaded(next)) {
+          state.lastPlayTs = now;
+          setFrame(next);
+        }
       }
     }
     requestAnimationFrame(tick);

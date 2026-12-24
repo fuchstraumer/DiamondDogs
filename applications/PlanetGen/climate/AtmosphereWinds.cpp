@@ -227,6 +227,39 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     return out;
 }
 
+HeatWind ComputeHeatWind(const SphereMeshFV& mesh,
+                         std::span<const uint8_t> connected_ocean,
+                         const WindState& winds,
+                         double rotation_rate_rad_s)
+{
+    // GeostrophicWind is W = (eps * G - f * (n x G)) / (eps^2 + f^2). Its second term, solved for W, is
+    // f * (f * W - eps * (n x W)) / (eps^2 + f^2), and it stays exact for a monthly mean.
+    const size_t n = winds.AnnualWindEast.size();
+    HeatWind out{};
+    out.East.resize(n);
+    out.North.resize(n);
+
+    const math::FloatVector8 twoOmega =
+        math::FloatVector8::Replicate(static_cast<float>(2.0 * rotation_rate_rad_s));
+    const math::FloatVector8 epsOcean = math::FloatVector8::Replicate(static_cast<float>(k_EpsOcean));
+    const math::FloatVector8 epsLand = math::FloatVector8::Replicate(static_cast<float>(k_EpsLand));
+
+    for (size_t i = 0; i < n; i += k_FloatLanes)
+    {
+        const math::VectorMask8 ocean = math::VectorMask8::LoadBytes(connected_ocean.data() + i);
+        const math::FloatVector8 friction = math::Select(ocean, epsLand, epsOcean);
+        const math::FloatVector8 coriolis = twoOmega * math::FloatVector8::Load(mesh.SinLat.data() + i);
+        const math::FloatVector8 east = math::FloatVector8::Load(winds.AnnualWindEast.data() + i);
+        const math::FloatVector8 north = math::FloatVector8::Load(winds.AnnualWindNorth.data() + i);
+        const math::FloatVector8 scale = coriolis / (friction * friction + coriolis * coriolis);
+
+        (scale * (coriolis * east + friction * north)).Store(out.East.data() + i);
+        (scale * (coriolis * north - friction * east)).Store(out.North.data() + i);
+    }
+
+    return out;
+}
+
 namespace
 {
     double LatitudeDeg(const SphereMeshFV& mesh, size_t cell) noexcept

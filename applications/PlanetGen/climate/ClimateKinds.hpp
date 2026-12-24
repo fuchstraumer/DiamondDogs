@@ -45,7 +45,7 @@ struct ClimateTileParams
 struct ClimateSphereKind
 {
     static constexpr std::string_view Name{ "planet.ClimateSphere" };
-    static constexpr uint32_t Version{ 1u };
+    static constexpr uint32_t Version{ 2u };
     using Params = ClimateSphereParams;
     static constexpr std::array<cc::Slot, 0> Slots{};
     static constexpr std::array Outputs
@@ -64,7 +64,7 @@ struct ClimateSphereKind
 struct ClimateTileKind
 {
     static constexpr std::string_view Name{ "planet.ClimateTile" };
-    static constexpr uint32_t Version{ 1u };
+    static constexpr uint32_t Version{ 2u };
     using Params = ClimateTileParams;
     static constexpr std::array<cc::Slot, 0> Slots{};
     static constexpr std::array Outputs
