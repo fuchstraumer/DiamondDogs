@@ -15,15 +15,19 @@ namespace rhi
     class Instance;
 }
 
+/** @brief The editor's faces. Each slot is one face; the size is chosen at each PushFont */
 struct ImGuiFontSet
 {
-    ImFont* Body{ nullptr };
-    ImFont* BodyBold{ nullptr };
-    ImFont* BodyItalic{ nullptr };
-    ImFont* HeaderBlinker{ nullptr };
-    ImFont* SectionBlinker{ nullptr };
-    ImFont* HeaderMichroma{ nullptr };
-    ImFont* SectionMichroma{ nullptr };
+    /** @brief Inria Sans Tab Light, with the Greek merge */
+    ImFont* Light{ nullptr };
+    /** @brief Inria Sans Tab Regular, with the Greek merge. ImGui's default font */
+    ImFont* Regular{ nullptr };
+    /** @brief Inria Sans Tab Bold, with the Greek merge */
+    ImFont* Bold{ nullptr };
+    /** @brief Inria Sans Tab Regular with the caption tracking (+6 % at 12.5 px) */
+    ImFont* Caption{ nullptr };
+    /** @brief Saira Tab Medium, for hero numbers only */
+    ImFont* Hero{ nullptr };
 };
 
 /** @brief What draws ImGui's lists */

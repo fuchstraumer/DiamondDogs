@@ -4,46 +4,42 @@
 #include <cstdint>
 
 struct ImFont;
-struct ImGuiFontSet;
 
 namespace dd::ui
 {
-    enum class AccentTone : uint8_t
-    {
-        Invalid = 0,
-        Neutral,
-        Accent,
-        Warning,
-        Wind,
-        Swell,
-    };
-
-    enum class HeaderFontMode : uint8_t
-    {
-        Invalid = 0,
-        Blinker,
-        Michroma,
-    };
-
+    /** @brief The type roles. Each role is one face and one size; emphasis is color and fill, not weight */
     enum class TextRole : uint8_t
     {
         Invalid = 0,
-        Caps,
-        Title,
+        /** @brief Saira Tab Medium, 56 px: hero numbers only */
         Hero,
+        /** @brief Saira Tab Medium, 40 px: hero numbers in a narrow docked panel */
+        HeroNarrow,
+        /** @brief Light, 19 px */
+        Title,
+        /** @brief Regular, 15 px */
         Body,
-        Small,
+        /** @brief Regular, 13.5 px: the label and the value of a row */
+        Row,
+        /** @brief Regular, 12.5 px, capitals, +6 % tracking */
+        Caption,
+        /** @brief Regular, 12 px, in the hint color */
+        Unit,
+        /** @brief Regular, 12.5 px: the output log */
+        Log,
+        /** @brief Light, 12.5 px, in the hint color: help text */
         Note,
     };
 
     struct UiColors
     {
-        uint32_t SurfaceTop{ 0u };
-        uint32_t SurfaceBottom{ 0u };
+        uint32_t Surface{ 0u };
         uint32_t SurfacePopup{ 0u };
         uint32_t FieldRest{ 0u };
         uint32_t FieldHover{ 0u };
         uint32_t FieldActive{ 0u };
+        /** @brief The 3:1 edge of a field at rest, and the slider track */
+        uint32_t FieldEdge{ 0u };
         uint32_t TextValue{ 0u };
         uint32_t TextLabel{ 0u };
         uint32_t TextHint{ 0u };
@@ -51,10 +47,6 @@ namespace dd::ui
         uint32_t LineStrong{ 0u };
         uint32_t Accent{ 0u };
         uint32_t Warning{ 0u };
-        uint32_t DataWind{ 0u };
-        uint32_t DataSwell{ 0u };
-        uint32_t DataGraphicsQueue{ 0u };
-        uint32_t DataAsyncQueue{ 0u };
     };
 
     struct UiSpacing
@@ -75,9 +67,6 @@ namespace dd::ui
     {
         UiColors Colors{};
         UiSpacing Spacing{};
-        HeaderFontMode FontMode{ HeaderFontMode::Blinker };
-
-        [[nodiscard]] uint32_t ToneColor(AccentTone tone) const noexcept;
     };
 
     struct ResolvedFont
@@ -86,12 +75,15 @@ namespace dd::ui
         float Size{ 0.0f };
     };
 
-    [[nodiscard]] UiTheme MakeTelemetryTheme() noexcept;
+    /** @brief The editor tokens (sRGB, 8 bits a channel), as constants */
+    [[nodiscard]] UiTheme MakeEditorTheme() noexcept;
     [[nodiscard]] uint32_t WithAlpha(uint32_t color, float alpha_scale) noexcept;
+    /** @brief The only code that writes ImGuiStyle. Call once per ImGui frame, before any window */
     void ApplyImGuiTheme(const UiTheme& theme) noexcept;
-    [[nodiscard]] ResolvedFont ResolveFont(const ImGuiFontSet& fonts,
-                                           const UiTheme& theme,
-                                           TextRole role) noexcept;
+    /** @brief The size of a role in pixels at a DPI scale of 1 */
+    [[nodiscard]] float RoleSize(TextRole role) noexcept;
+    /** @brief The face and the scaled size of a role, from the current frame's fonts */
+    [[nodiscard]] ResolvedFont ResolveFont(TextRole role) noexcept;
 }
 
 #endif // !DIAMOND_DOGS_EDITOR_UI_UI_THEME_HPP

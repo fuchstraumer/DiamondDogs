@@ -197,7 +197,7 @@ namespace dd::ui
     class Card
     {
     public:
-        Card(std::string_view title, const UiTheme& theme, AccentTone tone);
+        explicit Card(std::string_view title);
         ~Card();
 
         Card(const Card&) = delete;
@@ -217,8 +217,7 @@ namespace dd::ui
     class PropertyRow
     {
     public:
-        PropertyRow(std::string_view label, const UiTheme& theme, float height);
-        PropertyRow(std::string_view label, const UiTheme& theme, const ImGuiFontSet& fonts, float height);
+        PropertyRow(std::string_view label, float height);
         ~PropertyRow();
 
         PropertyRow(const PropertyRow&) = delete;
@@ -227,10 +226,7 @@ namespace dd::ui
         [[nodiscard]] const Rect& ValueRect() const noexcept;
 
     private:
-        void initRow(std::string_view label,
-                     const UiTheme& theme,
-                     const ImGuiFontSet* fonts,
-                     float height);
+        void initRow(std::string_view label, float height);
 
         Rect rowBounds{};
         Rect valueRect{};

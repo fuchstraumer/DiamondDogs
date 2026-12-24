@@ -1,4 +1,5 @@
 #include "UiLayout.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -539,13 +540,14 @@ namespace dd::ui
         }
     }
 
-    Card::Card(std::string_view title, const UiTheme& theme, AccentTone tone) :
+    Card::Card(std::string_view title) :
         outerBounds{ CurrentAvailableRect() },
-        borderColor{ theme.ToneColor(tone) },
-        backgroundColor{ theme.Colors.SurfaceTop },
-        rounding{ theme.Spacing.CardRounding },
-        paddingY{ theme.Spacing.Space3 }
+        borderColor{ CurrentTheme().Colors.LineWeak },
+        backgroundColor{ CurrentTheme().Colors.Surface },
+        rounding{ CurrentTheme().Spacing.CardRounding },
+        paddingY{ CurrentTheme().Spacing.Space3 }
     {
+        const UiTheme& theme = CurrentTheme();
         const float paddingX = theme.Spacing.Space3;
         float headerHeight = 0.0f;
 
@@ -557,14 +559,12 @@ namespace dd::ui
             if (!title.empty())
             {
                 const float lineHeight = ImGui::GetTextLineHeight();
-                const uint32_t titleColor =
-                    tone == AccentTone::Neutral ? theme.Colors.TextLabel : borderColor;
                 const ImVec2 titlePos{ outerBounds.MinX + paddingX, outerBounds.MinY + paddingY };
                 drawList->AddText(
                     ImGui::GetFont(),
                     ImGui::GetFontSize(),
                     titlePos,
-                    titleColor,
+                    theme.Colors.TextLabel,
                     title.data(),
                     title.data() + title.size());
                 headerHeight = lineHeight + theme.Spacing.Space2;
@@ -609,17 +609,9 @@ namespace dd::ui
         }
     }
 
-    PropertyRow::PropertyRow(std::string_view label, const UiTheme& theme, float height)
+    PropertyRow::PropertyRow(std::string_view label, float height)
     {
-        initRow(label, theme, nullptr, height);
-    }
-
-    PropertyRow::PropertyRow(std::string_view label,
-                             const UiTheme& theme,
-                             const ImGuiFontSet& fonts,
-                             float height)
-    {
-        initRow(label, theme, &fonts, height);
+        initRow(label, height);
     }
 
     PropertyRow::~PropertyRow()
@@ -651,11 +643,9 @@ namespace dd::ui
         return valueRect;
     }
 
-    void PropertyRow::initRow(std::string_view label,
-                              const UiTheme& theme,
-                              const ImGuiFontSet* fonts,
-                              float height)
+    void PropertyRow::initRow(std::string_view label, float height)
     {
+        const UiTheme& theme = CurrentTheme();
         rowBounds = CurrentAvailableRect();
         const float defaultHeight =
             HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : theme.Spacing.OptionHeight;
@@ -680,14 +670,8 @@ namespace dd::ui
 
         if (HasActiveImGuiWindow() && !label.empty())
         {
-            bool pushedFont = false;
-
-            if (fonts != nullptr)
-            {
-                const ResolvedFont resolved = ResolveFont(*fonts, theme, TextRole::Body);
-                ImGui::PushFont(resolved.Font, resolved.Size);
-                pushedFont = true;
-            }
+            const ResolvedFont resolved = ResolveFont(TextRole::Row);
+            ImGui::PushFont(resolved.Font, resolved.Size);
 
             const float textHeight = ImGui::GetTextLineHeight();
             const float textY = labelRect.MinY + 0.5f * (labelRect.Height() - textHeight);
@@ -699,10 +683,7 @@ namespace dd::ui
                 label.data(),
                 label.data() + label.size());
 
-            if (pushedFont)
-            {
-                ImGui::PopFont();
-            }
+            ImGui::PopFont();
         }
 
         PushScopeRect(valueRect);

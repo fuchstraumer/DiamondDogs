@@ -611,13 +611,12 @@ TEST(EditProposalTests, ApplyEditProposalSequenceOptionalAndVariantOps)
 TEST(InspectorTests, HeadlessDrawAllKindsDecoratorPathsAndStackBalance)
 {
     HeadlessImGuiFrame frame;
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
     dd::ui::ApplyImGuiTheme(theme);
 
     dd::ui::WidgetRegistry registry;
     registry.RegisterBuiltins();
-    const ImGuiFontSet emptyFonts{};
-    const dd::ui::Inspector inspector(registry, theme, emptyFonts);
+    const dd::ui::Inspector inspector(registry);
 
     InspectorScene scene{};
     scene.MaybeNested = NestedParams{ .Value = 33, .Ratio = 0.25f };
@@ -663,7 +662,7 @@ TEST(InspectorTests, HeadlessDrawAllKindsDecoratorPathsAndStackBalance)
 TEST(InspectorTests, CustomStructDrawerDelegatesToDrawDefaultFields)
 {
     HeadlessImGuiFrame frame;
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
     dd::ui::ApplyImGuiTheme(theme);
 
     CustomDrawerState state{};
@@ -673,8 +672,7 @@ TEST(InspectorTests, CustomStructDrawerDelegatesToDrawDefaultFields)
     registry.RegisterBuiltins();
     registry.RegisterTypeName("CustomDelegatedStruct", &DelegatingCustomStructDrawer);
 
-    const ImGuiFontSet emptyFonts{};
-    const dd::ui::Inspector inspector(registry, theme, emptyFonts);
+    const dd::ui::Inspector inspector(registry);
     const CustomDelegatedStruct target{};
     dd::ui::ProposalBuffer proposals;
 

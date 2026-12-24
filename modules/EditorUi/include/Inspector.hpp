@@ -10,7 +10,6 @@
 #include <string_view>
 #include <vector>
 
-struct ImGuiFontSet;
 
 namespace dd::ui
 {
@@ -36,8 +35,6 @@ namespace dd::ui
     struct DrawContext
     {
         const Inspector& Owner;
-        const UiTheme& Theme;
-        const ImGuiFontSet& Fonts;
         EditProposalSink& Proposals;
         uint64_t TargetId{ 0u };
         std::string_view FieldPath;
@@ -87,7 +84,7 @@ namespace dd::ui
     class Inspector
     {
     public:
-        Inspector(const WidgetRegistry& registry, const UiTheme& theme, const ImGuiFontSet& fonts);
+        explicit Inspector(const WidgetRegistry& registry);
 
         [[nodiscard]] const WidgetRegistry& Registry() const noexcept;
 
@@ -115,8 +112,6 @@ namespace dd::ui
 
     private:
         const WidgetRegistry& registry;
-        const UiTheme& theme;
-        const ImGuiFontSet& fonts;
     };
 }
 

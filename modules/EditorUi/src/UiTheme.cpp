@@ -1,61 +1,33 @@
 #include "UiTheme.hpp"
 #include "ImGuiModule.hpp"
+#include "UiFrame.hpp"
 #include "imgui.h"
 #include <algorithm>
 
-namespace
-{
-    [[nodiscard]] float Scale() noexcept;
-    [[nodiscard]] float Px(float pixels) noexcept;
-}
-
 namespace dd::ui
 {
-    uint32_t UiTheme::ToneColor(AccentTone tone) const noexcept
+    UiTheme MakeEditorTheme() noexcept
     {
-        switch (tone)
-        {
-        case AccentTone::Accent:
-            return Colors.Accent;
-        case AccentTone::Warning:
-            return Colors.Warning;
-        case AccentTone::Wind:
-            return Colors.DataWind;
-        case AccentTone::Swell:
-            return Colors.DataSwell;
-        case AccentTone::Neutral:
-        case AccentTone::Invalid:
-            return Colors.LineWeak;
-        }
-
-        return Colors.LineWeak;
-    }
-
-    UiTheme MakeTelemetryTheme() noexcept
-    {
+        // the review's proposed values (WCAG ratios against the surface): value 12.9:1, label 6.6:1, hint 4.8:1,
+        // field edge 3.2:1, accent 9.4:1
         UiTheme theme{};
         theme.Colors = UiColors
         {
-            .SurfaceTop = IM_COL32(12, 16, 22, 255),
-            .SurfaceBottom = IM_COL32(7, 10, 14, 255),
-            .SurfacePopup = IM_COL32(10, 14, 20, 252),
+            .Surface = IM_COL32(20, 23, 28, 255),
+            .SurfacePopup = IM_COL32(24, 28, 34, 252),
             .FieldRest = IM_COL32(255, 255, 255, 14),
             .FieldHover = IM_COL32(255, 255, 255, 26),
             .FieldActive = IM_COL32(255, 255, 255, 38),
-            .TextValue = IM_COL32(236, 241, 247, 255),
-            .TextLabel = IM_COL32(152, 163, 178, 255),
-            .TextHint = IM_COL32(108, 120, 136, 255),
+            .FieldEdge = IM_COL32(96, 103, 114, 255),
+            .TextValue = IM_COL32(214, 219, 226, 255),
+            .TextLabel = IM_COL32(150, 158, 170, 255),
+            .TextHint = IM_COL32(124, 133, 146, 255),
             .LineWeak = IM_COL32(255, 255, 255, 28),
             .LineStrong = IM_COL32(255, 255, 255, 70),
-            .Accent = IM_COL32(72, 208, 232, 255),
+            .Accent = IM_COL32(110, 200, 222, 255),
             .Warning = IM_COL32(242, 112, 82, 255),
-            .DataWind = IM_COL32(142, 176, 255, 255),
-            .DataSwell = IM_COL32(236, 186, 112, 255),
-            .DataGraphicsQueue = IM_COL32(104, 198, 168, 255),
-            .DataAsyncQueue = IM_COL32(196, 150, 232, 255),
         };
         theme.Spacing = UiSpacing{};
-        theme.FontMode = HeaderFontMode::Blinker;
         return theme;
     }
 
@@ -98,7 +70,8 @@ namespace dd::ui
         style.ScrollbarRounding = Px(theme.Spacing.CardRounding);
         style.GrabRounding = Px(theme.Spacing.CardRounding);
         style.WindowBorderSize = 0.0f;
-        style.FrameBorderSize = 0.0f;
+        // a field at rest shows by its 3:1 edge, not by its fill
+        style.FrameBorderSize = 1.0f;
         style.PopupBorderSize = k_PopupBorderSize;
 
         ImVec4* colors = style.Colors;
@@ -109,8 +82,9 @@ namespace dd::ui
         colors[ImGuiCol_WindowBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_ChildBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
-        colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineWeak);
+        colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldEdge);
         colors[ImGuiCol_FrameBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldRest);
+        colors[ImGuiCol_BorderShadow] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_FrameBgHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldHover);
         colors[ImGuiCol_FrameBgActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldActive);
         colors[ImGuiCol_Button] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldRest);
@@ -138,59 +112,64 @@ namespace dd::ui
         colors[ImGuiCol_NavCursor] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
     }
 
-    ResolvedFont ResolveFont(const ImGuiFontSet& fonts, const UiTheme& theme, TextRole role) noexcept
+    float RoleSize(TextRole role) noexcept
     {
-        constexpr float k_SizeCaption = 12.5f;
-        constexpr float k_SizeCaptionMichroma = 9.5f;
-        constexpr float k_SizeBody = 15.0f;
-        constexpr float k_SizeTitle = 19.0f;
-        constexpr float k_SizeTitleMichroma = 14.0f;
-        constexpr float k_SizeHero = 56.0f;
-        constexpr float k_SizeHeroMichroma = 40.0f;
-
-        const bool michroma = theme.FontMode == HeaderFontMode::Michroma;
-        const float scale = Scale();
-
         switch (role)
         {
-        case TextRole::Caps:
-            return ResolvedFont{ michroma ? fonts.SectionMichroma : fonts.SectionBlinker,
-                                 (michroma ? k_SizeCaptionMichroma : k_SizeCaption) * scale };
-        case TextRole::Title:
-            return ResolvedFont{ michroma ? fonts.HeaderMichroma : fonts.HeaderBlinker,
-                                 (michroma ? k_SizeTitleMichroma : k_SizeTitle) * scale };
         case TextRole::Hero:
-            return ResolvedFont{ michroma ? fonts.HeaderMichroma : fonts.HeaderBlinker,
-                                 (michroma ? k_SizeHeroMichroma : k_SizeHero) * scale };
+            return 56.0f;
+        case TextRole::HeroNarrow:
+            return 40.0f;
+        case TextRole::Title:
+            return 19.0f;
         case TextRole::Body:
-            return ResolvedFont{ fonts.Body, k_SizeBody * scale };
-        case TextRole::Small:
-            return ResolvedFont{ fonts.Body, k_SizeCaption * scale };
+            return 15.0f;
+        case TextRole::Row:
+            return 13.5f;
+        case TextRole::Caption:
+        case TextRole::Log:
         case TextRole::Note:
-            return ResolvedFont{ fonts.BodyItalic, k_SizeCaption * scale };
+            return 12.5f;
+        case TextRole::Unit:
+            return 12.0f;
         case TextRole::Invalid:
             break;
         }
 
-        return ResolvedFont{ fonts.Body, k_SizeBody * scale };
+        return 15.0f;
     }
-}
 
-namespace
-{
-    float Scale() noexcept
+    ResolvedFont ResolveFont(TextRole role) noexcept
     {
-        if (ImGui::GetCurrentContext() == nullptr)
+        const Frame& frame = CurrentFrame();
+        const float size = RoleSize(role) * frame.DpiScale;
+
+        if (frame.Fonts == nullptr)
         {
-            return 1.0f;
+            // null keeps the current face; ImGui still applies the size
+            return ResolvedFont{ nullptr, size };
         }
 
-        const ImGuiStyle& style = ImGui::GetStyle();
-        return style.FontScaleMain * style.FontScaleDpi;
-    }
+        const ImGuiFontSet& fonts = *frame.Fonts;
 
-    float Px(float pixels) noexcept
-    {
-        return pixels * Scale();
+        switch (role)
+        {
+        case TextRole::Hero:
+        case TextRole::HeroNarrow:
+            return ResolvedFont{ fonts.Hero, size };
+        case TextRole::Title:
+        case TextRole::Note:
+            return ResolvedFont{ fonts.Light, size };
+        case TextRole::Caption:
+            return ResolvedFont{ fonts.Caption, size };
+        case TextRole::Body:
+        case TextRole::Row:
+        case TextRole::Unit:
+        case TextRole::Log:
+        case TextRole::Invalid:
+            break;
+        }
+
+        return ResolvedFont{ fonts.Regular, size };
     }
 }

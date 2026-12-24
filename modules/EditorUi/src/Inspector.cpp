@@ -1,4 +1,5 @@
 #include "Inspector.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "UiControls.hpp"
 #include "UiLayout.hpp"
@@ -179,8 +180,6 @@ namespace dd::ui
         const DrawContext childContext
         {
             .Owner = Owner,
-            .Theme = Theme,
-            .Fonts = Fonts,
             .Proposals = Proposals,
             .TargetId = TargetId,
             .FieldPath = FieldPath,
@@ -314,12 +313,7 @@ namespace dd::ui
         return nullptr;
     }
 
-    Inspector::Inspector(const WidgetRegistry& registry,
-                         const UiTheme& theme,
-                         const ImGuiFontSet& fonts) :
-        registry{ registry },
-        theme{ theme },
-        fonts{ fonts }
+    Inspector::Inspector(const WidgetRegistry& registry) : registry{ registry }
     {}
 
     const WidgetRegistry& Inspector::Registry() const noexcept
@@ -342,7 +336,7 @@ namespace dd::ui
 
         if (!root_label.empty())
         {
-            DrawSectionHeader(root_label, theme, fonts);
+            DrawSectionHeader(root_label);
         }
 
         const int rootIdSeed = static_cast<int>(target_id ^ (target_id >> 32));
@@ -356,8 +350,6 @@ namespace dd::ui
         const DrawContext rootContext
         {
             .Owner = *this,
-            .Theme = theme,
-            .Fonts = fonts,
             .Proposals = proposals,
             .TargetId = target_id,
             .FieldPath = std::string_view{},
@@ -646,12 +638,12 @@ namespace
 
         if (!decoration->SecondaryText.empty())
         {
-            dd::ui::DrawNote(decoration->SecondaryText, context.Theme, context.Fonts);
+            dd::ui::DrawNote(decoration->SecondaryText);
         }
 
         if (!decoration->HintText.empty())
         {
-            dd::ui::DrawNote(decoration->HintText, context.Theme, context.Fonts);
+            dd::ui::DrawNote(decoration->HintText);
         }
     }
 
@@ -670,16 +662,14 @@ namespace
         bool changed = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, context.Theme.Spacing.OptionHeight);
+            dd::ui::PropertyRow row(label, dd::ui::CurrentTheme().Spacing.OptionHeight);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
             changed = dd::ui::DrawTelemetryToggle("##bool",
                                                   "",
                                                   "OFF",
                                                   "ON",
-                                                  &editedValue,
-                                                  context.Theme,
-                                                  context.Fonts);
+                                                  &editedValue);
             ImGui::EndDisabled();
             ImGui::PopID();
         }
@@ -716,7 +706,7 @@ namespace
         bool deactivated = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
 
@@ -801,7 +791,7 @@ namespace
 
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
-            const bool changed = dd::ui::DrawArtistSlider(params, &sliderValue, context.Theme, context.Fonts);
+            const bool changed = dd::ui::DrawArtistSlider(params, &sliderValue);
             const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
             ImGui::EndDisabled();
             ImGui::PopID();
@@ -829,7 +819,7 @@ namespace
         bool deactivated = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
 
@@ -906,7 +896,7 @@ namespace
         bool deactivated = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
             const ImGuiInputTextFlags flags =
@@ -969,17 +959,13 @@ namespace
 
             {
                 dd::ui::PropertyRow row(label,
-                                        context.Theme,
-                                        context.Fonts,
-                                        context.Theme.Spacing.OptionHeight);
+                                        dd::ui::CurrentTheme().Spacing.OptionHeight);
                 PushPathId(context.FieldPath);
                 ImGui::BeginDisabled(readOnly);
                 changed = dd::ui::DrawSegmentedSelector("##enum_seg",
                                                         options,
                                                         editedIndex,
-                                                        caseCount,
-                                                        context.Theme,
-                                                        context.Fonts);
+                                                        caseCount);
                 ImGui::EndDisabled();
                 ImGui::PopID();
             }
@@ -1003,7 +989,7 @@ namespace
         int32_t chosenIndex = -1;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
 
@@ -1137,8 +1123,6 @@ namespace
             const dd::ui::DrawContext fieldContext
             {
                 .Owner = context.Owner,
-                .Theme = context.Theme,
-                .Fonts = context.Fonts,
                 .Proposals = context.Proposals,
                 .TargetId = context.TargetId,
                 .FieldPath = childPath,
@@ -1278,7 +1262,7 @@ namespace
         if (isCompactNumeric)
         {
             const bool elemReadOnly = readOnly || !type.ElementsAreWritable;
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(elemReadOnly);
 
@@ -1290,7 +1274,7 @@ namespace
             }
 
             dd::ui::BoxStyle boxStyle{};
-            boxStyle.Gap = context.Theme.Spacing.Space1;
+            boxStyle.Gap = dd::ui::CurrentTheme().Spacing.Space1;
             dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
 
             for (int64_t index = 0; index < count; ++index)
@@ -1357,8 +1341,6 @@ namespace
                 const dd::ui::DrawContext elemContext
                 {
                     .Owner = context.Owner,
-                    .Theme = context.Theme,
-                    .Fonts = context.Fonts,
                     .Proposals = context.Proposals,
                     .TargetId = context.TargetId,
                     .FieldPath = elemPath,
@@ -1401,7 +1383,7 @@ namespace
         PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             ImGui::BeginDisabled(readOnly);
             toggled = ImGui::Checkbox("##present", &present);
             ImGui::EndDisabled();
@@ -1457,7 +1439,7 @@ namespace
         PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             ImGui::BeginDisabled(readOnly);
 
             if (ImGui::BeginCombo("##variant", previewBuf.data(), 0))
@@ -1555,7 +1537,7 @@ namespace
 
         PushPathId(context.FieldPath);
         ImGui::BeginDisabled(readOnly);
-        const bool changed = dd::ui::DrawAngleSlider(params, &degrees, context.Theme, context.Fonts);
+        const bool changed = dd::ui::DrawAngleSlider(params, &degrees);
         const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::EndDisabled();
         ImGui::PopID();
@@ -1617,7 +1599,7 @@ namespace
 
         PushPathId(context.FieldPath);
         ImGui::BeginDisabled(readOnly);
-        const bool changed = dd::ui::DrawArtistSlider(params, &percent, context.Theme, context.Fonts);
+        const bool changed = dd::ui::DrawArtistSlider(params, &percent);
         const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::EndDisabled();
         ImGui::PopID();
@@ -1675,7 +1657,7 @@ namespace
         bool deactivated = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
             changed = has_alpha ? ImGui::ColorEdit4("##color", color.data(), ImGuiColorEditFlags_None)
