@@ -5,6 +5,7 @@
 #include "ResourceContext.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
+#include "RhiAssert.hpp"
 #include "compile/CompiledData.hpp"
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
@@ -61,7 +62,10 @@ namespace
             &value
         };
 
-        return vkWaitSemaphores(graph.VulkanDevice, &waitInfo, timeout_ns) == VK_SUCCESS;
+        const VkResult result = vkWaitSemaphores(graph.VulkanDevice, &waitInfo, timeout_ns);
+
+        rhi::ReportDeviceLoss(result, "vkWaitSemaphores in Loom's WaitForTimeline");
+        return result == VK_SUCCESS;
     }
 
     GraphImpl::GraphImpl(CompiledGraph&& compiled, const RealizeInputs& inputs) :
