@@ -32,7 +32,8 @@ Checks: >
   -cppcoreguidelines-special-member-functions,
   -cppcoreguidelines-pro-bounds-constant-array-index,
   -cppcoreguidelines-rvalue-reference-param-not-moved,
-  -performance-no-int-to-ptr
+  -performance-no-int-to-ptr,
+  -readability-identifier-length
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*(foundation|modules|tests|applications)/.*'

@@ -61,7 +61,10 @@ namespace geo
         };
 
         [[nodiscard]] BeltTables MakeBeltTables(int64_t nside);
-        [[nodiscard]] math::Double3 BeltDirection(const BeltTables& tables, int64_t nside, int64_t ring, int64_t eighths) noexcept;
+        [[nodiscard]] math::Double3 BeltDirection(const BeltTables& tables,
+                                                  int64_t nside,
+                                                  int64_t ring,
+                                                  int64_t eighths) noexcept;
         [[nodiscard]] double Fraction(double value) noexcept;
     }
 
@@ -276,21 +279,24 @@ namespace geo
 
                 if (ring < nside)
                 {
-                    const math::Double3 north = HealpixFaceToDirection(
-                        { face, (static_cast<double>(x) + 0.5) / side, (static_cast<double>(y) + 0.5) / side });
+                    const math::Double3 north =
+                        HealpixFaceToDirection({ face,
+                                                 (static_cast<double>(x) + 0.5) / side,
+                                                 (static_cast<double>(y) + 0.5) / side });
                     const HealpixFacePixel twin
                     {
                         .Face = face + 8u,
                         .X = static_cast<uint32_t>(nside - 1 - y),
                         .Y = static_cast<uint32_t>(nside - 1 - x),
                     };
-                    // face + 8 at (1 - y, 1 - x) has the same ring width and longitude, so only z changes sign
+                    // face + 8 at (1 - y, 1 - x) has the same ring width and longitude: only the sign of z differs
                     out[first + inFace] = north;
                     out[HealpixFromFacePixel(twin, order)] = math::Double3{ north.x, north.y, -north.z };
                     continue;
                 }
 
-                out[first + inFace] = BeltDirection(tables, nside, ring, (k_FaceLongitude[face] * nside) + x - y);
+                out[first + inFace] =
+                    BeltDirection(tables, nside, ring, (k_FaceLongitude[face] * nside) + x - y);
             }
         }
     }
@@ -310,7 +316,8 @@ namespace geo
 
                 if (ring < nside || ring > 3 * nside)
                 {
-                    out[corner] = HealpixFaceToDirection({ face, static_cast<double>(x) / side, static_cast<double>(y) / side });
+                    out[corner] = HealpixFaceToDirection(
+                        { face, static_cast<double>(x) / side, static_cast<double>(y) / side });
                 }
                 else
                 {
@@ -451,7 +458,10 @@ namespace geo
 
             for (size_t i = 0u; i < rings; i += 4u)
             {
-                const math::DoubleVector ring = (math::DoubleVector::Replicate(static_cast<double>(nside + static_cast<int64_t>(i))) + lanes) / side;
+                const math::DoubleVector ring =
+                    (math::DoubleVector::Replicate(static_cast<double>(nside + static_cast<int64_t>(i))) +
+                     lanes) /
+                    side;
                 const math::DoubleVector z = (two - ring) * twoThirds;
                 z.Store(&tables.Z[i]);
                 ((one - z) * (one + z)).Sqrt().Store(&tables.SinTheta[i]);
@@ -468,7 +478,10 @@ namespace geo
             return tables;
         }
 
-        math::Double3 BeltDirection(const BeltTables& tables, int64_t nside, int64_t ring, int64_t eighths) noexcept
+        math::Double3 BeltDirection(const BeltTables& tables,
+                                    int64_t nside,
+                                    int64_t ring,
+                                    int64_t eighths) noexcept
         {
             if (eighths < 0)
             {
@@ -483,7 +496,9 @@ namespace geo
             const size_t row = static_cast<size_t>(ring - nside);
             const size_t turn = static_cast<size_t>(eighths);
             const double sinTheta = tables.SinTheta[row];
-            return math::Double3(sinTheta * tables.CosPhi[turn], sinTheta * tables.SinPhi[turn], tables.Z[row]);
+            return math::Double3(sinTheta * tables.CosPhi[turn],
+                                 sinTheta * tables.SinPhi[turn],
+                                 tables.Z[row]);
         }
 
         double Fraction(double value) noexcept

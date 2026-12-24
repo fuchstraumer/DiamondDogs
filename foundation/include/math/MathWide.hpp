@@ -17,7 +17,9 @@
     #include <immintrin.h>
 #else
     #include <algorithm>
+    #include <bit>
     #include <cmath>
+    #include <limits>
 #endif
 
 // Eight lanes for loops over long arrays (heightfields): one lane per cell. Vector stays the type for one 3D or 4D
@@ -29,6 +31,33 @@ struct FloatVector8;
 struct IntVector8;
 struct FloatVector8x2;
 struct FloatVector8x4;
+
+// The forms of IntVector8 and FloatVector8 that are safe to store.
+struct alignas(32) Int32x8
+{
+    std::array<int32_t, 8> values{};
+
+    template <class Self>
+    constexpr auto&& operator[](this Self&& self, size_t index) noexcept
+    {
+        return self.values[index];
+    }
+
+    [[nodiscard]] constexpr bool operator==(const Int32x8& other) const noexcept = default;
+};
+
+struct alignas(32) Float32x8
+{
+    std::array<float, 8> values{};
+
+    template <class Self>
+    constexpr auto&& operator[](this Self&& self, size_t index) noexcept
+    {
+        return self.values[index];
+    }
+
+    [[nodiscard]] constexpr bool operator==(const Float32x8& other) const noexcept = default;
+};
 
 struct alignas(32) VectorMask8
 {
@@ -73,12 +102,19 @@ public:
     // No alignment requirement. The byte forms zero-extend and truncate.
     [[nodiscard]] static IntVector8 Load(const int32_t* ptr) noexcept;
     [[nodiscard]] static IntVector8 LoadBytes(const uint8_t* ptr) noexcept;
+    [[nodiscard]] static IntVector8 Load(const Int32x8& value) noexcept;
     // Lane i reads base[index lane i].
     [[nodiscard]] static IntVector8 Gather(const int32_t* base, IntVector8 index) noexcept;
+    // Lane i reads the byte base[index lane i] and zero-extends it. Reads no other byte.
+    [[nodiscard]] static IntVector8 GatherBytes(const uint8_t* base, IntVector8 index) noexcept;
     // Lane i is lane (index lane i) of this vector. Only the low 3 bits of an index count.
     [[nodiscard]] IntVector8 Lookup(IntVector8 index) const noexcept;
     void Store(int32_t* ptr) const noexcept;
     void StoreBytes(uint8_t* ptr) const noexcept;
+    void Store(Int32x8& value) const noexcept;
+    // Writes lane i to base[index lane i], in lane order: the highest lane wins when two lanes have one index.
+    // Do not use it for +=, because lanes with one index do not add up.
+    void Scatter(int32_t* base, IntVector8 index) const noexcept;
 
     [[nodiscard]] IntVector8 operator+(IntVector8 rhs) const noexcept;
     [[nodiscard]] IntVector8 operator-(IntVector8 rhs) const noexcept;
@@ -127,10 +163,15 @@ public:
     [[nodiscard]] static FloatVector8 Replicate(float scalar) noexcept;
     // No alignment requirement.
     [[nodiscard]] static FloatVector8 Load(const float* ptr) noexcept;
+    [[nodiscard]] static FloatVector8 Load(const Float32x8& value) noexcept;
     // Lane i reads base[index lane i].
     [[nodiscard]] static FloatVector8 Gather(const float* base, IntVector8 index) noexcept;
     [[nodiscard]] static FloatVector8 FromInt(IntVector8 value) noexcept;
     void Store(float* ptr) const noexcept;
+    void Store(Float32x8& value) const noexcept;
+    // Writes lane i to base[index lane i], in lane order: the highest lane wins when two lanes have one index.
+    // Do not use it for +=, because lanes with one index do not add up.
+    void Scatter(float* base, IntVector8 index) const noexcept;
 
     [[nodiscard]] FloatVector8 operator+(FloatVector8 rhs) const noexcept;
     [[nodiscard]] FloatVector8 operator-(FloatVector8 rhs) const noexcept;
@@ -153,6 +194,12 @@ public:
     // std::min(*this, other) and std::max(*this, other), lane by lane: *this wins a tie, signed zeros included.
     [[nodiscard]] FloatVector8 Min(FloatVector8 other) const noexcept;
     [[nodiscard]] FloatVector8 Max(FloatVector8 other) const noexcept;
+
+    // Transcendentals. +-0 gives -inf, +inf gives +inf, and a negative value or NaN gives NaN. The AVX2 backend
+    // returns the bits of Vector::Log2 and Vector::Log10 in each lane. The scalar backend calls std::log2 and
+    // std::log10 for positive finite values.
+    [[nodiscard]] FloatVector8 Log2() const noexcept;
+    [[nodiscard]] FloatVector8 Log10() const noexcept;
 
     // NaN operands compare false.
     [[nodiscard]] VectorMask8 CompareEqual(FloatVector8 other) const noexcept;
@@ -191,6 +238,10 @@ private:
 // Set lanes take when_set, clear lanes take when_clear.
 [[nodiscard]] FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept;
 [[nodiscard]] IntVector8 Select(VectorMask8 mask, IntVector8 when_clear, IntVector8 when_set) noexcept;
+
+// std::lerp of each lane, with the bits of the MSVC library, for finite values and t in [0, 1]. The scalar
+// Lerp in Math.hpp is another formula.
+[[nodiscard]] FloatVector8 Lerp(FloatVector8 from, FloatVector8 to, FloatVector8 t) noexcept;
 
 struct FloatVector8x2
 {

@@ -12,6 +12,11 @@
 #include <limits>
 #include <random>
 
+#if defined(_WIN32)
+    #define WIN32_LEAN_AND_MEAN
+    #include <windows.h>
+#endif
+
 namespace
 {
     using math::Double3;
@@ -1120,7 +1125,8 @@ namespace
         }
     }
 
-    // the edge values of the transcendentals, compared with std:: within the given ulp; zero and inf bit for bit
+    // the edge values of the transcendentals, compared with std:: within the given ulp; zero and inf bit for
+    // bit
     template <typename Simd, typename Reference>
     void ExpectSpecials(Simd simd, Reference reference, uint64_t bound, const char* what)
     {
@@ -1133,7 +1139,8 @@ namespace
             0.0, -0.0, 1.0, -1.0, 0.5, -0.5,
             infinity, -infinity, k_NaN, tiny, -tiny, huge,
             -huge, threshold, std::nextafter(threshold, infinity), -708.5, -745.0, -746.0,
-            std::nextafter(1.0, 2.0), std::nextafter(1.0, 0.0), std::nextafter(-1.0, -2.0), 1.0e-310, 0.975, 2.0,
+            std::nextafter(1.0, 2.0), std::nextafter(1.0, 0.0), std::nextafter(-1.0, -2.0),
+            1.0e-310, 0.975, 2.0,
         };
 
         for (const double input : inputs)
@@ -1165,7 +1172,8 @@ TEST(MathDoubleSimd, IntVectorMemory)
 
     ExpectLanesEqual(Read(DoubleVector::FromInt(IntVector4{})), Lanes{ 0.0, 0.0, 0.0, 0.0 }, "default");
     EXPECT_EQ(ReadInt(IntVector4::Zero()), (IntLanes{ 0, 0, 0, 0 }));
-    EXPECT_EQ(ReadInt(IntVector4::Replicate(INT32_MIN)), (IntLanes{ INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN }));
+    EXPECT_EQ(ReadInt(IntVector4::Replicate(INT32_MIN)),
+              (IntLanes{ INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN }));
 
     for (int trial = 0; trial < k_Trials; ++trial)
     {
@@ -1314,7 +1322,9 @@ TEST(MathDoubleSimd, IntConversionsAndGather)
         ExpectLanesSame(Read(DoubleVector::FromInt(MakeInt(a))), asSigned, "FromInt");
         ExpectLanesSame(Read(DoubleVector::FromUInt(MakeInt(a))), asUnsigned, "FromUInt");
         ExpectLanesSame(Read(DoubleVector::Gather(doubles.data(), MakeInt(index))), gathered, "Gather");
-        ExpectLanesSame(Read(DoubleVector::GatherFloat(floats.data(), MakeInt(index))), gatheredFloat, "GatherFloat");
+        ExpectLanesSame(Read(DoubleVector::GatherFloat(floats.data(), MakeInt(index))),
+                        gatheredFloat,
+                        "GatherFloat");
 
         const Lanes wide = random.WideLanes();
         const IntLanes truncated{ static_cast<int32_t>(wide[0]), static_cast<int32_t>(wide[1]),
@@ -1335,7 +1345,8 @@ TEST(MathDoubleSimd, Rounding)
     {
         0.0, -0.0, 0.3, -0.3, 0.5, -0.5, 0.49999999999999994,
         -0.49999999999999994, 0.7, -0.7, 1.5, -1.5, 2.5, -2.5,
-        4503599627370495.5, -4503599627370495.5, 4503599627370497.0, -4503599627370497.0, 9007199254740993.0, 1.0e300,
+        4503599627370495.5, -4503599627370495.5, 4503599627370497.0, -4503599627370497.0,
+        9007199254740993.0, 1.0e300,
         -1.0e300, infinity, -infinity, k_NaN, 2147483647.5, -2147483648.5,
         std::numeric_limits<double>::denorm_min(), -std::numeric_limits<double>::denorm_min(),
     };
@@ -1363,7 +1374,10 @@ TEST(MathDoubleSimd, Rounding)
 
         // exact halves, and their neighbours
         const double half = std::floor(random.Wide()) + 0.5;
-        check(Lanes{ half, std::nextafter(half, 0.0), std::nextafter(half, infinity), std::nextafter(half, -infinity) });
+        check(Lanes{ half,
+                     std::nextafter(half, 0.0),
+                     std::nextafter(half, infinity),
+                     std::nextafter(half, -infinity) });
     }
 }
 
@@ -1491,7 +1505,8 @@ TEST(MathDoubleSimd, PowMatchesStd)
             }
         }
 
-        std::cout << BackendName() << " Pow, |y ln x| <= " << k_Reach[range] << ": worst " << worst << " ulp\n";
+        std::cout << BackendName() << " Pow, |y ln x| <= " << k_Reach[range] << ": worst " << worst
+                  << " ulp\n";
         EXPECT_LE(worst, k_Bound[range]);
     }
 
@@ -1570,14 +1585,16 @@ TEST(MathDoubleSimd, ATan2MatchesStdWithinUlps)
     const double infinity = std::numeric_limits<double>::infinity();
     const double huge = std::numeric_limits<double>::max();
     const double tiny = std::numeric_limits<double>::denorm_min();
-    const std::array<double, 13> edges{ 0.0, -0.0, 1.0, -1.0, infinity, -infinity, k_NaN, huge, -huge, tiny, -tiny,
+    const std::array<double, 13> edges{ 0.0, -0.0, 1.0, -1.0, infinity, -infinity, k_NaN, huge, -huge,
+                                        tiny, -tiny,
                                         0.41421356237309503, 1.0e-300 };
 
     for (const double y : edges)
     {
         for (const double x : edges)
         {
-            const double actual = Read(math::ATan2(DoubleVector::Replicate(y), DoubleVector::Replicate(x)))[0];
+            const double actual =
+                Read(math::ATan2(DoubleVector::Replicate(y), DoubleVector::Replicate(x)))[0];
             const double expected = std::atan2(y, x);
 
             if (expected == 0.0)
@@ -1589,6 +1606,183 @@ TEST(MathDoubleSimd, ATan2MatchesStdWithinUlps)
                 EXPECT_LE(ResultUlp(actual, expected), 3u) << "ATan2(" << y << ", " << x << ") = " << actual;
                 EXPECT_EQ(std::signbit(actual), std::signbit(expected)) << "ATan2(" << y << ", " << x << ")";
             }
+        }
+    }
+}
+
+TEST(MathDoubleSimd, StorageOverloads)
+{
+    Random random{ 0x5EED0201u };
+
+    for (int trial = 0; trial < k_Trials; ++trial)
+    {
+        const Lanes lanes = random.WideLanes();
+        const Double4 doubles{ lanes[0], lanes[1], lanes[2], lanes[3] };
+        ExpectLanesSame(Read(DoubleVector::Load(doubles)), lanes, "Load(Double4)");
+
+        Double4 storedDoubles{};
+        Make(lanes).Store(storedDoubles);
+        EXPECT_EQ(storedDoubles, doubles);
+
+        const IntLanes ints = random.Ints();
+        const math::Int4 packed{ ints[0], ints[1], ints[2], ints[3] };
+        EXPECT_EQ(ReadInt(IntVector4::Load(packed)), ints);
+
+        math::Int4 storedInts{};
+        MakeInt(ints).Store(storedInts);
+        EXPECT_EQ((IntLanes{ storedInts.x, storedInts.y, storedInts.z, storedInts.w }), ints);
+    }
+
+    const Lanes edges{ -0.0, k_NaN, std::numeric_limits<double>::infinity(), -1.0e308 };
+    Double4 stored{};
+    DoubleVector::Load(Double4{ edges[0], edges[1], edges[2], edges[3] }).Store(stored);
+    ExpectLanesSame(Lanes{ stored.x, stored.y, stored.z, stored.w }, edges, "Double4 round trip");
+}
+
+TEST(MathDoubleSimd, GatherBytes)
+{
+    Random random{ 0x5EED0202u };
+    std::array<uint8_t, 64> table{};
+
+    for (uint8_t& value : table)
+    {
+        value = static_cast<uint8_t>(random.Raw());
+    }
+
+    table[0] = 0u;
+    table[1] = 0xFFu;
+    table[2] = 0x80u;
+    const uint8_t* middle = table.data() + 32;
+
+    for (int trial = 0; trial < k_Trials; ++trial)
+    {
+        IntLanes index{};
+        IntLanes expected{};
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            index[lane] = static_cast<int32_t>(random.Raw() % table.size()) - 32;
+            expected[lane] = static_cast<int32_t>(middle[index[lane]]);
+        }
+
+        EXPECT_EQ(ReadInt(IntVector4::GatherBytes(middle, MakeInt(index))), expected);
+    }
+
+    EXPECT_EQ(ReadInt(IntVector4::GatherBytes(table.data(), IntVector4{ 1, 2, 0, 1 })),
+              (IntLanes{ 255, 128, 0, 255 }));
+}
+
+#if defined(_WIN32)
+// a read of one byte past the last one faults
+TEST(MathDoubleSimd, GatherBytesReadsOnlyTheIndexedBytes)
+{
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const size_t page = system.dwPageSize;
+    void* memory = VirtualAlloc(nullptr, page * 3u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ASSERT_NE(memory, nullptr);
+
+    uint8_t* first = static_cast<uint8_t*>(memory) + page;
+    uint8_t* last = first + page - 1u;
+    DWORD previous = 0u;
+    ASSERT_NE(VirtualProtect(memory, page, PAGE_NOACCESS, &previous), 0);
+    ASSERT_NE(VirtualProtect(first + page, page, PAGE_NOACCESS, &previous), 0);
+    *first = 7u;
+    *last = 9u;
+
+    EXPECT_EQ(ReadInt(IntVector4::GatherBytes(last, IntVector4::Zero())), (IntLanes{ 9, 9, 9, 9 }));
+    EXPECT_EQ(ReadInt(IntVector4::GatherBytes(first, IntVector4::Zero())), (IntLanes{ 7, 7, 7, 7 }));
+    VirtualFree(memory, 0u, MEM_RELEASE);
+}
+#endif
+
+TEST(MathDoubleSimd, LerpMatchesStd)
+{
+    Random random{ 0x5EED0301u };
+
+    const auto check = [](const Lanes& from, const Lanes& to, const Lanes& part)
+    {
+        Lanes expected{};
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            expected[lane] = std::lerp(from[lane], to[lane], part[lane]);
+        }
+
+        ExpectLanesSame(Read(math::Lerp(Make(from), Make(to), Make(part))), expected, "Lerp");
+    };
+
+    for (int trial = 0; trial < k_Trials; ++trial)
+    {
+        const Lanes from = random.WideLanes();
+        const Lanes part{ random.Uniform(0.0, 1.0), random.Uniform(0.0, 1.0e-3), random.Uniform(0.999, 1.0), 1.0 };
+        check(from, random.WideLanes(), part);
+        // neighbours: here a plain lerp passes the end
+        check(from, Lanes{ from[0] * 1.0000000000000002, from[1] * 0.9999999999999999, from[2], from[3] }, part);
+    }
+
+    check(Lanes{ 0.0, -0.0, 0.0, -0.0 }, Lanes{ -0.0, 0.0, 0.0, -0.0 }, Lanes{ 0.0, 0.5, 1.0, 1.0 });
+    check(Lanes{ -3.0, 3.0, 0.0, 5.0 }, Lanes{ 3.0, -3.0, 7.0, 0.0 }, Lanes{ 0.5, 0.5, 0.0, 1.0 });
+}
+
+TEST(MathDoubleSimd, Scatter)
+{
+    Random random{ 0x5EED0203u };
+
+    for (int trial = 0; trial < k_Trials; ++trial)
+    {
+        // a small range, so that lanes often share an index
+        IntLanes index{};
+
+        for (int32_t& entry : index)
+        {
+            entry = static_cast<int32_t>(random.Raw() % 6u) - 3;
+        }
+
+        const Lanes lanes = random.WideLanes();
+        std::array<double, 8> expected{};
+        std::array<float, 8> expectedFloats{};
+        expected.fill(-77.0);
+        expectedFloats.fill(-77.0f);
+        std::array<double, 8> actual = expected;
+        std::array<float, 8> actualFloats = expectedFloats;
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            expected[index[lane] + 4] = lanes[lane];
+            expectedFloats[index[lane] + 4] = static_cast<float>(lanes[lane]);
+        }
+
+        Make(lanes).Scatter(actual.data() + 4, MakeInt(index));
+        Make(lanes).ScatterFloat(actualFloats.data() + 4, MakeInt(index));
+        EXPECT_EQ(actual, expected);
+        EXPECT_EQ(actualFloats, expectedFloats);
+    }
+
+    std::array<double, 4> ordered{};
+    const Lanes counting{ 1.0, 2.0, 3.0, 4.0 };
+    Make(counting).Scatter(ordered.data(), IntVector4{ 2, 2, 2, 2 });
+    EXPECT_EQ(ordered, (std::array<double, 4>{ 0.0, 0.0, 4.0, 0.0 }));
+
+    const Lanes edges{ -0.0, k_NaN, -std::numeric_limits<double>::infinity(), 0.1 };
+    std::array<double, 4> doubles{};
+    std::array<float, 4> floats{};
+    Make(edges).Scatter(doubles.data(), IntVector4{ 3, 2, 1, 0 });
+    Make(edges).ScatterFloat(floats.data(), IntVector4{ 3, 2, 1, 0 });
+    ExpectLanesSame(Lanes{ doubles[3], doubles[2], doubles[1], doubles[0] }, edges, "Scatter edges");
+
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        const float expected = static_cast<float>(edges[lane]);
+        const float actual = floats[3u - lane];
+
+        if (std::isnan(expected))
+        {
+            EXPECT_TRUE(std::isnan(actual));
+        }
+        else
+        {
+            EXPECT_EQ(std::bit_cast<uint32_t>(actual), std::bit_cast<uint32_t>(expected)) << lane;
         }
     }
 }

@@ -115,6 +115,11 @@ DD_MATH_FORCEINLINE Vector Vector::Load(const float* ptr) noexcept
     return Vector{ DirectX::XMLoadFloat4(reinterpret_cast<const DirectX::XMFLOAT4*>(ptr)) };
 }
 
+DD_MATH_FORCEINLINE Vector Vector::LoadHalf4(const uint16_t* ptr) noexcept
+{
+    return Vector{ _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(ptr))) };
+}
+
 DD_MATH_FORCEINLINE void Vector::Store(float* ptr) const noexcept
 {
     DirectX::XMStoreFloat4(reinterpret_cast<DirectX::XMFLOAT4*>(ptr), data);

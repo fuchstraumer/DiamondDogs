@@ -199,7 +199,8 @@ namespace planet_view
                         {
                             for (size_t nx = 0u; nx < 3u; ++nx)
                             {
-                                const math::FloatVector8 value = math::FloatVector8::Load(above + ny * stride + x + nx);
+                                const math::FloatVector8 value =
+                                    math::FloatVector8::Load(above + ny * stride + x + nx);
                                 low = low.Min(value);
                                 high = high.Max(value);
                             }
@@ -252,10 +253,14 @@ namespace planet_view
                     {
                         for (size_t x = 0u; x < parentSide; x += 8u)
                         {
-                            const math::FloatVector8x2 topMin = math::LoadInterleaved2(children.Min.data() + top + 2u * x);
-                            const math::FloatVector8x2 bottomMin = math::LoadInterleaved2(children.Min.data() + bottom + 2u * x);
-                            const math::FloatVector8x2 topMax = math::LoadInterleaved2(children.Max.data() + top + 2u * x);
-                            const math::FloatVector8x2 bottomMax = math::LoadInterleaved2(children.Max.data() + bottom + 2u * x);
+                            const math::FloatVector8x2 topMin =
+                                math::LoadInterleaved2(children.Min.data() + top + 2u * x);
+                            const math::FloatVector8x2 bottomMin =
+                                math::LoadInterleaved2(children.Min.data() + bottom + 2u * x);
+                            const math::FloatVector8x2 topMax =
+                                math::LoadInterleaved2(children.Max.data() + top + 2u * x);
+                            const math::FloatVector8x2 bottomMax =
+                                math::LoadInterleaved2(children.Max.data() + bottom + 2u * x);
                             topMin.First.Min(topMin.Second).Min(bottomMin.First).Min(bottomMin.Second)
                                 .Store(parents.Min.data() + first + x);
                             topMax.First.Max(topMax.Second).Max(bottomMax.First).Max(bottomMax.Second)
@@ -271,7 +276,8 @@ namespace planet_view
                         float low = children.Min[top + 2u * x];
                         float high = children.Max[top + 2u * x];
 
-                        for (const size_t child : { top + 2u * x + 1u, bottom + 2u * x, bottom + 2u * x + 1u })
+                        for (const size_t child :
+                             { top + 2u * x + 1u, bottom + 2u * x, bottom + 2u * x + 1u })
                         {
                             low = std::min(low, children.Min[child]);
                             high = std::max(high, children.Max[child]);

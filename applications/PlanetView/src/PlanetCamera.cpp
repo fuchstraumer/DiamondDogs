@@ -1,6 +1,8 @@
 #include "PlanetCamera.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 
 namespace planet_view
@@ -120,7 +122,8 @@ namespace planet_view
         const DoubleVector trueUp = back.Cross(right);
 
         // the view rows are (axis, -axis . eye)
-        const DoubleVector offset = -math::DoubleMatrix{ right, trueUp, back, DoubleVector::Zero() }.Rotate3(eyeView);
+        const DoubleVector offset =
+            -math::DoubleMatrix{ right, trueUp, back, DoubleVector::Zero() }.Rotate3(eyeView);
         const DoubleVector unitW{ 0.0, 0.0, 0.0, 1.0 };
         const DoubleVector viewRight = offset.SplatX().MultiplyAdd(unitW, right);
         const DoubleVector viewUp = offset.SplatY().MultiplyAdd(unitW, trueUp);
@@ -140,8 +143,8 @@ namespace planet_view
         result.NearPlane = std::clamp(altitude * k_NearPerAltitude, k_MinNear, k_MaxNear);
         const double focal = 1.0 / std::tan(0.5 * k_FovY);
 
-        // projection * view with a reverse-Z, infinite far projection: depth = near / distance, 1 at the near plane
-        // and 0 at infinity
+        // projection * view with a reverse-Z, infinite far projection: depth = near / distance, 1 at the near
+        // plane and 0 at infinity
         (viewRight * (focal / aspect)).Store(result.ViewProjection[0].data());
         (viewUp * focal).Store(result.ViewProjection[1].data());
         (unitW * result.NearPlane).Store(result.ViewProjection[2].data());
@@ -161,7 +164,8 @@ namespace planet_view
     PlanetCamera::ViewAxes PlanetCamera::viewAxes() const noexcept
     {
         const Basis basis = basisAt(math::ToDoubleVector(state.TargetDirection));
-        const math::DoubleVector heading = basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
+        const math::DoubleVector heading =
+            basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
         const double cosTilt = std::cos(state.Tilt);
         const double sinTilt = std::sin(state.Tilt);
 

@@ -3,12 +3,23 @@
 #include "math/MathBits.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
+#include "nlohmann/json_fwd.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <ios>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace planet_view
 {
@@ -17,7 +28,8 @@ namespace planet_view
         constexpr double k_MetresPerKm = 1000.0;
 
         // ElevationKm and BlendedElevationKm (CaptureImport.hpp), one cell per lane
-        [[nodiscard]] math::DoubleVector ElevationKm4(const ElevationLaw& law, math::DoubleVector thickness_km) noexcept;
+        [[nodiscard]] math::DoubleVector ElevationKm4(const ElevationLaw& law,
+                                                      math::DoubleVector thickness_km) noexcept;
         [[nodiscard]] math::DoubleVector BlendedElevationKm4(const ElevationLaw& law,
                                                              math::DoubleVector thickness_km,
                                                              math::DoubleVector ocean_elevation_km,
@@ -81,7 +93,8 @@ namespace planet_view
             using math::DoubleVector;
 
             const DoubleVector land = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
-            const math::VectorMaskD isLand = thickness_km.CompareGreater(DoubleVector::Replicate(law.LandEpsKm));
+            const math::VectorMaskD isLand =
+                thickness_km.CompareGreater(DoubleVector::Replicate(law.LandEpsKm));
             return math::Select(isLand, DoubleVector::Replicate(law.OceanFloorKm), land);
         }
 
@@ -97,14 +110,26 @@ namespace planet_view
             const DoubleVector u = DoubleVector::Replicate(1.0).Min(DoubleVector::Zero().Max(ratio));
             const DoubleVector blend = u * u * (DoubleVector::Replicate(3.0) - u * 2.0);
             const DoubleVector airy = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
-            const DoubleVector seamount = thickness_km.MultiplyAdd(DoubleVector::Replicate(law.ElevPerT), ocean_elevation_km);
+            const DoubleVector seamount =
+                thickness_km.MultiplyAdd(DoubleVector::Replicate(law.ElevPerT), ocean_elevation_km);
             return (airy - seamount).MultiplyAdd(blend, seamount);
         }
 
-        float ApronTexel(std::span<const float> values, uint32_t order, uint32_t face, int32_t px, int32_t py) noexcept
+        float ApronTexel(std::span<const float> values,
+                         uint32_t order,
+                         uint32_t face,
+                         int32_t px,
+                         int32_t py) noexcept
         {
             // W, NW, N, NE, E, SE, S, SW, as HealpixNeighbors8 returns them, indexed by (dx + 1, dy + 1)
-            constexpr std::array<std::array<int32_t, 3>, 3> k_Slot{ { { 7, 0, 1 }, { 6, -1, 2 }, { 5, 4, 3 } } };
+            constexpr std::array<std::array<int32_t, 3>, 3> k_Slot
+            {
+                {
+                    { 7, 0, 1 },
+                    { 6, -1, 2 },
+                    { 5, 4, 3 },
+                },
+            };
 
             const int32_t side = 1 << order;
             const int32_t x = std::clamp(px - 1, 0, side - 1);

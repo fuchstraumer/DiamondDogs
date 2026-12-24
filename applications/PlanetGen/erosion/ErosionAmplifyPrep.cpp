@@ -1,5 +1,8 @@
 #include "ErosionAmplifyPrep.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +18,40 @@ namespace planet::erosion
         double plainsU2Sum = 0.0;
         int32_t plainsUCnt = 0;
 
-        for (size_t i = 0u; i < cellCount; ++i)
+        const math::FloatVector8 landMax = math::FloatVector8::Replicate(landThreshold);
+        const math::FloatVector8 flatMax = math::FloatVector8::Replicate(0.15f);
+        const size_t wideCount = cellCount / 8u * 8u;
+
+        for (size_t i = 0u; i < wideCount; i += 8u)
+        {
+            const math::VectorMask8 isPlain =
+                math::FloatVector8::Load(patch.OceanBase.data() + i).CompareLessOrEqual(landMax) &
+                math::FloatVector8::Load(patch.BandStrength.data() + i).CompareLessOrEqual(flatMax);
+            uint32_t bits = isPlain.LaneBits();
+
+            if (bits == 0u)
+            {
+                continue;
+            }
+
+            // the squares are exact in double, so only the adds stay in cell order
+            math::Double4 low;
+            math::Double4 high;
+            const math::DoubleVector lowRate = math::DoubleVector::LoadFloat(patch.UpliftRate.data() + i);
+            const math::DoubleVector highRate =
+                math::DoubleVector::LoadFloat(patch.UpliftRate.data() + i + 4u);
+            (lowRate * lowRate).Store(low);
+            (highRate * highRate).Store(high);
+            plainsUCnt += std::popcount(bits);
+
+            for (; bits != 0u; bits &= bits - 1u)
+            {
+                const size_t lane = static_cast<size_t>(std::countr_zero(bits));
+                plainsU2Sum += (lane < 4u) ? low[lane] : high[lane - 4u];
+            }
+        }
+
+        for (size_t i = wideCount; i < cellCount; ++i)
         {
             if (patch.OceanBase[i] <= landThreshold && patch.BandStrength[i] <= 0.15f)
             {

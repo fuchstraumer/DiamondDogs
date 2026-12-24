@@ -82,9 +82,9 @@ constexpr float k_Log10Of2 = 0.301029996f;
 constexpr uint32_t k_ReciprocalSqrtSeed = 0x5F375A86u;
 
 // FDLIBM: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun
-// Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted,
-// provided that this notice is preserved.
-// We changed: it runs in SIMD lanes, branches are selects, and atan2 has our own argument reduction.
+// Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved. We changed: it runs in SIMD lanes, branches are selects,
+// and atan2 has our own argument reduction.
 
 // e_exp.c, and the ln2 split that e_log.c also uses
 constexpr double k_FdlibmLn2Hi = 6.93147180369123816490e-01;  // 0x3FE62E42FEE00000

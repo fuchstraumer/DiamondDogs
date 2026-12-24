@@ -26,6 +26,7 @@ namespace
 {
     using math::DoubleVector;
     using math::FloatVector8;
+    using math::IntVector4;
     using math::IntVector8;
     using math::VectorMask8;
     using planet::erosion::LakeInputs;
@@ -460,8 +461,17 @@ namespace planet::erosion
             }
 
             const double level = FillLevel(ground, static_cast<double>(kept));
+            const DoubleVector levelWide = DoubleVector::Replicate(level);
+            size_t c = 0u;
 
-            for (size_t c = 0u; c < cells.size(); ++c)
+            for (; c + 4u <= cells.size(); c += 4u)
+            {
+                const DoubleVector depth = levelWide - DoubleVector::LoadFloat(ground.data() + c);
+                const IntVector4 index = IntVector4::Load(cells.data() + c);
+                DoubleVector::Zero().Max(depth).ScatterFloat(out_fill_m.data(), index);
+            }
+
+            for (; c < cells.size(); ++c)
             {
                 out_fill_m[static_cast<size_t>(cells[c])] = static_cast<float>(std::max(level - static_cast<double>(ground[c]), 0.0));
             }
@@ -1981,6 +1991,12 @@ namespace
         };
 
         std::vector<uint8_t> costs(static_cast<size_t>(width) * static_cast<size_t>(height), 1u);
+        // The two horizontal lerps of each column. They are the same for all rows of a band of squares.
+        std::vector<double> top(static_cast<size_t>(width));
+        std::vector<double> bottom(static_cast<size_t>(width));
+        const DoubleVector levels = DoubleVector::Replicate(static_cast<double>(k_LakeRouteCosts));
+        const IntVector4 lastCost = IntVector4::Replicate(k_LakeRouteCosts - 1);
+        const IntVector4 firstCost = IntVector4::Replicate(1);
 
         for (int32_t cy = 0; cy * k_LakeRouteCells < height; ++cy)
         {
@@ -1991,19 +2007,29 @@ namespace
                 const double bottomLeft = cornerValue(cx, cy + 1);
                 const double bottomRight = cornerValue(cx + 1, cy + 1);
 
-                for (int32_t y = cy * k_LakeRouteCells; y < std::min((cy + 1) * k_LakeRouteCells, height); ++y)
+                for (int32_t x = cx * k_LakeRouteCells; x < std::min((cx + 1) * k_LakeRouteCells, width); ++x)
                 {
-                    const double ty = static_cast<double>(y % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                    const double tx =
+                        static_cast<double>(x % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                    top[static_cast<size_t>(x)] = std::lerp(topLeft, topRight, tx);
+                    bottom[static_cast<size_t>(x)] = std::lerp(bottomLeft, bottomRight, tx);
+                }
+            }
 
-                    for (int32_t x = cx * k_LakeRouteCells; x < std::min((cx + 1) * k_LakeRouteCells, width); ++x)
-                    {
-                        const double tx = static_cast<double>(x % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
-                        const double top = std::lerp(topLeft, topRight, tx);
-                        const double bottom = std::lerp(bottomLeft, bottomRight, tx);
-                        const double pattern = std::lerp(top, bottom, ty) * static_cast<double>(k_LakeRouteCosts);
-                        const int32_t cost = 1 + std::min(static_cast<int32_t>(pattern), k_LakeRouteCosts - 1);
-                        costs[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)] = static_cast<uint8_t>(cost);
-                    }
+            for (int32_t y = cy * k_LakeRouteCells; y < std::min((cy + 1) * k_LakeRouteCells, height); ++y)
+            {
+                const double fraction =
+                    static_cast<double>(y % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                const DoubleVector ty = DoubleVector::Replicate(fraction);
+                uint8_t* const row = costs.data() + (static_cast<size_t>(y) * static_cast<size_t>(width));
+
+                for (int32_t x = 0; x < width; x += 4)
+                {
+                    const size_t first = static_cast<size_t>(std::min(x, width - 4));
+                    const DoubleVector a = DoubleVector::Load(top.data() + first);
+                    const DoubleVector b = DoubleVector::Load(bottom.data() + first);
+                    const DoubleVector pattern = math::Lerp(a, b, ty) * levels;
+                    (pattern.ToInt().Min(lastCost) + firstCost).StoreBytes(row + first);
                 }
             }
         }

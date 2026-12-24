@@ -4,19 +4,36 @@
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
-#include <unordered_map>
 #include <vector>
 
 namespace continuum::sphere
 {
     namespace
     {
+        // The distinct columns of one sparse row. The candidates repeat much, so a stamp drops the repeats before
+        // the sort
+        struct RowColumns
+        {
+            std::vector<uint32_t> Stamp;  // per column: 1 + the last row that has it
+            std::vector<uint32_t> Cols;
+            size_t Count;
+        };
+
+        struct ProlongCandidate
+        {
+            double Distance;
+            uint32_t Cell;
+        };
+
         void BuildGalerkinPatterns(const SphereMeshData& fine, MultigridData& data);
-        void AppendCellNeighbours(const SphereMeshData& mesh, uint32_t cell, std::vector<uint32_t>& out);
+        [[nodiscard]] RowColumns MakeRowColumns(size_t columnCount);
+        void AddColumns(RowColumns& set, const uint32_t* columns, size_t count, uint32_t stamp) noexcept;
+        void AppendSortedRow(RowColumns& set, std::vector<uint32_t>& out);
     }
 
     Vec3d Add3(Vec3d a, Vec3d b) noexcept
@@ -96,9 +113,12 @@ namespace continuum::sphere
         mesh.CellPos.resize(static_cast<size_t>(cellCount) * 4u);
         mesh.CellEdges.resize(static_cast<size_t>(cellCount) * 4u, 0u);
 
+        std::vector<math::Double3> centres(static_cast<size_t>(cellCount));
+        geo::HealpixPixelCenters(order, centres);
+
         for (int32_t i = 0; i < cellCount; ++i)
         {
-            const math::Double3 p = geo::HealpixPixelCenter(static_cast<uint64_t>(i), order);
+            const math::Double3 p = centres[static_cast<size_t>(i)];
             mesh.CellDirs[static_cast<size_t>(i)] = { p.x, p.y, p.z };
             const size_t base = static_cast<size_t>(i) * 4u;
             mesh.CellPos[base + 0u] = static_cast<float>(p.x);
@@ -130,9 +150,7 @@ namespace continuum::sphere
             { 2, 3 }, // S edge: SE -> SW
         }};
 
-        std::unordered_map<uint64_t, uint32_t> edgeLookup;
-        edgeLookup.reserve(static_cast<size_t>(cellCount) * 3u);
-
+        mesh.CellNbrs.resize(static_cast<size_t>(cellCount) * 4u, 0u);
         mesh.EdgeCells.reserve(static_cast<size_t>(cellCount) * 4u);
         mesh.EdgeNormalLen.reserve(static_cast<size_t>(cellCount) * 8u);
         mesh.EdgeMidDist.reserve(static_cast<size_t>(cellCount) * 8u);
@@ -162,17 +180,15 @@ namespace continuum::sphere
             for (int32_t k = 0; k < 4; ++k)
             {
                 const int32_t nb = static_cast<int32_t>(n8[static_cast<size_t>(k_CardinalIdx[static_cast<size_t>(k)])]);
-                const int32_t a = std::min(i, nb);
-                const int32_t b = std::max(i, nb);
-                const uint64_t edgeKey = (static_cast<uint64_t>(a) << 32u) | static_cast<uint64_t>(b);
+                const size_t slot = static_cast<size_t>(i) * 4u + static_cast<size_t>(k);
+                mesh.CellNbrs[slot] = static_cast<uint32_t>(nb);
 
-                auto it = edgeLookup.find(edgeKey);
-                uint32_t edgeIdx = 0u;
-
-                if (it == edgeLookup.end())
+                // The cell with the lower index makes the edge
+                if (nb > i)
                 {
-                    edgeIdx = static_cast<uint32_t>(mesh.EdgeCells.size() / 2u);
-                    edgeLookup.emplace(edgeKey, edgeIdx);
+                    const int32_t a = i;
+                    const int32_t b = nb;
+                    mesh.CellEdges[slot] = static_cast<uint32_t>(mesh.EdgeCells.size() / 2u);
 
                     const Vec3d v0 = corners[static_cast<size_t>(k_EdgeCornerPair[static_cast<size_t>(k)][0])];
                     const Vec3d v1 = corners[static_cast<size_t>(k_EdgeCornerPair[static_cast<size_t>(k)][1])];
@@ -205,18 +221,17 @@ namespace continuum::sphere
                 }
                 else
                 {
-                    edgeIdx = it->second;
+                    const uint32_t* other = &mesh.CellNbrs[static_cast<size_t>(nb) * 4u];
+                    const std::ptrdiff_t side = std::find(other, other + 4, static_cast<uint32_t>(i)) - other;
+                    mesh.CellEdges[slot] =
+                        mesh.CellEdges[static_cast<size_t>(nb) * 4u + static_cast<size_t>(side)] | k_EdgeSignMask;
                 }
-
-                const uint32_t packed = (i == a) ? edgeIdx : (edgeIdx | k_EdgeSignMask);
-                mesh.CellEdges[static_cast<size_t>(i) * 4u + static_cast<size_t>(k)] = packed;
             }
         }
 
         mesh.EdgeCount = static_cast<int32_t>(mesh.EdgeCells.size() / 2u);
 
-        // Per-cell neighbour table and Laplacian weights, so that cell kernels skip the CellEdges -> EdgeCells chain
-        mesh.CellNbrs.resize(static_cast<size_t>(cellCount) * 4u, 0u);
+        // Per-cell Laplacian weights: with CellNbrs, cell kernels skip the CellEdges -> EdgeCells chain
         mesh.CellNbrW.resize(static_cast<size_t>(cellCount) * 4u, 0.0f);
 
         for (int32_t i = 0; i < cellCount; ++i)
@@ -227,11 +242,8 @@ namespace continuum::sphere
             {
                 const size_t slot = static_cast<size_t>(i) * 4u + static_cast<size_t>(k);
                 const uint32_t eIdx = mesh.CellEdges[slot] & ~k_EdgeSignMask;
-                const uint32_t cellA = mesh.EdgeCells[static_cast<size_t>(eIdx) * 2u];
-                const uint32_t cellB = mesh.EdgeCells[static_cast<size_t>(eIdx) * 2u + 1u];
                 const float edgeLen = mesh.EdgeNormalLen[static_cast<size_t>(eIdx) * 4u + 3u];
                 const float dist = std::max(mesh.EdgeMidDist[static_cast<size_t>(eIdx) * 4u + 3u], k_MeshSmallEps);
-                mesh.CellNbrs[slot] = (cellA == static_cast<uint32_t>(i)) ? cellB : cellA;
                 mesh.CellNbrW[slot] = invArea * (edgeLen / dist);
             }
         }
@@ -291,58 +303,57 @@ namespace continuum::sphere
         {
             const SphereMeshData& f = meshOf(level);
             const SphereMeshData& c = meshOf(level + 1);
-            const auto neighbours = [&c](uint32_t cell, std::vector<uint32_t>& out)
-            {
-                for (size_t k = 0; k < 4u; ++k)
-                {
-                    const uint32_t edge = c.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
-                    const uint32_t a = c.EdgeCells[static_cast<size_t>(edge) * 2u];
-                    const uint32_t b = c.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
-                    out.push_back((a == cell) ? b : a);
-                }
-            };
-
             std::vector<uint32_t>& idx = data.ProlongIdx[static_cast<size_t>(level)];
             std::vector<float>& w = data.ProlongW[static_cast<size_t>(level)];
             idx.resize(static_cast<size_t>(f.CellCount) * 4u);
             w.resize(static_cast<size_t>(f.CellCount) * 4u);
-            std::vector<uint32_t> ring;
             std::vector<uint32_t> candidates;
-
-            for (int32_t i = 0; i < f.CellCount; ++i)
+            std::vector<ProlongCandidate> ranked;
+            const auto nearer = [](const ProlongCandidate& a, const ProlongCandidate& b)
             {
-                // The parent first, then the 3 nearest distinct coarse cells among its neighbours and theirs
-                const uint32_t parent = static_cast<uint32_t>(i) / 4u;
-                const Vec3d ri = f.CellDirs[static_cast<size_t>(i)];
-                ring.clear();
-                candidates.clear();
-                neighbours(parent, ring);
+                return a.Distance < b.Distance;
+            };
 
-                for (const uint32_t nb : ring)
+            for (int32_t p = 0; p < c.CellCount; ++p)
+            {
+                // The 4 children of a parent have the same candidates: its neighbours and theirs
+                const uint32_t parent = static_cast<uint32_t>(p);
+                candidates.clear();
+
+                for (size_t k = 0; k < 4u; ++k)
                 {
+                    const uint32_t nb = c.CellNbrs[static_cast<size_t>(parent) * 4u + k];
+                    const auto theirs = c.CellNbrs.begin() + static_cast<std::ptrdiff_t>(nb) * 4;
                     candidates.push_back(nb);
-                    neighbours(nb, candidates);
+                    candidates.insert(candidates.end(), theirs, theirs + 4);
                 }
 
                 std::sort(candidates.begin(), candidates.end());
                 candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
                 std::erase(candidates, parent);
 
-                const auto nearer = [&](uint32_t a, uint32_t b)
+                for (size_t i = static_cast<size_t>(p) * 4u; i < static_cast<size_t>(p) * 4u + 4u; ++i)
                 {
-                    return Len3(Sub3(c.CellDirs[a], ri)) < Len3(Sub3(c.CellDirs[b], ri));
-                };
+                    // The parent first, then the 3 nearest of the candidates
+                    const Vec3d ri = f.CellDirs[i];
+                    ranked.clear();
 
-                std::partial_sort(candidates.begin(), candidates.begin() + 3, candidates.end(), nearer);
-                const size_t base = static_cast<size_t>(i) * 4u;
-                idx[base + 0u] = parent;
-                idx[base + 1u] = candidates[0];
-                idx[base + 2u] = candidates[1];
-                idx[base + 3u] = candidates[2];
+                    for (const uint32_t cell : candidates)
+                    {
+                        ranked.push_back({ Len3(Sub3(c.CellDirs[cell], ri)), cell });
+                    }
 
-                for (size_t s = 0; s < 4u; ++s)
-                {
-                    w[base + s] = k_MgProlongWeights[s];
+                    std::partial_sort(ranked.begin(), ranked.begin() + 3, ranked.end(), nearer);
+                    const size_t base = i * 4u;
+                    idx[base + 0u] = parent;
+                    idx[base + 1u] = ranked[0].Cell;
+                    idx[base + 2u] = ranked[1].Cell;
+                    idx[base + 3u] = ranked[2].Cell;
+
+                    for (size_t s = 0; s < 4u; ++s)
+                    {
+                        w[base + s] = k_MgProlongWeights[s];
+                    }
                 }
             }
 
@@ -385,37 +396,29 @@ namespace continuum::sphere
         data.GalCols.resize(static_cast<size_t>(data.LevelCount));
 
         // Rows are stored with the diagonal first, then the other columns in ascending order
-        const auto appendRow = [](uint32_t row, std::vector<uint32_t>& cols_scratch, std::vector<uint32_t>& out_cols)
-        {
-            std::sort(cols_scratch.begin(), cols_scratch.end());
-            cols_scratch.erase(std::unique(cols_scratch.begin(), cols_scratch.end()), cols_scratch.end());
-            std::erase(cols_scratch, row);
-            out_cols.push_back(row);
-            out_cols.insert(out_cols.end(), cols_scratch.begin(), cols_scratch.end());
-        };
-
         // Level 0: the operator couples a cell to its neighbours and theirs (gradients of the neighbours enter the
         // edge tractions)
         {
             std::vector<uint32_t>& start = data.GalRowStart[0];
             std::vector<uint32_t>& cols = data.GalCols[0];
             start.assign(static_cast<size_t>(fine.CellCount) + 1u, 0u);
-            std::vector<uint32_t> scratch;
-            std::vector<uint32_t> ring;
+            RowColumns set = MakeRowColumns(static_cast<size_t>(fine.CellCount));
+            cols.reserve(static_cast<size_t>(fine.CellCount) * 13u);
 
             for (int32_t cell = 0; cell < fine.CellCount; ++cell)
             {
-                scratch.clear();
-                ring.clear();
-                AppendCellNeighbours(fine, static_cast<uint32_t>(cell), ring);
+                const uint32_t row = static_cast<uint32_t>(cell);
+                const uint32_t* ring = &fine.CellNbrs[static_cast<size_t>(cell) * 4u];
+                set.Stamp[row] = row + 1u; // the diagonal is not one of the others
+                AddColumns(set, ring, 4u, row + 1u);
 
-                for (const uint32_t nb : ring)
+                for (size_t k = 0; k < 4u; ++k)
                 {
-                    scratch.push_back(nb);
-                    AppendCellNeighbours(fine, nb, scratch);
+                    AddColumns(set, &fine.CellNbrs[static_cast<size_t>(ring[k]) * 4u], 4u, row + 1u);
                 }
 
-                appendRow(static_cast<uint32_t>(cell), scratch, cols);
+                cols.push_back(row);
+                AppendSortedRow(set, cols);
                 start[static_cast<size_t>(cell) + 1u] = static_cast<uint32_t>(cols.size());
             }
         }
@@ -436,54 +439,47 @@ namespace continuum::sphere
                 std::vector<uint32_t>& apCols = data.ApCols[static_cast<size_t>(level)];
                 const size_t fineCells = rowStart.size() - 1u;
                 apStart.assign(fineCells + 1u, 0u);
-                std::vector<uint32_t> apScratch;
+                apCols.reserve(fineCells * ((level == 0) ? 13u : 19u)); // about the mean row length
+                RowColumns set = MakeRowColumns(data.RestrictStart[static_cast<size_t>(level + 1)].size() - 1u);
 
                 for (size_t a = 0; a < fineCells; ++a)
                 {
-                    apScratch.clear();
-
                     for (uint32_t s = rowStart[a]; s < rowStart[a + 1u]; ++s)
                     {
                         const size_t b = rowCols[s];
-                        apScratch.insert(apScratch.end(), targets.begin() + static_cast<std::ptrdiff_t>(b * 4u),
-                                         targets.begin() + static_cast<std::ptrdiff_t>(b * 4u + 4u));
+                        AddColumns(set, &targets[b * 4u], 4u, static_cast<uint32_t>(a) + 1u);
                     }
 
-                    std::sort(apScratch.begin(), apScratch.end());
-                    apScratch.erase(std::unique(apScratch.begin(), apScratch.end()), apScratch.end());
-                    apCols.insert(apCols.end(), apScratch.begin(), apScratch.end());
+                    AppendSortedRow(set, apCols);
                     apStart[a + 1u] = static_cast<uint32_t>(apCols.size());
                 }
             }
 
-            const std::vector<uint32_t>& fineStart = data.GalRowStart[static_cast<size_t>(level)];
-            const std::vector<uint32_t>& fineCols = data.GalCols[static_cast<size_t>(level)];
-            const std::vector<uint32_t>& prolong = data.ProlongIdx[static_cast<size_t>(level)];
+            // Row I of R A_k P is the union of the rows of A_k P that R gathers into I
+            const std::vector<uint32_t>& apStart = data.ApRowStart[static_cast<size_t>(level)];
+            const std::vector<uint32_t>& apCols = data.ApCols[static_cast<size_t>(level)];
             const std::vector<uint32_t>& rStart = data.RestrictStart[static_cast<size_t>(level + 1)];
             const std::vector<uint32_t>& rList = data.RestrictList[static_cast<size_t>(level + 1)];
             std::vector<uint32_t>& start = data.GalRowStart[static_cast<size_t>(level + 1)];
             std::vector<uint32_t>& cols = data.GalCols[static_cast<size_t>(level + 1)];
             const size_t coarseCells = rStart.size() - 1u;
             start.assign(coarseCells + 1u, 0u);
-            std::vector<uint32_t> scratch;
+            RowColumns set = MakeRowColumns(coarseCells);
+            cols.reserve(coarseCells * 33u);
 
             for (size_t row = 0; row < coarseCells; ++row)
             {
-                scratch.clear();
+                const uint32_t stamp = static_cast<uint32_t>(row) + 1u;
+                set.Stamp[row] = stamp;
 
                 for (uint32_t e = rStart[row]; e < rStart[row + 1u]; ++e)
                 {
-                    const uint32_t a = rList[static_cast<size_t>(e) * 2u];
-
-                    for (uint32_t s = fineStart[a]; s < fineStart[static_cast<size_t>(a) + 1u]; ++s)
-                    {
-                        const size_t b = fineCols[s];
-                        scratch.insert(scratch.end(), prolong.begin() + static_cast<std::ptrdiff_t>(b * 4u),
-                                       prolong.begin() + static_cast<std::ptrdiff_t>(b * 4u + 4u));
-                    }
+                    const size_t a = rList[static_cast<size_t>(e) * 2u];
+                    AddColumns(set, &apCols[apStart[a]], apStart[a + 1u] - apStart[a], stamp);
                 }
 
-                appendRow(static_cast<uint32_t>(row), scratch, cols);
+                cols.push_back(static_cast<uint32_t>(row));
+                AppendSortedRow(set, cols);
                 start[row + 1u] = static_cast<uint32_t>(cols.size());
             }
         }
@@ -493,12 +489,11 @@ namespace continuum::sphere
         const std::vector<uint32_t>& cols0 = data.GalCols[0];
         data.Colour.assign(static_cast<size_t>(fine.CellCount), k_GalMaxColours);
         data.ColourCount = 0u;
-        std::array<uint32_t, k_GalMaxColours> stamp{};
-        uint32_t stampValue = 0u;
+        static_assert(k_GalMaxColours == 64u); // one bit per colour
 
         for (int32_t cell = 0; cell < fine.CellCount; ++cell)
         {
-            ++stampValue;
+            uint64_t taken = 0u;
 
             for (uint32_t s = start0[static_cast<size_t>(cell)]; s < start0[static_cast<size_t>(cell) + 1u]; ++s)
             {
@@ -507,35 +502,46 @@ namespace continuum::sphere
                 for (uint32_t t = start0[j]; t < start0[static_cast<size_t>(j) + 1u]; ++t)
                 {
                     const uint32_t used = data.Colour[cols0[t]];
-
-                    if (used < k_GalMaxColours)
-                    {
-                        stamp[used] = stampValue;
-                    }
+                    taken |= uint64_t{ used < k_GalMaxColours } << (used & 63u);
                 }
             }
 
-            uint32_t colour = 0u;
-
-            while (colour < k_GalMaxColours && stamp[colour] == stampValue)
-            {
-                ++colour;
-            }
+            const uint32_t colour = static_cast<uint32_t>(std::countr_one(taken));
 
             data.Colour[static_cast<size_t>(cell)] = colour;
             data.ColourCount = std::max(data.ColourCount, colour + 1u);
         }
     }
 
-    void AppendCellNeighbours(const SphereMeshData& mesh, uint32_t cell, std::vector<uint32_t>& out)
+    RowColumns MakeRowColumns(size_t columnCount)
     {
-        for (size_t k = 0; k < 4u; ++k)
+        RowColumns set{};
+        set.Stamp.resize(columnCount, 0u);
+        set.Cols.resize(columnCount + 1u); // one spare: AddColumns writes before it knows that a column is new
+        return set;
+    }
+
+    void AddColumns(RowColumns& set, const uint32_t* columns, size_t count, uint32_t stamp) noexcept
+    {
+        size_t n = set.Count;
+
+        for (size_t k = 0; k < count; ++k)
         {
-            const uint32_t edge = mesh.CellEdges[static_cast<size_t>(cell) * 4u + k] & ~k_EdgeSignMask;
-            const uint32_t a = mesh.EdgeCells[static_cast<size_t>(edge) * 2u];
-            const uint32_t b = mesh.EdgeCells[static_cast<size_t>(edge) * 2u + 1u];
-            out.push_back((a == cell) ? b : a);
+            const uint32_t column = columns[k];
+            set.Cols[n] = column;
+            n += (set.Stamp[column] != stamp) ? 1u : 0u;
+            set.Stamp[column] = stamp;
         }
+
+        set.Count = n;
+    }
+
+    void AppendSortedRow(RowColumns& set, std::vector<uint32_t>& out)
+    {
+        const auto end = set.Cols.begin() + static_cast<std::ptrdiff_t>(set.Count);
+        std::sort(set.Cols.begin(), end);
+        out.insert(out.end(), set.Cols.begin(), end);
+        set.Count = 0u;
     }
 
     }

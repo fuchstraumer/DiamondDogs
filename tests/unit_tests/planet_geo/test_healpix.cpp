@@ -267,8 +267,8 @@ TEST(Healpix, FaceCornersMatchFaceToDirectionBitForBit)
     }
 }
 
-// HealpixNeighbors8 has a short path for pixels inside a face. This compares it with the steps through face pixels,
-// which need no seam table inside a face
+// HealpixNeighbors8 has a short path for pixels inside a face. This compares it with the steps through face
+// pixels, which need no seam table inside a face
 TEST(Healpix, NeighborsInsideAFaceMatchFacePixelSteps)
 {
     constexpr std::array<int32_t, 8> k_DeltaX{ -1, -1, 0, 1, 1, 1, 0, -1 };
@@ -288,7 +288,9 @@ TEST(Healpix, NeighborsInsideAFaceMatchFacePixelSteps)
 
         for (size_t dir = 0u; dir < 8u; ++dir)
         {
-            const geo::HealpixFacePixel step{ .Face = pixel.Face, .X = pixel.X + k_DeltaX[dir], .Y = pixel.Y + k_DeltaY[dir] };
+            const geo::HealpixFacePixel step{ .Face = pixel.Face,
+                                              .X = pixel.X + k_DeltaX[dir],
+                                              .Y = pixel.Y + k_DeltaY[dir] };
             EXPECT_EQ(neighbors[dir], static_cast<int64_t>(geo::HealpixFromFacePixel(step, order)))
                 << "order " << order << " index " << index << " direction " << dir;
         }

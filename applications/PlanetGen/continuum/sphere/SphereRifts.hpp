@@ -18,6 +18,10 @@ namespace continuum::sphere
         double LastTimeMy;
         double LastRiftMy;
         std::vector<RiftEvent> Events;
+        // The insulation weights of each pair of coarse cells (75 MB). The first UpdateHeatRifts fills both.
+        // w(c, o) is at (c & ~3) * cells + o * 4 + (c & 3): four cells lie side by side for each o.
+        std::vector<double> InsulationWeights;
+        std::vector<double> WeightSums;
     };
 
     [[nodiscard]] HeatRiftState MakeHeatRiftState(double start_my);

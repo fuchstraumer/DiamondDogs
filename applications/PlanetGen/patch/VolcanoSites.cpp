@@ -288,7 +288,8 @@ namespace
 
         // the sources that RuleOf has a rule for
         const math::IntVector8 arc = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::Arc));
-        const math::IntVector8 spot = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::HotSpot));
+        const math::IntVector8 spot =
+            math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::HotSpot));
         const math::IntVector8 rift = math::IntVector8::Replicate(static_cast<int32_t>(VolcanoSource::Rift));
         const math::IntVector8 enumBits = math::IntVector8::Replicate(0xFF);
         const math::DoubleVector now = math::DoubleVector::Replicate(frame.TimeMy);

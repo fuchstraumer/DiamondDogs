@@ -37,6 +37,7 @@
     #include <wasm_simd128.h>
 #else
     #include <DirectXMath.h>
+    #include <immintrin.h>
 #endif
 
 // DD_MATH_RELAXED_SIMD opts the WASM backend into relaxed-simd: relaxed_madd / nmadd, relaxed_min /
@@ -208,6 +209,8 @@ public:
 #endif
 
     [[nodiscard]] static Vector Load(const float* ptr) noexcept;
+    // Four IEEE half values, converted exactly. A signaling NaN becomes quiet, as F16C does.
+    [[nodiscard]] static Vector LoadHalf4(const uint16_t* ptr) noexcept;
     void Store(float* ptr) const noexcept;
 
     /** @note Accessing a single scalar value in this vector type is comparatively slow */

@@ -81,8 +81,9 @@ namespace planet::patch
 
         for (; cell + 8u <= count; cell += 8u)
         {
-            const math::VectorMask8 isEnclosed = math::FloatVector8::Load(&rawOcean[cell]).CompareGreater(half) &
-                                                 math::FloatVector8::Load(&connected[cell]).CompareLessOrEqual(half);
+            const math::VectorMask8 isEnclosed =
+                math::FloatVector8::Load(&rawOcean[cell]).CompareGreater(half) &
+                math::FloatVector8::Load(&connected[cell]).CompareLessOrEqual(half);
             math::Select(isEnclosed, no, yes).Store(&enclosed[cell]);
         }
 

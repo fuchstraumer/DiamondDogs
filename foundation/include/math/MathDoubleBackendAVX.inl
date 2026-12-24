@@ -207,9 +207,29 @@ DD_MATH_FORCEINLINE IntVector4 IntVector4::Gather(const int32_t* base, IntVector
     return IntVector4{ _mm_i32gather_epi32(base, index.data, 4) };
 }
 
+DD_MATH_FORCEINLINE IntVector4 IntVector4::GatherBytes(const uint8_t* base, IntVector4 index) noexcept
+{
+    // one-byte loads: a 4-byte gather could read past the end of the table
+    __m128i bytes = _mm_cvtsi32_si128(base[_mm_cvtsi128_si32(index.data)]);
+    bytes = _mm_insert_epi32(bytes, base[_mm_extract_epi32(index.data, 1)], 1);
+    bytes = _mm_insert_epi32(bytes, base[_mm_extract_epi32(index.data, 2)], 2);
+    bytes = _mm_insert_epi32(bytes, base[_mm_extract_epi32(index.data, 3)], 3);
+    return IntVector4{ bytes };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Load(const Int4& value) noexcept
+{
+    return IntVector4{ _mm_loadu_si128(reinterpret_cast<const __m128i*>(&value)) };
+}
+
 DD_MATH_FORCEINLINE void IntVector4::Store(int32_t* ptr) const noexcept
 {
     _mm_storeu_si128(reinterpret_cast<__m128i*>(ptr), data);
+}
+
+DD_MATH_FORCEINLINE void IntVector4::Store(Int4& value) const noexcept
+{
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(&value), data);
 }
 
 DD_MATH_FORCEINLINE void IntVector4::StoreBytes(uint8_t* ptr) const noexcept
@@ -352,6 +372,37 @@ DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const double* ptr) noexcept
 DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
 {
     _mm256_storeu_pd(ptr, data);
+}
+
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const Double4& value) noexcept
+{
+    return DoubleVector{ _mm256_loadu_pd(&value.x) };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Store(Double4& value) const noexcept
+{
+    _mm256_storeu_pd(&value.x, data);
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Scatter(double* base, IntVector4 index) const noexcept
+{
+    const __m128i lanes = index.Data();
+    const __m128d low = _mm256_castpd256_pd128(data);
+    const __m128d high = _mm256_extractf128_pd(data, 1);
+    _mm_storel_pd(base + _mm_cvtsi128_si32(lanes), low);
+    _mm_storeh_pd(base + _mm_extract_epi32(lanes, 1), low);
+    _mm_storel_pd(base + _mm_extract_epi32(lanes, 2), high);
+    _mm_storeh_pd(base + _mm_extract_epi32(lanes, 3), high);
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::ScatterFloat(float* base, IntVector4 index) const noexcept
+{
+    const __m128i lanes = index.Data();
+    const __m128 narrow = _mm256_cvtpd_ps(data);
+    _mm_store_ss(base + _mm_cvtsi128_si32(lanes), narrow);
+    _mm_store_ss(base + _mm_extract_epi32(lanes, 1), _mm_shuffle_ps(narrow, narrow, _MM_SHUFFLE(1, 1, 1, 1)));
+    _mm_store_ss(base + _mm_extract_epi32(lanes, 2), _mm_shuffle_ps(narrow, narrow, _MM_SHUFFLE(2, 2, 2, 2)));
+    _mm_store_ss(base + _mm_extract_epi32(lanes, 3), _mm_shuffle_ps(narrow, narrow, _MM_SHUFFLE(3, 3, 3, 3)));
 }
 
 DD_MATH_FORCEINLINE DoubleVector DoubleVector::LoadFloat(const float* ptr) noexcept
@@ -1098,6 +1149,30 @@ inline DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept
     // min and max drop a NaN, so put it back
     const __m256d isNaN = _mm256_cmp_pd(x.Data(), y.Data(), _CMP_UNORD_Q);
     return DoubleVector{ _mm256_blendv_pd(angle, _mm256_add_pd(x.Data(), y.Data()), isNaN) };
+}
+
+inline DoubleVector Lerp(DoubleVector from, DoubleVector to, DoubleVector t) noexcept
+{
+    const DoubleVector zero = DoubleVector::Zero();
+    const DoubleVector one = DoubleVector::Replicate(1.0);
+
+    // clang fuses these sums inside std::lerp, and cl does not
+#if defined(__clang__)
+    const DoubleVector along = t.MultiplyAdd(to - from, from);
+    const DoubleVector mixed = t.MultiplyAdd(to, (one - t) * from);
+#else
+    const DoubleVector along = from + (t * (to - from));
+    const DoubleVector mixed = (t * to) + ((one - t) * from);
+#endif
+
+    // the branches of the library: past the end is the end, and t = 1 gives the end exactly
+    const DoubleVector rising = Select(along.CompareGreater(to), along, to);
+    const DoubleVector falling = Select(to.CompareGreater(along), along, to);
+    const DoubleVector monotonic = Select(to.CompareGreater(from), falling, rising);
+    const DoubleVector sameSign = Select(t.CompareGreaterOrEqual(one), monotonic, to);
+    const VectorMaskD signsDiffer = (zero.CompareGreaterOrEqual(from) & to.CompareGreaterOrEqual(zero)) |
+                                    (from.CompareGreaterOrEqual(zero) & zero.CompareGreaterOrEqual(to));
+    return Select(signsDiffer, sameSign, mixed);
 }
 
 // ============================================================================

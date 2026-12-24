@@ -2,6 +2,8 @@
 #include "ErosionTypes.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "geo/Strata.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -80,6 +82,20 @@ namespace planet::erosion
         if (!ReadNpyAsFloat(patch_dir / "start_m.npy", startArr))
         {
             std::cerr << std::format("PlanetErosionPatch: failed to read {}\n", (patch_dir / "start_m.npy").string());
+            return false;
+        }
+
+        // the lake solver and the lanes of the level need this many cells in a row
+        constexpr int32_t k_MinPatchCells = 10;
+
+        if (startArr.Width < k_MinPatchCells || startArr.Height < k_MinPatchCells)
+        {
+            std::cerr << std::format("PlanetErosionPatch: {} is {} x {} cells, and a patch needs at least {} x {}\n",
+                                     (patch_dir / "start_m.npy").string(),
+                                     startArr.Width,
+                                     startArr.Height,
+                                     k_MinPatchCells,
+                                     k_MinPatchCells);
             return false;
         }
 
@@ -184,11 +200,23 @@ namespace planet::erosion
         // basement sinks, so the surface holds as on the planet. U stays the basement rate.
         out_patch.SedSupply.resize(cellCount, 0.0f);
 
-        for (size_t i = 0u; i < cellCount; ++i)
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
+        const math::FloatVector8 three = math::FloatVector8::Replicate(3.0f);
+        const math::FloatVector8 fillStartKm = math::FloatVector8::Replicate(0.2f);
+        const math::FloatVector8 fillRangeKm = math::FloatVector8::Replicate(0.8f);
+
+        // the last group overlaps the one before it; a patch has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
         {
-            const float fill = std::clamp((out_patch.BasinFillKm[i] - 0.2f) / 0.8f, 0.0f, 1.0f);
-            const float weight = fill * fill * (3.0f - (2.0f * fill));
-            out_patch.SedSupply[i] = std::max(-out_patch.UpliftRate[i], 0.0f) * weight;
+            const size_t i = std::min(next, cellCount - 8u);
+            const math::FloatVector8 basinKm = math::FloatVector8::Load(out_patch.BasinFillKm.data() + i);
+            const math::FloatVector8 fill = ((basinKm - fillStartKm) / fillRangeKm).Max(zero).Min(one);
+            const math::FloatVector8 weight = fill * fill * (three - (two * fill));
+            const math::FloatVector8 uplift = math::FloatVector8::Load(out_patch.UpliftRate.data() + i);
+            const math::FloatVector8 sinking = (-uplift).Max(zero);
+            (sinking * weight).Store(out_patch.SedSupply.data() + i);
         }
 
         out_patch.OceanBase.resize(cellCount);
@@ -215,7 +243,24 @@ namespace planet::erosion
 
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
 
-        for (size_t i = 0u; i < cellCount; ++i)
+        const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 landBase = math::FloatVector8::Replicate(k_LandSentinel);
+        const size_t wideCount = cellCount & ~size_t{ 7u };
+
+        for (size_t i = 0u; i < wideCount; i += 8u)
+        {
+            const math::FloatVector8 flag = math::FloatVector8::Load(oceanFlag.data() + i);
+            const math::VectorMask8 isOcean = flag.CompareGreater(half);
+            const math::FloatVector8 start = math::FloatVector8::Load(out_patch.StartH.data() + i);
+            const math::FloatVector8 seafloor = math::FloatVector8::Load(out_patch.SeafloorH.data() + i);
+            const math::FloatVector8 landStart = math::Select(isOcean, start.Max(half), zero);
+            math::Select(isOcean, seafloor, start).Store(out_patch.SeafloorH.data() + i);
+            math::Select(isOcean, landBase, zero).Store(out_patch.OceanBase.data() + i);
+            landStart.Store(out_patch.StartH.data() + i);
+            landStart.Store(out_patch.CoarseRefH.data() + i);
+        }
+
+        for (size_t i = wideCount; i < cellCount; ++i)
         {
             if (oceanFlag[i] > 0.5f)
             {
@@ -961,7 +1006,16 @@ namespace
                 return false;
             }
 
-            for (size_t i = 0u; i < count; ++i)
+            const size_t wideCount = count & ~size_t{ 3u };
+
+            for (size_t i = 0u; i < wideCount; i += 4u)
+            {
+                // the payload has no alignment, and Load needs none
+                const double* values = reinterpret_cast<const double*>(payload + (i * sizeof(double)));
+                math::DoubleVector::Load(values).StoreFloat(out_array.Values.data() + i);
+            }
+
+            for (size_t i = wideCount; i < count; ++i)
             {
                 double v = 0.0;
                 std::memcpy(&v, payload + (i * sizeof(double)), sizeof(double));
@@ -975,7 +1029,19 @@ namespace
                 return false;
             }
 
-            for (size_t i = 0u; i < count; ++i)
+            const math::FloatVector8 zero = math::FloatVector8::Zero();
+            const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+            const math::IntVector8 none = math::IntVector8::Zero();
+            const size_t wideCount = count & ~size_t{ 7u };
+
+            for (size_t i = 0u; i < wideCount; i += 8u)
+            {
+                const uint8_t* flagBytes = reinterpret_cast<const uint8_t*>(payload + i);
+                const math::IntVector8 flags = math::IntVector8::LoadBytes(flagBytes);
+                math::Select(flags.CompareNotEqual(none), zero, one).Store(out_array.Values.data() + i);
+            }
+
+            for (size_t i = wideCount; i < count; ++i)
             {
                 out_array.Values[i] = (static_cast<uint8_t>(payload[i]) != 0u) ? 1.0f : 0.0f;
             }

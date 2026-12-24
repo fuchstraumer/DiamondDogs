@@ -917,3 +917,49 @@ TEST(MathTests, Slerp)
 }
 
 }
+
+namespace
+{
+
+uint32_t ReferenceHalfBits(uint32_t half) noexcept
+{
+    const uint32_t sign = (half & 0x8000u) << 16u;
+    const int32_t exponent = static_cast<int32_t>((half >> 10u) & 0x1Fu);
+    const int32_t mantissa = static_cast<int32_t>(half & 0x3FFu);
+
+    if (exponent == 31)
+    {
+        const uint32_t quiet = (mantissa != 0) ? 0x00400000u : 0u;
+        return sign | 0x7F800000u | quiet | (static_cast<uint32_t>(mantissa) << 13u);
+    }
+
+    const int32_t significand = (exponent == 0) ? mantissa : (1024 + mantissa);
+    const int32_t scale = (exponent == 0) ? -24 : (exponent - 25);
+    const float magnitude = std::ldexp(static_cast<float>(significand), scale);
+    return sign | std::bit_cast<uint32_t>(magnitude);
+}
+
+}
+
+// every one of the 65536 half values, from a pointer that has only 2-byte alignment
+TEST(MathTests, LoadHalf4IsExact)
+{
+    std::array<uint16_t, 5> halves{};
+    std::array<float, 4> lanes{};
+
+    for (uint32_t first = 0u; first < 0x10000u; first += 4u)
+    {
+        for (uint32_t lane = 0u; lane < 4u; ++lane)
+        {
+            halves[lane + 1u] = static_cast<uint16_t>(first + lane);
+        }
+
+        Vector::LoadHalf4(halves.data() + 1).Store(lanes.data());
+
+        for (uint32_t lane = 0u; lane < 4u; ++lane)
+        {
+            ASSERT_EQ(std::bit_cast<uint32_t>(lanes[lane]), ReferenceHalfBits(first + lane))
+                << "half " << (first + lane);
+        }
+    }
+}

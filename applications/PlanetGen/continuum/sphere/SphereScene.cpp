@@ -2,6 +2,7 @@
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereTypes.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,6 +60,7 @@ namespace continuum::sphere
         double MaxProfileSpeed(const MantleArc& arc, bool around) noexcept;
         void PackMantleSources(SphereSceneData& scene);
         double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
+        math::DoubleVector Dot3x4(const math::DoubleVector3x4& a, const math::DoubleVector3x4& b) noexcept;
         void FinishSceneTiming(const SphereMeshData& mesh,
                                double span_my,
                                double capture_every_my,
@@ -2141,38 +2143,105 @@ namespace continuum::sphere
 
     double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my)
     {
+        using math::DoubleVector;
+        using math::DoubleVector3x4;
+
         // The drive is affine in time between breakpoints, so its largest speed is at a breakpoint. One cell per
         // order-6 cell (nested HEALPix: the first child) is fine enough for sources wider than 100 km.
         const uint32_t sampleOrder = std::min<uint32_t>(mesh.Order, 6u);
         const size_t stride = size_t{ 1 } << (2u * (mesh.Order - sampleOrder));
         const size_t sourceCount = scene.MantleSources.size();
-        std::vector<size_t> cells;
+        // 12 * 4^order samples: always whole groups of four, so there is no tail
+        const size_t blockCount = static_cast<size_t>(mesh.CellCount) / stride / 4u;
+        std::vector<DoubleVector3x4> dirs(blockCount);
+        std::vector<DoubleVector3x4> driveA(blockCount);
+        std::vector<DoubleVector3x4> driveStep(blockCount);
 
-        for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); i += stride)
+        for (size_t block = 0; block < blockCount; ++block)
         {
-            cells.push_back(i);
+            std::array<math::Double4, 3> dir;
+            std::array<math::Double4, 3> from;
+            std::array<math::Double4, 3> step;
+
+            for (size_t lane = 0; lane < 4u; ++lane)
+            {
+                const size_t i = (block * 4u + lane) * stride;
+                const Vec3d r = mesh.CellDirs[i];
+                dir[0][lane] = r.X;
+                dir[1][lane] = r.Y;
+                dir[2][lane] = r.Z;
+
+                for (size_t axis = 0; axis < 3u; ++axis)
+                {
+                    from[axis][lane] = scene.DriveA[i * 4u + axis];
+                    step[axis][lane] = scene.DriveB[i * 4u + axis] - scene.DriveA[i * 4u + axis];
+                }
+            }
+
+            dirs[block] =
+            {
+                DoubleVector::Load(dir[0]), DoubleVector::Load(dir[1]), DoubleVector::Load(dir[2])
+            };
+            driveA[block] =
+            {
+                DoubleVector::Load(from[0]), DoubleVector::Load(from[1]), DoubleVector::Load(from[2])
+            };
+            driveStep[block] =
+            {
+                DoubleVector::Load(step[0]), DoubleVector::Load(step[1]), DoubleVector::Load(step[2])
+            };
         }
 
-        std::vector<Vec3d> basis(cells.size() * sourceCount, Vec3d{ 0.0, 0.0, 0.0 });
+        std::vector<size_t> drivingSources;
 
         for (size_t s = 0; s < sourceCount; ++s)
         {
             const size_t base = s * k_MantleSourceStride * 4u;
+
+            if (scene.MantleSourceRecords[base + 9u] != 0.0f || scene.MantleSourceRecords[base + 10u] != 0.0f)
+            {
+                drivingSources.push_back(s);
+            }
+        }
+
+        const size_t drivingCount = drivingSources.size();
+        std::vector<DoubleVector3x4> basis(blockCount * drivingCount);
+        std::vector<DoubleVector3x4> arcPoints;
+
+        for (size_t slot = 0; slot < drivingCount; ++slot)
+        {
+            const size_t base = drivingSources[slot] * k_MantleSourceStride * 4u;
             const double upScale = scene.MantleSourceRecords[base + 9u];
             const double swirlScale = scene.MantleSourceRecords[base + 10u];
-            const MantleArc arc = MakeMantleArc(scene.MantleSources[s]);
+            const MantleArc arc = MakeMantleArc(scene.MantleSources[drivingSources[slot]]);
+            const DoubleVector eps{ arc.Eps };
+            arcPoints.clear();
 
-            if (upScale == 0.0 && swirlScale == 0.0)
+            // The sum of MantleBasis, four cells at a time: the arc points do not depend on the cell
+            for (int32_t k = 0; k < arc.Count; ++k)
             {
-                continue;
+                const double angle = arc.StepRad * static_cast<double>(k);
+                const Vec3d along = Scale3(arc.First, std::cos(angle));
+                const Vec3d p = Add3(along, Scale3(Cross3(arc.Axis, arc.First), std::sin(angle)));
+                arcPoints.push_back({ DoubleVector{ p.X }, DoubleVector{ p.Y }, DoubleVector{ p.Z } });
             }
 
-            for (size_t c = 0; c < cells.size(); ++c)
+            for (size_t block = 0; block < blockCount; ++block)
             {
-                Vec3d toward{};
-                Vec3d around{};
-                MantleBasis(mesh.CellDirs[cells[c]], arc, toward, around);
-                basis[c * sourceCount + s] = Add3(Scale3(toward, -upScale), Scale3(around, swirlScale));
+                const DoubleVector3x4 r = dirs[block];
+                DoubleVector3x4 toward{ DoubleVector::Zero(), DoubleVector::Zero(), DoubleVector::Zero() };
+                DoubleVector3x4 around = toward;
+
+                for (const DoubleVector3x4& p : arcPoints)
+                {
+                    const DoubleVector cosGamma = Dot3x4(r, p);
+                    const DoubleVector one{ 1.0 };
+                    const DoubleVector invDenom = one / (one - cosGamma + eps);
+                    toward = toward + (p + r * -cosGamma) * invDenom;
+                    around = around + p.Cross(r) * invDenom;
+                }
+
+                basis[block * drivingCount + slot] = toward * -upScale + around * swirlScale;
             }
         }
 
@@ -2183,44 +2252,74 @@ namespace continuum::sphere
             times.insert(times.end(), { spec.StartMy, spec.StartMy + spec.RampInMy, spec.EndMy - spec.RampOutMy, spec.EndMy });
         }
 
-        double peak = 0.0;
+        std::vector<double> evaluatedTimes;
+        std::vector<size_t> termSlots;
+        std::vector<DoubleVector> termEnvelopes;
+        std::vector<DoubleVector> blends;
+        std::vector<size_t> termEnds;
+        DoubleVector peak = DoubleVector::Zero();
 
         for (const double rawTime : times)
         {
             const double t = std::clamp(rawTime, 0.0, span_my);
+
+            // Many sources share their times, and the result is a maximum
+            if (std::ranges::find(evaluatedTimes, t) != evaluatedTimes.end())
+            {
+                continue;
+            }
+
+            evaluatedTimes.push_back(t);
             const double alpha = (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
                 ? std::clamp((t - scene.DriveBlendStartMy) / (scene.DriveBlendEndMy - scene.DriveBlendStartMy), 0.0, 1.0)
                 : 0.0;
-            std::vector<double> envelope(sourceCount, 0.0);
 
-            for (size_t s = 0; s < sourceCount; ++s)
+            for (size_t slot = 0; slot < drivingCount; ++slot)
             {
-                const MantleSourceSpec& spec = scene.MantleSources[s];
+                const MantleSourceSpec& spec = scene.MantleSources[drivingSources[slot]];
                 const double uIn = std::clamp((t - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
                 const double uOut = std::clamp((spec.EndMy - t) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-                envelope[s] = (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+                const double envelope = (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+
+                // A zero envelope adds only zeros: the basis is finite (Eps > 0)
+                if (envelope != 0.0)
+                {
+                    termSlots.push_back(slot);
+                    termEnvelopes.push_back(DoubleVector{ envelope });
+                }
             }
 
-            for (size_t c = 0; c < cells.size(); ++c)
-            {
-                const size_t i = cells[c];
-                Vec3d v
-                {
-                    scene.DriveA[i * 4u + 0u] + (scene.DriveB[i * 4u + 0u] - scene.DriveA[i * 4u + 0u]) * alpha,
-                    scene.DriveA[i * 4u + 1u] + (scene.DriveB[i * 4u + 1u] - scene.DriveA[i * 4u + 1u]) * alpha,
-                    scene.DriveA[i * 4u + 2u] + (scene.DriveB[i * 4u + 2u] - scene.DriveA[i * 4u + 2u]) * alpha,
-                };
+            blends.push_back(DoubleVector{ alpha });
+            termEnds.push_back(termSlots.size());
+        }
 
-                for (size_t s = 0; s < sourceCount; ++s)
+        // Blocks outside, times inside: the basis of one block stays in the L1 cache
+        for (size_t block = 0; block < blockCount; ++block)
+        {
+            const DoubleVector3x4 r = dirs[block];
+            size_t term = 0;
+
+            for (size_t time = 0; time < blends.size(); ++time)
+            {
+                DoubleVector3x4 v = driveStep[block].MultiplyAdd(blends[time], driveA[block]);
+
+                for (; term < termEnds[time]; ++term)
                 {
-                    v = Add3(v, Scale3(basis[c * sourceCount + s], envelope[s]));
+                    v = v + basis[block * drivingCount + termSlots[term]] * termEnvelopes[term];
                 }
 
-                peak = std::max(peak, Len3(ProjectTangent3(v, mesh.CellDirs[i])));
+                const DoubleVector3x4 tangent = v - r * Dot3x4(v, r);
+                peak = Dot3x4(tangent, tangent).Sqrt().Max(peak);
             }
         }
 
-        return peak;
+        return peak.HorizontalMax();
+    }
+
+    // The bits of Dot3 (SphereMesh.cpp), which rounds the y product first
+    math::DoubleVector Dot3x4(const math::DoubleVector3x4& a, const math::DoubleVector3x4& b) noexcept
+    {
+        return a.z.MultiplyAdd(b.z, a.x.MultiplyAdd(b.x, a.y * b.y));
     }
 
     void FinishSceneTiming(const SphereMeshData& mesh,

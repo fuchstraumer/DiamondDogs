@@ -1,13 +1,21 @@
 #include "TerraneStrata.hpp"
 #include "PatchTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "geo/Strata.hpp"
+#include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <numbers>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -83,8 +91,9 @@ namespace planet::patch
         frameCells(k_TerraneIdCount, 0.0),
         frameSums(k_TerraneIdCount)
     {
-        // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from the north
-        // pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has the rest.
+        // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from
+        // the north pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has
+        // the rest.
         const int64_t nside = int64_t{ 1 } << healpix_order;
         std::vector<float> ringLat(static_cast<size_t>(4 * nside));
 
@@ -99,8 +108,10 @@ namespace planet::patch
                 .X = static_cast<uint32_t>(x),
                 .Y = static_cast<uint32_t>(diagonal - x),
             };
-            const math::Double3 center = geo::HealpixPixelCenter(geo::HealpixFromFacePixel(pixel, healpix_order), healpix_order);
-            ringLat[static_cast<size_t>(ring)] = static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
+            const math::Double3 center =
+                geo::HealpixPixelCenter(geo::HealpixFromFacePixel(pixel, healpix_order), healpix_order);
+            ringLat[static_cast<size_t>(ring)] =
+                static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
         }
 
         const auto ringOfCell = [&](size_t cell) -> int32_t
@@ -110,9 +121,10 @@ namespace planet::patch
             return static_cast<int32_t>((southRing * nside) - pixel.X - pixel.Y - 1);
         };
 
-        // Nested indices are in Morton order, so in a group of 8 cells x + y goes up from the first cell like this.
-        const std::array<int32_t, 8> diagonalSteps{ 0, 1, 1, 2, 2, 3, 3, 4 };
-        const math::IntVector8 steps = math::IntVector8::Load(diagonalSteps.data());
+        // Nested indices are in Morton order, so in a group of 8 cells x + y goes up from the first cell like
+        // this.
+        const math::Int32x8 diagonalSteps{ { 0, 1, 1, 2, 2, 3, 3, 4 } };
+        const math::IntVector8 steps = math::IntVector8::Load(diagonalSteps);
         size_t cell = 0u;
 
         // a face of order 2 or more holds whole groups
@@ -147,19 +159,27 @@ namespace planet::patch
         const math::FloatVector8 desertLatDeg = math::FloatVector8::Replicate(k_DesertLatDeg);
 
         // the settings of eight cells in lanes, and then one add per cell into its terrane
-        const auto addEight = [&](const float* ids, const float* thickness, const float* elevation, const float* lats)
+        const auto addEight = [&](const float* ids,
+                                  const float* thickness,
+                                  const float* elevation,
+                                  const float* lats)
         {
             const math::FloatVector8 height = math::FloatVector8::Load(elevation) - seaLevelKm;
             const math::FloatVector8 lat = math::FloatVector8::Load(lats);
             const math::VectorMask8 isWarm = lat.CompareLess(warmLatDeg);
-            const math::VectorMask8 isShelf = height.CompareLess(shelfTopKm) & height.CompareGreater(shelfFloorKm);
-            const math::VectorMask8 isDesert = height.CompareGreaterOrEqual(shelfTopKm) & height.CompareLess(lowlandKm) &
+            const math::VectorMask8 isShelf =
+                height.CompareLess(shelfTopKm) & height.CompareGreater(shelfFloorKm);
+            const math::VectorMask8 isDesert = height.CompareGreaterOrEqual(shelfTopKm) &
+                                               height.CompareLess(lowlandKm) &
                                                lat.CompareGreater(desertLatDeg) & isWarm;
             const uint32_t shelfBits = isShelf.LaneBits();
             const uint32_t warmShelfBits = (isShelf & isWarm).LaneBits();
             const uint32_t desertBits = isDesert.LaneBits();
 
-            for (uint32_t bits = (~math::FloatVector8::Load(thickness).CompareLessOrEqual(crustKm)).LaneBits(); bits != 0u; bits &= bits - 1u)
+            for (uint32_t bits =
+                     (~math::FloatVector8::Load(thickness).CompareLessOrEqual(crustKm)).LaneBits();
+                 bits != 0u;
+                 bits &= bits - 1u)
             {
                 const int32_t lane = std::countr_zero(bits);
                 const size_t id = static_cast<size_t>(ids[lane]);
@@ -182,16 +202,16 @@ namespace planet::patch
         if (cell < cellCount)
         {
             // a padded cell has no crust, so it adds nothing
-            std::array<float, 8> ids{};
-            std::array<float, 8> thickness{};
-            std::array<float, 8> elevation{};
-            std::array<float, 8> lats{};
+            math::Float32x8 ids{};
+            math::Float32x8 thickness{};
+            math::Float32x8 elevation{};
+            math::Float32x8 lats{};
             const size_t rest = cellCount - cell;
-            std::copy_n(&terrane_id[cell], rest, ids.begin());
-            std::copy_n(&thickness_km[cell], rest, thickness.begin());
-            std::copy_n(&elevation_km[cell], rest, elevation.begin());
-            std::copy_n(&absLatDeg[cell], rest, lats.begin());
-            addEight(ids.data(), thickness.data(), elevation.data(), lats.data());
+            std::copy_n(&terrane_id[cell], rest, ids.values.begin());
+            std::copy_n(&thickness_km[cell], rest, thickness.values.begin());
+            std::copy_n(&elevation_km[cell], rest, elevation.values.begin());
+            std::copy_n(&absLatDeg[cell], rest, lats.values.begin());
+            addEight(ids.values.data(), thickness.values.data(), elevation.values.data(), lats.values.data());
         }
 
         // most ids have no cell, so four are skipped at once
@@ -201,7 +221,8 @@ namespace planet::patch
         {
             const math::DoubleVector counts = math::DoubleVector::Load(&frameCells[first]);
 
-            for (uint32_t bits = counts.CompareGreater(math::DoubleVector::Zero()).LaneBits(); bits != 0u; bits &= bits - 1u)
+            for (uint32_t bits = counts.CompareGreater(math::DoubleVector::Zero()).LaneBits(); bits != 0u;
+                 bits &= bits - 1u)
             {
                 const size_t id = first + static_cast<size_t>(std::countr_zero(bits));
                 const double weight = span_my / frameCells[id];
@@ -417,7 +438,8 @@ namespace planet::patch
         for (int32_t y = 0; y < height; ++y)
         {
             const size_t from = static_cast<size_t>(y) * static_cast<size_t>(width);
-            const size_t to = (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin);
+            const size_t to =
+                (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin);
             std::copy_n(&terrane_id[from], width, &ids[to]);
 
             if (ocean.empty())
@@ -437,7 +459,8 @@ namespace planet::patch
         {
             for (int32_t x = 0; x < width; x += 8)
             {
-                const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin + x);
+                const size_t at =
+                    (static_cast<size_t>(y) * static_cast<size_t>(stride)) + static_cast<size_t>(margin + x);
 
                 if (math::FloatVector8::Load(&water[at]).CompareLessOrEqual(landLimit).LaneBits() == 0u)
                 {
@@ -450,20 +473,23 @@ namespace planet::patch
 
                 for (int32_t oy = std::max(y - reach, 0); oy <= std::min(y + reach, height - 1); ++oy)
                 {
-                    const size_t first = (static_cast<size_t>(oy) * static_cast<size_t>(stride)) + static_cast<size_t>(x);
+                    const size_t first =
+                        (static_cast<size_t>(oy) * static_cast<size_t>(stride)) + static_cast<size_t>(x);
 
                     for (int32_t ox = 0; ox <= 2 * margin; ++ox)
                     {
                         const size_t other = first + static_cast<size_t>(ox);
-                        const math::VectorMask8 isSeam = math::FloatVector8::Load(&ids[other]).CompareNotEqual(own) &
-                                                         math::FloatVector8::Load(&water[other]).CompareLessOrEqual(landLimit);
-                        const math::IntVector8 distance2 = math::IntVector8::Replicate(((ox - margin) * (ox - margin)) + ((oy - y) * (oy - y)));
+                        const math::VectorMask8 isSeam =
+                            math::FloatVector8::Load(&ids[other]).CompareNotEqual(own) &
+                            math::FloatVector8::Load(&water[other]).CompareLessOrEqual(landLimit);
+                        const math::IntVector8 distance2 = math::IntVector8::Replicate(
+                            ((ox - margin) * (ox - margin)) + ((oy - y) * (oy - y)));
                         nearest = math::Select(isSeam, nearest, nearest.Min(distance2));
                     }
                 }
 
-                std::array<int32_t, 8> nearest2{};
-                nearest.Store(nearest2.data());
+                math::Int32x8 nearest2{};
+                nearest.Store(nearest2);
 
                 // the lanes past the row end are in the margin, which is water
                 for (size_t lane = 0u; lane < 8u; ++lane)
@@ -471,8 +497,11 @@ namespace planet::patch
                     if (nearest2[lane] != std::numeric_limits<int32_t>::max() && water[at + lane] <= 0.5f)
                     {
                         // the seam runs between the two cells
-                        const double distance = (std::sqrt(static_cast<double>(nearest2[lane])) - 0.5) * dx_m / halfWidthM;
-                        factors[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x) + lane] = static_cast<float>(1.0 + (strength * std::exp(-distance * distance)));
+                        const double distance =
+                            (std::sqrt(static_cast<double>(nearest2[lane])) - 0.5) * dx_m / halfWidthM;
+                        factors[(static_cast<size_t>(y) * static_cast<size_t>(width)) +
+                                static_cast<size_t>(x) + lane] =
+                            static_cast<float>(1.0 + (strength * std::exp(-distance * distance)));
                     }
                 }
             }

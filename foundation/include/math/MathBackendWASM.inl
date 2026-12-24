@@ -167,6 +167,29 @@ DD_MATH_FORCEINLINE Vector Vector::Load(const float* ptr) noexcept
     return Vector{ wasm_v128_load(ptr) };
 }
 
+DD_MATH_FORCEINLINE Vector Vector::LoadHalf4(const uint16_t* ptr) noexcept
+{
+    const v128_t half = wasm_u32x4_load16x4(ptr);
+    const v128_t sign = wasm_i32x4_shl(wasm_v128_and(half, wasm_i32x4_splat(0x8000)), 16);
+    const v128_t magnitude = wasm_v128_and(half, wasm_i32x4_splat(0x7FFF));
+    const v128_t shifted = wasm_i32x4_shl(magnitude, 13);
+
+    // rebias the exponent from 15 to 127. Infinity and NaN go to exponent 255
+    const v128_t normal = wasm_i32x4_add(shifted, wasm_i32x4_splat(0x38000000));
+    const v128_t special = wasm_i32x4_add(shifted, wasm_i32x4_splat(0x70000000));
+    const v128_t isSpecial = wasm_i32x4_gt(magnitude, wasm_i32x4_splat(0x7BFF));
+    const v128_t isNan = wasm_i32x4_gt(magnitude, wasm_i32x4_splat(0x7C00));
+    const v128_t quiet = wasm_v128_and(isNan, wasm_i32x4_splat(0x00400000));
+
+    // zero and half subnormals are mantissa * 2^-24, which is exact in a float
+    const v128_t subnormal = wasm_f32x4_mul(wasm_f32x4_convert_i32x4(magnitude), wasm_f32x4_splat(0x1p-24f));
+    const v128_t isSubnormal = wasm_i32x4_lt(magnitude, wasm_i32x4_splat(0x0400));
+
+    v128_t result = wasm_v128_bitselect(wasm_v128_or(special, quiet), normal, isSpecial);
+    result = wasm_v128_bitselect(subnormal, result, isSubnormal);
+    return Vector{ wasm_v128_or(result, sign) };
+}
+
 DD_MATH_FORCEINLINE void Vector::Store(float* ptr) const noexcept
 {
     wasm_v128_store(ptr, data);

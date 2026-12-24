@@ -292,7 +292,8 @@ namespace planet_view
 
         WriteRows(frame.ViewProjection, inputs.JitteredViewProjection);
         math::WriteRows(frame.CurrentToPreviousClip,
-                        math::CurrentToPreviousClipSIMD(ToDoubleViewFrame(view), ToDoubleViewFrame(inputs.PreviousFrame),
+                        math::CurrentToPreviousClipSIMD(ToDoubleViewFrame(view),
+                                                        ToDoubleViewFrame(inputs.PreviousFrame),
                                                         LoadMatrix(inputs.PreviousJitteredViewProjection)));
         frame.JitterNdc = math::Float4{ static_cast<float>(inputs.JitterX),
                                         static_cast<float>(inputs.JitterY),

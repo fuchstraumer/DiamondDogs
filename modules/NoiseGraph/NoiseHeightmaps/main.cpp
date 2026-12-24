@@ -806,7 +806,8 @@ namespace
                     }
                 }
 
-                sum.Store(result[static_cast<size_t>(y) * static_cast<size_t>(k_ImageSize) + static_cast<size_t>(x)].data());
+                sum.Store(result[static_cast<size_t>(y) * static_cast<size_t>(k_ImageSize) +
+                                 static_cast<size_t>(x)].data());
             }
         }
 

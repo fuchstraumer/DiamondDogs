@@ -1,6 +1,7 @@
 #include "ClimateIo.hpp"
 #include "PatchTransforms.hpp"
 #include "geo/Healpix.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -161,11 +162,17 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
     std::vector<float> psiSv(n);
     std::vector<float> wEMDay(n);
 
-    for (size_t i = 0; i < n; ++i)
+    const math::FloatVector8 toSverdrup = math::FloatVector8::Replicate(1.0e-6f);
+    const math::FloatVector8 secondsPerDay = math::FloatVector8::Replicate(86400.0f);
+
+    // a sphere has 12 cells or more: the last group overlaps the one before it
+    for (size_t next = 0; next < n; next += 8u)
     {
-        oceanF32[i] = static_cast<float>(mask.ConnectedOcean[i]);
-        psiSv[i] = state.Ocean.Psi[i] * 1.0e-6f;
-        wEMDay[i] = state.Ocean.UpwellingMS[i] * 86400.0f;
+        const size_t i = std::min(next, n - 8u);
+        const math::IntVector8 ocean = math::IntVector8::LoadBytes(&mask.ConnectedOcean[i]);
+        math::FloatVector8::FromInt(ocean).Store(&oceanF32[i]);
+        (math::FloatVector8::Load(&state.Ocean.Psi[i]) * toSverdrup).Store(&psiSv[i]);
+        (math::FloatVector8::Load(&state.Ocean.UpwellingMS[i]) * secondsPerDay).Store(&wEMDay[i]);
     }
 
     const auto checkWrite = [](ClimateError err) -> bool
@@ -423,11 +430,15 @@ ClimateError WriteBiomeCohesionState(const std::filesystem::path& out_dir,
     std::vector<float> coldCoastF32(n);
     std::vector<float> playaF32(n);
 
-    for (size_t i = 0; i < n; ++i)
+    // a sphere has 12 cells or more: the last group overlaps the one before it
+    for (size_t next = 0; next < n; next += 8u)
     {
-        clusterF32[i] = static_cast<float>(state.ClusterId[i]);
-        coldCoastF32[i] = static_cast<float>(state.ColdCoastFlag[i]);
-        playaF32[i] = static_cast<float>(state.PlayaFlag[i]);
+        const size_t i = std::min(next, n - 8u);
+        math::FloatVector8::FromInt(math::IntVector8::Load(&state.ClusterId[i])).Store(&clusterF32[i]);
+        const math::IntVector8 coldCoast = math::IntVector8::LoadBytes(&state.ColdCoastFlag[i]);
+        const math::IntVector8 playa = math::IntVector8::LoadBytes(&state.PlayaFlag[i]);
+        math::FloatVector8::FromInt(coldCoast).Store(&coldCoastF32[i]);
+        math::FloatVector8::FromInt(playa).Store(&playaF32[i]);
     }
 
     if (WriteBinaryFloat32(out_dir / "temp_eff_c.f32", state.TempEffC) != ClimateError::Success

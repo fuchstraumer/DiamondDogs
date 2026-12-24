@@ -97,6 +97,36 @@ DD_MATH_FORCEINLINE void DoubleVector::Store(double* ptr) const noexcept
     ptr[3] = data[3];
 }
 
+DD_MATH_FORCEINLINE DoubleVector DoubleVector::Load(const Double4& value) noexcept
+{
+    return DoubleVector{ value.x, value.y, value.z, value.w };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Store(Double4& value) const noexcept
+{
+    value = Double4{ data[0], data[1], data[2], data[3] };
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::Scatter(double* base, IntVector4 index) const noexcept
+{
+    const auto& i = index.Data();
+
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        base[i[lane]] = data[lane];
+    }
+}
+
+DD_MATH_FORCEINLINE void DoubleVector::ScatterFloat(float* base, IntVector4 index) const noexcept
+{
+    const auto& i = index.Data();
+
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        base[i[lane]] = static_cast<float>(data[lane]);
+    }
+}
+
 DD_MATH_FORCEINLINE DoubleVector DoubleVector::LoadFloat(const float* ptr) noexcept
 {
     return DoubleVector
@@ -500,12 +530,27 @@ DD_MATH_FORCEINLINE IntVector4 IntVector4::Gather(const int32_t* base, IntVector
     return IntVector4{ base[index.data[0]], base[index.data[1]], base[index.data[2]], base[index.data[3]] };
 }
 
+DD_MATH_FORCEINLINE IntVector4 IntVector4::GatherBytes(const uint8_t* base, IntVector4 index) noexcept
+{
+    return IntVector4{ base[index.data[0]], base[index.data[1]], base[index.data[2]], base[index.data[3]] };
+}
+
+DD_MATH_FORCEINLINE IntVector4 IntVector4::Load(const Int4& value) noexcept
+{
+    return IntVector4{ value.x, value.y, value.z, value.w };
+}
+
 DD_MATH_FORCEINLINE void IntVector4::Store(int32_t* ptr) const noexcept
 {
     ptr[0] = data[0];
     ptr[1] = data[1];
     ptr[2] = data[2];
     ptr[3] = data[3];
+}
+
+DD_MATH_FORCEINLINE void IntVector4::Store(Int4& value) const noexcept
+{
+    value = Int4{ data[0], data[1], data[2], data[3] };
 }
 
 DD_MATH_FORCEINLINE void IntVector4::StoreBytes(uint8_t* ptr) const noexcept
@@ -548,17 +593,26 @@ DD_MATH_FORCEINLINE IntVector4 IntVector4::operator*(IntVector4 rhs) const noexc
 
 DD_MATH_FORCEINLINE IntVector4 IntVector4::operator&(IntVector4 rhs) const noexcept
 {
-    return IntVector4{ data[0] & rhs.data[0], data[1] & rhs.data[1], data[2] & rhs.data[2], data[3] & rhs.data[3] };
+    return IntVector4{ data[0] & rhs.data[0],
+                       data[1] & rhs.data[1],
+                       data[2] & rhs.data[2],
+                       data[3] & rhs.data[3] };
 }
 
 DD_MATH_FORCEINLINE IntVector4 IntVector4::operator|(IntVector4 rhs) const noexcept
 {
-    return IntVector4{ data[0] | rhs.data[0], data[1] | rhs.data[1], data[2] | rhs.data[2], data[3] | rhs.data[3] };
+    return IntVector4{ data[0] | rhs.data[0],
+                       data[1] | rhs.data[1],
+                       data[2] | rhs.data[2],
+                       data[3] | rhs.data[3] };
 }
 
 DD_MATH_FORCEINLINE IntVector4 IntVector4::operator^(IntVector4 rhs) const noexcept
 {
-    return IntVector4{ data[0] ^ rhs.data[0], data[1] ^ rhs.data[1], data[2] ^ rhs.data[2], data[3] ^ rhs.data[3] };
+    return IntVector4{ data[0] ^ rhs.data[0],
+                       data[1] ^ rhs.data[1],
+                       data[2] ^ rhs.data[2],
+                       data[3] ^ rhs.data[3] };
 }
 
 DD_MATH_FORCEINLINE IntVector4 IntVector4::operator~() const noexcept
@@ -796,7 +850,10 @@ inline DoubleVector Pow(DoubleVector base, DoubleVector exponent) noexcept
 {
     const auto& b = base.Data();
     const auto& e = exponent.Data();
-    return DoubleVector{ std::pow(b[0], e[0]), std::pow(b[1], e[1]), std::pow(b[2], e[2]), std::pow(b[3], e[3]) };
+    return DoubleVector{ std::pow(b[0], e[0]),
+                         std::pow(b[1], e[1]),
+                         std::pow(b[2], e[2]),
+                         std::pow(b[3], e[3]) };
 }
 
 inline DoubleVector ACos(DoubleVector value) noexcept
@@ -821,6 +878,17 @@ inline DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept
         std::atan2(ys[2], xs[2]),
         std::atan2(ys[3], xs[3])
     };
+}
+
+inline DoubleVector Lerp(DoubleVector from, DoubleVector to, DoubleVector t) noexcept
+{
+    const auto& a = from.Data();
+    const auto& b = to.Data();
+    const auto& part = t.Data();
+    return DoubleVector{ std::lerp(a[0], b[0], part[0]),
+                         std::lerp(a[1], b[1], part[1]),
+                         std::lerp(a[2], b[2], part[2]),
+                         std::lerp(a[3], b[3], part[3]) };
 }
 
 // ============================================================================

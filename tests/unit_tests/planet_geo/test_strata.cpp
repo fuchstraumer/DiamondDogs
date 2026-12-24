@@ -217,9 +217,9 @@ TEST(Strata, HashInLanesMatchesTheScalarHash)
     for (int32_t i = 0; i < 100000; ++i)
     {
         const std::array<uint32_t, 4> values{ random(), random(), random(), static_cast<uint32_t>(i) };
-        std::array<int32_t, 4> lanes{};
-        std::memcpy(lanes.data(), values.data(), sizeof(values));
-        geo::StrataHash(math::IntVector4::Load(lanes.data())).Store(lanes.data());
+        math::Int4 lanes{};
+        std::memcpy(&lanes, values.data(), sizeof(values));
+        geo::StrataHash(math::IntVector4::Load(lanes)).Store(lanes);
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {
@@ -234,14 +234,17 @@ TEST(Strata, NoiseInLanesHasTheScalarBits)
     uint64_t differences = 0u;
 
     // cell borders, signed zeros, the ends of the range, and random points at several scales
-    const std::array<double, 12> special{ 0.0, -0.0, 1.0, -1.0, 2.9999999999999996, -3.0000000000000004, 0.5, -0.5,
-                                          1.0e-300, -1.0e-300, 2147483647.5, -2147483648.0 };
+    const std::array<double, 12> special
+    {
+        0.0, -0.0, 1.0, -1.0, 2.9999999999999996, -3.0000000000000004, 0.5, -0.5,
+        1.0e-300, -1.0e-300, 2147483647.5, -2147483648.0,
+    };
     const std::array<double, 4> scales{ 4.0, 1000.0, 1.0e7, 2.0e9 };
 
     for (int32_t i = 0; i < 100000; ++i)
     {
-        std::array<double, 4> x{};
-        std::array<double, 4> y{};
+        math::Double4 x{};
+        math::Double4 y{};
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {
@@ -251,8 +254,8 @@ TEST(Strata, NoiseInLanesHasTheScalarBits)
         }
 
         const uint32_t seed = static_cast<uint32_t>(random());
-        std::array<double, 4> noise{};
-        geo::StrataNoise4(math::DoubleVector::Load(x.data()), math::DoubleVector::Load(y.data()), seed).Store(noise.data());
+        math::Double4 noise{};
+        geo::StrataNoise4(math::DoubleVector::Load(x), math::DoubleVector::Load(y), seed).Store(noise);
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {
@@ -274,16 +277,16 @@ TEST(Strata, BendInLanesHasTheScalarBits)
 
     for (int32_t i = 0; i < 20000; ++i)
     {
-        std::array<double, 4> x{ place(random), place(random), 0.0, -0.0 };
-        std::array<double, 4> y{ place(random), -0.0, place(random), 0.0 };
+        math::Double4 x{ place(random), place(random), 0.0, -0.0 };
+        math::Double4 y{ place(random), -0.0, place(random), 0.0 };
         const double high = coarsest[static_cast<size_t>(i) % 4u];
         const double low = finest[static_cast<size_t>(i / 4) % 4u];
         const std::array<math::DoubleVector, 2> bent =
-            geo::BendStrataEdge4({ math::DoubleVector::Load(x.data()), math::DoubleVector::Load(y.data()) }, high, low);
-        std::array<double, 4> bentX{};
-        std::array<double, 4> bentY{};
-        bent[0].Store(bentX.data());
-        bent[1].Store(bentY.data());
+            geo::BendStrataEdge4({ math::DoubleVector::Load(x), math::DoubleVector::Load(y) }, high, low);
+        math::Double4 bentX{};
+        math::Double4 bentY{};
+        bent[0].Store(bentX);
+        bent[1].Store(bentY);
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {

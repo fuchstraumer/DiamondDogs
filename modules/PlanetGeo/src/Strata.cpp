@@ -35,7 +35,9 @@ namespace
     [[nodiscard]] uint32_t ChannelSeed(uint32_t seed, uint32_t salt) noexcept;
     [[nodiscard]] DoubleVector FuseAsScalar(DoubleVector a, DoubleVector b, DoubleVector c) noexcept;
     [[nodiscard]] DoubleVector Fade4(DoubleVector t) noexcept;
-    [[nodiscard]] DoubleVector CornerDot4(IntVector4 hash, DoubleVector offset_x, DoubleVector offset_y) noexcept;
+    [[nodiscard]] DoubleVector CornerDot4(IntVector4 hash,
+                                          DoubleVector offset_x,
+                                          DoubleVector offset_y) noexcept;
     [[nodiscard]] std::array<float, 4> ToFloat4(double x, double y, double z, double w) noexcept;
     [[nodiscard]] geo::StrataGpuLayer PackLayer(const geo::StrataLayer& layer) noexcept;
 }
@@ -377,7 +379,8 @@ namespace
 
     DoubleVector Fade4(DoubleVector t) noexcept
     {
-        const DoubleVector inner = FuseAsScalar(t, DoubleVector::Replicate(6.0), DoubleVector::Replicate(-15.0));
+        const DoubleVector inner =
+            FuseAsScalar(t, DoubleVector::Replicate(6.0), DoubleVector::Replicate(-15.0));
         return t * t * t * FuseAsScalar(t, inner, DoubleVector::Replicate(10.0));
     }
 

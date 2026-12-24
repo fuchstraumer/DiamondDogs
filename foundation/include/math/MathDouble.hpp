@@ -347,7 +347,11 @@ public:
     [[nodiscard]] static IntVector4 LoadBytes(const uint8_t* ptr) noexcept;
     // Lane i reads base[index lane i].
     [[nodiscard]] static IntVector4 Gather(const int32_t* base, IntVector4 index) noexcept;
+    // Zero-extends. Reads only the four bytes that the lanes index.
+    [[nodiscard]] static IntVector4 GatherBytes(const uint8_t* base, IntVector4 index) noexcept;
+    [[nodiscard]] static IntVector4 Load(const Int4& value) noexcept;
     void Store(int32_t* ptr) const noexcept;
+    void Store(Int4& value) const noexcept;
     void StoreBytes(uint8_t* ptr) const noexcept;
 
     [[nodiscard]] IntVector4 operator+(IntVector4 rhs) const noexcept;
@@ -413,6 +417,12 @@ public:
     void StoreFloat(float* ptr) const noexcept;
     // Truncates toward zero, as static_cast does. Each lane must fit in an int32_t.
     void StoreInt32(int32_t* ptr) const noexcept;
+    [[nodiscard]] static DoubleVector Load(const Double4& value) noexcept;
+    void Store(Double4& value) const noexcept;
+    // Lane i writes base[index lane i]. The stores run in lane order, so the highest lane wins when two lanes
+    // have one index. Not usable for +=. ScatterFloat converts as StoreFloat does.
+    void Scatter(double* base, IntVector4 index) const noexcept;
+    void ScatterFloat(float* base, IntVector4 index) const noexcept;
 
     [[nodiscard]] double x() const noexcept;
     [[nodiscard]] double y() const noexcept;
@@ -541,6 +551,10 @@ struct DoubleSinCosResult
 [[nodiscard]] DoubleVector ASin(DoubleVector value) noexcept;
 // Signed zeros and infinities follow std::atan2. Within 2 ulp.
 [[nodiscard]] DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept;
+
+// std::lerp of each lane, with the bits of the MSVC library, for finite values and t in [0, 1]. The scalar
+// Lerp in Math.hpp is another formula.
+[[nodiscard]] DoubleVector Lerp(DoubleVector from, DoubleVector to, DoubleVector t) noexcept;
 
 // ============================================================================
 // 4-Point SoA Vector (4x 3D double points in 3 YMM registers)

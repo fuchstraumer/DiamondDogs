@@ -56,6 +56,8 @@ namespace continuum::sphere
             bool ReachedOcean;
         };
 
+        void BuildInsulationWeights(HeatRiftState& state);
+
         Vec3d ToVec(const math::Double3& d) noexcept
         {
             return Vec3d{ d.x, d.y, d.z };
@@ -64,7 +66,7 @@ namespace continuum::sphere
         double Smoothstep(double edge0, double edge1, double x) noexcept
         {
             const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-            return t * t * (3.0 - 2.0 * t);
+            return t * t * (3.0 - (2.0 * t));
         }
 
         double SampleHeatAt(const HeatRiftState& state, Vec3d dir) noexcept
@@ -260,6 +262,33 @@ namespace continuum::sphere
 
             return swellNearest;
         }
+
+        // The Gaussian weight of each coarse cell around each other one. The directions never change.
+        void BuildInsulationWeights(HeatRiftState& state)
+        {
+            const size_t count = state.CoarseDirs.size();
+            const double invTwoSigmaSq = 1.0 / (2.0 * k_InsulationSigmaKm * k_InsulationSigmaKm);
+            state.InsulationWeights.resize(count * count);
+            state.WeightSums.assign(count, 0.0);
+
+            // w(c, o) and w(o, c) have the same bits, so compute each pair once. Sums still add in ascending o.
+            for (size_t c = 0u; c < count; ++c)
+            {
+                for (size_t o = c; o < count; ++o)
+                {
+                    const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o]);
+                    const double w = std::exp(-d * d * invTwoSigmaSq);
+                    state.InsulationWeights[((c & ~size_t{ 3u }) * count) + (o * 4u) + (c & 3u)] = w;
+                    state.InsulationWeights[((o & ~size_t{ 3u }) * count) + (c * 4u) + (o & 3u)] = w;
+                    state.WeightSums[c] += w;
+
+                    if (o != c)
+                    {
+                        state.WeightSums[o] += w;
+                    }
+                }
+            }
+        }
     }
 
     HeatRiftState MakeHeatRiftState(double start_my)
@@ -272,6 +301,8 @@ namespace continuum::sphere
             .LastTimeMy = start_my,
             .LastRiftMy = -1e9,
             .Events = {},
+            .InsulationWeights = {},
+            .WeightSums = {},
         };
         const uint64_t count = geo::HealpixPixelCount(k_HeatCoarseOrder);
         state.CoarseDirs.reserve(static_cast<size_t>(count));
@@ -311,26 +342,35 @@ namespace continuum::sphere
         }
 
         // Insulation: the Gaussian-weighted continental fraction around each coarse cell
-        const double invTwoSigmaSq = 1.0 / (2.0 * k_InsulationSigmaKm * k_InsulationSigmaKm);
+        if (state.WeightSums.empty())
+        {
+            BuildInsulationWeights(state);
+        }
+
         const double dt = std::max(time_my - state.LastTimeMy, 0.0);
         const double relax = 1.0 - std::exp(-dt / spec.TauMy);
         state.LastTimeMy = time_my;
 
-        for (size_t c = 0u; c < coarseCount; ++c)
+        // One cell per lane, each with its whole sum. The coarse cell count is a multiple of 4: no tail.
+        for (size_t c = 0u; c < coarseCount; c += 4u)
         {
-            double weightSum = 0.0;
-            double landSum = 0.0;
+            const double* weights = state.InsulationWeights.data() + c * coarseCount;
+            math::DoubleVector landSum = math::DoubleVector::Zero();
 
             for (size_t o = 0u; o < coarseCount; ++o)
             {
-                const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o]);
-                const double w = std::exp(-d * d * invTwoSigmaSq);
-                weightSum += w;
-                landSum += w * landFrac[o];
+                landSum = math::DoubleVector::Load(weights + o * 4u)
+                    .MultiplyAdd(math::DoubleVector::Replicate(landFrac[o]), landSum);
             }
 
-            const double insulation = landSum / weightSum;
-            state.Heat[c] += relax * (insulation - state.Heat[c]);
+            math::Double4 sums;
+            landSum.Store(sums);
+
+            for (size_t lane = 0u; lane < 4u; ++lane)
+            {
+                const double insulation = sums[lane] / state.WeightSums[c + lane];
+                state.Heat[c + lane] += relax * (insulation - state.Heat[c + lane]);
+            }
         }
 
         size_t hottest = 0u;

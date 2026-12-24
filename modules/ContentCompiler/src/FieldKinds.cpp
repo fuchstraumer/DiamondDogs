@@ -154,8 +154,8 @@ namespace cc::field
 
         for (; index + 8u <= sampleCount; index += 8u)
         {
-            const math::FloatVector8 sum =
-                math::FloatVector8::Load(leftSamples + index) + math::FloatVector8::Load(rightSamples + index);
+            const math::FloatVector8 sum = math::FloatVector8::Load(leftSamples + index) +
+                                           math::FloatVector8::Load(rightSamples + index);
 
             sum.Store(leftSamples + index);
         }

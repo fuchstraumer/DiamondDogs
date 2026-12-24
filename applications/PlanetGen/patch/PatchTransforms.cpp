@@ -1,12 +1,16 @@
 #include "PatchTransforms.hpp"
 #include "BasinRim.hpp"
 #include "ContinuumArchive.hpp"
+#include "FoldFields.hpp"
 #include "PatchTypes.hpp"
+#include "TerraneStrata.hpp"
+#include "TerraneWeld.hpp"
 #include "containers/SmallVector.hpp"
 #include "geo/Healpix.hpp"
 #include "geo/Strata.hpp"
 #include "math/Math.hpp"
 #include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
@@ -1232,11 +1236,18 @@ namespace planet::patch
             // the lanes past the last cell are computed and not used
             for (int32_t first = 0; first < cellCount; first += 4)
             {
-                const math::IntVector4 cells = math::IntVector4{ 0, 1, 2, 3 } + math::IntVector4::Replicate(first);
-                std::array<int32_t, 4> cell{};
-                cells.Store(cell.data());
-                const math::IntVector4 columns{ cell[0] % fullPx, cell[1] % fullPx, cell[2] % fullPx, cell[3] % fullPx };
-                const math::IntVector4 rows{ cell[0] / fullPx, cell[1] / fullPx, cell[2] / fullPx, cell[3] / fullPx };
+                const math::IntVector4 cells =
+                    math::IntVector4{ 0, 1, 2, 3 } + math::IntVector4::Replicate(first);
+                math::Int4 cell{};
+                cells.Store(cell);
+                const math::IntVector4 columns{ cell[0] % fullPx,
+                                                cell[1] % fullPx,
+                                                cell[2] % fullPx,
+                                                cell[3] % fullPx };
+                const math::IntVector4 rows{ cell[0] / fullPx,
+                                             cell[1] / fullPx,
+                                             cell[2] / fullPx,
+                                             cell[3] / fullPx };
                 const std::array<math::DoubleVector, 2> place
                 {
                     math::DoubleVector::FromInt(columns).MultiplyAdd(cellM, originX),

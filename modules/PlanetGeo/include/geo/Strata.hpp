@@ -120,7 +120,9 @@ namespace geo
     [[nodiscard]] double StrataNoise(double x, double y, uint32_t seed) noexcept;
 
     // Four points at once, one per lane: the same bits as StrataNoise while each x and y is in [-2^31, 2^31).
-    [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x, math::DoubleVector y, uint32_t seed) noexcept;
+    [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x,
+                                                  math::DoubleVector y,
+                                                  uint32_t seed) noexcept;
 
     // The noise and its derivatives by x and by y: { value, d/dx, d/dy }.
     [[nodiscard]] std::array<double, 3> StrataNoiseGradient(double x, double y, uint32_t seed) noexcept;
@@ -131,9 +133,8 @@ namespace geo
 
     // BendStrataEdge for four points: u is { x of each point, y of each point }. The same bits, while each
     // coordinate divided by the finest wavelength used is in [-2^31, 2^31)
-    [[nodiscard]] std::array<math::DoubleVector, 2> BendStrataEdge4(const std::array<math::DoubleVector, 2>& u,
-                                                                    double coarsest_m,
-                                                                    double finest_m) noexcept;
+    [[nodiscard]] std::array<math::DoubleVector, 2> BendStrataEdge4(
+        const std::array<math::DoubleVector, 2>& u, double coarsest_m, double finest_m) noexcept;
 
     [[nodiscard]] StrataSample EvaluateStrata(const StrataParams& params, const StrataStack& stack, std::array<double, 2> u, double z) noexcept;
 

@@ -1,6 +1,8 @@
 #include "ErosionVolcanoes.hpp"
 #include "ErosionFlood.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
@@ -124,7 +126,20 @@ namespace planet::erosion
 
     void SettleLava(std::span<const float> wear_m, std::span<LavaCell> io_lava) noexcept
     {
-        for (size_t i = 0u; i < io_lava.size(); ++i)
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const size_t wideCount = io_lava.size() & ~size_t{ 7u };
+
+        for (size_t i = 0u; i < wideCount; i += 8u)
+        {
+            // LeftM, WearMarkM, WornM, Kind
+            float* cells = &io_lava[i].LeftM;
+            const math::FloatVector8x4 lava = math::LoadInterleaved4(cells);
+            const math::FloatVector8 wear = math::FloatVector8::Load(wear_m.data() + i);
+            const math::FloatVector8 worn = lava.First.Min((wear - lava.Second).Max(zero));
+            math::StoreInterleaved4(cells, lava.First - worn, wear, lava.Third + worn, lava.Fourth);
+        }
+
+        for (size_t i = wideCount; i < io_lava.size(); ++i)
         {
             LavaCell& lava = io_lava[i];
             const float worn = std::min(lava.LeftM, std::max(wear_m[i] - lava.WearMarkM, 0.0f));
@@ -164,11 +179,20 @@ namespace planet::erosion
         std::ranges::fill(SinkRate, 0.0f);
         planned.resize(ground.BedrockH.size());
 
-        for (size_t i = 0u; i < planned.size(); ++i)
+        const math::FloatVector8 seaLevel = math::FloatVector8::Replicate(ground.SeaLevelM);
+        const math::FloatVector8 shoreFloor =
+            math::FloatVector8::Replicate(ground.SeaLevelM - k_ShoreDepthM);
+
+        // the last group overlaps the one before it; a level has more than 8 cells
+        for (size_t next = 0u; next < planned.size(); next += 8u)
         {
-            const bool isOcean = ground.OceanBase[i] < ground.SeaLevelM;
-            const float height = ground.BedrockH[i] + ground.SedimentH[i];
-            planned[i] = isOcean ? std::max(height, ground.SeaLevelM - k_ShoreDepthM) : height;
+            const size_t i = std::min(next, planned.size() - 8u);
+            const math::FloatVector8 ocean = math::FloatVector8::Load(ground.OceanBase.data() + i);
+            const math::FloatVector8 bedrock = math::FloatVector8::Load(ground.BedrockH.data() + i);
+            const math::FloatVector8 sediment = math::FloatVector8::Load(ground.SedimentH.data() + i);
+            const math::FloatVector8 height = bedrock + sediment;
+            const math::VectorMask8 isOcean = ocean.CompareLess(seaLevel);
+            math::Select(isOcean, height, height.Max(shoreFloor)).Store(planned.data() + i);
         }
 
         for (size_t e = 0u; e < eruptions.size(); ++e)
@@ -270,8 +294,21 @@ namespace planet::erosion
         isSeed[vent] = 1u;
         PriorityFlood(window.Width, window.Height, needed, seedHeights, isSeed, 0.0f, reached);
         order.clear();
+        const math::FloatVector8 noLava = math::FloatVector8::Replicate(k_NoLavaM);
+        const size_t wideCells = windowCells & ~size_t{ 7u };
 
-        for (size_t i = 0u; i < windowCells; ++i)
+        for (size_t i = 0u; i < wideCells; i += 8u)
+        {
+            uint32_t bits = math::FloatVector8::Load(reached.data() + i).CompareLess(noLava).LaneBits();
+
+            while (bits != 0u)
+            {
+                order.push_back(static_cast<int32_t>(i) + std::countr_zero(bits));
+                bits &= bits - 1u;
+            }
+        }
+
+        for (size_t i = wideCells; i < windowCells; ++i)
         {
             if (reached[i] < k_NoLavaM)
             {

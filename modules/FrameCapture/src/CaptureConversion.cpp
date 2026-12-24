@@ -383,7 +383,8 @@ namespace
     void AverageBlocks(std::span<const std::byte> pixels, uint32_t width, uint32_t height, uint32_t factor,
                        uint32_t out_width, uint32_t out_height, float linear_scale, std::span<uint8_t> rgb)
     {
-        // four values per block, so that no store overlaps the next block, and whole four-block groups for the divide
+        // four values per block, so that no store overlaps the next block, and whole four-block groups for
+        // the divide
         std::vector<double> sums(RoundUpToLanes(out_width) * 4u);
         TexelChunk chunk{};
         const math::DoubleVector laneOffsets{ 0.0, 1.0, 2.0, 3.0 };
@@ -420,9 +421,11 @@ namespace
                 for (size_t i = 0; i < chunkCount; i += 4u)
                 {
                     const size_t blockX = firstBlock + i;
-                    const math::DoubleVector blockXLanes = laneOffsets + math::DoubleVector{ static_cast<double>(blockX) };
+                    const math::DoubleVector blockXLanes =
+                        laneOffsets + math::DoubleVector{ static_cast<double>(blockX) };
                     // Max keeps the unread lanes past the last block finite
-                    const math::DoubleVector blockWidth = (widthLanes - (blockXLanes * factorLanes)).Max(one).Min(factorLanes);
+                    const math::DoubleVector blockWidth =
+                        (widthLanes - (blockXLanes * factorLanes)).Max(one).Min(factorLanes);
                     const math::DoubleVector count = blockWidth * math::DoubleVector{ blockHeight };
                     const math::IntVector4 index =
                         sumOffsets + math::IntVector4::Replicate(static_cast<int32_t>(blockX * 4u));
@@ -654,9 +657,10 @@ namespace
 
         const math::FloatVector8 zero = math::FloatVector8::Zero();
         const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
-        const math::FloatVector8 bucketScale = math::FloatVector8::Replicate(static_cast<float>(k_EncodeBuckets));
-        std::array<float, 8> values;
-        std::array<int32_t, 8> buckets;
+        const math::FloatVector8 bucketScale =
+            math::FloatVector8::Replicate(static_cast<float>(k_EncodeBuckets));
+        math::Float32x8 values;
+        math::Int32x8 buckets;
 
         // the lanes past count are inside the chunk arrays, and only count codes are written
         for (size_t i = 0; i < count; i += 8u)
@@ -664,10 +668,10 @@ namespace
             // the clamp of ClampUnit: NaN becomes 0
             const math::FloatVector8 value = zero.Max(math::FloatVector8::Load(&linear[i])).Min(one);
 
-            value.Store(values.data());
-            (value * bucketScale).ToInt().Store(buckets.data());
+            value.Store(values);
+            (value * bucketScale).ToInt().Store(buckets);
 
-            const size_t groupCount = std::min<size_t>(values.size(), count - i);
+            const size_t groupCount = std::min<size_t>(values.values.size(), count - i);
 
             // the table lookups stay scalar: a gather measured no faster than the old loop
             for (size_t lane = 0; lane < groupCount; ++lane)

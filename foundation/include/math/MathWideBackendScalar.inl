@@ -715,6 +715,107 @@ DD_MATH_FORCEINLINE float FloatVector8::HorizontalMax() const noexcept
     return std::max(evens, odds);
 }
 
+DD_MATH_FORCEINLINE IntVector8 IntVector8::Load(const Int32x8& value) noexcept
+{
+    return Load(value.values.data());
+}
+
+DD_MATH_FORCEINLINE IntVector8 IntVector8::GatherBytes(const uint8_t* base, IntVector8 index) noexcept
+{
+    IntVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = base[index.data[i]];
+    }
+
+    return result;
+}
+
+DD_MATH_FORCEINLINE void IntVector8::Store(Int32x8& value) const noexcept
+{
+    value.values = data;
+}
+
+DD_MATH_FORCEINLINE void IntVector8::Scatter(int32_t* base, IntVector8 index) const noexcept
+{
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        base[index.data[i]] = data[i];
+    }
+}
+
+DD_MATH_FORCEINLINE FloatVector8 FloatVector8::Load(const Float32x8& value) noexcept
+{
+    return Load(value.values.data());
+}
+
+DD_MATH_FORCEINLINE void FloatVector8::Store(Float32x8& value) const noexcept
+{
+    value.values = data;
+}
+
+DD_MATH_FORCEINLINE void FloatVector8::Scatter(float* base, IntVector8 index) const noexcept
+{
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        base[index.data[i]] = data[i];
+    }
+}
+
+namespace detail
+{
+    // The bits that the AVX2 backend returns for a lane that is not positive and finite.
+    inline float LogSpecial(float value) noexcept
+    {
+        if (std::isnan(value))
+        {
+            return std::bit_cast<float>(0x7FC00000u);
+        }
+
+        if (value == 0.0f)
+        {
+            return -std::numeric_limits<float>::infinity();
+        }
+
+        if (value < 0.0f)
+        {
+            return std::bit_cast<float>(0xFFC00000u);
+        }
+
+        return value;
+    }
+
+    inline bool IsPositiveFinite(float value) noexcept
+    {
+        return (value > 0.0f) && std::isfinite(value);
+    }
+}
+
+inline FloatVector8 FloatVector8::Log2() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = detail::IsPositiveFinite(data[i]) ? std::log2(data[i]) : detail::LogSpecial(data[i]);
+    }
+
+    return result;
+}
+
+inline FloatVector8 FloatVector8::Log10() const noexcept
+{
+    FloatVector8 result;
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        result.data[i] = detail::IsPositiveFinite(data[i]) ? std::log10(data[i]) : detail::LogSpecial(data[i]);
+    }
+
+    return result;
+}
+
 DD_MATH_FORCEINLINE FloatVector8 Select(VectorMask8 mask, FloatVector8 when_clear, FloatVector8 when_set) noexcept
 {
     FloatVector8 result;
@@ -789,6 +890,23 @@ DD_MATH_FORCEINLINE void StoreInterleaved4(float* ptr,
         ptr[(4u * i) + 2u] = third.data[i];
         ptr[(4u * i) + 3u] = fourth.data[i];
     }
+}
+
+inline FloatVector8 Lerp(FloatVector8 from, FloatVector8 to, FloatVector8 t) noexcept
+{
+    Float32x8 a;
+    Float32x8 b;
+    Float32x8 part;
+    from.Store(a);
+    to.Store(b);
+    t.Store(part);
+
+    for (size_t i = 0u; i < 8u; ++i)
+    {
+        a[i] = std::lerp(a[i], b[i], part[i]);
+    }
+
+    return FloatVector8::Load(a);
 }
 
 }
