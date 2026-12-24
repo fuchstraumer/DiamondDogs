@@ -378,11 +378,11 @@ TEST_F(ResourceContextTest, ATimedOutWaitOnADestroyPrintsTheMissingValueOnce)
     // the runner looks for validation messages in this output, so the capture must not hide one
     std::cerr << afterPoll << printed;
 
-    EXPECT_EQ(afterPoll.find("Wait timed out"), std::string::npos);
-    const size_t firstReport = printed.find("Wait timed out on the destroy of 'stuck_buffer'");
+    EXPECT_EQ(afterPoll.find("Timed out waiting"), std::string::npos);
+    const size_t firstReport = printed.find("Timed out waiting to destroy 'stuck_buffer'");
     ASSERT_NE(firstReport, std::string::npos);
-    EXPECT_NE(printed.find("needs 7, has 6"), std::string::npos);
-    EXPECT_EQ(printed.find("Wait timed out", firstReport + 1u), std::string::npos);
+    EXPECT_NE(printed.find("current 6, waiting for 7"), std::string::npos);
+    EXPECT_EQ(printed.find("Timed out waiting", firstReport + 1u), std::string::npos);
 
     // the unregister releases the wait, with the value still not signaled
     EXPECT_EQ(context->Wait(context->UnregisterConsumerTimeline(timeline.Handle()), k_TimeoutNs), rhi::FutureState::Complete);

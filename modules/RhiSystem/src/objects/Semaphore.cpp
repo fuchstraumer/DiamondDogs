@@ -1,4 +1,5 @@
 #include "Semaphore.hpp"
+#include "RhiAssert.hpp"
 #include "RhiHandle.hpp"
 #include "RhiResult.hpp"
 #include <cassert>
@@ -149,6 +150,7 @@ namespace rhi
         }
         else
         {
+            ReportDeviceLoss(vkResult, "vkGetSemaphoreCounterValue in TimelineSemaphore::GetValue");
             return Result(vkResult);
         }
     }

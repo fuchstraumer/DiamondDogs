@@ -538,6 +538,19 @@ VmaAllocationCreateFlags ToVmaAllocationFlags(ResourceDomain domain, ResourceCre
     return result;
 }
 
+float ToVmaPriority(MemoryPriority priority) noexcept
+{
+    switch (priority)
+    {
+    case MemoryPriority::Low:
+        return 0.25f;
+    case MemoryPriority::High:
+        return 1.0f;
+    default:
+        return 0.5f;
+    }
+}
+
 bool DomainIsHostVisible(ResourceDomain domain) noexcept
 {
     return domain == ResourceDomain::CPUOnly || domain == ResourceDomain::CPUToGPU || domain == ResourceDomain::GPUToCPU;

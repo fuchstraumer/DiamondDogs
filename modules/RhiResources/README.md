@@ -179,8 +179,9 @@ The transfer system has one timeline semaphore. Every transfer gets a **ticket**
    completes every transfer at or below it. A ticket that failed before recording is still signaled, by the next
    batch or by an empty submit, so that the timeline never has a gap.
 4. Each loop of the transfer thread reads the timeline counter once (`vkGetSemaphoreCounterValue`). It retires every
-   batch at or below that value and sets those futures to `Complete`. When no batch is ready, it waits on the oldest
-   batch for at most 0.5 ms. When nothing is in flight, it blocks on its queue.
+   batch at or below that value and sets those futures to `Complete`. When no batch is ready, it sleeps until the
+   oldest batch finishes or a new message arrives (see "How a message wakes the transfer thread"). When nothing is in
+   flight, it blocks on its queue.
 
 A consumer on another queue uses `Completion()`, which returns an `rhi::GpuWait`:
 
@@ -192,6 +193,21 @@ A consumer on another queue uses `Completion()`, which returns an `rhi::GpuWait`
 
 `Wait` on the CPU waits for the state to leave `Pending`, then for the ticket on the timeline, then for the final
 state. Only the transfer thread writes the final state of a transfer. A future makes no Vulkan object of its own.
+
+### How a message wakes the transfer thread
+
+A thread cannot sleep on a semaphore and on a queue at the same time. So the transfer thread sleeps on two timelines
+with `VK_SEMAPHORE_WAIT_ANY_BIT`: the transfer timeline, and a wake timeline that the host signals.
+
+1. Before it sleeps, the thread stores the next wake value in `requestedWakeValue`. Then it checks the queue once more.
+2. `pushAndWake` pushes the message, then reads `requestedWakeValue`. When it is not 0, it exchanges it to 0 and signals
+   that value. A fence on each side guarantees that the push sees the request, or that the thread sees the message.
+3. After the sleep, the thread also exchanges the value to 0. When it gets the value back, nobody signals it, and the next
+   sleep uses it again. When it gets 0, a push took it, so the thread waits for that signal before it goes on.
+
+There is no lock, and only one thread at a time pushes. A push to a thread that is awake costs one atomic load more. On an
+RTX 4080, a transfer that arrives while a batch is in flight is submitted after about 80 to 100 µs. The earlier version
+polled with a 0.5 ms timeout, which took 0.6 to 1 ms.
 
 ## The staging ring
 
@@ -326,9 +342,8 @@ Buffers:
   The source and the destination can be the same buffer. A host-visible destination still goes through the transfer
   queue, because the source is on the GPU.
 - **Limits.** One call takes from 1 to `k_MaxTransferRegions` (256) regions. Every offset and size is a multiple of 4.
-  Every range is inside its buffer. A copy has no region of size 0. In a copy inside one buffer, no source range
-  overlaps a destination range, and no two destination ranges overlap. Two upload pieces do not overlap in the
-  destination.
+  Every range is inside its buffer. A copy has no region of size 0. No two destination ranges of a call overlap, for
+  copies and for upload pieces. In a copy inside one buffer, no source range overlaps a destination range either.
 - **All or nothing.** The worker checks every region before it issues the ticket. One bad region fails the whole call
   with `InvalidRegion`, and nothing is recorded or written. These are input checks, so they stay in release builds.
   A call with no region, or with more than 256, fails on the calling thread.
@@ -721,6 +736,20 @@ signals. A null semaphore or a value of 0 fails the future with `InvalidWait`, a
 The worker reads the counter of each such entry after every message it processes, so a `Tick` or any other call frees
 the resource soon after the GPU passes the value. The semaphore must live until the destroy future completes.
 
+**Waiting for a destroy.** The worker sleeps on its queue, so it does not see the GPU pass a value. `Wait` on a retiring
+destroy therefore sends a `CheckRetirementsMessage` at once and then every 100 µs. The worker reads the timelines and frees
+what is ready, so the wait needs no `Tick`. A destroy that nobody waits for is freed by a later `Tick`. A loop that only
+reads `State()` sends no message, so use `Wait` there.
+
+The context worker does not wait on the timelines itself, and it has no wake timeline: many threads push to its queue, and
+each push to a sleeping worker would pay about 25 µs for the signal. A timed wait is worse. On Windows with an RTX 4080, `vkWaitSemaphores` with any timeout up to
+1 ms returns after 1 to 2 ms, and each message that arrives in that time would wait for it. A create and its `Wait` take
+about 8 µs.
+
+A value that no submit signals still holds its destroy. When a `Wait` on such a destroy times out, a debug build prints the
+resource and each timeline, with the value that it needs and the value that it has. It prints once for each destroy. A
+timeout of 0 is a poll and prints nothing.
+
 At shutdown, `Destroy` waits for the transfer queue, then frees every entry in the list. The owner must wait for its
 own timelines before it destroys the context.
 
@@ -733,10 +762,12 @@ timeline. At most `k_MaxConsumerTimelines` (4) can be registered.
 - `Tick` is the owner's per-frame call. It gives the pending value of each timeline: the value that the work recorded
   from now on signals at the latest. Call it before you record a frame, so that a destroy issued during recording
   waits for that frame. The worker reads each registered counter once per `Tick`, then frees what is ready.
+  `CheckRetirementsMessage` is the only other message that reads them.
 - `UnregisterConsumerTimeline` removes one. Call it only after the GPU passed every value you gave for it. Every
   retirement stops waiting on that timeline. You can destroy the semaphore when the future completes.
 
-The context does not read a consumer timeline on its own. Without `Tick`, retirements that wait on one never free.
+The context does not read a consumer timeline on its own. Without `Tick`, a retirement that waits on one is freed only
+when a thread waits for its destroy.
 
 ## Counters
 
@@ -760,10 +791,29 @@ blocked.
 reads the values from atomics, so the call takes no lock and does not block. The values of the heaps are read one
 after another, so they do not form one snapshot. `HeapCount` is 0 before the first `Tick`.
 
-RhiSystem requests `VK_EXT_memory_budget` as an optional device extension, so a device without it still creates. The
+The boot stages ask for `VK_EXT_memory_budget` as a Wanted extension, so a device without it still creates. The
 worker asks the driver for the budget only when the device has the extension. With the extension, `UsageBytes` is the
 usage of the whole process: both allocators and all other memory use. Without the extension, VMA estimates the usage
 from its own allocations, and `FromExtension` is false.
+
+## Memory priority
+
+`BufferCreateInfo::Priority`, `ImageCreateInfo::Priority` and `MemoryHeapCreateInfo::Priority` tell the driver what to keep on the
+GPU when the memory of all processes does not fit. With `VK_EXT_pageable_device_local_memory`, the driver moves memory to the host
+by itself, the lowest priority first.
+
+| `MemoryPriority` | Value | Use |
+|---|---|---|
+| `Low` | 0.25 | Distant streamed tiles, caches, data that is cheap to load again |
+| `Normal` (default) | 0.5 | Everything else. The same value as memory with no priority |
+| `High` | 1.0 | Render targets and simulation state that every frame touches |
+
+- **The driver moves whole memory blocks, not resources.** VMA gives each block in its default pools the priority 0.5, and it
+  ignores the priority of a resource inside one. So `Low` and `High` have their own VMA pools, one per memory type, made on
+  first use. The first `Low` or `High` resource of a type allocates a new block (32 MiB on the RTX 4080).
+- A placed resource ignores its own priority, because the heap is the memory.
+- The priority is fixed at the create. `Invalid` fails the create with `InvalidCreateInfo`.
+- It is a hint. It does nothing on WebGPU, or on a device without `VK_EXT_memory_priority`.
 
 ## WebGPU backend
 

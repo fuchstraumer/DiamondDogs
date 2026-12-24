@@ -1015,7 +1015,7 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
 std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createBufferEntity(const BufferCreateInfo& info,
                                                                                               const DebugName& name)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u)
+    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -1059,7 +1059,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createI
 {
     const FormatRow* row = FindFormatRow(info.Format);
 
-    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || row == nullptr)
+    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || info.Priority == MemoryPriority::Invalid || row == nullptr)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }

@@ -30,6 +30,7 @@
 namespace
 {
     constexpr std::string_view k_DebugUtilsExtension{ "VK_EXT_debug_utils" };
+    constexpr std::string_view k_AddressBindingExtension{ "VK_EXT_device_address_binding_report" };
 
     // the requirements in the RHI's vocabulary. The names view into the requirements
     struct RhiNeeds
@@ -264,6 +265,12 @@ namespace
         {
             needs.InstanceExtensions.push_back(
                 rhi::DeviceNeed{ .Name = k_DebugUtilsExtension, .Level = rhi::DeviceNeedLevel::Wanted });
+        }
+
+        // the driver then calls back for every bind, which only a validation run should pay for. It needs debug utils
+        if (config.Validation != rhi::ValidationLayers::None && !declinesDebugUtils)
+        {
+            MergeRhiNeed(needs.DeviceExtensions, k_AddressBindingExtension, rhi::DeviceNeedLevel::Wanted);
         }
 
         for (const std::string& name : config.Declined)

@@ -97,6 +97,9 @@ struct BufferCreateInfo
 {
     ResourceDomain Domain{ ResourceDomain::Invalid };
     ResourceCreationFlags Flags{ ResourceCreationFlags::None };
+    /** @brief Resources of one priority share memory blocks with each other only. A placed resource ignores this field: its
+     *  heap has the priority. `Invalid` fails the create. */
+    MemoryPriority Priority{ MemoryPriority::Normal };
     /** @brief If this member is given, the buffer will be created with a correponding BufferView object. Otherwise, we won't create a view. */
     std::optional<ImageFormat> ViewFormat{ std::nullopt };
     BufferUsageBits Usage{ BufferUsageBits::Invalid };
@@ -227,6 +230,9 @@ struct ImageCreateInfo
 {
     ResourceDomain Domain{ ResourceDomain::Invalid };
     ResourceCreationFlags Flags{ ResourceCreationFlags::None };
+    /** @brief Resources of one priority share memory blocks with each other only. A placed resource ignores this field: its
+     *  heap has the priority. `Invalid` fails the create. */
+    MemoryPriority Priority{ MemoryPriority::Normal };
     ImageType Type{ ImageType::Invalid };
     ImageFormat Format;
     ImageUsageBits Usage{ ImageUsageBits::Invalid };

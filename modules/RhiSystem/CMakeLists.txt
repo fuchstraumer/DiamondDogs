@@ -33,6 +33,8 @@ if(NOT EMSCRIPTEN)
     "include/core/RhiTypes.hpp")
 
 set(RHI_CORE_SOURCES
+    "src/core/DeviceAddressLog.cpp"
+    "src/core/DeviceFaultReporter.cpp"
     "src/core/DevicePlanner.cpp"
     "src/core/ExtensionWrangler.cpp"
     "src/core/FeatureChain.cpp"
@@ -41,6 +43,8 @@ set(RHI_CORE_SOURCES
     "src/core/RhiSystem.cpp")
 
 set(RHI_CORE_INTERNAL_HEADERS
+    "src/core/DeviceAddressLog.hpp"
+    "src/core/DeviceFaultReporter.hpp"
     "src/core/DevicePlanner.hpp"
     "src/core/FeatureChain.hpp"
     "src/core/VulkanConversions.hpp")

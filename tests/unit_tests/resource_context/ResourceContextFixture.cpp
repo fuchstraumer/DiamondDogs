@@ -22,10 +22,16 @@ namespace
 
 void ResourceContextTest::SetUpTestSuite()
 {
+    StartSuiteRhi({});
+}
+
+void ResourceContextTest::StartSuiteRhi(std::span<const std::string_view> declined)
+{
     const test_rhi::Needs needs
     {
-        .DeviceExtensions = test_rhi::k_MemoryBudgetExtension,
+        .DeviceExtensions = test_rhi::k_GpuSpineExtensions,
         .Features = k_BlockCompressionFeatures,
+        .Declined = declined,
     };
 
     rhiSystem = std::make_unique<rhi::RhiSystem>();

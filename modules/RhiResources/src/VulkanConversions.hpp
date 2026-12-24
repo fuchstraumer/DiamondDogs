@@ -69,6 +69,10 @@
 /** @brief Returns the allocation flags for the creation flags. Host-visible domains get a host access flag when the
  *  creation flags name none, because VMA_MEMORY_USAGE_AUTO only picks mappable memory when one is set. */
 [[nodiscard]] VmaAllocationCreateFlags ToVmaAllocationFlags(ResourceDomain domain, ResourceCreationFlags flags) noexcept;
+/** @brief Returns the value for VK_EXT_memory_priority, from 0 to 1. Normal is 0.5, the value of memory with no priority. */
+// todo-ship: This could be evaluated more intelligently with a callback actually providing normalized values,
+// instead of being a super coarse stepped approximation. (we only have 3 levels, now)
+[[nodiscard]] float ToVmaPriority(MemoryPriority priority) noexcept;
 [[nodiscard]] bool DomainIsHostVisible(ResourceDomain domain) noexcept;
 
 #endif // !RESOURCE_CONTEXT_VULKAN_CONVERSIONS_HPP

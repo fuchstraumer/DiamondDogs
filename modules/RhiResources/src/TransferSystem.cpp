@@ -8,6 +8,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceMessageTypesInternal.hpp"
 #include "ResourceTypes.hpp"
+#include "RhiAssert.hpp"
 #include "RhiResult.hpp"
 #include "RhiSystem.hpp"
 #include "TransferSystemMessagesInternal.hpp"
@@ -555,7 +556,8 @@ void ResourceTransferSystem::waitForSignaledTickets()
         &lastSignaledValue
     };
 
-    [[maybe_unused]] const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, std::numeric_limits<uint64_t>::max());
+    const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, std::numeric_limits<uint64_t>::max());
+    rhi::ReportDeviceLoss(result, "vkWaitSemaphores in ResourceTransferSystem::waitForSignaledTickets");
     pollCompletion();
 }
 
@@ -725,6 +727,7 @@ void ResourceTransferSystem::submitBatch()
     };
 
     const VkResult result = vkQueueSubmit2(transferQueue, 1u, &submitInfo, VK_NULL_HANDLE);
+    rhi::ReportDeviceLoss(result, "vkQueueSubmit2 in ResourceTransferSystem::submitBatch");
     lastSignaledValue = signalValue;
     batchesSubmitted.fetch_add(1, std::memory_order_relaxed);
 
@@ -821,6 +824,8 @@ void ResourceTransferSystem::waitForOldestBatch(uint64_t timeout_ns)
     };
 
     const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, timeout_ns);
+    rhi::ReportDeviceLoss(result, "vkWaitSemaphores in ResourceTransferSystem::waitForOldestBatch");
+
     if (result == VK_SUCCESS)
     {
         pollCompletion();
@@ -849,7 +854,8 @@ void ResourceTransferSystem::waitForBatchOrMessage()
             values.data()
         };
 
-        [[maybe_unused]] const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, std::numeric_limits<uint64_t>::max());
+        const VkResult result = vkWaitSemaphores(device->Handle().As<VkDevice>(), &waitInfo, std::numeric_limits<uint64_t>::max());
+        rhi::ReportDeviceLoss(result, "vkWaitSemaphores in ResourceTransferSystem::waitForBatchOrMessage");
     }
 
     if (requestedWakeValue.exchange(0u, std::memory_order_acq_rel) == 0u)

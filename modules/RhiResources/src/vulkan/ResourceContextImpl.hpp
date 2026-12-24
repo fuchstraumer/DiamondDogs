@@ -307,6 +307,9 @@ private:
     void registerPlacement(entt::entity new_entity, entt::entity heap_entity);
 
     // each of these names its object after the entity's DebugName component, when the entity has one
+    /** @brief Returns the VMA pool for this memory type and priority, and makes it on first use. Returns null for the default
+     *  pools: Normal, a device with no memory priority, or a pool that could not be made. */
+    [[nodiscard]] VmaPool priorityPool(uint32_t memory_type_index, MemoryPriority priority);
     VkBuffer createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info, const CreateChain& chain);
     VkBufferView createBufferView(entt::entity new_entity, const BufferCreateInfo& buffer_info);
     VkImage createImage(entt::entity new_entity, const ImageCreateInfo& image_info, const CreateChain& chain);
@@ -344,6 +347,7 @@ private:
     std::vector<RetiringResource> retiring;
     uint64_t lastIssuedTicket{ 0u };
     bool memoryBudgetExtensionEnabled{ false };
+    bool memoryPriorityEnabled{ false };
 
     // written by the worker with relaxed stores, read by Counters()
     std::atomic<int64_t> messagesProcessed{ 0 };
@@ -361,6 +365,9 @@ private:
     std::atomic<int64_t> memoryBudgetSequence{ 0 };
 
     VmaAllocator allocatorHandle{ VK_NULL_HANDLE };
+    // VMA gives every allocation in its default blocks the priority 0.5, so each other priority needs its own pool
+    std::array<VmaPool, VK_MAX_MEMORY_TYPES> lowPriorityPools{};
+    std::array<VmaPool, VK_MAX_MEMORY_TYPES> highPriorityPools{};
 
     // Primarily used to contain our info structures and allocation structures
     entt::registry resourceRegistry;

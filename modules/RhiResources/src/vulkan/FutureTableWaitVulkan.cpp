@@ -1,4 +1,5 @@
 #include "FutureTable.hpp"
+#include "RhiAssert.hpp"
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <vulkan/vulkan_core.h>
@@ -29,6 +30,8 @@ bool WaitForTransferTimeline(void* wait_device,
     };
 
     const VkResult result = vkWaitSemaphores(vkDevice, &waitInfo, timeout_ns);
+    ReportDeviceLoss(result, "vkWaitSemaphores in ResourceContext::Wait");
+
     return result == VK_SUCCESS;
 }
 

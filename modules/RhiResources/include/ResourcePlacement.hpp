@@ -41,6 +41,8 @@ namespace rhi::placement
         uint32_t MemoryTypeBits{ 0u };
         /** @brief Optional debug name, copied when the call is made. */
         std::string_view Name;
+        /** @brief The priority of the whole heap, and so of every resource that is placed in it. `Invalid` fails the create. */
+        MemoryPriority Priority{ MemoryPriority::Normal };
     };
 
     struct Placement
@@ -64,7 +66,7 @@ namespace rhi::placement
 
     /**
      * @brief Allocates a heap of device-local memory, as one dedicated allocation. The heap is Complete when the memory
-     * exists. Fails with InvalidCreateInfo for a size or a memory type mask of 0, and with AllocationFailed when no
+     * exists. Fails with InvalidCreateInfo for a size, a memory type mask or a priority of 0, and with AllocationFailed when no
      * memory type in the mask can hold the size.
      */
     [[nodiscard]] ResourceFuture<GraphicsResource> CreateMemoryHeap(ResourceContext& context, const MemoryHeapCreateInfo& create_info);

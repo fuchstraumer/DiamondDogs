@@ -18,6 +18,7 @@
 #include "TransferSystemMessagesInternal.hpp"
 #include "UploadBuffer.hpp"
 #include "VulkanConversions.hpp"
+#include "entt/entity/entity.hpp"
 #include "vulkan/vulkan_core.h"
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <limits>
@@ -255,6 +257,13 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
         createInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
 
+    // the feature, not the extension: VMA chains a struct that is valid only with the feature
+    memoryPriorityEnabled = rhiView.DevicePtr->IsFeatureEnabled("VkPhysicalDeviceMemoryPriorityFeaturesEXT.memoryPriority");
+    if (memoryPriorityEnabled)
+    {
+        createInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+    }
+
     createInfo.physicalDevice = rhiView.DevicePtr->GetPhysicalDevice().As<VkPhysicalDevice>();
     createInfo.device = rhiView.DevicePtr->Handle().As<VkDevice>();
     createInfo.instance = instance;
@@ -356,6 +365,15 @@ void ResourceContextImpl::Destroy()
 
     // last step, destroy the allocator and the registry. allocator last
     resourceRegistry.clear();
+    for (std::array<VmaPool, VK_MAX_MEMORY_TYPES>* pools : { &lowPriorityPools, &highPriorityPools })
+    {
+        for (VmaPool& pool : *pools)
+        {
+            vmaDestroyPool(allocatorHandle, pool);
+            pool = VK_NULL_HANDLE;
+        }
+    }
+
     vmaDestroyAllocator(allocatorHandle);
     allocatorHandle = VK_NULL_HANDLE;
     device = nullptr;
@@ -593,7 +611,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createB
 
 std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u)
+    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -681,7 +699,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createI
 
 std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || !info.Format.IsValid())
+    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || !info.Format.IsValid() || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -788,7 +806,7 @@ void ResourceContextImpl::processMessage(CreateSamplerMessage&& message)
 
 void ResourceContextImpl::processMessage(CreateMemoryHeapMessage&& message)
 {
-    if (message.Size == 0u || message.MemoryTypeBits == 0u)
+    if (message.Size == 0u || message.MemoryTypeBits == 0u || message.Priority == MemoryPriority::Invalid)
     {
         futures.Fail(message.Future, rhi::ResourceError::InvalidCreateInfo);
         return;
@@ -806,7 +824,7 @@ void ResourceContextImpl::processMessage(CreateMemoryHeapMessage&& message)
         .memoryTypeBits=0u,
         .pool=VK_NULL_HANDLE,
         .pUserData=nullptr,
-        .priority=0.0f,
+        .priority=ToVmaPriority(message.Priority),
     };
 
     VmaAllocation allocation = VK_NULL_HANDLE;
@@ -2692,6 +2710,29 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
     return entity;
 }
 
+VmaPool ResourceContextImpl::priorityPool(uint32_t memory_type_index, MemoryPriority priority)
+{
+    if (!memoryPriorityEnabled || priority == MemoryPriority::Normal)
+    {
+        return VK_NULL_HANDLE;
+    }
+
+    VmaPool& pool = priority == MemoryPriority::Low ? lowPriorityPools[memory_type_index] : highPriorityPools[memory_type_index];
+
+    if (pool == VK_NULL_HANDLE)
+    {
+        // a block size of 0 keeps VMA's own sizes, and lets the pool make dedicated allocations
+        const VmaPoolCreateInfo poolInfo{ .memoryTypeIndex = memory_type_index, .priority = ToVmaPriority(priority) };
+
+        if (vmaCreatePool(allocatorHandle, &poolInfo, &pool) != VK_SUCCESS)
+        {
+            pool = VK_NULL_HANDLE;
+        }
+    }
+
+    return pool;
+}
+
 VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info, const CreateChain& chain)
 {
     VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, chain.Families);
@@ -2701,7 +2742,7 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     const bool persistentlyMapped = HasFlag(buffer_info.Flags, ResourceCreationFlags::PersistentlyMapped);
     const VkMemoryPropertyFlags requiredMemory = persistentlyMapped ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0u;
 
-    const VmaAllocationCreateInfo allocCreateInfo
+    VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(buffer_info.Domain, buffer_info.Flags),
         ToVmaMemoryUsage(buffer_info.Domain),
@@ -2710,12 +2751,29 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
         UINT32_MAX,
         VK_NULL_HANDLE,
         nullptr, // userData from our struct is not passed into VMA: we haven't used it for anything
-        0.0f
+        ToVmaPriority(buffer_info.Priority)
     };
+    allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+
+    uint32_t memoryTypeIndex = 0u;
+
+    if (buffer_info.Priority != MemoryPriority::Normal &&
+        vmaFindMemoryTypeIndexForBufferInfo(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &memoryTypeIndex) == VK_SUCCESS)
+    {
+        allocCreateInfo.pool = priorityPool(memoryTypeIndex, buffer_info.Priority);
+    }
 
     VkBuffer bufferHandle = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
     VkResult result = vmaCreateBuffer(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &bufferHandle, &alloc, nullptr);
+
+    if (result != VK_SUCCESS && allocCreateInfo.pool != VK_NULL_HANDLE)
+    {
+        // a pool has one memory type. without the pool, VMA can fall back to another type
+        allocCreateInfo.pool = VK_NULL_HANDLE;
+        result = vmaCreateBuffer(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &bufferHandle, &alloc, nullptr);
+    }
+
     if (result != VK_SUCCESS)
     {
         return VK_NULL_HANDLE;
@@ -2728,6 +2786,13 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     {
         setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
         vmaSetAllocationName(allocatorHandle, alloc, debugName->WithSuffix("_allocation").CString());
+    }
+
+    // last: a device fault report can name the buffer only when the driver has the name at the bind. on a failure the caller
+    // frees what the entity has
+    if (vmaBindBufferMemory(allocatorHandle, alloc, bufferHandle) != VK_SUCCESS)
+    {
+        return VK_NULL_HANDLE;
     }
 
     return bufferHandle;
@@ -2786,6 +2851,12 @@ rhi::ResourceError ResourceContextImpl::placeBuffer(entt::entity new_entity, con
         return rhi::ResourceError::InvalidPlacement;
     }
 
+    // before the bind, as in createBuffer
+    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
+    {
+        setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
+    }
+
     // not vmaCreateAliasingBuffer2: it asserts on a bad placement, and the check above must be the one that answers
     const VmaAllocation heapAllocation = resourceRegistry.get<VmaAllocation>(heap_entity);
     if (vmaBindBufferMemory2(allocatorHandle, heapAllocation, offset, bufferHandle, nullptr) != VK_SUCCESS)
@@ -2796,11 +2867,6 @@ rhi::ResourceError ResourceContextImpl::placeBuffer(entt::entity new_entity, con
 
     resourceRegistry.emplace<VkBuffer>(new_entity, bufferHandle);
     registerPlacement(new_entity, heap_entity);
-
-    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
-    {
-        setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
-    }
 
     return rhi::ResourceError::Success;
 }
@@ -2826,6 +2892,12 @@ rhi::ResourceError ResourceContextImpl::placeImage(entt::entity new_entity, cons
         return rhi::ResourceError::InvalidPlacement;
     }
 
+    // before the bind, as in createImage
+    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
+    {
+        setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
+    }
+
     // not vmaCreateAliasingImage2, for the reason given in placeBuffer
     const VmaAllocation heapAllocation = resourceRegistry.get<VmaAllocation>(heap_entity);
     if (vmaBindImageMemory2(allocatorHandle, heapAllocation, offset, imageHandle, nullptr) != VK_SUCCESS)
@@ -2836,11 +2908,6 @@ rhi::ResourceError ResourceContextImpl::placeImage(entt::entity new_entity, cons
 
     resourceRegistry.emplace<VkImage>(new_entity, imageHandle);
     registerPlacement(new_entity, heap_entity);
-
-    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
-    {
-        setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
-    }
 
     return rhi::ResourceError::Success;
 }
@@ -2888,7 +2955,7 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
     VkImageCreateInfo vkImageInfo = ToVkImageCreateInfo(image_info, chain.Families);
     vkImageInfo.pNext = chain.PNext;
 
-    const VmaAllocationCreateInfo allocCreateInfo
+    VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(image_info.Domain, image_info.Flags),
         ToVmaMemoryUsage(image_info.Domain),
@@ -2897,12 +2964,29 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
         UINT32_MAX,
         VK_NULL_HANDLE,
         nullptr, // used to userData, but we only ever used that for names: Vma doesn't need those
-        0.0f
+        ToVmaPriority(image_info.Priority)
     };
+    allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+
+    uint32_t memoryTypeIndex = 0u;
+
+    if (image_info.Priority != MemoryPriority::Normal &&
+        vmaFindMemoryTypeIndexForImageInfo(allocatorHandle, &vkImageInfo, &allocCreateInfo, &memoryTypeIndex) == VK_SUCCESS)
+    {
+        allocCreateInfo.pool = priorityPool(memoryTypeIndex, image_info.Priority);
+    }
 
     VkImage imageHandle = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
     VkResult result = vmaCreateImage(allocatorHandle, &vkImageInfo, &allocCreateInfo, &imageHandle, &alloc, nullptr);
+
+    if (result != VK_SUCCESS && allocCreateInfo.pool != VK_NULL_HANDLE)
+    {
+        // a pool has one memory type. without the pool, VMA can fall back to another type
+        allocCreateInfo.pool = VK_NULL_HANDLE;
+        result = vmaCreateImage(allocatorHandle, &vkImageInfo, &allocCreateInfo, &imageHandle, &alloc, nullptr);
+    }
+
     if (result != VK_SUCCESS)
     {
         return VK_NULL_HANDLE;
@@ -2916,6 +3000,13 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
     {
         setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
         vmaSetAllocationName(allocatorHandle, alloc, debugName->WithSuffix("_allocation").CString());
+    }
+
+    // last: a device fault report can name the image only when the driver has the name at the bind. on a failure the caller
+    // frees what the entity has
+    if (vmaBindImageMemory(allocatorHandle, alloc, imageHandle) != VK_SUCCESS)
+    {
+        return VK_NULL_HANDLE;
     }
 
     return imageHandle;

@@ -18,6 +18,7 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     test_waits.cpp
     test_staging_ring.cpp
     test_memory_budget.cpp
+    test_memory_priority.cpp
     test_description.cpp
     test_barriers.cpp
     test_reference_resource.cpp

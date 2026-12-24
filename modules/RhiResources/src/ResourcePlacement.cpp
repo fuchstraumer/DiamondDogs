@@ -76,6 +76,7 @@ namespace rhi::placement
         message.Size = create_info.Size;
         message.MemoryTypeBits = create_info.MemoryTypeBits;
         message.Name = DebugName(create_info.Name);
+        message.Priority = create_info.Priority;
         message.Future = slot;
 
         impl.PushMessage(std::move(message));

@@ -1,4 +1,5 @@
 #include "Fence.hpp"
+#include "RhiAssert.hpp"
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <stdexcept>
@@ -96,6 +97,8 @@ namespace rhi
     {
         const VkFence vkFence = handle.As<VkFence>();
         const VkResult result = vkWaitForFences(device.As<VkDevice>(), 1, &vkFence, VK_TRUE, timeout_ns);
+        ReportDeviceLoss(result, "vkWaitForFences in Fence::Wait");
+
         if (result == VK_SUCCESS)
         {
             return true;

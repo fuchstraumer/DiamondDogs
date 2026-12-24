@@ -385,7 +385,7 @@ namespace rhi
                 if (!loggedNonBlockingWait.exchange(true, std::memory_order_relaxed))
                 {
                     std::println(stderr,
-                                 "[ResourceContext] Wait called on WebGPU with non-zero timeout on non-final future (slot {}, state {})",
+                                 "[ResourceContext] Cannot block in Wait() on WebGPU. Returning current state instead (slot {}, state {}).",
                                  slot_index,
                                  static_cast<uint32_t>(current));
                 }

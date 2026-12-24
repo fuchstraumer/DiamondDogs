@@ -243,6 +243,35 @@ TEST(BootstrapVulkan, ADeclinedWantedExtensionIsLeftOff)
     EXPECT_FALSE(declined.Rhi().GetDevice()->HasExtension(k_MemoryBudget));
 }
 
+TEST(BootstrapVulkan, OnlyAValidationRunReportsAddressBindings)
+{
+    constexpr std::string_view k_AddressBinding{ "VK_EXT_device_address_binding_report" };
+    const BootedContent booted(std::span<const ModuleDescriptor>{}, {});
+    const std::vector<Need> spine = bootstrap::HeadlessSpineNeeds();
+    const DeviceRequirements requirements = bootstrap::GatherDeviceRequirements(booted.content, spine);
+    DeviceStage validated;
+    const BootResult validatedStarted = validated.StartHeadless(booted.content, requirements, ValidatedConfig());
+
+    ASSERT_TRUE(validatedStarted.Succeeded()) << bootstrap::FormatFailure(validatedStarted);
+
+    if (!validated.Rhi().GetDevice()->HasExtension(k_AddressBinding))
+    {
+        GTEST_SKIP() << "this device has no " << k_AddressBinding;
+    }
+
+    validated.Stop();
+
+    DeviceConfig config = ValidatedConfig();
+
+    config.Validation = rhi::ValidationLayers::None;
+
+    DeviceStage plain;
+    const BootResult plainStarted = plain.StartHeadless(booted.content, requirements, config);
+
+    ASSERT_TRUE(plainStarted.Succeeded()) << bootstrap::FormatFailure(plainStarted);
+    EXPECT_FALSE(plain.Rhi().GetDevice()->HasExtension(k_AddressBinding));
+}
+
 TEST(BootstrapVulkan, ANeutralCapabilityMapsToItsFeatureAndReachesTheFilter)
 {
     const BootedContent booted(std::span<const ModuleDescriptor>{}, {});

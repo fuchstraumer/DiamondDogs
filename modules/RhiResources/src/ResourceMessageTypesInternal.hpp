@@ -217,6 +217,7 @@ struct CreateMemoryHeapMessage
     uint64_t Size{ 0u };
     uint32_t MemoryTypeBits{ 0u };
     DebugName Name;
+    MemoryPriority Priority{ MemoryPriority::Normal };
     int32_t Future{ -1 };
 };
 

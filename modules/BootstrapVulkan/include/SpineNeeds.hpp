@@ -10,7 +10,8 @@ namespace bootstrap
     class WindowStage;
 
     /** @brief The needs of the GPU stage's own systems (ResourceContext: timeline semaphores, synchronization2, and
-     *  memory budget as Wanted). Constant data. */
+     *  as Wanted: memory budget, memory priority and pageable memory), and the device fault extensions (Wanted). Constant
+     *  data. */
     [[nodiscard]] std::span<const Need> GpuSpineNeeds() noexcept;
     /** @brief The needs of a windowed spine: GpuSpineNeeds, then the window's needs. An app appends its own needs,
      *  then passes the list to GatherDeviceRequirements. */
