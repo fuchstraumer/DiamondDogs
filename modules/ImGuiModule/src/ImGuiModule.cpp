@@ -31,8 +31,11 @@ ImGuiModule::ImGuiModule(const ImGuiModuleCreateInfo& create_info)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    // no imgui.ini beside every executable that shows a debug window
-    io.IniFilename = nullptr;
+    // panels dock into one window; multi-viewports stay off, so no panel leaves the main window
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    // no imgui.ini beside every executable that shows a debug window: only a path the application gives
+    iniFilePath = create_info.IniFilePath.string();
+    io.IniFilename = iniFilePath.empty() ? nullptr : iniFilePath.c_str();
     fonts = LoadFontSet(create_info.FontDirectory);
 
     window = create_info.PlatformWindowHandle;

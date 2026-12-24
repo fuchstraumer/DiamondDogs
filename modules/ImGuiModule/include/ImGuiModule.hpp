@@ -5,6 +5,7 @@
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 struct ImDrawData;
 struct ImFont;
@@ -56,6 +57,8 @@ struct ImGuiModuleCreateInfo
     bool InstallInputCallbacks{ false };
     /** @brief Optional root folder of the engine's TTF fonts (assets/fonts). Empty keeps ImGui's default font. */
     std::filesystem::path FontDirectory{};
+    /** @brief Where ImGui keeps the window and dock layout. Empty keeps no file */
+    std::filesystem::path IniFilePath{};
     ImGuiRenderer Renderer{ ImGuiRenderer::OfficialVulkan };
 };
 
@@ -92,6 +95,8 @@ public:
 
 private:
     ImGuiFontSet fonts{};
+    // ImGui keeps a pointer to the path, so the module owns the string
+    std::string iniFilePath{};
     void* window{ nullptr };
     ImGuiRenderer renderer{ ImGuiRenderer::Invalid };
 };

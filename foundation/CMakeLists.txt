@@ -77,7 +77,9 @@ endif()
 if(WIN32)
     set(foundation_io_source_files
         "include/io/MappedFile.hpp"
-        "src/io/MappedFileWin32.cpp")
+        "src/io/MappedFileWin32.cpp"
+        "include/io/UserFolders.hpp"
+        "src/io/UserFoldersWin32.cpp")
     set(foundation_process_source_files
         "include/process/ChildProcess.hpp"
         "src/process/ChildProcessWin32.cpp"

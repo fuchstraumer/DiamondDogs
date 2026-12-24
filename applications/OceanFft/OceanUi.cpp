@@ -1,8 +1,11 @@
 #include "OceanUi.hpp"
+#include "DisplayTarget.hpp"
 #include "GpuTimers.hpp"
 #include "ImGuiModule.hpp"
 #include "OceanSimulation.hpp"
 #include "SeaState.hpp"
+#include "UiFrame.hpp"
+#include "UiTheme.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <format>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -21,39 +25,6 @@ namespace ocean
 {
     namespace
     {
-        // Role tokens. A color belongs to a role, never to a widget. The surfaces are white at a low alpha, so that
-        // every step shows on the final image whatever the scene is under the scrim.
-        constexpr ImU32 k_SurfaceTop = IM_COL32(12, 16, 22, 255);
-        constexpr ImU32 k_SurfaceBottom = IM_COL32(7, 10, 14, 255);
-        constexpr ImU32 k_SurfacePopup = IM_COL32(10, 14, 20, 252);
-        constexpr ImU32 k_FieldRest = IM_COL32(255, 255, 255, 14);
-        constexpr ImU32 k_FieldHover = IM_COL32(255, 255, 255, 26);
-        constexpr ImU32 k_FieldActive = IM_COL32(255, 255, 255, 38);
-
-        constexpr ImU32 k_TextValue = IM_COL32(236, 241, 247, 255);
-        constexpr ImU32 k_TextLabel = IM_COL32(152, 163, 178, 255);
-        constexpr ImU32 k_TextHint = IM_COL32(108, 120, 136, 255);
-
-        constexpr ImU32 k_LineWeak = IM_COL32(255, 255, 255, 28);
-        constexpr ImU32 k_LineStrong = IM_COL32(255, 255, 255, 70);
-
-        constexpr ImU32 k_Accent = IM_COL32(72, 208, 232, 255);
-        constexpr ImU32 k_Warning = IM_COL32(242, 112, 82, 255);
-
-        constexpr ImU32 k_DataWind = IM_COL32(142, 176, 255, 255);
-        constexpr ImU32 k_DataSwell = IM_COL32(236, 186, 112, 255);
-        constexpr ImU32 k_DataGraphicsQueue = IM_COL32(104, 198, 168, 255);
-        constexpr ImU32 k_DataAsyncQueue = IM_COL32(196, 150, 232, 255);
-
-        // Type scale, in pixels at a DPI factor of 1.
-        constexpr float k_SizeCaption = 12.5f;
-        constexpr float k_SizeCaptionMichroma = 9.5f;
-        constexpr float k_SizeBody = 15.0f;
-        constexpr float k_SizeTitle = 19.0f;
-        constexpr float k_SizeTitleMichroma = 14.0f;
-        constexpr float k_SizeHero = 56.0f;
-        constexpr float k_SizeHeroMichroma = 40.0f;
-
         // Spacing scale, in pixels at a DPI factor of 1.
         constexpr float k_Space1 = 4.0f;
         constexpr float k_Space2 = 8.0f;
@@ -64,7 +35,6 @@ namespace ocean
         constexpr float k_LabelColumnWidth = 150.0f;
         constexpr float k_SliderRowHeight = 34.0f;
         constexpr float k_SliderTrackOffset = 26.0f;
-        constexpr float k_SliderGrabSize = 12.0f;
         constexpr float k_HandleRadius = 4.5f;
         constexpr float k_HandleRadiusHot = 6.0f;
         constexpr float k_OptionHeight = 28.0f;
@@ -101,14 +71,6 @@ namespace ocean
             float Size{ 0.0f };
         };
 
-        // The fonts and the header typeface of the panel that is open. The UI thread alone reads and writes this,
-        // between BeginTelemetryPanel and EndTelemetryPanel, so that no widget needs the fonts as a parameter.
-        struct FrameContext
-        {
-            const ImGuiFontSet* Fonts{ nullptr };
-            HeaderFontMode Mode{ HeaderFontMode::Blinker };
-        };
-
         struct OptionRowSpec
         {
             const char* Id{ nullptr };
@@ -141,9 +103,7 @@ namespace ocean
             ImU32 DotColor{ 0u };
         };
 
-        FrameContext activeFrame;
-
-        [[nodiscard]] float Scale() noexcept;
+        [[nodiscard]] const dd::ui::UiColors& Colors() noexcept;
         [[nodiscard]] float Px(float pixels) noexcept;
         [[nodiscard]] ImU32 WithAlpha(ImU32 color, float alpha_scale) noexcept;
         [[nodiscard]] FaceSpec ResolveFace(Face face) noexcept;
@@ -154,7 +114,6 @@ namespace ocean
                           std::string_view text);
         void TextItem(Face face, ImU32 color, std::string_view text);
         void TextItemRight(Face face, ImU32 color, std::string_view text);
-        void ApplyTelemetryStyle() noexcept;
         void DrawPanelSurface(const ImVec2& min_pos, const ImVec2& max_pos);
         void DrawCloseCross(ImDrawList* draw_list, const ImVec2& min_pos, float size, ImU32 color);
         void DrawCompass(ImDrawList* draw_list, const ImVec2& center, float radius, const SeaState& state);
@@ -171,16 +130,13 @@ namespace ocean
                              const std::unordered_map<uint64_t, double>& timing_averages, ImU32 queue_color);
     }
 
-    bool BeginTelemetryPanel(const char* name, const ImGuiFontSet& fonts, HeaderFontMode font_mode, bool* p_open)
+    bool BeginTelemetryPanel(const char* name, bool* p_open)
     {
         if (p_open != nullptr && !(*p_open))
         {
             return false;
         }
 
-        activeFrame.Fonts = &fonts;
-        activeFrame.Mode = font_mode;
-        ApplyTelemetryStyle();
 
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         const float margin = Px(k_PanelMargin);
@@ -213,15 +169,13 @@ namespace ocean
         ImGui::End();
     }
 
-    bool DrawRestoreMenuButton(const ImGuiFontSet& fonts, bool* p_open)
+    bool DrawRestoreMenuButton(bool* p_open)
     {
         if (p_open != nullptr && *p_open)
         {
             return false;
         }
 
-        activeFrame.Fonts = &fonts;
-        ApplyTelemetryStyle();
 
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         const float margin = Px(k_PanelMargin);
@@ -255,13 +209,13 @@ namespace ocean
 
             const bool hovered = ImGui::IsItemHovered();
             const ImVec2 maxPosition{ position.x + buttonSize.x, position.y + buttonSize.y };
-            drawList->AddRectFilled(position, maxPosition, hovered ? k_SurfacePopup : k_SurfaceTop);
-            drawList->AddRect(position, maxPosition, hovered ? k_LineStrong : k_LineWeak);
+            drawList->AddRectFilled(position, maxPosition, hovered ? Colors().SurfacePopup : Colors().Surface);
+            drawList->AddRect(position, maxPosition, hovered ? Colors().LineStrong : Colors().LineWeak);
 
             const float lineLeft = position.x + Px(k_Space3);
             const float lineRight = lineLeft + Px(12.0f);
             const float lineCenter = position.y + 0.5f * buttonSize.y;
-            const ImU32 iconColor = hovered ? k_TextValue : k_TextLabel;
+            const ImU32 iconColor = hovered ? Colors().TextValue : Colors().TextLabel;
 
             for (int32_t line = -1; line <= 1; ++line)
             {
@@ -284,7 +238,7 @@ namespace ocean
         const float availWidth = ImGui::GetContentRegionAvail().x;
         const float titleHeight = LineHeight(Face::Title);
 
-        PutText(drawList, Face::Title, startPosition, k_TextValue, "OCEAN SIMULATION");
+        PutText(drawList, Face::Title, startPosition, Colors().TextValue, "OCEAN SIMULATION");
 
         float rightEdge = startPosition.x + availWidth;
 
@@ -299,7 +253,7 @@ namespace ocean
                 *p_open = false;
             }
 
-            DrawCloseCross(drawList, closeMin, closeSize, ImGui::IsItemHovered() ? k_TextValue : k_TextHint);
+            DrawCloseCross(drawList, closeMin, closeSize, ImGui::IsItemHovered() ? Colors().TextValue : Colors().TextHint);
             rightEdge = closeMin.x - Px(k_Space3);
         }
 
@@ -308,7 +262,7 @@ namespace ocean
         const float framesPerSecond = frame_seconds > 0.0f ? 1.0f / frame_seconds : 0.0f;
         const std::string performanceText = std::format("{:.2f} ms  {:.0f} FPS", frameMs, framesPerSecond);
         const float performanceY = startPosition.y + 0.5f * (titleHeight - LineHeight(Face::Small));
-        PutTextRight(drawList, Face::Small, ImVec2{ rightEdge, performanceY }, k_TextHint, performanceText);
+        PutTextRight(drawList, Face::Small, ImVec2{ rightEdge, performanceY }, Colors().TextHint, performanceText);
 
         const std::string waveTag = settings.WaveSize == 0u ?
             std::string{ "no wave ops" } :
@@ -317,7 +271,7 @@ namespace ocean
             settings.Size, settings.Size, k_CascadeCount, waveTag);
 
         ImGui::SetCursorScreenPos(ImVec2{ startPosition.x, startPosition.y + titleHeight + Px(k_Space1) });
-        TextItem(Face::Small, k_TextHint, specLine);
+        TextItem(Face::Small, Colors().TextHint, specLine);
         ImGui::Dummy(ImVec2{ 0.0f, Px(k_Space2) });
     }
 
@@ -333,20 +287,20 @@ namespace ocean
         const float bodyHeight = LineHeight(Face::Body);
 
         float cursorY = origin.y;
-        PutText(drawList, Face::Caps, ImVec2{ origin.x, cursorY }, k_TextHint, "SIGNIFICANT WAVE HEIGHT");
+        PutText(drawList, Face::Caps, ImVec2{ origin.x, cursorY }, Colors().TextHint, "SIGNIFICANT WAVE HEIGHT");
         cursorY += captionHeight + Px(k_Space1);
 
         const std::string heightText = std::format("{:.2f}", readout.SignificantHeight);
-        PutText(drawList, Face::Hero, ImVec2{ origin.x, cursorY }, k_TextValue, heightText);
+        PutText(drawList, Face::Hero, ImVec2{ origin.x, cursorY }, Colors().TextValue, heightText);
 
         const float heightWidth = TextWidth(Face::Hero, heightText);
         const float unitY = cursorY + heroHeight - titleHeight - Px(10.0f);
-        PutText(drawList, Face::Title, ImVec2{ origin.x + heightWidth + Px(k_Space2), unitY }, k_TextHint, "m");
+        PutText(drawList, Face::Title, ImVec2{ origin.x + heightWidth + Px(k_Space2), unitY }, Colors().TextHint, "m");
         cursorY += heroHeight;
 
         const std::string forceText = std::format("Bft {:.1f}  /  {}  /  {:.1f} m/s",
             state.WindForce, readout.BeaufortName, readout.WindSpeed);
-        PutText(drawList, Face::Body, ImVec2{ origin.x, cursorY }, k_TextLabel, forceText);
+        PutText(drawList, Face::Body, ImVec2{ origin.x, cursorY }, Colors().TextLabel, forceText);
         cursorY += bodyHeight;
 
         const float compassRadius = Px(k_CompassRadius);
@@ -363,8 +317,8 @@ namespace ocean
         const std::string peakPeriod = std::format("{:.1f}", readout.PeakPeriod);
         const std::string peakLength = std::format("{:.0f}", readout.PeakWavelength);
 
-        const KeyValueSpec windSeaRow{ "Wind sea", windSea, "m", k_DataWind };
-        const KeyValueSpec swellRow{ "Swell", swell, "m", k_DataSwell };
+        const KeyValueSpec windSeaRow{ "Wind sea", windSea, "m", dd::ui::DataColor("Ocean.Wind") };
+        const KeyValueSpec swellRow{ "Swell", swell, "m", dd::ui::DataColor("Ocean.Swell") };
         const KeyValueSpec periodRow{ "Peak period", peakPeriod, "s", 0u };
         const KeyValueSpec lengthRow{ "Peak wavelength", peakLength, "m", 0u };
 
@@ -403,8 +357,8 @@ namespace ocean
 
         // a ring with the action's glyph: pause bars while running, a play triangle while paused
         const bool toggleHovered = ImGui::IsItemHovered();
-        const ImU32 stateColor = isPaused ? k_Warning : k_Accent;
-        const ImU32 ringColor = toggleHovered ? stateColor : k_TextLabel;
+        const ImU32 stateColor = isPaused ? Colors().Warning : Colors().Accent;
+        const ImU32 ringColor = toggleHovered ? stateColor : Colors().TextLabel;
         const float ringRadius = Px(11.0f);
         const ImVec2 ringCenter{ barMin.x + ringRadius + Px(1.0f), centerY };
         drawList->AddCircle(ringCenter, ringRadius, ringColor, 32, Px(1.25f), ImDrawFlags_StrokeLegacy);
@@ -435,7 +389,7 @@ namespace ocean
         }
 
         const char* statusText = isPaused ? "PAUSED" : "RUNNING";
-        const ImU32 statusColor = isPaused ? k_Warning : (toggleHovered ? k_TextValue : k_TextLabel);
+        const ImU32 statusColor = isPaused ? Colors().Warning : (toggleHovered ? Colors().TextValue : Colors().TextLabel);
         const float statusX = ringCenter.x + ringRadius + Px(k_Space2);
         PutText(drawList, Face::Caps, ImVec2{ statusX, centerY - 0.5f * captionHeight }, statusColor, statusText);
 
@@ -454,13 +408,13 @@ namespace ocean
             }
 
             const bool snapHovered = ImGui::IsItemHovered();
-            const ImU32 snapColor = (snapHovered || snapshot_saved) ? k_Accent : k_TextLabel;
+            const ImU32 snapColor = (snapHovered || snapshot_saved) ? Colors().Accent : Colors().TextLabel;
             const ImVec2 snapCenter{ snapLeft + ringRadius, centerY };
             drawList->AddCircle(snapCenter, ringRadius, snapColor, 32, Px(1.25f), ImDrawFlags_StrokeLegacy);
             drawList->AddCircle(snapCenter, Px(4.0f), snapColor, 16, Px(1.25f), ImDrawFlags_StrokeLegacy);
 
             const float snapLabelX = snapCenter.x + ringRadius + Px(k_Space2);
-            const ImU32 snapLabelColor = snapshot_saved ? k_Accent : (snapHovered ? k_TextValue : k_TextLabel);
+            const ImU32 snapLabelColor = snapshot_saved ? Colors().Accent : (snapHovered ? Colors().TextValue : Colors().TextLabel);
             const char* snapLabel = snapshot_saved ? "SAVED" : "SNAPSHOT";
             PutText(drawList, Face::Caps, ImVec2{ snapLabelX, centerY - 0.5f * captionHeight }, snapLabelColor, snapLabel);
         }
@@ -481,17 +435,17 @@ namespace ocean
                     changed = true;
                 }
 
-                const ImU32 resetColor = ImGui::IsItemHovered() ? k_Accent : k_TextHint;
+                const ImU32 resetColor = ImGui::IsItemHovered() ? Colors().Accent : Colors().TextHint;
                 PutTextRight(drawList, Face::Caps, ImVec2{ rightEdge, centerY - 0.5f * captionHeight }, resetColor, "RESET");
                 rightEdge -= resetWidth + Px(k_Space4);
             }
 
             const std::string rateText = std::format("{:.2f}x", *time_scale);
-            PutTextRight(drawList, Face::Body, ImVec2{ rightEdge, centerY - 0.5f * LineHeight(Face::Body) }, k_TextValue, rateText);
+            PutTextRight(drawList, Face::Body, ImVec2{ rightEdge, centerY - 0.5f * LineHeight(Face::Body) }, Colors().TextValue, rateText);
 
             const float rateWidth = TextWidth(Face::Body, rateText);
             const float speedX = rightEdge - rateWidth - Px(k_Space2);
-            PutTextRight(drawList, Face::Caps, ImVec2{ speedX, centerY - 0.5f * captionHeight }, k_TextHint, "SPEED");
+            PutTextRight(drawList, Face::Caps, ImVec2{ speedX, centerY - 0.5f * captionHeight }, Colors().TextHint, "SPEED");
         }
 
         ImGui::SetCursorScreenPos(ImVec2{ barMin.x, barMin.y + barHeight });
@@ -516,7 +470,7 @@ namespace ocean
             .Options = k_TabNames,
             .On = on,
             .Columns = static_cast<int32_t>(k_TabNames.size()),
-            .SelectedColor = k_Accent,
+            .SelectedColor = Colors().Accent,
             .Kind = CellKind::Tab,
         };
 
@@ -555,7 +509,7 @@ namespace ocean
         const float labelColumn = Px(k_LabelColumnWidth);
         const float labelY = position.y + 0.5f * (ImGui::GetFrameHeight() - LineHeight(Face::Body));
 
-        PutText(drawList, Face::Body, ImVec2{ position.x, labelY }, k_TextLabel, label);
+        PutText(drawList, Face::Body, ImVec2{ position.x, labelY }, Colors().TextLabel, label);
         ImGui::SetCursorScreenPos(ImVec2{ position.x + labelColumn, position.y });
         ImGui::SetNextItemWidth(availWidth - labelColumn);
     }
@@ -571,7 +525,7 @@ namespace ocean
             .Options = options,
             .On = on,
             .Columns = columns,
-            .SelectedColor = k_Accent,
+            .SelectedColor = Colors().Accent,
         };
 
         const int32_t clicked = DrawOptionRow(spec);
@@ -598,7 +552,7 @@ namespace ocean
             .Options = options,
             .On = on,
             .Columns = columns,
-            .SelectedColor = k_Accent,
+            .SelectedColor = Colors().Accent,
         };
 
         const int32_t clicked = DrawOptionRow(spec);
@@ -625,7 +579,7 @@ namespace ocean
             .Options = options,
             .On = on,
             .Columns = 2,
-            .SelectedColor = *value ? k_Accent : k_TextValue,
+            .SelectedColor = *value ? Colors().Accent : Colors().TextValue,
         };
 
         const int32_t clicked = DrawOptionRow(spec);
@@ -765,7 +719,7 @@ namespace ocean
             .Options = labels,
             .On = cascade_enabled,
             .Columns = static_cast<int32_t>(k_CascadeCount),
-            .SelectedColor = k_Accent,
+            .SelectedColor = Colors().Accent,
         };
 
         const int32_t clicked = DrawOptionRow(spec);
@@ -839,70 +793,67 @@ namespace ocean
         if (!showAsync)
         {
             DrawSectionLabel("GPU TIMINGS");
-            DrawTimingTable("GpuTimingsTelemetry", gpu_timers, timing_averages, k_DataGraphicsQueue);
+            DrawTimingTable("GpuTimingsTelemetry", gpu_timers, timing_averages, dd::ui::DataColor("Profiler.GraphicsQueue"));
             return;
         }
 
-        DrawSectionLabelWithDot("GRAPHICS QUEUE", k_DataGraphicsQueue);
-        DrawTimingTable("GpuTimingsGraphics", gpu_timers, timing_averages, k_DataGraphicsQueue);
-        DrawSectionLabelWithDot("ASYNC COMPUTE QUEUE", k_DataAsyncQueue);
-        DrawTimingTable("GpuTimingsAsyncCompute", *async_timers, *async_timing_averages, k_DataAsyncQueue);
+        DrawSectionLabelWithDot("GRAPHICS QUEUE", dd::ui::DataColor("Profiler.GraphicsQueue"));
+        DrawTimingTable("GpuTimingsGraphics", gpu_timers, timing_averages, dd::ui::DataColor("Profiler.GraphicsQueue"));
+        DrawSectionLabelWithDot("ASYNC COMPUTE QUEUE", dd::ui::DataColor("Profiler.AsyncComputeQueue"));
+        DrawTimingTable("GpuTimingsAsyncCompute", *async_timers, *async_timing_averages, dd::ui::DataColor("Profiler.AsyncComputeQueue"));
     }
 
     void DrawNote(std::string_view text)
     {
         ImGui::Dummy(ImVec2{ 0.0f, Px(k_Space1) });
-        TextItem(Face::Note, k_TextHint, text);
+        TextItem(Face::Note, Colors().TextHint, text);
     }
 
     namespace
     {
-        float Scale() noexcept
+        const dd::ui::UiColors& Colors() noexcept
         {
-            const ImGuiStyle& style = ImGui::GetStyle();
-            return style.FontScaleMain * style.FontScaleDpi;
+            return dd::ui::CurrentTheme().Colors;
         }
 
         float Px(float pixels) noexcept
         {
-            return pixels * Scale();
+            return dd::ui::Px(pixels);
         }
 
         ImU32 WithAlpha(ImU32 color, float alpha_scale) noexcept
         {
-            const float alpha = static_cast<float>((color >> IM_COL32_A_SHIFT) & 0xFFu) * alpha_scale;
-            const uint32_t alphaByte = static_cast<uint32_t>(std::clamp(alpha, 0.0f, 255.0f));
-            return (color & ~IM_COL32_A_MASK) | (alphaByte << IM_COL32_A_SHIFT);
+            return dd::ui::WithAlpha(color, alpha_scale);
         }
 
         FaceSpec ResolveFace(Face face) noexcept
         {
-            const ImGuiFontSet& fonts = *activeFrame.Fonts;
-            const bool michroma = activeFrame.Mode == HeaderFontMode::Michroma;
-            const float scale = Scale();
+            dd::ui::TextRole role = dd::ui::TextRole::Row;
 
             switch (face)
             {
             case Face::Caps:
-                return FaceSpec{ michroma ? fonts.SectionMichroma : fonts.SectionBlinker,
-                                 (michroma ? k_SizeCaptionMichroma : k_SizeCaption) * scale };
+                role = dd::ui::TextRole::Caption;
+                break;
             case Face::Title:
-                return FaceSpec{ michroma ? fonts.HeaderMichroma : fonts.HeaderBlinker,
-                                 (michroma ? k_SizeTitleMichroma : k_SizeTitle) * scale };
+                role = dd::ui::TextRole::Title;
+                break;
             case Face::Hero:
-                return FaceSpec{ michroma ? fonts.HeaderMichroma : fonts.HeaderBlinker,
-                                 (michroma ? k_SizeHeroMichroma : k_SizeHero) * scale };
-            case Face::Body:
-                return FaceSpec{ fonts.Body, k_SizeBody * scale };
+                role = dd::ui::TextRole::Hero;
+                break;
             case Face::Small:
-                return FaceSpec{ fonts.Body, k_SizeCaption * scale };
+                role = dd::ui::TextRole::Unit;
+                break;
             case Face::Note:
-                return FaceSpec{ fonts.BodyItalic, k_SizeCaption * scale };
+                role = dd::ui::TextRole::Note;
+                break;
+            case Face::Body:
             case Face::Invalid:
                 break;
             }
 
-            return FaceSpec{ fonts.Body, k_SizeBody * scale };
+            const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(role);
+            return FaceSpec{ resolved.Font, resolved.Size };
         }
 
         float TextWidth(Face face, std::string_view text)
@@ -962,71 +913,11 @@ namespace ocean
             TextItem(face, color, text);
         }
 
-        void ApplyTelemetryStyle() noexcept
-        {
-            ImGuiStyle& style = ImGui::GetStyle();
-
-            style.WindowPadding = ImVec2{ Px(k_Space4), Px(k_Space4) };
-            style.FramePadding = ImVec2{ Px(k_Space2), Px(5.0f) };
-            style.ItemSpacing = ImVec2{ Px(k_Space2), Px(k_Space1) };
-            style.ItemInnerSpacing = ImVec2{ Px(k_Space2), Px(k_Space1) };
-            style.CellPadding = ImVec2{ Px(k_Space2), Px(3.0f) };
-            style.ScrollbarSize = Px(4.0f);
-            // a 2 px grab inside the 4 px bar; the default padding of 2 leaves it 0 px wide, which 1.93 does not draw
-            style.ScrollbarPadding = Px(1.0f);
-            style.GrabMinSize = Px(k_SliderGrabSize);
-
-            style.WindowRounding = 0.0f;
-            style.ChildRounding = 0.0f;
-            style.FrameRounding = Px(2.0f);
-            style.PopupRounding = Px(2.0f);
-            style.ScrollbarRounding = Px(2.0f);
-            style.GrabRounding = Px(2.0f);
-            style.WindowBorderSize = 0.0f;
-            style.FrameBorderSize = 0.0f;
-            style.PopupBorderSize = 1.0f;
-
-            ImVec4* colors = style.Colors;
-            colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(k_TextValue);
-            colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(k_TextHint);
-            colors[ImGuiCol_TextSelectedBg] = ImGui::ColorConvertU32ToFloat4(WithAlpha(k_Accent, 0.3f));
-            colors[ImGuiCol_WindowBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_ChildBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(k_SurfacePopup);
-            colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(k_LineWeak);
-            colors[ImGuiCol_FrameBg] = ImGui::ColorConvertU32ToFloat4(k_FieldRest);
-            colors[ImGuiCol_FrameBgHovered] = ImGui::ColorConvertU32ToFloat4(k_FieldHover);
-            colors[ImGuiCol_FrameBgActive] = ImGui::ColorConvertU32ToFloat4(k_FieldActive);
-            colors[ImGuiCol_Button] = ImGui::ColorConvertU32ToFloat4(k_FieldRest);
-            colors[ImGuiCol_ButtonHovered] = ImGui::ColorConvertU32ToFloat4(k_FieldHover);
-            colors[ImGuiCol_ButtonActive] = ImGui::ColorConvertU32ToFloat4(k_FieldActive);
-            colors[ImGuiCol_Header] = ImGui::ColorConvertU32ToFloat4(k_FieldRest);
-            colors[ImGuiCol_HeaderHovered] = ImGui::ColorConvertU32ToFloat4(k_FieldHover);
-            colors[ImGuiCol_HeaderActive] = ImGui::ColorConvertU32ToFloat4(k_FieldActive);
-            colors[ImGuiCol_CheckMark] = ImGui::ColorConvertU32ToFloat4(k_Accent);
-            colors[ImGuiCol_SliderGrab] = ImGui::ColorConvertU32ToFloat4(k_TextValue);
-            colors[ImGuiCol_SliderGrabActive] = ImGui::ColorConvertU32ToFloat4(k_Accent);
-            colors[ImGuiCol_ScrollbarBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_ScrollbarGrab] = ImGui::ColorConvertU32ToFloat4(k_LineStrong);
-            colors[ImGuiCol_ScrollbarGrabHovered] = ImGui::ColorConvertU32ToFloat4(k_TextLabel);
-            colors[ImGuiCol_ScrollbarGrabActive] = ImGui::ColorConvertU32ToFloat4(k_Accent);
-            colors[ImGuiCol_Separator] = ImGui::ColorConvertU32ToFloat4(k_LineWeak);
-            colors[ImGuiCol_TableHeaderBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_TableBorderStrong] = ImGui::ColorConvertU32ToFloat4(k_LineStrong);
-            colors[ImGuiCol_TableBorderLight] = ImGui::ColorConvertU32ToFloat4(k_LineWeak);
-            colors[ImGuiCol_TableRowBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_TableRowBgAlt] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-            colors[ImGuiCol_ResizeGrip] = ImGui::ColorConvertU32ToFloat4(k_LineWeak);
-            colors[ImGuiCol_ResizeGripHovered] = ImGui::ColorConvertU32ToFloat4(k_LineStrong);
-            colors[ImGuiCol_ResizeGripActive] = ImGui::ColorConvertU32ToFloat4(k_Accent);
-            colors[ImGuiCol_NavCursor] = ImGui::ColorConvertU32ToFloat4(k_Accent);
-        }
-
         void DrawPanelSurface(const ImVec2& min_pos, const ImVec2& max_pos)
         {
             ImDrawList* drawList = ImGui::GetBackgroundDrawList();
-            drawList->AddRectFilledMultiColor(min_pos, max_pos, k_SurfaceTop, k_SurfaceTop, k_SurfaceBottom, k_SurfaceBottom);
-            drawList->AddRect(min_pos, max_pos, k_LineWeak, 0.0f, 1.0f);
+            drawList->AddRectFilled(min_pos, max_pos, Colors().Surface);
+            drawList->AddRect(min_pos, max_pos, Colors().LineWeak, 0.0f, 1.0f);
         }
 
         void DrawCloseCross(ImDrawList* draw_list, const ImVec2& min_pos, float size, ImU32 color)
@@ -1043,9 +934,9 @@ namespace ocean
 
         void DrawCompass(ImDrawList* draw_list, const ImVec2& center, float radius, const SeaState& state)
         {
-            draw_list->AddCircle(center, radius, k_LineStrong, 64, 1.0f, ImDrawFlags_StrokeLegacy);
-            draw_list->AddCircle(center, radius * 0.66f, k_LineWeak, 48, 1.0f, ImDrawFlags_StrokeLegacy);
-            draw_list->AddCircle(center, radius * 0.33f, k_LineWeak, 32, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddCircle(center, radius, Colors().LineStrong, 64, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddCircle(center, radius * 0.66f, Colors().LineWeak, 48, 1.0f, ImDrawFlags_StrokeLegacy);
+            draw_list->AddCircle(center, radius * 0.33f, Colors().LineWeak, 32, 1.0f, ImDrawFlags_StrokeLegacy);
 
             const float tickLength = Px(5.0f);
 
@@ -1057,7 +948,7 @@ namespace ocean
                 draw_list->AddLine(
                     ImVec2{ center.x + cosine * (radius - tickLength), center.y + sine * (radius - tickLength) },
                     ImVec2{ center.x + cosine * radius, center.y + sine * radius },
-                    k_LineStrong,
+                    Colors().LineStrong,
                     1.0f,
                     ImDrawFlags_StrokeLegacy);
             }
@@ -1071,15 +962,15 @@ namespace ocean
             {
                 const float swellAngle = (state.SwellDirection - 90.0f) * k_DegreesToRadians;
                 const float swellLength = (0.30f + 0.70f * swellFraction) * arrowReach;
-                DrawCompassArrow(draw_list, center, swellAngle, swellLength, k_DataSwell);
+                DrawCompassArrow(draw_list, center, swellAngle, swellLength, dd::ui::DataColor("Ocean.Swell"));
             }
 
             const float windFraction = std::clamp(state.WindForce / 12.0f, 0.15f, 1.0f);
             const float windAngle = (state.WindDirection - 90.0f) * k_DegreesToRadians;
             const float windLength = (0.30f + 0.70f * windFraction) * arrowReach;
-            DrawCompassArrow(draw_list, center, windAngle, windLength, k_DataWind);
+            DrawCompassArrow(draw_list, center, windAngle, windLength, dd::ui::DataColor("Ocean.Wind"));
 
-            draw_list->AddCircleFilled(center, Px(2.0f), k_TextValue, 12);
+            draw_list->AddCircleFilled(center, Px(2.0f), Colors().TextValue, 12);
         }
 
         void DrawCompassArrow(ImDrawList* draw_list, const ImVec2& center, float angle_radians, float length,
@@ -1120,7 +1011,7 @@ namespace ocean
             }
 
             const float bodyHeight = LineHeight(Face::Body);
-            PutText(draw_list, Face::Body, ImVec2{ labelX, centerY - 0.5f * bodyHeight }, k_TextLabel, spec.Label);
+            PutText(draw_list, Face::Body, ImVec2{ labelX, centerY - 0.5f * bodyHeight }, Colors().TextLabel, spec.Label);
 
             float rightEdge = position.x + width;
 
@@ -1128,11 +1019,11 @@ namespace ocean
             {
                 const float smallHeight = LineHeight(Face::Small);
                 const ImVec2 unitPosition{ rightEdge, centerY - 0.5f * smallHeight };
-                PutTextRight(draw_list, Face::Small, unitPosition, k_TextHint, spec.Unit);
+                PutTextRight(draw_list, Face::Small, unitPosition, Colors().TextHint, spec.Unit);
                 rightEdge -= TextWidth(Face::Small, spec.Unit) + Px(k_Space1);
             }
 
-            PutTextRight(draw_list, Face::Body, ImVec2{ rightEdge, centerY - 0.5f * bodyHeight }, k_TextValue, spec.Value);
+            PutTextRight(draw_list, Face::Body, ImVec2{ rightEdge, centerY - 0.5f * bodyHeight }, Colors().TextValue, spec.Value);
         }
 
         void DrawSectionLabelWithDot(std::string_view label, ImU32 dot_color)
@@ -1152,7 +1043,7 @@ namespace ocean
                 textX += 2.0f * radius + Px(k_Space2);
             }
 
-            PutText(drawList, Face::Caps, ImVec2{ textX, position.y }, k_TextLabel, label);
+            PutText(drawList, Face::Caps, ImVec2{ textX, position.y }, Colors().TextLabel, label);
 
             const float lineStart = textX + TextWidth(Face::Caps, label) + Px(k_Space2);
             const float lineY = position.y + 0.5f * labelHeight;
@@ -1160,7 +1051,7 @@ namespace ocean
 
             if (lineStart < lineEnd)
             {
-                drawList->AddLineH(lineStart, lineEnd, lineY, k_LineWeak, 1.0f);
+                drawList->AddLineH(lineStart, lineEnd, lineY, Colors().LineWeak, 1.0f);
             }
 
             ImGui::Dummy(ImVec2{ availWidth, labelHeight + Px(k_Space1) });
@@ -1202,13 +1093,13 @@ namespace ocean
 
                 if (stacked)
                 {
-                    PutText(drawList, Face::Body, start, k_TextLabel, spec.Label);
+                    PutText(drawList, Face::Body, start, Colors().TextLabel, spec.Label);
                     cellsTop = start.y + bodyHeight + Px(k_Space1);
                 }
                 else
                 {
                     const float labelY = start.y + 0.5f * (cellHeight - bodyHeight);
-                    PutText(drawList, Face::Body, ImVec2{ start.x, labelY }, k_TextLabel, spec.Label);
+                    PutText(drawList, Face::Body, ImVec2{ start.x, labelY }, Colors().TextLabel, spec.Label);
                     left = start.x + besideOffset;
                     width = besideWidth;
                 }
@@ -1218,7 +1109,7 @@ namespace ocean
 
             if (isTab)
             {
-                drawList->AddLineH(left, left + width, rowsBottom - 0.5f, k_LineWeak, 1.0f);
+                drawList->AddLineH(left, left + width, rowsBottom - 0.5f, Colors().LineWeak, 1.0f);
             }
 
             const float captionHeight = LineHeight(Face::Caps);
@@ -1260,7 +1151,7 @@ namespace ocean
 
                     const bool hovered = ImGui::IsItemHovered();
                     const bool selected = spec.On[static_cast<size_t>(index)];
-                    ImU32 textColor = hovered ? k_TextValue : k_TextHint;
+                    ImU32 textColor = hovered ? Colors().TextValue : Colors().TextHint;
 
                     if (selected)
                     {
@@ -1268,7 +1159,7 @@ namespace ocean
                     }
                     else if (!isTab)
                     {
-                        textColor = hovered ? k_TextValue : k_TextLabel;
+                        textColor = hovered ? Colors().TextValue : Colors().TextLabel;
                     }
 
                     const float textX = cellLeft + 0.5f * (cellWidth - textWidth);
@@ -1360,7 +1251,7 @@ namespace ocean
 
             const bool active = context.ActiveId == id;
             ImDrawList* drawList = window->DrawList;
-            const ImU32 labelColor = (hovered || active || typing) ? k_TextValue : k_TextLabel;
+            const ImU32 labelColor = (hovered || active || typing) ? Colors().TextValue : Colors().TextLabel;
             PutText(drawList, Face::Body, origin, labelColor, spec.Label);
 
             float minValue = spec.Min;
@@ -1394,11 +1285,11 @@ namespace ocean
             {
                 unitWidth = TextWidth(Face::Small, spec.UnitText);
                 const float unitY = origin.y + 0.5f * (LineHeight(Face::Body) - LineHeight(Face::Small));
-                PutTextRight(drawList, Face::Small, ImVec2{ valueRight, unitY }, k_TextHint, spec.UnitText);
+                PutTextRight(drawList, Face::Small, ImVec2{ valueRight, unitY }, Colors().TextHint, spec.UnitText);
                 valueRight -= unitWidth + Px(k_Space1);
             }
 
-            PutTextRight(drawList, Face::Body, ImVec2{ valueRight, origin.y }, k_TextValue, spec.ValueText);
+            PutTextRight(drawList, Face::Body, ImVec2{ valueRight, origin.y }, Colors().TextValue, spec.ValueText);
 
             const float trackY = origin.y + Px(k_SliderTrackOffset);
             const float handleX = 0.5f * (grabBounds.Min.x + grabBounds.Max.x);
@@ -1408,17 +1299,17 @@ namespace ocean
             const float zeroX = origin.x + 0.5f * grabSize + zeroFraction * usableWidth;
             const float fillStartX = spec.Centered ? zeroX : origin.x;
 
-            drawList->AddLineH(origin.x, origin.x + width, trackY, k_LineStrong, 1.0f);
-            drawList->AddLine(ImVec2{ fillStartX, trackY }, ImVec2{ handleX, trackY }, k_Accent, 2.0f, ImDrawFlags_StrokeLegacy);
+            drawList->AddLineH(origin.x, origin.x + width, trackY, Colors().FieldEdge, 1.0f);
+            drawList->AddLine(ImVec2{ fillStartX, trackY }, ImVec2{ handleX, trackY }, Colors().Accent, 2.0f, ImDrawFlags_StrokeLegacy);
 
             if (spec.Centered)
             {
-                drawList->AddLineV(zeroX, trackY - Px(4.0f), trackY + Px(4.0f), k_LineStrong, 1.0f);
+                drawList->AddLineV(zeroX, trackY - Px(4.0f), trackY + Px(4.0f), Colors().LineStrong, 1.0f);
             }
 
             const bool hot = hovered || active;
             const float handleRadius = Px(hot ? k_HandleRadiusHot : k_HandleRadius);
-            drawList->AddCircleFilled(ImVec2{ handleX, trackY }, handleRadius, active ? k_Accent : k_TextValue, 20);
+            drawList->AddCircleFilled(ImVec2{ handleX, trackY }, handleRadius, active ? Colors().Accent : Colors().TextValue, 20);
 
             if (hovered && !active && !spec.Hint.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
             {
@@ -1431,8 +1322,8 @@ namespace ocean
         void DrawSliderTooltip(std::string_view label, std::string_view hint)
         {
             ImGui::BeginTooltip();
-            TextItem(Face::Caps, k_TextValue, label);
-            TextItem(Face::Small, k_TextLabel, hint);
+            TextItem(Face::Caps, Colors().TextValue, label);
+            TextItem(Face::Small, Colors().TextLabel, hint);
             ImGui::EndTooltip();
         }
 
@@ -1458,7 +1349,7 @@ namespace ocean
         {
             if (!gpu_timers.Active())
             {
-                TextItem(Face::Note, k_TextHint, gpu_timers.InactiveReason());
+                TextItem(Face::Note, Colors().TextHint, gpu_timers.InactiveReason());
                 return;
             }
 
@@ -1466,7 +1357,7 @@ namespace ocean
 
             if (!latest.has_value())
             {
-                TextItem(Face::Note, k_TextHint, "Waiting for first completed frame...");
+                TextItem(Face::Note, Colors().TextHint, "Waiting for first completed frame...");
                 return;
             }
 
@@ -1481,11 +1372,11 @@ namespace ocean
 
                 ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
                 ImGui::TableSetColumnIndex(0);
-                TextItem(Face::Caps, k_TextHint, "SCOPE");
+                TextItem(Face::Caps, Colors().TextHint, "SCOPE");
                 ImGui::TableSetColumnIndex(1);
-                TextItemRight(Face::Caps, k_TextHint, "AVG ms");
+                TextItemRight(Face::Caps, Colors().TextHint, "AVG ms");
                 ImGui::TableSetColumnIndex(2);
-                TextItemRight(Face::Caps, k_TextHint, "LAST ms");
+                TextItemRight(Face::Caps, Colors().TextHint, "LAST ms");
 
                 ImDrawList* drawList = ImGui::GetWindowDrawList();
                 const float rowBarHeight = LineHeight(Face::Body) + 2.0f * ImGui::GetStyle().CellPadding.y;
@@ -1519,18 +1410,18 @@ namespace ocean
                     {
                         const float tickX = cellMin.x + indentPixels - Px(9.0f);
                         const float tickY = cellMin.y + 0.5f * LineHeight(Face::Body);
-                        drawList->AddLineV(tickX, tickY - Px(5.0f), tickY, k_LineStrong, 1.0f);
-                        drawList->AddLineH(tickX, tickX + Px(5.0f), tickY, k_LineStrong, 1.0f);
+                        drawList->AddLineV(tickX, tickY - Px(5.0f), tickY, Colors().LineStrong, 1.0f);
+                        drawList->AddLineH(tickX, tickX + Px(5.0f), tickY, Colors().LineStrong, 1.0f);
                     }
 
                     ImGui::SetCursorScreenPos(ImVec2{ cellMin.x + indentPixels, cellMin.y });
-                    TextItem(Face::Body, isRoot ? k_TextValue : k_TextLabel, name);
+                    TextItem(Face::Body, isRoot ? Colors().TextValue : Colors().TextLabel, name);
 
                     ImGui::TableNextColumn();
-                    TextItemRight(Face::Body, k_TextValue, std::format("{:.3f}", avgMs));
+                    TextItemRight(Face::Body, Colors().TextValue, std::format("{:.3f}", avgMs));
 
                     ImGui::TableNextColumn();
-                    TextItemRight(Face::Body, k_TextLabel, std::format("{:.3f}", lastMs));
+                    TextItemRight(Face::Body, Colors().TextLabel, std::format("{:.3f}", lastMs));
                 }
 
                 ImGui::EndTable();
@@ -1542,7 +1433,7 @@ namespace ocean
                 latest->DroppedScopes,
                 static_cast<unsigned long long>(gpu_timers.DroppedBlocks()),
                 static_cast<unsigned long long>(gpu_timers.LostBlocks()));
-            TextItem(Face::Note, k_TextHint, footer);
+            TextItem(Face::Note, Colors().TextHint, footer);
         }
     }
 }

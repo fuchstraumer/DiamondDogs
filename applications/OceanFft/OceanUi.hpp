@@ -18,13 +18,6 @@ namespace rhi
 
 namespace ocean
 {
-    enum class HeaderFontMode : uint8_t
-    {
-        Invalid = 0,
-        Blinker = 1,
-        Michroma = 2,
-    };
-
     enum class TelemetryTab : uint8_t
     {
         SeaState = 0,
@@ -36,16 +29,15 @@ namespace ocean
         Debug = 6,
     };
 
-    /** @brief Opens the telemetry panel, draws its scrim, and sets ImGuiStyle from the UI tokens. Every other
-     *  function in this file belongs between this call and EndTelemetryPanel, except DrawRestoreMenuButton. */
-    [[nodiscard]] bool BeginTelemetryPanel(const char* name, const ImGuiFontSet& fonts, HeaderFontMode font_mode,
-                                           bool* p_open);
+    /** @brief Opens the telemetry panel and draws its surface. Every other function in this file belongs between this
+     *  call and EndTelemetryPanel, except DrawRestoreMenuButton. A dd::ui::FrameScope must be open */
+    [[nodiscard]] bool BeginTelemetryPanel(const char* name, bool* p_open);
 
     /** @brief Closes the telemetry panel. */
     void EndTelemetryPanel();
 
     /** @brief Draws a small text button that restores a closed panel. Returns true when it was clicked. */
-    [[nodiscard]] bool DrawRestoreMenuButton(const ImGuiFontSet& fonts, bool* p_open);
+    [[nodiscard]] bool DrawRestoreMenuButton(bool* p_open);
 
     /** @brief Draws the title, the frame time, the compute configuration and the close button. */
     void DrawTelemetryBanner(const OceanSimulationSettings& settings, float frame_seconds, bool* p_open);

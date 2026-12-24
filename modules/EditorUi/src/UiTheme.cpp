@@ -79,7 +79,8 @@ namespace dd::ui
         colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(theme.Colors.TextHint);
         colors[ImGuiCol_TextSelectedBg] =
             ImGui::ColorConvertU32ToFloat4(WithAlpha(theme.Colors.Accent, k_SelectionAlpha));
-        colors[ImGuiCol_WindowBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
+        // docked panels are opaque; the scene shows through the dockspace's central node only
+        colors[ImGuiCol_WindowBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Surface);
         colors[ImGuiCol_ChildBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
         colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldEdge);
@@ -110,6 +111,30 @@ namespace dd::ui
         colors[ImGuiCol_ResizeGripHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
         colors[ImGuiCol_ResizeGripActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
         colors[ImGuiCol_NavCursor] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
+
+        // tabs: text with no box; the selected tab has the surface and a thin accent line
+        const ImVec4 clear{ 0.0f, 0.0f, 0.0f, 0.0f };
+        const ImVec4 surface = ImGui::ColorConvertU32ToFloat4(theme.Colors.Surface);
+        const ImVec4 accent = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
+        colors[ImGuiCol_TitleBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
+        colors[ImGuiCol_TitleBgActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
+        colors[ImGuiCol_TitleBgCollapsed] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
+        colors[ImGuiCol_MenuBarBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
+        colors[ImGuiCol_Tab] = clear;
+        colors[ImGuiCol_TabHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldHover);
+        colors[ImGuiCol_TabSelected] = surface;
+        colors[ImGuiCol_TabSelectedOverline] = accent;
+        colors[ImGuiCol_TabDimmed] = clear;
+        colors[ImGuiCol_TabDimmedSelected] = surface;
+        colors[ImGuiCol_TabDimmedSelectedOverline] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
+        colors[ImGuiCol_DockingPreview] = ImGui::ColorConvertU32ToFloat4(WithAlpha(theme.Colors.Accent, 0.35f));
+        colors[ImGuiCol_DockingEmptyBg] = clear;
+        colors[ImGuiCol_SeparatorHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
+        colors[ImGuiCol_SeparatorActive] = accent;
+        style.TabRounding = 0.0f;
+        style.TabBarBorderSize = 1.0f;
+        style.TabBarOverlineSize = Px(1.0f);
+        style.DockingSeparatorSize = Px(2.0f);
     }
 
     float RoleSize(TextRole role) noexcept

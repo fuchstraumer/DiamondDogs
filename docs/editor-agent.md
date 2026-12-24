@@ -124,6 +124,7 @@ panel today is `OceanPanel` (`applications/OceanFft/OceanLoomUi.cpp`, 647 lines)
    `modules/ImGuiModule/README.md`: `SetImageData` in place of a staging ring; the composite blends in its shader
    (LM503); the `drawIndirectFirstInstance` need; `SV_VulkanVertexID`; the y flip. OceanFft wiring and the UI-tick
    policy wait until after this STOP.)
+   - **Milestone 1, steps 1 and 2 (2026-12-24, at STOP B).** FreeType 2.13.3 (`third_party/freetype`, cloned, `.gitmodules` row added, not staged) and imgui_freetype in imgui_module (`IMGUI_ENABLE_FREETYPE`, default hinting). `ImGuiFontSet` is Light, Regular, Bold (Inria Sans Tab), Caption (Regular, +0.75 px tracking), Hero (Saira Tab Medium); Michroma and Blinker are gone. No face in `assets/fonts` has Greek: the merge reads `assets/fonts/Greek/Greek-{Light,Regular,Bold}.ttf` and skips a missing file (her face choice pending). `dd::ui::Frame` + `FrameScope` + `CurrentFrame()` (theme, fonts, data colors, proposal sink, DPI scale, time); widgets take no theme, font or color parameter. `MakeEditorTheme()` has the item 15 tokens; `ApplyImGuiTheme` is the only ImGuiStyle writer (ImGuiModule's and OceanUi's style code removed). `DataColorRegistry` (application fills, `DataColor(name)`, magenta when missing). OceanUi reads tokens and faces from the frame. Shell: docking on, ini in `%LOCALAPPDATA%\DiamondDogs\OceanFft\imgui.ini` (`foundation::io::UserConfigDirectory`), `OceanShell` with a pass-through dockspace, workspace "Ocean" (Details left, her choice; Output log under the scene), `dd::ui::OutputLog` (ring, filter, copy, one-thread assert), `dd::ui::CommandLine` (history) running `agent::RunToolLine`, F focuses the camera at the cursor. OceanFft `--paper-white=<nits>`: captures encode nits/80, so judge UI colors at 80. editor_ui_tests 19/19 (6 new, each with a planted fault).
    - **Milestone 1, step 0 (2026-12-24, at STOP A).** OceanFft draws its UI with imgui_loom into `ocean_loom::k_UiImage`
      (RGBA8, persistent, declared by `RegisterComposite`), and the ColorPipe composite reads it: open item 9 of the
      ocean agent is closed. The Record pass onto the screen is gone. `--ui-backend=official` keeps the official backend
@@ -254,6 +255,9 @@ Tokens and type (step 6, after her decisions):
 
 ## 6. Decisions she is making
 
+- **Decided 2026-12-24: the Greek merge face is Source Sans 3** (OFL, Adobe). She approved the download. Put Light, Regular and Bold in `assets/fonts/Greek/` as `Greek-Light.ttf`, `Greek-Regular.ttf`, `Greek-Bold.ttf`, with its OFL text beside them, and credit it in the ImGuiModule README. Later she may pick a new main face from Google Fonts (usable, accessible, distinct, pleasing to her eye).
+- She has planned improvements that build on this EditorUi work. Discuss them after STOP C.
+
 Ask at step 6 if they are not recorded here.
 
 - Overlay on the live scene, or full-screen editor views (`docs/editor-ui-direction.md` section 6). This sets scrim
@@ -283,6 +287,7 @@ Ask at step 6 if they are not recorded here.
 
 ## 8. Log (one line per session, newest first)
 
+- **2026-12-24.** Milestone 1 steps 1-2: fonts, tokens, ui::Frame, data colors, the docked shell. At STOP B.
 - **2026-12-24.** Milestone 1 step 0: OceanFft on imgui_loom through ColorPipe, UiTickPolicy, foundation::cli, the ImGuiTest stress proof (destroy, growth). At STOP A.
 - **2026-12-15.** Step 4 to its STOP: Loom `BindArray` (loom_tests 363/363, planted faults), `imgui_loom`, ImGuiTest `--backend`/`--capture`. Clang: ImGuiTest official and loom, capture and `--resize` 240 frames, exit 0, zero validation. Three bugs found by the capture: Loom's y-up viewport, `drawIndirectFirstInstance` off, Slang `SV_VertexID` drops `vertexOffset`.
 

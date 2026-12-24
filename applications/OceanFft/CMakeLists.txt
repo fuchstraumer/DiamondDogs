@@ -85,6 +85,8 @@ add_executable(OceanFft
     "OceanLoomTools.hpp"
     "OceanLoomUi.cpp"
     "OceanLoomUi.hpp"
+    "OceanShell.cpp"
+    "OceanShell.hpp"
     "OceanUi.cpp"
     "OceanUi.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
@@ -106,6 +108,7 @@ target_link_libraries(OceanFft PRIVATE
     frame_capture
     gpu_pyramid_loom
     imgui_loom
+    editor_ui
     imgui_module
     loom_vulkan
     loom_vulkan_platform

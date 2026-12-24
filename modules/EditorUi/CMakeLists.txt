@@ -1,6 +1,8 @@
 set(EDITOR_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiTheme.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiFrame.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/OutputLog.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/CommandLine.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiLayout.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiControls.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/EditProposal.hpp"
@@ -10,6 +12,8 @@ set(EDITOR_UI_HEADERS
 set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiTheme.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiFrame.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/OutputLog.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/CommandLine.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiLayout.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiControls.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/EditProposal.cpp"

@@ -1,12 +1,20 @@
 #include "OceanLoomUi.hpp"
+#include "AtmosphereLoom.hpp"
 #include "CompiledGraph.hpp"
 #include "GpuTimers.hpp"
 #include "ImGuiModule.hpp"
 #include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
 #include "OceanClock.hpp"
 #include "OceanLoomTools.hpp"
 #include "OceanSettings.hpp"
 #include "OceanSimulation.hpp"
+#include "OceanTypes.hpp"
+#include "OceanUi.hpp"
+#include "SeaState.hpp"
+#include "UiFrame.hpp"
+#include "UiTheme.hpp"
+#include <cstdint>
 #include <imgui.h>
 #include <algorithm>
 #include <array>
@@ -18,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace ocean_loom
 {
@@ -79,7 +88,7 @@ namespace ocean_loom
         }
     }
 
-    OceanPanel::OceanPanel(const ImGuiFontSet& font_set) noexcept : fonts{ &font_set }
+    OceanPanel::OceanPanel() noexcept
     {
     }
 
@@ -102,18 +111,11 @@ namespace ocean_loom
         PanelChanges changes{};
         collectTimings();
 
-        if (!showUi)
-        {
-            (void)ocean::DrawRestoreMenuButton(*fonts, &showUi);
-            return changes;
-        }
-
         ocean::OceanSettings& settings = context.Settings;
         updateReadout(settings);
 
-        if (ocean::BeginTelemetryPanel("Ocean", *fonts, headerFontMode, &showUi))
         {
-            ocean::DrawTelemetryBanner(context.Simulation, context.FrameSeconds, &showUi);
+            ocean::DrawTelemetryBanner(context.Simulation, context.FrameSeconds, nullptr);
             ocean::DrawSeaReadout(settings.Sea.State, resolved.Readout);
 
             bool paused = context.Clock.Paused();
@@ -151,8 +153,6 @@ namespace ocean_loom
                 drawDebugTab(context);
                 break;
             }
-
-            ocean::EndTelemetryPanel();
         }
 
         return changes;
@@ -550,13 +550,6 @@ namespace ocean_loom
         if (ocean::DrawAngleSlider("##sun_azimuth", "Sun azimuth", "solar heading", &sunAzimuthDeg, -180.0f, 180.0f))
         {
             lighting.SunAzimuth = sunAzimuthDeg * k_DegreesToRadians;
-        }
-
-        bool useMichroma = headerFontMode == ocean::HeaderFontMode::Michroma;
-
-        if (ocean::DrawToggle("##header_font_mode", "Header typeface", "BLINKER", "MICHROMA", &useMichroma))
-        {
-            headerFontMode = useMichroma ? ocean::HeaderFontMode::Michroma : ocean::HeaderFontMode::Blinker;
         }
 
         ocean::DrawSectionLabel("DEFERRED & TEMPORAL");

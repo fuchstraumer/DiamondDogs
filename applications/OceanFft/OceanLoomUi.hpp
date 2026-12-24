@@ -49,12 +49,12 @@ namespace ocean_loom
     class OceanPanel
     {
     public:
-        explicit OceanPanel(const ImGuiFontSet& fonts) noexcept;
+        OceanPanel() noexcept;
 
         // Reads the pass names for the timings tab. Call again after the graph is built again
         void AttachGraph(const loom::Graph& graph);
 
-        // Draws the panel, or the button that restores it, between ImGuiModule's BeginFrame and the render
+        // Draws the panel's content into the current window. A dd::ui::FrameScope must be open
         [[nodiscard]] PanelChanges Draw(const PanelContext& context);
 
     private:
@@ -69,11 +69,8 @@ namespace ocean_loom
         void drawSceneTab(const PanelContext& context, PanelChanges& changes);
         void drawDebugTab(const PanelContext& context);
 
-        const ImGuiFontSet* fonts;
         const loom::Graph* graph{ nullptr };
         ocean::TelemetryTab currentTab{ ocean::TelemetryTab::SeaState };
-        ocean::HeaderFontMode headerFontMode{ ocean::HeaderFontMode::Blinker };
-        bool showUi{ true };
 
         // the readout is measured again only when the sea state or the spectrum base changed
         ocean::SeaState readoutState{};

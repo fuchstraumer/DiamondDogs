@@ -5,6 +5,7 @@ set(EDITOR_UI_TEST_SOURCES
     test_layout.cpp
     test_inspector.cpp
     test_frame.cpp
+    test_shell.cpp
 )
 
 add_unit_test_target(editor_ui_tests

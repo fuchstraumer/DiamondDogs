@@ -1,4 +1,6 @@
 #include "ArcballCamera.hpp"
+#include "OceanShell.hpp"
+#include "io/UserFolders.hpp"
 #include "ArcballController.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
@@ -129,6 +131,8 @@ namespace
         uint32_t MaxFramesToDisplay{ k_DefaultFramesToDisplay };
         color::TonemapperKind Tonemapper{ color::TonemapperKind::AgXPunchy };
         UiBackend Ui{ UiBackend::Loom };
+        // replaces the display's SDR white level. 80 makes a capture show the UI at its sRGB values
+        std::optional<double> PaperWhiteNits;
     };
 
     struct WindowSize
@@ -228,6 +232,13 @@ namespace
         std::cerr << command_line.Usage();
     }
 
+    // The dock layout lives in the user's config folder, not beside the executable. Empty keeps no file
+    [[nodiscard]] std::filesystem::path UiLayoutFile()
+    {
+        const std::filesystem::path folder = foundation::io::UserConfigDirectory("OceanFft");
+        return folder.empty() ? std::filesystem::path{} : folder / "imgui.ini";
+    }
+
     // The parsed command line, or the exit code: 0 after --help, 2 after an error
     [[nodiscard]] std::expected<AppCommandLine, int32_t> ParseCommandLine(int argc, char* argv[])
     {
@@ -253,6 +264,8 @@ namespace
             .Choice("tonemapper", cli.Tonemapper, std::span<const foundation::cli::NamedValue<color::TonemapperKind>>{ k_TonemapperChoices }, "Tonemapper (default punchy).")
             .Value("latency", maxFramesToDisplay, ValueRange<int32_t>{ 0, 8 }, "frames",
                    "Frames that may be on their way to the display when a frame starts (default 1).")
+            .Value("paper-white", cli.PaperWhiteNits, ValueRange<double>{ 1.0, 10000.0 }, "nits",
+                   "Paper white in nits, in place of the display's SDR white level.")
             .Value("dt", cli.FixedDeltaSeconds, ValueRange<double>{ 1.0e-6, 1.0 }, "seconds",
                    "A fixed frame time instead of the measured one.")
             .Choice("ui-backend", cli.Ui, std::span<const foundation::cli::NamedValue<UiBackend>>{ k_UiBackendChoices },
@@ -323,12 +336,12 @@ namespace
     {
     public:
         UiPass(ImGuiModule& imgui_module,
-               ocean_loom::OceanPanel& ocean_panel,
+               ocean_loom::OceanShell& ocean_shell,
                const ocean_loom::PanelContext& panel_context,
                ArcballCamera& camera,
                UiBackend ui_backend) noexcept :
             imgui{ &imgui_module },
-            panel{ &ocean_panel },
+            shell{ &ocean_shell },
             context{ panel_context },
             camera{ &camera },
             backend{ ui_backend }
@@ -521,6 +534,13 @@ namespace
                 }
             }
 
+            // F focuses the camera on the ocean under the cursor, as Unreal's F focuses its selection
+            if (!io.WantCaptureKeyboard && !io.WantCaptureMouse && ImGui::IsKeyPressed(ImGuiKey_F, false))
+            {
+                const math::Float2 cursor{ io.MousePos.x, io.MousePos.y };
+                controller.Focus(*camera, cursor, viewport, 0.35f);
+            }
+
             // a hidden UI draws nothing, so the image is transparent for a capture without UI
             if (hideUi)
             {
@@ -528,7 +548,7 @@ namespace
             }
 
             // the changes of every frame since the last Consume add up, so a frame that is not submitted loses none
-            const ocean_loom::PanelChanges drawn = panel->Draw(context);
+            const ocean_loom::PanelChanges drawn = shell->Draw(context);
             changes.SeaState |= drawn.SeaState;
             changes.Atmosphere |= drawn.Atmosphere;
             changes.FoamRebuild |= drawn.FoamRebuild;
@@ -536,7 +556,7 @@ namespace
         }
 
         ImGuiModule* imgui;
-        ocean_loom::OceanPanel* panel;
+        ocean_loom::OceanShell* shell;
         ocean_loom::PanelContext context;
         ArcballCamera* camera;
         UiBackend backend;
@@ -1124,6 +1144,7 @@ namespace
             .ColorFormat = CommonFormats::RGBA8_UNorm,
             .InstallInputCallbacks = true,
             .FontDirectory = OCEAN_FFT_FONT_DIR,
+            .IniFilePath = UiLayoutFile(),
             .Renderer = cli.Ui == UiBackend::Loom ? ImGuiRenderer::Loom : ImGuiRenderer::OfficialVulkan,
         };
         ImGuiModule imgui{ imguiInfo };
@@ -1147,9 +1168,6 @@ namespace
             .Simulation = simulationLabels,
             .FrameSeconds = 0.0f,
         };
-        ocean_loom::OceanPanel panel{ imgui.Fonts() };
-        UiPass ui{ imgui, panel, panelContext, camera, cli.Ui };
-
         const ocean_loom::ToolHostContext toolContext
         {
             .Device = device,
@@ -1164,6 +1182,11 @@ namespace
             .Validation = cli.Validation,
         };
         ocean_loom::OceanLoomTools tools{ toolContext };
+
+        ocean_loom::OceanPanel panel{};
+        ocean_loom::OceanShell shell{ imgui.Fonts(), panel, tools };
+        UiPass ui{ imgui, shell, panelContext, camera, cli.Ui };
+
 
         const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
         rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library =
@@ -1196,7 +1219,14 @@ namespace
         const color::DisplayTarget displayTarget =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities,
                                         surfaceChoice,
-                                        color::DisplayOverrides{});
+                                        color::DisplayOverrides
+                                        {
+                                            .PeakNits = std::nullopt,
+                                            .BlackNits = std::nullopt,
+                                            .PaperWhiteNits = cli.PaperWhiteNits.has_value() ?
+                                                std::optional<float>{ static_cast<float>(*cli.PaperWhiteNits) } :
+                                                std::nullopt,
+                                        });
 
         loom::SwapchainFrameTarget target{ device, swapchain };
 
