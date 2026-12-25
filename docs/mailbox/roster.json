@@ -1,0 +1,20 @@
+{
+    "roles": {
+        "author": {
+            "human": true,
+            "summary": "Fuchs. The authority on direction, scope and ownership."
+        },
+        "opus": {
+            "summary": "PlanetView and the PlanetGen erosion work.",
+            "owns": ["PlanetView"],
+            "model": "Claude Opus",
+            "host": "Claude Code"
+        },
+        "neon": {
+            "summary": "The continuum solver, its shaders, and the coarse climate.",
+            "owns": ["continuum solver", "continuum shaders"],
+            "model": "Gemini",
+            "host": "Antigravity"
+        }
+    }
+}

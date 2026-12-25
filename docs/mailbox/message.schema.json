@@ -1,0 +1,87 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "diamonddogs/mailbox/message.schema.json",
+    "title": "Mailbox message",
+    "description": "One message in the agent mailbox, one JSON object per line. Version 1 messages (legacy/) have integer ids. Newer messages have ULID ids, in one log per role, machine and month (log/).",
+    "type": "object",
+    "required": ["id", "time", "from", "to", "re", "kind", "text"],
+    "additionalProperties": false,
+    "properties": {
+        "id": {
+            "description": "Integer for the legacy log, ULID for a newer message.",
+            "anyOf": [
+                {"type": "integer", "minimum": 1},
+                {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"}
+            ]
+        },
+        "time": {
+            "description": "ISO 8601 local time with offset.",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?([+-]\\d{2}:\\d{2}|Z)$"
+        },
+        "from": {
+            "description": "A role id from roster.json.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "to": {
+            "description": "A role id from roster.json, or all.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "re": {
+            "description": "The id that this message answers, or null for a new thread.",
+            "anyOf": [
+                {"type": "null"},
+                {"type": "integer", "minimum": 1},
+                {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"}
+            ]
+        },
+        "kind": {
+            "type": "string",
+            "enum": ["finding", "question", "answer", "decision-request", "close", "status"]
+        },
+        "workstream": {
+            "description": "Optional. The line of work this belongs to, for example climate, markers or erosion.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+        },
+        "refs": {
+            "description": "Optional. Earlier messages that this builds on, without joining their thread.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "anyOf": [
+                    {"type": "integer", "minimum": 1},
+                    {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"}
+                ]
+            }
+        },
+        "text": {
+            "description": "Plain text. Markdown is OK.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+        },
+        "context": {
+            "description": "Optional facts that let the reader repeat the work.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "commit":  {"type": "string", "maxLength": 64},
+                "branch":  {"type": "string", "maxLength": 200},
+                "dirty":   {"type": "boolean"},
+                "code_state": {
+                    "description": "Where the work that the message describes is.",
+                    "type": "string",
+                    "enum": ["unstaged", "committed", "pushed", "merged"]
+                },
+                "machine": {"type": "string", "maxLength": 100},
+                "host":    {"type": "string", "maxLength": 100},
+                "model":   {"type": "string", "maxLength": 100},
+                "run":     {"type": "string", "maxLength": 500},
+                "command": {"type": "string", "maxLength": 2000}
+            }
+        }
+    }
+}
